@@ -28,6 +28,19 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
 
     internal bool RemovesCopyWithId(long id) => inverse?.Map.TargetId == id;
 
+    // DisplayOnly: hide exactly the destination rows identified by this checked inverse.
+    internal int? DisplayedRemoval(EstimateDocument snapshot)
+    {
+        if (inverse is not { Map: var map } || map.TargetId is <= 0 or > int.MaxValue) return null;
+        try
+        {
+            var shown = CaptureDisplayed(snapshot, map.TargetId);
+            return shown.Order.SequenceEqual(CopiedOrder(original.Order, original.Source, map.TargetId)) &&
+                shown.Positions.SequenceEqual(RemapPositions(original.Positions, map)) ? (int)map.TargetId : null;
+        }
+        catch (SqlWriteDependencyException) { return null; }
+    }
+
     internal bool MatchesOwnCreatedCopy(long id, Guid session, SqlWriteExecutionResult result)
     {
         if (IsUndo || !SqlWriteReceipt.IsConfirmed(session, Intent, result) ||
@@ -65,30 +78,37 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
                 r.SystemId == source && (r.OutOfKp || r.IsAreaSummary));
     }
 
+    internal sealed record DisplayedShape(long Source, IReadOnlyList<Entry> Order, IReadOnlyList<Position> Positions);
+
+    // One immutable shape for the provisional rows and the existing SQL proof.
+    internal static DisplayedShape CaptureDisplayed(EstimateDocument snapshot, long source)
+    {
+        if (!SupportsPlainSystem(snapshot, source)) throw Changed();
+        var order = DisplayedOrder(snapshot);
+        var rows = snapshot.NativePositionOrders!.Where(p => p.Value.SystemId == source).OrderBy(p => p.Key).ToArray();
+        if (rows.Length > SqlKpCopySourceSnapshot.MaxPositions ||
+            rows.Any(p => p.Value.Order is null || p.Value.StageSource is not null || p.Value.Outside == true) ||
+            !rows.Select(p => (p.Key, p.Value.ParentId)).SequenceEqual(snapshot.Rows
+                .Where(r => !r.IsSystem && r.SystemId == source).OrderBy(r => r.Id)
+                .Select(r => (r.Id, r.ParentPositionId)))) throw Changed();
+        var positions = rows.Select(p => new Position(p.Key, p.Value.ParentId, p.Value.Order!.Value)).ToArray();
+        if (!IsDirectPositionGraph(positions)) throw Changed();
+        RequireOriginalOrder(order, source);
+        return new(source, Array.AsReadOnly(order), Array.AsReadOnly(positions));
+    }
+
     internal static Task<Basis> CaptureAsync(string connection, string nonce, SqlSectionIdentity owner,
-        EstimateDocument snapshot, long source, SqlWriteFeedCursor displayed, CancellationToken token = default) =>
+        DisplayedShape shown, SqlWriteFeedCursor displayed, CancellationToken token = default) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            // Capture native fields against the already visible document; a
-            // later database snapshot must not silently become the original.
             if (!cursor.IsCompletedContinuationOf(displayed) || cursor.Version != displayed.Version ||
-                cursor.ProtocolEpoch != owner.ProtocolEpoch || !Supports(owner) || !SupportsPlainSystem(snapshot, source) ||
+                cursor.ProtocolEpoch != owner.ProtocolEpoch || !Supports(owner) ||
                 SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, owner.ContractId, ct) != owner ||
                 !SqlKpCopyUndoSql.IsSystemSchemaEligible(conn, tx, ct)) throw Changed();
-            var order = DisplayedOrder(snapshot);
-            var rows = snapshot.NativePositionOrders!.Where(p => p.Value.SystemId == source).OrderBy(p => p.Key).ToArray();
-            if (rows.Length > SqlKpCopySourceSnapshot.MaxPositions ||
-                rows.Any(p => p.Value.Order is null || p.Value.StageSource is not null || p.Value.Outside == true) ||
-                !rows.Select(p => (p.Key, p.Value.ParentId)).SequenceEqual(snapshot.Rows
-                    .Where(r => !r.IsSystem && r.SystemId == source).OrderBy(r => r.Id)
-                    .Select(r => (r.Id, r.ParentPositionId)))) throw Changed();
-            var positions = rows.Select(p => new Position(p.Key, p.Value.ParentId, p.Value.Order!.Value)).ToArray();
-            if (!IsDirectPositionGraph(positions)) throw Changed();
-            RequireOriginalOrder(order, source);
-            RequireOrder(conn, tx, owner.ContractId, order, ct);
-            return new Basis(owner, source, Array.AsReadOnly(order), Array.AsReadOnly(positions),
-                ReadNative(conn, tx, owner, source, order.Single(e => e.Id == source).ParentId, positions, ct));
+            RequireOrder(conn, tx, owner.ContractId, shown.Order, ct);
+            return new Basis(owner, shown.Source, shown.Order, shown.Positions,
+                ReadNative(conn, tx, owner, shown.Source, shown.Order.Single(e => e.Id == shown.Source).ParentId, shown.Positions, ct));
         }, token);
 
     internal static SqlSystemCopyCommand Create(string nonce, Basis basis, string name, Guid operation, Guid session) =>

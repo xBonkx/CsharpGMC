@@ -36,7 +36,8 @@ public partial class EstimateView
         var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out var rules, token,
             transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers,
             includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
-            includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind));
+            includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),
+            openingSummary: true);
         if (document is null || document.Id != contract)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // The display projection is now complete and immutable. Edit witnesses below are

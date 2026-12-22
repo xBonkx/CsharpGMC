@@ -38,7 +38,7 @@ public partial class EstimateView
     }
 
     private Task SubmitScopedGroupedPriceAsync(SqlWritePreparedCommand prepared, EditableEstimateRow row,
-        IReadOnlyList<long> ids, string field, string input, Func<bool>? ownerBeforeAdmission)
+        IReadOnlyList<long> ids, string field, string input, Func<bool>? ownerBeforeAdmission, decimal? groupAmount = null)
     {
         var document = _estimate;
         var metadata = _doc;
@@ -56,10 +56,18 @@ public partial class EstimateView
         Action<PendingCellOutcome>? preview = null;
         return SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input,
             ownerBeforeAdmission: () => (ownerBeforeAdmission?.Invoke() ?? true) && OwnerCurrent() && ScopedIdentityHandoffReady(),
-            cellOutcome: outcome => NotifyPendingCellOutcome(preview, outcome),
+            cellOutcome: outcome =>
+            {
+                NotifyPendingCellOutcome(preview, outcome);
+                if (groupAmount.HasValue && outcome == PendingCellOutcome.Rejected &&
+                    visit == _scopedEstimateVisit && ReferenceEquals(document, _estimate) && EstimateGrid.Items.Contains(row))
+                    row.SetEditAmountPreview(false);
+            },
             displayAccepted: () =>
             {
-                if (OwnerCurrent()) preview = BeginScopedPricePreview(row, field, input);
+                if (!OwnerCurrent()) return;
+                preview = BeginScopedPricePreview(row, field, input);
+                if (groupAmount is decimal amount) row.SetEditAmountPreview(false, amount);
             });
     }
 
@@ -113,6 +121,7 @@ public partial class EstimateView
         var group = _scopedGroupPricePreview;
         _scopedGroupPricePreview = null;
         group?.ClearPricePreview();
+        group?.SetEditAmountPreview(false);
         foreach (var row in _rows) row.ClearPricePreview();
         ClearScopedColorPreviews();
     }

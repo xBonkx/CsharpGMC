@@ -154,14 +154,17 @@ public partial class EstimateView
                     cursor, EnabledKinds: enabled);
             EstimateDocument? document = null;
             ScopedCells? sparseCells = null;
+            Guid? materialNoteReadback = null;
             if (checkCells && sparse is not null && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
-                checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Writes.Select(w => w.Receipt).ToArray()) == true)
+                checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Writes.Select(w => w.Receipt).ToArray(),
+                    singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
+                        ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
             {
-                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids);
+                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback);
                 if (sparseCells is not null)
                     document = EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
                         .GetAwaiter().GetResult();
-                if (document is null) sparseCells = null;
+                if (document is null) { sparseCells = null; materialNoteReadback = null; }
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");
             }
             DocRow? metadata;
@@ -275,7 +278,7 @@ public partial class EstimateView
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (sparseCells is null && cells is not null && planningReceipts.Length != 0)
                 cells = ReadCellOriginals(conn, tx, nonce, new(document, cells, planningReceipts),
-                    cursor.ProtocolEpoch, ct, out _) ?? cells;
+                    cursor.ProtocolEpoch, ct, out _, out _) ?? cells;
             if (sparseCells is null && pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost &&
                 planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)
             {
@@ -361,8 +364,7 @@ public partial class EstimateView
                 catch (Exception ex) when (ex is SqlWriteDependencyException or System.Data.DBConcurrencyException or System.IO.InvalidDataException)
                 { /* a confirmed copy no longer owns the visible result */ }
             }
-            Guid? materialNoteReadback = null;
-            if (pendingReadback is { Command.Adapter: SqlSchema32NoteCommand { IsMaterialNote: true } materialNote } confirmedNote &&
+            if (materialNoteReadback is null && pendingReadback is { Command.Adapter: SqlSchema32NoteCommand { IsMaterialNote: true } materialNote } confirmedNote &&
                 materialNote.Nonce == nonce && materialNote.Intent.ProtocolEpoch == cursor.ProtocolEpoch && cells is not null)
             {
                 try

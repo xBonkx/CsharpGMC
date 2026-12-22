@@ -167,7 +167,8 @@ public static partial class SqlServerCostSummary
         SqlTransaction? transaction = null, int? rehearsalSchema = null,
         Dictionary<long, long>? financialProcurements = null, Totals.ClientCapture? clientCapture = null,
         Dictionary<long, SummarySupplierWitness>? supplierWitnesses = null, bool includeSupplierAbsences = false,
-        SqlServerCostTotals.DisplayMetadataCapture? totalsMetadata = null, bool includeProcurementIdentity = false)
+        SqlServerCostTotals.DisplayMetadataCapture? totalsMetadata = null, bool includeProcurementIdentity = false,
+        bool openingSummary = false)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
@@ -177,11 +178,15 @@ public static partial class SqlServerCostSummary
             supplierWitnesses is not null || financialProcurements is not null || clientCapture is not null ||
             includeProcurementIdentity || totalsMetadata.Value is not null))
             throw new InvalidOperationException("Totals display metadata requires its own capture in an owned Summary Snapshot.");
-        if (supplierWitnesses is not null || totalsMetadata is not null || includeProcurementIdentity)
+        if (openingSummary && (transaction is null || rehearsalSchema != 32 || contractId <= 0 ||
+            clientCapture is not null || totalsMetadata is not null))
+            throw new InvalidOperationException("Combined Summary opening requires an owned display Snapshot.");
+        if (openingSummary || supplierWitnesses is not null || totalsMetadata is not null || includeProcurementIdentity)
             SqlFeedSnapshot.RequireSnapshot(conn, transaction!);
-        using var command = new SqlCommand(supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
+        var batch = supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
             totalsMetadata is not null ? OwnedTotalsSummaryReadBatchSql :
-            financialProcurements is null && !includeProcurementIdentity ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql, conn);
+            financialProcurements is null && !includeProcurementIdentity ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql;
+        using var command = new SqlCommand(openingSummary ? batch + Totals.OwnedContractBatchSql : batch, conn);
         var supplierBudgetExceeded = false;
         // A large set of missing rows must not revoke previously admitted
         // existing-row edits. Budget the opt-in additional evidence separately.
@@ -349,7 +354,7 @@ public static partial class SqlServerCostSummary
         // СМР документа — из проверенного Totals (Contract.stats()["smr"] эталона).
         // The owned Totals batch already has the contract inputs on this reader.
         // Consume them before Close; no second command and no MARS required.
-        if (totalsMetadata is not null)
+        if (totalsMetadata is not null || openingSummary)
         {
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
             Next();
@@ -366,7 +371,7 @@ public static partial class SqlServerCostSummary
         using (StartupTrace.Measure("cost_summary_financial_projection"))
             FinalizePrivateSummaryRows(rows, token);
         token.ThrowIfCancellationRequested();
-        if (totalsMetadata is null && contractId > 0)
+        if (totalsMetadata is null && !openingSummary && contractId > 0)
         {
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
             documentTotals = Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules,

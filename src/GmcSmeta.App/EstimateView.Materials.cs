@@ -461,7 +461,7 @@ public partial class EstimateView
             !cell.Value.Equals(reference.Value) || !cell.FormulaEvidence.Equals(reference.FormulaEvidence)) return false;
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, "materials") && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                !burst.Accepted.Any(item => item.Id == source.Id)
+                CostRowPriceInputReady(burst, cell)
             : ScopedEstimateReady(document);
     }
 
@@ -488,10 +488,11 @@ public partial class EstimateView
             order == _materialsOrderVersion && load == _materialsLoadVersion && GridSelectionScope.IsCurrentRow(grid, row);
         if (!Owns()) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
+        if (!CostRowPriceIntentReady(burst, id, prepared, () => CanComposeMaterialsPricePreview(row, prepared))) return false;
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
             () => editor.Field is ("name" or "unit") ? BeginCostTabIdentityPreview(row, editor.Field, (string?)prepared.Intent.Changes[0].Desired.Value ?? "") :
                 editor.Field == "qty" ? BeginPreparedCostTabQuantityPreview(row, editor.Ids, prepared) :
-                BeginMaterialsPreparedPreview(editor, input, prepared), CaptureCostGridIdleRow(grid, row, () =>
+                BeginMaterialsPreparedPreview(editor, input, prepared, scalarPair: true), CaptureCostGridIdleRow(grid, row, () =>
                     Owns() && ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
                     ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)));
     }
@@ -1024,7 +1025,6 @@ public partial class EstimateView
                 Task<MaterialsPreparedProjection>? early = null;
                 void StartDisplay(CostMaterialsData data)
                 {
-                    if (data.Positions.Count <= openingRows) return;
                     void Post(IReadOnlyList<MaterialsOpeningRow> rows) =>
                         _ = Dispatcher.InvokeAsync(() => OfferMaterialsOpeningViewport(version, rows,
                             () => !previewToken.IsCancellationRequested && !ScopedLoadInvalid() &&
@@ -1381,6 +1381,11 @@ public partial class EstimateView
                 }
                 num++;
             }
+        }
+        if (opening is { Count: > 0 })
+        {
+            token.ThrowIfCancellationRequested();
+            openingViewport!(opening.AsReadOnly());
         }
         return rows;
     }

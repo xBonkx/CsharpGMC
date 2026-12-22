@@ -9,6 +9,46 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlServerCostSummaryProjectionTests
 {
     [Fact]
+    public void SameRowBurstCombinesNativeIndependentPricesWithoutLosingAnEarlierEdit()
+    {
+        var row = new CostSummaryRow(1, 6, "Профиль", "шт", 3m, "", 6m, 12m, 9m, 15m,
+            false, false, false, false, 2m, 4m, 3m, 5m, false, 2m, false, false)
+            { ProcurementIdentityKnown = true };
+        var data = new CostSummaryData([], [row], [], [], 0);
+        static SqlWriteChange Change(string field, object? before, object? after) => new(
+            new(SqlWriteEntity.Position, 1, field), SqlWriteValue.From(before), SqlWriteValue.From(after));
+        IReadOnlyList<SqlWriteChange>[] edits = [
+            [Change("purchase_price", 2d, 1.335d), Change("formula_purchase_price", null, null)],
+            [Change("formula_price", null, null), Change("price", 4d, 2.675d)],
+            [Change("work_cost", 3d, 0d)], [Change("work_sell", 5d, null)]];
+        for (var a = 0; a < edits.Length; a++)
+            for (var b = a + 1; b < edits.Length; b++)
+            {
+                var joint = SqlServerCostSummary.ComposeSummaryPriceInputs(data, 1, [edits[a], edits[b]])![1];
+                var backwards = SqlServerCostSummary.ComposeSummaryPriceInputs(data, 1, [edits[b], edits[a]])![1];
+                Assert.Equal(joint, backwards);
+                Assert.Equal(a == 0 ? 4.00m : 6m, joint.MCost);
+                Assert.Equal(a == 1 || b == 1 ? 8.02m : 12m, joint.MSell);
+                Assert.Equal(a == 2 || b == 2 ? 0m : 9m, joint.WCost);
+                Assert.Equal(b == 3 ? 0m : 15m, joint.WSell);
+                Assert.Equal(b == 3, joint.NowSell);
+                Assert.False(joint.NowCost); // An explicit zero isn't missing.
+            }
+        var all = SqlServerCostSummary.ComposeSummaryPriceInputs(data, 1, edits)![1];
+        Assert.Equal(4m, all.MCost); Assert.Equal(8.02m, all.MSell);
+        Assert.Equal(4.02m, all.TotalMargin);
+        Assert.Equal(6m, row.MCost); Assert.Equal(12m, row.MSell);
+        Assert.Null(SqlServerCostSummary.ComposeSummaryPriceInputs(data, 1, [edits[0], edits[0]]));
+        Assert.Null(SqlServerCostSummary.ComposeSummaryPriceInputs(data, 1, [edits[0], [Change("work_cost", 9d, 0d)]]));
+        Assert.Null(SqlServerCostSummary.ComposeSummaryPriceInputs(data, 1,
+            [edits[2], [Change("price", 4d, 2d), Change("formula_price", "null", null)]]));
+        Assert.Null(SqlServerCostSummary.ComposeSummaryPriceInputs(data with { Rows = [row, row] }, 1, edits));
+        foreach (var opaque in new[] { row with { NativeProcurementId = 7 }, row with { FactPrice = 0m },
+                     row with { ProcurementIdentityKnown = false }, row with { Kids = true } })
+            Assert.Null(SqlServerCostSummary.ComposeSummaryPriceInputs(data with { Rows = [opaque] }, 1, edits));
+    }
+
+    [Fact]
     public void SummaryTextAndSupplierFilterUseExactPreparedImagesWithoutChangingOriginalRows()
     {
         var row = new CostSummaryRow(1, 6, "Профиль", "шт", 1.5m, "Старый", 3.17m, 1.5m, 3m, 6m,

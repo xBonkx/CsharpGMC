@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Domain;
 
@@ -96,6 +97,39 @@ public static class EstimateGroups
             .ToArray();
 
         return new Prepared(rows, groups);
+    }
+
+    // Only the ordinary group's complete prepared price vector can predict its
+    // displayed amount. The old reader sums rounded member amounts, not qty*common price.
+    internal static decimal? PreviewPreparedPriceAmount(EstimateDocument document,
+        IReadOnlyList<long> members, decimal displayed, IReadOnlyList<SqlWriteChange> changes)
+    {
+        if (document.Locked || document.MoneyFromStages || members.Count < 2) return null;
+        var ids = members.ToHashSet();
+        if (ids.Count != members.Count || changes.Any(c => c.Target.Entity != SqlWriteEntity.Position ||
+                !ids.Contains(c.Target.Id) || c.Target.Field is not ("price" or "formula_price"))) return null;
+        var prices = changes.Where(c => c.Target.Field == "price").ToArray();
+        if (prices.Length != ids.Count || prices.Select(c => c.Target.Id).Distinct().Count() != ids.Count) return null;
+        var byId = prices.ToDictionary(c => c.Target.Id);
+        try
+        {
+            decimal before = 0, after = 0;
+            var count = 0;
+            foreach (var row in document.PositionsInOrder)
+            {
+                if (!byId.TryGetValue(row.Id, out var change)) continue;
+                if (row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
+                    change.Expected.Value is not double old || change.Desired.Value is not double next ||
+                    !double.IsFinite(old) || !double.IsFinite(next) || next < 0 ||
+                    Money.FromDouble(old) != row.Price || row.Amount != Money.Amount(row.Qty, row.Price))
+                    return null;
+                before += row.Amount;
+                after += Money.Amount(row.Qty, Money.FromDouble(next));
+                count++;
+            }
+            return count == ids.Count && before == displayed ? after : null;
+        }
+        catch (OverflowException) { return null; }
     }
 
     /// <summary>Build groups before filtering, including all equal positions

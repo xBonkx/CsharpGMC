@@ -88,20 +88,25 @@ internal static class SqlMaterialsSnapshotRead
     /// остаётся один прежний пакет таблицы.
     /// </summary>
     internal static Result Read(SqlConnection conn, SqlTransaction tx, int contractId, CancellationToken token,
-        bool captureProcurementIdentity, bool graphAndMarkup)
+        bool captureProcurementIdentity, bool graphAndMarkup, Action<CostMaterialsData>? displayReady = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (!graphAndMarkup)
-            return new(SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contractId, token, captureProcurementIdentity));
-        using var read = new SqlCommand(DocumentSql + "\n" + SqlLinkedFinancialGraph.BatchSql(PositionsSql, SystemsSql), conn, tx);
+        {
+            var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contractId, token, captureProcurementIdentity);
+            displayReady?.Invoke(data);
+            return new(data);
+        }
+        using var read = new SqlCommand(DocumentSql + "\n" + SystemsSql + "\n" + SqlLinkedFinancialGraph.BatchSql(PositionsSql), conn, tx);
         read.Parameters.Add("@owner", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(read, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(read, token);
-        return Read(r, contractId, captureProcurementIdentity, token);
+        return Read(r, contractId, captureProcurementIdentity, token, displayReady);
     }
 
     /// <summary>Разбор уже выполняющегося пакета приведённой формы; SQL здесь не выполняется.</summary>
-    internal static Result Read(DbDataReader r, int contractId, bool captureProcurementIdentity, CancellationToken token)
+    internal static Result Read(DbDataReader r, int contractId, bool captureProcurementIdentity, CancellationToken token,
+        Action<CostMaterialsData>? displayReady = null)
     {
         var owner = (long)contractId;
         var document = default(DocumentRow);
@@ -120,9 +125,6 @@ internal static class SqlMaterialsSnapshotRead
                 r.IsDBNull(2) ? "" : r.GetString(2),
                 Flag(r, 3),
                 Flag(r, 4) && Flag(r, 5) && Flag(r, 6) && !Flag(r, 7));
-        token.ThrowIfCancellationRequested();
-        if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
-        var graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals));
         token.ThrowIfCancellationRequested();
         if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
         while (r.Read())
@@ -150,6 +152,23 @@ internal static class SqlMaterialsSnapshotRead
             catch (SqlWriteDependencyException) { markupLost = true; }
         }
 
+        // Position order in the graph is native id. The existing display order and
+        // all rows are known before the act/act-line proof, not after it.
+        CostMaterialsData? display = null;
+        CostMaterialsData BuildDisplay()
+        {
+            token.ThrowIfCancellationRequested();
+            var ordered = positions.OrderBy(p => p.SystemOrder).ThenBy(p => p.SystemId).ThenBy(p => p.Order).ThenBy(p => p.Position.Id)
+                .Select(p => p.Position).ToArray();
+            token.ThrowIfCancellationRequested();
+            return new(systems, ordered, document.TransportAmount, document.TransportCost, document.Locked)
+                { TransportNoteJson = document.NoteJson };
+        }
+        if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
+        var graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals,
+            displayReady is null ? null : () => displayReady(display = BuildDisplay())));
+        token.ThrowIfCancellationRequested();
+
         var markup = default(Markup);
         // Прежний допуск: от 1 до MaxOwnedPositions корневых строк, точный состав и дайджест.
         if (document.MarkupOwner && !markupLost && roots.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions)
@@ -168,11 +187,7 @@ internal static class SqlMaterialsSnapshotRead
             }
             catch (SqlWriteDependencyException) { markup = null; }
         }
-        // Тот же порядок, что и ORDER BY sy.[order], sy.id, p.[order], p.id пакета таблицы.
-        var ordered = positions.OrderBy(p => p.SystemOrder).ThenBy(p => p.SystemId).ThenBy(p => p.Order).ThenBy(p => p.Position.Id)
-            .Select(p => p.Position).ToArray();
-        return new(new CostMaterialsData(systems, ordered, document.TransportAmount, document.TransportCost, document.Locked)
-            { TransportNoteJson = document.NoteJson })
+        return new(display ?? BuildDisplay())
         { Markup = markup, Graph = graph, GraphRequested = true };
     }
 }

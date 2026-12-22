@@ -57,7 +57,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         // Таблица, операнды наценки и граф читают позиции одним пакетом; без допуска графа
         // наценка тоже недоступна, поэтому отдельного legacy-чтения не появляется.
         Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,", route);
-        Assert.Contains("graphAndMarkup: financial)", route);
+        Assert.Contains("graphAndMarkup: financial, displayReady: displayReady)", route);
         Assert.Contains("Markup = ReadScopedMaterialsMarkup(common, data, cursor)", route);
         Assert.Contains("Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)", route);
         Assert.DoesNotContain("SqlMaterialMarkupOriginal.ReadCurrent(", route);
@@ -294,7 +294,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         var route = Source("EstimateView.Materials.cs");
         var begin = route[route.IndexOf("_scopedMaterialsEditor = new(", StringComparison.Ordinal)..
             route.IndexOf("if (!MaterialsCellReady", StringComparison.Ordinal)];
-        Assert.Contains("_materialsFeedVisit, _materialsData!);", begin);
+        Assert.Contains("_materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor)", begin);
         var submit = route[route.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal)..
             route.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit(", StringComparison.Ordinal)];
         var guard = submit.IndexOf("editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||", StringComparison.Ordinal);

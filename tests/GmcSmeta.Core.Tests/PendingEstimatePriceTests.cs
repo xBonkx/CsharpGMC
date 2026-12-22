@@ -143,7 +143,7 @@ public sealed class PendingEstimatePriceTests
             .Split("private async Task SubmitFinancialSummaryMarkupInputAsync(", StringSplitOptions.None)[0];
         Assert.Contains("row.IsGroup && field == \"work_price\"", price);
         Assert.Contains("if (!groupWork)", price);
-        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent);", price);
+        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount);", price);
         var queue = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
         var admitted = queue.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);", StringComparison.Ordinal);
         var show = queue.IndexOf("displayAccepted?.Invoke();", admitted + 1, StringComparison.Ordinal);

@@ -40,6 +40,22 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsDirectMaterialsSalePrice => directMaterialsPrice && Field == SqlPositionNumericField.SalePrice;
     internal bool HasDisplayedGroup => displayGroup is not null;
 
+    // Ordinary literal prices have a field-specific native postimage (including
+    // their own logical formula key). The physical JSON lock remains unchanged.
+    internal bool IsIndependentLiteralPrice =>
+        (directMaterialsPrice || RequiresOwnedSummaryWorkJournalProof) && !HasMaterialFactMarkupDependency &&
+        MaterialPlan is null && Changes(0).Formula is not { Expected.Value: not null } and not { Desired.Value: not null };
+
+    internal bool CanComposeLiteralPriceWith(SqlPurchasePriceKeyCommand other) =>
+        IsIndependentLiteralPrice && other.IsIndependentLiteralPrice &&
+        Field != other.Field && FixtureNonce == other.FixtureNonce && Intent.ClientSessionId == other.Intent.ClientSessionId &&
+        Intent.OperationId != other.Intent.OperationId && SqlPlainPositionRead.SameIdentity(originals[0].Identity, other.originals[0].Identity) &&
+        !WritesDependency(Intent, other.Intent) && !WritesDependency(other.Intent, Intent);
+
+    private static bool WritesDependency(SqlWriteIntent first, SqlWriteIntent second) =>
+        first.Changes.Any(write => second.Changes.Any(c => c.Target == write.Target) ||
+            second.Expectations.Any(read => read.Target == write.Target));
+
     // A published Materials group is usable for history only when its visible membership
     // is still the exact group captured with the originals; a new or removed member
     // must not be silently excluded from the next inverse.

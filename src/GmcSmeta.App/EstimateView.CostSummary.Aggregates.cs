@@ -17,7 +17,7 @@ public partial class EstimateView
                 row.NoCost, row.NoPrice, row.NowCost, row.NowSell);
         return amounts;
     }
-    private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null);
+    private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null, SummaryRow? PriceOwner = null, IReadOnlyList<SqlWriteChange>? Inputs = null);
     // Each admitted burst member owns its own entry; a rejected/late reply may only remove that entry.
     private readonly Dictionary<Guid, SummaryMoneyDraft> _summaryMoneyDrafts = new();
     private readonly GridSearchRequestSlot _summaryMoneyRequest = new();
@@ -122,12 +122,53 @@ public partial class EstimateView
         _summaryDraftShown = null;
     }
 
+    // Scalar labels are independent, but their monetary/group image must describe
+    // the same accepted commands. Keep it detached from the editable row and from SQL.
+    private readonly Dictionary<SummaryRow, IReadOnlyDictionary<long, CostSummaryRow>> _summaryCombinedPrices =
+        new(ReferenceEqualityComparer.Instance);
+
+    private bool CanComposeSummaryBurstPrice(SummaryRow row, SqlWritePreparedCommand next)
+    {
+        if (_scopedCellBurst is not { CostTabOwner: not null } burst || _costSummaryData is not { } data ||
+            !ReferenceEquals(_summaryAggregateBaseline?.AmountSnapshot.Data, data) || row.MemberIds is not [var id] ||
+            row.PositionId != id || row.Kind != "pos" || row.IsTransport || row.IsFact || row.HasKids ||
+            row.SupplierGroupKey is not null) return false;
+        var inputs = new List<IReadOnlyList<SqlWriteChange>>();
+        foreach (var item in burst.Accepted.Where(i => i.Id == id))
+        {
+            if (!_summaryMoneyDrafts.TryGetValue(item.Command.Intent.OperationId, out var draft) ||
+                !draft.Complete || !ReferenceEquals(row, draft.PriceOwner) || draft.Inputs is null) return false;
+            inputs.Add(draft.Inputs);
+        }
+        inputs.Add(next.Intent.Changes);
+        return SqlServerCostSummary.ComposeSummaryPriceInputs(data, id, inputs) is not null;
+    }
+
+    private void UpdateSummaryCombinedPrice(SummaryRow owner, CostSummaryData data)
+    {
+        var drafts = _summaryMoneyDrafts.Values.Where(d => ReferenceEquals(owner, d.PriceOwner)).ToArray();
+        var id = owner.PositionId;
+        CostSummaryRow? native;
+        if (drafts.Length > 1 && drafts.All(d => d.Complete && d.Inputs is not null) &&
+            SqlServerCostSummary.ComposeSummaryPriceInputs(data, id, drafts.Select(d => d.Inputs!)) is { } joint)
+        {
+            _summaryCombinedPrices[owner] = joint;
+            native = joint[id];
+        }
+        else
+        {
+            _summaryCombinedPrices.Remove(owner);
+            native = drafts is [var one] ? one.Rows.GetValueOrDefault(id) : null;
+        }
+        owner.SetBurstPriceMoney(native is null ? null : SummaryRowFromRec(ToRec(native), SummaryMissingSelected(), owner.IsOdd, owner.IsIndented));
+    }
+
     private Action<PendingCellOutcome>? WithSummaryAggregate(Action<PendingCellOutcome>? cell,
-        SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, CostSummaryRow>? rows)
+        SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, CostSummaryRow>? rows, SummaryRow? priceOwner = null)
     {
         rows ??= new Dictionary<long, CostSummaryRow>();
         var complete = SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes, rows, out var fixedDocument);
-        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument));
+        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: priceOwner is null ? null : prepared.Intent.Changes));
     }
 
     private Action<PendingCellOutcome>? WithSummaryText(Action<PendingCellOutcome>? cell, SqlWritePreparedCommand prepared)
@@ -143,6 +184,7 @@ public partial class EstimateView
         if (_summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data, _costSummaryData)) return cell;
         var id = prepared.Intent.OperationId;
         if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline) })) return cell;
+        if (draft.PriceOwner is { } priceOwner) UpdateSummaryCombinedPrice(priceOwner, baseline.AmountSnapshot.Data);
         RefreshSummaryMoneyDrafts(baseline);
         return outcome =>
         {
@@ -152,7 +194,10 @@ public partial class EstimateView
                 // Publication/revoke drops the whole batch. Unknown commit stays provisional; never replay.
                 if (outcome == PendingCellOutcome.Rejected && _summaryMoneyDrafts.Remove(id) &&
                     ReferenceEquals(baseline, _summaryAggregateBaseline))
+                {
+                    if (draft.PriceOwner is { } owner) UpdateSummaryCombinedPrice(owner, baseline.AmountSnapshot.Data);
                     RefreshSummaryMoneyDrafts(baseline, discardPrevious: true);
+                }
                 else ScheduleSummaryDeferredFrame();
             }
         };
@@ -174,8 +219,11 @@ public partial class EstimateView
         _summaryRetryFrame = null;
         _summaryDraftShown = null;
         _summaryMoneyRequest.Cancel();
+        var owners = _summaryMoneyDrafts.Values.Select(d => d.PriceOwner).OfType<SummaryRow>().ToArray();
         _summaryMoneyDrafts.Clear();
+        _summaryCombinedPrices.Clear();
         _summaryAggregateBaseline = null;
+        foreach (var owner in owners) owner.SetBurstPriceMoney(null);
         _summaryConfirmedOrder = null;
         _summaryPreFilterSelection = null;
         ClearSummaryAggregateLabels();
@@ -224,9 +272,11 @@ public partial class EstimateView
             }
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
+            var rowImages = drafts.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner))
+                .Select(d => d.Rows).Concat(_summaryCombinedPrices.Values).ToArray();
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups, bool SameMembers)>(() =>
             {
-                var next = SqlServerCostSummary.OverlaySummaryMoney(data, drafts.Select(d => d.Rows), options.MissingMask,
+                var next = SqlServerCostSummary.OverlaySummaryMoney(data, rowImages, options.MissingMask,
                     out var sameMembers, token);
                 if (next is null) return default;
                 var projected = PrepareSummaryProjection(next, options, token, cache);

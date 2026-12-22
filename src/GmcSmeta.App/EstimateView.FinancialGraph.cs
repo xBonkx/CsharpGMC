@@ -97,6 +97,8 @@ public partial class EstimateView
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
         var groupWork = ordinaryGroup || row.IsGroup && field == "work_price";
+        var groupDisplayedAmount = row.Source.Amount;
+        decimal? groupAmount = null;
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
@@ -133,7 +135,12 @@ public partial class EstimateView
             {
                 var inputs = ids.ToDictionary(id => id, _ => input);
                 if (ordinaryGroup)
-                    return PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true);
+                {
+                    var groupedCommand = PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true);
+                    if (field == "price" && document is not null)
+                        groupAmount = EstimateGroups.PreviewPreparedPriceAmount(document, ids, groupDisplayedAmount, groupedCommand.Intent.Changes);
+                    return groupedCommand;
+                }
                 var command = field == "qty"
                     ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis!.Original, ids.Single(), input, Guid.NewGuid(), session)
                     : SqlFinancialGraphCommand.CreateCells(basis!.Original, field, inputs, Guid.NewGuid(), session);
@@ -143,7 +150,7 @@ public partial class EstimateView
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные или редактор изменились во время подготовки. Ввод сохранён для восстановления.");
             if (groupWork)
-                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent);
+                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount);
             else
                 await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent, pricePreview);
         }

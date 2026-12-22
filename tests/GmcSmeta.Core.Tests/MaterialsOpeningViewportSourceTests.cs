@@ -30,13 +30,14 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("HideMaterialsOpeningViewport(version);", load[publish..]);
         var feed = App("EstimateView.ScopedMaterialsFeed.cs");
         var data = feed.IndexOf("var data = common.Data;", StringComparison.Ordinal);
-        var ready = feed.IndexOf("displayReady?.Invoke(data);", StringComparison.Ordinal);
+        var ready = feed.IndexOf("graphAndMarkup: financial, displayReady: displayReady", StringComparison.Ordinal);
         var proof = feed.IndexOf("ReadScopedMaterialsCells(conn, tx", StringComparison.Ordinal);
-        Assert.True(data >= 0 && ready > data && proof > ready);
+        Assert.True(ready >= 0 && data > ready && proof > data);
         Assert.Contains("opening.Count == openingRows", route);
         Assert.Contains("visible: position.IsExpanded", route);
         Assert.Contains("OpeningViewportRowBudget(grid.ActualHeight", route);
-        Assert.Contains("if (data.Positions.Count <= openingRows) return;", route);
+        Assert.DoesNotContain("if (data.Positions.Count <= openingRows) return;", route);
+        Assert.Contains("if (opening is { Count: > 0 })", route);
 
         var layer = App("EstimateView.Materials.OpeningViewport.cs");
         Assert.Contains("if (_materialsLoading) { ShowPrewarmedMaterialsOpening(); return; }", load);

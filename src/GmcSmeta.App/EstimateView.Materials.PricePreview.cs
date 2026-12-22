@@ -16,7 +16,30 @@ public partial class EstimateView
             _displayCell == cell ? _salePreview?.Text ?? original : original;
         private MaterialsRow? _markupDisplay;
         private bool _moneyChanged;
-        private MaterialsRow? VisibleMoney => _salePreview?.Text is not null ? _markupDisplay : null;
+        private MaterialsRow? VisibleMoney => _scalarMoney ?? (_salePreview?.Text is not null ? _markupDisplay : null);
+        private readonly record struct ScalarSlot(PendingCellDisplay State, MaterialsRow Money);
+        private Dictionary<MaterialDisplayCell, ScalarSlot>? _scalarSlots;
+        private MaterialsRow? _scalarMoney;
+
+        private void UpdateScalarMoney()
+        {
+            _moneyChanged = true;
+            _scalarMoney = null;
+            if (_scalarSlots?.Count == 1) _scalarMoney = _scalarSlots.Values.First().Money;
+            else if (_scalarSlots?.Count == 2 &&
+                MaterialMoneyBatch.Join(PositionId, _scalarSlots[MaterialDisplayCell.Sale].Money.PreparedMoneyBatch!,
+                    _scalarSlots[MaterialDisplayCell.Cost].Money.PreparedMoneyBatch!) is {} joined)
+                _scalarMoney = MaterialsPositionRow(joined, Num);
+        }
+
+        internal PendingCellDisplay.Edit BeginScalarPrice(string text, MaterialDisplayCell cell, MaterialsRow money)
+        {
+            var state = new PendingCellDisplay();
+            var token = state.Begin(text);
+            (_scalarSlots ??= [])[cell] = new(state, money);
+            UpdateScalarMoney();
+            return token;
+        }
         public string PendingAmountText => AggregateMoney?.AmountText ?? VisibleMoney?.AmountText ?? AmountText;
         public string PendingPurchaseAmount => AggregateMoney?.CostSumText ?? VisibleMoney?.CostSumText ?? CostSumText;
         public string PendingMarginText => AggregateMoney?.MarginText ?? VisibleMoney?.MarginText ?? MarginText;
@@ -32,14 +55,18 @@ public partial class EstimateView
         public bool PendingCostMissing => VisibleMoney?.CostMissing ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
             ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing);
         public string PendingCostTooltip => VisibleMoney?.CostTooltip ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is not null ? "" : CostTooltip);
-        public string PendingSaleStatus => _salePreview?.Status ?? "";
+        public string PendingSaleStatus => _scalarSlots is { Count: > 0 } slots
+            ? (slots.Values.Any(s => s.State.Status == "Исход неизвестен") ? "Исход неизвестен"
+                : slots.Values.Any(s => s.State.Status == "Сохраняется") ? "Сохраняется" : slots.Values.First().State.Status)
+            : _salePreview?.Status ?? "";
         public string PendingSaleMarker => PendingSaleStatus switch
         {
             "" => "",
             "Исход неизвестен" => "?",
             _ => "…"
         };
-        public string PriceTooltip => _displayCell == MaterialDisplayCell.Sale ? PendingSaleStatus : "";
+        public string PriceTooltip => _scalarSlots?.TryGetValue(MaterialDisplayCell.Sale, out var slot) == true
+            ? slot.State.Status : _displayCell == MaterialDisplayCell.Sale ? _salePreview?.Status ?? "" : "";
 
         internal PendingCellDisplay.Edit BeginSalePreview(string text, MaterialDisplayCell cell, MaterialsRow? markup = null)
         {
@@ -52,6 +79,15 @@ public partial class EstimateView
 
         internal void CompleteSalePreview(PendingCellDisplay.Edit edit, PendingCellOutcome outcome)
         {
+            if (_scalarSlots is { Count: > 0 } slots)
+            {
+                foreach (var (cell, slot) in slots)
+                    if (slot.State.Complete(edit, outcome))
+                    {
+                        if (outcome == PendingCellOutcome.Rejected) slots.Remove(cell);
+                        UpdateScalarMoney(); NotifySalePreview(); return;
+                    }
+            }
             if (_salePreview?.Complete(edit, outcome) != true) return;
             if (outcome == PendingCellOutcome.Rejected) { _moneyChanged |= _markupDisplay is not null; _markupDisplay = null; }
             NotifySalePreview();
@@ -82,7 +118,7 @@ public partial class EstimateView
                     _moneyChanged = false;
                     Raise(nameof(PendingAmountText)); Raise(nameof(PendingPurchaseAmount)); Raise(nameof(PendingMarginText)); Raise(nameof(PendingMarginNegative));
                     Raise(nameof(PendingMarkupText)); Raise(nameof(PendingMarkupWarn)); Raise(nameof(MarkupTooltip));
-                    Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); Raise(nameof(PendingSaleText)); Raise(nameof(PendingFactText));
+                    Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); Raise(nameof(PendingSaleText)); Raise(nameof(PendingFactText)); Raise(nameof(PriceTooltip));
                 }
                 var displaced = _displacedCell;
                 _displacedCell = null;
@@ -104,7 +140,7 @@ public partial class EstimateView
         internal long SettledAfter { get; set; } = long.MaxValue;
     }
 
-    private readonly Dictionary<MaterialsRow, MaterialsSalePreview> _materialsSalePreviews = new();
+    private readonly Dictionary<(MaterialsRow Row, MaterialDisplayCell? Scalar), MaterialsSalePreview> _materialsSalePreviews = new();
     private long _materialsSalePreviewClock;
 
     private Action<PendingCellOutcome>? BeginMaterialsSalePreview(ScopedMaterialsEditor editor, string input)
@@ -211,12 +247,39 @@ public partial class EstimateView
             fact ? MaterialDisplayCell.Fact : cost ? MaterialDisplayCell.Cost : MaterialDisplayCell.Sale);
     }
 
+    private static bool IsMaterialsLiteralPairCommand(SqlWritePreparedCommand cmd, long id, string field) =>
+        field is ("price" or "purchase_price") && cmd.Adapter is SqlPurchasePriceKeyCommand { IsIndependentLiteralPrice: true } number &&
+        SqlPositionNumericPolicy.Column(number.Field) == field && cmd.Intent.Changes.All(c => c.Target.Id == id);
+
+    // Check both the admitted witness and the mounted row before reserving a second lane. A generic
+    // pending input, a different visit, an invalid cross-field margin or a retired snapshot must wait.
+    private bool CanComposeMaterialsPricePreview(MaterialsRow row, SqlWritePreparedCommand next)
+    {
+        if (next.Adapter is not SqlPurchasePriceKeyCommand number || row.Source is not {} source ||
+            row.HasChildren || _materialsData is null || _materialsSalePreviews.ContainsKey((row, null))) return false;
+        var field = SqlPositionNumericPolicy.Column(number.Field);
+        var cell = field == "price" ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
+        var other = cell == MaterialDisplayCell.Sale ? MaterialDisplayCell.Cost : MaterialDisplayCell.Sale;
+        if (!IsMaterialsLiteralPairCommand(next, source.Id, field) || _materialsSalePreviews.ContainsKey((row, cell)) ||
+            !_materialsSalePreviews.TryGetValue((row, other), out var active) || active.Batch?.Scalar != other ||
+            active.Visit != _materialsFeedVisit || !ReferenceEquals(active.Snapshot, _materialsData) ||
+            PreparedMaterialMoneyRow(row, [source.Id], next, field)?.PreparedMoneyBatch is not {} incoming) return false;
+        incoming.Scalar = cell;
+        if (MaterialMoneyBatch.Join(source.Id, active.Batch!, incoming) is not {} joined) return false;
+        try { _ = MaterialsPositionRow(joined, row.Num); return true; }
+        catch (OverflowException) { return false; }
+    }
+
     private Action<PendingCellOutcome>? BeginMaterialsPreparedPreview(ScopedMaterialsEditor editor, string input,
-        SqlWritePreparedCommand prepared)
+        SqlWritePreparedCommand prepared, bool scalarPair = false)
     {
         if (editor.Field is "price" or "purchase_price" && PreparedMaterialMoneyRow(editor.Row, editor.Ids, prepared, editor.Field) is { } display)
         {
             var sale = editor.Field == "price";
+            if (scalarPair && display.PreparedMoneyBatch is {} batch && editor.Row.Source is
+                { ParentId: null, NativeProcurementId: null, Fact: null, Work: false, IsAreaSummary: false } scalarSource &&
+                !editor.Row.HasChildren && IsMaterialsLiteralPairCommand(prepared, scalarSource.Id, editor.Field))
+                batch.Scalar = sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
             return BeginMaterialsCellDisplay(editor, sale ? display.PriceText : display.CostText,
                 sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost, display);
         }
@@ -265,28 +328,30 @@ public partial class EstimateView
         MaterialPaintOwner owner, MaterialsRow? markup = null)
     {
         if (!owner.Current(this)) return null;
-        var token = row.BeginSalePreview(text, cell, markup);
-        var wasFinancial = _materialsSalePreviews.TryGetValue(row, out var previous) && previous.Financial;
+        var scalar = markup?.PreparedMoneyBatch?.Scalar;
+        var key = (row, scalar);
+        var token = scalar is not null ? row.BeginScalarPrice(text, cell, markup!) : row.BeginSalePreview(text, cell, markup);
+        var wasFinancial = _materialsSalePreviews.TryGetValue(key, out var previous) && previous.Financial;
         var preview = new MaterialsSalePreview(token, owner.Visit) { Snapshot = owner.Snapshot, Batch = markup?.PreparedMoneyBatch,
             Financial = cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or MaterialDisplayCell.Fact or MaterialDisplayCell.Markup };
-        _materialsSalePreviews[row] = preview;
+        _materialsSalePreviews[key] = preview;
         if (wasFinancial || preview.Financial) QueueMaterialsAggregate();
         row.NotifySalePreview();
         // PropertyChanged may retire this grid or start a newer token.
-        if (!_materialsSalePreviews.TryGetValue(row, out var shown) || !ReferenceEquals(shown, preview))
+        if (!_materialsSalePreviews.TryGetValue(key, out var shown) || !ReferenceEquals(shown, preview))
             return null;
         if (!owner.Current(this))
         {
-            _materialsSalePreviews.Remove(row);
+            _materialsSalePreviews.Remove(key);
             row.CompleteSalePreview(token, PendingCellOutcome.Rejected);
             return null;
         }
         return outcome =>
         {
             if (!owner.SameVisit(this) ||
-                !_materialsSalePreviews.TryGetValue(row, out var current) || !ReferenceEquals(current, preview))
+                !_materialsSalePreviews.TryGetValue(key, out var current) || !ReferenceEquals(current, preview))
                 return;
-            if (outcome == PendingCellOutcome.Rejected) _materialsSalePreviews.Remove(row);
+            if (outcome == PendingCellOutcome.Rejected) _materialsSalePreviews.Remove(key);
             else preview.SettledAfter = ++_materialsSalePreviewClock;
             row.CompleteSalePreview(token, outcome);
             if (outcome == PendingCellOutcome.Rejected && preview.Financial) QueueMaterialsAggregate();
@@ -511,12 +576,12 @@ public partial class EstimateView
         if (_materialsAggregatePainted || _materialsSalePreviews.Count != 0) QueueMaterialsAggregate();
         if (readback == 0 || _scopedUnresolved is not null || _scopedWritePending ||
             Volatile.Read(ref _pendingWrites) != 0) return;
-        foreach (var (row, preview) in _materialsSalePreviews.ToArray())
+        foreach (var (key, preview) in _materialsSalePreviews.ToArray())
             if (preview.Visit == _materialsFeedVisit && preview.SettledAfter <= readback &&
-                _materialsSalePreviews.TryGetValue(row, out var current) && ReferenceEquals(current, preview))
+                _materialsSalePreviews.TryGetValue(key, out var current) && ReferenceEquals(current, preview))
             {
-                _materialsSalePreviews.Remove(row);
-                row.CompleteSalePreview(preview.Token, PendingCellOutcome.Rejected);
+                _materialsSalePreviews.Remove(key);
+                key.Row.CompleteSalePreview(preview.Token, PendingCellOutcome.Rejected);
             }
     }
 
@@ -526,7 +591,7 @@ public partial class EstimateView
         if (_materialsSalePreviews.Count == 0) return;
         var entries = _materialsSalePreviews.ToArray();
         _materialsSalePreviews.Clear();
-        foreach (var (row, preview) in entries)
-            row.CompleteSalePreview(preview.Token, PendingCellOutcome.Rejected);
+        foreach (var (key, preview) in entries)
+            key.Row.CompleteSalePreview(preview.Token, PendingCellOutcome.Rejected);
     }
 }

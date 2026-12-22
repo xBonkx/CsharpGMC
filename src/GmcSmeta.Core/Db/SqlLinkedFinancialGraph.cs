@@ -85,9 +85,10 @@ internal static partial class SqlLinkedFinancialGraph
     /// columns among them (id first, plain statement order), or is null when the caller takes
     /// only the rows and no graph. <see cref="PositionRow"/> receives every position row.
     /// </summary>
-    internal sealed class SharedBatch(Action<DbDataReader>? positionRow, int[]? positionCellOrdinals)
+    internal sealed class SharedBatch(Action<DbDataReader>? positionRow, int[]? positionCellOrdinals, Action? positionsReady = null)
     {
         internal Action<DbDataReader>? PositionRow { get; } = positionRow;
+        internal Action? PositionsReady { get; } = positionsReady;
         internal int[]? PositionCellOrdinals { get; } = positionCellOrdinals;
     }
 
@@ -144,6 +145,7 @@ internal static partial class SqlLinkedFinancialGraph
                     lost = true;
                 }
             }
+            if (entity == SqlWriteEntity.Position) shared?.PositionsReady?.Invoke();
             if (entity != Entities[^1] && !reader.NextResult()) throw new InvalidDataException("Неполный финансовый граф.");
         }
         if (!capture || lost || !cells.ContainsKey(new(SqlWriteEntity.Contract, ownerId, "object_id"))) return null;

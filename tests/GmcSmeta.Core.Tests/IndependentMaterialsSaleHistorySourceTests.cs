@@ -96,6 +96,46 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
+    [InlineData(SqlPositionNumericField.PurchasePrice, SqlPositionNumericField.SalePrice)]
+    [InlineData(SqlPositionNumericField.WorkCost, SqlPositionNumericField.WorkSell)]
+    [InlineData(SqlPositionNumericField.WorkCost, SqlPositionNumericField.SalePrice)]
+    [InlineData(SqlPositionNumericField.PurchasePrice, SqlPositionNumericField.WorkSell)]
+    public void SameRootLiteralPricesHaveIndependentNativeReceiptsAndOwnInverse(SqlPositionNumericField left, SqlPositionNumericField right)
+    {
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
+        var root = OrdinaryRoot(epoch, 10);
+        SqlPurchasePriceKeyCommand Price(SqlPositionNumericField f, SqlNoteWriteBaseline? row = null, Guid? owner = null)
+        {
+            var cell = new SqlScopedNumericCell(row ?? root, f, SqlWriteValue.From(12d), SqlWriteValue.From(null));
+            return f is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice
+                ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, cell, Guid.NewGuid(), owner ?? session, "27")
+                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, cell, Guid.NewGuid(), owner ?? session, "27", requireInEstimate: true);
+        }
+        var a = Price(left); var b = Price(right);
+        Assert.True(a.CanComposeLiteralPriceWith(b)); Assert.True(b.CanComposeLiteralPriceWith(a));
+        Assert.False(a.CanComposeLiteralPriceWith(Price(left)));
+        Assert.False(a.CanComposeLiteralPriceWith(Price(right, OrdinaryRoot(epoch, 11))));
+        Assert.False(a.CanComposeLiteralPriceWith(Price(right, owner: Guid.NewGuid())));
+        var sale = new SqlScopedNumericCell(root, SqlPositionNumericField.SalePrice, SqlWriteValue.From(12d), SqlWriteValue.From(null));
+        var fact = new SqlProcurementFieldOriginal(root, 3, SqlProcurementField.FactCost, SqlWriteValue.From(0d), null);
+        Assert.False(SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, sale, Guid.NewGuid(), session, "27", fact).IsIndependentLiteralPrice);
+        Assert.False(SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, sale, Guid.NewGuid(), session, "=3*9").IsIndependentLiteralPrice);
+        var plan = new SqlScopedNumericCell(root, SqlPositionNumericField.PurchasePrice, SqlWriteValue.From(12d), SqlWriteValue.From(null));
+        Assert.False(SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce, sale, plan, Guid.NewGuid(), session, 15m).CanComposeLiteralPriceWith(Price(SqlPositionNumericField.PurchasePrice)));
+        var images = new Dictionary<(long,string), SqlScopedNumericCell>();
+        foreach (var cmd in new[] {a,b}) images[(10, SqlPositionNumericPolicy.Column(cmd.Field))] =
+            new(root, cmd.Field, SqlWriteValue.From(27d), SqlWriteValue.From(null));
+        static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand cmd) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent, cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        Assert.True(a.MatchesOwnedReadback(Confirm(a).Receipt!, images)); Assert.True(b.MatchesOwnedReadback(Confirm(b).Receipt!, images));
+        var undoB = b.CreateInverse(session, Confirm(b), Guid.NewGuid());
+        images[(10, SqlPositionNumericPolicy.Column(right))] = new(root, right, SqlWriteValue.From(12d), SqlWriteValue.From(null));
+        Assert.True(undoB.MatchesOwnedReadback(Confirm(undoB).Receipt!, images));
+        Assert.True(a.MatchesOwnedReadback(Confirm(a).Receipt!, images)); Assert.False(b.MatchesOwnedReadback(Confirm(b).Receipt!, images));
+        Assert.Throws<InvalidOperationException>(() => a.CreateInverse(session, new(SqlWriteExecutionState.Unconfirmed), Guid.NewGuid()));
+    }
+
+    [Theory]
     [InlineData(33, SqlPositionNumericField.SalePrice)]
     [InlineData(33, SqlPositionNumericField.PurchasePrice)]
     [InlineData(2500, SqlPositionNumericField.SalePrice)]

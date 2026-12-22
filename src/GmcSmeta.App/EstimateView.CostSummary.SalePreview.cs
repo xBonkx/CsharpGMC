@@ -132,69 +132,71 @@ public partial class EstimateView
     {
         // Keep transient labels out of record equality, the clipboard, and
         // raw editor bindings. A display row is not a monetary data source.
-        private static readonly ConditionalWeakTable<SummaryRow, PendingCellDisplay> SalePreviews = new();
-        private static readonly ConditionalWeakTable<SummaryRow, PreviewField> PreviewFields = new();
-        private sealed class PreviewField { internal string Key = "m_uprice"; internal string? Markup; internal bool? Marked; internal Lazy<SummaryRow?>? Money; }
-        private string PreviewText(string field, string fallback) =>
-            PreviewFields.TryGetValue(this, out var key) && key.Key == field && SalePreviews.TryGetValue(this, out var slot)
-                ? slot.Text ?? fallback : fallback;
+        private static readonly ConditionalWeakTable<SummaryRow, PriceSlots> SalePreviews = new();
+        private sealed class PriceSlots : Dictionary<string, PreviewField>
+        {
+            internal SummaryRow? Burst;
+        }
+        private sealed record PreviewField(PendingCellDisplay Display, string? Markup, bool? Marked, Lazy<SummaryRow?>? Money);
+        private PriceSlots? Prices => SalePreviews.TryGetValue(this, out var fields) ? fields : null;
+        private string PreviewText(string field, string fallback) => Prices?.GetValueOrDefault(field)?.Display.Text ?? fallback;
         internal decimal? MarkupUnitCost { get; init; }
-        public string PreviewMarkupText => PreviewFields.TryGetValue(this, out var key) && key.Markup is { } markup &&
-            SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null ? markup : MarkupText;
+        public string PreviewMarkupText => Prices?.Burst?.MarkupText ??
+            Prices?.Values.FirstOrDefault(k => k.Markup is not null)?.Markup ?? MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
-        public SummaryMoneySource ShownMoney => new(SummaryAggregateLabels.TryGetValue(this, out var group) ? group :
+        public SummaryMoneySource ShownMoney => new(Prices?.Burst is { } joint ? joint :
+            SummaryAggregateLabels.TryGetValue(this, out var group) ? group :
             QuantityPreviews.TryGetValue(this, out var qty) && qty.Current is { } edit &&
             SummaryQuantityMoney.TryGetValue(edit, out var amounts) ? amounts.Value ?? this :
-            PreviewFields.TryGetValue(this, out var key) && SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null
-                ? key.Money?.Value ?? this : this);
+            Prices?.Values.FirstOrDefault(k => k.Money is not null)?.Money?.Value ?? this);
         public string PreviewTotalCostText => PreviewText("t_cost", ShownMoney.Value.TotalCostText);
         public string PreviewTotalSellText => PreviewText("t_sell", ShownMoney.Value.TotalSellText);
-        private bool PreviewUnitMark(string field, bool fallback) =>
-            PreviewFields.TryGetValue(this, out var key) && key.Key == field && key.Marked is bool mark &&
-            SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null ? mark : fallback;
-        public bool PreviewCostMark => PreviewUnitMark("m_ucost", CostMark);
-        public bool PreviewPriceMark => PreviewUnitMark("m_uprice", PriceMark);
-        public bool PreviewWorkCostMark => PreviewUnitMark("w_ucost", WorkCostMark);
-        public bool PreviewWorkSellMark => PreviewUnitMark("w_usell", WorkSellMark);
-        public string PreviewCostText => PreviewText("m_ucost", CostUnitText);
-        public string PreviewWorkCostText => PreviewText("w_ucost", WorkCostText);
-        public string PreviewWorkSellText => PreviewText("w_usell", WorkSellText);
-        public string PreviewSalePriceText => PreviewText("m_uprice", PriceUnitText);
+        private bool PreviewUnitMark(string field, bool fallback) => Prices?.GetValueOrDefault(field)?.Marked ?? fallback;
+        internal void SetBurstPriceMoney(SummaryRow? exact)
+        {
+            if (Prices is not { } fields) return;
+            fields.Burst = exact;
+            foreach (var column in new[] { "m_ucost", "m_uprice", "w_ucost", "w_usell" }) NotifySalePricePreview(column);
+            NotifyMoneyPreview();
+        }
+
+        public bool PreviewCostMark => Prices?.Burst?.CostMark ?? PreviewUnitMark("m_ucost", CostMark);
+        public bool PreviewPriceMark => Prices?.Burst?.PriceMark ?? PreviewUnitMark("m_uprice", PriceMark);
+        public bool PreviewWorkCostMark => Prices?.Burst?.WorkCostMark ?? PreviewUnitMark("w_ucost", WorkCostMark);
+        public bool PreviewWorkSellMark => Prices?.Burst?.WorkSellMark ?? PreviewUnitMark("w_usell", WorkSellMark);
+        public string PreviewCostText => Prices?.Burst?.CostUnitText ?? PreviewText("m_ucost", CostUnitText);
+        public string PreviewWorkCostText => Prices?.Burst?.WorkCostText ?? PreviewText("w_ucost", WorkCostText);
+        public string PreviewWorkSellText => Prices?.Burst?.WorkSellText ?? PreviewText("w_usell", WorkSellText);
+        public string PreviewSalePriceText => Prices?.Burst?.PriceUnitText ?? PreviewText("m_uprice", PriceUnitText);
 
         internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null, bool? marked = null,
             Lazy<SummaryRow?>? money = null)
         {
-            var slot = SalePreviews.GetValue(this, static _ => new PendingCellDisplay());
-            var key = PreviewFields.GetValue(this, static _ => new());
-            var previous = slot.Text is not null ? key.Key : null;
-            var moneyChanged = money is not null || key.Money is not null;
-            key.Money = money;
-            key.Key = field;
-            key.Markup = markup;
-            key.Marked = marked;
+            var fields = SalePreviews.GetValue(this, static _ => new());
+            var previous = fields.GetValueOrDefault(field);
+            var slot = previous?.Display ?? new PendingCellDisplay();
+            fields[field] = new(slot, markup, marked, money);
             var edit = slot.Begin(text);
-            if (previous is not null && previous != field) NotifySalePricePreview(previous);
             NotifySalePricePreview(field);
-            if (moneyChanged) NotifyMoneyPreview();
+            if (money is not null || previous?.Money is not null) NotifyMoneyPreview();
             return outcome =>
             {
                 if (!slot.Complete(edit, outcome) || outcome != PendingCellOutcome.Rejected) return;
-                var hadMoney = key.Money is not null;
-                key.Money = null;
+                fields.Remove(field);
                 NotifySalePricePreview(field);
-                if (hadMoney) NotifyMoneyPreview();
+                if (money is not null) NotifyMoneyPreview();
             };
         }
 
         internal void ClearSalePricePreview()
         {
-            if (SalePreviews.TryGetValue(this, out var slot) && slot.Clear() && PreviewFields.TryGetValue(this, out var key))
-            {
-                var hadMoney = key.Money is not null;
-                key.Money = null;
-                NotifySalePricePreview(key.Key);
-                if (hadMoney) NotifyMoneyPreview();
-            }
+            if (Prices is not { } fields) return;
+            var prior = fields.ToArray();
+            fields.Clear();
+            fields.Burst = null;
+            foreach (var (field, entry) in prior)
+                if (entry.Display.Clear()) NotifySalePricePreview(field);
+            NotifyMoneyPreview();
         }
 
         private void NotifyMoneyPreview()

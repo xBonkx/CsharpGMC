@@ -42,6 +42,18 @@ internal static class UiResponseChecks
         ks.CompleteQuantityPreview(refused, PendingCellOutcome.Rejected);
         Require(ks.DisplayAmount == "40,01", "Rejected clear lost the confirmed amount");
         var summary = new EstimateView.SummaryRow { PriceUnitText = "1", CostUnitText = "2", WorkCostText = "3", WorkSellText = "4" };
+        var cost = summary.BeginSalePricePreview("3,01", "m_ucost");
+        var customer = summary.BeginSalePricePreview("4,21", "m_uprice");
+        summary.SetBurstPriceMoney(new() { CostUnitText = "3,01", PriceUnitText = "4,21", TotalSellText = "12,63" });
+        customer(PendingCellOutcome.Uncertain);
+        Require(summary.PreviewCostText == "3,01" && summary.PreviewSalePriceText == "4,21" &&
+            summary.PreviewTotalSellText == "12,63" && summary.PriceUnitText == "1",
+            "A second price or unknown receipt must not overwrite the first pending cell or original.");
+        summary.SetBurstPriceMoney(null);
+        cost(PendingCellOutcome.Rejected);
+        Require(summary.PreviewCostText == "2" && summary.PreviewSalePriceText == "4,21",
+            "Rejecting the purchase must preserve the customer's independently pending price.");
+        customer(PendingCellOutcome.Rejected);
         var reject = summary.BeginSalePricePreview("99", "w_ucost");
         Require(summary.PreviewWorkCostText == "99" && summary.PreviewSalePriceText == "1" && summary.WorkCostText == "3", "SMR cost preview targeted another cell");
         reject(PendingCellOutcome.Rejected);
@@ -78,6 +90,7 @@ internal static class UiResponseChecks
         CheckPreparedSummaryGroupDisplay();
         CheckMaterialsBulkMarkup();
         CheckMaterialsGroupAndTiles();
+        CheckMaterialsIndependentPrices();
         CheckMaterialsSupplierTree();
         CheckFilteredSummaryClearAndTransport();
         CheckPreparedSummaryDependentAmounts();
@@ -194,6 +207,43 @@ internal static class UiResponseChecks
         Require(row.PendingSupplier == "Ввод ?", "Unknown supplier request lost its ambiguity.");
         row.CompleteSalePreview(edit, PendingCellOutcome.Rejected);
         Require(row.PendingSupplier == "Старый", "Rejected free-form supplier did not restore the previous name.");
+    }
+
+    private static void CheckMaterialsIndependentPrices()
+    {
+        var p = new CostMaterialsPosition(9, 2, null, "A", "м", 2m, 5m, 3m, null, "", "", "", false);
+        var row = new EstimateView.MaterialsRow { PositionId = p.Id, PriceText = "5,00", CostText = "3,00", Source = p };
+        var data = new CostMaterialsData([(2, "S", false, null)], [p], 0m, null, false);
+        var totals = MaterialsTileTotals.CountBySystem(data.Positions);
+        var sale = Cell("price", 5, 8, EstimateView.MaterialDisplayCell.Sale);
+        var cost = Cell("purchase_price", 3, 2.5, EstimateView.MaterialDisplayCell.Cost);
+        EstimateView.MaterialsRow Cell(string field, double expected, double desired, EstimateView.MaterialDisplayCell cell)
+        {
+            var change = new SqlWriteChange(new(SqlWriteEntity.Position, p.Id, field), SqlWriteValue.From(expected), SqlWriteValue.From(desired));
+            var rendered = EstimateView.ProjectMaterialsMoney([change], field, new Dictionary<long, CostMaterialsPosition> { [p.Id] = p }, [row])[row];
+            rendered.PreparedMoneyBatch!.Scalar = cell;
+            return rendered;
+        }
+        var a = row.BeginScalarPrice(sale.PriceText, EstimateView.MaterialDisplayCell.Sale, sale);
+        var b = row.BeginScalarPrice(cost.CostText, EstimateView.MaterialDisplayCell.Cost, cost);
+        Require(row.PendingSaleText == "8,00" && row.PendingCostText == "2,50" && row.PendingAmountText == "16,00" &&
+            row.PendingMarginText == "11,00" && row.PendingPurchaseAmount == "5,00", "A later purchase input lost the pending sale or used the old margin.");
+        var posted = EstimateView.ProjectMaterialsAggregate(data, "kp", [], [cost.PreparedMoneyBatch!, sale.PreparedMoneyBatch!], totals, null, default);
+        Require(posted?.Tiles.Cost == 5m && posted.Tiles.Rev == 16m && p.Price == 5m && p.Plan == 3m,
+            "Reverse-order scalar contributions double-counted one shared root or changed the source.");
+        row.CompleteSalePreview(b, PendingCellOutcome.Uncertain);
+        row.CompleteSalePreview(a, PendingCellOutcome.Rejected);
+        Require(row.PendingSaleText == "5,00" && row.PendingCostText == "2,50" && row.PendingMarginText == "5,00" &&
+            row.PendingSaleStatus == "Исход неизвестен", "Rejecting the sale cleared or incorrectly confirmed a different, uncertain purchase.");
+        var another = row.BeginScalarPrice(sale.PriceText, EstimateView.MaterialDisplayCell.Sale, sale);
+        row.CompleteSalePreview(a, PendingCellOutcome.Rejected);
+        row.CompleteSalePreview(b, PendingCellOutcome.Rejected);
+        Require(row.PendingSaleText == "8,00" && row.PendingCostText == "3,00" && row.PendingMarginText == "10,00",
+            "A displaced old token or a purchase rejection removed the newer sale.");
+        row.CompleteSalePreview(another, PendingCellOutcome.Rejected);
+        Require(row.PendingSaleText == row.PriceText && row.PendingCostText == row.CostText &&
+            EstimateView.ProjectMaterialsAggregate(data, "kp", [], [sale.PreparedMoneyBatch!, sale.PreparedMoneyBatch!], totals, null, default) is null,
+            "Identical write columns must not compose.");
     }
 
     private static void CheckMaterialsGroupAndTiles()

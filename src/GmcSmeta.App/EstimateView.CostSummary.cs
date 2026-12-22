@@ -1201,7 +1201,7 @@ public partial class EstimateView
             !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, "summary") && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                !burst.Accepted.Any(item => item.Id == id)
+                CostRowPriceInputReady(burst, source)
             : ScopedEstimateReady(document);
     }
 
@@ -1233,6 +1233,7 @@ public partial class EstimateView
             CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
+        if (!CostRowPriceIntentReady(burst, id, prepared, () => CanComposeSummaryBurstPrice(edit.Row, prepared))) return false;
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
             () => field is ("name" or "unit") ? WithSummaryText(BeginCostTabIdentityPreview(edit.Row, field, (string?)prepared.Intent.Changes[0].Desired.Value ?? ""), prepared) :
                 field == "qty" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) :
@@ -1255,7 +1256,7 @@ public partial class EstimateView
             if (BeginSummaryDisplay(edit, edit.Field, text, money) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
-            return WithSummaryAggregate(first.Cells[0], prepared, money);
+            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row);
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
         var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: SummaryMoneyForDisplay(edit.Row, money));
@@ -1265,7 +1266,7 @@ public partial class EstimateView
             return null;
         }
         token.Cells.Add(complete);
-        return WithSummaryAggregate(complete, prepared, money);
+        return WithSummaryAggregate(complete, prepared, money, edit.Row);
     }
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)

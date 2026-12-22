@@ -39,10 +39,8 @@ public partial class EstimateView
         // графа наценка недоступна так же, как прежде, и остаётся один пакет таблицы.
         var common = SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,
             captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind),
-            graphAndMarkup: financial);
+            graphAndMarkup: financial, displayReady: displayReady);
         var data = common.Data;
-        // The display rows are complete. Remaining reads only consume them to prove write eligibility.
-        displayReady?.Invoke(data);
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages); }

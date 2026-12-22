@@ -89,6 +89,8 @@ public partial class EstimateView
             return null;
         if (_scopedConfirmedReadback is { } single && single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
             _scopedCellReadbacks.Count == 0 && (single.Command.Adapter is SqlPurchasePriceKeyCommand ||
+                single.Command.Adapter is SqlSchema32NoteCommand { IsSingleMaterialNote: true } material &&
+                material.Nonce == _scopedReadNonce && material.Intent.ClientSessionId == _scopedSession ||
                 single.Command.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } note &&
                 note.Intent.Changes[0].Target.Field == "note"))
             return new(document, cells, [(single.Command.Adapter, single.Receipt)]);
@@ -103,9 +105,23 @@ public partial class EstimateView
     }
 
     private ScopedCells? ReadCellOriginals(SqlConnection conn, SqlTransaction tx, string nonce,
-        CellReadback basis, Guid epoch, CancellationToken token, out HashSet<long> ids)
+        CellReadback basis, Guid epoch, CancellationToken token, out HashSet<long> ids, out Guid? materialNoteReadback)
     {
         ids = [];
+        materialNoteReadback = null;
+        if (basis.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true } note, var own)])
+        {
+            if (note.Nonce != nonce || note.Intent.ProtocolEpoch != epoch || note.Intent.ClientSessionId != _scopedSession ||
+                own.Changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } target }]) return null;
+            var exact = ReadScopedCellsForIds(conn, tx, nonce, _contractId, [], SqlPositionFeedFields.Note, token,
+                expectedEpoch: epoch, includeCostNote: true, materialNoteIds: [target.Id]);
+            if (exact is null || !note.MatchesSingleMaterialNoteReadback(own, exact.AdditionalText)) return null;
+            // cost_note is not a displayed estimate column. Update only an already published
+            // original, and return separate readback evidence; do not grant any new writer.
+            ids.Add(target.Id);
+            materialNoteReadback = own.OperationId;
+            return basis.Cells with { AdditionalText = Overlay(basis.Cells.AdditionalText, exact.AdditionalText) };
+        }
         var fields = (SqlPositionFeedFields)0;
         // The estimate does not normally project Summary planning prices. Only
         // its existing direct one-root journal route can add this confirmed key.
@@ -205,6 +221,27 @@ public partial class EstimateView
             _inlineStagesOn ? _inlineStagesData : null);
         return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, prepared,
             () => BeginScopedPricePreview(row, field, input));
+    }
+
+    // Before opening the next editor only its frozen source is known. Before
+    // reserving its FIFO slot, validate both actual intents and the joined display.
+    private static bool CostRowPriceInputReady(ScopedCellBurst burst, SqlScopedNumericCell source) =>
+        burst.Accepted.All(a => a.Id != source.PositionId || a.PricePreview is not null &&
+            source.Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or
+                SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && source.FormulaEvidence.Value is null &&
+            a.Command.Adapter is SqlPurchasePriceKeyCommand { IsIndependentLiteralPrice: true } prior && prior.Field != source.Field);
+
+    private static bool CostRowPriceIntentReady(ScopedCellBurst burst, long id, SqlWritePreparedCommand next, Func<bool> canPaint)
+    {
+        var sameRow = false;
+        foreach (var a in burst.Accepted)
+        {
+            if (a.Id != id) continue;
+            sameRow = true;
+            if (a.PricePreview is null || a.Command.Adapter is not SqlPurchasePriceKeyCommand prior ||
+                next.Adapter is not SqlPurchasePriceKeyCommand price || !prior.CanComposeLiteralPriceWith(price)) return false;
+        }
+        return !sameRow || canPaint();
     }
 
     private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,

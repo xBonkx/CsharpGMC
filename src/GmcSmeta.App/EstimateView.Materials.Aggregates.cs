@@ -8,7 +8,22 @@ public partial class EstimateView
     // One immutable postimage per admitted operation, shared by every row painted for that command.
     // These records never enter the feed cursor, the editable rows, export or the SQL writer.
     internal sealed record MaterialMoneyBatch(IReadOnlyDictionary<long, CostMaterialsPosition> Before,
-        IReadOnlyDictionary<long, CostMaterialsPosition> After);
+        IReadOnlyDictionary<long, CostMaterialsPosition> After)
+    {
+        internal MaterialDisplayCell? Scalar { get; set; }
+        // Only two independently admitted, literal prices on the same immutable ordinary row may compose.
+        internal static CostMaterialsPosition? Join(long id, MaterialMoneyBatch a, MaterialMoneyBatch b)
+        {
+            if (a.Scalar == MaterialDisplayCell.Cost) (a,b) = (b,a);
+            if (a.Scalar != MaterialDisplayCell.Sale || b.Scalar != MaterialDisplayCell.Cost ||
+                a.After.Count != 1 || b.After.Count != 1 ||
+                !a.Before.TryGetValue(id, out var source) || source is not { ParentId: null, Fact: null, NativeProcurementId: null, Work: false, IsAreaSummary: false } ||
+                !ReferenceEquals(source, b.Before.GetValueOrDefault(id)) ||
+                !a.After.TryGetValue(id, out var sale) || !b.After.TryGetValue(id, out var cost) ||
+                sale != (source with { Price = sale.Price }) || cost != (source with { Plan = cost.Plan })) return null;
+            return sale with { Plan = cost.Plan };
+        }
+    }
     public sealed partial class MaterialsRow
     {
         internal MaterialMoneyBatch? PreparedMoneyBatch { get; set; }
@@ -32,13 +47,20 @@ public partial class EstimateView
         CancellationToken token)
     {
         var before = new Dictionary<long, CostMaterialsPosition>(); var after = new Dictionary<long, CostMaterialsPosition>();
+        var single = new Dictionary<long, MaterialMoneyBatch>();
         foreach (var draft in drafts)
             foreach (var (id, value) in draft.After)
             {
                 token.ThrowIfCancellationRequested();
-                // Different operations on one unresolved position cannot be ordered by a view.
-                if (!draft.Before.TryGetValue(id, out var original) || !before.TryAdd(id, original) || value.Id != id) return null;
-                after.Add(id, value);
+                if (!draft.Before.TryGetValue(id, out var original) || value.Id != id) return null;
+                if (before.TryAdd(id, original))
+                {
+                    if (draft.Scalar is not null) single.Add(id, draft);
+                    after.Add(id, value);
+                }
+                else if (single.Remove(id, out var first) && MaterialMoneyBatch.Join(id, first, draft) is {} joined)
+                    after[id] = joined;
+                else return null;
             }
         var matched = 0; var exact = true;
         var positions = CostRowPreview.MapSelected(data.Positions, after.Keys.ToHashSet(), static p => p.Id, p =>

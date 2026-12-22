@@ -91,7 +91,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("var financial = !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind);",feed);
         Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,",feed);
         Assert.Contains("captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)",feed);
-        Assert.Contains("graphAndMarkup: financial)",feed);
+        Assert.Contains("graphAndMarkup: financial, displayReady: displayReady)",feed);
         Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,",feed);
         Assert.Contains("token), checkpoint.HistoryLost",feed);
         Assert.Contains("Markup = ReadScopedMaterialsMarkup(common, data, cursor)",feed);
@@ -100,8 +100,8 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)",common);
         Assert.Contains("if (!graphAndMarkup)",common);
         Assert.Contains("MaterialsDataInSnapshot(conn, tx, contractId, token, captureProcurementIdentity)",common);
-        Assert.Contains("new SqlCommand(DocumentSql + \"\\n\" + SqlLinkedFinancialGraph.BatchSql(PositionsSql, SystemsSql), conn, tx)",common);
-        Assert.Contains("graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals));",common);
+        Assert.Contains("new SqlCommand(DocumentSql + \"\\n\" + SystemsSql + \"\\n\" + SqlLinkedFinancialGraph.BatchSql(PositionsSql), conn, tx)",common);
+        Assert.Contains("graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals,",common);
         Assert.Contains("new SqlMaterialMarkupOriginal.OperandReader(owner)",common);
         Assert.Contains("SqlMaterialMarkupOriginal.Membership(roots, out var digest)",common);
         Assert.Contains("SqlServerCostSummary.ReadMaterialsPosition(row, PositionOrdinals, captureProcurementIdentity)",common);
@@ -113,8 +113,10 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("!ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||",branch);
         Assert.Contains("HasGridEdit(MaterialsGrid)",branch);
         Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,",branch);
-        Assert.Contains("pricePreviewReadback, prewarm);",branch);
-        Assert.Contains("_scopedReadNonce != nonce || visit != _materialsFeedVisit",branch);
+        Assert.Contains("pricePreviewReadback, prewarm, identityReadback);",branch);
+        Assert.Contains("_scopedReadNonce != nonce ||",branch);
+        Assert.Contains("!MaterialsLoadVisitMatches(visit, _materialsFeedVisit, prewarm,",branch);
+        Assert.Contains("_visibleEstimateMode == \"materials\" && MaterialsPanel.IsVisible) ||",branch);
         Assert.Contains("owner is not { IsPartial: false }",branch);
         Assert.Contains("if (_scopedReadNonce is not null) return;",branch);
         Assert.Contains("_scopedEstimatePollCancellation?.Cancel();",code[load..scoped]);

@@ -25,6 +25,32 @@ public sealed class IndependentMaterialsSingleNoteHistorySourceTests
         Assert.Contains("CaptureMaterialsScalarHistoryOwner(undo, previous", feed);
         Assert.Contains("visit == _materialsFeedVisit && load == _materialsLoadVersion", feed);
     }
+    [Fact]
+    public void ParentEstimateCanReuseOnlyTheSingleOwnMaterialNoteInThisCompleteWindow()
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var basis=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,11,1,7);
+        var target=new SqlWriteTarget(SqlWriteEntity.Position,42,"cost_note");
+        SqlWriteReceipt Make(params SqlWriteTarget[] keys)
+        {
+            var intent=new SqlWriteIntent(Guid.NewGuid(),session,SqlSchema32NoteCommand.CommandKind,
+                keys.Select(k=>new SqlWriteChange(k,SqlWriteValue.From(null),SqlWriteValue.From("пометка"))),protocolEpoch:epoch);
+            return new(intent,intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+        }
+        var own=Make(target);
+        SqlWriteNotification Event(SqlWriteReceipt r)=>new(r.OperationId,r.ClientSessionId,epoch,r.RequestFingerprint,
+            11,r.Changes.Select(c=>c.Target).ToArray());
+        var page=new SqlWriteFeedPage(end,[Event(own)]);
+        Assert.True(page.ProvesCellWrites(basis,[own],singleMaterialNote:true));
+        Assert.False(page.ProvesCellWrites(basis,[own])); // ordinary estimate writes do not acquire a new field
+        Assert.False(page.ProvesCellWrites(basis,[Make(target)],singleMaterialNote:true)); // other operation
+        Assert.False(new SqlWriteFeedPage(end,[Event(own),Event(Make(target))]).ProvesCellWrites(basis,[own],true));
+        Assert.False(new SqlWriteFeedPage(end,[Event(own)],reason:"retention").ProvesCellWrites(basis,[own],true));
+        Assert.False(new SqlWriteFeedPage(end,[Event(own)],more:true).ProvesCellWrites(basis,[own],true));
+        var grouped=Make(target,new(SqlWriteEntity.Position,43,"cost_note"));
+        Assert.False(new SqlWriteFeedPage(end,[Event(grouped)]).ProvesCellWrites(basis,[grouped],true));
+    }
+
     [Theory]
     [InlineData(null, "записано")]
     [InlineData("", "записано")]

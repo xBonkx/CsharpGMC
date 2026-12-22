@@ -89,16 +89,15 @@ public sealed class SqlMaterialsSnapshotReadTests
         (GraphPositionColumns, positions.Select(GraphPosition).ToArray()), (GraphActColumns, []),
         (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []));
 
-    // The batch of SqlMaterialsSnapshotRead: document row, the seven graph result sets with
-    // the extended positions statement, then the table systems.
+    // First the displayed document and its sections, then the seven graph result sets.
     private static ScriptedReader Batch(Pos[] positions, object?[] document, long[]? contracts = null) => ScriptedReader.Of(
         (DocumentColumns, [document]),
+        (TableSystemColumns, Sections.Where(s => s.Contract == Owner).OrderBy(s => s.Order).ThenBy(s => s.Id)
+            .Select(s => (object?[])[s.Id, s.Name, s.Parent]).ToArray()),
         (GraphContractColumns, (contracts ?? [Owner, StageContract]).Select(GraphContract).ToArray()),
         (GraphSystemColumns, Sections.Select(s => (object?[])[s.Id, s.Name, s.Contract, null, null]).ToArray()),
         (MaterialsPositionColumns, positions.Select(MaterialsPosition).ToArray()),
-        (GraphActColumns, []), (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []),
-        (TableSystemColumns, Sections.Where(s => s.Contract == Owner).OrderBy(s => s.Order).ThenBy(s => s.Id)
-            .Select(s => (object?[])[s.Id, s.Name, s.Parent]).ToArray()));
+        (GraphActColumns, []), (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []));
 
     private static SqlMaterialsSnapshotRead.Result Read(Pos[]? positions = null, object?[]? document = null,
         bool captureProcurementIdentity = true) =>
@@ -262,11 +261,31 @@ public sealed class SqlMaterialsSnapshotReadTests
     }
 
     [Fact]
+    public void DisplayIsCompleteBeforeFirstActProofAndIsNotBuiltAgain()
+    {
+        using var reader = Batch(Positions, Document());
+        var calls = 0;
+        CostMaterialsData? early = null;
+        var result = SqlMaterialsSnapshotRead.Read(reader, (int)Owner, true, default, display =>
+        {
+            Assert.Equal("epoch", reader.GetName(0)); // still on positions, before Acts/ActLines
+            Assert.Equal(TableOrder, display.Positions.Select(p => p.Id));
+            Assert.Equal(Sections.Count(s => s.Contract == Owner), display.Systems.Count);
+            calls++; early = display;
+        });
+        Assert.Equal(1, calls);
+        Assert.Same(early, result.Data);
+        Assert.NotNull(result.Graph);
+        Assert.NotNull(result.Markup);
+    }
+
+    [Fact]
     public void MissingOwnerWithholdsTheGraphAndLeavesTheReaderOnTheLastGraphSet()
     {
         var reader = Batch(Positions, Document(), [StageContract]);
-        // The document row is consumed by the caller before the graph result sets.
+        // Both displayed result sets precede the graph; it leaves the reader on tags.
         Assert.True(reader.Read());
+        Assert.True(reader.NextResult());
         Assert.True(reader.NextResult());
         var rows = 0;
 
@@ -275,8 +294,8 @@ public sealed class SqlMaterialsSnapshotReadTests
 
         Assert.Null(graph);
         Assert.Equal(Positions.Length, rows);
-        Assert.True(reader.NextResult());
-        Assert.Equal("id", reader.GetName(0));
+        Assert.Equal("key", reader.GetName(1));
+        Assert.False(reader.NextResult());
     }
 
     [Fact]

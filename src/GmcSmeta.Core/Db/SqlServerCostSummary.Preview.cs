@@ -137,6 +137,31 @@ public static partial class SqlServerCostSummary
         return found;
     }
 
+    // Two accepted commands can share a row, never a native field. Compute once
+    // from their exact inputs, not by adding already-rounded monetary postimages.
+    internal static IReadOnlyDictionary<long, CostSummaryRow>? ComposeSummaryPriceInputs(CostSummaryData data, long id,
+        IEnumerable<IReadOnlyList<SqlWriteChange>> operations)
+    {
+        if (!CostRowPreview.TryGetUniqueById(data.Rows, id, PreviewRowId, out var original) ||
+            original is not { ProcurementIdentityKnown: true, NativeProcurementId: null, FactPrice: null, Fact: false, Kids: false })
+            return null;
+        var inputs = new List<SqlWriteChange>(8);
+        var fields = new HashSet<string>();
+        foreach (var op in operations)
+        {
+            if (op.Count is < 1 or > 2 || op.Any(c => c.Target.Entity != SqlWriteEntity.Position || c.Target.Id != id)) return null;
+            var scalar = op.FirstOrDefault(c => c.Target.Field is "price" or "purchase_price" or "work_cost" or "work_sell");
+            if (scalar is null || !fields.Add(scalar.Target.Field)) return null;
+            var keyed = scalar.Target.Field is "price" or "purchase_price";
+            if (keyed ? op.Count != 2 || !op.Any(c => c.Target.Field == "formula_" + scalar.Target.Field &&
+                    c.Expected.Value is null && c.Desired.Value is null) : op.Count != 1) return null;
+            inputs.Add(scalar);
+        }
+        if (fields.Count < 2) return null;
+        var rows = PreparedMoneyRows(data with { Rows = [original] }, [id], inputs);
+        return rows.ContainsKey(id) ? rows : null;
+    }
+
     // Only the prepared native value decides membership, never what was typed in the editor.
     internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummaryTextRows(CostSummaryData data,
         IReadOnlyList<SqlWriteChange> changes)

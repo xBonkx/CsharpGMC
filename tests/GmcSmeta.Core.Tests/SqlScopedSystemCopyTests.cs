@@ -1,10 +1,49 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Entry = GmcSmeta.Core.Db.SqlSectionOrderOriginal.Entry;
 
 namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlScopedSystemCopyTests
 {
+    [Fact]
+    public void LocalCopyLayoutRejectsMissingForeignOrStagedMembersBeforeShowingRows()
+    {
+        EstimateRow Row(int id, bool header, int? parent = null) =>
+            new(header ? RowKind.System : RowKind.Position,0,0,id,parent.HasValue,"","x","",1,2,2,null,false,"")
+                { SystemId = 7, ParentPositionId = parent };
+        var rows = new[] { Row(0,true), Row(10,false), Row(12,false,10) };
+        Dictionary<int,(int,int?,int?,long?,bool?)> native = new()
+            { [10]=(7,null,0,null,false), [12]=(7,10,1,null,false) };
+        var snapshot = new EstimateDocument(33,"","","","","",0,false,false,"",1,2,rows,rows[1..],
+            new(33,"","",0,0,0,0,0,0,2)) { NativeSectionOrders = new Dictionary<int,int?>{[7]=0},
+                NativeSectionSources = new Dictionary<int,long?>{[7]=null}, NativePositionOrders=native };
+        var shown = SqlSystemCopyCommand.CaptureDisplayed(snapshot,7);
+        Assert.Equal(7, shown.Source);
+        Assert.Equal(new SqlSystemCopyCommand.Position[]{new(10,null,0),new(12,10,1)}, shown.Positions);
+        foreach (var edge in new (int,int?,int?,long?,bool?)[]{(7,99,1,null,false),(8,10,1,null,false),
+                     (7,10,null,null,false),(7,10,1,1,false),(7,10,1,null,true)})
+        {
+            native[12] = edge;
+            Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.CaptureDisplayed(snapshot,7));
+        }
+        // Already captured layout is detached even if a different snapshot is subsequently published.
+        Assert.Equal(new SqlSystemCopyCommand.Position(12,10,1), shown.Positions[1]);
+    }
+
+    [Fact]
+    public void CopyDraftPrecedesSqlPreparationButRemovalKeepsItsExactOwnerThroughAdmission()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.ScopedSystemCopy.cs");
+        var paint = route.IndexOf("try { display.Begin();",StringComparison.Ordinal);
+        Assert.True(paint > route.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal) &&
+            paint < route.IndexOf("await SqlSystemCopyCommand.CaptureAsync(",StringComparison.Ordinal));
+        Assert.Contains("NotifyPendingCellOutcome(settle, outcome)",route);
+        Assert.Contains("next.DisplayedRemoval(snapshot)",route);
+        Assert.Contains("displayAccepted: HideOwnCopy, cellOutcome: RestoreOwnCopy",route);
+        Assert.Contains("GridRowSequence.SameReferences(shown, kept)",route);
+    }
+
     [Fact]
     public void UndoProvesIncomingLinksWithNativeLeadingIndexesWithoutChangingDatabasePermissions()
     {

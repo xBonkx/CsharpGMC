@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -44,6 +45,22 @@ public sealed class EstimateGroupTests
         Assert.DoesNotContain(groups.SelectMany(g => g.Members), x => x.OutOfKp);
         Assert.Equal(8, source.Length);
         Assert.Equal(300m, source[1].Price);
+    }
+
+    [Fact]
+    public void CompletePreparedGroupPriceUsesRoundedMemberAmountsNotRoundedGroupQuantity()
+    {
+        EstimateRow[] rows = [Pos(1, 101, 1, "x", "шт", 0.5m, 2m), Pos(2, 102, 2, "x", "шт", 0.5m, 2m)];
+        var doc = new EstimateDocument(1, "", "", "", "", "", 22m, false, false, "", 2, rows.Length, rows, rows,
+            new ContractTotals(1, "kp", "", 22m, 2m, 0m, 2m, 2m, 0m, rows.Length));
+        var changes = rows.Select(r => new SqlWriteChange(new(SqlWriteEntity.Position, r.Id, "price"),
+            SqlWriteValue.From((double)r.Price), SqlWriteValue.From(2.00999951d))).ToArray();
+        long[] members = [101, 102];
+        Assert.Equal(2.02m, EstimateGroups.PreviewPreparedPriceAmount(doc, members, 2m, changes));
+        Assert.Null(EstimateGroups.PreviewPreparedPriceAmount(doc, members, 2m, changes[..1]));
+        Assert.Null(EstimateGroups.PreviewPreparedPriceAmount(doc, members, 3m, changes));
+        Assert.Null(EstimateGroups.PreviewPreparedPriceAmount(doc with { Locked = true }, members, 2m, changes));
+        Assert.Equal(2m, rows.Sum(r => r.Amount));
     }
 
     [Fact]

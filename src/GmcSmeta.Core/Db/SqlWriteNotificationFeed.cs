@@ -77,10 +77,12 @@ public sealed record SqlWriteFeedPage
 
     // Every visible change must belong to this editor's confirmed receipts.
     // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
-    internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts)
+    internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
+        bool singleMaterialNote = false)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count) return false;
+        var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         var pending = new Dictionary<Guid, SqlWriteReceipt>();
         foreach (var receipt in receipts)
             if (!pending.TryAdd(receipt.OperationId, receipt)) return false;
@@ -89,7 +91,8 @@ public sealed record SqlWriteFeedPage
             if (!ContainsNotificationAfter(basis, change) || !pending.Remove(change.OperationId, out var receipt) ||
                 change.ClientSessionId != receipt.ClientSessionId || change.RequestFingerprint != receipt.RequestFingerprint ||
                 change.Targets.Count == 0 || change.Targets.Any(t => t.Entity != SqlWriteEntity.Position ||
-                    t.Field is not ("price" or "qty" or "purchase_price" or "work_price" or "work_cost" or "work_sell" or "note")) ||
+                    t.Field is not ("price" or "qty" or "purchase_price" or "work_price" or "work_cost" or "work_sell" or "note") &&
+                    !(costNote && t.Field == "cost_note")) ||
                 !receipt.Changes.Where(c => !c.Before.Equals(c.After)).Select(c => c.Target).SequenceEqual(change.Targets))
                 return false;
         }
