@@ -87,8 +87,18 @@ public partial class EstimateView
         }
     }
 
-    // Distinct native fields on an unsigned standalone КП can share the FIFO.
-    // Calculated/group values stay serial; even an ACK does not reopen the same field.
+    // Only the second consecutive ordinary client PNR may consume a conditional
+    // baseline. All other repeated/group fields still wait for publication.
+    private ScopedCellInput? FirstPnr(TotalsRow row, string column) =>
+        row.Key == "pnr" && column == "sell" && _scopedTotalsGridOriginal is { } original &&
+        _scopedCellBurst is { Accepted: [var first] } && first.Field == "pnr_amount" &&
+        _totalsPendingDisplay?.Batch is [var visible] && ReferenceEquals(visible.Row,row) && visible.Column == column &&
+        first.Command.Adapter is SqlTotalsArticleCommand command && command.CanPrecedePnr(original,_scopedSession) &&
+        (!first.Completion.IsCompleted || first.Completion.IsCompletedSuccessfully &&
+            first.Completion.Result is { Saved:true,UnknownCommit:false,ScopedResult:{ AlreadyRecorded:false } result } ack &&
+            !ack.RequiresScopedReconciliation(_scopedSession,command.Intent) && SqlWriteReceipt.IsConfirmed(_scopedSession,command.Intent,result))
+            ? first : null;
+
     private bool TotalsArticleBurstField(TotalsRow row, string column) => (column is "cost" or "sell") &&
         _doc is { Kind: "kp", IsStage: false } && !_inlineStagesOn &&
         _estimate is { Locked: false, MoneyFromStages: false } && _scopedTotalsGridOriginal is
@@ -96,7 +106,7 @@ public partial class EstimateView
         PlainTotalsArticle(row, column) is { } article && ScopedArticleAvailable(original, article) &&
         _costTotalsData?.MatchesShownArticle(row.Key, column, original.Value(article)) == true &&
         _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
-        _scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true;
+        (_scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true || FirstPnr(row,column) is not null);
 
     private bool TotalsArticleBurstOpen => _totalsPendingDisplay?.Batch is not null &&
         _scopedCellBurst is { } burst && (burst.Running || _saveAwaitingReadback) &&
@@ -109,8 +119,12 @@ public partial class EstimateView
             _scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
             _estimate is not { } document || TotalsGrid is not { } grid ||
             (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsArticleBurstOpen)) return false;
-        var command = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, transport.Original, Guid.NewGuid(), _scopedSession,
-            new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
+        var previous = FirstPnr(transport.Row,column);
+        var command = previous?.Command.Adapter is SqlTotalsArticleCommand first
+            ? SqlTotalsArticleCommand.FollowingPnr(nonce,transport.Original,first,previous.Completion,Guid.NewGuid(),_scopedSession,value)
+            : SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, transport.Original, Guid.NewGuid(), _scopedSession,
+                new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
+        if (previous is not null && command.Intent.Changes[0].Expected.Equals(command.Intent.Changes[0].Desired)) return true;
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             return false;

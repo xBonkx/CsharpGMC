@@ -23,6 +23,8 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         internal IReadOnlyList<LegalChoice> Legal { get; init; } = [];
         internal IReadOnlyList<LegalBase> Bases { get; init; } = [];
         internal decimal VatForCreate { get; init; } = 22m;
+        internal string? CompanyName { get; init; }
+        internal bool CanCreateFirstMain { get; init; }
         internal Basis ForNewObject() => this with { ObjectId = 0, Name = "", ObjectNative = "", Members = [], Legal = [], Bases = [] };
     }
     internal string FixtureNonce { get; }
@@ -33,6 +35,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
     private readonly LegalBase? dsBase;
     private readonly string fileName;
     private readonly string? newObjectName;
+    private readonly bool firstMain;
     private bool NewObject => newObjectName is not null;
     private const byte ObjectIdentityTag = 1;
     private const int ObjectIdentityPrefix = 1 + sizeof(long);
@@ -124,7 +127,9 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
             choices.Sum(c => (long)c.Block.PositionCount) > SqlWriteGeneratedIds.MaxCount ||
             choices.Sum(c => (long)c.Block.Sections.Count) > 10_000)
             throw new SqlWriteDependencyException("Требуется обычная смета КП в существующем объекте.");
-        RequireCreateShape(choices, SelectLegal(original, choices, out _));
+        firstMain = NewObject && original.CanCreateFirstMain && !string.IsNullOrWhiteSpace(original.CompanyName) &&
+            IsFirstMain(choices, original.CompanyId);
+        if (!firstMain) RequireCreateShape(choices, SelectLegal(original, choices, out _));
         SqlServerExcelImport.ValidateInput(NewObject ? null : original.ObjectId, this.newObjectName ?? "", fileName, choices, default);
         if (this.newObjectName is { } objectName) _ = new UTF8Encoding(false, true).GetByteCount(objectName);
         FixtureNonce = nonce;
@@ -135,7 +140,13 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         (this.choices, var payload) = Freeze(choices);
         SqlServerExcelImport.ValidateInput(NewObject ? null : original.ObjectId, this.newObjectName ?? "", this.fileName, this.choices, default);
         legal = SelectLegal(original, this.choices, out dsBase);
-        RequireCreateShape(this.choices, legal);
+        if (firstMain)
+        {
+            if (!IsFirstMain(this.choices, original.CompanyId))
+                throw new SqlWriteDependencyException("Изменился состав нового договорного пакета Excel.");
+            _ = FirstMainDraft(1, this.newObjectName!, this.choices[0]);
+        }
+        else RequireCreateShape(this.choices, legal);
         // Staged metadata and amounts are independent across sheets. Do not
         // widen owned admission until cross-sheet external act/shipment links
         // can also be excluded after the journal without broad table locks.
@@ -157,6 +168,9 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
             dependencies.Add(new(new(SqlWriteEntity.Object, target.Id, "excel_create_new_object"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(new { Name = NativeText(this.newObjectName),
                     Workbook = workbookFingerprint!.ToUpperInvariant(), original.VatForCreate }))));
+        if (firstMain)
+            dependencies.Add(new(new(SqlWriteEntity.Object, target.Id, "excel_create_first_main"),
+                SqlWriteValue.From(NativeText(original.CompanyName))));
         if (legal is not null)
             dependencies.Add(new(new(SqlWriteEntity.Agreement, legal.Target.Id, "excel_create_legal"),
                 SqlWriteValue.From(legal.Native)));
@@ -209,6 +223,9 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
                 !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
                 throw new SqlWriteDependencyException("Создание сметы Excel не допущено в этой тестовой сессии.");
             var basis = Read(conn, tx, objectId ?? 0, cursor, locked: false, token);
+            if (basis.CompanyId is > 0 && !string.IsNullOrWhiteSpace(basis.CompanyName) &&
+                NewMainAvailable(conn, tx, token))
+                basis = basis with { CanCreateFirstMain = true };
             if (objectId is not long id || !ReviewedLegalShape(conn, tx, token)) return basis;
             var legal = ReadLegal(conn, tx, id, null, locked: false, token);
             return basis with { Legal = legal, Bases = CaptureDsBases(conn, tx, id, legal, token) };
@@ -223,7 +240,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
             "CONVERT(varbinary(max),CONVERT(nvarchar(max),form)) FROM dbo.objects" + hint + "WHERE id=@id AND archived=0;";
         var membership = id == 0 ? "SELECT TOP(0) id,[order],source_file,source_sheet FROM dbo.contracts;" :
             "SELECT TOP(10001) id,[order],source_file,source_sheet FROM dbo.contracts" + hint + "WHERE object_id=@id ORDER BY id;";
-        using var cmd = new SqlCommand(header + "SELECT TOP(1) id,CONVERT(varbinary(32),vat_rate),vat_rate FROM dbo.companies" +
+        using var cmd = new SqlCommand(header + "SELECT TOP(1) id,CONVERT(varbinary(32),vat_rate),vat_rate,name FROM dbo.companies" +
             hint + "ORDER BY [order],id;" + membership, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         using var cancel = SqlReadCancellation.Register(cmd, token);
@@ -237,11 +254,13 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         if (reader.Read() || !reader.NextResult()) throw new InvalidDataException("Неоднозначный объект Excel.");
         long? company = null;
         string? vat = null;
+        string? companyName = null;
         var effectiveVat = 22m;
         if (reader.Read())
         {
             company = SqlInteger.ReadInt64(reader, 0);
             vat = Bytes(1);
+            if (!reader.IsDBNull(3) && reader.GetChars(3, 0, null, 0, 0) <= 255) companyName = reader.GetString(3);
             if (!reader.IsDBNull(2)) effectiveVat = Convert.ToDecimal(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
         }
         if (!reader.NextResult()) throw new InvalidDataException("Нет состава объекта Excel.");
@@ -251,7 +270,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
                 reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
         if (members.Count > 10000 || reader.NextResult())
             throw new SqlWriteDependencyException("Нужен полный состав документов одного объекта Excel.");
-        return new(id, name, objectNative, company, vat, members.AsReadOnly(), cursor) { VatForCreate = effectiveVat };
+        return new(id, name, objectNative, company, vat, members.AsReadOnly(), cursor) { VatForCreate = effectiveVat, CompanyName = companyName };
     }
 
     internal static bool Matches(Basis expected, Basis current, IReadOnlySet<long>? generated = null) =>
@@ -263,8 +282,9 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireExact(intent);
-        if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default) ||
-            !Matches(original, Read(conn, tx, original.ObjectId, original.Cursor, locked: true, default)))
+        var current = Read(conn, tx, original.ObjectId, original.Cursor, locked: true, default);
+        if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default) || !Matches(original, current) ||
+            firstMain && (!NewMainAvailable(conn, tx, default) || current.CompanyName != original.CompanyName))
             throw new SqlWriteDependencyException("Объект, его документы или компания изменились после предпросмотра.");
         if (NewObject) SqlServerExcelImport.RequireOwnedObjectForeignKeys(conn, tx);
     }
@@ -285,9 +305,13 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         }
         var applied = SqlServerExcelImport.ApplyInTransaction(conn, tx, NewObject ? null : original.ObjectId,
             newObjectName ?? "", fileName, choices, default,
-            protectedNewObjectCompany: NewObject ? new(original.CompanyId, original.VatForCreate) : null);
+            protectedNewObjectCompany: NewObject ? new(original.CompanyId, original.VatForCreate, firstMain) : null);
         var change = intent.Changes.Single();
-        var generated = NewObject ? EncodeNewObjectIds(intent, FixtureNonce, applied.ObjectId, applied.ContractIds)
+        if (firstMain != (applied.NewAgreement is not null))
+            throw new SqlWriteDependencyException("Не подтверждён состав нового договора Excel.");
+        var generated = firstMain ? EncodeNewObjectIds(intent, FixtureNonce, applied.ObjectId,
+                [applied.NewAgreement!.Id, applied.ContractIds.Single()], withAgreement: true)
+            : NewObject ? EncodeNewObjectIds(intent, FixtureNonce, applied.ObjectId, applied.ContractIds)
             : SqlWriteGeneratedIds.Encode(intent, FixtureNonce, applied.ContractIds);
         var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
             { GeneratedIdentity = generated };
@@ -298,8 +322,9 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
                 !DsBaseCurrent(conn, tx, applied.ContractIds.Single()) ||
                 !legalMembers!.SequenceEqual(ReadLegalMembers(conn, tx, applied.ContractIds.Single()))))
             throw new SqlWriteDependencyException("Реквизиты или состав юридического договора изменились при импорте Excel.");
-        if (!Matches(original, Read(conn, tx, original.ObjectId, original.Cursor, locked: true, default),
-                NewObject ? null : applied.ContractIds.ToHashSet()) ||
+        var final = Read(conn, tx, original.ObjectId, original.Cursor, locked: true, default);
+        if (!Matches(original, final, NewObject ? null : applied.ContractIds.ToHashSet()) ||
+            firstMain && (!NewMainAvailable(conn, tx, default) || final.CompanyName != original.CompanyName) ||
             SqlWriteGeneratedIds.ReadPayload(conn, tx, intent, generated.Length, default) is not { } stored ||
             !generated.AsSpan().SequenceEqual(stored))
             throw new SqlWriteDependencyException("Изменился исходный состав или квитанция импорта Excel.");
@@ -314,10 +339,21 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, original.Cursor);
             if (cursor.IsPartial) throw new SqlWriteDependencyException("Не подтверждён снимок объекта Excel.");
             var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent,
-                SqlWriteGeneratedIds.PayloadBytes(choices.Length) + (NewObject ? ObjectIdentityPrefix : 0), token);
+                SqlWriteGeneratedIds.PayloadBytes(firstMain ? 2 : choices.Length) + (NewObject ? ObjectIdentityPrefix : 0), token);
             var (objectId, ids) = NewObject
-                ? ReadNewObjectIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, choices.Length)
+                ? ReadNewObjectIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, firstMain ? 2 : choices.Length, withAgreement: firstMain)
                 : (original.ObjectId, ReadContractIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, choices.Length));
+            if (firstMain)
+            {
+                var draft = FirstMainDraft(objectId, newObjectName!, choices[0]);
+                var (agreement, main) = (ids[0], ids[1]);
+                try { SqlEmptyObjectAgreementCreate.VerifyCreated(conn, tx, objectId, agreement, draft, linkedMain: main); }
+                catch (DBConcurrencyException) { return new(objectId, 1, Superseded: true); }
+                if (!ReadDsBases(conn, tx, objectId, main, null, token, lockExactParent: false, requireUnlocked: true).ContainsKey(main))
+                    return new(objectId, 1, Superseded: true);
+                return new(objectId, 1, Superseded: !SqlServerExcelImport.MatchesFirstMainHeader(conn, tx, main,
+                    objectId, agreement, fileName, choices[0], original.VatForCreate));
+            }
             // The protected generated IDs are already confirmed. A later legal
             // rebind/archive may suppress publication, never submit new DML.
             if (legal is not null && !LegalCurrent(conn, tx, locked: false, token))
@@ -385,26 +421,27 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
 
     // Object and contract identities are from different tables. Equal numeric
     // values across those tables are valid; document IDs stay unique.
-    internal static byte[] EncodeNewObjectIds(SqlWriteIntent intent, string nonce, long objectId, IReadOnlyList<long> ids)
+    internal static byte[] EncodeNewObjectIds(SqlWriteIntent intent, string nonce, long objectId, IReadOnlyList<long> ids, bool withAgreement = false)
     {
         if (objectId is <= 0 or > int.MaxValue) throw InvalidNewObjectIds();
-        var contracts = SqlWriteGeneratedIds.Encode(intent, nonce, ids);
+        if (withAgreement && ids.Count != 2) throw InvalidNewObjectIds();
+        var contracts = SqlWriteGeneratedIds.Encode(intent, nonce, ids, independentParent: withAgreement);
         var payload = new byte[ObjectIdentityPrefix + contracts.Length];
-        payload[0] = ObjectIdentityTag;
+        payload[0] = withAgreement ? (byte)2 : ObjectIdentityTag;
         BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(1), objectId);
         contracts.CopyTo(payload, ObjectIdentityPrefix);
         return payload;
     }
 
     internal static (long ObjectId, long[] ContractIds) ReadNewObjectIds(SqlWriteIntent intent, string nonce,
-        byte[]? stored, byte[]? ack, int count)
+        byte[]? stored, byte[]? ack, int count, bool withAgreement = false)
     {
-        if (stored is null || stored.Length != ObjectIdentityPrefix + SqlWriteGeneratedIds.PayloadBytes(count) ||
-            stored[0] != ObjectIdentityTag || (ack is not null && !stored.AsSpan().SequenceEqual(ack)))
+        if (withAgreement && count != 2 || stored is null || stored.Length != ObjectIdentityPrefix + SqlWriteGeneratedIds.PayloadBytes(count) ||
+            stored[0] != (withAgreement ? (byte)2 : ObjectIdentityTag) || (ack is not null && !stored.AsSpan().SequenceEqual(ack)))
             throw InvalidNewObjectIds();
         var objectId = BinaryPrimitives.ReadInt64LittleEndian(stored.AsSpan(1));
         if (objectId is <= 0 or > int.MaxValue) throw InvalidNewObjectIds();
-        return (objectId, SqlWriteGeneratedIds.Decode(stored[ObjectIdentityPrefix..], intent, nonce, count));
+        return (objectId, SqlWriteGeneratedIds.Decode(stored[ObjectIdentityPrefix..], new SqlWriteGeneratedIds.RequestIdentity(intent), nonce, count, independentParent: withAgreement));
     }
 
     private static InvalidDataException InvalidNewObjectIds() =>

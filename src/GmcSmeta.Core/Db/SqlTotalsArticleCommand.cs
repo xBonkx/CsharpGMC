@@ -474,6 +474,22 @@ public sealed partial class SqlTotalsArticleOriginal
             stageGroupAllocated: StageGroupAllocated, stageHasTarget: StageHasTarget);
     }
 
+    // A proposed FIFO predecessor is not a receipt. This conditional baseline
+    // is usable only by the dependent adapter after its direct ACK and journal check.
+    internal SqlTotalsArticleOriginal AfterPendingPnr(SqlWriteChange first)
+    {
+        const SqlTotalsArticle a = SqlTotalsArticle.PnrAmount;
+        if (first.Target != Target(a) || !first.Expected.Equals(Value(a)) || first.Expected.Equals(first.Desired))
+            throw new SqlWriteDependencyException("Изменился исходник первого ввода ПНР.");
+        var next = (SqlWriteValue[])values.Clone();
+        next[(int)a] = first.Desired;
+        return WithValues(next,TransportNote);
+    }
+
+    private SqlTotalsArticleOriginal WithValues(SqlWriteValue[] next, SqlWriteValue? note) =>
+        new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture, note, LegalOwner, LegalHasActs, StageGroup,
+            StageGroupAllocated, StageHasTarget);
+
     internal SqlTotalsArticleOriginal Advance(SqlWriteReceipt receipt)
     {
         var next = (SqlWriteValue[])values.Clone();
@@ -493,8 +509,7 @@ public sealed partial class SqlTotalsArticleOriginal
                 throw new InvalidOperationException("Transport note receipt lost its original.");
             note = noteChange.After;
         }
-        return new(ContractId, ObjectId, ProtocolEpoch, Form, next, Locked, SmrMode, Schema32Fixture, note, LegalOwner, LegalHasActs, StageGroup,
-            StageGroupAllocated, StageHasTarget);
+        return WithValues(next,note);
     }
 }
 
@@ -514,6 +529,41 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     private readonly bool stageTransportPart;
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
+
+    private (SqlTotalsArticleCommand First, Task<ContractCellSaveQueue.Receipt> Completion)? Predecessor { get; init; }
+    internal bool RequiresParentSeriesProof => Predecessor.HasValue;
+    private const string PnrPredecessorField = "pnr_fifo_previous";
+    internal bool CanPrecedePnr(SqlTotalsArticleOriginal displayed, Guid session) =>
+        !RequiresParentSeriesProof && ReferenceEquals(original, displayed) && IsIndependentArticle("pnr_amount") &&
+        Intent.ClientSessionId == session && Intent.Changes is [var change] && !change.Expected.Equals(change.Desired);
+
+    internal static SqlTotalsArticleCommand FollowingPnr(string nonce, SqlTotalsArticleOriginal displayed,
+        SqlTotalsArticleCommand first, Task<ContractCellSaveQueue.Receipt> completion, Guid operation, Guid session, decimal? value)
+    {
+        if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedePnr(displayed,session))
+            throw new SqlWriteDependencyException("Не подтверждён контекст первого ввода ПНР.");
+        var next = displayed.AfterPendingPnr(first.Intent.Changes[0]);
+        var forward = CreateOwnedSchema32(nonce,next,operation,session,new Dictionary<SqlTotalsArticle,decimal?> { [SqlTotalsArticle.PnrAmount]=value });
+        var intent = forward.Intent;
+        var link = new SqlWriteExpectation(new(SqlWriteEntity.Contract,next.ContractId,PnrPredecessorField),
+            SqlWriteValue.From(first.Intent.OperationId.ToString("N") + ":" + first.Intent.RequestFingerprint));
+        return new(next,new(operation,session,intent.Kind,intent.Changes,intent.Expectations.Append(link),protocolEpoch:intent.ProtocolEpoch),nonce)
+            { Predecessor = (first,completion) };
+    }
+
+    internal bool FollowsPnr(SqlTotalsArticleCommand first, SqlWriteReceipt own) =>
+        Predecessor is { } p && ReferenceEquals(first,p.First) && ReferenceEquals(DirectPnrAcknowledgement(),own);
+
+    internal SqlWriteReceipt? DirectPnrAcknowledgement()
+    {
+        if (Predecessor is not { } p || !p.Completion.IsCompletedSuccessfully ||
+            p.Completion.Result is not { Saved:true,UnknownCommit:false,ScopedResult:{ AlreadyRecorded:false } result } ack ||
+            !ReferenceEquals(ack.ScopedIntent,p.First.Intent) || ack.RequiresScopedReconciliation(Intent.ClientSessionId,p.First.Intent) ||
+            !SqlWriteReceipt.IsConfirmed(Intent.ClientSessionId,p.First.Intent,result) ||
+            result.Receipt!.Changes is not [var delta] || delta.Target != Intent.Changes[0].Target ||
+            !delta.After.Equals(Intent.Changes[0].Expected)) return null;
+        return result.Receipt;
+    }
 
     internal bool MatchesReadbackOwner(SqlTotalsArticleOriginal observed) =>
         original.SameIdentity(observed);
@@ -700,6 +750,9 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             inverse = new(inverse.OperationId, inverse.ClientSessionId, inverse.Kind, inverse.Changes,
                 inverse.Expectations.Where(e => e.Target != original.TransportSupplierBasisTarget),
                 inverse.AtomicGroupId, inverse.ProtocolEpoch);
+        if (RequiresParentSeriesProof)
+            inverse = new(inverse.OperationId,inverse.ClientSessionId,inverse.Kind,inverse.Changes,
+                inverse.Expectations.Where(e => e.Target.Field != PnrPredecessorField),inverse.AtomicGroupId,inverse.ProtocolEpoch);
         return new(original.Advance(result.Receipt!), inverse, FixtureNonce);
     }
 
@@ -778,6 +831,14 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     {
         postimage = null;
         RequireIntent(intent);
+        if (Predecessor is { } p)
+        {
+            // No wait, retry, or inferred success. The existing ordered worker
+            // settles the first completion before physically dispatching this entry.
+            var ack = DirectPnrAcknowledgement();
+            if (ack is null) throw new SqlWriteDependencyException("Первый ввод ПНР не подтверждён своей квитанцией.");
+            SqlWriteReceiptStore.RequireAcknowledgedPnr(conn,tx,p.First,ack);
+        }
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
         var readNote = note is not null || parentArticlePart;
         var current = SqlTotalsArticleOriginal.Read(conn, tx, original.ContractId,

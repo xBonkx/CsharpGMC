@@ -72,7 +72,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         string proposedName, Guid operation, Guid session, bool exactFirstName = false)
     {
         proposedName = RequireName(proposedName);
-        if (selection.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions ||
+        if (!FitsSummaryCreation(selection.Length) ||
+            selection.Length > SqlProcurementFieldCommand.MaxPositions && choice is null && !exactFirstName ||
             selection.Any(row => row.CatalogId is <= 0) ||
             selection.Select(row => row.Original.PositionId).Distinct().Count() != selection.Length ||
             choice is not null && (exactFirstName || !string.Equals(choice.Name, proposedName, StringComparison.Ordinal)))
@@ -87,6 +88,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     internal static bool FitsCreationScope(int existing, int missing) =>
         existing >= 0 && missing > 0 &&
         7L * existing + 4L * missing + 5 <= SqlWriteScopeLocks.MaxDomainRequests;
+
+    // A displayed explicit selection needs both a complete Snapshot preflight and all
+    // per-position locks in a single transaction. No splitting into independent writes.
+    internal static bool FitsSummaryCreation(int count) =>
+        count is >= 2 and <= SqlNoteWriteBaseline.MaxRefreshPositions && FitsCreationScope(0,count);
 
     private static SqlMaterialSupplierCreateCommand CreateBatchCore(string nonce, SqlMaterialSupplierAbsence[] selection,
         SqlSupplierChoice? choice, string? name, Guid operation, Guid session, string? summaryName = null,
@@ -478,8 +484,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         var supplier = CheckFirstSpelling(known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!));
         var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
         if (summaryFirstName is not null)
-            SqlServerCostSummary.LogSupplierAssignments(conn, tx, createTargets.Select(row => row.PositionId).ToArray(),
-                delete ? "" : summaryFirstName);
+            foreach (var part in createTargets.Select(row => row.PositionId).Chunk(SqlProcurementFieldCommand.MaxPositions))
+                SqlServerCostSummary.LogSupplierAssignments(conn, tx, part, delete ? "" : summaryFirstName);
         else if (delete)
             SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, true);
         else

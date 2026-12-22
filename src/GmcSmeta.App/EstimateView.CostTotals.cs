@@ -676,6 +676,9 @@ public partial class EstimateView
         if (sender is not DataGrid grid) return;
         if (_totalsTransportInput is not null || e.EditingElement.Tag is TotalsTransportInput)
             e.EditingElement.Tag = _totalsTransportInput;
+        if (e.Row.Item is TotalsRow row && FirstPnr(row,e.Column.SortMemberPath) is { } previous &&
+            GridEditInteraction.FindTextEditor(e.EditingElement) is { } editor)
+            editor.Text = previous.Recovery.Input;
         GridEditInteraction.FocusTextEditor(grid, e);
     }
 
@@ -710,7 +713,7 @@ public partial class EstimateView
         }
         var text = editor.Text.Trim().Replace("₽", "").Trim();
         if (!row.CanEdit(column) || !CanEditTotalsArticle(row.Key, column)) { e.Cancel = true; return; }
-        if (editor.Text == (column == "cost" ? row.CostRaw : row.SellRaw)) return;
+        if (editor.Text == (FirstPnr(row,column)?.Recovery.Input ?? (column == "cost" ? row.CostRaw : row.SellRaw))) return;
 
         var field = TotalsField(row.Key, column);
         if (field.Length == 0) return;

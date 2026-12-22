@@ -114,7 +114,7 @@ public partial class EstimateView
 
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
-        SqlServerCostTotals.OwnExpense? Expense = null);
+        SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null);
 
     // Freeze the displayed owner before leaving the dispatcher. Group edits,
     // paste and cost tabs use the single-command receipt rather than a burst.
@@ -142,20 +142,21 @@ public partial class EstimateView
         // in submission order alongside the unchanged displayed parent cells.
         if (OrdinaryEstimateMoneyOwner && _visibleEstimateMode == "totals" && _doc.ObjectId > 0 &&
             burst.CostTabOwner is not null && ReferenceEquals(burst.ParentTotalsCells, cells) &&
-            latest.Length == burst.Accepted.Count && OwnExpenseReadback(CaptureTotalsPendingReadback()) is { } expense &&
-            expense.Before.ObjectId == _doc.ObjectId && expense.ReceiptCount == latest.Length)
+            OwnExpenseReadback(CaptureTotalsPendingReadback()) is { } expense &&
+            expense.Before.ObjectId == _doc.ObjectId && expense.ReceiptCount == burst.Accepted.Count)
         {
-            var fifo = new (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[latest.Length];
+            var fifo = new (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[burst.Accepted.Count];
+            var terminal = new Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>();
             for (var i = 0; i < fifo.Length; i++)
             {
                 var input = burst.Accepted[i];
-                if (input.ConfirmedReceipt is not { Changes: [var delta] } own ||
-                    !_scopedCellReadbacks.TryGetValue(delta.Target, out fifo[i]) ||
-                    !ReferenceEquals(fifo[i].Adapter, input.Command.Adapter) || !ReferenceEquals(fifo[i].Receipt, own))
-                    return null;
+                if (input.ConfirmedReceipt is not { Changes: [var delta] } own) return null;
+                terminal[delta.Target] = fifo[i] = (input.Command.Adapter,own);
             }
-            if (expense.CanRetainParent(document, cursor, burst.Nonce, fifo))
-                return new(document, cells, fifo, Expense: expense);
+            if (latest.Length == terminal.Count && _scopedCellReadbacks.All(kv => terminal.TryGetValue(kv.Key,out var last) &&
+                    ReferenceEquals(last.Adapter,kv.Value.Adapter) && ReferenceEquals(last.Receipt,kv.Value.Receipt)) &&
+                expense.CanRetainParent(document, cursor, burst.Nonce, fifo))
+                return new(document, cells, latest, Expense: expense, ParentFifo: fifo);
         }
         if (latest.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);

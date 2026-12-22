@@ -15,6 +15,13 @@ public sealed class PromptDialog : Window
     internal void EnableSupplierCompletion(IEnumerable<string> names, string? connectionString = null) =>
         SupplierCompletion.Attach(Box, names, connectionString);
 
+    internal void EnableSupplierCompletion(IEnumerable<string> capturedNames,int initialRows)
+    {
+        var cancel=new CancellationTokenSource();
+        Closed+=(_,_)=> { cancel.Cancel(); cancel.Dispose(); };
+        SupplierCompletion.AttachDeferredNames(Box,capturedNames,initialRows,cancel.Token);
+    }
+
     public PromptDialog(string title, string label, string value, bool allowDefault = true)
     {
         Title = title;

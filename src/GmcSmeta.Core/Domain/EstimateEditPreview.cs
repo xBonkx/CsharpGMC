@@ -37,14 +37,20 @@ public static class EstimateEditPreview
         return TryCreateCore(source, [], [qty, independentSale], null, token, owners, independentSale.PositionId);
     }
 
+    // A prepared discount changes unit prices and a single fixed header article together.
+    // Validate the OLD header first; apply its exact SQL postimage only in the final calculation.
+    internal static EstimateDocument? TryFixedPriceDiscount(EstimateDocument source,IReadOnlyList<Edit> prices,decimal smr) =>
+        source.SmrMode=="sum" && smr>=0m && prices.All(e=>e.Field=="price") ?
+            TryCreateCore(source,[],prices,null,default,null,fixedSmr:smr) : null;
+
     private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,
         IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, IReadOnlyDictionary<int, int>? componentParents,
-        int? independentSale = null)
+        int? independentSale = null,decimal? fixedSmr = null)
     {
         token.ThrowIfCancellationRequested();
         if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
             drafts.Count > 10_000 || edits.Count > 10_000 ||
-            (drafts.Count == 0 && edits.Count == 0)) return null;
+            (drafts.Count == 0 && edits.Count == 0 && fixedSmr is null)) return null;
         var positions = new List<EstimateRow>();
         var systems = new List<EstimateRow>();
         foreach (var row in source.Rows)
@@ -71,7 +77,9 @@ public static class EstimateEditPreview
         {
             // Validate confirmed money independently of all local drafts.
             var before = EstimateDeletePreview.Calculate(source, source.Rows, roundRows, token);
-            if (before.Totals != source.Totals || before.Statistics != source.Statistics) return null;
+            var statistics=fixedSmr.HasValue ? EstimateReader.Statistics(before.Totals) : before.Statistics;
+            if (before.Totals != source.Totals || statistics != source.Statistics ||
+                fixedSmr.HasValue && !before.Rows.SequenceEqual(source.Rows)) return null;
             foreach (var draft in drafts)
             {
                 token.ThrowIfCancellationRequested();
@@ -154,7 +162,9 @@ public static class EstimateEditPreview
                 token.ThrowIfCancellationRequested();
                 if (deletedDraftIds?.Contains(row.Id) != true) projected.Add(byId[row.Id]);
             }
-            return EstimateDeletePreview.Calculate(source, projected, roundRows, token);
+            if (fixedSmr is decimal next) source=source with {Totals=source.Totals with {Smr=next}};
+            var result=EstimateDeletePreview.Calculate(source, projected, roundRows, token);
+            return fixedSmr.HasValue ? result with {Statistics=EstimateReader.Statistics(result.Totals)} : result;
         }
         catch (OverflowException) { return null; }
     }

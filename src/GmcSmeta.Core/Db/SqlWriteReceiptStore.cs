@@ -216,12 +216,7 @@ public static class SqlWriteReceiptStore
             (generatedIdentity is null ? "" : SqlWriteGeneratedIds.RequireFixtureColumnSql) + "INSERT dbo.gmc_write_operations " +
             "(operation_id,client_session_id,request_hash,receipt_version,outcome,receipt,notification" + artifactColumn + ") " +
             "VALUES(@operation,@session,@hash,@version,@outcome,@receipt,@notification" + artifactValue + ")";
-        command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
-        command.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
-        command.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
-        command.Parameters.Add("@outcome", SqlDbType.TinyInt).Value = (byte)(receipt is null ? 2 : 1);
-        command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = (object?)receipt ?? DBNull.Value;
-        command.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = (object?)notification ?? DBNull.Value;
+        BindTerminal(command,intent,receipt,notification);
         var verification = VerifyTerminal;
         if (generatedIdentity is not null)
         {
@@ -235,6 +230,34 @@ public static class SqlWriteReceiptStore
         }
         if (SqlDmlCount.Execute(command, verification) != 1)
             throw new DBConcurrencyException("Terminal SQL journal insert did not persist exactly one row.");
+    }
+
+    // Assertion on an already acknowledged immutable operation, not a lookup
+    // of an unknown outcome. Never returns evidence, inserts a fence, or takes
+    // a previous operation's lock out of the executor's canonical order.
+    internal static void RequireAcknowledgedPnr(SqlConnection connection, SqlTransaction transaction,
+        SqlTotalsArticleCommand first, SqlWriteReceipt ack)
+    {
+        var intent = first.Intent;
+        if (!first.IsIndependentArticle("pnr_amount") || first.RequiresParentSeriesProof ||
+            ack.OperationId != intent.OperationId || ack.ClientSessionId != intent.ClientSessionId ||
+            ack.RequestFingerprint != intent.RequestFingerprint || ack.GeneratedIdentity is not null)
+            throw new SqlWriteDependencyException("Нет точной первой квитанции ПНР.");
+        Validate(connection,transaction,intent);
+        using var command = Command(connection,transaction,intent);
+        BindTerminal(command,intent,SqlWriteReceiptCodec.Encode(ack),SqlWriteNotificationCodec.Encode(ack,intent.ProtocolEpoch));
+        command.CommandText = VerifyTerminal;
+        command.ExecuteNonQuery();
+    }
+
+    private static void BindTerminal(SqlCommand command, SqlWriteIntent intent, byte[]? receipt, byte[]? notification)
+    {
+        command.Parameters.Add("@session", SqlDbType.UniqueIdentifier).Value = intent.ClientSessionId;
+        command.Parameters.Add("@hash", SqlDbType.Binary, 32).Value = Convert.FromHexString(intent.RequestFingerprint);
+        command.Parameters.Add("@version", SqlDbType.Int).Value = SqlWriteReceiptCodec.Version;
+        command.Parameters.Add("@outcome", SqlDbType.TinyInt).Value = (byte)(receipt is null ? 2 : 1);
+        command.Parameters.Add("@receipt", SqlDbType.VarBinary, -1).Value = (object?)receipt ?? DBNull.Value;
+        command.Parameters.Add("@notification", SqlDbType.VarBinary, -1).Value = (object?)notification ?? DBNull.Value;
     }
 
     private static SqlCommand Command(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)

@@ -48,6 +48,7 @@ internal sealed class ExcelImportPreviewWindow : Window
     private readonly ExcelImportResult _result;
     private readonly IReadOnlyDictionary<long, IReadOnlySet<string>> _alreadyLoaded;
     private readonly List<DocRow> _docs;
+    private readonly SqlExcelCreateCommand.Basis? _ownedBasis;
     private readonly IReadOnlyList<CompanyInfo> _companies;
     private readonly IReadOnlyList<ExcelImportLegalTarget>? _legalTargets;
     private readonly ComboBox _legalAgreement = new() { MinWidth = 210, MinHeight = 32, DisplayMemberPath = nameof(ExcelImportLegalTarget.Caption) };
@@ -98,12 +99,14 @@ internal sealed class ExcelImportPreviewWindow : Window
     public ExcelImportPreviewWindow(Window parent, ExcelImportResult result,
         IEnumerable<ObjectRow> objects, IEnumerable<DocRow> docs,
         long? defaultObjectId, IReadOnlyDictionary<long, IReadOnlySet<string>> alreadyLoaded,
-        IReadOnlyList<CompanyInfo> companies, IReadOnlyList<ExcelImportLegalTarget>? legalTargets = null)
+        IReadOnlyList<CompanyInfo> companies, IReadOnlyList<ExcelImportLegalTarget>? legalTargets = null,
+        SqlExcelCreateCommand.Basis? ownedBasis = null)
     {
         Owner = parent;
         _result = result;
         _docs = docs.ToList();
         _companies = companies;
+        _ownedBasis = ownedBasis;
         _legalTargets = legalTargets;
         _annexCompany.ItemsSource = companies;
         _alreadyLoaded = alreadyLoaded;
@@ -255,6 +258,11 @@ internal sealed class ExcelImportPreviewWindow : Window
         if (_rows.Count > 0) _table.SelectedIndex = 0;
         else _report.Text = "В файле не найдены таблицы смет.\n" + string.Join("\n", result.Notes);
         _confirm.IsEnabled = _rows.Count > 0;
+        _annexCompany.SelectionChanged += (_, _) => UpdateImportOptions();
+        _m2Mode.SelectionChanged += (_, _) => UpdateImportOptions();
+        _table.AddHandler(CheckBox.ClickEvent, new RoutedEventHandler((_, _) =>
+            Dispatcher.BeginInvoke(new Action(UpdateImportOptions))), true);
+        UpdateImportOptions();
     }
 
     private static TextBlock Label(string title) => new()
@@ -278,6 +286,14 @@ internal sealed class ExcelImportPreviewWindow : Window
     {
         _documentOptions.Visibility = _rows.Any(r => r.Selected && r.Kind is "main" or "dop")
             ? Visibility.Visible : Visibility.Collapsed;
+        if (_ownedBasis is not { } basis) return;
+        var choices = Choices;
+        var newLegal = ObjectId is null && choices.Any(c => c.Kind != "kp");
+        _confirm.IsEnabled = choices.Count != 0 && (!newLegal ||
+            basis.CanCreateFirstMain && SqlExcelCreateCommand.IsFirstMain(choices, basis.CompanyId));
+        _confirm.ToolTip = !newLegal || _confirm.IsEnabled ? null :
+            "В новый объект можно загрузить одно приложение без свёртки м²: укажите номер, дату и организацию. Для ДС нужно существующее основание.";
+        ToolTipService.SetShowOnDisabled(_confirm, true);
     }
 
     private void UpdateTarget()
@@ -289,10 +305,15 @@ internal sealed class ExcelImportPreviewWindow : Window
                 ? AgreementPresentation.FullAnnexTitle(d) + CompanySuffix(d) : d.Title + CompanySuffix(d)));
         // Never attach an imported DS to the first document by list order.
         _baseDocs.SelectedIndex = -1;
+        if (_ownedBasis is { } basis)
+            _annexCompany.ItemsSource = ObjectId is not null ? _companies :
+                basis.CanCreateFirstMain && basis.CompanyName is { } name && basis.CompanyId is long company
+                    ? new[] { new CompanyInfo(company, name, basis.VatForCreate) } : Array.Empty<CompanyInfo>();
         _annexCompany.SelectedIndex = -1;
         var cards = CurrentLegalCards();
         _legalAgreement.ItemsSource = cards.Where(a => !a.Archived).ToArray();
         _legalAgreement.SelectedIndex = -1;
+        UpdateImportOptions();
         _legalLabel.Visibility = _legalAgreement.Visibility = cards.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateAgreementDefaultsEnabled();
     }
@@ -463,7 +484,13 @@ internal sealed class ExcelImportPreviewWindow : Window
                 reviewDetails + (bad.Length > 5 ? "\nОстальные замечания — в отчёте по КП." : "") + "\n\n" +
                 "Всё равно загрузить?", "Импорт", MessageBoxButton.YesNo,
                 MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (selections.Any(c => (c.Kind is "main" or "dop") && (c.CompanyId is not > 0 || !_companies.Any(company => company.Id == c.CompanyId))))
+        var verifyNewMain = _ownedBasis is not null && ObjectId is null && selections.Any(c => c.Kind != "kp");
+        if (verifyNewMain && (!_ownedBasis!.CanCreateFirstMain || !SqlExcelCreateCommand.IsFirstMain(selections, _ownedBasis.CompanyId)))
+        {
+            MessageBox.Show(this, "В новый объект можно загрузить только одно приложение с проверенной организацией.", "Импорт");
+            return;
+        }
+        if (!verifyNewMain && selections.Any(c => (c.Kind is "main" or "dop") && (c.CompanyId is not > 0 || !_companies.Any(company => company.Id == c.CompanyId))))
         {
             MessageBox.Show(this, "Выберите организацию приложений и основание ДС с указанной организацией.",
                 "Реквизиты", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -483,6 +510,20 @@ internal sealed class ExcelImportPreviewWindow : Window
                 MessageBox.Show(this, ex.Message, "Реквизиты договора", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+        }
+        if (verifyNewMain)
+        {
+            var choice = selections.Single();
+            var targetName = NewObjectName;
+            try { _ = SqlExcelCreateCommand.FirstMainDraft(1, NewObjectName, choice); }
+            catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, "Реквизиты договора"); return; }
+            if (MessageBox.Show(this,
+                    $"Создать объект «{NewObjectName}», договор № {choice.Number} от {choice.Date} " +
+                    $"для организации «{_ownedBasis!.CompanyName}» и приложение «{choice.Name}» " +
+                    $"из листа «{choice.Block.Sheet}»? Подписанты нового договора не заполнены.",
+                    "Создание объекта и договора", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes || ObjectId is not null || NewObjectName != targetName ||
+                !selections.SequenceEqual(Choices)) return;
         }
         DialogResult = true;
     }

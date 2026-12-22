@@ -14,6 +14,35 @@ public partial class EstimateView
         _scopedCellBurst is null && !_cellMoneyPreviewActive && _clearScopedDiscountDisplay is null &&
         !HasActiveEstimateEdit() && !HasNestedCacheActivity;
 
+    private async Task<bool> TryRunFixedPriceDiscountHistoryAsync(bool undo,
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
+    {
+        if (previous.Command.Adapter is not SqlFinancialGraphCommand {IsFixedSmrPriceDiscount:true} discount ||
+            _estimate is not {SmrMode:"sum"} document || !CanShowScopedPriceDiscount || !ScopedPriceDiscountReady(document) ||
+            _scopedEstimateFinancial is not { } basis || _scopedCursor is not { } cursor ||
+            Window.GetWindow(this) is not MainWindow shell || !shell.IsCurrentEstimatePage(_contractId,_objectId,this)) return false;
+        var session=_scopedSession; var visit=_scopedEstimateVisit; var connection=_sqlConnectionString;
+        var steps=undo ? _scopedUndo : _scopedRedo;
+        bool ViewCurrent() => !_detached && IsLoaded && IsVisible && OrdinaryEstimateMoneyOwner &&
+            EstimateTablePanel.IsVisible && _visibleEstimateMode=="estimate" && visit==_scopedEstimateVisit && session==_scopedSession &&
+            _scopedReadNonce==discount.FixtureNonce && connection==_sqlConnectionString && ReferenceEquals(document,_estimate) &&
+            ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(basis,_scopedEstimateFinancial) && ReferenceEquals(shell,Window.GetWindow(this)) &&
+            shell.IsCurrentEstimatePage(_contractId,_objectId,this) && !_serverConflict && _publishedEstimateRevision==_serverRevision;
+        bool Owner() => ViewCurrent() && steps.Count>0 && ReferenceEquals(steps[^1].Command,previous.Command) && ReferenceEquals(steps[^1].Result,previous.Result);
+        var (prepared,projection)=await Task.Run(() =>
+        {
+            // The same protected inverse is submitted even when display proof is unavailable.
+            var inverse=discount.CreateInverse(session,previous.Result,Guid.NewGuid());
+            return (SqlWriteExecutor.Prepare(inverse.Intent,inverse),
+                discount.MatchesReadback(basis.Original) ? inverse.PreviewEstimatePriceDiscount(document) : null);
+        });
+        if (!Owner() || !ScopedHistoryReady(undo)) throw new SqlWriteDependencyException("Контекст истории скидки изменился.");
+        var display=ScopedPriceDiscountDisplay(document,projection,ViewCurrent);
+        await SubmitScopedEstimateAsync(prepared,undo?"Отмена скидки на расценки":"Повтор скидки на расценки",
+            "price","Скидка на расценки",undo?-1:1,ownerBeforeAdmission:Owner,displayAccepted:display.Begin,cellOutcome:display.Complete);
+        return true;
+    }
+
     private (Action Begin, Action<PendingCellOutcome> Complete) ScopedPriceDiscountDisplay(EstimateDocument source,
         SqlFinancialGraphCommand.DiscountPriceDisplay? projection, Func<bool> owner) =>
         ScopedDocumentMoneyDisplay(source, projection?.Money, owner, row =>

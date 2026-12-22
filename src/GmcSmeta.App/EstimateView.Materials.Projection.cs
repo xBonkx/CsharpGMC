@@ -50,7 +50,7 @@ public partial class EstimateView
 
         var counts = MaterialsTileTotals.TryReuseTotal(data.Positions, previousCounts?.Total, previousCounts?.Grouped, token) ??
             MaterialsTileTotals.CountSnapshot(data.Positions, token);
-        var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors);
+        var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors, token);
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token);
         token.ThrowIfCancellationRequested();
         return new(data, top, byId, topIndices, labels, counts.Total, built, options, OrderedCounts: counts,

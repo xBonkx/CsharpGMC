@@ -53,6 +53,24 @@ internal static class SummarySelectedTypedSupplierChecks
             command.Intent.RequestFingerprint == legacy.Intent.RequestFingerprint)
             throw new Exception("Partial coverage, stale member or an unguarded spelling acquired the batch group.");
 
+        var wide=Enumerable.Range(0,33).Select(i=>a with { PositionId=100+i,Name="Кран "+i }).ToArray();
+        var many=wide.ToDictionary(r=>r.PositionId,r=>wa with { PositionName=r.Name });
+        var wideDoc=doc with { Rows=wide.Select(r=>row with { Id=r.PositionId,Name=r.Name }).Append(spare).ToArray() };
+        var wideCommand=SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,wide.Select(r=>(r,(long?)7)).ToArray(),
+            null,name,Guid.NewGuid(),session,exactFirstName:true);
+        var full=SqlWriteExecutor.Prepare(wideCommand.Intent,wideCommand);
+        var images=EstimateView.SummaryFirstSupplierPreview(wideDoc,full,many,true)!;
+        var moved=SqlServerCostSummary.OverlaySummaryMoney(wideDoc,[images],CostMissingPrice.None,out _,default)!;
+        var found=View(moved,name);
+        if(found.Shown!=33 || found.MCost!=33*row.MCost || found.MSell!=33*row.MSell || found.WCost!=33*row.WCost ||
+            found.WSell!=33*row.WSell || !ReferenceEquals(moved.Rows[^1],spare) ||
+            !found.Rows.Single(r=>r.SupplierGroupKey==name).MemberIds.Order().SequenceEqual(wide.Select(r=>r.PositionId)) ||
+            images.Values.Any(r=>r.NativeProcurementId is not null || r.ProcurementIdentityKnown))
+            throw new Exception("Wide first assignment lost member identity, exact filtered sums or unselected owner.");
+        many[wide[^1].PositionId]=many[wide[^1].PositionId] with { NativeInvoiceFact=0 };
+        if(EstimateView.SummaryFirstSupplierPreview(wideDoc,full,many,true) is not null)
+            throw new Exception("Foreign last leaf admitted a partial 33-row supplier move.");
+
         var native = new SqlServerSuppliers.Identity(55, name);
         SqlMaterialSupplierCreateCommand.CreatedProof[] proofs = [new(41, new DateTime(123), "a", native), new(42, new DateTime(124), "b", native)];
         var payload = command.EncodeBatchProof(proofs);

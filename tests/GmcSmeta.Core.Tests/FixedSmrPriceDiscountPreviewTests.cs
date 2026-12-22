@@ -1,0 +1,145 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class FixedSmrPriceDiscountPreviewTests
+{
+    private static readonly Guid Session=Guid.NewGuid();
+    private const int Contract=42,SystemId=7,Position=19;
+    private static readonly SqlSectionIdentity Owner=new(Contract,8,Guid.NewGuid(),"kp","kp",null,null,null,"",null,null,null,false,true);
+
+    private static (SqlFinancialGraphOriginal Native,EstimateDocument Source) Basis(bool vatTop=true,double sale=123.45d,
+        string mode="sum",string name="Труба",double smr=34.57d)
+    {
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        void Add(SqlWriteEntity entity,long id,string key,object? value) => cells.Add(new(entity,id,key),SqlWriteValue.From(value));
+        void Head(string key,object? value) => Add(SqlWriteEntity.Contract,Contract,key,value);
+        void Row(string key,object? value) => Add(SqlWriteEntity.Position,Position,key,value);
+        Head("object_id",8L);Head("kind","kp");Head("form","kp");Head("name","Расчёт");
+        Head("stage_of",null);Head("stage_rest",false);Head("locked",false);
+        Head("smr_mode",mode);Head("smr_amount",smr);Head("transport_amount",2.5d);Head("pnr_amount",1d);
+        Add(SqlWriteEntity.Object,8,"archived",false);Add(SqlWriteEntity.System,SystemId,"contract_id",(long)Contract);
+        Add(SqlWriteEntity.System,SystemId,"stage_sys_src",null);Add(SqlWriteEntity.System,SystemId,"smr_amount",34.57d);
+        Row("system_id",(long)SystemId);Row("parent_id",null);Row("stage_src",null);Row("out_of_kp",false);
+        Row("qty",3d);Row("price",sale);Row("work_price",4d);Row("formulas","{}");Row("name",name);
+        var original=new SqlFinancialGraphOriginal("11111111111111111111111111111111",Owner,new(Contract,cells)){EstimateCells=true};
+        decimal price=Money.FromDouble(sale);
+        EstimateRow[] rows=[new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,0,null,false,""){SystemId=SystemId},
+            new EstimateRow(RowKind.Position,1,1,Position,false,"",name,"шт",3,price,Money.Amount(3,price),null,false,"")
+                {SystemId=SystemId,WorkPrice=4m,Formulas="{}"}];
+        var document=new EstimateDocument(Contract,"Расчёт","","","","kp",20,vatTop,false,"",1,1,rows,rows[1..],
+            new(Contract,"kp","kp",20,0,Money.FromDouble(smr),0,0,0,1,2.5m,1m)){RoundRows=true,SmrMode=mode,
+            NativeSectionOrders=new Dictionary<int,int?>{[SystemId]=0},NativeSectionSources=new Dictionary<int,long?>{[SystemId]=null},
+            NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[Position]=(SystemId,null,0,null,false)}};
+        var read=EstimateDeletePreview.Calculate(document,rows,true);
+        return (original,read with {Statistics=EstimateReader.Statistics(read.Totals)});
+    }
+
+    private static SqlFinancialGraphCommand Discount(SqlFinancialGraphOriginal basis,decimal percent=10,bool whole=true) =>
+        SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis,percent,true,whole,Guid.NewGuid(),Session);
+    private static SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand cmd) => new(SqlWriteExecutionState.ConfirmedApplied,
+        new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+
+    [Theory]
+    [InlineData(true,"Труба")]
+    [InlineData(false,"Монтаж труб")]
+    public void WholeRubleUnitPriceDoesNotRoundFixedSmrToRublesAndBothRoundTripThroughExactOwnHistory(bool vatTop,string name)
+    {
+        var (native,source)=Basis(vatTop:vatTop,name:name);
+        var cmd=Discount(native);
+        Assert.True(cmd.IsFixedSmrPriceDiscount);
+        var displayed=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(cmd.PreviewEstimatePriceDiscount(source));
+        Assert.Equal(111m,displayed.Prices[Position]);Assert.Equal(333m,displayed.Money.Rows[0].Amount);
+        Assert.Equal(333m,displayed.Money.PositionsInOrder[0].Amount);
+        Assert.Equal(31.11m,displayed.Money.Totals.Smr); Assert.Equal(367.61m,displayed.Money.Totals.Net);
+        Assert.Equal(vatTop?73.52m:367.61m*20m/120m,displayed.Money.Totals.Vat);
+        Assert.Equal(vatTop?441.13m:367.61m,displayed.Money.Totals.Total);
+        Assert.Equal(31.11m,displayed.Money.Statistics.Smr); // «Монтаж …» is still a priced row.
+        Assert.Equal(0m,displayed.Money.Statistics.WorkRows);
+        Assert.Equal(34.57m,source.Totals.Smr);
+        var ack=Confirm(cmd);
+        Assert.True(cmd.MatchesReadback(cmd.Advance(Session,ack)));
+        Assert.False(cmd.MatchesReadback(native));
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        var undo=cmd.CreateInverse(Session,ack,Guid.NewGuid());
+        Assert.True(undo.IsFixedSmrPriceDiscount);
+        var restored=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(undo.PreviewEstimatePriceDiscount(displayed.Money));
+        Assert.Equal(source.Totals,restored.Money.Totals);Assert.Equal(source.Statistics,restored.Money.Statistics);
+        Assert.Equal(123.45m,restored.Prices[Position]);
+        var redo=undo.CreateInverse(Session,Confirm(undo),Guid.NewGuid());
+        Assert.Equal(displayed.Money.Totals,redo.PreviewEstimatePriceDiscount(restored.Money)!.Money.Totals);
+    }
+
+    [Fact]
+    public void TinyUnitPriceMayStayUnchangedWhileTheOnlyRealDeltaIsTheHeader()
+    {
+        var (native,source)=Basis(sale:0.01d);
+        var command=Discount(native,percent:1m,whole:false);
+        Assert.Equal("smr_amount",Assert.Single(command.Intent.Changes).Target.Field);
+        var display=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(command.PreviewEstimatePriceDiscount(source));
+        Assert.Empty(display.Prices);Assert.Equal(34.22m,display.Money.Totals.Smr);
+        Assert.Equal(source.Totals.Materials,display.Money.Totals.Materials);
+    }
+
+    [Fact]
+    public void UndoRestoresAllReadableContractSmrDigitsNotJustTheRoundedComparisonInTheDialog()
+    {
+        var (native,source)=Basis(smr:34.575123d);
+        var cmd=Discount(native);var next=cmd.PreviewEstimatePriceDiscount(source)!.Money;
+        var undo=cmd.CreateInverse(Session,Confirm(cmd),Guid.NewGuid());
+        var restored=undo.PreviewEstimatePriceDiscount(next)!.Money;
+        Assert.Equal(34.575123m,restored.Totals.Smr);
+        Assert.Equal(source.Statistics,restored.Statistics);
+        Assert.Equal(source.Totals,restored.Totals);
+    }
+
+    [Fact]
+    public void ChangedOrPartialHeaderTreeAndForeignFinancialEvidenceCannotPaint()
+    {
+        var (native,source)=Basis();
+        var cmd=Discount(native);
+        foreach (var bad in new[]{source with {Locked=true},source with {MoneyFromStages=true},
+            source with {NativePositionOrders=null},source with {SmrMode="systems"},
+            source with {Totals=source.Totals with {Smr=34m}}, source with {Totals=source.Totals with {Total=0m}},
+            source with {Rows=[source.Rows[0] with {Amount=6m},source.Rows[1]]}})
+            Assert.Null(cmd.PreviewEstimatePriceDiscount(bad));
+        var changes=new Dictionary<SqlWriteTarget,object?>
+        {
+            [new(SqlWriteEntity.Position,Position,"stage_src")]=3L,
+            [new(SqlWriteEntity.Position,Position,"formulas")]="{\"qty\":\"=2+1\"}",
+            [new(SqlWriteEntity.Act,2,"signed")]=true,
+            [new(SqlWriteEntity.Object,8,"archived")]=true,
+            [new(SqlWriteEntity.Contract,Contract,"transport_amount")]=0d
+        };
+        foreach (var (target,value) in changes)
+        {
+            var cells=native.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);cells[target]=SqlWriteValue.From(value);
+            Assert.Null(Discount(native with {Graph=new(Contract,cells)}).PreviewEstimatePriceDiscount(source));
+        }
+    }
+
+    [Theory]
+    [InlineData("percent")]
+    [InlineData("pos")]
+    [InlineData("systems")]
+    public void OtherSmrModesCannotReceiveFixedArticleProvenance(string mode)
+    {
+        var (native,_)=Basis(mode:mode);
+        Assert.False(Discount(native).IsFixedSmrPriceDiscount);
+    }
+
+    [Fact]
+    public void WpfDispatchRechecksOwnerAndDisplaysOnlyAfterAdmissionInBothDirections()
+    {
+        var submit=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("if (await TryRunFixedPriceDiscountHistoryAsync(undo,previous)) return;",submit);
+        Assert.Contains("paint && (!result.Smr || command.IsFixedSmrPriceDiscount)",submit);
+        var history=AppResourceSource.ReadSource("EstimateView.PriceDiscountPreview.cs");
+        Assert.Contains("discount.CreateInverse(session,previous.Result,Guid.NewGuid())",history);
+        Assert.Contains("discount.MatchesReadback(basis.Original) ? inverse.PreviewEstimatePriceDiscount(document) : null",history);
+        Assert.Contains("ownerBeforeAdmission:Owner,displayAccepted:display.Begin,cellOutcome:display.Complete",history);
+        Assert.Contains("if (outcome != PendingCellOutcome.Confirmed) { Withdraw(); return; }",history);
+    }
+}

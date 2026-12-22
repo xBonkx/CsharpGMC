@@ -15,6 +15,28 @@ public static partial class SqlServerExcelImport
         internal ImportedLegalBasis? LegalBasis { get; init; }
     }
 
+    private static ImportedHeader ImportHeader(ExcelImportChoice choice, long objectId, string file,
+        long? company, decimal vat, int order)
+    {
+        var b = choice.Block;
+        var mode = b.HasWork ? "pos" : b.Sections.Any(s => s.Smr.HasValue) &&
+            (b.Smr is null || Math.Abs(b.Sections.Sum(s => s.Smr ?? 0m) - b.Smr.Value) <= 1m) ? "systems" : "sum";
+        return new(choice, objectId, Path.GetFileName(file), company, vat, mode, order);
+    }
+
+    internal static bool MatchesFirstMainHeader(SqlConnection conn, SqlTransaction tx, long main, long objectId,
+        long agreement, string file, ExcelImportChoice choice, decimal vat)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var header = ImportHeader(choice, objectId, file, choice.CompanyId, vat, 1) with
+        {
+            Id = main, AgreementId = agreement,
+            LegalBasis = new(choice.Number.Trim(), SqlServerAgreements.Date(choice.Date), choice.CompanyId)
+        };
+        try { VerifyContract(conn, tx, header, legalSchema: true); return true; }
+        catch (SqlException error) when (error.Number == 51007) { return false; }
+    }
+
     // The caller must run this after its final DML (including revision/marker)
     // so an AFTER trigger cannot invalidate a previously verified postimage.
     internal static void VerifyApplied(SqlConnection conn, SqlTransaction tx, Applied applied,
@@ -26,7 +48,19 @@ public static partial class SqlServerExcelImport
             VerifyContract(conn, tx, header, applied.LegalSchema);
         }
         VerifyObject(conn, tx, applied.ObjectId, applied.NewObjectName,
-            applied.NewObjectName is null ? null : applied.ContractIds.Count, applied.OwnedObject, applied.LegalSchema);
+            applied.NewObjectName is null ? null : applied.ContractIds.Count, applied.OwnedObject, applied.LegalSchema, applied.NewAgreement?.Id);
+        if (applied.NewAgreement is { } draft)
+        {
+            var main = applied.Headers.Single();
+            if (main.AgreementId != draft.Id || main.Choice.Kind != "main" ||
+                SqlExcelCreateCommand.ReadLegal(conn, tx, applied.ObjectId, draft.Id, locked: true, cancellationToken) is not [var current] ||
+                current.Native != applied.NewAgreementNative)
+                throw new DBConcurrencyException("Приложение Excel не ссылается на созданный договор.");
+            SqlEmptyObjectAgreementCreate.VerifyCreated(conn, tx, applied.ObjectId, draft.Id, draft, linkedMain: main.Id);
+            if (!SqlExcelCreateCommand.ReadDsBases(conn, tx, applied.ObjectId, main.Id, null, cancellationToken,
+                    requireUnlocked: true).ContainsKey(main.Id))
+                throw new DBConcurrencyException("В созданном приложении Excel обнаружена посторонняя связь.");
+        }
     }
 
     private static long ReadCreatedIdentity(SqlCommand command)
@@ -183,17 +217,22 @@ public static partial class SqlServerExcelImport
                       WHERE x.constraint_object_id=fk.object_id AND x.constraint_column_id<>1)))
         """;
 
-    internal static void RequireOwnedObjectForeignKeys(SqlConnection conn, SqlTransaction tx)
+    internal static bool HasOwnedObjectForeignKeys(SqlConnection conn, SqlTransaction tx)
     {
         using var cmd = new SqlCommand("SELECT CONVERT(bit,CASE WHEN " + OwnedObjectForeignKeys +
             " THEN 1 ELSE 0 END);", conn, tx);
         cmd.Parameters.Add("@legal", SqlDbType.Bit).Value = SqlServerAgreements.Enabled(conn, tx);
-        if (!SqlFlag.Require(cmd.ExecuteScalar()))
+        return SqlFlag.Require(cmd.ExecuteScalar());
+    }
+
+    internal static void RequireOwnedObjectForeignKeys(SqlConnection conn, SqlTransaction tx)
+    {
+        if (!HasOwnedObjectForeignKeys(conn, tx))
             throw new SqlWriteDependencyException("Не подтверждены связи документов с новым объектом Excel.");
     }
 
     private static void VerifyObject(SqlConnection conn, SqlTransaction tx, long objectId, string? newName,
-        int? newDocumentCount, SqlServerWorkspace.ExcelObjectEvidence? owned, bool legalSchema)
+        int? newDocumentCount, SqlServerWorkspace.ExcelObjectEvidence? owned, bool legalSchema, long? newAgreement)
     {
         // Existing object's fields belong to the user/other writers and are
         // not compared against the defaults of a newly imported object.
@@ -230,13 +269,14 @@ public static partial class SqlServerExcelImport
                 """;
             if (legalSchema)
                 command.CommandText += """
-                    IF EXISTS(SELECT 1 FROM dbo.agreements WHERE object_id=@id)
+                    IF EXISTS(SELECT 1 FROM dbo.agreements WHERE object_id=@id AND (@newAgreement IS NULL OR id<>@newAgreement))
                         THROW 51007,'Unexpected agreement in Excel object',1;
                     """;
             command.CommandText += """
                 SELECT id,[user],entity,entity_id,action,details,contract_id,object_id
                 FROM dbo.change_log WHERE id=@audit AND ts=@timestamp;
                 """;
+            command.Parameters.Add("@newAgreement", SqlDbType.BigInt).Value = (object?)newAgreement ?? DBNull.Value;
             command.Parameters.Add("@legal", SqlDbType.Bit).Value = legalSchema;
             command.Parameters.Add("@created", SqlDbType.DateTime2).Value = owned.CreatedAt;
             command.Parameters.Add("@audit", SqlDbType.BigInt).Value = owned.Audit.AuditId;

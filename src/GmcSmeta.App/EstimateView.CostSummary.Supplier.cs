@@ -207,7 +207,7 @@ public partial class EstimateView
     private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
     {
         if (_summaryMode is not ("kp" or "sup") || _scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
-            _summaryMode == "sup" && selection.Length > SqlProcurementFieldCommand.MaxPositions ||
+            _summaryMode == "sup" && !SqlMaterialSupplierCreateCommand.FitsSummaryCreation(selection.Length) ||
             !SummarySupplierSelectionDocument || selection.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             return null;
         var seen = new HashSet<long>();
@@ -220,7 +220,7 @@ public partial class EstimateView
                 !seen.Add(row.PositionId)) return null; // never silently skip any selected row
             result[i] = new(row.PositionId, row, original);
         }
-        return result.Length > SqlProcurementFieldCommand.MaxPositions &&
+        return _summaryMode != "sup" && result.Length > SqlProcurementFieldCommand.MaxPositions &&
             result.Any(target => target.SelectedOriginal.IsProcurementAbsent) ? null : result;
     }
 
@@ -245,10 +245,10 @@ public partial class EstimateView
         var firstAssignment = missing.Length == batch.Length;
         var mode = _summaryMode;
         var groupedSelection = mode == "sup";
-        if (mode is not ("kp" or "sup") || groupedSelection && (!firstAssignment || batch.Length > SqlProcurementFieldCommand.MaxPositions))
+        if (mode is not ("kp" or "sup") || groupedSelection && (!firstAssignment || !SqlMaterialSupplierCreateCommand.FitsSummaryCreation(batch.Length)))
             return;
         var mixedAssignment = missing.Length != 0 && !firstAssignment;
-        var allowNewName = batch.Length <= SqlProcurementFieldCommand.MaxPositions &&
+        var allowNewName = (batch.Length <= SqlProcurementFieldCommand.MaxPositions || groupedSelection && firstAssignment) &&
             _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
         var requiresCreation = missing.Length != 0;
 
@@ -284,7 +284,7 @@ public partial class EstimateView
                     allowNewName ? $"Поставщик для {batch.Length} позиций. Можно ввести новое имя; пустое поле — снять назначение." :
                         $"Поставщик для {batch.Length} позиций. Введите существующее имя; пустое поле — снять назначение.",
                 currentNames.Length == 1 ? currentNames[0] : "", allowDefault: false) { Owner = window };
-            dialog.EnableSupplierCompletion(SummaryRecs.Select(row => row.Supplier));
+            dialog.EnableSupplierCompletion(SummaryRecs.Select(row => row.Supplier), initialRows: 32);
             if (dialog.ShowDialog() != true) return;
             var input = dialog.Value.Trim();
             if ((firstAssignment || mixedAssignment) && input.Length == 0) return;

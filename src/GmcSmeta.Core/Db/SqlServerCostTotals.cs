@@ -150,7 +150,7 @@ public static class SqlServerCostTotals
         private SqlTotalsArticle? Article =>
             DirectReceipt && Result.Receipt!.Changes is [var delta] && Command.IsIndependentArticle(delta.Target.Field) &&
             SqlTotalsArticlePolicy.TryFind(delta.Target.Field, out var a) && Supports(a) &&
-            delta.Target == Before.Target(a) && delta.Before.Equals(Before.Value(a)) &&
+            delta.Target == Before.Target(a) && (delta.Before.Equals(Before.Value(a)) || Command.RequiresParentSeriesProof) &&
             Command.MatchesReadbackOwner(Before) && Before.Locked.Value is false ? a : null;
 
         private bool SharesPublication(OwnExpense next) =>
@@ -191,7 +191,13 @@ public static class SqlServerCostTotals
             {
                 var step = i == 0 ? this : Tail[i - 1];
                 if (step.Article is not { } a || !SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, ReceiptCount) || !SharesPublication(step) ||
-                    !operations.Add(step.Command.Intent.OperationId) || !fields.Add(a)) return null;
+                    !operations.Add(step.Command.Intent.OperationId)) return null;
+                if (step.Command.RequiresParentSeriesProof)
+                {
+                    if (i != 1 || a != SqlTotalsArticle.PnrAmount || result[0].Item1 != a ||
+                        !step.Command.FollowsPnr(Command,Result.Receipt!)) return null;
+                }
+                else if (!fields.Add(a)) return null;
                 result[i] = (a, step);
             }
             return result;
@@ -240,7 +246,7 @@ public static class SqlServerCostTotals
             document = Document;
             if (Article is not { } selected || SqlTotalsArticlePolicy.Column(selected) != field || Data.Locked ||
                 !Before.SameIdentity(fresh) || !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode) ||
-                Reviewed() is not { } steps || steps.Any(s =>
+                Reviewed() is not { } steps || steps.GroupBy(s => s.Article).Select(g => g.Last()).Any(s =>
                     !s.Step.Command.MatchesIndependentArticle(s.Step.Result.Receipt!, fresh))) return null;
             var fields = steps.Select(s => s.Article).ToHashSet();
             if (SqlTotalsArticlePolicy.Articles.Any(a => !fields.Contains(a) && !Before.Value(a).Equals(fresh.Value(a))))

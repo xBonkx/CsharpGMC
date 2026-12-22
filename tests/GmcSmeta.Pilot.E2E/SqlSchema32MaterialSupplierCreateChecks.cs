@@ -50,6 +50,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
             enable.Parameters.Add("@fields", SqlDbType.NVarChar, 64).Value = SqlProcurementFieldCommand.FixtureKind;
             Check(enable.ExecuteNonQuery() == 2, "Missing supplier creation or procurement field adapter.");
         }
+        WideFirstSummaryCheck(cs,nonce,contract,basis.Item1.SystemId,basis.Item2);
         var newName = "Поставщик S01 " + Guid.NewGuid().ToString("N");
         SqlMaterialSupplierCreateCommand Typed(string name) =>
             SqlMaterialSupplierCreateCommand.CreateByName(nonce, basis.Item1, name, Guid.NewGuid(), owner);
@@ -181,6 +182,78 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         Check(SqlWriteReceipt.IsConfirmed(owner, childCleanup.Intent, Execute(childCleanup)) && ComponentConfirmed(childCleanup),
             "Component fixture did not restore absence.");
         return "s1_material_supplier_create_exact_absence_owner_undo_redo";
+    }
+
+    // Exercise the first real chunk boundary on this disposable owner only.
+    private static void WideFirstSummaryCheck(string cs,string nonce,long contract,long system,SqlSupplierChoice choice)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
+        using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+        var ids=new List<long>();
+        using(var setup=conn.BeginTransaction())
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,setup,nonce);
+            using var seed=new SqlCommand("""
+                DECLARE @created TABLE(id bigint NOT NULL);
+                ;WITH n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<33)
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order]) OUTPUT inserted.id INTO @created
+                  SELECT @sys,CONCAT(N'S1 wide summary ',i),N'шт',1,10,0,i FROM n
+                  WHERE EXISTS(SELECT 1 FROM dbo.systems WHERE id=@sys AND contract_id=@contract);
+                SELECT id FROM @created ORDER BY id;
+                """,conn,setup);
+            seed.Parameters.Add("@sys",SqlDbType.BigInt).Value=system;
+            seed.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
+            using(var rows=seed.ExecuteReader()) while(rows.Read()) ids.Add(SqlInteger.ReadInt64(rows,0));
+            Check(ids.Count==33,"Missing exact synthetic positions.");setup.Commit();
+        }
+        var owner=Guid.NewGuid();
+        var rowsBefore=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(c,tx,ct)=>
+            SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,contract,ids,ct,projectFirstAssignment:true),default).GetAwaiter().GetResult();
+        var selected=rowsBefore.Select(row=>(row,(long?)null)).ToArray();
+        SqlMaterialSupplierCreateCommand Create()=>SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,selected,choice,choice.Name,Guid.NewGuid(),owner);
+        void Confirm(SqlMaterialSupplierCreateCommand command,SqlWriteExecutionResult result)
+        {
+            var receipt=SqlWriteReceipt.RequireConfirmed(owner,command.Intent,result);
+            Check(receipt.Changes.Count==ids.Count && SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(c,tx,ct)=>
+                command.ReadReceiptValues(c,tx,contract,ct)?.Count,default).GetAwaiter().GetResult()==ids.Count,"Incomplete wide supplier proof.");
+        }
+        void Audit(string value)
+        {
+            using var log=new SqlCommand("",conn);
+            var positions=ids.Select((id,i)=>{var key="@id"+i;log.Parameters.Add(key,SqlDbType.BigInt).Value=id;return key;}).ToArray();
+            log.Parameters.Add("@details",SqlDbType.NVarChar,-1).Value="поставщик → "+value;
+            log.CommandText="SELECT entity_id FROM dbo.change_log WHERE entity=N'procurement' AND action=N'update'"+
+                " AND DATALENGTH(details)=DATALENGTH(@details) AND CONVERT(varbinary(max),details)=CONVERT(varbinary(max),@details)"+
+                " AND entity_id IN ("+string.Join(",",positions)+") ORDER BY entity_id;";
+            using var r=log.ExecuteReader();var audited=new List<long>();
+            while(r.Read()) audited.Add(SqlInteger.ReadInt64(r,0));
+            Check(audited.SequenceEqual(ids),"Per-position audit missing, repeated or outside the selected wide scope.");
+        }
+        var peer=Guid.NewGuid();
+        var last=SqlMaterialSupplierCreateCommand.Create(nonce,rowsBefore[^1],choice,Guid.NewGuid(),peer);
+        var lastSaved=SqlWriteExecutor.Execute(cs,last.Intent,last);
+        Check(SqlWriteReceipt.IsConfirmed(peer,last.Intent,lastSaved),"Could not occupy the final physical position.");
+        var blocked=Create();
+        Check(SqlWriteExecutor.Execute(cs,blocked.Intent,blocked).State==SqlWriteExecutionState.Rejected &&
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(c,tx,ct)=>
+                SqlPlainPositionRead.ReadMaterialSupplierAbsence(c,tx,contract,ids.Take(32).ToArray(),ct,
+                    projectFirstAssignment:true).Count,default).GetAwaiter().GetResult()==32,"Second-chunk conflict partially assigned the first 32.");
+        var lastUndo=last.CreateInverse(peer,lastSaved,Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(peer,lastUndo.Intent,SqlWriteExecutor.Execute(cs,lastUndo.Intent,lastUndo)),
+            "Batch replaced an exact final-row owner.");
+        var edit=Create();var stale=Create();var saved=SqlWriteExecutor.Execute(cs,edit.Intent,edit);Confirm(edit,saved);Audit(choice.Name);
+        Check(SqlWriteExecutor.Execute(cs,stale.Intent,stale).State==SqlWriteExecutionState.Rejected,"Stale batch overwrote purchases.");
+        var undo=edit.CreateInverse(owner,SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,edit.Intent),Guid.NewGuid());
+        Confirm(undo,SqlWriteExecutor.Execute(cs,undo.Intent,undo));Audit("");
+        using var cleanup=conn.BeginTransaction();
+        SqlWriteClientAdmission.RequireOwnedFixture(conn,cleanup,nonce);
+        using var remove=new SqlCommand("",conn,cleanup);
+        var keys=ids.Select((id,i)=>{var key="@id"+i;remove.Parameters.Add(key,SqlDbType.BigInt).Value=id;return key;}).ToArray();
+        remove.Parameters.Add("@sys",SqlDbType.BigInt).Value=system;
+        remove.CommandText="DELETE p FROM dbo.positions p WHERE system_id=@sys AND id IN ("+string.Join(",",keys)+
+            ") AND NOT EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id=p.id); SELECT @@ROWCOUNT;";
+        Check(SqlInteger.RequireInt32(remove.ExecuteScalar())==ids.Count,"Synthetic positions were not restored to absence.");
+        cleanup.Commit();
     }
 
     private static void Check(bool condition, string detail)

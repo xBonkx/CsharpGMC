@@ -343,6 +343,88 @@ public sealed class ExcelCreateGeneratedResultTests
     }
 
     [Fact]
+    public void NewObjectFirstMainRequiresItsOwnCompanyAndAtomicNewDraft()
+    {
+        var block = new ExcelImportBlock { Sheet = "Приложение" };
+        var section = new ExcelImportSection { Name = "Монтаж" };
+        section.Positions.Add(new ExcelImportPosition { Name = "Крепёж", Unit = "шт", Quantity = 5m });
+        block.Sections.Add(section);
+        var choice = new ExcelImportChoice(block, "main", "Д-19", "01.03.2026", "Приложение 1") { CompanyId = 12 };
+        var basis = new SqlExcelCreateCommand.Basis(0, "", "", 12, "nativeVat", [], new(Guid.NewGuid(), 3, 1, 2))
+            { CanCreateFirstMain = true, CompanyName = "Монтаж" };
+        var nonce = Guid.NewGuid().ToString("N"); var op = Guid.NewGuid(); var session = Guid.NewGuid();
+        SqlExcelCreateCommand Create(SqlExcelCreateCommand.Basis b, params ExcelImportChoice[] c) =>
+            new(nonce, b, "book.xlsx", c, op, session, "Новый объект", new string('A', 64));
+        var command = Create(basis, choice);
+        Assert.Contains(command.Intent.Expectations, x => x.Target.Field == "excel_create_first_main");
+        Assert.NotEqual(command.Intent.RequestFingerprint, Create(basis with { CompanyName = "Иное" }, choice).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { CanCreateFirstMain = false }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice with { CompanyId = 5 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice with { AgreementId = 6 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice with { Kind = "dop", BaseContractId = 13 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice with { M2Mode = "sys" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice with { Date = "31.02.2026" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice, choice));
+        var draft = SqlExcelCreateCommand.FirstMainDraft(9, "Новый объект", choice);
+        Assert.Equal(0, draft.Id);
+        Assert.Equal(9, draft.ObjectId);
+        Assert.Equal(12, draft.CompanyId);
+        Assert.Equal(choice.Number, draft.Number);
+        Assert.Equal(choice.Date, draft.Date);
+        Assert.Equal("", draft.ContractorName);
+    }
+
+    [Fact]
+    public void NewObjectFirstMainReceiptSeparatesAllThreeIdsAndChecksItsKindAndOwner()
+    {
+        var intent = Intent(); var nonce = Guid.NewGuid().ToString("N");
+        var payload = SqlExcelCreateCommand.EncodeNewObjectIds(intent, nonce, 7, [7, 7], withAgreement: true);
+        var result = SqlExcelCreateCommand.ReadNewObjectIds(intent, nonce, payload, null, 2, withAgreement: true);
+        Assert.Equal(7, result.ObjectId);
+        Assert.Equal(new long[] { 7, 7 }, result.ContractIds);
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadNewObjectIds(intent, nonce, payload, payload, 2));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadNewObjectIds(Intent(), nonce, payload, null, 2, true));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadNewObjectIds(intent, Guid.NewGuid().ToString("N"), payload, null, 2, true));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.EncodeNewObjectIds(intent, nonce, 7, [9], true));
+        var changed = SqlExcelCreateCommand.EncodeNewObjectIds(intent, nonce, 7, [8, 7], true);
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadNewObjectIds(intent, nonce, payload, changed, 2, true));
+        var proof = SqlEmptyObjectAgreementCreate.CreatedProofSql(false, withMain: true, lockMain: true);
+        Assert.Contains("agreement_id=a.id AND id<>@main", proof);
+        Assert.Contains("id=@main AND object_id=@object AND agreement_id=a.id", proof);
+        Assert.Contains("IX_s1_subject_migration(agreement_id)),HOLDLOCK", proof);
+        Assert.Contains("IX_s1_agreement_files_history(agreement_id)),HOLDLOCK", proof);
+        Assert.Contains("IX_s1_attachments_owner(contract_id)),HOLDLOCK", proof);
+        Assert.DoesNotContain("HOLDLOCK", SqlEmptyObjectAgreementCreate.CreatedProofSql(false, withMain: true));
+    }
+
+    [Fact]
+    public void FirstMainVerifiesTheExactAgreementAndPhysicalGraphAfterTheJournalBeforePublication()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var cmd = File.ReadAllText(Path.Combine(db, "SqlExcelCreateCommand.cs"));
+        var apply = cmd.Split("internal SqlWriteReceipt ApplyAndRecord(", 2)[1]
+            .Split("internal Task<PublishedResult>", 2)[0];
+        var journal = apply.IndexOf("SqlWriteReceiptStore.Record", StringComparison.Ordinal);
+        Assert.True(journal > apply.IndexOf("SqlServerExcelImport.ApplyInTransaction", StringComparison.Ordinal));
+        Assert.Contains("SqlServerExcelPositionBatch.Verify(conn, tx, default, completeContracts: true)", apply[journal..]);
+        Assert.Contains("SqlServerExcelImport.VerifyApplied", apply[journal..]);
+        Assert.Contains("!generated.AsSpan().SequenceEqual(stored)", apply[journal..]);
+        var headers = File.ReadAllText(Path.Combine(db, "SqlServerExcelImport.Headers.cs"));
+        Assert.Contains("current.Native != applied.NewAgreementNative", headers);
+        Assert.Contains("linkedMain: main.Id", headers);
+        Assert.Contains("requireUnlocked: true).ContainsKey(main.Id)", headers);
+        var readback = cmd.Split("internal Task<PublishedResult> ReadConfirmedAsync", 2)[1]
+            .Split("private static IReadOnlyList<Member>", 2)[0];
+        Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner, Intent, result)", readback);
+        Assert.Contains("SqlWriteGeneratedIds.ReadPayload", readback);
+        Assert.Contains("linkedMain: main", readback);
+        Assert.Contains("MatchesFirstMainHeader", readback);
+        Assert.DoesNotContain("ApplyInTransaction", readback);
+    }
+
+    [Fact]
     public void ConfirmedImportChecksOnlyItsGeneratedIdsInThePublicationSnapshot()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

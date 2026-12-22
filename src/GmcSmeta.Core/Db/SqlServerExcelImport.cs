@@ -89,11 +89,13 @@ public static partial class SqlServerExcelImport
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    internal sealed record OwnedNewObjectCompany(long? CompanyId, decimal Vat);
+    internal sealed record OwnedNewObjectCompany(long? CompanyId, decimal Vat, bool CreateFirstMain = false);
     internal sealed record Applied(long ObjectId, IReadOnlyList<long> ContractIds,
         IReadOnlyList<ImportedHeader> Headers, string? NewObjectName, bool LegalSchema)
     {
         internal SqlServerWorkspace.ExcelObjectEvidence? OwnedObject { get; init; }
+        internal SqlServerAgreements.Values? NewAgreement { get; init; }
+        internal string? NewAgreementNative { get; init; }
     }
 
     // Caller owns admission, original comparison, transaction, operation journal
@@ -109,8 +111,10 @@ public static partial class SqlServerExcelImport
             throw new InvalidOperationException("Excel import requires an active caller transaction.");
         cancellationToken.ThrowIfCancellationRequested();
         if (protectedNewObjectCompany is not null &&
-            (existingObjectId is not null || choices.Any(c => c.Kind != "kp" || c.BaseContractId is not null ||
-                c.AgreementId is not null || c.CompanyId is not null)))
+            (existingObjectId is not null || (protectedNewObjectCompany.CreateFirstMain
+                ? !SqlExcelCreateCommand.IsFirstMain(choices, protectedNewObjectCompany.CompanyId)
+                : choices.Any(c => c.Kind != "kp" || c.BaseContractId is not null ||
+                    c.AgreementId is not null || c.CompanyId is not null))))
             throw new SqlWriteDependencyException("В новый объект доступны только обычные КП.");
         SqlServerWorkspace.ExcelObjectEvidence? ownedObject = null;
         long objectId;
@@ -165,6 +169,20 @@ public static partial class SqlServerExcelImport
             if (targetCards.Count == 0)
                 ExcelImportAgreementPolicy.ValidateNewDraftBatch(annexes);
         }
+        SqlServerAgreements.Values? newAgreement = null;
+        string? newAgreementNative = null;
+        if (protectedNewObjectCompany?.CreateFirstMain == true)
+        {
+            if (targetCards is null || !SqlExcelCreateCommand.NewMainAvailable(conn, tx, cancellationToken))
+                throw new SqlWriteDependencyException("Недоступна проверка нового договора Excel.");
+            var draft = SqlExcelCreateCommand.FirstMainDraft(objectId, newObjectName, choices.Single());
+            var made = SqlEmptyObjectAgreementCreate.Apply(conn, tx, objectId, draft);
+            SqlEmptyObjectAgreementCreate.VerifyCreated(conn, tx, objectId, made, draft, requireEmptyObject: true);
+            newAgreement = draft with { Id = made };
+            var cards = SqlExcelCreateCommand.ReadLegal(conn, tx, objectId, made, locked: true, cancellationToken);
+            if (cards is not [var initial]) throw new DBConcurrencyException("Нет созданного договора Excel.");
+            newAgreementNative = initial.Native;
+        }
         var legalTargetsById = targetCards?.ToDictionary(target => target.Id);
         // Validate every parent and every duplicate before inserting any document.
         var baseAgreementIds = new Dictionary<long, long>();
@@ -207,19 +225,14 @@ public static partial class SqlServerExcelImport
         }
         // A batch with identical confirmed metadata and no pre-existing cards
         // may create one first legal card, then reuse the exact returned ID.
-        long? createdDraftAgreementId = null;
+        long? createdDraftAgreementId = newAgreement?.Id;
         for (var choiceIndex = 0; choiceIndex < choices.Count; choiceIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var choice = choices[choiceIndex];
             var (companyId, companyVat) = resolvedCompanies[choiceIndex];
             var b = choice.Block;
-            var smrMode = b.HasWork ? "pos" :
-                b.Sections.Any(s => s.Smr.HasValue) &&
-                (b.Smr is null || Math.Abs(b.Sections.Sum(s => s.Smr ?? 0m) - b.Smr.Value) <= 1m)
-                ? "systems" : "sum";
-            var header = new ImportedHeader(choice, objectId, Path.GetFileName(fileName),
-                companyId, companyVat, smrMode, nextOrder);
+            var header = ImportHeader(choice, objectId, fileName, companyId, companyVat, nextOrder);
             nextOrder = checked(nextOrder + 1);
             var preferredAgreement = choice.BaseContractId is long baseId && baseAgreementIds.TryGetValue(baseId, out var baseAgreement)
                 ? baseAgreement
@@ -263,7 +276,7 @@ public static partial class SqlServerExcelImport
         areaWitness?.Flush();
         cancellationToken.ThrowIfCancellationRequested();
         return new Applied(objectId, created.AsReadOnly(), expectedHeaders.AsReadOnly(),
-            existingObjectId is null ? newObjectName.Trim() : null, targetCards is not null) { OwnedObject = ownedObject };
+            existingObjectId is null ? newObjectName.Trim() : null, targetCards is not null) { OwnedObject = ownedObject, NewAgreement = newAgreement, NewAgreementNative = newAgreementNative };
     }
 
     internal static int? FindFirstImportedChoice(DbDataReader history, string workbookName,

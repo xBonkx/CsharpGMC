@@ -15,8 +15,6 @@ public static partial class EstimateReader
                 p.WorkPrice ?? 0m, p.OutOfKp, p.ParentId is not null),
             positions.Count, token, systemMaterials, ownedCandidates);
 
-    private static EstimateStatistics Statistics(ContractTotals totals, IReadOnlyList<PositionRow> positions)
-    {
-        return new EstimateStatistics(totals.Materials, totals.Smr, 0m);
-    }
+    private static EstimateStatistics Statistics(ContractTotals totals, IReadOnlyList<PositionRow> positions) => Statistics(totals);
+    internal static EstimateStatistics Statistics(ContractTotals totals) => new(totals.Materials,totals.Smr,0m);
 }

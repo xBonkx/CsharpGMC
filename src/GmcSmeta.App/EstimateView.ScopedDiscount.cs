@@ -164,7 +164,7 @@ public partial class EstimateView
             ((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlTotalsArticleOriginal Original)? expenseReadback = null;
             if (checkCells && pending is null && sparse is { Expense: { } expense } &&
                 enabled.SetEquals(probeKinds!) && SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct,
-                    new(sparse.Document, requiredDisplayed!, nonce, sparse.Writes)) is
+                    new(sparse.Document, requiredDisplayed!, nonce, sparse.ParentFifo ?? sparse.Writes)) is
                     { Original: { } fresh, Parent: { } verifiedParent })
             {
                 metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx);
@@ -735,6 +735,7 @@ public partial class EstimateView
                 await RunMaterialGroupNoteHistoryAsync(undo, previous, materialNote);
                 return;
             }
+            if (await TryRunFixedPriceDiscountHistoryAsync(undo,previous)) return;
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             if (await TryRunScopedPositionToSectionHistoryAsync(undo,previous)) return;
             if (await TryRunScopedSystemCopyHistoryAsync(undo, previous)) return;
@@ -1049,13 +1050,13 @@ public partial class EstimateView
                 ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(basis, _scopedEstimateFinancial) &&
                 ReferenceEquals(estimate, _estimate) && connectionString == _sqlConnectionString &&
                 !_serverConflict && _publishedEstimateRevision == _serverRevision;
-            var paint = CanShowScopedPriceDiscount && !result.Smr;
+            var paint = CanShowScopedPriceDiscount && (!result.Smr || estimate.SmrMode=="sum");
             var (prepared, projection) = await Task.Run(() =>
             {
                 var command = SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis.Original,
                     result.Percent, result.Smr, result.WholeRubles, Guid.NewGuid(), session);
                 return (SqlWriteExecutor.Prepare(command.Intent, command),
-                    paint ? command.PreviewEstimatePriceDiscount(estimate) : null);
+                    paint && (!result.Smr || command.IsFixedSmrPriceDiscount) ? command.PreviewEstimatePriceDiscount(estimate) : null);
             });
             if (!Current() || !ScopedPriceDiscountReady(estimate))
                 throw new SqlWriteDependencyException("Смета изменилась во время подготовки скидки. Обновите смету.");
@@ -1315,7 +1316,7 @@ public partial class EstimateView
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
-                    ? (loaded.ParentExpenseReadback?.Original ?? loaded.ArticleOriginal) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
+                    ? (loaded.ParentExpenseReadback?.Original ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }

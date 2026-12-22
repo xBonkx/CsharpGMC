@@ -23,7 +23,7 @@ public partial class ActsEditorView
         SqlActChargeOriginal? ExtraEditHeader,string? DeletionUnavailable,bool HasStoredFormula,
         SqlActQuantityCommand.Original? ExtraDeleteOnlyGraph,
         (long PositionId,SqlActChargeOriginal Header)? SpecialEmptyDelete,
-        SqlActExtraCommand.Original? ManualEmptyDelete = null);
+        SqlActExtraCommand.Original? ManualEmptyDelete = null,string? PayableSectionAfter = null);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -82,6 +82,18 @@ public partial class ActsEditorView
 
     private static bool IsSavedEmptyExtra(SqlServerActs.ActSheetRow row) =>
         row is {OutOfKp:true,LineId:>0,NativeLineBits:(0L,_,0L),QtyByKp:0m,ClosedByOthers:0m,LineFormula.Length:0};
+
+    private static SqlServerActs.ActSheetRow? ManualDeleteCandidate(SqlServerActs.ActSheetData sheet,long cents)
+    {
+        // Keep the existing unique empty-row admission. For a paid removal require that
+        // no surviving extra suffix/reference can be renumbered by the provisional display.
+        var empty=sheet.Positions.Where(IsSavedEmptyExtra).Take(2).ToArray();
+        if(empty.Length!=0) return empty.Length==1 ? empty[0] : null;
+        return cents>0 && sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue).Take(2).ToArray() is
+            [{LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m,LineFormula.Length:0} row] &&
+            bits.WorkPrice==0 && BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d &&
+            BitConverter.Int64BitsToDouble(bits.Price)>0d ? row : null;
+    }
 
     private bool CanDeleteSavedEmptyExtra(KsRowVm row) =>
         !row.IsSection && row.OutOfKp && row.InAct && !_sharedExtraIds.Contains(row.PositionId) &&
@@ -232,6 +244,9 @@ public partial class ActsEditorView
             if(!CurrentTarget() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet)) return;
             var warning=manual is not null || basis.Lines.Any(line=>line.PositionId==id && line.Qty==0d)
                 ? "\n\nУдаление нельзя отменить." : "";
+            if(command.PayableAfter is { } money)
+                warning="\nМатериалы после удаления: "+Money.Format(money.Materials)+
+                    ". Ручной итог к оплате: "+Money.Format(money.Gross)+"."+warning;
             if(!Confirm("Удаление доппозиции","Удалить из КС-2 позицию «"+row.Name+"»?"+warning)) return;
             if(!CurrentTarget() || !GridEditInteraction.TryCommitEditor(ActGrid) || !CurrentTarget()) return;
             await SubmitScopedExtraAsync(command,"Удаление доппозиции: "+row.Name);
@@ -442,29 +457,43 @@ public partial class ActsEditorView
         // infer safety from a formatted zero. Capture this one private row,
         // its dependencies and every native act line BEFORE enabling Delete.
         SqlActExtraCommand.Original? manualEmpty=null;
+        string? payableSection=null;
         if(extraAdapter && details is { Signed:false,ContractLocked:false,ManualTotalCents:>=0,SmrBySystem:false,SmrMode:"sum",
                 DiscountOverride:true,DiscountPercent:0m } && details.Id==actId && details.ContractId==contractId &&
             extraGrossAdjustment==0 && string.IsNullOrEmpty(details.SectionAmountsJson) && !hasFormula &&
-            sheet.Positions.Where(IsSavedEmptyExtra).Take(2).ToArray() is [var zero] &&
-            sheet.Positions.Any(p=>p.SystemId==zero.SystemId && !p.OutOfKp && p.LineId>0 && p.LineQty>0m && p.LinePrice>0m))
+            ManualDeleteCandidate(sheet,details.ManualTotalCents) is { } selected &&
+            sheet.Positions.Any(p=>p.SystemId==selected.SystemId && !p.OutOfKp && p.LineId>0 && p.LineQty>0m && p.LinePrice>0m))
             try
             {
-                var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,zero.SystemId,token,
-                    linkedDeletionTarget:zero.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true);
+                var payable=!IsSavedEmptyExtra(selected);
+                if(payable && sheet.NativeOwner!=(contractId,actId))
+                    throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
+                var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,selected.SystemId,token,
+                    linkedDeletionTarget:selected.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true,
+                    capturePayableTag:payable);
+                var act=acts.Single(a=>a.Id==actId);
+                if(payable) native=native with {PayableAct=act};
                 if(native.Header.Identity.Form==sheet.Form && native.Header.Identity.ActNumber==details.Number &&
                     native.Header.Identity.ManualTotalCents==details.ManualTotalCents &&
-                    SqlActExtraCommand.CanDeleteSavedManualEmpty(native,zero.PositionId))
+                    (payable ? SqlActExtraCommand.PrivatePayableAfter(native,selected.PositionId) is not null :
+                        SqlActExtraCommand.CanDeleteSavedManualEmpty(native,selected.PositionId)))
                 {
                     SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,native);
+                    if(payable)
+                    {
+                        var after=sheet with { Positions=sheet.Positions.Where(p=>p.PositionId!=selected.PositionId).ToArray() };
+                        payableSection=SectionAmountText(ProjectActSections(after,details,false,act.RoundRows)
+                            .Single(s=>s.SystemId==selected.SystemId));
+                    }
                     manualEmpty=native;
-                    specialEmptyDelete=(zero.PositionId,native.Header);
+                    specialEmptyDelete=(selected.PositionId,native.Header);
                 }
             }
             catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
             { /* an unproven optional deletion never blocks viewing the act */ }
         return new(charges,quantities,quantityAdapter ? graph : null,fullRest,signature,deletion,properties,adjustment,
             extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader,deletionUnavailable,hasFormula,
-            !quantityAdapter && extraDeletion ? graph : null,specialEmptyDelete,manualEmpty);
+            !quantityAdapter && extraDeletion ? graph : null,specialEmptyDelete,manualEmpty,payableSection);
     }
 
     private string ScopedDeleteUnavailableReason()
@@ -1367,6 +1396,27 @@ public partial class ActsEditorView
         }
     }
 
+    // Only the single private extra disappears; numbering and the paid ordinary
+    // sibling keep the section alive. Never mutate the authoritative sheet.
+    private Action? ShowPayableRemoval(long id,string amount)
+    {
+        if(_rows is not { } rows || !ReferenceEquals(ActGrid.ItemsSource,rows) ||
+            ActGrid.SelectedItem is not KsRowVm selected || selected.PositionId!=id) return null;
+        var index=rows.IndexOf(selected);
+        if(index<0) return null;
+        var section=rows.FirstOrDefault(r=>r.IsSection && r.SystemId==selected.SystemId);
+        if(section is null) return null;
+        var previous=section.Amount;
+        rows.RemoveAt(index);
+        section.Amount=amount;
+        return ()=>
+        {
+            if(!ReferenceEquals(_rows,rows) || !ReferenceEquals(ActGrid.ItemsSource,rows)) return;
+            section.Amount=previous;
+            if(!rows.Contains(selected)) rows.Insert(Math.Min(index,rows.Count),selected);
+        };
+    }
+
     private async Task RunScopedActWriteCoreAsync(ScopedPending pending,bool reconcileOnly)
     {
         var cs=pending.ConnectionString;
@@ -1383,6 +1433,7 @@ public partial class ActsEditorView
         var historyUnavailable=false;
         var historyAdded=false;
         var previewedTotals=false;
+        Action? restorePayable=null;
         SqlWriteReceipt? confirmedReceipt=null;
         ContractCellSaveQueue? queue=null;
         try
@@ -1438,7 +1489,10 @@ public partial class ActsEditorView
                     }
                     // The native graph can contain thousands of lines. Let the receipt win
                     // without waiting for a draft, and never repaint a newer or detached editor.
-                    var projection=pending.Command.Adapter is SqlActQuantityCommand or SqlActExtraCommand
+                    var payable=pending.Command.Adapter as SqlActExtraCommand;
+                    var preset=payable?.MatchesPayableBasis(displayedAct)==true ? payable.PayableAfter : null;
+                    var projection=preset is not null ? Task.FromResult<KsFinancialPolicy.Amounts?>(preset) :
+                        pending.Command.Adapter is SqlActQuantityCommand or SqlActExtraCommand
                         ? Task.Run(Project) : Task.FromResult(Project());
                     if((projection.IsCompleted || await Task.WhenAny(projection,completion)==projection) &&
                         (!completion.IsCompleted || completion.IsCompletedSuccessfully && completion.Result.Saved) &&
@@ -1449,6 +1503,9 @@ public partial class ActsEditorView
                     {
                         previewedTotals=true;
                         ShowProvisionalTotals(amounts,_isPosSmr);
+                        if(preset is not null && payable?.SpecialEmptyDeletionPositionId is long removed &&
+                            _scopedInputs?.PayableSectionAfter is { } section)
+                            restorePayable=ShowPayableRemoval(removed,section);
                     }
                 }
                 catch(Exception) { /* An optional UI preview must never detach an admitted write from its receipt. */ }
@@ -1612,6 +1669,7 @@ public partial class ActsEditorView
         }
         finally
         {
+            if(!applied) restorePayable?.Invoke();
             _inSave=false;
         }
         // Do not publish a new selection for an unresolved creation or
@@ -1644,6 +1702,8 @@ public partial class ActsEditorView
                 confirmed is not null && matches is null && !_loadFailed) return;
             // Historical COMMIT evidence survives supersession. Do not retain
             // an inverse whose actual targets are no longer the own postimage.
+            if(matches==true && pending.Command.Adapter is SqlActExtraCommand { PayableAfter:not null } payable &&
+                !payable.MatchesPayableAfter(Current)) matches=false;
             if(applied && matches==false)
             {
                 _scopedUndo.Clear(); _scopedRedo.Clear();

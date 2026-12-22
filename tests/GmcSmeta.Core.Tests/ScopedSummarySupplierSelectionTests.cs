@@ -40,7 +40,8 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,", route);
         var writer = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs");
         Assert.Contains("summaryFirst: summaryBatchCatalogIds is not null", writer);
-        Assert.Contains("SqlServerCostSummary.LogSupplierAssignments(conn, tx, createTargets.Select", writer);
+        Assert.Contains("createTargets.Select(row => row.PositionId).Chunk(SqlProcurementFieldCommand.MaxPositions)", writer);
+        Assert.Contains("SqlServerCostSummary.LogSupplierAssignments(conn, tx, part", writer);
         var batch = writer.Split("private SqlWriteReceipt ApplyCreateBatch(")[1].Split("private void BindCreateBatch(")[0];
         Assert.Contains("ReadNativeBatch(conn, tx, delete ? prior : null", batch);
         Assert.True(batch.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal) <
@@ -189,6 +190,42 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.Single(apply.Split("SqlWriteReceiptStore.Record(").Skip(1));
         Assert.Contains("!MatchesSummaryMixedResult(conn, tx, proofs, default)", apply);
         Assert.DoesNotContain("ExecuteAsync", apply);
+    }
+
+    [Theory]
+    [InlineData(33,true)]
+    [InlineData(248,false)]
+    public void WideFirstSummarySelectionFitsNativeLocksAndBindsEachRowThroughOwnInverse(int count,bool known)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789", name="Завод";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();
+        var rows=Enumerable.Range(1,count+1).Select(i=>(new SqlMaterialSupplierAbsence(12,i,epoch,500+i,7,null,
+            "Труба "+i,"м",false,null,null){OrdinaryRootForm="kp"},(long?)i)).ToArray();
+        var choice=known?new SqlSupplierChoice(55,name,epoch):null;
+        SqlMaterialSupplierCreateCommand Make(int n,bool strict)=>SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,
+            rows.Take(n).ToArray(),choice,name,Guid.NewGuid(),session,exactFirstName:strict);
+        var command=Make(count,!known);
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        Assert.True(prepared.DomainScope.Requests.Count<=SqlWriteScopeLocks.MaxDomainRequests);
+        Assert.Equal(4*count+4+(known?1:0),prepared.DomainScope.Requests.Count);
+        Assert.Equal(rows.Take(count).Select(r=>r.Item1.PositionId),command.Intent.Changes.Select(c=>c.Target.Id));
+        Assert.Equal(count,command.Intent.Expectations.Count(e=>e.Target.Field=="catalog_id"));
+        var supplier=new SqlServerSuppliers.Identity(55,name);
+        var proofs=Enumerable.Range(1,count).Select(i=>new SqlMaterialSupplierCreateCommand.CreatedProof(900+i,
+            new DateTime(99+i),"operator",supplier)).ToArray();
+        var payload=command.EncodeBatchProof(proofs);
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(command.Intent,
+            command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))){GeneratedIdentity=payload});
+        var undo=command.CreateInverse(session,ack,Guid.NewGuid());
+        Assert.Equal(proofs,undo.DecodeBatchProof(payload,new(command.Intent)));
+        Assert.True(SqlWriteExecutor.Prepare(undo.Intent,undo).DomainScope.Requests.Count<=SqlWriteScopeLocks.MaxDomainRequests);
+        Assert.All(undo.Intent.Changes,c=>Assert.Null(c.Desired.Value));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        if(count==248)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>Make(count+1,true));
+            Assert.Throws<SqlWriteDependencyException>(()=>Make(count,false)); // no speculative collated group name
+        }
     }
 
     [Theory]

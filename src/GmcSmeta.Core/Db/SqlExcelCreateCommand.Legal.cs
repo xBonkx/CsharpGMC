@@ -22,9 +22,13 @@ internal sealed partial class SqlExcelCreateCommand
                 (N'contracts',N'IX_s1_subject_object_docs',N'object_id'),
                 (N'contracts',N'IX_s1_subject_base',N'base_contract_id'),
                 (N'contracts',N'IX_s1_subject_stage',N'stage_of'),
-                (N'acts',N'IX_s1_subject_acts',N'contract_id')
+                (N'acts',N'IX_s1_subject_acts',N'contract_id'),
+                (N'agreement_migration_links',N'IX_s1_subject_migration',N'agreement_id'),
+                (N'agreement_files',N'IX_s1_agreement_files_history',N'agreement_id'),
+                (N'attachments',N'IX_s1_attachments_owner',N'contract_id')
             ) AS needed(tbl,idx,col)
-            WHERE (@ds=1 OR needed.idx NOT IN (N'IX_s1_subject_base',N'IX_s1_subject_stage',N'IX_s1_subject_acts'))
+            WHERE (@draft=1 OR needed.tbl NOT IN(N'agreement_migration_links',N'agreement_files',N'attachments'))
+              AND (@ds=1 OR needed.idx NOT IN (N'IX_s1_subject_base',N'IX_s1_subject_stage',N'IX_s1_subject_acts'))
               AND NOT EXISTS (
                 SELECT 1 FROM sys.indexes i JOIN sys.index_columns k
                    ON i.object_id=k.object_id AND i.index_id=k.index_id AND k.key_ordinal=1
@@ -37,11 +41,12 @@ internal sealed partial class SqlExcelCreateCommand
         ) THEN 1 ELSE 0 END;
         """;
 
-    internal static bool ReviewedLegalShape(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool ds = false)
+    internal static bool ReviewedLegalShape(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool ds = false, bool firstMain = false)
     {
         if (!SqlServerAgreements.Enabled(conn, tx, token)) return false;
         using var cmd = new SqlCommand(LegalIndexes, conn, tx);
         cmd.Parameters.Add("@ds", SqlDbType.Bit).Value = ds;
+        cmd.Parameters.Add("@draft", SqlDbType.Bit).Value = firstMain;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
     }
@@ -167,6 +172,28 @@ internal sealed partial class SqlExcelCreateCommand
     private bool DsBaseCurrent(SqlConnection conn, SqlTransaction tx, long? generated) =>
         dsBase is null || ReadDsBases(conn, tx, original.ObjectId, dsBase.Document.Id, generated, default)
             .TryGetValue(dsBase.Document.Id, out var native) && native == dsBase.Native;
+
+    internal static bool NewMainAvailable(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        // The compound import must never create a legal card on an Excel-only grant.
+        var lockManifest = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(HOLDLOCK)";
+        using var cmd = new SqlCommand("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters" +
+            lockManifest + " WHERE protocol_version=2 AND kind=@kind AND enabled=1) THEN 1 ELSE 0 END", conn, tx);
+        cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = SqlOwnedEmptyAgreementCreate.FixtureKind;
+        return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token)) && ReviewedLegalShape(conn, tx, token, ds: true, firstMain: true)
+            && SqlServerExcelImport.HasOwnedObjectForeignKeys(conn, tx);
+    }
+
+    internal static bool IsFirstMain(IReadOnlyList<ExcelImportChoice> choices, long? company) =>
+        company is > 0 && choices is [{ Kind: "main", AgreementId: null, BaseContractId: null, M2Mode: "" } choice] &&
+        choice.CompanyId == company && !string.IsNullOrWhiteSpace(choice.Number) && choice.Number.Trim().Length <= 64 &&
+        !string.IsNullOrWhiteSpace(choice.Date) && AgreementPresentation.TryDate(choice.Date, out _);
+
+    // Explicitly confirmed blank draft; no inferred signatories, legal parent or existing card.
+    internal static SqlServerAgreements.Values FirstMainDraft(long objectId, string name, ExcelImportChoice choice) =>
+        SqlServerAgreements.Validate(new(0, objectId, choice.Number, choice.Date, choice.CompanyId,
+            "", "", "", "", "", "", new(objectId, name.Trim(), "", "", "", "", "", "", "", "", "",
+                "Монтаж системы вентиляции", "", "")));
 
     private static void RequireCreateShape(IReadOnlyList<ExcelImportChoice> choices, LegalChoice? legal)
     {

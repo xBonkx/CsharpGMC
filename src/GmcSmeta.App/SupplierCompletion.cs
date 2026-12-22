@@ -14,7 +14,15 @@ internal static class SupplierCompletion
             () => Task.Run(() => SqlServerSuppliers.ReadNames(connectionString)));
 
     internal static void AttachAsync(FrameworkElement element, IEnumerable<string> names,
-        Func<Task<IReadOnlyList<string>>>? fetchNames)
+        Func<Task<IReadOnlyList<string>>>? fetchNames) => AttachCore(element,names,fetchNames,null,default);
+
+    // Input must be a captured immutable document, not a live WPF collection.
+    internal static void AttachDeferredNames(FrameworkElement element,IEnumerable<string> captured,int initialRows,
+        CancellationToken token) => AttachCore(element,captured.Take(initialRows),null,() => Task.Run(() =>
+            Normalize(captured.Select(name => { token.ThrowIfCancellationRequested(); return name; })),token),token);
+
+    private static void AttachCore(FrameworkElement element,IEnumerable<string> names,
+        Func<Task<IReadOnlyList<string>>>? fetchNames,Func<Task<string[]>>? fullDocument,CancellationToken cancel)
     {
         var choices = Normalize(names);
         var token = new object();
@@ -58,17 +66,19 @@ internal static class SupplierCompletion
             return true;
         }
         if (!Install()) element.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Install()));
-        if (fetchNames is not null) _ = LoadNamesAsync();
+        if (fetchNames is not null || fullDocument is not null) _ = LoadNamesAsync();
 
         async Task LoadNamesAsync()
         {
             try
             {
-                var shared = await fetchNames!().ConfigureAwait(false);
+                var sorted = fullDocument is null ? null : await fullDocument().ConfigureAwait(false);
+                var shared = fetchNames is null ? null : await fetchNames().ConfigureAwait(false);
+                if (cancel.IsCancellationRequested) return;
                 await element.Dispatcher.InvokeAsync(() =>
                 {
-                    if (editor is not null && !ReferenceEquals(editor.GetValue(TokenProperty), token)) return;
-                    choices = Normalize(choices.Concat(shared));
+                    if (cancel.IsCancellationRequested || editor is not null && !ReferenceEquals(editor.GetValue(TokenProperty), token)) return;
+                    choices = sorted ?? Normalize(choices.Concat(shared!));
                     if (editor is not { IsLoaded: true, IsKeyboardFocusWithin: true } || !typedByUser ||
                         editor.SelectionStart + editor.SelectionLength != editor.Text.Length) return;
                     var typed = editor.Text[..editor.SelectionStart];

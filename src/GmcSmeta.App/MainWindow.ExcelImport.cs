@@ -138,7 +138,7 @@ public partial class MainWindow
                     preferred is null ? [] : [preferred], basis.Bases.Select(x => x.Document).ToArray(), preferred?.Id,
                     existingKeys,
                     basis.Legal.Select(x => x.Company).DistinctBy(x => x.Id).ToArray(),
-                    basis.Legal.Select(x => x.Target).ToArray());
+                    basis.Legal.Select(x => x.Target).ToArray(), ownedBasis: basis);
                 if (ownedPreview.ShowDialog() != true || !ContextCurrent() || !await FileCurrentAsync()) return;
                 var scopedTarget = ownedPreview.ObjectId;
                 if (scopedTarget is not null && scopedTarget != preferred?.Id)

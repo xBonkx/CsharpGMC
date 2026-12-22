@@ -46,11 +46,12 @@ public static class RowColorPalette
 /// snapshot, not UI controls, prices, persistence or the SQL revision.</summary>
 public sealed class MaterialsOrder
 {
-    private readonly Dictionary<long, MatSortKey> _materialsFrozenKeys = new();
+    private Dictionary<long, MatSortKey> _materialsFrozenKeys = new();
+    private bool _sharedKeys;
     private (int ContractId, string Mode, string Sort)? _materialsFrozenDoc;
     // Keep only an immutable ID sequence and its sorted index permutation,
     // never old financial rows. The comparison culture participates in order.
-    private sealed record FrozenPermutation(long[] SourceIds, int[] Indices,
+    private sealed record FrozenPermutation(long[] SourceIds, int[]? Indices,
         System.Globalization.CultureInfo Culture);
     private FrozenPermutation? _permutation;
     private const int MaxCachedRows = 100_000;
@@ -59,19 +60,28 @@ public sealed class MaterialsOrder
     /// The caller owns publication and must reject a superseded fork.</summary>
     public MaterialsOrder Fork()
     {
-        var copy = new MaterialsOrder
+        // A detached read must not copy all sort keys on the Dispatcher. Neither
+        // owner mutates the shared dictionary; adding the first NEW key detaches it.
+        _sharedKeys = true;
+        return new MaterialsOrder
         {
             _materialsFrozenDoc = _materialsFrozenDoc,
-            _permutation = _permutation, // immutable arrays; Reset replaces, never mutates
+            _materialsFrozenKeys = _materialsFrozenKeys,
+            _sharedKeys = true,
+            _permutation = _permutation,
         };
-        foreach (var pair in _materialsFrozenKeys)
-            copy._materialsFrozenKeys.Add(pair.Key, pair.Value);
-        return copy;
     }
+
+    // Structural diagnostics: do not expose mutable keys or the cached index array.
+    internal bool UsesIdentityPermutation => _permutation is { Indices: null };
+    internal bool SharesFrozenRanksWith(MaterialsOrder other) =>
+        ReferenceEquals(_materialsFrozenKeys, other._materialsFrozenKeys);
 
     public void Reset()
     {
-        _materialsFrozenKeys.Clear();
+        if (_sharedKeys) _materialsFrozenKeys = new();
+        else _materialsFrozenKeys.Clear();
+        _sharedKeys = false;
         _materialsFrozenDoc = null;
         _permutation = null;
     }
@@ -115,50 +125,99 @@ public sealed class MaterialsOrder
     public List<CostMaterialsPosition> Order(int contractId, string mode, string sort,
         IReadOnlyList<CostMaterialsPosition> top, IReadOnlyList<(string Name, string Hex)> colors)
     {
+        return Order(contractId, mode, sort, top, colors, CancellationToken.None);
+    }
+
+    internal List<CostMaterialsPosition> Order(int contractId, string mode, string sort,
+        IReadOnlyList<CostMaterialsPosition> top, IReadOnlyList<(string Name, string Hex)> colors, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var doc = (contractId, mode, sort);
         if (_materialsFrozenDoc != doc)
         {
-            _materialsFrozenKeys.Clear();
+            Reset();
             _materialsFrozenDoc = doc;
-            _permutation = null;
         }
-        if (sort == "kp" && mode == "kp")
-            return top.ToList();
-        // A price/name edit cannot change existing frozen keys. Reuse the
-        // previous stable permutation only for the exact same ordered IDs
-        // and comparison culture. All returned rows come from the new input.
+        if (sort == "kp" && mode == "kp") return ApplyPermutation(top, null, token);
+        // Use the previous permutation only with exactly the same ordered IDs and culture.
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         if (_permutation is { } cached && ReferenceEquals(cached.Culture, culture) &&
             cached.SourceIds.Length == top.Count)
         {
             var same = true;
             for (var i = 0; i < top.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
                 if (cached.SourceIds[i] != top[i].Id) { same = false; break; }
-            if (same) return ApplyPermutation(top, cached.Indices);
+            }
+            if (same) return ApplyPermutation(top, cached.Indices, token);
         }
-        // LINQ caches each frozen key once during the full stable sort.
+        var ids = top.Count <= MaxCachedRows ? new long[top.Count] : null;
+        var ordered = true;
+        var previous = default(MatSortKey);
         for (var i = 0; i < top.Count; i++)
         {
+            token.ThrowIfCancellationRequested();
             var p = top[i];
-            if (!_materialsFrozenKeys.ContainsKey(p.Id))
-                _materialsFrozenKeys.Add(p.Id, MaterialsSortKey(p, i, sort, colors));
+            if (ids is not null) ids[i] = p.Id;
+            if (!_materialsFrozenKeys.TryGetValue(p.Id, out var key))
+            {
+                key = MaterialsSortKey(p, i, sort, colors);
+                if (_sharedKeys)
+                {
+                    _materialsFrozenKeys = new(_materialsFrozenKeys);
+                    _sharedKeys = false;
+                }
+                _materialsFrozenKeys.Add(p.Id, key);
+            }
+            // Compare the frozen key, not the current price/name. Duplicate IDs
+            // and newly inserted rows can invert ranks even in plain document order.
+            if (ordered && i > 0 && previous.CompareTo(key) > 0) ordered = false;
+            previous = key;
         }
-        if (top.Count > MaxCachedRows)
+
+        if (ordered)
+        {
+            // Document-order groups normally arrive in exactly this order.
+            // null denotes the identity permutation without an N-element index array.
+            _permutation = ids is null ? null : new(ids, null, culture);
+            return ApplyPermutation(top, null, token);
+        }
+        MatSortKey Frozen(long id)
+        {
+            token.ThrowIfCancellationRequested();
+            return _materialsFrozenKeys[id];
+        }
+        if (ids is null)
         {
             _permutation = null;
-            return top.OrderBy(p => _materialsFrozenKeys[p.Id]).ToList();
+            var result = top.OrderBy(p => Frozen(p.Id)).ToList();
+            token.ThrowIfCancellationRequested();
+            return result;
         }
-        var indices = Enumerable.Range(0, top.Count)
-            .OrderBy(i => _materialsFrozenKeys[top[i].Id]).ToArray();
-        _permutation = new(top.Select(p => p.Id).ToArray(), indices, culture);
-        return ApplyPermutation(top, indices);
+        var indices = Enumerable.Range(0, ids.Length).OrderBy(i => Frozen(ids[i])).ToArray();
+        _permutation = new(ids, indices, culture);
+        return ApplyPermutation(top, indices, token);
     }
 
     private static List<CostMaterialsPosition> ApplyPermutation(
-        IReadOnlyList<CostMaterialsPosition> top, int[] indices)
+        IReadOnlyList<CostMaterialsPosition> top, int[]? indices, CancellationToken token)
     {
-        var result = new List<CostMaterialsPosition>(indices.Length);
-        foreach (var i in indices) result.Add(top[i]);
+        if (indices is null && top is List<CostMaterialsPosition> or CostMaterialsPosition[])
+        {
+            // The common case is a contiguous root list: one bulk copy of current references.
+            token.ThrowIfCancellationRequested();
+            var copy = top.ToList();
+            token.ThrowIfCancellationRequested();
+            return copy;
+        }
+        var result = new List<CostMaterialsPosition>(top.Count);
+        for (var i = 0; i < top.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            result.Add(top[indices is null ? i : indices[i]]);
+        }
+        token.ThrowIfCancellationRequested();
         return result;
     }
 }
