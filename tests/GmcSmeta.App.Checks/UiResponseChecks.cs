@@ -62,7 +62,33 @@ internal static class UiResponseChecks
         transport(PendingCellOutcome.Confirmed);
         summary.ClearSalePricePreview();
         Require(summary.PreviewTotalCostText == "5", "Transport readback did not replace pending amount");
+        var markup = new EstimateView.SummaryRow { MarkupUnitCost = 0.03m, WorkSellText = "0,03", MarkupText = "0,00" };
+        // Input can be 20%; price rounds to 0.04, so the actual displayed increase is 33.33%, not 20%.
+        var result = EstimateView.SummaryMarkupText(markup.MarkupUnitCost, 0.04m);
+        var receipt = markup.BeginSalePricePreview("0,04", "w_usell", result);
+        Require(markup.PreviewMarkupText == "33,33" && markup.PreviewWorkSellText == "0,04" &&
+                markup.WorkSellText == "0,03" && markup.MarkupText == "0,00", "Markup must reflect the prepared rounded retail");
+        receipt(PendingCellOutcome.Uncertain);
+        Require(markup.PreviewMarkupText == "33,33", "Unknown markup lost its pending display");
+        receipt(PendingCellOutcome.Rejected);
+        Require(markup.PreviewWorkSellText == "0,03" && markup.PreviewMarkupText == "0,00",
+            "Rejected markup left a fictitious pending percentage or rate");
+        Require(EstimateView.SummaryMarkupText(0m, 4m) == "", "Undefined markup must stay blank");
         CheckPreparedSummaryClear();
+        var material = new EstimateView.MaterialsRow { PriceText = "1", MarkupText = "5", Supplier = "старый" };
+        var projection = new EstimateView.MaterialsRow { PriceText = "14", MarkupText = "350", MarkupWarn = true };
+        var mark = material.BeginSalePreview(projection.MarkupText, EstimateView.MaterialDisplayCell.Markup, projection);
+        Require(material.PendingSaleText == "14" && material.PendingMarkupText == "350" && material.PendingMarkupWarn &&
+            material.PriceText == "1" && material.MarkupText == "5", "Markup didn't paint the prepared retail and effective percent");
+        material.CompleteSalePreview(mark, PendingCellOutcome.Uncertain);
+        Require(material.PendingMarkupText == "350", "Unknown markup lost the entered value");
+        material.CompleteSalePreview(mark, PendingCellOutcome.Rejected);
+        Require(material.PendingSaleText == "1" && material.PendingMarkupText == "5" && !material.PendingMarkupWarn, "Markup rejection lost original display");
+        var supplier = material.BeginSalePreview("новый", EstimateView.MaterialDisplayCell.Supplier);
+        material.CompleteSalePreview(mark, PendingCellOutcome.Rejected);
+        Require(material.PendingSupplier == "новый" && material.Supplier == "старый", "Stale markup reply cleared new supplier");
+        material.CompleteSalePreview(supplier, PendingCellOutcome.Rejected);
+        Require(material.PendingSupplier == "старый", "Supplier rollback failed");
         CheckOrder();
         Console.WriteLine("PASS UI response: numeric/KS/SMR display, unchanged originals, late rollback and one-row Move/rollback without Reset");
     }

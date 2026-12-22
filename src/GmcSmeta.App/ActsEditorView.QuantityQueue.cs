@@ -203,13 +203,7 @@ public partial class ActsEditorView
                             vm.InAct = section.InAct;
                             vm.Amount = SectionAmountText(section);
                         }
-                MatValue.Text = Money.Format(amounts.Materials);
-                if (positional && !SmrInput.IsKeyboardFocusWithin)
-                    SmrInput.Text = Money.Format(amounts.Smr);
-                TotalValue.Text = Money.Format(amounts.Gross);
-                TotalTaxLine.Text = "Предварительно · НДС " + Money.Format(amounts.Vat);
-                TotLine.Text = "Предварительно: материалы " + MatValue.Text +
-                    " · СМР " + Money.Format(amounts.Smr) + " · Итого " + TotalValue.Text + " · сверка…";
+                ShowProvisionalTotals(amounts,positional);
                 return;
             }
         }
@@ -226,6 +220,18 @@ public partial class ActsEditorView
             }
         }
         finally { session.TotalsPending = false; }
+    }
+
+    private void ShowProvisionalTotals(KsFinancialPolicy.Amounts amounts,bool positional)
+    {
+        TotalValue.ToolTip = null;
+        MatValue.Text = Money.Format(amounts.Materials);
+        if (positional && !SmrInput.IsKeyboardFocusWithin)
+            SmrInput.Text = Money.Format(amounts.Smr);
+        TotalValue.Text = Money.Format(amounts.Gross);
+        TotalTaxLine.Text = "Предварительно · НДС " + Money.Format(amounts.Vat);
+        TotLine.Text = "Предварительно: материалы " + MatValue.Text +
+            " · СМР " + Money.Format(amounts.Smr) + " · Итого " + TotalValue.Text + " · сверка…";
     }
 
     private KsRowVm MakeQuantityPreviewRow(SqlServerActs.ActSheetRow p)

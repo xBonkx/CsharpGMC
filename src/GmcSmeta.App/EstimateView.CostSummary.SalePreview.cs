@@ -42,7 +42,11 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginSummaryDisplay(ScopedSummaryInlineEdit edit, string field, string text) =>
         BeginSummaryDisplay([edit.Row], field, text, () => ScopedSummaryInlineAdmissionCurrent(edit));
 
-    private Action<PendingCellOutcome>? BeginSummaryDisplay(SummaryRow[] rows, string field, string text, Func<bool> current)
+    private Action<PendingCellOutcome>? BeginSummaryDisplay(SummaryRow[] rows, string field, string text, Func<bool> current) =>
+        BeginSummaryDisplay(rows, row => row.BeginSalePricePreview(text, field), current);
+
+    private Action<PendingCellOutcome>? BeginSummaryDisplay(SummaryRow[] rows,
+        Func<SummaryRow, Action<PendingCellOutcome>> begin, Func<bool> current)
     {
         if (rows.Length == 0 || !current()) return null;
         var visit = _summaryFeedVisit;
@@ -57,7 +61,7 @@ public partial class EstimateView
             ReferenceEquals(source, SummaryGrid.ItemsSource);
         foreach (var row in rows)
         {
-            var complete = row.BeginSalePricePreview(text, field);
+            var complete = begin(row);
             if (!Owns()) // A synchronous binding callback may have replaced this publication.
             {
                 complete(PendingCellOutcome.Rejected);
@@ -86,10 +90,13 @@ public partial class EstimateView
         // raw editor bindings. A display row is not a monetary data source.
         private static readonly ConditionalWeakTable<SummaryRow, PendingCellDisplay> SalePreviews = new();
         private static readonly ConditionalWeakTable<SummaryRow, PreviewField> PreviewFields = new();
-        private sealed class PreviewField { internal string Key = "m_uprice"; }
+        private sealed class PreviewField { internal string Key = "m_uprice"; internal string? Markup; }
         private string PreviewText(string field, string fallback) =>
             PreviewFields.TryGetValue(this, out var key) && key.Key == field && SalePreviews.TryGetValue(this, out var slot)
                 ? slot.Text ?? fallback : fallback;
+        internal decimal? MarkupUnitCost { get; init; }
+        public string PreviewMarkupText => PreviewFields.TryGetValue(this, out var key) && key.Markup is { } markup &&
+            SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null ? markup : MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
         public string PreviewTotalCostText => PreviewText("t_cost", TotalCostText);
         public string PreviewTotalSellText => PreviewText("t_sell", TotalSellText);
@@ -98,12 +105,13 @@ public partial class EstimateView
         public string PreviewWorkSellText => PreviewText("w_usell", WorkSellText);
         public string PreviewSalePriceText => PreviewText("m_uprice", PriceUnitText);
 
-        internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice")
+        internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null)
         {
             var slot = SalePreviews.GetValue(this, static _ => new PendingCellDisplay());
             var key = PreviewFields.GetValue(this, static _ => new());
             var previous = slot.Text is not null ? key.Key : null;
             key.Key = field;
+            key.Markup = markup;
             var edit = slot.Begin(text);
             if (previous is not null && previous != field) NotifySalePricePreview(previous);
             NotifySalePricePreview(field);
@@ -123,6 +131,7 @@ public partial class EstimateView
         {
             try
             {
+                if (field == "w_usell") Notify(nameof(PreviewMarkupText));
                 Notify(field switch
                 {
                     "supplier" => nameof(PreviewSupplierText), "t_cost" => nameof(PreviewTotalCostText),

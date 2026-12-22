@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Reflection;
 using System.Windows.Controls;
@@ -20,6 +21,7 @@ public partial class EstimateView
     private sealed record TotalsPendingDisplay(TotalsRow Row)
     {
         internal PendingCellOutcome? Outcome { get; set; }
+        internal Action? ClearFigures { get; set; }
         internal Action? RestoreTiles { get; set; }
     }
     private TotalsPendingDisplay? _totalsPendingDisplay;
@@ -29,6 +31,7 @@ public partial class EstimateView
         if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;
         _totalsPendingDisplay = null;
         pending?.Row.SetPendingDisplay(null, "");
+        pending?.ClearFigures?.Invoke();
         pending?.RestoreTiles?.Invoke();
     }
 
@@ -48,6 +51,7 @@ public partial class EstimateView
             else if (outcome == PendingCellOutcome.Uncertain)
             {
                 transport.Row.SetPendingDisplay(column, display + " ?");
+                if (IsOwned()) pending.ClearFigures?.Invoke();
                 if (IsOwned()) pending.RestoreTiles?.Invoke();
             }
         }
@@ -81,6 +85,7 @@ public partial class EstimateView
         bool SameDisplay() => ReferenceEquals(TotalsView, view) &&
             ReferenceEquals(view.TotalsGrid.ItemsSource, source) && _contractId == contract &&
             ReferenceEquals(_totalsShownData, shown);
+        bool CurrentDisplay() => isOwned() && SameDisplay() && transport.OwnerCurrent();
         try
         {
             // Round-trip the native SQL FLOAT using the same conversion as the reader.
@@ -90,8 +95,25 @@ public partial class EstimateView
             var (oldCost, oldSell) = data.ArticleSubtotals();
             pending.RestoreTiles = () => RenderTotalsTiles(data, view, oldCost, oldSell,
                 () => (_totalsPendingDisplay is null || isOwned()) && SameDisplay());
-            RenderTotalsTiles(preview, view, cost, sell,
-                () => isOwned() && SameDisplay() && transport.OwnerCurrent());
+            if (source is ObservableCollection<TotalsRow> rows && rows.Contains(transport.Row))
+            {
+                var projected = BuildTotalsRows(preview, cost, sell);
+                if (rows.Select(r => r.Key).SequenceEqual(projected.Select(r => r.Key)))
+                {
+                    var changed = rows.Zip(projected).Where(pair => ReferenceEquals(pair.First, transport.Row) ||
+                        pair.First.IsSubtotal || pair.First.Kind is "vat" or "grand").ToArray();
+                    pending.ClearFigures = () =>
+                    {
+                        foreach (var (row, next) in changed) row.ClearPendingFigures(next);
+                    };
+                    foreach (var (row, next) in changed)
+                    {
+                        if (!CurrentDisplay()) return;
+                        row.SetPendingFigures(next);
+                    }
+                }
+            }
+            RenderTotalsTiles(preview, view, cost, sell, CurrentDisplay);
         }
         catch (OverflowException) { } // Display-only; never veto the existing writer.
     }
@@ -275,8 +297,25 @@ public partial class EstimateView
 
         private string? _pendingColumn;
         private string _pendingDisplay = "";
-        public string CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : CostText;
-        public string SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : SellText;
+        private TotalsRow? _pendingFigures;
+        public string CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : (_pendingFigures ?? this).CostText;
+        public string SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : (_pendingFigures ?? this).SellText;
+
+        internal void SetPendingFigures(TotalsRow? figures)
+        {
+            _pendingFigures = figures;
+            PropertyChanged?.Invoke(this, new(nameof(CostDisplay)));
+            PropertyChanged?.Invoke(this, new(nameof(SellDisplay)));
+            PropertyChanged?.Invoke(this, new(nameof(MarginText)));
+            PropertyChanged?.Invoke(this, new(nameof(PctText)));
+            PropertyChanged?.Invoke(this, new(nameof(MarginNeg)));
+        }
+
+        internal void ClearPendingFigures(TotalsRow expected)
+        {
+            // A rebind may have patched the confirmed row or installed a newer preview.
+            if (ReferenceEquals(_pendingFigures, expected)) SetPendingFigures(null);
+        }
 
         internal void SetPendingDisplay(string? column, string display)
         {

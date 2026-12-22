@@ -28,6 +28,10 @@ public static class KsFinancialPolicy
         }
     }
 
+    // ActList reads native SQL FLOAT operands without the grid's six-decimal rounding.
+    internal static decimal NativeDecimal(double value) => decimal.Parse(value.ToString("R",
+        System.Globalization.CultureInfo.InvariantCulture),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture);
+
     public static decimal Materials(IEnumerable<(decimal Quantity, decimal Price)> lines,
         bool rowsExact, bool roundEachRow)
     {

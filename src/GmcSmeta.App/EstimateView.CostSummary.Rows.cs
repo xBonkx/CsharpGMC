@@ -8,11 +8,13 @@ public partial class EstimateView
     // ------------------------------------------------------------------ row factory
     private static string SumText(decimal v) => Math.Abs(v) >= 0.005m ? Money.Format(v) : "";
 
+    private static string SummaryGroupRateText(decimal? value) => value is { } v && v != 0m ? Money.Format(v) : "";
+
+    internal static string SummaryMarkupText(decimal? cost, decimal? sell) =>
+        cost is { } wc && wc != 0m && sell is { } ws ? ((ws - wc) / wc * 100m).ToString("0.00", Ru).Replace('.', ',') : "";
+
     private static SummaryRow SummaryRowFromRec(SummaryRec r, HashSet<string> kinds, bool odd, bool indented = false)
     {
-        var markup = "";
-        if (r.UWcost is { } wc && wc != 0m && r.UWsell is { } ws)
-            markup = ((ws - wc) / wc * 100m).ToString("0.00", Ru).Replace('.', ',');
         var costTip = r.Fact
             ? "Закуп — факт по счёту (из закупок). Вписанное здесь станет плановым закупом"
             : r.Kids ? "Закуп строки + её комплектующие (в «Материалы: закуп»)" : "";
@@ -59,7 +61,7 @@ public partial class EstimateView
             WorkMarginText = workMargin.Text,
             MatMarginNeg = matMargin.Negative,
             WorkMarginNeg = workMargin.Negative,
-            MarkupText = markup,
+            MarkupUnitCost = r.UWcost, MarkupText = SummaryMarkupText(r.UWcost, r.UWsell),
             NoCost = r.NoCost, NoPrice = r.NoPrice, NowCost = r.NowCost, NowSell = r.NowSell,
             CostMark = cost.Marked,
             PriceMark = price.Marked,
@@ -82,7 +84,7 @@ public partial class EstimateView
         static (string Text, string Raw, bool Uniform) Price(SummaryGroupAccumulator.UniformPrice price)
         {
             if (price.Value is decimal v)
-                return (v != 0m ? Money.Format(v) : "", NumberText.QtyText(v), true);
+                return (SummaryGroupRateText(v), NumberText.QtyText(v), true);
             return ("", "", price.IsUniform);
         }
 

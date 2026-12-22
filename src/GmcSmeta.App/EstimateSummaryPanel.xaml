@@ -692,7 +692,7 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding MarkupText}" Style="{StaticResource SummaryMoney}" Margin="0"/>
+                        <TextBlock Text="{Binding PreviewMarkupText}" Style="{StaticResource SummaryMoney}" Margin="0"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>

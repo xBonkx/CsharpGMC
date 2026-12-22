@@ -59,6 +59,7 @@ public partial class EstimateView
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? SummaryOwner { get; init; }
         internal Action? FinishSummaryRow { get; set; }
+        internal SummarySalePreviewOwner? SummaryPrices { get; set; }
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;
         internal string Nonce { get; } = nonce;

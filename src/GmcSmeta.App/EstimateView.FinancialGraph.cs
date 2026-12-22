@@ -181,7 +181,7 @@ public partial class EstimateView
             _scopedWritePending = false;
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные наценки изменились во время подготовки.");
-            await SubmitScopedCellAsync(prepared, ids, edit.Row.Name, "markup", input, Current);
+            await SubmitPreparedSummaryMarkupAsync(edit, prepared, input, Current);
         }
         catch (Exception ex)
         {

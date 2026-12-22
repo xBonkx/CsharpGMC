@@ -60,8 +60,12 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
         Assert.Contains("ScopedSummaryInlineAdmissionCurrent(edit)", helper);
         var confirmation = helper.IndexOf("dialog.ShowDialog() != true", StringComparison.Ordinal);
         var prepare = helper.IndexOf("PrepareScopedSummarySupplierMarkup(edit, input)", StringComparison.Ordinal);
-        var fifo = helper.IndexOf("ownerBeforeAdmission: Current", StringComparison.Ordinal);
+        var fifo = helper.IndexOf("await SubmitPreparedSummaryMarkupAsync(edit, prepared, input, Current)", StringComparison.Ordinal);
         Assert.True(confirmation >= 0 && confirmation < prepare && prepare < fifo);
+        var submit = helper.IndexOf("private Task SubmitPreparedSummaryMarkupAsync", StringComparison.Ordinal);
+        Assert.True(submit > fifo);
+        Assert.Contains("ownerBeforeAdmission: current", helper[submit..]);
+        Assert.Contains("if (!current()) return;", helper[submit..]);
         Assert.Contains("!Ready()", helper[confirmation..prepare]);
         Assert.Contains("dialog.Percent.ToString(CultureInfo.InvariantCulture)", helper[confirmation..prepare]);
         Assert.DoesNotContain("CreateSummaryMarkup(", helper);

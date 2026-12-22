@@ -34,9 +34,10 @@ public partial class EstimateView
         public string NameTip { get; init; } = "";
         public string CostText { get; init; } = "";
         public string SellText { get; init; } = "";
-        public string MarginText { get; init; } = "";
-        public string PctText { get; init; } = "";
-        public bool MarginNeg { get; init; }
+        public (string Text, string Percent, bool Negative) Margin { get; init; } = ("", "", false);
+        public string MarginText => (_pendingFigures ?? this).Margin.Text;
+        public string PctText => (_pendingFigures ?? this).Margin.Percent;
+        public bool MarginNeg => (_pendingFigures ?? this).Margin.Negative;
         public bool CostEditable { get; init; }
         public bool SellEditable { get; init; }
         public string CostRaw { get; init; } = "";
@@ -471,12 +472,9 @@ public partial class EstimateView
         _totalsProjection.PublishNow(() => TotalsShowCurrent(d, view, preserveRows, publicationCurrent));
     }
 
-    private void TotalsShowCurrent(CostTotalsData d, EstimateTotalsPanel view, bool preserveRows, Func<bool>? publicationCurrent)
+    private List<TotalsRow> BuildTotalsRows(CostTotalsData d, decimal costSum, decimal sellSum)
     {
-        // Until the last tile is set, the rows may hold a mix of two reads.
-        _totalsShownData = null;
         var rows = new List<TotalsRow>();
-        var (costSum, sellSum) = d.ArticleSubtotals();
 
         foreach (var line in d.Lines)
         {
@@ -488,7 +486,6 @@ public partial class EstimateView
                     : "Ручной ввод доступен в режиме «Суммой, ₽» для незаблокированной сметы " +
                       "с самостоятельным итогом СМР"
                 : "";
-            var (marginText, pctText, neg) = TotalsMargin(line.Cost, line.Sell);
             var (costEditable, sellEditable, costRaw) = TotalsArticleInputs(line);
             rows.Add(new TotalsRow
             {
@@ -498,19 +495,18 @@ public partial class EstimateView
                 SellText = GmcSmeta.Core.Domain.TotalsDisplayPolicy.SellText(line.Sell),
                 SellRaw = sellEditable && line.Sell is decimal s ? NumberText.QtyText(s) : "",
                 SellTip = sellTip,
-                MarginText = marginText, PctText = pctText, MarginNeg = neg,
+                Margin = TotalsMargin(line.Cost, line.Sell),
                 CostEditable = costEditable, SellEditable = sellEditable,
             });
         }
 
         // ИТОГО (+ строки НДС сверху для «ДНС» и им подобных)
-        var (totalMargin, totalPct, totalNeg) = TotalsMargin(costSum, sellSum);
         rows.Add(new TotalsRow
         {
             Kind = "total", Key = "total",
             Name = "ИТОГО" + (d.VatTop ? " (без НДС)" : ""),
             CostText = Money.Format(costSum), SellText = Money.Format(sellSum),
-            MarginText = totalMargin, PctText = totalPct, MarginNeg = totalNeg,
+            Margin = TotalsMargin(costSum, sellSum),
         });
         if (d.VatTop)
         {
@@ -524,6 +520,15 @@ public partial class EstimateView
                 Kind = "grand", Key = "grand", Name = "ИТОГО с НДС", SellText = Money.Format(d.Total),
             });
         }
+        return rows;
+    }
+
+    private void TotalsShowCurrent(CostTotalsData d, EstimateTotalsPanel view, bool preserveRows, Func<bool>? publicationCurrent)
+    {
+        // Until the last tile is set, the rows may hold a mix of two reads.
+        _totalsShownData = null;
+        var (costSum, sellSum) = d.ArticleSubtotals();
+        var rows = BuildTotalsRows(d, costSum, sellSum);
         if (preserveRows && view.TotalsGrid.ItemsSource is ObservableCollection<TotalsRow> source &&
             source.Select(row => row.Key).SequenceEqual(rows.Select(row => row.Key)))
         {

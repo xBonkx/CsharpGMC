@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -61,11 +62,41 @@ public partial class EstimateView
             {
                 var input = dialog.Percent.ToString(CultureInfo.InvariantCulture);
                 var prepared = PrepareScopedSummarySupplierMarkup(edit, input);
-                await SubmitScopedCellAsync(prepared, edit.MemberIds, hit.Name, "markup", input, ownerBeforeAdmission: Current);
+                await SubmitPreparedSummaryMarkupAsync(edit, prepared, input, Current);
             }
             catch (Exception ex) { if (Current()) SetStatus(ex.Message, true); }
         };
         return item;
+    }
+
+    private Task SubmitPreparedSummaryMarkupAsync(ScopedSummaryInlineEdit edit, SqlWritePreparedCommand prepared,
+        string input, Func<bool> current)
+    {
+        Action<PendingCellOutcome>? pending = null;
+        return SubmitScopedCellAsync(prepared, edit.MemberIds, edit.Row.Name, "markup", input, ownerBeforeAdmission: current,
+            cellOutcome: outcome => NotifyPendingCellOutcome(pending, outcome), displayAccepted: () =>
+            {
+                if (!current()) return;
+                var members = edit.MemberIds.ToHashSet();
+                var prices = prepared.Intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Position &&
+                    c.Target.Field == "work_sell" && members.Contains(c.Target.Id) && c.Desired.Value is null or double)
+                    .ToDictionary(c => c.Target.Id, c => c.Desired.Value is double value ? Money.FromDouble(value) : (decimal?)null);
+                if (prices.Count == 0) return;
+                // A collapsed group has no detail rows. Its rate can only be projected from all final values.
+                var group = edit.Row.Kind == "system" && prices.Count == members.Count;
+                IEnumerable<SummaryRow> candidates = edit.Row.Kind == "system" ? SummaryGrid.Items.OfType<SummaryRow>() : [edit.Row];
+                var rows = candidates.Where(r => group && ReferenceEquals(r, edit.Row) || r.Kind == "pos" &&
+                    r.MemberIds is [var id] && id == r.PositionId && prices.TryGetValue(id, out var next) && next is not null).ToArray();
+                var uniform = new SummaryGroupAccumulator.UniformPrice();
+                if (group) foreach (var value in prices.Values) uniform.Add(value, false);
+                pending = BeginSummaryDisplay(rows, row =>
+                {
+                    if (row.Kind == "system") return row.BeginSalePricePreview(SummaryGroupRateText(uniform.Value), "w_usell");
+                    var sell = prices[row.PositionId];
+                    var markup = SummaryMarkupText(row.MarkupUnitCost, sell);
+                    return row.BeginSalePricePreview(SummaryMoneyDisplay.Unit(sell, false, false).Text, "w_usell", markup);
+                }, current);
+            });
     }
 
     // Both entry points recalculate work_sell from work_cost. They do not

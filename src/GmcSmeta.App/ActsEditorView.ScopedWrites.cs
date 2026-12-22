@@ -1248,6 +1248,7 @@ public partial class ActsEditorView
         var applied=false;
         var historyUnavailable=false;
         var historyAdded=false;
+        var previewedTotals=false;
         SqlWriteReceipt? confirmedReceipt=null;
         ContractCellSaveQueue? queue=null;
         try
@@ -1289,6 +1290,21 @@ public partial class ActsEditorView
                 throw new InvalidOperationException(unknown ? "Исход отправки не подтверждён." : "Правка не отправлена.",
                     dispatchError);
             EditorRoot.IsEnabled=false;
+            if(!reconcileOnly && completion is not null && (!completion.IsCompleted || completion.IsCompletedSuccessfully && completion.Result.Saved) &&
+                Current is { } displayedAct && ScopedPendingOwnerCurrent(pending) && ReferenceEquals(ScopedReadCursor,pending.Cursor))
+            {
+                // Optional presentation must never change the commit/reconciliation outcome.
+                try
+                {
+                    if(KsQuantityPreview.PendingTotals(displayedAct,pending.Command) is { } amounts &&
+                        (amounts.Materials!=displayedAct.Materials || amounts.Gross!=displayedAct.Total || amounts.Vat!=displayedAct.Vat))
+                    {
+                        previewedTotals=true;
+                        ShowProvisionalTotals(amounts,false);
+                    }
+                }
+                catch(Exception) { /* An optional UI preview must never detach an admitted write from its receipt. */ }
+            }
             SetStatus(reconcileOnly ? "Сверка SQL COMMIT…" : "Сохранение КС-2 · S-01…");
             SqlWriteExecutionResult? result=null;
             var directInverseConflict=false;
@@ -1466,6 +1482,7 @@ public partial class ActsEditorView
         }
         else
         {
+            if(previewedTotals && !applied) FillTiles();
             var confirmed=confirmedReceipt is null ? null : new ScopedConfirmedAct(pending,confirmedReceipt,
                 pending.Command.Adapter is SqlActLifecycleCommand { IsCreation:true } ? reloadId : 0,
                 pending.Command.Adapter is SqlActExtraCommand { IsCreation:true } ? selectPosition : 0);

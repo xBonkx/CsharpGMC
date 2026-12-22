@@ -299,6 +299,25 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         }
     }
 
+    // Only sums of independently rounded lines permit replacing a contribution in the displayed total.
+    internal decimal? PreviewMaterials(SqlServerActs.ActInfo act)
+    {
+        if(act.Signed || act.RowsExact || act.Id!=original.Header.ActId || act.ContractId!=original.Header.Identity.ContractId ||
+            original.FullFormulaScope || original.Rows is not [var row] || original.Header.Identity.SmrMode=="pos" ||
+            extraPlan is not null || fullRest is not null || issued is not null) return null;
+        var desired=Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
+        var beforeRate=row.HistoricalPrice is double historic ? SqlWriteValue.From(historic) : row.Price;
+        var afterRate=row.ReceiptRates(desired).Price;
+        decimal Line(SqlWriteValue quantity,SqlWriteValue? rate)
+        {
+            if(quantity.Value is null) return 0m;
+            var sum=new KsFinancialPolicy.MaterialAccumulator(false,act.RoundRows);
+            sum.Add(KsFinancialPolicy.NativeDecimal((double)quantity.Value),KsFinancialPolicy.NativeDecimal((double)rate!.Value!));
+            return sum.Total;
+        }
+        return act.Materials-Line(row.Quantity,beforeRate)+Line(desired[row.Target],afterRate);
+    }
+
     internal IEnumerable<(long LineId,SqlWriteValue Price,SqlWriteValue WorkPrice)> ReceiptExtraRates()
     {
         if(extraPlan is null) yield break;

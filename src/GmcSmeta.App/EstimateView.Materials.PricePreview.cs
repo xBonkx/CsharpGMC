@@ -5,7 +5,7 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier }
+    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier, Markup }
 
     public sealed partial class MaterialsRow
     {
@@ -13,7 +13,11 @@ public partial class EstimateView
         private MaterialDisplayCell _displayCell;
         private string Display(MaterialDisplayCell cell, string original) =>
             _displayCell == cell ? _salePreview?.Text ?? original : original;
-        public string PendingSaleText => Display(MaterialDisplayCell.Sale, PriceText);
+        private MaterialsRow? _markupDisplay;
+        private MaterialsRow? VisibleMarkup => _displayCell == MaterialDisplayCell.Markup && _salePreview?.Text is not null ? _markupDisplay : null;
+        public string PendingSaleText => VisibleMarkup?.PriceText ?? Display(MaterialDisplayCell.Sale, PriceText);
+        public string PendingMarkupText => Display(MaterialDisplayCell.Markup, MarkupText);
+        public bool PendingMarkupWarn => VisibleMarkup?.MarkupWarn ?? MarkupWarn;
         public string PendingCostText => Display(MaterialDisplayCell.Cost, CostText);
         public string PendingFactText => Display(MaterialDisplayCell.Fact, FactText);
         public string PendingSupplier => Display(MaterialDisplayCell.Supplier, Supplier);
@@ -30,15 +34,18 @@ public partial class EstimateView
         };
         public string PriceTooltip => _displayCell == MaterialDisplayCell.Sale ? PendingSaleStatus : "";
 
-        internal PendingCellDisplay.Edit BeginSalePreview(string text, MaterialDisplayCell cell)
+        internal PendingCellDisplay.Edit BeginSalePreview(string text, MaterialDisplayCell cell, MaterialsRow? markup = null)
         {
             _displayCell = cell;
+            _markupDisplay = markup;
             return (_salePreview ??= new()).Begin(text);
         }
 
         internal void CompleteSalePreview(PendingCellDisplay.Edit edit, PendingCellOutcome outcome)
         {
-            if (_salePreview?.Complete(edit, outcome) == true) NotifySalePreview();
+            if (_salePreview?.Complete(edit, outcome) != true) return;
+            if (outcome == PendingCellOutcome.Rejected) _markupDisplay = null;
+            NotifySalePreview();
         }
 
         internal void NotifySalePreview()
@@ -48,6 +55,9 @@ public partial class EstimateView
                 PropertyChanged?.Invoke(this, new(nameof(PendingSupplier)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingNoteText)));
                 PropertyChanged?.Invoke(this, new(nameof(NoteTooltip)));
+                PropertyChanged?.Invoke(this, new(nameof(PendingMarkupText)));
+                PropertyChanged?.Invoke(this, new(nameof(PendingMarkupWarn)));
+                PropertyChanged?.Invoke(this, new(nameof(MarkupTooltip)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleText)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingCostText)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingFactText)));
@@ -113,16 +123,30 @@ public partial class EstimateView
 
     private Action<PendingCellOutcome>? BeginMaterialsSupplierPreview(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared)
     {
-        if (_materialsMode is not ("kp" or "same") || editor.Row.IsGroup || editor.Row.IsSystemHeader ||
-            editor.Row.Source?.NativeProcurementId is not long procurement ||
-            prepared.Adapter is not SqlProcurementFieldCommand { IsMaterialSupplier: true, Field: SqlProcurementField.Supplier } ||
-            editor.SupplierBasis is null || !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier))
-            return null;
-        var change = prepared.Intent.Changes.SingleOrDefault(c =>
-            c.Target is { Entity: SqlWriteEntity.Procurement, Field: "supplier_id" } && c.Target.Id == procurement);
-        if (change is null) return null;
-        // The displayed name is from the command's exact directory witness, never free-form editor text.
-        var text = change.Desired.Value switch
+        if (_materialsMode is not ("kp" or "same") || editor.Row.IsSystemHeader || editor.SupplierBasis is not { } basis ||
+            !ReferenceEquals(basis, _scopedMaterialsSupplier)) return null;
+        object? supplier;
+        if (prepared.Adapter is SqlMaterialSupplierCreateCommand && editor.Row.IsSub &&
+            editor.Ids is [var position] && editor.Row.Source is { NativeProcurementId: null } source && source.Id == position)
+        {
+            // A new/free-form name can resolve to a differently spelled existing SQL name.
+            // Only a directory ID has an exact pre-commit display.
+            if (prepared.Intent.Changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "material_supplier_creation" } target,
+                    Desired.Value: long selected }] || target.Id != position) return null;
+            supplier = selected;
+        }
+        else if (prepared.Adapter is SqlProcurementFieldCommand { IsMaterialSupplier: true, Field: SqlProcurementField.Supplier })
+        {
+            var ids = new HashSet<long>();
+            foreach (var id in editor.Ids)
+                if (!basis.Originals.TryGetValue(id, out var original) || !ids.Add(original.ProcurementId)) return null;
+            var choices = prepared.Intent.Changes.Where(c => c.Target is { Entity: SqlWriteEntity.Procurement, Field: "supplier_id" }).ToArray();
+            if (choices.Length != ids.Count || choices.Length == 0 ||
+                choices.Any(c => !ids.Remove(c.Target.Id) || !c.Desired.Equals(choices[0].Desired))) return null;
+            supplier = choices[0].Desired.Value;
+        }
+        else return null;
+        var text = supplier switch
         {
             null => "",
             long id => prepared.Intent.Expectations.SingleOrDefault(e =>
@@ -130,6 +154,18 @@ public partial class EstimateView
             _ => null
         };
         return text is null ? null : BeginMaterialsCellDisplay(editor, text, MaterialDisplayCell.Supplier);
+    }
+
+    private Action<PendingCellOutcome>? BeginMaterialMarkupPreview(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared)
+    {
+        if (editor.Row.IsGroup || editor.Row.Source is not { ParentId: null, Work: false, IsAreaSummary: false } source ||
+            prepared.Adapter is not SqlPurchasePriceKeyCommand || editor.Ids is not [var id] || source.Id != id)
+            return null;
+        var change = prepared.Intent.Changes.SingleOrDefault(c =>
+            c.Target is { Entity: SqlWriteEntity.Position, Field: "price" } && c.Target.Id == id);
+        if (change?.Desired.Value is not double price || price < 0d || price >= (double)decimal.MaxValue) return null;
+        var display = MaterialsPositionRow(source with { Price = Money.FromDouble(price) }, editor.Row.Num);
+        return BeginMaterialsCellDisplay(editor, display.MarkupText, MaterialDisplayCell.Markup, display);
     }
 
     private Action<PendingCellOutcome>? BeginMaterialsPricePreview(ScopedMaterialsEditor editor, string text,
@@ -168,7 +204,7 @@ public partial class EstimateView
         return text is null ? null : BeginMaterialsCellDisplay(editor, text, cell.Value);
     }
 
-    private Action<PendingCellOutcome>? BeginMaterialsCellDisplay(ScopedMaterialsEditor editor, string text, MaterialDisplayCell cell)
+    private Action<PendingCellOutcome>? BeginMaterialsCellDisplay(ScopedMaterialsEditor editor, string text, MaterialDisplayCell cell, MaterialsRow? markup = null)
     {
         var row = editor.Row;
         if (row.IsSystemHeader || (row.IsGroup ? !row.MemberIds.Order().SequenceEqual(editor.Ids) :
@@ -179,7 +215,7 @@ public partial class EstimateView
             !GridSelectionScope.IsCurrentRow(MaterialsGrid, row))
             return null;
 
-        var token = row.BeginSalePreview(text, cell);
+        var token = row.BeginSalePreview(text, cell, markup);
         var preview = new MaterialsSalePreview(token, editor.Visit);
         _materialsSalePreviews[row] = preview;
         row.NotifySalePreview();

@@ -53,8 +53,8 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;", helper);
         Assert.Contains("if (!view.TotalsGrid.IsVisible) ClearTotalsPendingDisplay", pane);
         Assert.Contains("if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);", pane);
-        Assert.Contains("""CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : CostText""", helper);
-        Assert.Contains("""SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : SellText""", helper);
+        Assert.Contains("""CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : (_pendingFigures ?? this).CostText""", helper);
+        Assert.Contains("""SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : (_pendingFigures ?? this).SellText""", helper);
     }
 
     [Fact]

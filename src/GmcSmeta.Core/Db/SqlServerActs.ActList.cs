@@ -194,12 +194,10 @@ public static partial class SqlServerActs
             {
                 token.ThrowIfCancellationRequested();
                 var id = SqlInteger.ReadInt64(r, 0);
-                var qty = r.IsDBNull(1) ? 0m : decimal.Parse(
-                    Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture),
-                    NumberStyles.Float, CultureInfo.InvariantCulture);
-                var price = r.IsDBNull(2) ? 0m : decimal.Parse(
-                    Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture),
-                    NumberStyles.Float, CultureInfo.InvariantCulture);
+                var qty = r.IsDBNull(1) ? 0m : KsFinancialPolicy.NativeDecimal(
+                    Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
+                var price = r.IsDBNull(2) ? 0m : KsFinancialPolicy.NativeDecimal(
+                    Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture));
                 if (materials.TryGetValue(id, out var accumulator))
                 {
                     accumulator.Add(qty, price);

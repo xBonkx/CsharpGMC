@@ -268,11 +268,11 @@
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding MarkupText}" ToolTip="{Binding MarkupTooltip, Converter={StaticResource NonBlankToolTip}}">
+                        <TextBlock Text="{Binding PendingMarkupText}" ToolTip="{Binding MarkupTooltip, Converter={StaticResource NonBlankToolTip}}">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostCenter}">
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding MarkupWarn}" Value="True">
+                                        <DataTrigger Binding="{Binding PendingMarkupWarn}" Value="True">
                                             <Setter Property="Foreground" Value="#B45309"/>
                                         </DataTrigger>
                                     <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}}" Value="True"><Setter Property="Foreground" Value="{StaticResource GridSelectionTextBrush}"/></DataTrigger>

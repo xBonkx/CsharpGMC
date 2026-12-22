@@ -84,6 +84,39 @@ public sealed class KsQuantityPreview
             current.DiscountPercent, current.ManualTotalCents);
     }
 
+    // Display only, based on the exact prepared values. No storage/history or printable act is changed.
+    internal static KsFinancialPolicy.Amounts? PendingTotals(SqlServerActs.ActInfo act,SqlWritePreparedCommand write)
+    {
+        if(act.Signed) return null;
+        var materials=act.Materials; var smr=act.Smr; var transport=act.Transport; var pnr=act.Pnr;
+        var discount=act.DiscountPercent; var cents=act.ManualTotalCents;
+        if(write.Adapter is SqlActQuantityCommand quantity)
+        {
+            if(quantity.PreviewMaterials(act) is not decimal changed) return null;
+            materials=changed;
+        }
+        else if(write.Adapter is SqlActChargeCommand or SqlActAdjustmentCommand)
+        {
+            foreach(var change in write.Intent.Changes)
+            {
+                if(change.Target.Entity!=SqlWriteEntity.Act || change.Target.Id!=act.Id) return null;
+                switch(change.Target.Field,change.Desired.Value)
+                {
+                    case ("smr_amount",double v): smr=Money.FromDouble(v); break;
+                    case ("transport_amount",double v): transport=Money.FromDouble(v); break;
+                    case ("pnr_amount",double v): pnr=Money.FromDouble(v); break;
+                    case ("discount_percent",double v): discount=KsFinancialPolicy.NativeDecimal(v); break;
+                    case ("manual_total_cents",long v): cents=v; break;
+                    case ("discount_override",bool) or ("smr_by_system",bool) or ("section_amounts_json",string): break;
+                    default: return null;
+                }
+            }
+        }
+        else return null;
+        return KsFinancialPolicy.Calculate(materials,smr,transport,pnr,act.VatRate,act.VatOnTop,
+            act.GrossAdjustmentCents,discount,cents);
+    }
+
     public SqlServerActs.ActSheetData Snapshot() =>
         _base with { Positions = _base.Positions.Select(p => _rows[p.PositionId]).ToArray() };
 }

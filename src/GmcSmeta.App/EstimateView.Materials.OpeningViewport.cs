@@ -9,6 +9,23 @@ public partial class EstimateView
     private sealed record MaterialsOpeningRow(string Number, string Name, string Unit, string Quantity,
         string Sale, string Purchase, bool Header);
     private int? _materialsOpeningViewportVersion;
+    private (int Version, Action Show)? _prewarmedMaterialsOpening;
+
+    private void OfferMaterialsOpeningViewport(int version, IReadOnlyList<MaterialsOpeningRow> rows, Func<bool> current, bool prewarm)
+    {
+        if (!current()) return;
+        // The first click may arrive after the formatter produced its prefix, but before SQL finishes.
+        if (prewarm && _visibleEstimateMode == "estimate")
+            _prewarmedMaterialsOpening = (version, () => ShowMaterialsOpeningViewport(version, rows, current));
+        else ShowMaterialsOpeningViewport(version, rows, current);
+    }
+
+    private void ShowPrewarmedMaterialsOpening()
+    {
+        if (_visibleEstimateMode != "materials" || _prewarmedMaterialsOpening is not { } pending) return;
+        _prewarmedMaterialsOpening = null;
+        if (pending.Version == _materialsLoadVersion) pending.Show();
+    }
 
     private void ShowMaterialsOpeningViewport(int version, IReadOnlyList<MaterialsOpeningRow> rows, Func<bool> current)
     {
@@ -32,6 +49,7 @@ public partial class EstimateView
 
     private void HideMaterialsOpeningViewport(int version)
     {
+        if (_prewarmedMaterialsOpening?.Version == version) _prewarmedMaterialsOpening = null;
         if (_materialsOpeningViewportVersion != version) return;
         _materialsOpeningViewportVersion = null;
         if (MaterialsView is not { } view) return;

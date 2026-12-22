@@ -75,7 +75,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var branch=code[scoped..legacy];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async",branch);
         var capture=branch.IndexOf("CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed)",StringComparison.Ordinal);
-        var snapshot=branch.IndexOf("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint)",StringComparison.Ordinal);
+        var snapshot=branch.IndexOf("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,",StringComparison.Ordinal);
         Assert.True(capture>=0 && snapshot>capture);
         var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
         var helper=feed[feed.IndexOf("private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureMaterialsRecoveryCheckpoint(",StringComparison.Ordinal)..

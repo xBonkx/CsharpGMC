@@ -75,8 +75,45 @@ internal static class TotalsRowsCurrentChecks
         Require(rows[1].CostText == Money.Format(80m), "An interrupted bind must not touch the rows");
         Publish(Read());
         Require(Current(Read()), "The next complete bind restores the reusable figures");
+        var builder = type.GetMethod("BuildTotalsRows", Private)!;
+        CheckPendingFigures(figures =>
+        {
+            var (cost, sell) = figures.ArticleSubtotals();
+            return (List<EstimateView.TotalsRow>)builder.Invoke(page, [figures, cost, sell])!;
+        });
         Console.WriteLine("PASS Totals rows: an equal read keeps the bound rows; changed figures, stale article " +
             "inputs and an interrupted bind rebind them; no SQL");
+    }
+
+    internal static void CheckPendingFigures(Func<CostTotalsData, List<EstimateView.TotalsRow>> build)
+    {
+        var before = new CostTotalsData([new("pnr", "ПНР", 60m, 100m, true, true)],
+            0, true, 20m, 20m, 108m, false, false) { DiscountPercent = 10m };
+        var live = build(before);
+        var originalInput = live[0].SellRaw;
+        var next = build(before.PreviewLine("pnr", "sell", 50m));
+        foreach (var (row, projection) in live.Zip(next)) row.SetPendingFigures(projection);
+        Require(live[0].SellText == Money.Format(100m) && live[0].SellRaw == originalInput,
+            "Preview must not replace the input used for editing");
+        Require(live[0].SellDisplay == Money.Format(50m) && live[0].MarginNeg && live[1].MarginNeg &&
+            live[1].MarginText == next[1].MarginText && live[1].PctText == next[1].PctText &&
+            live[2].SellDisplay == Money.Format(10m) && live[3].SellDisplay == Money.Format(54m),
+            "The typed article, subtotal, margin, VAT and discounted payable must change together");
+        for (var i = 0; i < live.Count; i++) live[i].ClearPendingFigures(next[i]);
+        Require(!live[1].MarginNeg && live[2].SellDisplay == Money.Format(20m) && live[3].SellDisplay == Money.Format(108m),
+            "Rejected or uncertain edits must not leave the projected totals on screen");
+        var newer = build(before.PreviewLine("pnr", "cost", 0m))[0];
+        var article = live[0];
+        article.SetPendingFigures(next[0]);
+        article.SetPendingFigures(newer);
+        article.ClearPendingFigures(next[0]);
+        Require(article.CostDisplay == newer.CostText && article.CostText == Money.Format(60m),
+            "An old completion cannot clear a newer preview or overwrite the native amount");
+        var readback = build(before.PreviewLine("pnr", "sell", 140m))[0];
+        article.ApplyPresentation(readback);
+        article.ClearPendingFigures(newer);
+        Require(article.SellDisplay == Money.Format(140m) && article.MarginText == readback.MarginText &&
+            !article.MarginNeg && article.PctText == readback.PctText, "Settlement must reveal the newest confirmed row");
     }
 
     private static void Require(bool condition, string message)

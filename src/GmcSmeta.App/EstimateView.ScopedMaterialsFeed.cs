@@ -30,7 +30,7 @@ public partial class EstimateView
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, string kind, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
-        CancellationToken token, (bool IsPhysicalStage, bool MoneyFromStages) stageGroupHint)
+        CancellationToken token, (bool IsPhysicalStage, bool MoneyFromStages) stageGroupHint, Action<CostMaterialsData>? displayReady = null)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -41,6 +41,8 @@ public partial class EstimateView
             captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind),
             graphAndMarkup: financial);
         var data = common.Data;
+        // The display rows are complete. Remaining reads only consume them to prove write eligibility.
+        displayReady?.Invoke(data);
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages); }

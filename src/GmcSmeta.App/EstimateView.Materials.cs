@@ -102,7 +102,7 @@ public partial class EstimateView
                 ? "Плановая закупочная цена не указана"
             : CostMissing ? "Закупочная цена не указана — двойной щелчок, чтобы вписать"
             : "";
-        public string MarkupTooltip => MarkupWarn ? "Необычная наценка — проверьте закупочную цену" : "";
+        public string MarkupTooltip => PendingMarkupWarn ? "Необычная наценка — проверьте закупочную цену" : "";
         public string NoteTooltip => (PendingNoteText.Length == 0 ? "" : PendingNoteText + "\n\n") +
             "Наши пометки — двойной щелчок, чтобы вписать. Заказчик их не видит";
     }
@@ -554,18 +554,25 @@ public partial class EstimateView
                     MaterialsGrid is { } currentGrid &&
                     ReferenceEquals(currentGrid.CurrentCell.Item, row) &&
                     ReferenceEquals(currentGrid.CurrentCell.Column, column);
+                Action<PendingCellOutcome>? settle = null;
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
-                    ownerBeforeAdmission: ComponentOwnerCurrent);
+                    ownerBeforeAdmission: ComponentOwnerCurrent, cellOutcome: outcome => settle?.Invoke(outcome),
+                    displayAccepted: () => settle = BeginMaterialsSupplierPreview(editor, prepared));
                 return admitted;
             }
-            if (field == "cost_price" && row.IsSub || field == "supplier" && prepared.Adapter is SqlProcurementFieldCommand)
+            if (field == "cost_price" && row.IsSub || field == "supplier" && prepared.Adapter is SqlProcurementFieldCommand ||
+                field == "material_fact_markup" && prepared.Adapter is SqlPurchasePriceKeyCommand)
             {
                 // Paint only after the accepted FIFO ticket, never by changing native originals.
                 Action<PendingCellOutcome>? settle = null;
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
                     cellOutcome: outcome => settle?.Invoke(outcome), displayAccepted: () =>
-                        settle = field == "cost_price" ? BeginMaterialsInvoiceFactPreview(editor, prepared)
-                            : BeginMaterialsSupplierPreview(editor, prepared));
+                        settle = field switch
+                        {
+                            "cost_price" => BeginMaterialsInvoiceFactPreview(editor, prepared),
+                            "material_fact_markup" => BeginMaterialMarkupPreview(editor, prepared),
+                            _ => BeginMaterialsSupplierPreview(editor, prepared)
+                        });
                 return true;
             }
             _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
@@ -848,7 +855,8 @@ public partial class EstimateView
         bool prewarm = false)
     {
         if (_estimate is null || MaterialsPanel is null || (_detached && !_materialsBusy)) return;
-        if (_materialsLoading || _costTabSavingMode == "materials") return;
+        if (_materialsLoading) { ShowPrewarmedMaterialsOpening(); return; }
+        if (_costTabSavingMode == "materials") return;
         if (MaterialsView is null && _visibleEstimateMode != "materials" && !prewarm) return;
         // A prepared tab is left to the explicit open (its journal poll); prepare only a stale one.
         if (prewarm && MaterialsPreparedCurrent) return;
@@ -917,11 +925,6 @@ public partial class EstimateView
                 var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);
                 var pricePreviewReadback = CaptureMaterialsSalePreviewReadback();
                 var identityReadback = CaptureCostTabIdentityReadback(materials: true);
-                var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
-                {
-                    var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
-                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint);
-                }, token);
                 bool ScopedLoadInvalid() => !CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || !OwnerMode() || expected != _serverRevision ||
                     _scopedReadNonce != nonce ||
@@ -933,24 +936,46 @@ public partial class EstimateView
                     !ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||
                     (supplierPublication is not null && _scopedConfirmedReadback?.Receipt.OperationId == supplierPublication.Receipt.OperationId) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid);
-                // Reuse the same complete owned SQL read. Only an unfiltered cold view
-                // can show a display-only viewport while the canonical formatter continues.
                 var openingRows = MaterialsGrid is { IsVisible: true, IsArrangeValid: true, ActualHeight: > 0 } grid
                     ? EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, chrome: 64)
                     : EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, chrome: 175);
-                Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null;
-                if (initialFilter is { NoCost: false, NoPrice: false, SystemId: null } filter &&
+                var canPreview = supplierPublication is null && initialFilter is { NoCost: false, NoPrice: false, SystemId: null } filter &&
                     string.IsNullOrWhiteSpace(filter.Query) && _materialsData is null &&
-                    options is { Mode: "kp", Sort: "kp" } && openingRows > 0 && scoped.Data.Positions.Count > openingRows)
+                    options is { Mode: "kp", Sort: "kp" } && openingRows > 0;
+                using var previewCancel = canPreview ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+                var previewToken = previewCancel?.Token ?? token;
+                Task<MaterialsPreparedProjection>? early = null;
+                void StartDisplay(CostMaterialsData data)
                 {
-                    openingViewport = rows => _ = Dispatcher.InvokeAsync(() => ShowMaterialsOpeningViewport(version, rows,
-                        () => !ScopedLoadInvalid() && options.OrderVersion == _materialsOrderVersion &&
-                            options.Mode == _materialsMode && options.Sort == _materialsSort),
-                        DispatcherPriority.Background, token);
+                    if (data.Positions.Count <= openingRows) return;
+                    void Post(IReadOnlyList<MaterialsOpeningRow> rows) =>
+                        _ = Dispatcher.InvokeAsync(() => OfferMaterialsOpeningViewport(version, rows,
+                            () => !previewToken.IsCancellationRequested && !ScopedLoadInvalid() &&
+                                options.OrderVersion == _materialsOrderVersion && options.Mode == _materialsMode &&
+                                options.Sort == _materialsSort, prewarm), DispatcherPriority.Background, previewToken);
+                    early = Task.Run(() => PrepareMaterialsProjection(data, options, previewToken, initialFilter, openingViewport: Post,
+                        openingRows: openingRows), previewToken);
                 }
-                // Release the SQL Snapshot before CPU-heavy UI projection.
-                var (prepared, supplierMatches) = await Task.Run(() =>
-                    (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter, openingViewport: openingViewport, openingRows: openingRows),
+                ScopedMaterialsSnapshot scoped;
+                try
+                {
+                    scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+                    {
+                        var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
+                        return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
+                            canPreview && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? StartDisplay : null);
+                    }, token);
+                }
+                catch
+                {
+                    previewCancel?.Cancel();
+                    if (early is not null)
+                        try { await early; } catch { /* preserve the original SQL failure */ }
+                    throw;
+                }
+                // A prefix never authorizes edits. Publish the same formatter's full result only after SQL committed.
+                var (prepared, supplierMatches) = early is not null ? (await early, false) : await Task.Run(() =>
+                    (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter),
                         supplierPublication is not null && scoped.Suppliers is { } suppliers &&
                         supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent,
                             scoped.Cursor.ProtocolEpoch, supplierPublication.Receipt, token)), token);
