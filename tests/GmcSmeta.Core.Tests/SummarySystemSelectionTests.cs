@@ -4,6 +4,18 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SummarySystemSelectionTests
 {
+    private static string? OldRowKey(string kind, long systemId, string? supplierKey, IEnumerable<long> members)
+    {
+        if (kind == "total") return "total";
+        if (kind is not ("pos" or "system")) return null;
+        var ids = members.Distinct().OrderBy(id => id).ToArray();
+        if (ids.Length == 0) return null;
+        var suffix = string.Join(",", ids);
+        if (kind == "pos") return "pos:" + suffix;
+        return supplierKey is null ? $"sys:{systemId}:{suffix}" :
+            $"supplier:{supplierKey.Length}:{supplierKey}:{suffix}";
+    }
+
     private static Dictionary<long, long> Parents() => new() { [2] = 1, [3] = 1, [4] = 5 };
 
     [Fact]
@@ -64,6 +76,115 @@ public sealed class SummarySystemSelectionTests
             var expected = SummarySystemSelection.RowKey(kind, 25, supplier, new List<long> { id });
             Assert.Equal(expected, SummarySystemSelection.RowKey(kind, 25, supplier, new[] { id }));
         }
+    }
+
+    [Fact]
+    public void EmptyCollectionsMatchOldAlgorithmForEveryKind()
+    {
+        foreach (var kind in new[] { "pos", "system", "total", "extra" })
+        foreach (var supplier in new string?[] { null, "Поставщик:А" })
+        {
+            Assert.Equal(OldRowKey(kind, 9, supplier, Array.Empty<long>()),
+                SummarySystemSelection.RowKey(kind, 9, supplier, Array.Empty<long>()));
+            Assert.Equal(OldRowKey(kind, 9, supplier, new List<long>()),
+                SummarySystemSelection.RowKey(kind, 9, supplier, new List<long>()));
+            Assert.Equal(OldRowKey(kind, 9, supplier, Enumerable.Empty<long>()),
+                SummarySystemSelection.RowKey(kind, 9, supplier, Enumerable.Empty<long>()));
+        }
+    }
+
+    [Fact]
+    public void SortedUniqueArraysMatchOldAlgorithmWithoutChangingSource()
+    {
+        var members = new long[] { 1, 2, 5, 9, 25 };
+        var copy = members.ToArray();
+        foreach (var kind in new[] { "pos", "system" })
+        foreach (var supplier in new string?[] { null, "Поставщик:А" })
+        {
+            Assert.Equal(OldRowKey(kind, 4, supplier, members),
+                SummarySystemSelection.RowKey(kind, 4, supplier, members));
+            Assert.Equal(copy, members);
+        }
+        Assert.Equal("pos:1,2,5,9,25", SummarySystemSelection.RowKey("pos", 4, null, members));
+        Assert.Equal("sys:4:1,2,5,9,25", SummarySystemSelection.RowKey("system", 4, null, members));
+        const string supplierName = "Поставщик:А";
+        Assert.Equal($"supplier:{supplierName.Length}:{supplierName}:1,2,5,9,25",
+            SummarySystemSelection.RowKey("system", 4, supplierName, members));
+    }
+
+    [Theory]
+    [InlineData(new long[] { 9, 5, 2, 1 }, "pos:1,2,5,9")]
+    [InlineData(new long[] { 7, 2, 9, 1 }, "pos:1,2,7,9")]
+    [InlineData(new long[] { 3, 1, 3, 2, 1 }, "pos:1,2,3")]
+    [InlineData(new long[] { 5, 5, 5 }, "pos:5")]
+    [InlineData(new long[] { 0, -1, 0, 4 }, "pos:-1,0,4")]
+    public void UnsortedOrDuplicateArraysMatchOldAlgorithm(long[] members, string expected)
+    {
+        var copy = members.ToArray();
+        foreach (var kind in new[] { "pos", "system" })
+        foreach (var supplier in new string?[] { null, "Поставщик:А" })
+            Assert.Equal(OldRowKey(kind, 12, supplier, members),
+                SummarySystemSelection.RowKey(kind, 12, supplier, members));
+        Assert.Equal(expected, SummarySystemSelection.RowKey("pos", 12, null, members));
+        Assert.Equal(copy, members);
+    }
+
+    [Fact]
+    public void SupplierGroupsAndOrdinaryPositionsKeepExactFormat()
+    {
+        var supplier = "Поставщик:А";
+        var sorted = new long[] { 10, 20 };
+        Assert.Equal($"supplier:{supplier.Length}:{supplier}:10,20",
+            SummarySystemSelection.RowKey("system", 3, supplier, sorted));
+        Assert.Equal("pos:10,20", SummarySystemSelection.RowKey("pos", 3, supplier, sorted));
+        Assert.Equal("sys:3:10,20", SummarySystemSelection.RowKey("system", 3, null, sorted));
+    }
+
+    [Fact]
+    public void TenThousandSortedIdsAreReusedAndMatchOldAlgorithm()
+    {
+        var members = Enumerable.Range(1, 10_000).Select(i => (long)i).ToArray();
+        var expected = OldRowKey("system", 7, null, members);
+        var actual = SummarySystemSelection.RowKey("system", 7, null, members);
+        Assert.Equal(expected, actual);
+        Assert.Equal(members, Enumerable.Range(1, 10_000).Select(i => (long)i));
+    }
+
+    [Fact]
+    public void GeneralEnumerableIsEnumeratedOnceAndMatchesOldAlgorithm()
+    {
+        foreach (var values in new[]
+        {
+            new long[] { 1, 2, 3 },
+            new long[] { 30, 10, 20, 10 }
+        })
+        {
+            var enumerations = 0;
+            IEnumerable<long> Source()
+            {
+                enumerations++;
+                foreach (var id in values) yield return id;
+            }
+
+            var expected = OldRowKey("system", 5, "Поставщик:А", values);
+            Assert.Equal(expected, SummarySystemSelection.RowKey("system", 5, "Поставщик:А", Source()));
+            Assert.Equal(1, enumerations);
+        }
+    }
+
+    [Fact]
+    public void RowKeySourceKeepsSingleFastPathAndStrictOrderCheck()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName,
+            "src", "GmcSmeta.Core", "Domain", "SummarySystemSelection.cs"));
+        Assert.Contains("members is long[] { Length: 1 } single", source);
+        Assert.Contains("array.Length > 1 && IsStrictlyIncreasing(array)", source);
+        Assert.Contains("members.Distinct().OrderBy(id => id).ToArray()", source);
+        Assert.Contains("if (ids[i] <= ids[i - 1]) return false;", source);
     }
 
     [Fact]

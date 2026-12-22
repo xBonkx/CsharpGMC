@@ -43,13 +43,24 @@ public static class SummarySystemSelection
             suffix = single[0].ToString();
         else
         {
-            var ids = members.Distinct().OrderBy(id => id).ToArray();
+            // Document-order groups normally arrive strictly increasing. Like
+            // MaterialsOrder, reuse that array without Distinct/OrderBy/ToArray.
+            var ids = members is long[] array && array.Length > 1 && IsStrictlyIncreasing(array)
+                ? array
+                : members.Distinct().OrderBy(id => id).ToArray();
             if (ids.Length == 0) return null;
             suffix = string.Join(",", ids);
         }
         if (kind == "pos") return "pos:" + suffix;
         return supplierKey is null ? $"sys:{systemId}:{suffix}" :
             $"supplier:{supplierKey.Length}:{supplierKey}:{suffix}";
+    }
+
+    private static bool IsStrictlyIncreasing(long[] ids)
+    {
+        for (var i = 1; i < ids.Length; i++)
+            if (ids[i] <= ids[i - 1]) return false;
+        return true;
     }
 
     public static Dictionary<long, string> Labels(IEnumerable<(long Id, string Name)> systems,
