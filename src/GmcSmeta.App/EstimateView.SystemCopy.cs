@@ -194,7 +194,7 @@ internal sealed class SystemCopyDialog : Window
         {
             void Choices()
             {
-                var choices = destinations.Where(d => d.ObjectId == from.ObjectId || across.IsChecked == true)
+                var choices = destinations.Where(d => !d.IsStage && (d.ObjectId == from.ObjectId || across.IsChecked == true))
                     .Select(d => new Choice(d,$"Объект №{d.ObjectId} · КП №{d.Id} · {d.Title}")).ToArray();
                 _targets.DisplayMemberPath = nameof(Choice.Label);
                 _targets.ItemsSource = choices;
@@ -216,12 +216,13 @@ internal sealed class SystemCopyDialog : Window
         panel.Children.Add(_name);
         var hint = WorkspaceWindowUi.Hint(checkDestination is null
             ? "Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."
-            : "В другое КП система добавляется вместе с подразделами и комплектующими. Отмена и повтор доступны в исходном КП.");
+            : "Копируются подразделы и комплектующие без распределения по этапам. Внешние ссылки м² останутся внутри копии.");
         panel.Children.Add(hint);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 3 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         var ok = new Button { Content = "Копировать", TabIndex = 2 };
+        if (from?.IsStage == true) hint.Text = "Выберите обычное КП. Копия не изменит распределение исходного этапа.";
         WorkspaceWindowUi.StyleButton(cancel);
         WorkspaceWindowUi.StyleButton(ok, primary: true);
         CancellationTokenSource? checking = null;
@@ -248,7 +249,7 @@ internal sealed class SystemCopyDialog : Window
                 if (request.IsCancellationRequested || !ReferenceEquals(Target,target)) return;
                 CheckedDestination = proof;
                 hint.Text = proof is null ? "Назначение недоступно. Выберите другое КП." :
-                    $"В конец «{target.Title}» (№{target.Id}) будет добавлена система. Отмена и повтор — в исходном КП.";
+                    $"В конец «{target.Title}» (№{target.Id}) будет добавлена система без распределения по этапам. Строки м² из других разделов развернутся в новой системе.";
             }
             catch (Exception ex)
             {

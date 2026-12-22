@@ -14,6 +14,8 @@ public partial class EstimateView
         SqlSystemCopyCommand.Supports(owner) && _scopedFeedKinds?.Contains(SqlSystemCopyCommand.FixtureKind) == true &&
         ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && !HasNestedCacheActivity &&
         row is not null && CommandSelectionCurrent([row]) && CopySourceSystem(row) is { } system &&
+        (owner.StageOf is null || system.ParentSystemId is null && Window.GetWindow(this) is MainWindow shell &&
+            shell.ScopedSystemCopyDestinations(_doc, this).Length != 0) &&
         SqlSystemCopyCommand.SupportsPlainSystem(snapshot, system.Source.SystemId);
 
     private async Task CopyScopedSystemAsync()
@@ -45,8 +47,14 @@ public partial class EstimateView
             var names = _rows.Where(r => r.IsSystem).Select(r => r.Name).ToArray();
             var suggested = SqlServerSystemCopy.SuggestName(source.Name, names);
             var main = window as MainWindow;
+            if (owner.StageOf.HasValue && source.ParentSystemId is not null) return;
             var destinations = main is not null && source.ParentSystemId is null
                 ? main.ScopedSystemCopyDestinations(_doc,this) : [];
+            if (owner.StageOf.HasValue && destinations.Length == 0)
+            {
+                SetStatus("Нет доступного обычного КП для копирования из этапа.", true);
+                return;
+            }
             string name;
             if (destinations.Length != 0 && main is not null)
             {
@@ -85,10 +93,11 @@ public partial class EstimateView
             else
             {
                 var dialog = new PromptDialog("Копировать систему в текущее КП",
-                    source.ParentSystemId is null ? "Название копии системы" : "Название копии подраздела",suggested) { Owner = window };
+                    source.ParentSystemId is null ? "Название копии системы (без распределения по этапам)" : "Название копии подраздела",suggested) { Owner = window };
                 if (dialog.ShowDialog() != true || !OwnerCurrent()) return;
                 name = dialog.Value.Trim();
             }
+            if (owner.StageOf.HasValue) return;
             var seed = _nextPendingInsertId;
             var hideParts = _ordinaryComponentsCollapsed;
             var paint = CanShowPendingInsert && EstimateTablePanel.IsVisible;
@@ -136,7 +145,7 @@ public partial class EstimateView
         Func<bool> current,CancellationToken ct)
     {
         if (!current() || !ScopedStructureContextReady(snapshot)) return null;
-        var shape = await Task.Run(() => SqlSystemCopyCommand.CaptureDisplayed(snapshot,source),ct);
+        var shape = await Task.Run(() => SqlSystemCopyCommand.CaptureDisplayed(snapshot,source,owner.StageOf.HasValue),ct);
         if (!current() || !ScopedStructureContextReady(snapshot)) return null;
         SqlSystemCopyCommand.ReviewedOwners? pair = target.ObjectId == owner.ObjectId ? null :
             new(owner.ContractId,owner.ObjectId,target.Id,target.ObjectId);

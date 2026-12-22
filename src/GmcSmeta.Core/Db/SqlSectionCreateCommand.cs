@@ -85,7 +85,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long contract,
-        CancellationToken token, SqlSectionIdentity? snapshotIdentity = null)
+        CancellationToken token, SqlSectionIdentity? snapshotIdentity = null, bool systemCopy = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contract, token);
         var writing = snapshotIdentity is null;
@@ -97,7 +97,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
             SqlSectionOrderOriginal.OwnedIdentitySql : "") + $"""
             SELECT c.kind,c.number,c.[date],c.name FROM dbo.contracts c {locks}
             WHERE c.id=@id AND NOT EXISTS(SELECT 1 FROM dbo.contracts d {linkedLocks}
-                 WHERE d.stage_of=@id OR d.base_contract_id=@id);
+                 WHERE {(systemCopy ? "" : "d.stage_of=@id OR ")}d.base_contract_id=@id);
             SELECT TOP(@limit) id,parent_id,[order],name,smr_amount,heading,source_num,stage_sys_src
             FROM dbo.systems {locks} WHERE contract_id=@id ORDER BY [order],id;
             """, conn, tx);

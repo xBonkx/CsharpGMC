@@ -44,7 +44,7 @@ internal static class SqlKpCopyDestinationProof
             map.Positions.Select(x=>x.Target).Order().ToArray(), token);
 
     internal static string ReadNativeGraph(DbDataReader reader, long contractId, long[] systems, long[] positions,
-        CancellationToken token, bool verifyPhysicalCount = false)
+        CancellationToken token, bool verifyPhysicalCount = false, bool stageSource = false)
     {
         using var sha=SHA256.Create();
         using var stream=new CryptoStream(Stream.Null,sha,CryptoStreamMode.Write);
@@ -89,7 +89,7 @@ internal static class SqlKpCopyDestinationProof
                 writer.Write(id);
                 for(var i=1;i<reader.FieldCount;i++)
                 {
-                    if(i==linkOrdinal)
+                    if(i==linkOrdinal && !stageSource)
                     {
                         // A standalone copy must not retain a stage link.
                         // Preserve the digest bytes of the previously accepted native NULL.

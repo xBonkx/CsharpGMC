@@ -24,7 +24,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S‑01 · Копирование системы и первый экран КП — [№882–883](S1_ACCEPT_662.md#s01-accept-882). R38 остаётся в работе.
+S‑01 · Копирование системы и первый экран КП — [№882–884](S1_ACCEPT_662.md#s01-accept-882). R38 остаётся в работе.
 
 22.12.2026: шесть блоков 25-го прохода №07/12/19–22 — CODE READY, [приёмка №876–881](S1_ACCEPT_662.md#s01-accept-876); родитель S-1 остаётся IN PROGRESS.
 

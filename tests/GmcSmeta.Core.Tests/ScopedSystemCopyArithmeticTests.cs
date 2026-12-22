@@ -68,16 +68,24 @@ public sealed class ScopedSystemCopyArithmeticTests
         Assert.Throws<InvalidOperationException>(() => copy.InvertStoredCopy(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid(),payload));
     }
 
-    private static string Native(long doc,long system,long pos,string raw,double scalar)
+    [Fact]
+    public void StageLinksAreBoundInSourceEvidenceButNeverAllowedOnTheNewCopy()
+    {
+        var source=Native(44,7,10,"{}",1,100,true);
+        Assert.NotEqual(source,Native(44,7,10,"{}",1,101,true));
+        Assert.Throws<SqlWriteDependencyException>(() => Native(44,7,10,"{}",1,100,false));
+    }
+
+    private static string Native(long doc,long system,long pos,string raw,double scalar,long? link=null,bool stage=false)
     {
         using var owner=new DataTable(); owner.Columns.Add("witness_id",typeof(long)); owner.Columns.Add("object_id",typeof(long));
         owner.Rows.Add(doc,21L);
         using var section=new DataTable(); section.Columns.Add("witness_id",typeof(long)); section.Columns.Add("stage_sys_src",typeof(long));
         section.Rows.Add(system,DBNull.Value);
         using var row=new DataTable(); row.Columns.Add("witness_id",typeof(long)); row.Columns.Add("stage_src",typeof(long));
-        row.Columns.Add("formulas",typeof(string)); row.Columns.Add("price",typeof(double)); row.Rows.Add(pos,DBNull.Value,raw,scalar);
+        row.Columns.Add("formulas",typeof(string)); row.Columns.Add("price",typeof(double)); row.Rows.Add(pos,(object?)link ?? DBNull.Value,raw,scalar);
         using var count=new DataTable(); count.Columns.Add("count",typeof(long)); count.Rows.Add(1L);
         using var reader=new DataTableReader([owner,section,row,count]);
-        return SqlKpCopyDestinationProof.ReadNativeGraph(reader,doc,[system],[pos],default,verifyPhysicalCount:true);
+        return SqlKpCopyDestinationProof.ReadNativeGraph(reader,doc,[system],[pos],default,verifyPhysicalCount:true,stageSource:stage);
     }
 }

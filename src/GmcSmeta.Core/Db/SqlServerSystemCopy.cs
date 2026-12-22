@@ -184,7 +184,7 @@ public static class SqlServerSystemCopy
         // A collapsed position can refer to a later subsection. Resolve it only
         // after every section ID has been generated in this transaction.
         if (scoped is not null)
-            SqlPositionCopy.CopyMappedTree(conn, tx, sourceContractId, targetContractId, mappedSections, mappedPositions);
+            SqlPositionCopy.CopyMappedTree(conn, tx, sourceContractId, mappedSections, mappedPositions, scoped);
         var order = SystemCopySource.InsertCopyOrder(existing, same ? sourceSystemId : null,
             newId, newChildren, subsection);
         SqlServerDatabase.WriteContractSectionOrder(conn, tx, targetContractId, order);

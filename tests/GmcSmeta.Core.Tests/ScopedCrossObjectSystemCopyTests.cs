@@ -101,7 +101,7 @@ public sealed class ScopedCrossObjectSystemCopyTests
         Assert.Contains("Catalog.Key(Read(3), Read(4)) != Read(6)",admission);
         Assert.Contains("p.system_id=e.system_id",admission);
         Assert.Contains("k.catalog_item_id,k.catalog_item_id,k.source_row,k.source_row",terminal);
-        Assert.Contains("AreaCollapsePlan.RemapOriginalLocation(extra, systems)",Read("SqlPositionCopy.cs"));
+        Assert.Contains("AreaCollapsePlan.RemapOriginalLocation(extra, origins)",Read("SqlPositionCopy.cs"));
         Assert.True(physical.IndexOf("mappedSections.Add",StringComparison.Ordinal) <
             physical.IndexOf("SqlPositionCopy.CopyMappedTree",StringComparison.Ordinal));
     }
@@ -121,7 +121,7 @@ public sealed class ScopedCrossObjectSystemCopyTests
         foreach (var invalid in new[]{"""{"qty":"=[7]*2"}""","""{"qty":"=1/0"}""",
             """{"price":"=1+1","price":"=2+2"}""","""{"qty":12}""","""{"unknown":"=1+2"}"""})
             Assert.False(SqlSystemCopyCommand.CopyFormulaValuesMatch(invalid,true,2,2,null));
-        foreach (var invalid in new[]{"[1]","""{"m2_sys":8}""","""{"B":{} }""","""{"m2_order":1}"""})
+        foreach (var invalid in new[]{"[1]","""{"m2_sys":8}""","""{"m2":{} }""","""{"m2_order":1}"""})
             Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RequirePortableExtra(invalid));
     }
 
@@ -166,5 +166,54 @@ public sealed class ScopedCrossObjectSystemCopyTests
             { Positions=[new(10,null,0,7),new(11,10,1,5)] }));
         Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with
             { Order=[new(7,null,0),new(5,7,1,42),new(8,7,2)] }));
+    }
+    [Fact]
+    public void StageCopyPinsParentAndAllocationsAndDetachesNewRows()
+    {
+        var stage = Source with
+        {
+            Owner = Owner(44) with { StageOf=42, ParentKind="kp" },
+            Order = [new(7,null,0,70),new(8,null,1)],
+            Positions = [new(10,null,0,7,100),new(11,10,1,7,101)],
+            Allocations = new string('C',64)
+        };
+        var command = Copy(stage);
+        var plan = SqlWriteExecutor.Prepare(command.Intent,command).ExecutionScope;
+        foreach (var role in new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Structure,
+            SqlWriteScopeRole.Membership,SqlWriteScopeRole.Aggregate})
+            Assert.Contains(plan.Requests,r => r.Key==new SqlWriteScopeKey(SqlWriteEntity.Contract,42,role)
+                && r.Mode==SqlWriteLockMode.Exclusive);
+        Assert.NotEqual(command.Intent.RequestFingerprint,Copy(stage with {Allocations=new string('D',64)}).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Copy(stage with {Allocations=null}));
+        Assert.Throws<SqlWriteDependencyException>(() => Copy(stage with {Owner=Owner(44)}));
+        Assert.Throws<SqlWriteDependencyException>(() => Copy(stage with {Destination=null,CrossObjects=null}));
+        var map=new SqlKpCopyReceiptMap(7,84,[new(7,84)],[new(10,110),new(11,115)],new string('B',64));
+        Assert.All(SqlSystemCopyCommand.RemapPositions(stage.Positions,map),p => Assert.Null(p.StageSource));
+        var payload=map.Encode(command.Intent,Nonce);
+        var undo=command.InvertStoredCopy(session,Confirm(command,payload),Guid.NewGuid(),payload);
+        Assert.Contains(undo.Intent.Expectations,e => e.Target.Field=="copy_stage_allocations" &&
+            Equals(e.Expected.Value,stage.Allocations));
+        var parent = Copy(stage with { Destination=Target with { Identity=Owner(42) }, CrossObjects=null });
+        Assert.True(parent.OwnsCopy(44,7,42,"Новая"));
+    }
+
+    [Fact]
+    public void WholeAreaKeepsLocalHomesAndRehomesOnlyVerifiedExternalContributors()
+    {
+        var copy=Copy(Source with {Order=[new(7,null,0),new(9,7,1),new(8,null,2)],
+            Positions=[new(10,null,0,9),new(11,10,1,9)]});
+        var homes=copy.CopyOrigins(new Dictionary<long,long>{{7,81},{9,82}});
+        const string extra="""{"sheet":{"cells":[1,2,"A"]},"B":"вентиляция"}""";
+        SqlSystemCopyCommand.RequirePortableExtra(extra);
+        string Remap(long id) => AreaCollapsePlan.RemapOriginalLocation(
+            AreaCollapsePlan.CollapsedMetadata(extra,id,3),homes);
+        Assert.Equal((82L,3),AreaCollapsePlan.OriginalLocation(Remap(9))!.Value);
+        Assert.Equal((81L,3),AreaCollapsePlan.OriginalLocation(Remap(8))!.Value);
+        Assert.Contains("cells",Remap(8));
+        Assert.Throws<InvalidOperationException>(() => Remap(999));
+        Assert.Throws<SqlWriteDependencyException>(() => copy.CopyOrigins(new Dictionary<long,long>{{7,81}}));
+        const string formulas="""{"qty":"=2*3","work_price":"=5+1"}""";
+        Assert.True(SqlSystemCopyCommand.CopyFormulaValuesMatch(formulas,true,6,null,null,6));
+        Assert.False(SqlSystemCopyCommand.CopyFormulaValuesMatch(formulas,true,6,null,null,5));
     }
 }

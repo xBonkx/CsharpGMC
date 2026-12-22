@@ -43,22 +43,14 @@ internal static class SqlPositionCopy
         CopyCore(conn, tx, sourceSystem, new Dictionary<long, long> { [sourceSystem] = targetSystem },
             wholeContract: false, null, map);
 
-    internal static void CopyMappedTree(SqlConnection conn, SqlTransaction tx, long source, long target,
-        IReadOnlyDictionary<long, long> systems, Dictionary<long, long> positions)
+    internal static void CopyMappedTree(SqlConnection conn, SqlTransaction tx, long source,
+        IReadOnlyDictionary<long, long> systems, Dictionary<long, long> positions, SqlSystemCopyCommand scope)
     {
+        // Preserve the target document's collapse preference. A copied group
+        // carries its own restore location, even when the target is ungrouped.
+        var origins = scope.CopyOrigins(systems);
         CopyCore(conn, tx, source, systems, wholeContract: false,
-            extra => AreaCollapsePlan.RemapOriginalLocation(extra, systems), positions);
-        if (source == target) return;
-        using var check = new SqlCommand("""
-            IF EXISTS (SELECT 1 FROM #cross_copy_positions WHERE dst_extra_remapped=1)
-              AND NOT EXISTS (SELECT 1 FROM dbo.contracts s WITH (HOLDLOCK)
-                  JOIN dbo.contracts d WITH (HOLDLOCK) ON d.id=@target AND d.m2_mode=s.m2_mode
-                  WHERE s.id=@source AND s.m2_mode IN (N'sys',N'sys_rect'))
-              THROW 51007,N'Режимы сворачивания м² в двух КП должны совпадать.',1;
-            """, conn, tx);
-        check.Parameters.Add("@source", SqlDbType.BigInt).Value = source;
-        check.Parameters.Add("@target", SqlDbType.BigInt).Value = target;
-        check.ExecuteNonQuery();
+            extra => AreaCollapsePlan.RemapOriginalLocation(extra, origins), positions);
     }
 
     internal static void VerifySectionMap(SqlConnection conn, SqlTransaction tx,
