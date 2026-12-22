@@ -15,19 +15,21 @@ public partial class EstimateView
 
     private bool CanEditIdentityCell(EditableEstimateRow row, string? field)
     {
+        var independent = !row.IsGroup && !row.IsSub && !row.IsAreaSummary &&
+            IdentityBurstReady(_scopedEstimateIdentity, row.Id, field, "estimate");
         if (field is not ("name" or "unit" or "area_manual" or "qty") || _estimate is not { } document ||
             field == "qty" && (row.IsGroup || !NeedsIdentityQuantity(row.Id)) ||
             _scopedEstimateIdentity is not { } original || original.Owner.ContractId != _contractId ||
             original.Nonce != _scopedReadNonce || original.Owner.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
             _scopedFeedKinds?.Contains(field is "qty" or "area_manual" ? SqlPurchasePriceKeyCommand.FixtureKind : SqlSchema32NoteCommand.CommandKind) != true ||
-            _scopedCursor is not { IsPartial: false } || !ScopedEstimateReady(document) ||
+            _scopedCursor is not { IsPartial: false } || !independent && !ScopedEstimateReady(document) ||
             !ReferenceEquals(_scopedIdentityCursor, _scopedCursor) ||
             !ScopedInlineNoteReady ||
-            _scopedCellBurst is not null || _visibleEstimateMode != "estimate" ||
+            !independent && _scopedCellBurst is not null || _visibleEstimateMode != "estimate" ||
             row.IsSystem || row.OutOfKp || !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, document.Locked, document.SmrMode == "pos", document.BasisAllowed,
-                _serverConflict, Volatile.Read(ref _pendingWrites))) return false;
+                _serverConflict, independent ? 0 : Volatile.Read(ref _pendingWrites))) return false;
         var ids = row.IsGroup ? row.GroupMemberIds : new[] { (long)row.Id };
         return ids.Count is >= 1 and <= EstimateDragPlan.MaxPositions && ids.All(id => original.Supports(id, field)) &&
             (!row.IsGroup || field is ("name" or "unit") && original.Group(row.GroupKey).SequenceEqual(ids.Order()));

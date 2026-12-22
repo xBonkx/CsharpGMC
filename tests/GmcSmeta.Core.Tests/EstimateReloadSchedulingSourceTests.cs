@@ -218,6 +218,10 @@ public sealed class EstimateReloadSchedulingSourceTests
     public void ActReadbackWaitsOnlyForActualEditorAndRetainsQuantityBatching()
     {
         var act = ReadApp("ActsEditorView.QuantityQueue.cs");
+        Assert.DoesNotContain("Task.Delay(60)",act);
+        Assert.Equal(2,act.Split("Dispatcher.Yield(DispatcherPriority.Background)").Length-1);
+        Assert.Contains("if (session.PlanningEnded is { } planning) { await planning.Task; continue; }",act);
+        Assert.Contains("finally { session.PlanningEnded=null; planning.TrySetResult(); }",act);
         var drain = act.IndexOf("private async Task DrainQuantityQueueAsync", StringComparison.Ordinal);
         var readback = act.IndexOf("var confirmedCount = session.Confirmed;", drain, StringComparison.Ordinal);
         Assert.True(drain >= 0 && readback > drain);

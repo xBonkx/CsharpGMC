@@ -317,6 +317,21 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void InternalPasteAndDuplicatePreparePassiveRowsBeforeCatalogRead()
+    {
+        var route=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs").Split("private async Task InsertScopedClipboardRootAsync")[1];
+        var worker=route.IndexOf("await Task.Run",StringComparison.Ordinal);
+        var prepared=route.IndexOf("BuildValidatedBulkInsertRows(headerSource, roots, ref nextDraftId)",StringComparison.Ordinal);
+        var paint=route.IndexOf("display.Begin()",StringComparison.Ordinal);
+        var read=route.IndexOf("CaptureClipboardCatalogAsync",StringComparison.Ordinal);
+        Assert.True(worker>=0 && prepared>worker && paint>prepared && read>paint);
+        Assert.Contains("_nextPendingInsertId != firstDraftId",route);
+        Assert.Contains("ownerBeforeAdmission:BeforeAdmission, cellOutcome: outcome => result = outcome",route);
+        Assert.Contains("finally { display.Settle(result); }",route);
+        Assert.DoesNotContain("_bulkInsertPreview =",route);
+    }
+
+    [Fact]
     public void TheActualClipboardUsesTheCopySqlAndProtectedRootHistory()
     {
         var ui=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
@@ -382,7 +397,7 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("IsOrdinaryClipboardBundle(selected,picked.Length,source)",plan);
         Assert.Contains("CanStartScopedPositionInsert(last,selection:selected)",plan);
         var pasteBody=route[paste..shared];
-        Assert.Contains("InsertScopedClipboardRootAsync(anchor,row,\"Вставка строки из буфера\")",pasteBody);
+        Assert.Contains("InsertScopedClipboardRootAsync(anchor,row,\"Вставка строки из буфера\",sequence:ClipboardSequenceAtCopy)",pasteBody);
         var sharedBody=route[shared..];
         Assert.Contains("SqlRootPositionInsertCommand.CreateOwnedClipboardRoot",sharedBody);
         Assert.Contains("SubmitScopedEstimateAsync(prepared,caption,\"root_position_creation\"",sharedBody);

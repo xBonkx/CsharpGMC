@@ -250,7 +250,7 @@ public static class SqlServerKsContractScope
     // normal legal overview and the scoped writer; no second JSON readback.
     internal static string OpeningKey(long objectId,string agreementNumber) => $"ks3_opening:{objectId}:{agreementNumber}";
 
-    private static GroupStorage ReadGroupStorage(SqlConnection conn,SqlTransaction? tx,long id,CancellationToken token)
+    internal static GroupStorage ReadGroupStorage(SqlConnection conn,SqlTransaction? tx,long id,CancellationToken token)
     {
         var keys=new[]{SqlServerKsExplicitGroups.Key(id),SqlServerKsExplicitGroups.OrderKey(id),SqlServerKsInitialCosts.Key(id)};
         using var cmd=new SqlCommand("SELECT [key],[value] FROM dbo.meta WHERE [key] IN (@ledger,@order,@initial)",conn,tx);

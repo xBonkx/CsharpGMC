@@ -163,7 +163,7 @@ public partial class EstimateView
     private ScopedCells? _scopedSummaryNumbers;
     private SqlTotalsArticleOriginal? _scopedSummaryArticles;
     private SqlSystemSmrTransferOriginal? _scopedSummaryTransfer;
-    private bool SummarySnapshotReady => SummaryDisplayCurrent &&
+    private bool SummarySnapshotReady => !_summaryReadOnlyShape && SummaryDisplayCurrent &&
         (Volatile.Read(ref _pendingWrites) == 0 || _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1);
     private bool SummaryDisplayCurrent => !_detached && !_summaryLoading && !_summaryBusy &&
         !_summarySearchDirty && !_serverConflict && !_refreshing &&
@@ -492,6 +492,7 @@ public partial class EstimateView
     private void PublishSummaryProjection(SummaryProjectionInput input, SummaryProjection result, bool forceRebind, Func<bool, bool>? continuePublication = null)
     {
         if (continuePublication?.Invoke(true) == false) return;
+        forceRebind |= _summaryReadOnlyShape; // never promote a speculative filter row to a confirmed editor
         ResetSummaryMoneyDrafts();
         if (continuePublication?.Invoke(true) == false) return;
         _summaryDeferredRows = null;
@@ -505,6 +506,7 @@ public partial class EstimateView
         var built = result.Rows;
         SummaryReplaceRows(built, forceRebind, continuePublication);
         if (continuePublication?.Invoke(true) == false) return;
+        if (_summaryDeferredRows is null) _summaryReadOnlyShape = false;
         SummarySyncViewButtons();
         if (continuePublication?.Invoke(true) == false) return;
         SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, input.Data, result.Amounts, result.Filtered,
@@ -552,11 +554,12 @@ public partial class EstimateView
             scroll?.HorizontalOffset ?? 0, currentAnchor, topAnchor);
     }
 
-    private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false, Func<bool, bool>? continuePublication = null)
+    private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false, Func<bool, bool>? continuePublication = null, bool orderOnly = false)
     {
         var grid = SummaryGrid;
         var expectedSource = grid.ItemsSource;
-        bool ContinueStructure() => continuePublication?.Invoke(ReferenceEquals(grid.ItemsSource, expectedSource)) != false;
+        bool ContinueStructure() => continuePublication?.Invoke(ReferenceEquals(grid.ItemsSource, expectedSource)) != false &&
+            (!orderOnly || !HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null);
         if (!ContinueStructure()) return;
         // Never skip an authoritative replacement or interfere with an active editor.
         if (SummarySnapshotReady && _summaryPendingView is null &&
@@ -588,7 +591,16 @@ public partial class EstimateView
             return ContinueStructure();
         }
 
-        if (source is not null && !forceRebind)
+        if (orderOnly && source is EstimateGridRowUpdates.BatchRows<SummaryRow> pending)
+        {
+            // One reset, even for thousands of reordered rows. The collection, surviving
+            // confirmed row references and queue owner remain the same.
+            state ??= CaptureSummaryView(grid);
+            TableColumnMenu.InvalidateSummaryFit(grid);
+            if (!ClearBeforeStructure()) return;
+            pending.ReplaceSnapshot(built);
+        }
+        else if (source is not null && !forceRebind)
         {
             // In-place presentation updates do not necessarily raise collection
             // events. Invalidate before patching so a sliced fit cannot mix rows
@@ -598,7 +610,7 @@ public partial class EstimateView
             // selection/viewport stays in place, so no capture is necessary.
             var patch = SummaryRowSequence.PreparePatch(source, built);
             if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);
-            if (!patch.ApplyPresentation(continuePublication is null ? null : ContinueStructure)) return;
+            if (!orderOnly && !patch.ApplyPresentation(continuePublication is null ? null : ContinueStructure)) return;
             if (editing && patch.Structural) { _summaryDeferredRows = built; return; }
             if (!patch.Structural && _summaryPendingView is null) return;
             if (patch.Structural)
@@ -613,7 +625,7 @@ public partial class EstimateView
             // Explicit sorting changes the order of many live DataGrid items.
             var firstBind = source is null;
             if (!ClearBeforeStructure()) return;
-            source = new ObservableCollection<SummaryRow>(built);
+            source = new EstimateGridRowUpdates.BatchRows<SummaryRow>(built);
             expectedSource = source;
             grid.ItemsSource = source;
             if (!ContinueStructure()) return;
@@ -1159,6 +1171,11 @@ public partial class EstimateView
     // graphs, grouped rows and a second edit of the same target retain their fence.
     private bool SummaryBurstScalarReady(SummaryRow row, string column)
     {
+        if (_summaryReadOnlyShape) return false;
+        if (column is "name" or "unit")
+            return SummaryPanel.IsVisible && SummaryDisplayCurrent && !_summarySupplierDialogOpen &&
+                !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
+                IdentityBurstReady(SummaryCostTabIdentity(row, column), row.PositionId, column, "summary");
         var field = ScopedSummaryNumericField(column);
         var planning = field is "work_cost" or "work_sell";
         if (column is not ("qty" or "m_uprice" or "m_ucost" or "w_ucost" or "w_usell") || field is null || _summaryMode != "kp" || !_isKp || _doc.IsStage || _inlineStagesOn ||
@@ -1201,7 +1218,10 @@ public partial class EstimateView
     {
         if (!ScopedSummaryInlineAdmissionCurrent(edit) || !SummaryBurstScalarReady(edit.Row, edit.Field) ||
             _estimate is not { } document || edit.MemberIds is not [var id] ||
-            ScopedSummaryNumericField(edit.Field) is not { } field || !IsDirectCostBurstScalarCommand(prepared, id, field) ||
+            (ScopedSummaryIdentityTextField(edit.Field) ?? ScopedSummaryNumericField(edit.Field)) is not { } field ||
+            !(prepared.Adapter is SqlEstimateIdentityCommand { IsCostTabRootText: true } identity &&
+                identity.Intent.Changes is [{ Target.Id: var target, Target.Field: var changed }] && target == id && changed == field ||
+                IsDirectCostBurstScalarCommand(prepared, id, field)) ||
             !ScopedQueueIntentCurrent(prepared, edit.Connection, edit.Nonce, edit.Owner.ProtocolEpoch)) return false;
         var source = SummaryGrid.ItemsSource;
         var filter = _summaryTransportFilterVersion;
@@ -1211,7 +1231,8 @@ public partial class EstimateView
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
-            () => field == "qty" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) :
+            () => field is ("name" or "unit") ? BeginCostTabIdentityPreview(edit.Row, field, (string?)prepared.Intent.Changes[0].Desired.Value ?? "") :
+                field == "qty" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) :
                 BeginSummaryBurstPrice(burst, edit, prepared),
             CaptureScopedSummaryAckIdleRow(document, edit.Owner, edit.MemberIds));
     }
@@ -1450,7 +1471,7 @@ public partial class EstimateView
                 row.MemberIds.Length, row.PositionId, estimate.Locked)) return false;
         return _scopedReadNonce is null ? SummaryWriteReady : row.IsTransport
             ? ScopedSummaryTransportReady(row, column, estimate) : ScopedSummaryIdentityTextField(column) is not null
-                ? !_scopedWritePending && ScopedSummaryInputReady(estimate) &&
+                ? SummaryBurstScalarReady(row, column) || !_scopedWritePending && ScopedSummaryInputReady(estimate) &&
                   (SummaryCostTabIdentity(row, column) is not null || ScopedSummaryIdentityTextOriginal(row) is not null)
                 : column == "supplier"
                     ? !_summarySupplierReadPending && ScopedSummarySupplierOriginal(row) is not null
@@ -1823,6 +1844,16 @@ public partial class EstimateView
                 if (edit.CostTabIdentity is { } identity)
                 {
                     _scopedSummaryInlineEdit = null;
+                    if (SummaryBurstScalarReady(row, column))
+                    {
+                        var command = SqlEstimateIdentityCommand.CreateCostTabRootText(identity, row.PositionId, edit.Field, text, Guid.NewGuid(), _scopedSession);
+                        if (!AcceptSummaryScalar(edit, SqlWriteExecutor.Prepare(command.Intent, command), text))
+                        {
+                            e.Cancel = true;
+                            if (ScopedSummaryInlineAdmissionCurrent(edit)) _scopedSummaryInlineEdit = edit;
+                        }
+                        return;
+                    }
                     _ = SubmitCostTabRootIdentityAsync(identity, row.PositionId, edit.Field, text, row.Name, row,
                         () => ScopedSummaryInlineAdmissionCurrent(edit) &&
                             ReferenceEquals(identity, SummaryCostTabIdentity(row, edit.Field)));

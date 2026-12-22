@@ -15,18 +15,23 @@ public partial class EstimateView
         private string Display(MaterialDisplayCell cell, string original) =>
             _displayCell == cell ? _salePreview?.Text ?? original : original;
         private MaterialsRow? _markupDisplay;
-        private MaterialsRow? VisibleMarkup => _displayCell == MaterialDisplayCell.Markup && _salePreview?.Text is not null ? _markupDisplay : null;
-        public string PendingSaleText => VisibleMarkup?.PriceText ?? Display(MaterialDisplayCell.Sale, PriceText);
-        public string PendingMarkupText => Display(MaterialDisplayCell.Markup, MarkupText);
-        public bool PendingMarkupWarn => VisibleMarkup?.MarkupWarn ?? MarkupWarn;
-        public string PendingCostText => VisibleMarkup?.CostText ?? Display(MaterialDisplayCell.Cost, CostText);
-        public string PendingFactText => Display(MaterialDisplayCell.Fact, FactText);
+        private bool _moneyChanged;
+        private MaterialsRow? VisibleMoney => _salePreview?.Text is not null ? _markupDisplay : null;
+        public string PendingAmountText => VisibleMoney?.AmountText ?? AmountText;
+        public string PendingPurchaseAmount => VisibleMoney?.CostSumText ?? CostSumText;
+        public string PendingMarginText => VisibleMoney?.MarginText ?? MarginText;
+        public bool PendingMarginNegative => VisibleMoney?.MarginNegative ?? MarginNegative;
+        public string PendingSaleText => VisibleMoney?.PriceText ?? Display(MaterialDisplayCell.Sale, PriceText);
+        public string PendingMarkupText => VisibleMoney?.MarkupText ?? Display(MaterialDisplayCell.Markup, MarkupText);
+        public bool PendingMarkupWarn => VisibleMoney?.MarkupWarn ?? MarkupWarn;
+        public string PendingCostText => VisibleMoney?.CostText ?? Display(MaterialDisplayCell.Cost, CostText);
+        public string PendingFactText => VisibleMoney?.FactText ?? Display(MaterialDisplayCell.Fact, FactText);
         public string PendingSupplier => _displayCell == MaterialDisplayCell.SupplierRequest && _salePreview?.Text is { } request
             ? request + (PendingSaleStatus == "Исход неизвестен" ? " ?" : " …") : Display(MaterialDisplayCell.Supplier, Supplier);
         public string PendingNoteText => Display(MaterialDisplayCell.Note, NoteText);
-        public bool PendingCostMissing => VisibleMarkup?.CostMissing ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
+        public bool PendingCostMissing => VisibleMoney?.CostMissing ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
             ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing);
-        public string PendingCostTooltip => VisibleMarkup?.CostTooltip ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is not null ? "" : CostTooltip);
+        public string PendingCostTooltip => VisibleMoney?.CostTooltip ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is not null ? "" : CostTooltip);
         public string PendingSaleStatus => _salePreview?.Status ?? "";
         public string PendingSaleMarker => PendingSaleStatus switch
         {
@@ -40,6 +45,7 @@ public partial class EstimateView
         {
             _displacedCell = _salePreview?.Text is not null && _displayCell != cell ? _displayCell : null;
             _displayCell = cell;
+            _moneyChanged |= _markupDisplay is not null || markup is not null;
             _markupDisplay = markup;
             return (_salePreview ??= new()).Begin(text);
         }
@@ -47,7 +53,7 @@ public partial class EstimateView
         internal void CompleteSalePreview(PendingCellDisplay.Edit edit, PendingCellOutcome outcome)
         {
             if (_salePreview?.Complete(edit, outcome) != true) return;
-            if (outcome == PendingCellOutcome.Rejected) _markupDisplay = null;
+            if (outcome == PendingCellOutcome.Rejected) { _moneyChanged |= _markupDisplay is not null; _markupDisplay = null; }
             NotifySalePreview();
         }
 
@@ -70,6 +76,13 @@ public partial class EstimateView
                             Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); break;
                         case MaterialDisplayCell.Sale: Raise(nameof(PendingSaleText)); Raise(nameof(PriceTooltip)); break;
                     }
+                }
+                if (_moneyChanged)
+                {
+                    _moneyChanged = false;
+                    Raise(nameof(PendingAmountText)); Raise(nameof(PendingPurchaseAmount)); Raise(nameof(PendingMarginText)); Raise(nameof(PendingMarginNegative));
+                    Raise(nameof(PendingMarkupText)); Raise(nameof(PendingMarkupWarn)); Raise(nameof(MarkupTooltip));
+                    Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); Raise(nameof(PendingSaleText)); Raise(nameof(PendingFactText));
                 }
                 var displaced = _displacedCell;
                 _displacedCell = null;
@@ -116,9 +129,10 @@ public partial class EstimateView
             prepared.Intent.Changes[0].Target != new SqlWriteTarget(SqlWriteEntity.Procurement, procurement, "cost_price"))
             return null;
 
-        // Show only the edited invoice field. Effective cost, sums and margin
-        // still belong to the authoritative projection. SQL NULL is not zero.
+        // NULL returns the display to the planned price; an actual zero remains a real price.
         var text = PreparedMaterialUnitText(prepared.Intent.Changes[0].Desired.Value);
+        if (text is not null && PreparedMaterialMoneyRow(editor.Row, editor.Ids, prepared, "cost_price") is { } display)
+            return BeginMaterialsCellDisplay(editor, text, MaterialDisplayCell.Fact, display);
         return text is null ? null : editor.Row.IsSub
             ? BeginMaterialsCellDisplay(editor, text, MaterialDisplayCell.Fact)
             : BeginMaterialsPricePreview(editor, text, fact: true);
@@ -196,6 +210,12 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginMaterialsPreparedPreview(ScopedMaterialsEditor editor, string input,
         SqlWritePreparedCommand prepared)
     {
+        if (editor.Field is "price" or "purchase_price" && PreparedMaterialMoneyRow(editor.Row, editor.Ids, prepared, editor.Field) is { } display)
+        {
+            var sale = editor.Field == "price";
+            return BeginMaterialsCellDisplay(editor, sale ? display.PriceText : display.CostText,
+                sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost, display);
+        }
         // A component shows its unit purchase without the merged-header rounding.
         if (editor.Row.IsSub && editor.Field == "purchase_price" &&
             editor.Row.Source is { ParentId: not null, Work: false, IsAreaSummary: false, Fact: null } source &&
@@ -265,47 +285,96 @@ public partial class EstimateView
         };
     }
 
+    private MaterialsRow? PreparedMaterialMoneyRow(MaterialsRow row, IReadOnlyList<long> ids, SqlWritePreparedCommand prepared, string field)
+    {
+        if (row.IsSystemHeader || ids.Count == 0 || (row.IsGroup ? !row.MemberIds.Order().SequenceEqual(ids) :
+            ids.Count != 1 || ids[0] != row.PositionId)) return null;
+        var sources = new Dictionary<long, CostMaterialsPosition>(ids.Count);
+        foreach (var id in ids)
+            if (!_materialsById.TryGetValue(id, out var source) || !sources.TryAdd(id, source) ||
+                !row.IsGroup && !ReferenceEquals(row.Source, source)) return null;
+        return ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row]).GetValueOrDefault(row);
+    }
+
+    private Action<PendingCellOutcome>? BeginMaterialQuantityMoney(MaterialsRow row, IReadOnlyList<long> ids, SqlWritePreparedCommand prepared)
+    {
+        if (PreparedMaterialMoneyRow(row, ids, prepared, "qty") is not { } display) return null;
+        var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);
+        return PaintMaterialsCell(row, display.MarkupText, MaterialDisplayCell.Markup, owner, display);
+    }
+
     // Build display-only values on the same worker as the prepared financial command. Skipped
     // inputs remain original; group rounding, actual-vs-plan and effective markup use the normal renderer.
-    internal static IReadOnlyDictionary<MaterialsRow, MaterialsRow> ProjectMaterialsBulkMarkup(
+    internal static IReadOnlyDictionary<MaterialsRow, MaterialsRow> ProjectMaterialsMoney(
         IEnumerable<SqlWriteChange> changes, string column, IReadOnlyDictionary<long, CostMaterialsPosition> sources,
         IReadOnlyList<MaterialsRow> displayed)
     {
         var result = new Dictionary<MaterialsRow, MaterialsRow>();
-        if (column is not ("price" or "purchase_price")) return result;
+        if (column is not ("qty" or "price" or "purchase_price" or "cost_price")) return result;
         var projected = new Dictionary<long, CostMaterialsPosition>();
         var modified = new HashSet<long>();
+        var matched = new HashSet<long>();
+        Dictionary<long, CostMaterialsPosition>? invoices = null;
+        static bool Decode(object? raw, out decimal? value)
+        {
+            value = null;
+            if (raw is null) return true;
+            if (raw is not double d || !double.IsFinite(d) || Math.Abs(d) >= (double)decimal.MaxValue) return false;
+            value = Money.FromDouble(d); return true;
+        }
         foreach (var c in changes)
         {
-            if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != column ||
-                !sources.TryGetValue(c.Target.Id, out var source)) continue;
-            if (c.Desired.Value is not (null or double) ||
-                c.Desired.Value is double raw && (!double.IsFinite(raw) || Math.Abs(raw) >= (double)decimal.MaxValue))
-                return result;
-            var value = c.Desired.Value is double d ? (decimal?)Money.FromDouble(d) : null;
-            var next = column == "price" ? source with { Price = value ?? 0m } : source with { Plan = value };
-            if (source != next) modified.Add(source.Id);
-            projected.Add(source.Id, next);
-        }
-        if (modified.Count == 0 || sources.Count != projected.Count) return result;
-        Dictionary<long, string> labels = [];
-        foreach (var row in displayed)
-        {
-            if (row.IsSystemHeader) continue;
-            if (row.IsGroup)
+            var key = c.Target.Field;
+            CostMaterialsPosition? source;
+            if (c.Target.Entity == SqlWriteEntity.Position && key is ("qty" or "price" or "purchase_price"))
             {
-                if (row.MemberIds.Any(modified.Contains) && row.MemberIds.All(projected.ContainsKey))
-                    result[row] = MaterialsMergedHeader(row.MemberIds.Select(id => projected[id]).ToArray(), labels, parent: null);
+                if (!sources.TryGetValue(c.Target.Id, out source)) continue;
             }
-            else if (modified.Contains(row.PositionId))
-                result[row] = MaterialsPositionRow(projected[row.PositionId], "");
+            else if (c.Target.Entity == SqlWriteEntity.Procurement && key == "cost_price")
+            {
+                if (invoices is null)
+                {
+                    invoices = new();
+                    foreach (var item in sources.Values)
+                        if (item.NativeProcurementId is long buy && !invoices.TryAdd(buy, item)) return result;
+                }
+                if (!invoices.TryGetValue(c.Target.Id, out source)) continue;
+            }
+            else continue;
+            if (!Decode(c.Expected.Value, out var before) || !Decode(c.Desired.Value, out var value)) return result;
+            var oldMatches = key switch { "qty" => source.Qty == (before ?? 0m), "price" => source.Price == (before ?? 0m),
+                "purchase_price" => source.Plan == before, _ => source.Fact == before };
+            if (!oldMatches || key == column && !matched.Add(source.Id)) return result;
+            var p = projected.GetValueOrDefault(source.Id) ?? source;
+            var next = key switch { "qty" => p with { Qty = value ?? 0m }, "price" => p with { Price = value ?? 0m },
+                "purchase_price" => p with { Plan = value }, _ => p with { Fact = value } };
+            projected[source.Id] = next;
+            if (source != next) modified.Add(source.Id);
         }
+        if (modified.Count == 0 || sources.Count != matched.Count) return result;
+        // A preview cannot cancel an otherwise valid SQL operation on a rendering overflow.
+        try
+        {
+            Dictionary<long, string> labels = [];
+            foreach (var row in displayed)
+            {
+                if (row.IsSystemHeader) continue;
+                if (row.IsGroup)
+                {
+                    if (row.MemberIds.Any(modified.Contains) && row.MemberIds.All(projected.ContainsKey))
+                        result[row] = MaterialsMergedHeader(row.MemberIds.Select(id => projected[id]).ToArray(), labels, parent: null);
+                }
+                else if (modified.Contains(row.PositionId))
+                    result[row] = MaterialsPositionRow(projected[row.PositionId], "");
+            }
+        }
+        catch (OverflowException) { result.Clear(); }
         return result;
     }
 
     // Menu operations use the same per-row tokens as inline edits. Validate the entire prepared
     // target set before showing anything, including members hidden by a collapsed group.
-    private Task SubmitMaterialsMenuEditAsync(SqlWritePreparedCommand prepared, long[] ids, string caption, string field,
+    private async Task SubmitMaterialsMenuEditAsync(SqlWritePreparedCommand prepared, long[] ids, string caption, string field,
         string input, Func<bool>? ownerBeforeAdmission = null, IReadOnlyDictionary<MaterialsRow, MaterialsRow>? markup = null)
     {
         var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);
@@ -315,6 +384,19 @@ public partial class EstimateView
         List<Action<PendingCellOutcome>>? settle = null;
         bool Current() => owner.Current(this) && mode == _materialsMode && ReferenceEquals(grid, MaterialsGrid) &&
             ReferenceEquals(items, grid.ItemsSource);
+        var clearMoney = markup is null && field is ("price" or "purchase_price" or "cost_price");
+        if (clearMoney && Current())
+        {
+            var sources = new Dictionary<long, CostMaterialsPosition>(ids.Length);
+            foreach (var id in ids)
+                if (_materialsById.TryGetValue(id, out var p)) sources.TryAdd(id, p);
+            if (sources.Count == ids.Length)
+            {
+                var shown = grid.Items.OfType<MaterialsRow>().ToArray();
+                var projected = await Task.Run(() => ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, shown));
+                if (projected.Count != 0) markup = projected;
+            }
+        }
         void Paint()
         {
             if (!Current()) return;
@@ -391,7 +473,8 @@ public partial class EstimateView
                 if (PaintMaterialsCell(row, text, cell.Value, owner) is { } finish) settle.Add(finish);
             }
         }
-        return SubmitScopedCellAsync(prepared, ids, caption, field, input, ownerBeforeAdmission,
+        await SubmitScopedCellAsync(prepared, ids, caption, field, input, clearMoney
+            ? () => Current() && (ownerBeforeAdmission?.Invoke() ?? true) : ownerBeforeAdmission,
             cellOutcome: result => { if (settle is not null) foreach (var finish in settle) finish(result); },
             displayAccepted: Paint);
     }

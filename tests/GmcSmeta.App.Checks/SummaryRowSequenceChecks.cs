@@ -5,8 +5,31 @@ using Row = GmcSmeta.App.EstimateView.SummaryRow;
 
 internal static class SummaryRowSequenceChecks
 {
+    internal static void CheckPendingOrder()
+    {
+        var a = new Row { PositionId = 1, MemberIds = [1], CostUnitRaw = "7.125" };
+        var b = new Row { PositionId = 2, MemberIds = [2] };
+        var group = new Row { Kind = "system", SystemId = 4, MemberIds = [1, 2] };
+        var total = new Row { Kind = "total", Name = "ИТОГО" };
+        Row[] original = [group, a, b, total];
+        Row[] sorted = [group with { MemberIds = [2, 1] }, b with { }, a with { CostUnitRaw = "999" }, total with { }];
+        var preview = SummaryRowSequence.PreviewOrder(original, sorted, out var same);
+        Require(same && preview is not null && ReferenceEquals(preview[0], group) && ReferenceEquals(preview[1], b) &&
+            ReferenceEquals(preview[2], a) && ReferenceEquals(preview[3], total) && a.CostUnitRaw == "7.125" &&
+            group.MemberIds.SequenceEqual(new long[] {1, 2}), "A pending sort must preserve owners, raw amount and group order.");
+        var entered = new Row { PositionId = 3, MemberIds = [3] };
+        var newGroup = group with { MemberIds = [2, 3] };
+        preview = SummaryRowSequence.PreviewOrder(original, [newGroup, b, entered, total], out same);
+        Require(!same && preview is not null && ReferenceEquals(preview[0], newGroup) && ReferenceEquals(preview[1], b) &&
+            ReferenceEquals(preview[2], entered) && !preview.Contains(a), "Changed filter/group is a read-only shape.");
+        Require(SummaryRowSequence.PreviewOrder(original, [group, b, b, total], out _) is null &&
+            SummaryRowSequence.PreviewOrder([group, a, a, total], sorted, out _) is null,
+            "Ambiguous owners must not enter a provisional layout.");
+    }
+
     internal static void Run()
     {
+        CheckPendingOrder();
         var original = Enumerable.Range(1, 25000).Select(i => new Row
         {
             PositionId = i, MemberIds = new long[] { i }, Name = "Позиция",

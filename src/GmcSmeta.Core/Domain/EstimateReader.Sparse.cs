@@ -48,7 +48,7 @@ public static partial class EstimateReader
     }
 
     /// <summary>
-    /// SQL Server: свежие строки изменённых позиций одним-двумя ограниченными
+    /// SQL Server: свежие строки изменённых позиций ограниченными
     /// запросами плюс авторитетные итоги через ReadOneWithRules. null — полный
     /// reload (структура сдвинулась, позиция исчезла или итоги недоступны).
     /// </summary>
@@ -60,7 +60,9 @@ public static partial class EstimateReader
         var ids = NormalizeSparseIds(contractId, current, positionIds);
         if (ids is null) return null;
         var fresh = new Dictionary<int, PositionRow>(ids.Count);
-        foreach (var chunk in ids.Chunk(SparseChunkSize))
+        // Same bounded SQL batch size as the stage/financial row readers.
+        // 2,500 changed rows require five round trips, not twenty-five.
+        foreach (var chunk in ids.Chunk(500))
         {
             using var cmd = CreateSparseCommand(conn, contractId, chunk);
             cmd.Transaction = schema32Snapshot;

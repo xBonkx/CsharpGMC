@@ -208,11 +208,11 @@ internal static class UiResponseChecks
         EstimateView.MaterialsRow[] shown = [detail, other, group, partial, header];
         SqlWriteChange Change(long id, string field, double expected, double desired) =>
             new(new(SqlWriteEntity.Position, id, field), SqlWriteValue.From(expected), SqlWriteValue.From(desired));
-        var sale = EstimateView.ProjectMaterialsBulkMarkup(
+        var sale = EstimateView.ProjectMaterialsMoney(
             [Change(1, "price", 4, 6), Change(2, "price", 4, 4)], "price", sources, shown);
         Require(sale.Count == 2 && sale[detail].PriceText == "6,00" && sale[detail].MarkupText == "200" &&
             sale[group].PriceText == "разные", "Bulk markup lost differing prices, or painted skipped, partial or header rows.");
-        var plan = EstimateView.ProjectMaterialsBulkMarkup(
+        var plan = EstimateView.ProjectMaterialsMoney(
             [Change(1, "purchase_price", 2, 1), Change(2, "purchase_price", 2, 1)], "purchase_price", sources, shown);
         Require(plan[other].CostText == "0,00" && plan[group].CostText == "разные",
             "A planned price overrode an actual zero or hid a mixed group.");
@@ -224,7 +224,25 @@ internal static class UiResponseChecks
         Require(detail.PendingCostText == "1,00", "Unknown commit discarded the projected markup.");
         detail.CompleteSalePreview(token, PendingCellOutcome.Rejected);
         Require(detail.PendingCostText == "2,00", "Rejected bulk markup did not restore the prior purchase price.");
-        Require(EstimateView.ProjectMaterialsBulkMarkup([Change(1, "price", 4, 6)], "price", sources, shown).Count == 0,
+        Require(plan[detail].AmountText == "4,00" && plan[group].CostSumText == "1,00" && plan[group].MarginText == "7,00",
+            "A zero invoice or merged margin diverged from the Materials renderer.");
+        var quantity = EstimateView.ProjectMaterialsMoney([Change(1, "qty", 1, 3), Change(1, "price", 4, 1)],
+            "qty", new Dictionary<long, CostMaterialsPosition> { [1] = a }, [detail])[detail];
+        var edit = detail.BeginSalePreview(quantity.MarkupText, EstimateView.MaterialDisplayCell.Markup, quantity);
+        Require(detail.PendingAmountText == "3,00" && detail.PendingPurchaseAmount == "6,00" && detail.PendingMarginText == "-3,00" &&
+            detail.PendingMarginNegative && detail.AmountText == "", "Compound qty+price lost the margin sign or changed the native amount.");
+        detail.CompleteSalePreview(edit, PendingCellOutcome.Uncertain);
+        Require(detail.PendingMarginText == "-3,00", "Unknown quantity outcome discarded the provisional margin.");
+        detail.CompleteSalePreview(edit, PendingCellOutcome.Rejected);
+        Require(detail.PendingMarginText == detail.MarginText && !detail.PendingMarginNegative, "Refusal did not restore original margin.");
+        var fact = a with { NativeProcurementId = 52, Fact = 0m };
+        var invoice = new SqlWriteChange(new(SqlWriteEntity.Procurement, 52, "cost_price"), SqlWriteValue.From(0d), SqlWriteValue.From(null));
+        var factSources = new Dictionary<long, CostMaterialsPosition> { [1] = fact };
+        Require(EstimateView.ProjectMaterialsMoney([invoice], "cost_price", factSources, [detail])[detail].CostSumText == "2,00" &&
+            EstimateView.ProjectMaterialsMoney([invoice with { Target = new(SqlWriteEntity.Procurement, 1, "cost_price") }], "cost_price", factSources, [detail]).Count == 0 &&
+            EstimateView.ProjectMaterialsMoney([Change(1, "qty", 7, 3)], "qty", factSources, [detail]).Count == 0,
+            "An absent invoice must fall back to plan; an incorrect purchase ID or stale quantity cannot produce a money preview.");
+        Require(EstimateView.ProjectMaterialsMoney([Change(1, "price", 4, 6)], "price", sources, shown).Count == 0,
             "Incomplete money witnesses must not paint.");
     }
 

@@ -189,7 +189,7 @@ public partial class EstimateView
         "Выберите обычные позиции КП со всеми их комплектующими. Если смета обновляется, дождитесь загрузки.";
 
     private Task PasteScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row) =>
-        InsertScopedClipboardRootAsync(anchor,row,"Вставка строки из буфера");
+        InsertScopedClipboardRootAsync(anchor,row,"Вставка строки из буфера",sequence:ClipboardSequenceAtCopy);
 
     private async Task InsertScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row, string caption, CopiedRow[]? bundle=null,uint? sequence=null,
         Func<bool>? duplicateSelectionCurrent=null,ClipboardFamilyStamp? pastedFamily=null,int[]? duplicateFamilyRoots=null,
@@ -217,22 +217,52 @@ public partial class EstimateView
             _publishedEstimateRevision==_serverRevision && _visibleEstimateMode=="estimate" && !_inlineStagesOn &&
             EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
+        var roots = pastedFamily?.Rows ?? bundle ?? [row];
+        var headerSource = CanShowPendingInsert ? RowViewIndex.FindSection(source.SystemId)?.Source : null;
+        var firstDraftId = _nextPendingInsertId;
+        var nextDraftId = firstDraftId;
+        var hideParts = _ordinaryComponentsCollapsed;
+        List<EditableEstimateRow>? detached = null;
+        var display = ScopedInsertBlockDisplay(BeforeAdmission, visible =>
+        {
+            if (detached is not { Count: > 0 } || _nextPendingInsertId != firstDraftId || hideParts != _ordinaryComponentsCollapsed ||
+                !visible.Any(r => !r.IsCollapsed && ReferenceEquals(r.Source, headerSource)))
+                return null;
+            var at = PendingInsertIndex(visible, source.SystemId, anchor.Id);
+            if (at < 0) return null;
+            _nextPendingInsertId = nextDraftId; // publish the reserved local range only on this UI owner
+            return (at, detached);
+        });
+        var result = PendingCellOutcome.Rejected; // preflight/read failures have not taken a FIFO ticket
         try
         {
             if (!BeforeAdmission()) return;
             var family=pastedFamily is not null || (duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0});
-            if (!await Task.Run(() => duplicateCrossRoots is not null && bundle is not null
+            if (!await Task.Run(() =>
+            {
+                var supported = duplicateCrossRoots is not null && bundle is not null
                 ? SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(section,originals,bundle,duplicateCrossRoots,anchorId)
                 : duplicateFamilyRoots is not null && bundle is not null ? SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,bundle,duplicateFamilyRoots,anchorId)
                 : pastedFamily is not null ? SqlRootPositionInsertCommand.SupportsClipboardFamiliesTarget(section,pastedFamily.Rows,anchorId) :
                 family ? SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,anchorId) :
                 bundle is null ? SqlRootPositionInsertCommand.SupportsClipboardRoot(section,row,anchorId) :
-                    SqlRootPositionInsertCommand.SupportsClipboardBatch(section,bundle,anchorId)))
+                    SqlRootPositionInsertCommand.SupportsClipboardBatch(section,bundle,anchorId);
+                if (supported && headerSource is not null)
+                {
+                    detached = BuildValidatedBulkInsertRows(headerSource, roots, ref nextDraftId);
+                    if (hideParts) detached.RemoveAll(r => r.IsSub);
+                }
+                return supported;
+            }))
                 throw new SqlWriteDependencyException("Неподходящее место вставки: эта строка или порядок раздела не поддерживаются в S-01.");
             if (!BeforeAdmission()) return;
             var rows=(duplicateFamilyRoots is not null || duplicateCrossRoots is not null) && bundle is not null ? SqlRootPositionInsertCommand.FlattenClipboardGraph(bundle) :
                 pastedFamily is not null ? SqlRootPositionInsertCommand.FlattenClipboardGraph(pastedFamily.Rows) :
                     family?SqlRootPositionInsertCommand.FlattenClipboardFamily(row):bundle;
+            // The existing Supports* proof above requires dense family order at the anchor.
+            // Show the exact frozen clipboard before its (potentially slow) catalog read.
+            try { display.Begin(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+            if (!BeforeAdmission()) return;
             long[] catalog=rows is null ? [await SqlRootPositionInsertCommand.CaptureClipboardCatalogAsync(cs,nonce,row,cursor)] :
                 await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,rows,cursor);
             if (!BeforeAdmission()) return;
@@ -250,8 +280,9 @@ public partial class EstimateView
             });
             if (!BeforeAdmission()) return;
             await SubmitScopedEstimateAsync(prepared,caption,"root_position_creation",row.Name,
-                ownerBeforeAdmission:BeforeAdmission);
+                ownerBeforeAdmission:BeforeAdmission, cellOutcome: outcome => result = outcome);
         }
         catch (Exception ex) { if (SameOwner()) SetStatus(ex.Message,true); }
+        finally { display.Settle(result); }
     }
 }

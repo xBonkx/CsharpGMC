@@ -104,24 +104,39 @@ public partial class EstimateView
 
     // S-01 visual only: never register the draft in legacy edit buffers, take focus, or infer its SQL identity.
     private (Action Begin, Action<PendingCellOutcome> Settle) ScopedInsertDisplay(Func<bool> owner,
-        Func<ObservableCollection<EditableEstimateRow>, (int Index, EditableEstimateRow Row)?> project)
+        Func<ObservableCollection<EditableEstimateRow>, (int Index, EditableEstimateRow Row)?> project) =>
+        ScopedInsertBlockDisplay(owner, rows => project(rows) is { } one ? (one.Index, [one.Row]) : null);
+
+    private (Action Begin, Action<PendingCellOutcome> Settle) ScopedInsertBlockDisplay(Func<bool> owner,
+        Func<ObservableCollection<EditableEstimateRow>, (int Index, IReadOnlyList<EditableEstimateRow> Rows)?> project)
     {
-        ObservableCollection<EditableEstimateRow>? shown = null;
-        EditableEstimateRow? draft = null;
+        IReadOnlyList<EditableEstimateRow>? drafts = null;
         void Begin()
         {
-            if (!owner() || !CanShowPendingInsert || EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible ||
-                project(visible) is not { } entry || !owner() || !ReferenceEquals(EstimateGrid.ItemsSource, visible)) return;
-            shown = visible;
-            draft = entry.Row;
-            visible.Insert(entry.Index, draft);
+            if (drafts is not null || !owner() || !CanShowPendingInsert ||
+                EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible ||
+                project(visible) is not { Rows.Count: > 0 } entry || !owner() ||
+                !ReferenceEquals(EstimateGrid.ItemsSource, visible)) return;
+            drafts = entry.Rows;
+            if (drafts.Count == 1) { visible.Insert(entry.Index, drafts[0]); return; }
+            var next = visible.ToList();
+            next.InsertRange(entry.Index, drafts);
+            EstimateGridRowUpdates.PublishFull(EstimateGrid, next, reuseSource: true, preserveViewport: true, preserveAllSelection: true);
         }
         void Settle(PendingCellOutcome outcome)
         {
-            // A confirmed draft is removed by the ordinary projection on readback. A lost
-            // ACK is never replayed; discard only our own presentation, not any native row.
-            if (outcome != PendingCellOutcome.Confirmed && draft is not null &&
-                ReferenceEquals(EstimateGrid.ItemsSource, shown)) shown?.Remove(draft);
+            // The native receipt/readback replaces confirmed drafts. Unknown is never replayed.
+            // Remove by exact local object reference; a later projection may reuse the collection.
+            if (outcome == PendingCellOutcome.Confirmed || drafts is null ||
+                EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible) return;
+            if (drafts.Count == 1) { visible.Remove(drafts[0]); return; }
+            var owned = drafts.ToHashSet(ReferenceEqualityComparer.Instance);
+            var kept = visible.Where(row => !owned.Contains(row)).ToList();
+            if (kept.Count == visible.Count || EstimateGridRowUpdates.PublishFull(EstimateGrid, kept,
+                reuseSource: true, preserveViewport: true, preserveAllSelection: true)) return;
+            // Do not reset a newly opened editor just to clear a rejected visual overlay.
+            for (int i=visible.Count-1; i>=0 && ReferenceEquals(EstimateGrid.ItemsSource, visible); i--)
+                if (i<visible.Count && owned.Contains(visible[i])) visible.RemoveAt(i);
         }
         return (Begin, Settle);
     }

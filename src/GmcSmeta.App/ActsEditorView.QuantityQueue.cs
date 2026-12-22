@@ -23,7 +23,8 @@ public partial class ActsEditorView
         public List<QueuedQuantity> Edits { get; } = new();
         public int Confirmed { get; set; }
         public bool Reconciling { get; set; }
-        public bool Planning { get; set; }
+        public TaskCompletionSource? PlanningEnded { get; set; }
+        public bool Planning => PlanningEnded is not null;
         public string? PresentationFailure { get; set; }
         public Window? Owner { get; set; }
         public Dictionary<long, KsRowVm>? PositionRows { get; set; }
@@ -73,7 +74,8 @@ public partial class ActsEditorView
         var allowOver = plan.Over.Count > 0;
         if (allowOver)
         {
-            session.Planning = true;
+            var planning=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.PlanningEnded=planning;
             bool accepted;
             try
             {
@@ -83,7 +85,7 @@ public partial class ActsEditorView
                         p.Name + " · доступно " + Qty(Math.Max(0m, p.QtyByKp - p.ClosedByOthers)))) +
                     "\nПродолжить?");
             }
-            finally { session.Planning = false; }
+            finally { session.PlanningEnded=null; planning.TrySetResult(); }
             if (!accepted) return QueueQuantityResult.Rejected;
             if (existing is not null ? !CanEditQueuedQuantity :
                 !IsCurrentActCommand(session.Target)) return QueueQuantityResult.Rejected;
@@ -174,7 +176,7 @@ public partial class ActsEditorView
         {
             while (QuantityTargetCurrent(session) && !session.Reconciling)
             {
-                await Task.Delay(60);
+                await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
                 if (!QuantityTargetCurrent(session) || session.Reconciling ||
                     session.PresentationFailure is not null) return;
                 // Snapshot on the dispatcher: the mutable preview is owned by
@@ -260,12 +262,12 @@ public partial class ActsEditorView
         try
         {
             // Let WPF finish the current commit; coalesce rapid typing into one session.
-            await Task.Delay(60);
+            await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
             while (true)
             {
                 if (!QuantityTargetCurrent(session))
                     throw new InvalidOperationException("Акт изменился или закрыт.");
-                if (session.Planning) { await Task.Delay(60); continue; }
+                if (session.PlanningEnded is { } planning) { await planning.Task; continue; }
                 if (session.PresentationFailure is { } presentationFailure)
                     throw new InvalidOperationException(presentationFailure);
                 if (session.Confirmed < session.Edits.Count)

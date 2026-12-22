@@ -32,6 +32,35 @@ internal static class SummaryRowSequence
         GmcSmeta.Core.Domain.SummarySystemSelection.RowKey(row.Kind, row.SystemId, row.SupplierGroupKey, row.MemberIds)
             + (row.MemberIds.Length == 0 ? "|" + row.Name : "");
 
+    // A provisional sort reuses the actual confirmed row objects (including editor and
+    // pending tokens). A changed filter may introduce rows only in a read-only frame.
+    // Reject ambiguous keys rather than choosing an arbitrary write/selection owner.
+    internal static List<Row>? PreviewOrder(IReadOnlyList<Row> confirmed, IReadOnlyList<Row> projected,
+        out bool sameCohort)
+    {
+        sameCohort = false;
+        var originals = new Dictionary<string, Row>(confirmed.Count, StringComparer.Ordinal);
+        foreach (var row in confirmed)
+            if (!originals.TryAdd(Identity(row), row)) return null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var order = new List<Row>(projected.Count);
+        var additions = false;
+        foreach (var row in projected)
+        {
+            var key = Identity(row);
+            if (!seen.Add(key)) return null;
+            if (originals.TryGetValue(key, out var original))
+            {
+                // Sorted group keys identify a cohort; the exact member order is also
+                // used by writers. Retain the confirmed object and its original order.
+                order.Add(original);
+            }
+            else { additions = true; order.Add(row); }
+        }
+        sameCohort = !additions && order.Count == confirmed.Count;
+        return order;
+    }
+
     // Ordinary cell edits leave the row identities in the same order. Prove
     // uniqueness on both sides before changing any live row. In this case
     // there is no need for two identity maps, a target array or move probes.

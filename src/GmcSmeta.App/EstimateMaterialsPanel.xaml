@@ -229,7 +229,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="AmountText" Header="Сумма клиенту" Binding="{Binding AmountText}" Width="124"
+            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="AmountText" Header="Сумма клиенту" ClipboardContentBinding="{Binding AmountText}" Binding="{Binding PendingAmountText, Mode=OneWay}" Width="124"
                                 IsReadOnly="True" CellStyle="{StaticResource MaterialsCellBlue}"
                                 ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource CompactCostMoneyHeader}"/>
             <DataGridTemplateColumn ClipboardContentBinding="{Binding CostText}" local:TableColumnMenu.FitDisplayPath="CostText" Header="Закуп за ед." Width="108"
@@ -261,7 +261,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="CostSumText" Header="Закуп сумма" Binding="{Binding CostSumText}" Width="118"
+            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="CostSumText" Header="Закуп сумма" ClipboardContentBinding="{Binding CostSumText}" Binding="{Binding PendingPurchaseAmount, Mode=OneWay}" Width="118"
                                 IsReadOnly="True" CellStyle="{StaticResource MaterialsCellOrange}"
                                 ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource CompactCostMoneyHeader}"/>
             <DataGridTemplateColumn ClipboardContentBinding="{Binding MarkupText}" local:TableColumnMenu.FitDisplayPath="MarkupText" Header="Наценка, %" Width="96"
@@ -290,12 +290,12 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
             </DataGridTemplateColumn>
-            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="MarginText" Header="Маржа" Binding="{Binding MarginText}" Width="108" IsReadOnly="True"
+            <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="MarginText" Header="Маржа" ClipboardContentBinding="{Binding MarginText}" Binding="{Binding PendingMarginText, Mode=OneWay}" Width="108" IsReadOnly="True"
                                 CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding MarginNegative}" Value="True">
+                            <DataTrigger Binding="{Binding PendingMarginNegative}" Value="True">
                                 <Setter Property="Foreground" Value="#DC2626"/>
                             </DataTrigger>
                         <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}}" Value="True"><Setter Property="Foreground" Value="{StaticResource GridSelectionTextBrush}"/></DataTrigger>

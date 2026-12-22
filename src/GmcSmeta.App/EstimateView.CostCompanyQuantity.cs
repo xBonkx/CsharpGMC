@@ -115,7 +115,9 @@ public partial class EstimateView
             var money = SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes);
             return WithSummaryAggregate(BeginCostTabIdentityPreview(row, "qty", text, SummaryMoneyForDisplay(summary, money)), prepared, money);
         }
-        return BeginCostTabIdentityPreview(row, "qty", text);
+        var quantity = BeginCostTabIdentityPreview(row, "qty", text);
+        if (row is not MaterialsRow material || BeginMaterialQuantityMoney(material, ids, prepared) is not { } moneyPreview) return quantity;
+        return outcome => { quantity(outcome); moneyPreview(outcome); };
     }
 
     // A prepared scalar already has its original native value. Paint only when the
@@ -156,7 +158,11 @@ public partial class EstimateView
             _scopedWritePending=false;
             preparing=false;
             if(!Current()) throw new SqlWriteDependencyException("Исходная строка изменилась. Ввод сохранён для восстановления.");
-            await SubmitScopedCellAsync(prepared,ids,name,"qty",input,ownerBeforeAdmission:Current,cellOutcome:preview);
+            Action<PendingCellOutcome>? money = null;
+            var quantity = preview;
+            preview = outcome => { quantity(outcome); money?.Invoke(outcome); };
+            await SubmitScopedCellAsync(prepared,ids,name,"qty",input,ownerBeforeAdmission:Current,cellOutcome:preview,
+                displayAccepted: () => { if (row is MaterialsRow m && Current()) money = BeginMaterialQuantityMoney(m, ids, prepared); });
         }
         catch(Exception ex)
         {

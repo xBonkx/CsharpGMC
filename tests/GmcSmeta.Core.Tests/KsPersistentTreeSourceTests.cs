@@ -12,6 +12,32 @@ public sealed class KsPersistentTreeSourceTests
     }
 
     [Fact]
+    public void ColdOverviewPrefixIsPassiveAndNeverPublishesAnEditableBasis()
+    {
+        var ui=Source("AllContractActsWindow.xaml.cs");
+        var feed=Source("AllContractActsWindow.ScopedFeed.cs");
+        var sql=Source("../GmcSmeta.Core/Db/SqlKsGroupCommand.cs");
+        var check=sql.IndexOf("legal.LegalAgreementId!=agreement",StringComparison.Ordinal);
+        var ready=sql.IndexOf("displayReady?.Invoke(legal)",check,StringComparison.Ordinal);
+        var guard=sql.IndexOf("SqlActChargeCommand.ReadLegalNativeGraph",ready,StringComparison.Ordinal);
+        Assert.True(check>=0 && ready>check && guard>ready);
+        var open=ui.IndexOf("OpeningTreeRows.ItemsSource=view.Rows",StringComparison.Ordinal);
+        var full=ui.IndexOf("var loaded=await read;",open,StringComparison.Ordinal);
+        var edited=ui.IndexOf("_scopedBasis=basis",full,StringComparison.Ordinal);
+        Assert.True(open>=0 && full>open && edited>full);
+        Assert.Contains("view.Scope.SelectedDocumentId == _contractId && !view.Cursor.IsPartial",ui);
+        Assert.Contains("view.Cursor.IsCompletedContinuationOf(requiredCursor)",ui);
+        Assert.Contains("openingVisit == _openingTreeVisit && selection == _selectionVersion",ui);
+        Assert.Contains("OpeningViewportRowBudget(ActsTree.ActualHeight, chrome: 0, rowHeight: 31)",ui);
+        Assert.Contains("await Task.WhenAll(capture,projection)",feed);
+        var panel=System.Xml.Linq.XDocument.Parse(Source("AllContractActsWindow.xaml")).Descendants()
+            .Single(e=>e.Attributes().Any(a=>a.Name.LocalName=="Name" && a.Value=="OpeningTreeRows"));
+        Assert.Equal("ItemsControl",panel.Name.LocalName);
+        Assert.Equal("False",(string?)panel.Attribute("Focusable"));
+        Assert.Equal("False",(string?)panel.Attribute("IsHitTestVisible"));
+    }
+
+    [Fact]
     public void ExistingEditorAndTreeAreInOnePageWithoutOverviewNavigation()
     {
         var markup = System.Xml.Linq.XDocument.Parse(Source("ContractActsWorkspace.xaml"));
@@ -151,7 +177,7 @@ public sealed class KsPersistentTreeSourceTests
         Assert.Contains("ReferenceEquals(_readCancellation, cancellation)",refresh);
         Assert.Contains("if (!RequestCurrent()) return;",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(launchCursor)",refresh);
-        Assert.Contains("ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor)",refresh);
+        Assert.Contains("ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor,budget:budget,opening:opening)",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(displayedCursor)",refresh);
         Assert.Contains("!next.IsCompletedContinuationOf(observedCursor)",refresh);
         Assert.Contains("!ReferenceEquals(observedCursor,_scopedOverviewFeedCursor)",refresh);

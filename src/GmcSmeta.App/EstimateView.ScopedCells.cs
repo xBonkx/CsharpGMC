@@ -98,7 +98,7 @@ public partial class EstimateView
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         // Contract articles require their native financial postimage, not position cells.
-        if (_scopedCellReadbacks.Values.Any(w => w.Adapter is SqlTotalsArticleCommand)) return null;
+        if (_scopedCellReadbacks.Values.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         return new(document, cells, _scopedCellReadbacks.Values.ToArray());
     }
 
@@ -183,7 +183,8 @@ public partial class EstimateView
         (_scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst) && !row.IsGroup && IsScopedBurstField(field) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                field is not null && !burst.Pending.Contains((row.Id, field))
+                field is not null && !burst.Pending.Contains((row.Id, field)) &&
+                !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlEstimateIdentityCommand)
             : ScopedEstimateReady(estimate));
 
     private bool TryGetConfirmedBurstNumber(long id, string field, out SqlScopedNumericCell number)
@@ -373,7 +374,7 @@ public partial class EstimateView
                 EstimateGrid.CurrentCell.Item is not EditableEstimateRow row ||
                 row.Id <= 0 || row.IsVirtual || row.IsGroup || row.IsSystem ||
                 EstimateGrid.CurrentCell.Column is not { } column ||
-                Field(column) is not { } field || !IsScopedBurstField(field) ||
+                Field(column) is not { } field || !(IsScopedBurstField(field) || field is "name" or "unit") ||
                 GridEditInteraction.FindTextEditor(content) is not { } editor)
                 return false;
             var rawInput = editor.Text;
@@ -925,6 +926,25 @@ public partial class EstimateView
             var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
             if (CanEditIdentityCell(row, field))
             {
+                if (!row.IsGroup && field is ("name" or "unit") && IdentityBurstReady(_scopedEstimateIdentity, row.Id, field, "estimate"))
+                {
+                    if (ownerBeforeAdmission?.Invoke() == false || _estimate is not { } document ||
+                        _scopedCursor is not { } cursor) return false;
+                    var identity = SqlEstimateIdentityCommand.Create(_scopedEstimateIdentity!, field, ids, input, Guid.NewGuid(), _scopedSession);
+                    var command = SqlWriteExecutor.Prepare(identity.Intent, identity);
+                    if (!ScopedQueueIntentCurrent(command, _sqlConnectionString, nonce, cursor.ProtocolEpoch)) return false;
+                    var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null);
+                    return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, command, () => outcome =>
+                    {
+                        // WPF commits these two-way bindings immediately. Roll back only our
+                        // own displayed value on a definite rejection; never replay an unknown.
+                        if (outcome != PendingCellOutcome.Rejected || !ReferenceEquals(document, _estimate) ||
+                            !_rows.Contains(row)) return;
+                        var expected = (string?)identity.Intent.Changes[0].Expected.Value ?? "";
+                        if (field == "name" && row.Name == input) row.Name = expected;
+                        if (field == "unit" && row.Unit == input) row.Unit = expected;
+                    });
+                }
                 _ = SubmitIdentityInputAsync(row, field, input, ownerBeforeAdmission);
                 return true;
             }

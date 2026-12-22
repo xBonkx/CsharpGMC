@@ -88,6 +88,13 @@ public sealed class EstimateInitialProjectionTests
     public void OpeningViewportUsesVisibleRowsAndFourSpare(double height, double chrome, int rows) =>
         Assert.Equal(rows, EstimateRowViewIndex.OpeningViewportRowBudget(height, chrome));
 
+    [Fact]
+    public void OpeningViewportUsesTheActualActTreeRowHeight()
+    {
+        Assert.Equal(15, EstimateRowViewIndex.OpeningViewportRowBudget(311, 0, 31));
+        Assert.Equal(0, EstimateRowViewIndex.OpeningViewportRowBudget(311, 0, 0));
+    }
+
     [Theory]
     [InlineData(12)]
     [InlineData(44)]
@@ -118,6 +125,32 @@ public sealed class EstimateInitialProjectionTests
         Assert.Empty(EstimateRowViewIndex.PrepareInitialViewport(rows.Skip(4).ToArray(), folded, expanded, true, rowBudget, default));
         Assert.Throws<OperationCanceledException>(() => EstimateRowViewIndex.PrepareInitialViewport(
             rows, folded, expanded, true, rowBudget, new CancellationToken(canceled: true)));
+    }
+
+    [Theory]
+    [InlineData(2500)]
+    [InlineData(10000)]
+    public void ColdViewportCrossesLargeCollapsedSectionWithoutFormattingHiddenRows(int hiddenRows)
+    {
+        static EstimateRow Row(int id, int system, RowKind kind) =>
+            new(kind, kind == RowKind.System ? 0 : 1, id, id, false, id.ToString(), $"text{id}", "шт",
+                1m, 10m, 10m, null, false, "") { SystemId = system };
+        var next = hiddenRows + 2;
+        EstimateRow[] rows =
+        [
+            Row(1, 1, RowKind.System),
+            ..Enumerable.Range(2, hiddenRows).Select(id => Row(id, 1, RowKind.Position)),
+            Row(next, next, RowKind.System),
+            ..Enumerable.Range(next + 1, 100).Select(id => Row(id, next, RowKind.Position))
+        ];
+        var folded = new HashSet<int> { 1 };
+        const int budget = 24;
+        var preview = EstimateRowViewIndex.PrepareInitialViewport(rows, folded, new HashSet<int>(), true, budget, default);
+        Assert.Equal(budget, preview.Count);
+        Assert.Equal("text1", preview[0].Name);
+        Assert.Equal($"text{next}", preview[1].Name);
+        Assert.Equal(Enumerable.Range(next + 1, budget - 2).Select(id => $"text{id}"),
+            preview.Skip(2).Select(row => row.Name));
     }
 
     [Fact]

@@ -17,6 +17,8 @@ internal sealed class SqlEstimateIdentityOriginal
         internal SqlWriteValue Purchase { get; init; } = SqlWriteValue.From(null);
         internal SqlWriteValue Order { get; init; } = SqlWriteValue.From(null);
     }
+    private readonly HashSet<long> parents;
+    internal bool HasChildren(long position) => parents.Contains(position);
     internal bool EstimateCells { get; init; }
     internal string Nonce { get; }
     internal SqlSectionIdentity Owner { get; }
@@ -30,6 +32,7 @@ internal sealed class SqlEstimateIdentityOriginal
         var bounded = rows.Take(EstimateDragPlan.MaxPositions + 1).ToArray();
         if (bounded.Length > EstimateDragPlan.MaxPositions)
             throw new SqlWriteDependencyException("Превышен размер исходного состава КП.");
+        parents = bounded.Where(r => r.Parent.HasValue).Select(r => r.Parent!.Value).ToHashSet();
         Rows = new ReadOnlyDictionary<long, Row>(bounded.ToDictionary(r => r.Id));
     }
 

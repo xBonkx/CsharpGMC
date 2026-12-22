@@ -164,12 +164,13 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     // Only display text (no position identities or live grid models).
     internal sealed record InitialViewportRow(string Number, string Name, string Unit, string Quantity, bool IsSystem, bool IsChild);
-    internal static int OpeningViewportRowBudget(double height, double chrome)
+    internal static int OpeningViewportRowBudget(double height, double chrome, double rowHeight = 27)
     {
-        // The passive row templates are 27 DIP. Include the partly visible
-        // bottom row and four spare rows; no threshold based on document size.
-        if (!double.IsFinite(height) || height <= chrome) return 0;
-        return (int)Math.Ceiling((height - chrome) / 27) + 4;
+        // Include the partly visible bottom row and four spare rows;
+        // the passive row template determines height, not document size.
+        if (!double.IsFinite(height) || !double.IsFinite(rowHeight) || rowHeight <= 0 ||
+            height <= chrome) return 0;
+        return (int)Math.Ceiling((height - chrome) / rowHeight) + 4;
     }
 
     internal static IReadOnlyList<InitialViewportRow> PrepareInitialViewport(
@@ -182,8 +183,9 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         var seenPositions = new HashSet<int>();
         // Document order emits a parent before its components. A malformed
         // prefix with a forward dependency must not display a partial view.
-        for (var i = 0; i < Math.Min(sources.Count, 5L * rowBudget) &&
-            visible.Count < rowBudget; i++)
+        // This runs on the opening worker: skip even very large folded
+        // sections, but format only the visible rows plus the viewport reserve.
+        for (var i = 0; i < sources.Count && visible.Count < rowBudget; i++)
         {
             token.ThrowIfCancellationRequested();
             var row = sources[i];
@@ -197,7 +199,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
                 row.IsSystem ? "" : EstimateVisualPolicy.Quantity(row.Qty), row.IsSystem, row.IsSub));
         }
         token.ThrowIfCancellationRequested();
-        // A collapsed region can exhaust the bounded scan on its heading.
+        // A completely folded document has no visible position.
         // Leave the normal loading state rather than showing an empty page.
         return visible.Exists(row => !row.IsSystem) ? visible : Array.Empty<InitialViewportRow>();
     }

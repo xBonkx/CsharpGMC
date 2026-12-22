@@ -262,7 +262,14 @@ public partial class EstimateView
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Материалы изменились во время подготовки. Запись не отправлена.");
             await SubmitScopedCellAsync(prepared, editor.Ids, "Материалы: " + row.Name, editor.Field, input,
-                ownerBeforeAdmission: Current, cellOutcome: pricePreview);
+                ownerBeforeAdmission: Current, cellOutcome: outcome => pricePreview?.Invoke(outcome),
+                displayAccepted: () =>
+                {
+                    if (PreparedMaterialMoneyRow(row, editor.Ids, prepared, editor.Field) is not { } next) return;
+                    var sale = editor.Field == "price";
+                    pricePreview = BeginMaterialsCellDisplay(editor, sale ? next.PriceText : next.CostText,
+                        sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost, next) ?? pricePreview;
+                });
         }
         catch (Exception ex)
         {
@@ -313,7 +320,7 @@ public partial class EstimateView
         if (field == "material_fact_markup")
             return ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row) ??
                 (ScopedMaterialNullFactPlanMarkup(row, cursor) is not null ? [row.PositionId] : null);
-        if (inline && field is ("name" or "unit") && _scopedWritePending) return null;
+        if (inline && field is ("name" or "unit") && _scopedWritePending && !MaterialsBurstScalarReady(row, field)) return null;
         if (inline && MaterialsCostTabIdentity(row, field, cursor) is not null) return [row.PositionId];
         if (_scopedMaterialsCells is not { } originals) return null;
 
@@ -435,6 +442,9 @@ public partial class EstimateView
     // FIFO. The ordinary target planner still proves the displayed value and ID.
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field)
     {
+        if (field is "name" or "unit")
+            return !_materialsFilterDeferred && MaterialsPanel.IsVisible && _scopedMaterialsCursor is { } visible &&
+                IdentityBurstReady(MaterialsCostTabIdentity(row, field, visible), row.PositionId, field, "materials");
         if (field is not ("qty" or "price" or "purchase_price") || _materialsMode != "kp" ||
             _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible || _inlineStagesOn || _doc.IsStage || !_isKp ||
             _materialsFilterDeferred || row.IsGroup || row.IsSub || row.IsSystemHeader || row.HasChildren || row.HasFact ||
@@ -471,7 +481,8 @@ public partial class EstimateView
         if (!Owns()) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
-            () => editor.Field == "qty" ? BeginPreparedCostTabQuantityPreview(row, editor.Ids, prepared) :
+            () => editor.Field is ("name" or "unit") ? BeginCostTabIdentityPreview(row, editor.Field, (string?)prepared.Intent.Changes[0].Desired.Value ?? "") :
+                editor.Field == "qty" ? BeginPreparedCostTabQuantityPreview(row, editor.Ids, prepared) :
                 BeginMaterialsPreparedPreview(editor, input, prepared), CaptureCostGridIdleRow(grid, row, () =>
                     Owns() && ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
                     ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)));
@@ -506,12 +517,6 @@ public partial class EstimateView
             if (validation.Error is { } error) SetStatus(error, true);
             return false;
         }
-        if (editor.CostTabIdentity is { } identity)
-        {
-            if (!ReferenceEquals(identity, MaterialsCostTabIdentity(row, field, editor.Cursor))) return false;
-            QueueMaterialsCostTabIdentity(editor, identity, input);
-            return true;
-        }
         if (editor.CompanyQuantityBasis is not null)
         {
             if (!ReferenceEquals(editor.CompanyQuantityBasis, ScopedMaterialsCompanyQuantityBasis(row, field, editor.Cursor)))
@@ -535,6 +540,17 @@ public partial class EstimateView
         }
         try
         {
+            if (editor.CostTabIdentity is { } identity)
+            {
+                if (!ReferenceEquals(identity, MaterialsCostTabIdentity(row, field, editor.Cursor))) return false;
+                if (MaterialsBurstScalarReady(row, field))
+                {
+                    var command = SqlEstimateIdentityCommand.CreateCostTabRootText(identity, row.PositionId, field, input, Guid.NewGuid(), _scopedSession);
+                    return AcceptMaterialsScalar(editor, SqlWriteExecutor.Prepare(command.Intent, command), input);
+                }
+                QueueMaterialsCostTabIdentity(editor, identity, input);
+                return true;
+            }
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
             if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field))
                 return AcceptMaterialsScalar(editor, prepared, input);
@@ -2500,7 +2516,7 @@ public partial class EstimateView
                     fullRootMembership: basis.FullRootMembership, fullRootSelectionDigest: basis.SelectionDigest)!;
                 var graphCommand = SqlFinancialGraphCommand.CreateMaterialMarkup(financial.Original, command);
                 var writer = SqlWriteExecutor.Prepare(graphCommand.Intent, graphCommand);
-                var paint = ProjectMaterialsBulkMarkup(writer.Intent.Changes, direction ? "price" : "purchase_price", sources, displayed);
+                var paint = ProjectMaterialsMoney(writer.Intent.Changes, direction ? "price" : "purchase_price", sources, displayed);
                 return (writer, paint);
             });
             if (!Current() || ScopedMaterialsMarkupSelection() is not { } latestSelection ||

@@ -58,6 +58,54 @@ public sealed class KsSelectedGroupPreviewTests
         SqlKsGroupCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),Basis(scope,order),
             op,number,ids,Guid.NewGuid(),Guid.NewGuid(),from,rename,date,deductions);
 
+    [Theory]
+    [InlineData("ks3_explicit")]
+    [InlineData("ks3_act_order")]
+    [InlineData("ks3_initial_net")]
+    public void OnlyExactOwnCompleteWindowMayRetainVerifiedGroupScope(string field)
+    {
+        var scope=Scope() with {LegalAgreementId=7};
+        var original=Basis(scope);
+        var epoch=original.Epoch;
+        var target=new SqlWriteTarget(SqlWriteEntity.Agreement,7,field);
+        var expected=SqlWriteValue.From("before"); var desired=SqlWriteValue.From("after");
+        var intent=new SqlWriteIntent(Guid.NewGuid(),Guid.NewGuid(),SqlKsGroupCommand.FixtureKind,
+            [new(target,expected,desired)],protocolEpoch:epoch);
+        SqlWriteReceipt Actual()=>new(intent,[new(target,expected,desired)]);
+        var receipt=Actual();
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var owner=receipt.ClientSessionId;
+        Assert.True(SqlKsGroupCommand.IsDirectAck(original,original,owner,intent,result,receipt));
+        Assert.False(SqlKsGroupCommand.IsDirectAck(original,original with {},owner,intent,result,receipt));
+        Assert.False(SqlKsGroupCommand.IsDirectAck(original,original,Guid.NewGuid(),intent,result,receipt));
+        Assert.False(SqlKsGroupCommand.IsDirectAck(original,original,owner,intent,result,Actual()));
+        Assert.False(SqlKsGroupCommand.IsDirectAck(original,original,owner,intent,result,null));
+        Assert.False(SqlKsGroupCommand.IsDirectAck(original,original,owner,intent,
+            new(SqlWriteExecutionState.ConfirmedApplied,receipt,alreadyRecorded:true),receipt));
+        Assert.False(SqlKsGroupCommand.IsDirectAck(original,original,owner,intent,
+            new(SqlWriteExecutionState.Unconfirmed),receipt));
+
+        var basis=new SqlWriteFeedCursor(epoch,10,1,7); var next=new SqlWriteFeedCursor(epoch,11,1,7);
+        SqlWriteNotification Change(Guid? op=null,Guid? client=null,long version=11,Guid? generation=null,
+            string? fingerprint=null,SqlWriteTarget[]? targets=null)=>new(op??receipt.OperationId,client??owner,
+            generation??epoch,fingerprint??receipt.RequestFingerprint,version,targets??[target]);
+        bool Can(params SqlWriteNotification[] n)=>SqlKsGroupCommand.OnlyGroupWrite(basis,new(next,n),receipt);
+        Assert.True(Can(Change()));
+        Assert.False(Can()); Assert.False(Can(Change(),Change(Guid.NewGuid())));
+        Assert.False(Can(Change(client:Guid.NewGuid()))); Assert.False(Can(Change(op:Guid.NewGuid())));
+        Assert.False(Can(Change(version:10))); Assert.False(Can(Change(version:12)));
+        Assert.False(Can(Change(generation:Guid.NewGuid()))); Assert.False(Can(Change(fingerprint:"other")));
+        Assert.False(Can(Change(targets:[new(SqlWriteEntity.Agreement,8,field)])));
+        Assert.False(Can(Change(targets:[target,new(SqlWriteEntity.Act,8,"signed")])));
+        Assert.False(SqlKsGroupCommand.OnlyGroupWrite(basis,new(next,[Change()],reason:"HistoryLost"),receipt));
+        Assert.False(SqlKsGroupCommand.OnlyGroupWrite(basis,new(new(epoch,11,1,8),[Change()]),receipt));
+        var stored=new SqlServerKsContractScope.GroupStorage("ledger",null,"0");
+        Assert.True(SqlKsGroupCommand.SameStoredFields(stored,stored with {}));
+        Assert.False(SqlKsGroupCommand.SameStoredFields(stored,stored with {Ledger="peer"}));
+        Assert.False(SqlKsGroupCommand.SameStoredFields(stored,stored with {Order=""}));
+        Assert.False(SqlKsGroupCommand.SameStoredFields(stored,stored with {Initial=null}));
+    }
+
     [Fact]
     public void DraftGroupMetadataAndMembersUsePreparedPostimageButDoNotChangeOriginalTree()
     {

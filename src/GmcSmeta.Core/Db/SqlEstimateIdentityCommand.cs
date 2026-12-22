@@ -152,7 +152,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     internal static SqlEstimateIdentityCommand CreateCostTabRootText(SqlEstimateIdentityOriginal original, long position,
         string field, string input, Guid operation, Guid session)
     {
-        if (!SupportsCostTabRootText(original, position, field) || original.Rows.Values.Any(row => row.Parent == position))
+        if (!SupportsCostTabRootText(original, position, field) || original.HasChildren(position))
             throw new SqlWriteDependencyException("Изменить название или единицу можно только у отдельной строки КП.");
         return CreateCore(original, field, [position], input, operation, session, null, costTabRootText: true);
     }

@@ -23,6 +23,33 @@ public sealed class SqlEstimateIdentityTests
         new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
     [Theory]
+    [InlineData("name", "Другое")]
+    [InlineData("unit", "шт.")]
+    public void IndependentRootTextRequiresOwnCatalogArtifactAndFullNativeOwner(string field, string input)
+    {
+        var baseline = Original(R(1), R(2));
+        var session = Guid.NewGuid();
+        var command = SqlEstimateIdentityCommand.CreateCostTabRootText(baseline, 1, field, input, Guid.NewGuid(), session);
+        var other = SqlEstimateIdentityCommand.CreateCostTabRootText(baseline, 2, field, input, Guid.NewGuid(), session);
+        var actual = field == "name" ? R(1, name: input, catalog: 83) : R(1, unit: input, catalog: 83);
+        SqlEstimateIdentityOriginal Snapshot(Row row) => new(Nonce, baseline.Owner, [row, R(2, name: "Изменение коллеги")]);
+        var receipt = Confirm(command).Receipt!;
+        var payload = command.EncodeProof(new Dictionary<long, SqlEstimateIdentityCommand.CatalogDelta> { [1] = new(71, 83) });
+        Assert.True(command.MatchesRootTextReceipt(receipt, Snapshot(actual), payload, false));
+        Assert.False(command.MatchesRootTextReceipt(receipt, Snapshot(actual), payload, true));
+        Assert.False(command.MatchesRootTextReceipt(receipt, Snapshot(actual with { Catalog = V(71L) }), payload, false));
+        Assert.False(command.MatchesRootTextReceipt(receipt, Snapshot(actual with { System = 140 }), payload, false));
+        Assert.False(command.MatchesRootTextReceipt(receipt, Snapshot(actual with { Formulas = V("{}") }), payload, false));
+        Assert.False(command.MatchesRootTextReceipt(receipt, new(Nonce, baseline.Owner with { Locked = true }, [actual]), payload, false));
+        Assert.False(command.MatchesRootTextReceipt(receipt, Snapshot(actual), [], false));
+        Assert.False(command.MatchesRootTextReceipt(Confirm(other).Receipt!, Snapshot(actual), payload, false));
+        Assert.False(other.MatchesRootTextReceipt(Confirm(other).Receipt!, Snapshot(actual), payload, false));
+        var inverse = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.Contains(inverse.Intent.Expectations, e => e.Target.Field == "identity_history_operation" &&
+            e.Expected.Equals(V(command.Intent.OperationId.ToString("N"))));
+    }
+
+    [Theory]
     [InlineData("0,00001", "0.00001")]
     [InlineData("=1/100000", "0.00001")]
     [InlineData("0.0000000000000000000000000001", "0.0000000000000000000000000001")]

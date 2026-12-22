@@ -42,7 +42,7 @@ public partial class EstimateView
             source.Name != row.Name || source.Unit != row.Unit) return null;
         var native = CostTabRootIdentity(row.PositionId, source.SystemId, row.Name, row.Unit, field, cursor, _materialsFeedKinds);
         // The supplier projection hides components, so HasChildren alone is not evidence here.
-        return _materialsMode == "sup" && native?.Rows.Values.Any(r => r.Parent == row.PositionId) == true
+        return _materialsMode == "sup" && native?.HasChildren(row.PositionId) == true
             ? null : native;
     }
 
@@ -54,6 +54,20 @@ public partial class EstimateView
         _summaryFeedObserved?.IsCompletedContinuationOf(_scopedSummaryCursor) == true
             ? CostTabRootIdentity(id, row.SystemId, row.Name, row.Unit, field, _scopedSummaryCursor, _summaryFeedKinds)
             : null;
+
+    private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode)
+    {
+        if (field is not ("name" or "unit") || original is null || !ReferenceEquals(original, _scopedEstimateIdentity) ||
+            _inlineStagesOn || _visibleEstimateMode != mode || _estimate is not { Locked: false, MoneyFromStages: false } document ||
+            _doc is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } ||
+            (mode == "materials" && _materialsMode != "kp" || mode == "summary" && _summaryMode != "kp") ||
+            !ReferenceEquals(_scopedIdentityCursor, _scopedCursor) || _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+            !SqlEstimateIdentityCommand.SupportsCostTabRootText(original, id, field) || original.HasChildren(id)) return false;
+        return _scopedCellBurst is { } burst
+            ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) &&
+              burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a => a.Id == id)
+            : ScopedEstimateReady(document);
+    }
 
     private void QueueMaterialsCostTabIdentity(ScopedMaterialsEditor editor, SqlEstimateIdentityOriginal original, string input)
     {

@@ -43,7 +43,7 @@ public sealed record Ks3GroupVm(KsWorkspaceProjection.Ks3Group Info, IReadOnlyLi
 {
     public string Title => Info.Title;
     public string Amount => Money.Format(Info.Total) + " ₽";
-    public string Caption => $"{Title} · {Acts.Count} КС-2 · {Amount}";
+    public string Caption => $"{Title} · {Info.Count} КС-2 · {Amount}";
 }
 
 /// <summary>
@@ -129,11 +129,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 if (CanReadOverview is null || _scope is null || _readCancellation?.IsCancellationRequested == true)
                     RequestRefresh();
             }
-            else if (!CanRead) CancelOverviewRead();
+            else { ClearOpeningTree(); if (!CanRead) CancelOverviewRead(); }
         };
 
         Unloaded += (_, _) =>
         {
+            ClearOpeningTree();
             StopScopedOverviewPolling();
             if (!_mutating) _readCancellation?.Cancel();
         };
@@ -145,6 +146,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
         CloseGroupReport();
         _closed = true;
+        ClearOpeningTree();
         StopScopedOverviewPolling();
         _requestVersion++;
         _readLifetime.Cancel();
@@ -154,6 +156,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     internal void CancelOverviewRead()
     {
+        ClearOpeningTree();
         StopScopedOverviewPolling();
         if (!_mutating) _readCancellation?.Cancel();
     }
@@ -163,6 +166,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
         if (!_initialized || _closed || !IsLoaded || !CanRead) return;
         StartScopedOverviewPolling();
+        if (_loading && !ReferenceEquals(_readingLaunchCursor, OwnedLaunchCursor?.Invoke())) ClearOpeningTree();
         if (!force && _scopedNonce is not null && OwnedLaunchCursor is not null)
         {
             // Loaded, visibility and host refresh can all fire before the first
@@ -276,6 +280,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var incompleteOwnedBind = false;
         // A prefetched idle result keeps the editor/focus/menu gate through synchronous UI callbacks.
         // Our own _loading flag is not an edit; explicit and mandatory reads keep their original gate.
+        var ownGroupRead=prefetched is null ? OwnGroupReadback(displayedCursor) : null;
         bool CanPublishIdle() => !idleToken.IsCancellationRequested && CanPollScopedOverview(publishing: true);
         bool RequestCurrent() => !(token.IsCancellationRequested || _closed || version != _requestVersion) &&
             ReferenceEquals(_readCancellation, cancellation) &&
@@ -290,10 +295,21 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             OverviewStatus.Text = "Загружаю акты из SQL Server…";
             if (!RequestCurrent()) return;
             var requiredCursor = RequiredOverviewCursor(displayedCursor,observedCursor,launchCursor);
-            var loaded = prefetched ?? await Task.Run(async () =>
+            var openingVisit = _openingTreeVisit;
+            var selection = _selectionVersion;
+            bool MayPreview() => _scopedNonce is not null && prefetched is null && RequestCurrent() &&
+                openingVisit == _openingTreeVisit && selection == _selectionVersion && IsLoaded && IsVisible && ActsTree.IsVisible &&
+                CanRead && !IsMutating && _confirmedGroupReadback is null && !_updatingSelection &&
+                _scope is null && _scopedBasis is null && _acts.Count == 0 && _groups.Count == 0 &&
+                _selectedActId == 0 && !_groupSelected && _expansion.Count == 0 && _markedIds.Count == 0 &&
+                ReferenceEquals(displayedCursor,_scopedCursor) && ReferenceEquals(observedCursor,_scopedOverviewFeedCursor);
+            var budget = MayPreview() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActsTree.ActualHeight, chrome: 0, rowHeight: 31) : 0;
+            var opening = budget > 0 ? new TaskCompletionSource<OpeningTree>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            var read = prefetched is not null ? Task.FromResult(prefetched) : Task.Run(async () =>
             {
+                if(ownGroupRead is not null) return await ownGroupRead(requiredCursor,token).ConfigureAwait(false);
                 if(_scopedNonce is { } nonce)
-                    return await ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor).ConfigureAwait(false);
+                    return await ReadScopedOverviewAsync(nonce,token,requiredCursor:requiredCursor,budget:budget,opening:opening).ConfigureAwait(false);
                 if (cachedScope is not null && !string.IsNullOrWhiteSpace(cachedScope.Revision))
                 {
                     using var conn = SqlServerDatabase.OpenAsync(_connectionString, token).GetAwaiter().GetResult();
@@ -310,6 +326,23 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
                 return new OverviewLoad(snapshot,grouped,rows,null,null,false,null);
             }, token);
+            if (opening is not null)
+            {
+                await Task.WhenAny(opening.Task,read);
+                if (!read.IsCompleted && opening.Task.IsCompletedSuccessfully && MayPreview())
+                {
+                    var view=await opening.Task;
+                    if (view.Scope.SelectedDocumentId == _contractId && !view.Cursor.IsPartial &&
+                        (requiredCursor is null || view.Cursor.IsCompletedContinuationOf(requiredCursor)))
+                    {
+                        OpeningTreeRows.ItemsSource=view.Rows;
+                        if (MayPreview()) OpeningTreeRows.Visibility=Visibility.Visible;
+                        else ClearOpeningTree();
+                    }
+                }
+            }
+            var loaded=await read;
+            ClearOpeningTree();
             if (!RequestCurrent()) return;
             var (scope,groups,views,basis,cursor,editable,kinds) = loaded;
             if (_scopedNonce is not null)
@@ -400,6 +433,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         {
             if (ReferenceEquals(_readCancellation, cancellation))
             {
+                ClearOpeningTree();
                 _readCancellation = null;
                 _readingLaunchCursor = null;
             }

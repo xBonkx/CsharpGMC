@@ -247,6 +247,64 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
     }
 
+    // The full published snapshot already contains these native position rows. Read all
+    // own catalog assignments and reverse links together instead of reloading each row.
+    internal static IReadOnlySet<Guid> VerifyRootTextBatch(SqlConnection conn, SqlTransaction tx,
+        SqlEstimateIdentityOriginal observed, (SqlEstimateIdentityCommand Command, SqlWriteReceipt Receipt)[] writes,
+        CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var verified = new HashSet<Guid>();
+        if (writes.Length is 0 or > SqlWriteQueueMode.MaxPendingCommands ||
+            writes.Any(w => !w.Command.IsIndependentRootText) ||
+            writes.Select(w => w.Command.selected[0]).Distinct().Count() != writes.Length) return verified;
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+        var parameters = writes.Select((w, i) =>
+        {
+            cmd.Parameters.Add("@op" + i, SqlDbType.UniqueIdentifier).Value = w.Command.Intent.OperationId;
+            cmd.Parameters.Add("@id" + i, SqlDbType.BigInt).Value = w.Command.selected[0];
+            return $"({i},@op{i},@id{i})";
+        }).ToArray();
+        cmd.Parameters.Add("@size", SqlDbType.Int).Value = writes[0].Command.ProofBytes;
+        cmd.CommandText = "SELECT q.n,w.client_session_id,w.request_hash," +
+            "CASE WHEN DATALENGTH(w.generated_identity)=@size THEN w.generated_identity END," +
+            "CASE WHEN EXISTS(SELECT 1 FROM dbo.positions p WHERE p.parent_id=q.id) OR EXISTS(SELECT 1 FROM dbo.positions s WHERE s.stage_src=q.id) " +
+            "OR EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=q.id) THEN 1 ELSE 0 END " +
+            "FROM (VALUES " + string.Join(",", parameters) + ") q(n,op,id) " +
+            "JOIN dbo.gmc_write_operations w ON w.operation_id=q.op WHERE w.receipt_version=1 AND w.outcome=1";
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        while (reader.Read())
+        {
+            var (command, receipt) = writes[reader.GetInt32(0)];
+            if (!reader.IsDBNull(3) && command.Intent.ClientSessionId == reader.GetGuid(1) &&
+                Convert.FromHexString(command.Intent.RequestFingerprint).AsSpan().SequenceEqual((byte[])reader[2]) &&
+                command.MatchesRootTextReceipt(receipt, observed, (byte[])reader[3], reader.GetInt32(4) != 0))
+                verified.Add(command.Intent.OperationId);
+        }
+        if (reader.NextResult()) verified.Clear();
+        return verified;
+    }
+
+    private bool IsIndependentRootText => previous is null && groupKey is null && selected.Length == 1 && before.Count == 1 &&
+        this.field is ("name" or "unit") && SupportsCostTabRootText(original, selected[0], this.field) && !original.HasChildren(selected[0]);
+
+    internal bool MatchesRootTextReceipt(SqlWriteReceipt receipt, SqlEstimateIdentityOriginal observed, byte[] payload, bool hasReferences)
+    {
+        if (!IsIndependentRootText || observed.Owner != original.Owner || observed.Nonce != original.Nonce ||
+            observed.EstimateCells != original.EstimateCells || receipt.OperationId != Intent.OperationId ||
+            receipt.ClientSessionId != Intent.ClientSessionId || receipt.RequestFingerprint != Intent.RequestFingerprint ||
+            IsCostTabRootText && hasReferences || !observed.Rows.TryGetValue(selected[0], out var row)) return false;
+        try
+        {
+            var catalog = DecodeProof(payload, new(Intent))[row.Id];
+            return before[row.Id].Catalog.MatchesNative(catalog.Before) && EvidenceFields(row.Id).All(f =>
+                f == "catalog_item_id" ? row.Catalog.MatchesNative(catalog.After) :
+                    Value(row, f).Equals(Value(after[row.Id], f)));
+        }
+        catch (InvalidDataException) { return false; }
+    }
+
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
         long contract, CancellationToken token)
     {

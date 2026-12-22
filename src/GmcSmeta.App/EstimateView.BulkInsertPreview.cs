@@ -174,6 +174,12 @@ public partial class EstimateView
         if (!section.IsSystem || section.Source.SystemId <= 0 ||
             SqlServerDatabase.ValidateCopiedRows(rows) is not null)
             return null;
+        return BuildValidatedBulkInsertRows(section.Source, rows, ref nextId);
+    }
+
+    private static List<EditableEstimateRow> BuildValidatedBulkInsertRows(
+        EstimateRow section, IReadOnlyList<CopiedRow> rows, ref int nextId)
+    {
         var drafts = new List<EditableEstimateRow>();
         var id = nextId;
         foreach (var row in rows)
@@ -184,8 +190,8 @@ public partial class EstimateView
                 false, "", row.Name, row.Unit, row.Qty, row.Price, 0m,
                 row.PurchasePrice, false, row.Note)
             {
-                SystemId = section.Source.SystemId,
-                ParentSystemId = section.Source.ParentSystemId,
+                SystemId = section.SystemId,
+                ParentSystemId = section.ParentSystemId,
                 Formulas = row.Formulas,
                 WorkPrice = row.WorkPrice
             }) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" });
@@ -194,8 +200,8 @@ public partial class EstimateView
                     RowKind.Position, section.Level + 2, section.SortKey, checked(id--),
                     true, "", child.Name, child.Unit, child.Qty, 0m, 0m, null, false, child.Note)
                 {
-                    SystemId = section.Source.SystemId,
-                    ParentSystemId = section.Source.ParentSystemId,
+                    SystemId = section.SystemId,
+                    ParentSystemId = section.ParentSystemId,
                     ParentPositionId = rootId
                 }) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" });
         }

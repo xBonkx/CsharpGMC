@@ -53,6 +53,50 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             .Select(k=>new DraftRow(k,null)));
         return rows;
     }
+    private sealed record Terminal(SqlWriteReceipt Receipt,SqlServerKsContractScope.Scope Scope,
+        SqlActChargeCommand.LinkedInitialNativeGraph Graph);
+    private volatile Terminal? _terminal;
+
+    internal bool OwnsTerminal(Original displayed,Guid session,SqlWriteExecutionResult result) =>
+        IsDirectAck(original,displayed,session,Intent,result,_terminal?.Receipt);
+    internal static bool IsDirectAck(Original submitted,Original displayed,Guid session,SqlWriteIntent intent,
+        SqlWriteExecutionResult result,SqlWriteReceipt? terminal) =>
+        terminal is not null && ReferenceEquals(submitted,displayed) && !result.AlreadyRecorded &&
+        SqlWriteReceipt.IsConfirmed(session,intent,result) && ReferenceEquals(result.Receipt,terminal);
+
+    internal static bool SameStoredFields(SqlServerKsContractScope.GroupStorage expected,SqlServerKsContractScope.GroupStorage actual) =>
+        expected.Ledger==actual.Ledger && expected.Order==actual.Order && expected.Initial==actual.Initial;
+
+    internal static bool OnlyGroupWrite(SqlWriteFeedCursor basis,SqlWriteFeedPage page,SqlWriteReceipt own) =>
+        !basis.IsPartial && !page.MoreInWindow && page.HasValidContinuationFrom(basis) &&
+        page.Notifications is [var change] && page.ContainsNotificationAfter(basis,change) &&
+        change.OperationId==own.OperationId && change.ClientSessionId==own.ClientSessionId &&
+        change.RequestFingerprint==own.RequestFingerprint && change.Targets is [var notified] &&
+        own.Changes is [var field] && notified==field.Target && !field.Before.Equals(field.After) &&
+        notified.Entity==SqlWriteEntity.Agreement && notified.Field is "ks3_explicit" or "ks3_initial_net" or "ks3_act_order";
+
+    internal Task<(Original Basis,SqlWriteFeedCursor Cursor,IReadOnlySet<string> Kinds)> ReadOwnOverviewAsync(
+        string cs,string nonce,long document,Guid session,SqlWriteExecutionResult result,Original displayed,
+        SqlWriteFeedCursor before,IReadOnlySet<string> kinds,SqlWriteFeedCursor? required,CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var c=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
+                probeCursor:before,probeKinds:kinds,retainedDisplayed:before);
+            if(required is not null && !c.Cursor.IsCompletedContinuationOf(required))
+                throw new SqlWriteDependencyException("Изменилось поколение журнала КС-3.");
+            if(nonce==FixtureNonce && document==original.Scope.SelectedDocumentId && before.ProtocolEpoch==original.Epoch &&
+                OwnsTerminal(displayed,session,result) && _terminal is { } t && ReferenceEquals(t.Receipt,result.Receipt) &&
+                !c.HistoryLost && c.EnabledKinds.SetEquals(kinds) && c.EnabledKinds.Contains(FixtureKind) &&
+                c.Window is { } page && OnlyGroupWrite(before,page,t.Receipt) &&
+                ReadIdentity(conn,tx,document,ct)==(original.Epoch,original.AgreementId,original.AgreementVersion) &&
+                t.Scope.Storage is { } storage &&
+                SameStoredFields(storage,SqlServerKsContractScope.ReadGroupStorage(conn,tx,original.AgreementId,ct)))
+                return (Projection(original.Epoch,original.AgreementId,original.AgreementVersion,t.Scope,storage,t.Graph),
+                    c.Cursor,c.EnabledKinds);
+            // Any peer, insufficient history, disabled capability, replay or differing native value: same-Snapshot fallback.
+            return (Read(conn,tx,document,ct),c.Cursor,c.EnabledKinds);
+        },token);
+
     private readonly Ks3InitialCosts? correction;
     private readonly string? firstKey;
     private readonly string key;
@@ -114,14 +158,22 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         return (epoch,agreement,version);
     }
 
-    internal static Original Read(SqlConnection conn,SqlTransaction tx,long document,CancellationToken token=default)
+    internal static Original Read(SqlConnection conn,SqlTransaction tx,long document,CancellationToken token=default,
+        Action<SqlServerKsContractScope.Scope>? displayReady=null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,document,token);
         var (epoch,agreement,version)=ReadIdentity(conn,tx,document,token);
         var legal=SqlServerKsContractScope.Read(conn,document,32,token,tx,requireOverview:true);
         if(legal.LegalAgreementId!=agreement || legal.Storage is not { } storage)
             throw new SqlWriteDependencyException("Изменился договор КС.");
+        displayReady?.Invoke(legal); // same exact legal overview; never a write basis
         var nativeGraph=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,legal,token:token);
+        return Projection(epoch,agreement,version,legal,storage,nativeGraph);
+    }
+
+    private static Original Projection(Guid epoch,long agreement,string version,SqlServerKsContractScope.Scope legal,
+        SqlServerKsContractScope.GroupStorage storage,SqlActChargeCommand.LinkedInitialNativeGraph nativeGraph)
+    {
         var (ledger,order,initial)=storage;
         var digest=SqlActSignatureCommand.Digest(new { agreement,version,legal.SelectedDocumentId,
             legal.AgreementNumber,legal.Documents,legal.Acts,legal.Opening,legal.InitialCosts,
@@ -143,7 +195,8 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         bool ReusePublished)> CaptureOverviewOwnedSchema32Async(
         string cs,string nonce,long document,CancellationToken token=default,
         Original? previous=null,SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,
-        SqlWriteFeedCursor? requiredCursor=null,SqlWriteFeedCursor? retainedDisplayed=null)=>
+        SqlWriteFeedCursor? requiredCursor=null,SqlWriteFeedCursor? retainedDisplayed=null,
+        Action<SqlServerKsContractScope.Scope,SqlWriteFeedCursor>? displayReady=null)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var mayReuse=previous is not null && previous.Scope.SelectedDocumentId==document &&
@@ -158,7 +211,8 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             // replace the last accepted journal generation with another one.
             if(requiredCursor is not null && !checkpoint.Cursor.IsCompletedContinuationOf(requiredCursor))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-3.");
-            var basis=checkpoint.Unchanged ? previous! : Read(conn,tx,document,ct);
+            var basis=checkpoint.Unchanged ? previous! : Read(conn,tx,document,ct,
+                displayReady is null ? null : scope=>displayReady(scope,checkpoint.Cursor));
             return (basis,checkpoint.Cursor,checkpoint.EnabledKinds.Contains(FixtureKind),
                 checkpoint.EnabledKinds,checkpoint.Unchanged);
         },token);
@@ -276,6 +330,10 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             !current.Scope.Acts.Select(Raw).OrderBy(a=>a.Id).SequenceEqual(after.Acts.Select(Raw).OrderBy(a=>a.Id)) ||
             !current.Scope.Documents.SequenceEqual(after.Documents))
             throw new InvalidDataException("Изменились исходные КС-2 или документы при записи КС-3.");
+        // This is the verified SQL postimage, never PreparedDraft(). It remains unusable until
+        // COMMIT returns this very receipt and a later complete Snapshot proves the sole change.
+        if(recordReceipt && current.LegalNativeGraph is { } exact)
+            _terminal=new(receipt,after,exact);
         return receipt;
     }
 }

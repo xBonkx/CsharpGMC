@@ -31,15 +31,14 @@ internal static class EstimateGridRowUpdates
     }
 
     internal static ObservableCollection<EditableEstimateRow> CreateSource(
-        IEnumerable<EditableEstimateRow> rows) => new EstimateBatchRowCollection(rows);
+        IEnumerable<EditableEstimateRow> rows) => new BatchRows<EditableEstimateRow>(rows);
 
     // WPF ListCollectionView does not support arbitrary range Remove/Replace
     // notifications. For large changes use one Reset on the existing source,
     // rather than thousands of events or a new ItemsSource/CollectionView.
-    private sealed class EstimateBatchRowCollection(IEnumerable<EditableEstimateRow> rows)
-        : ObservableCollection<EditableEstimateRow>(rows)
+    internal sealed class BatchRows<T>(IEnumerable<T> rows) : ObservableCollection<T>(rows)
     {
-        internal void ReplaceSnapshot(IReadOnlyList<EditableEstimateRow> next)
+        internal void ReplaceSnapshot(IReadOnlyList<T> next)
         {
             CheckReentrancy();
             var countChanged = Count != next.Count;
@@ -147,10 +146,10 @@ internal static class EstimateGridRowUpdates
         var generation = version.Value;
         // A truly unchanged source has no state to restore. Test the exact
         // live references before allocating identity maps or reading the viewport.
-        var reusable = reuseSource && grid.ItemsSource is EstimateBatchRowCollection &&
+        var reusable = reuseSource && grid.ItemsSource is BatchRows<EditableEstimateRow> &&
             grid.Items.SortDescriptions.Count == 0 && grid.Items.GroupDescriptions?.Count is not > 0 &&
             grid.Items.Filter is null && !GridEditInteraction.HasLayoutBlockingEdit(grid)
-            ? (EstimateBatchRowCollection)grid.ItemsSource : null;
+            ? (BatchRows<EditableEstimateRow>)grid.ItemsSource : null;
         if (reusable is not null && GridRowSequence.SameReferences(reusable, next)) return true;
 
         var viewport = preserveViewport ? GridViewportOffsets.Capture(grid) : null;

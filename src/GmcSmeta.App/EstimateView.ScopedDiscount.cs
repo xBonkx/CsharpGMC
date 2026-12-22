@@ -98,7 +98,7 @@ public partial class EstimateView
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
-        ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null);
+        ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -114,6 +114,8 @@ public partial class EstimateView
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
+        var identityReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlEstimateIdentityCommand)
+            .Select(w => ((SqlEstimateIdentityCommand)w.Adapter, w.Receipt)).ToArray();
         var planningReceipts = _scopedCellReadbacks.Values.Where(w =>
             w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
@@ -267,6 +269,8 @@ public partial class EstimateView
                 try { firstSectionOriginal = SqlRootPositionInsertCommand.ReadDisplayedFirstSection(conn, tx, document, emptyOwner, ct); }
                 catch (SqlWriteDependencyException) { /* non-empty or ineligible documents stay read-only */ }
             }
+            var identityBurstProof = identityReceipts.Length != 0 && identityCells is not null
+                ? SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct) : null;
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (sparseCells is null && cells is not null && planningReceipts.Length != 0)
@@ -388,7 +392,7 @@ public partial class EstimateView
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
-                SystemCopyReadbackOperation: systemCopyReadback,
+                SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
                     pendingReadback, areaUndo, areaRedo, ct));
@@ -1230,7 +1234,9 @@ public partial class EstimateView
         if (_scopedCellReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
-                _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlTotalsArticleCommand article
+                _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
+                    ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
+                    : cell.Adapter is SqlTotalsArticleCommand article
                     ? loaded.ArticleOriginal is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));
             _scopedCellReadbacks.Clear();

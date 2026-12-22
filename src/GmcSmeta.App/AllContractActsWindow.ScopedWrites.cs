@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -173,6 +174,24 @@ public partial class AllContractActsWindow
             if(_confirmedGroupReadback is null) dismissDraft?.Invoke(); // refused or uncertain: no speculative values
             ReleaseGroupWriteOwner();
         }
+    }
+
+    // Capture only an ACK from this exact displayed writer before leaving the dispatcher.
+    private Func<SqlWriteFeedCursor?,CancellationToken,Task<OverviewLoad>>? OwnGroupReadback(SqlWriteFeedCursor? displayed)
+    {
+        if(!_mutating || _scopedNonce is not { } nonce || _confirmedGroupReadback is not { } own ||
+            own.Cursor is not {IsPartial:false} before || !ReferenceEquals(before,displayed) ||
+            _scopedBasis is not { } basis || !ReferenceEquals(basis.Scope,_scope) ||
+            _scopedOverviewFeedKinds is not { } kinds || !own.Command.OwnsTerminal(basis,_groupSession,own.Result)) return null;
+        return async (floor,token)=>
+        {
+            var read=await own.Command.ReadOwnOverviewAsync(_connectionString,nonce,_contractId,_groupSession,own.Result,
+                basis,before,kinds,floor,token).ConfigureAwait(false);
+            var groups=KsWorkspaceProjection.Build(read.Basis.Scope.Acts);
+            var views=TreeRows.Prepare(groups,token);
+            token.ThrowIfCancellationRequested();
+            return new(read.Basis.Scope,groups,views,read.Basis,read.Cursor,read.Kinds.Contains(SqlKsGroupCommand.FixtureKind),read.Kinds);
+        };
     }
 
     private void RememberConfirmedGroup(SqlKsGroupCommand command, SqlWriteExecutionResult result)
