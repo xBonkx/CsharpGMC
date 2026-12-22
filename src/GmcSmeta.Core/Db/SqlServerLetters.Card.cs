@@ -1,0 +1,91 @@
+using System.Data;
+using System.Data.Common;
+using System.Text.Json;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public sealed partial class SqlServerLetters
+{
+    internal static Task<(LetterDocument Letter, SqlWriteFeedCursor Cursor)> ObjectLetterCardAsync(
+        string connection, string nonce, SqlWriteFeedCursor floor, ObjectLetterHeader header, CancellationToken token)
+    {
+        if (header.Key is not { Revision: > 0, ObjectId: > 0 } key || key.LetterId == Guid.Empty ||
+            key.DocumentFilter is <= 0 || floor.IsPartial)
+            throw new SqlWriteDependencyException("Не подтверждён источник письма.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
+            using var cmd = new SqlCommand("""
+                SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,l.object_name,
+                       CASE WHEN DATALENGTH(l.payload_json)<=8388608 THEN l.payload_json END
+                """ + "\n" + FromObjectLetters + " AND l.id=@id AND l.revision=@rev;", conn, tx);
+            cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = key.ObjectId;
+            cmd.Parameters.Add("@document", SqlDbType.BigInt).Value = (object?)key.DocumentFilter ?? DBNull.Value;
+            cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = key.LetterId;
+            cmd.Parameters.Add("@rev", SqlDbType.BigInt).Value = key.Revision;
+            using var cancel = SqlReadCancellation.Register(cmd, ct);
+            LetterDocument letter;
+            using (var r = SqlReadCancellation.ExecuteReader(cmd, ct))
+            {
+                if (!r.Read() || r.IsDBNull(6) || ReadHeader(r) != (header with { ObjectName = "", Key = null }))
+                    throw Changed();
+                letter = ReadCard(r.GetString(6), header, r.GetString(5));
+                if (r.Read()) throw Changed();
+            }
+            // Read only this admitted letter's metadata. Do not resolve paths or access the archive.
+            cmd.CommandText = """
+                SELECT id,title,kind,relative_path,pages,sha256,included,position
+                FROM dbo.gmc_letter_files WHERE letter_id=@id ORDER BY position,id;
+                SELECT relative_path FROM dbo.gmc_letter_releases WHERE letter_id=@id ORDER BY id;
+                SELECT date_sent,channel,destination,release_path FROM dbo.gmc_letter_sending WHERE letter_id=@id;
+                """;
+            using var rows = SqlReadCancellation.ExecuteReader(cmd, ct);
+            if (!CardChildrenMatch(rows, letter, ct)) throw Changed();
+            return (letter, cursor);
+        }, token);
+    }
+
+    private static SqlWriteDependencyException Changed() => new("Состав или владелец письма изменился. Откройте список заново.");
+
+    internal static LetterDocument ReadCard(string payload, ObjectLetterHeader header, string objectName)
+    {
+        var key = header.Key ?? throw Changed();
+        var d = JsonSerializer.Deserialize<LetterDocument>(payload, LettersRules.Json) ?? throw Changed();
+        if (d.Id != key.LetterId || d.ObjectId != key.BoundObject || d.ContractId != key.BoundContract ||
+            d.ObjectId is null && d.ContractId is null ||
+            d.ObjectId is not null && d.ObjectId != key.ObjectId ||
+            key.DocumentFilter is not null && d.ContractId != key.DocumentFilter ||
+            d.Number.Trim() != header.Number || d.Date != header.Date || d.Recipient != header.Recipient ||
+            d.Subject != header.Subject || d.Status != header.Status || d.Object != objectName)
+            throw Changed();
+        LettersRules.Validate(d);
+        d.Revision = key.Revision;
+        return d;
+    }
+
+    internal static bool CardChildrenMatch(DbDataReader r, LetterDocument d, CancellationToken ct = default)
+    {
+        for (var i = 0; i < d.Files.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var file = d.Files[i];
+            if (!r.Read() || r.GetGuid(0) != file.Id || r.GetString(1) != file.Title || r.GetString(2) != file.Kind ||
+                r.GetString(3) != file.Path || SqlInteger.ReadInt64(r, 4) != file.Pages || r.GetString(5) != file.Sha256 ||
+                SqlFlag.Read(r, 6) != file.Included || SqlInteger.ReadInt64(r, 7) != i) return false;
+        }
+        if (r.Read() || !r.NextResult()) return false;
+        // A restored archive may assign new PKs: compare exact membership, not insert order.
+        var releases = d.Releases.ToHashSet(StringComparer.Ordinal);
+        if (releases.Count != d.Releases.Count) return false;
+        while (r.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!releases.Remove(r.GetString(0))) return false;
+        }
+        return releases.Count == 0 && r.NextResult() &&
+            (d.Sent is { } sent ? d.Releases.Contains(sent.Release) && HasExactSendingAfterImage(r, sent) : !r.Read()) &&
+            !r.NextResult();
+    }
+}

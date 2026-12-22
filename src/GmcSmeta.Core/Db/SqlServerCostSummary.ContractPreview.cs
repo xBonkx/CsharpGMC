@@ -78,15 +78,24 @@ public static partial class SqlServerCostSummary
         return true;
     }
 
-    private static SqlWriteChange? LiteralRootPrice(SqlWritePreparedCommand cmd)
+    private static SqlWriteChange? LiteralRootPrice(SqlWritePreparedCommand cmd) =>
+        cmd.Adapter is SqlPurchasePriceKeyCommand price && ReferenceEquals(price.Intent,cmd.Intent) ? LiteralRootPrice(price) : null;
+
+    // Already in an unsigned, fully owned Materials KP editor. Formulas/clears/no-ops
+    // remain standalone; the native guard on a literal plan is frozen before admission.
+    internal static SqlPurchasePriceKeyCommand ProtectMaterialPlanOrigin(SqlPurchasePriceKeyCommand price, CostMaterialsData hierarchy) =>
+        !hierarchy.Locked && price.IsDirectMaterialsPurchasePrice && LiteralRootPrice(price) is not null
+            ? price.WithUnsignedComponentPlan() : price;
+
+    private static SqlWriteChange? LiteralRootPrice(SqlPurchasePriceKeyCommand price)
     {
-        if (cmd.Adapter is not SqlPurchasePriceKeyCommand { IsIndependentLiteralPrice: true, HasDisplayedGroup: false } price ||
-            (!price.IsDirectMaterialsSalePrice && !price.IsDirectMaterialsPurchasePrice) || !ReferenceEquals(price.Intent,cmd.Intent) ||
-            cmd.Intent.AtomicGroupId is not null || cmd.Intent.Changes.Count != 2 || price.ComponentPositionIds.Length != 0) return null;
+        if (!price.IsIndependentLiteralPrice || price.HasDisplayedGroup ||
+            (!price.IsDirectMaterialsSalePrice && !price.IsDirectMaterialsPurchasePrice) ||
+            price.Intent.AtomicGroupId is not null || price.Intent.Changes.Count != 2 || price.ComponentPositionIds.Length != 0) return null;
         var column = SqlPositionNumericPolicy.Column(price.Field);
-        var value = cmd.Intent.Changes.SingleOrDefault(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == column);
+        var value = price.Intent.Changes.SingleOrDefault(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == column);
         return value is not null && value.Target.Id is > 0 and <= int.MaxValue && value.Desired.Value is double &&
-            !value.Expected.Equals(value.Desired) && cmd.Intent.Changes.Any(c => c.Target ==
+            !value.Expected.Equals(value.Desired) && price.Intent.Changes.Any(c => c.Target ==
                 new SqlWriteTarget(SqlWriteEntity.Position,value.Target.Id,SqlPositionNumericPolicy.FormulaTarget(price.Field)) &&
                 c.Expected.Value is null && c.Desired.Value is null) ? value : null;
     }
@@ -153,8 +162,7 @@ public static partial class SqlServerCostSummary
         {
             var priceFirst = RootPrice(first);
             var (component, price) = priceFirst ? (second,first) : (first,second);
-            if (!(priceFirst ? IndependentMaterialComponentSale(component,price)
-                             : IndependentMaterialComponentPrice(component,price))) return null;
+            if (!IndependentMaterialComponentPrice(component,price)) return null;
             // The root already belongs to the ordinary full Snapshot. Add only the child
             // witness; the existing verifier still matches both complete receipts.
             var seen = new HashSet<Guid>();

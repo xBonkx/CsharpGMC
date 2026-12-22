@@ -50,7 +50,7 @@ public partial class EstimateView
         catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return null; }
 
         SqlAreaBySystemCommand.Original? original = null;
-        try { original = new SqlAreaBySystemCommand.Original(inspection.Identity, inspection.Image); }
+        try { original = SqlAreaBySystemCommand.Original.ForDisplay(conn,tx,inspection,token); }
         catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { /* ineligible for a first collapse */ }
 
         SqlWriteExecutionResult? pendingResult = null;
@@ -63,6 +63,7 @@ public partial class EstimateView
                 // Reconciliation supplies only the ordinary receipt; reattach
                 // generated IDs from the existing immutable journal slot.
                 var hydrated = command.AttachCommittedIds(conn, tx, confirmed, token);
+                command.RequireReadbackEdges(conn, tx, hydrated, token);
                 if (command.MatchesReadback(inspection, hydrated)) pendingResult = hydrated;
             }
             catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { /* confirmed but no longer publishable */ }
@@ -76,6 +77,7 @@ public partial class EstimateView
             {
                 if (pending?.Command.Intent.OperationId == candidate.Intent.OperationId)
                     return pendingResult?.Receipt?.OperationId;
+                candidate.RequireReadbackEdges(conn, tx, recorded, token);
                 return candidate.MatchesReadback(inspection, recorded) ? candidate.Intent.OperationId : null;
             }
             catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return null; }
@@ -152,7 +154,7 @@ public partial class EstimateView
         if (!undo && TryGetScopedArea(snapshot, rectangularOnly: false, whole: false, out _, out var basis))
         {
             if (whole && basis.WholeVariant is null)
-                return $"Для сворачивания на всё КП нужен один существующий корневой раздел «{Area.AllSystems}».";
+                return $"Для сворачивания на всё КП не подтверждено безопасное создание или использование корневого раздела «{Area.AllSystems}».";
             if (rectangularOnly && (whole ? basis.WholeRectangularVariant : basis.RectangularVariant) is null)
                 return "В этом КП нет строк для сворачивания в режиме «только прямоугольные».";
         }

@@ -274,6 +274,65 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=MatchingHeader(scope with {GrossAdjustmentCents=1})}));
     }
 
+    [Theory]
+    [InlineData("",0L)]
+    [InlineData("",134567L)]
+    [InlineData("dns",100000000000000L)]
+    public void ManualPayableDeletesOnlyProvenPrivateEmptyWithoutTouchingFinancialFields(string form,long cents)
+    {
+        const System.Reflection.BindingFlags access=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var date=new DateTime(2026,12,16);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C",form,"1",date,date,date,"sum","main",
+            null,"",null,false,DiscountOverride:true,ManualTotalCents:cents,ContractDiscount:23d,
+            SpecialForm:form.Length==0?null:SqlActChargeOriginal.RequireSpecialForm(form,9,form,"{}",20d,true));
+        SqlActChargeOriginal Header(SqlActChargeOriginal.Scope identity,double vat=20d,bool rowsExact=true)
+        {
+            var h=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(access).Single().Invoke([
+                identity,4L,SqlActChargeField.Pnr,SqlWriteValue.From(7.5d),true,
+                new[] {SqlWriteValue.From(9d),SqlWriteValue.From(4d)},null,((long?)BitConverter.DoubleToInt64Bits(vat),(bool?)rowsExact)]);
+            typeof(SqlActChargeOriginal).GetProperty("NativeRequisites",access)!.SetValue(h,new byte[]?[] { null, [], [65,0] });
+            return h;
+        }
+        var zero=Shared with { Shared=false, Qty=0d, RemainingQty=0d, CanonicalNew=true, SystemId=5 };
+        var paid=zero with {Id=11,Extra=false,Qty=1d};
+        var own=Own with {Qty=0d};
+        var paidLine=Own with {Id=12,PositionId=paid.Id,Qty=1d};
+        var original=new SqlActExtraCommand.Original(Header(scope),5,"system",4d,9d,[zero,paid],[own,paidLine],[],
+            LinkedDeletionTarget:zero.Id,ProtectedDeletion:new(0,"empty"))
+        {
+            AllowDeletionFinancialMetadata=true,
+            SpecialRequisites=form.Length==0?null:new SqlActQuantityCommand.SpecialWorkWitness(SqlWriteValue.From(null),SqlWriteValue.From(""),SqlWriteValue.From("A"))
+        };
+        bool Admitted(SqlActExtraCommand.Original o)=>SqlActExtraCommand.CanDeleteSavedManualEmpty(o,zero.Id);
+        SqlActExtraCommand Delete(SqlActExtraCommand.Original o)=>SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),o,zero.Id,Guid.NewGuid(),Guid.NewGuid());
+        Assert.True(Admitted(original));
+        var command=Delete(original);
+        Assert.True(command.IsDeletion);
+        Assert.False(command.SupportsStructuralHistory);
+        Assert.Equal(zero.Id,command.SpecialEmptyDeletionPositionId);
+        Assert.Equal(2,command.Intent.Changes.Count);
+        Assert.All(command.Intent.Changes,c=>Assert.Equal("extra_exists",c.Target.Field));
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="manual_total_cents" && e.Expected.MatchesNative(cents));
+        Assert.True(SqlActExtraCommand.SameSpecialEmptyHeader(original.Header,Header(scope)));
+        Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(original.Header,Header(scope,vat:22d)));
+        Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(original.Header,Header(scope,rowsExact:false)));
+        Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(original.Header,Header(scope with {ManualTotalCents=cents==0?1:0})));
+        foreach(var changed in new[]{scope with {Signed=true},scope with {Discount=0.01d},scope with {DiscountOverride=false},
+            scope with {DocumentKind="dop",BaseContractId=2},scope with {ManualTotalCents=-1},scope with {ManualTotalCents=100000000000001L},
+            scope with {SmrMode="pos"},scope with {SmrBySystem=true},scope with {SectionJson="{}"},scope with {ExplicitGroup="linked"},
+            scope with {GrossAdjustmentCents=1}})
+            Assert.False(Admitted(original with {Header=Header(changed)}));
+        foreach(var changed in new[]{original with {Positions=[zero with {Shared=true},paid]},
+            original with {Positions=[zero with {RetainOnDelete=true},paid]},original with {ProtectedDeletion=new(1,"procurement")},
+            original with {Lines=[own with {Qty=1d},paidLine]},original with {Lines=[own,paidLine with {Formula="@7"}]},
+            original with {Lines=[own]},original with {Smr=Math.BitIncrement(4d)},original with {Transport=8d},
+            original with {PeerLines=[SignedPeer]},original with {AllowDeletionChildStage=true}})
+        {
+            Assert.False(Admitted(changed));
+            Assert.Throws<SqlWriteDependencyException>(()=>Delete(changed));
+        }
+    }
+
     [Fact]
     public void EmptyExtraMenuUsesTheConfirmedSingleRowDeleteNotQuantityEditing()
     {

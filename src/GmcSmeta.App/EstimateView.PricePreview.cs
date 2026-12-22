@@ -57,38 +57,60 @@ public partial class EstimateView
         };
     }
 
-    private Action? _clearPreparedPurchasePreview;
-    private Action<PendingCellOutcome> BeginPreparedPurchasePreview(EditableEstimateRow header, ScopedCellBurst burst, decimal price)
+    private Action? _clearPreparedGroupPricePreview;
+    private Action<PendingCellOutcome> BeginPreparedGroupPricePreview(EditableEstimateRow header, ScopedCellBurst burst, string field, SqlPurchasePriceKeyCommand.PreparedEstimateGroup witness)
     {
-        _clearPreparedPurchasePreview?.Invoke();
+        _clearPreparedGroupPricePreview?.Invoke();
         var pair = burst.PurchasePair!;
         var visit = _scopedEstimateVisit;
         var rows = _rows;
-        var text = EstimateVisualPolicy.Money(price);
+        var text = EstimateVisualPolicy.Money(witness.Price);
+        if (field is ("price" or "work_price") && text == EstimateVisualPolicy.Money(0m)) text = "—";
         var active = true;
         var confirmed = false;
         var painted = new Dictionary<DataGridRow,(EditableEstimateRow Item, Action<PendingCellOutcome> Settle)>();
         bool Current() => active && visit == _scopedEstimateVisit && !_detached && !_serverConflict &&
             ReferenceEquals(rows,_rows) && ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
-            ReferenceEquals(burst.Cursor,_scopedCursor) && _temporaryGroupMode == EstimateGroups.Same && EstimateTablePanel.IsVisible;
+            ReferenceEquals(burst.Cursor,_scopedCursor) && (_temporaryGroupMode == EstimateGroups.Same || witness.Amount.HasValue) && EstimateTablePanel.IsVisible;
         void Remove(DataGridRow container)
         {
-            if (painted.Remove(container,out var old)) NotifyPendingCellOutcome(old.Settle,PendingCellOutcome.Rejected);
+            if (!painted.Remove(container,out var old)) return;
+            NotifyPendingCellOutcome(old.Settle,PendingCellOutcome.Rejected);
+            if (old.Item.IsGroup && witness.Amount.HasValue) old.Item.SetEditAmountPreview(false);
         }
         void Paint(DataGridRow container)
         {
+            if (Current() && _preparedSaleViewportOnly && _temporaryGroupMode != EstimateGroups.Same)
+            {
+                // A different grouping may expose sections. Rejoin the normal
+                // complete money projection; never leave their old sums visible.
+                _preparedSaleViewportOnly = _cellMoneyWaiting = false;
+                RequestCellMoneyPreview();
+            }
             if (painted.TryGetValue(container,out var old) && ReferenceEquals(old.Item,container.Item)) return;
             Remove(container);
             if (!Current() || container.Item is not EditableEstimateRow item) return;
             if (item.IsGroup)
             {
-                if (item.GroupKey != pair.Key || !item.GroupMemberIds.SequenceEqual(pair.Members)) return;
+                if (item.GroupKey != pair.Key)
+                {
+                    // A filter/expand can rebuild hidden headers with an unknown-amount flag.
+                    // Independent tails are singletons: every other group retains its published amount.
+                    if (item.IsAmountPending && witness.Amount.HasValue && PreparedSaleRowsCurrent)
+                    {
+                        item.SetEditAmountPreview(false,item.Source.Amount);
+                        painted[container] = (item,_ => { });
+                    }
+                    return;
+                }
+                if (!item.GroupMemberIds.SequenceEqual(pair.Members)) return;
                 _scopedGroupPricePreview = item;
             }
             else if (item.IsVirtual || item.IsSub || item.IsSystem || item.IsAreaSummary || item.OutOfKp ||
                 !pair.Members.Contains(item.Id) || !RowViewIndex.ByPositionId.TryGetValue(item.Id,out var own) ||
                 !ReferenceEquals(own,item)) return;
-            var settle = item.BeginNumericPreview("purchase_price",text,price);
+            var settle = item.BeginNumericPreview(field,text,item.IsGroup ? null : witness.Price);
+            if (item.IsGroup && witness.Amount is decimal amount) item.SetEditAmountPreview(false,amount);
             if (!Current() || !ReferenceEquals(container.Item,item) || !painted.TryAdd(container,(item,settle)))
                 NotifyPendingCellOutcome(settle,PendingCellOutcome.Rejected);
             else if (confirmed) NotifyPendingCellOutcome(settle,PendingCellOutcome.Confirmed);
@@ -99,16 +121,15 @@ public partial class EstimateView
         {
             if (!active) return;
             active = false;
-            _clearPreparedPurchasePreview = null;
+            _clearPreparedGroupPricePreview = null;
             var group = _scopedGroupPricePreview;
             _scopedGroupPricePreview = null;
             EstimateGrid.LoadingRow -= Loading;
             EstimateGrid.UnloadingRow -= Unloading;
-            foreach (var old in painted.Values.ToArray()) NotifyPendingCellOutcome(old.Settle,PendingCellOutcome.Rejected);
-            painted.Clear();
+            foreach (var container in painted.Keys.ToArray()) Remove(container);
             group?.SetEditAmountPreview(false);
         }
-        _clearPreparedPurchasePreview = Clear;
+        _clearPreparedGroupPricePreview = Clear;
         _scopedGroupPricePreview = header;
         EstimateGrid.LoadingRow += Loading;
         EstimateGrid.UnloadingRow += Unloading;
@@ -202,7 +223,7 @@ public partial class EstimateView
 
     private void ClearScopedEstimatePricePreviews()
     {
-        _clearPreparedPurchasePreview?.Invoke();
+        _clearPreparedGroupPricePreview?.Invoke();
         var group = _scopedGroupPricePreview;
         _scopedGroupPricePreview = null;
         group?.ClearPricePreview();

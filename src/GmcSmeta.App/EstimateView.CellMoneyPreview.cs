@@ -44,7 +44,19 @@ public partial class EstimateView
         }
     }
 
-    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input)
+    // In Same mode this admission owns one complete displayed group. All later
+    // monetary inputs are proved singleton rows outside its selector; no other
+    // group amount changes, and this view has no section/type headers.
+    private bool _preparedSaleViewportOnly;
+    private bool PreparedGroupMoneyReady => !_cellMoneyPreviewActive && !_cellMoneyUnknown && !_cellMoneyWorkerRunning &&
+        _cellMoneyEdits.Count == 0 && _pendingEstimateInserts.Count == 0 && _bulkInsertPreview is null &&
+        _draftDeleteHiddenIds.Count == 0 && _deletePreview is null && !_moveReadbackPending;
+    private bool PreparedSaleRowsCurrent => _preparedSaleViewportOnly && !_cellMoneyUnknown &&
+        _temporaryGroupMode == EstimateGroups.Same && _scopedCellBurst is { PurchasePair.Projection.Prepared.Amount: not null } burst &&
+        ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+        !_serverConflict && _saveError is null && !_detached;
+
+    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null)
     {
         if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
         try
@@ -54,6 +66,13 @@ public partial class EstimateView
             else
                 _cellMoneyUnknown = true;
             _cellMoneyUnknown |= _doc.IsStage || _inlineStagesOn || _deletePreview is not null || _moveReadbackPending;
+            if (preparedMoney is not null && !_cellMoneyUnknown)
+            {
+                _preparedSaleViewportOnly = _cellMoneyPreviewActive = true;
+                ++_cellMoneyGeneration;
+                PublishCellMoneyTotals(preparedMoney);
+                return;
+            }
             RequestCellMoneyPreview();
         }
         catch (Exception)
@@ -92,6 +111,7 @@ public partial class EstimateView
     private void InvalidateCellMoneyPreview()
     {
         if (_estimate is null) return;
+        if (_preparedSaleViewportOnly) _cellMoneyWaiting = false; // hide the admitted postimage even mid-calculation
         _cellMoneyUnknown = true;
         try { RequestCellMoneyPreview(); }
         catch (Exception) { StartupTrace.Mark("estimate_edit_preview_failed"); }
@@ -163,31 +183,27 @@ public partial class EstimateView
                     foreach (var draft in draftModels) draft.SetEditAmountPreview(true);
                     return; // no safe financial prediction for this generation
                 }
-                foreach (var section in result.Rows.Where(r => r.IsSystem))
-                    RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
-                var groups = EstimateGrid.Items.OfType<EditableEstimateRow>().Where(row => row.IsGroup).ToArray();
-                if (groups.Length > 0)
+                if (!PreparedSaleRowsCurrent)
                 {
-                    var amounts = result.PositionsInOrder.ToDictionary(row => (long)row.Id, row => row.Amount);
-                    foreach (var group in groups)
-                        if (group.GroupMemberIds.All(amounts.ContainsKey))
-                            group.SetEditAmountPreview(false, group.GroupMemberIds.Sum(id => amounts[id]));
+                    _preparedSaleViewportOnly = false;
+                    foreach (var section in result.Rows.Where(r => r.IsSystem))
+                        RowViewIndex.FindSection(section.SystemId)?.SetEditAmountPreview(false, section.Amount);
+                    var groups = EstimateGrid.Items.OfType<EditableEstimateRow>().Where(row => row.IsGroup).ToArray();
+                    if (groups.Length > 0)
+                    {
+                        var amounts = result.PositionsInOrder.ToDictionary(row => (long)row.Id, row => row.Amount);
+                        foreach (var group in groups)
+                            if (group.GroupMemberIds.All(amounts.ContainsKey))
+                                group.SetEditAmountPreview(false, group.GroupMemberIds.Sum(id => amounts[id]));
+                    }
+                    var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
+                        .ToDictionary(row => row.Id);
+                    foreach (var draft in draftModels)
+                        if (draftAmounts.TryGetValue(draft.Id, out var row))
+                            draft.SetEditAmountPreview(false, row.Amount,
+                                row.WorkPrice is decimal work && work != 0m ? row.Qty * work : null);
                 }
-                var draftAmounts = result.PositionsInOrder.Where(row => row.Id < 0)
-                    .ToDictionary(row => row.Id);
-                foreach (var draft in draftModels)
-                    if (draftAmounts.TryGetValue(draft.Id, out var row))
-                        draft.SetEditAmountPreview(false, row.Amount,
-                            row.WorkPrice is decimal work && work != 0m ? row.Qty * work : null);
-                PublishEstimateMoney(result);
-                SourceCheckChip.Visibility = Visibility.Collapsed;
-                SmrHintText.Text = result.SmrMode == "percent"
-                    ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"
-                    : "Предварительно · ожидается сверка";
-                SmrHintText.Visibility = Visibility.Visible;
-                TotalCaption.Text += " (предварительно)";
-                TotalsSummary.Text += " · Сверка с SQL Server…";
-                _cellMoneyWaiting = false;
+                PublishCellMoneyTotals(result);
                 return;
             }
         }
@@ -199,12 +215,29 @@ public partial class EstimateView
         finally { _cellMoneyWorkerRunning = false; }
     }
 
+    private void PublishCellMoneyTotals(EstimateDocument result)
+    {
+        PublishEstimateMoney(result);
+        SourceCheckChip.Visibility = Visibility.Collapsed;
+        SmrHintText.Text = result.SmrMode == "percent"
+            ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"
+            : "Предварительно · ожидается сверка";
+        SmrHintText.Visibility = Visibility.Visible;
+        TotalCaption.Text += " (предварительно)";
+        TotalsSummary.Text += " · Сверка с SQL Server…";
+        _cellMoneyWaiting = false;
+    }
+
     private void PublishCellMoneyWaiting()
     {
-        foreach (var row in _rows)
-            if (row.IsSystem) row.SetEditAmountPreview(true);
-        foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
-            if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(true);
+        if (!PreparedSaleRowsCurrent)
+        {
+            _preparedSaleViewportOnly = false;
+            foreach (var row in _rows)
+                if (row.IsSystem) row.SetEditAmountPreview(true);
+            foreach (var row in EstimateGrid.Items.OfType<EditableEstimateRow>())
+                if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(true);
+        }
         MaterialsText.Text = TotalText.Text = VatText.Text = "…";
         // Keep user-editable header inputs intact. Derived read-only values
         // must not masquerade as current amounts while the preview is unknown.
@@ -227,7 +260,7 @@ public partial class EstimateView
         _clearScopedDiscountDisplay?.Invoke();
         ++_cellMoneyGeneration;
         _cellMoneyCalculation.Cancel();
-        if (_cellMoneyPreviewActive)
+        if (_cellMoneyPreviewActive && !_preparedSaleViewportOnly)
         {
             foreach (var row in _rows)
                 if (row.IsSystem) row.SetEditAmountPreview(false);
@@ -236,6 +269,6 @@ public partial class EstimateView
             foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(false);
         }
         _cellMoneyEdits.Clear();
-        _cellMoneyPreviewActive = _cellMoneyUnknown = _cellMoneyWaiting = false;
+        _preparedSaleViewportOnly = _cellMoneyPreviewActive = _cellMoneyUnknown = _cellMoneyWaiting = false;
     }
 }

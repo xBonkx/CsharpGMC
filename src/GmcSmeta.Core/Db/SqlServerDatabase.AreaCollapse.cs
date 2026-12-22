@@ -524,7 +524,7 @@ public static partial class SqlServerDatabase
     }
 
     internal static long FindOrCreateAreaSystem(SqlConnection conn, SqlTransaction tx,
-        long contractId, SqlExcelAreaWitness? excelWitness = null, SqlExcelAreaWitness.Orders? orders = null)
+        long contractId, SqlExcelAreaWitness? excelWitness = null, SqlExcelAreaWitness.Orders? orders = null, int? requireNewOrder = null)
     {
         using (var find = new SqlCommand(
             "SELECT TOP(1) id FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) " +
@@ -536,7 +536,11 @@ public static partial class SqlServerDatabase
             long? existing = id is null or DBNull ? null : Convert.ToInt64(id, CultureInfo.InvariantCulture);
             if (orders is not null && existing != orders.AllSystem)
                 throw new DBConcurrencyException("Изменился исходный раздел свёртки Excel.");
-            if (existing is long found) return found;
+            if (existing is long found)
+            {
+                if (requireNewOrder.HasValue) throw new DBConcurrencyException("Служебный раздел уже существует. Обновите КП.");
+                return found;
+            }
         }
         using var insert = new SqlCommand(
             "DECLARE @made TABLE(id bigint NOT NULL PRIMARY KEY,[order] bigint NOT NULL); " +
@@ -547,6 +551,8 @@ public static partial class SqlServerDatabase
         insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = Area.AllSystems;
         var made = ReadAreaCreatedIdentity(insert);
+        if (requireNewOrder.HasValue && made.Order!=requireNewOrder.Value)
+            throw new DBConcurrencyException("Изменился исходный порядок служебного раздела м².");
         if (orders is not null)
         {
             if (made.Order != checked(orders.HighestSection + 1))

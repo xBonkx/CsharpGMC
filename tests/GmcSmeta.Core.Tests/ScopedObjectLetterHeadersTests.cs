@@ -26,7 +26,8 @@ public sealed class ScopedObjectLetterHeadersTests
         var ui = Source("GmcSmeta.App", "MainWindow.ObjectLetterHeaders.cs");
         Assert.Contains("IsCompletedContinuationOf(ScopedShellCursor)", ui);
         Assert.Contains("cancellation.Cancel()", ui);
-        Assert.DoesNotContain("LetterEditorWindow", ui);
+        Assert.Contains("LetterEditorWindow.ViewSnapshot", ui);
+        Assert.DoesNotContain("new LettersArchive", ui);
     }
 
     [Fact]

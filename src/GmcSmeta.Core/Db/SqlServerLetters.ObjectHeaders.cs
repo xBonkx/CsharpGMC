@@ -8,7 +8,13 @@ namespace GmcSmeta.Core.Db;
 public sealed partial class SqlServerLetters
 {
     internal sealed record ObjectLetterHeader(string Number, string Date, string Subject, string Recipient, string Status,
-        string ObjectName = "");
+        string ObjectName = "")
+    {
+        internal CardKey? Key { get; init; }
+    }
+
+    internal sealed record CardKey(Guid LetterId, long Revision, long ObjectId, long? DocumentFilter,
+        long? BoundObject, long? BoundContract);
 
     internal static ObjectLetterHeader ReadHeader(DbDataReader reader) =>
         new(reader.GetString(0), reader.GetDateTime(1).ToString("dd.MM.yyyy", CultureInfo.InvariantCulture),
@@ -29,8 +35,7 @@ public sealed partial class SqlServerLetters
         ) AS owner
         """;
 
-    internal const string ObjectHeaderSql = """
-        SELECT TOP (201) l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status
+    private const string FromObjectLetters = """
         FROM dbo.gmc_letters AS l
         """ + "\n" + LetterOwnerJsonSql + "\n" + """
         WHERE owner.objects<=1 AND owner.contracts<=1
@@ -41,13 +46,18 @@ public sealed partial class SqlServerLetters
           AND (ISNULL(owner.contractType,0)=0 OR EXISTS(
                  SELECT 1 FROM dbo.contracts AS c WHERE c.id=owner.contractId AND c.object_id=@object
                    AND (@document IS NULL OR (c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND c.stage_rest=0))))
-        ORDER BY l.updated_utc DESC,l.id DESC;
         """;
+
+    internal const string ObjectHeaderSql = """
+        SELECT TOP (201) l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status
+          ,l.id,l.revision,owner.objectId,owner.contractId
+        """ + "\n" + FromObjectLetters + "\nORDER BY l.updated_utc DESC,l.id DESC;";
 
     // Resolve the same JSON owner once per letter. Join only to the current
     // SQL objects already admitted by the shell's complete navigation.
     internal const string AccessibleObjectHeaderSql = """
         SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,o.name
+          ,l.id,l.revision,owner.objectId,owner.contractId,o.id
         FROM dbo.gmc_letters AS l
         """ + "\n" + LetterOwnerJsonSql + "\n" + """
         LEFT JOIN dbo.contracts AS c ON c.id=owner.contractId
@@ -99,7 +109,14 @@ public sealed partial class SqlServerLetters
             while (reader.ReadAsync(ct).GetAwaiter().GetResult())
             {
                 var header = ReadHeader(reader);
-                rows.Add(objectId.HasValue ? header : header with { ObjectName = reader.GetString(5) });
+                var keyIndex = objectId.HasValue ? 5 : 6;
+                rows.Add(header with {
+                    ObjectName = objectId.HasValue ? "" : reader.GetString(5),
+                    Key = new(reader.GetGuid(keyIndex), SqlInteger.ReadInt64(reader, keyIndex + 1),
+                        objectId ?? SqlInteger.ReadInt64(reader, keyIndex + 4), documentId,
+                        reader.IsDBNull(keyIndex + 2) ? null : SqlInteger.ReadInt64(reader, keyIndex + 2),
+                        reader.IsDBNull(keyIndex + 3) ? null : SqlInteger.ReadInt64(reader, keyIndex + 3))
+                });
             }
             var more = objectId.HasValue && rows.Count > 200;
             if (more) rows.RemoveAt(200);

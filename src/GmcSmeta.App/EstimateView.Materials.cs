@@ -568,7 +568,8 @@ public partial class EstimateView
                 return true;
             }
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row,
-                unsignedMixedPlan: !row.IsSub && field == "purchase_price" && _scopedCellBurst is { } series && ContainsMaterialComponent(series));
+                unsignedMixedPlan: !row.IsSub && field == "purchase_price" && _scopedCellBurst is { } series && ContainsMaterialComponent(series),
+                firstPlanOrigin: field == "purchase_price" && MaterialsPlanSeriesOriginReady(row) ? _materialsData : null);
             if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field) &&
                 (!row.IsSub || MaterialsComponentIntentReady(row, prepared)))
                 return AcceptMaterialsScalar(editor, prepared, input);
@@ -669,7 +670,8 @@ public partial class EstimateView
     }
 
     private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells? originals, string nonce,
-        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups, bool clearSalePrice = false, MaterialsRow? markupRow = null, bool unsignedMixedPlan = false)
+        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups, bool clearSalePrice = false, MaterialsRow? markupRow = null,
+        bool unsignedMixedPlan = false, CostMaterialsData? firstPlanOrigin = null)
     {
         var operation = Guid.NewGuid();
         var value = input.Trim();
@@ -753,6 +755,7 @@ public partial class EstimateView
                     : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value,
                         requireInEstimate: true, clearMaterialsPrice: clearSalePrice);
             if (unsignedMixedPlan) command = command.WithUnsignedComponentPlan();
+            else if (firstPlanOrigin is not null) command = SqlServerCostSummary.ProtectMaterialPlanOrigin(command,firstPlanOrigin);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
     }

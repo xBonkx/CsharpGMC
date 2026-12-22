@@ -47,8 +47,8 @@ public sealed class PreparedEstimatePurchaseGroupTests
         var group = Group(count);
         _ = SqlWriteExecutor.Prepare(group.Intent,group);
         var roots = group.PositionIds.Select(Root).Append(Root(100)).ToArray();
-        var witness = Assert.IsType<SqlPurchasePriceKeyCommand.PreparedPurchase>(
-            SqlPurchasePriceKeyCommand.PreparedPurchase.From(group,Snapshot(roots),key));
+        var witness = Assert.IsType<SqlPurchasePriceKeyCommand.PreparedEstimateGroup>(
+            SqlPurchasePriceKeyCommand.PreparedEstimateGroup.From(group,Snapshot(roots),key));
         Assert.False(group.TryGetInteractiveEstimatePurchase(out _)); // not constructed synchronously
         Assert.Equal(24.995m,witness.Price);
         var after = group.PositionIds.Select(i => Cell(i,Purchase,24.9949998)).ToDictionary(c => (c.PositionId,"purchase_price"));
@@ -91,7 +91,7 @@ public sealed class PreparedEstimatePurchaseGroupTests
         var group = Group(9);
         var roots = group.PositionIds.Select(Root).ToArray();
         bool Allowed(SqlPurchasePriceKeyCommand command,IEnumerable<Row> members,SqlSectionIdentity? owner = null) =>
-            SqlPurchasePriceKeyCommand.PreparedPurchase.From(command,Snapshot(members,owner),key) is not null;
+            SqlPurchasePriceKeyCommand.PreparedEstimateGroup.From(command,Snapshot(members,owner),key) is not null;
         Assert.False(Allowed(group,roots[..^1]));
         Assert.False(Allowed(group,roots.Append(Root(10))));
         Assert.False(Allowed(group,roots.Append(Root(100) with { Parent = 9 })));

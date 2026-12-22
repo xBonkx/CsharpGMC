@@ -44,7 +44,7 @@ public partial class MainWindow
     private void ShowScopedLetterHeaders(string title, bool showObject, Func<bool> current,
         Func<CancellationToken, Task<(List<SqlServerLetters.ObjectLetterHeader> Headers, bool More, SqlWriteFeedCursor Cursor)>> read)
     {
-        if (!current()) return;
+        if (!current() || _sqlConnectionString is not { } connection || ScopedShellNonce is not { } nonce) return;
         var window = new Window { Owner = this, Title = title, Width = showObject ? 1030 : 850, Height = 470,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         WorkspaceWindowUi.ApplyChrome(window);
@@ -57,11 +57,55 @@ public partial class MainWindow
         foreach (var (columnTitle, field, width) in new[] { ("Исходящий №", "Number", 115), ("Дата", "Date", 105),
                      ("Тема", "Subject", 0), ("Кому", "Recipient", 0), ("Статус", "Status", 120) })
             grid.Columns.Add(WorkspaceWindowUi.Column(columnTitle, field, width));
+        var open = new Button { Content = "Просмотреть письмо…", IsEnabled = false };
+        WorkspaceWindowUi.StyleButton(open);
+        DockPanel.SetDock(open, Dock.Bottom);
+        panel.Children.Add(open);
         panel.Children.Add(grid);
         window.Content = panel;
         var cancellation = new CancellationTokenSource();
         var ended = false;
         var loading = false;
+        SqlWriteFeedCursor? listCursor = null;
+        void EnableOpen() => open.IsEnabled = !ended && !loading && listCursor is not null && current() &&
+            grid.SelectedItem is SqlServerLetters.ObjectLetterHeader { Key: not null };
+        grid.SelectionChanged += (_, _) => EnableOpen();
+        open.Click += async (_, _) => await OpenCard();
+        async Task OpenCard()
+        {
+            if (ended || loading || !current() || listCursor is not { } floor ||
+                grid.SelectedItem is not SqlServerLetters.ObjectLetterHeader { Key: not null } row) return;
+            loading = true;
+            EnableOpen();
+            status.Text = "Загружаю выбранное письмо…";
+            try
+            {
+                var card = await SqlServerLetters.ObjectLetterCardAsync(connection, nonce, floor, row, cancellation.Token);
+                var plain = await Task.Run(() => LettersPdf.SnapshotBodyText(card.Letter.Body), cancellation.Token);
+                if (ended) return;
+                if (!ReferenceEquals(grid.SelectedItem, row) || !current() ||
+                    !card.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                {
+                    status.Text = "Выбор или источник изменился. Откройте список заново.";
+                    return;
+                }
+                var detail = LetterEditorWindow.ViewSnapshot(card.Letter, plain);
+                detail.Owner = window;
+                status.Text = "Письма · только просмотр.";
+                detail.ShowDialog();
+            }
+            catch (OperationCanceledException) when (ended) { }
+            catch (Exception)
+            {
+                if (!ended) status.Text = "Версия письма или состав недоступны. Откройте список заново.";
+            }
+            finally
+            {
+                loading = false;
+                if (ended) cancellation.Dispose();
+                else EnableOpen();
+            }
+        }
         window.Closed += (_, _) =>
         {
             ended = true;
@@ -86,11 +130,12 @@ public partial class MainWindow
                     status.Text = "Карточка изменилась. Откройте письма заново.";
                     return;
                 }
+                listCursor = snapshot.Cursor;
                 grid.ItemsSource = snapshot.Headers;
-                status.Text = snapshot.More ? "Показаны 200 последних писем. Только просмотр списка." :
+                status.Text = snapshot.More ? "Показаны 200 последних писем. Выберите письмо для просмотра." :
                     snapshot.Headers.Count == 0
                         ? showObject ? "На доступных объектах нет писем." : "Писем нет." :
-                    $"Писем: {snapshot.Headers.Count}. Только просмотр списка.";
+                    $"Писем: {snapshot.Headers.Count}. Выберите письмо для просмотра.";
             }
             catch (OperationCanceledException) when (ended) { }
             catch (Exception ex)
@@ -105,6 +150,7 @@ public partial class MainWindow
             {
                 loading = false;
                 if (ended) cancellation.Dispose();
+                else EnableOpen();
             }
         }
         window.Loaded += Load;

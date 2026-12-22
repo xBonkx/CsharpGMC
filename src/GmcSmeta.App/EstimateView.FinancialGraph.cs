@@ -97,11 +97,11 @@ public partial class EstimateView
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
         var groupWork = ordinaryGroup || row.IsGroup && field == "work_price";
-        var purchaseIdentity = ordinaryGroup && field == "purchase_price" && OrdinaryEstimateMoneyOwner &&
-            _temporaryGroupMode == EstimateGroups.Same && ids.Count is > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers
-                and <= SqlPurchasePriceWriteCommand.MaxPositions && input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
+        var groupIdentity = ordinaryGroup && (field == "purchase_price" || field is ("price" or "work_price") && PreparedGroupMoneyReady) && OrdinaryEstimateMoneyOwner &&
+            _temporaryGroupMode == EstimateGroups.Same && ids.Count is >= 2 and <= SqlPurchasePriceWriteCommand.MaxPositions &&
+            (field == "work_price" ? document?.SmrMode == "pos" : ids.Count > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) && input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
             ReferenceEquals(cursor,_scopedIdentityCursor) ? _scopedEstimateIdentity : null;
-        SqlPurchasePriceKeyCommand.PreparedPurchase? purchase = null;
+        SqlPurchasePriceKeyCommand.PreparedEstimateGroup? groupProof = null;
         var groupDisplayedAmount = row.Source.Amount;
         decimal? groupAmount = null;
         var metadata = _doc;
@@ -142,9 +142,12 @@ public partial class EstimateView
                 if (ordinaryGroup)
                 {
                     var groupedCommand = PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true);
-                    if (purchaseIdentity is not null && groupedCommand.Adapter is SqlPurchasePriceKeyCommand group)
-                        purchase = SqlPurchasePriceKeyCommand.PreparedPurchase.From(group,purchaseIdentity,key);
-                    if (field == "price" && document is not null)
+                    if (groupIdentity is not null && groupedCommand.Adapter is SqlPurchasePriceKeyCommand group && document is not null)
+                        groupProof = field == "purchase_price" ? SqlPurchasePriceKeyCommand.PreparedEstimateGroup.From(group,groupIdentity,key) :
+                            SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(group,groupIdentity,key,document,groupDisplayedAmount,cells!.Numbers);
+                    if (groupProof is { MoneyPreview: not null })
+                        return SqlWriteExecutor.Prepare(groupProof.Command.Intent,groupProof.Command);
+                    if (field == "price" && groupProof is null && document is not null)
                         groupAmount = EstimateGroups.PreviewPreparedPriceAmount(document, ids, groupDisplayedAmount, groupedCommand.Intent.Changes);
                     return groupedCommand;
                 }
@@ -156,11 +159,11 @@ public partial class EstimateView
             _scopedWritePending = false;
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные или редактор изменились во время подготовки. Ввод сохранён для восстановления.");
-            if (purchase is not null)
+            if (groupProof is not null)
             {
-                if (!ReferenceEquals(purchaseIdentity,_scopedEstimateIdentity) || !ReferenceEquals(cursor,_scopedIdentityCursor) ||
-                    ids is not long[] members || !AcceptPreparedPurchase(row,members,input,nonce!,prepared,purchase,recovery))
-                    throw new SqlWriteDependencyException("Изменился исходный состав группы закупки. Ввод не отправлен.");
+                if (!ReferenceEquals(groupIdentity,_scopedEstimateIdentity) || !ReferenceEquals(cursor,_scopedIdentityCursor) ||
+                    ids is not long[] members || !AcceptPreparedGroupPrice(row,members,field,input,nonce!,prepared,groupProof,recovery))
+                    throw new SqlWriteDependencyException("Изменился исходный состав группы. Ввод не отправлен.");
                 return;
             }
             if (groupWork)

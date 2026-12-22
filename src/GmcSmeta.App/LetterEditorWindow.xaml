@@ -14,7 +14,7 @@
             <Button Style="{StaticResource PythonToolbarButton}" x:Name="BuildButton" Content="Собрать выдачу…" ContentTemplate="{StaticResource IconLabelDownload}" Click="Build_Click" Padding="12,7" Margin="{StaticResource LayoutAuxActionGap}"/>
             <Button Style="{StaticResource PythonToolbarButton}" x:Name="SendButton" Content="Отметить отправленным…" Click="Sent_Click" Padding="12,7" Margin="{StaticResource LayoutAuxActionGap}"/>
             <Button Style="{StaticResource PythonToolbarButton}" Content="История…" ContentTemplate="{StaticResource IconLabelHistory}" Click="History_Click" Padding="12,7" Margin="{StaticResource LayoutAuxActionGap}"/>
-            <Button Style="{StaticResource PythonToolbarButton}" Content="Закрыть" Click="Close_Click" Padding="12,7" Margin="{StaticResource LayoutAuxActionGap}"/>
+            <Button Style="{StaticResource PythonToolbarButton}" x:Name="CloseButton" Content="Закрыть" Click="Close_Click" Padding="12,7" Margin="{StaticResource LayoutAuxActionGap}"/>
         </WrapPanel>
         <TabControl x:Name="LetterTabs" Background="White" Style="{StaticResource PythonTabbedPane}">
             <TabItem Header="1. Реквизиты">
@@ -37,7 +37,7 @@
                                  TextChanged="Number_Changed"/>
                         <TextBlock Grid.Row="1" Margin="0,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap" Text="Дата (ДД.ММ.ГГГГ)"/>
                         <TextBox Grid.Row="1" Grid.Column="1" x:Name="DateBox" Margin="0,2,0,6" LostFocus="Date_LostFocus"/>
-                        <Button Style="{StaticResource PythonToolbarButton}" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Left" Content="Номер по дате" Click="AutoNumber_Click" Padding="12,6" Margin="0,0,0,8"/>
+                        <Button Style="{StaticResource PythonToolbarButton}" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Left" x:Name="NumberButton" Content="Номер по дате" Click="AutoNumber_Click" Padding="12,6" Margin="0,0,0,8"/>
                         <TextBlock Grid.Row="3" Margin="0,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap" Text="Объект / договор (для поиска)"/>
                         <Grid Grid.Row="3" Grid.Column="1">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -71,7 +71,7 @@
             </TabItem>
             <TabItem Header="2. Текст письма">
                 <DockPanel Margin="{StaticResource LayoutAuxTabPageMargin}">
-                    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                    <WrapPanel x:Name="FormattingBar" DockPanel.Dock="Top" Margin="0,0,0,4">
                         <Button Style="{StaticResource PythonToolbarButton}" FontWeight="Bold" Content="Жирный" Click="Bold_Click" Padding="12,6" Margin="{StaticResource LayoutAuxActionGap}"/>
                         <Button Style="{StaticResource PythonToolbarButton}" FontStyle="Italic" Content="Курсив" Click="Italic_Click" Padding="12,6" Margin="{StaticResource LayoutAuxActionGap}"/>
                         <Button Style="{StaticResource PythonToolbarButton}" Content="Список" Click="List_Click" Padding="12,6" Margin="{StaticResource LayoutAuxActionGap}"/>
@@ -89,7 +89,7 @@
                     <TextBlock DockPanel.Dock="Top" Margin="0,0,0,10" Foreground="{StaticResource UiMutedTextBrush}"
                                TextWrapping="Wrap" Text="Приложения выдаются отдельно. Сканы письма и подтверждения отправки хранятся в карточке."/>
                     <StackPanel DockPanel.Dock="Bottom">
-                        <WrapPanel Margin="0,6,0,3">
+                        <WrapPanel x:Name="FileCommands" Margin="0,6,0,3">
                             <ComboBox x:Name="RoleBox" MinWidth="180" MaxWidth="320" MinHeight="{StaticResource LayoutFieldMinHeight}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" SelectedIndex="0" Margin="0,0,8,6">
                                 <ComboBoxItem Content="Приложение"/>
                                 <ComboBoxItem Content="Скан письма"/>
@@ -103,7 +103,7 @@
                             <Button Style="{StaticResource PythonToolbarButton}" Content="Ниже" ContentTemplate="{StaticResource IconOnlyArrowDown}" AutomationProperties.Name="Ниже" ToolTip="Ниже" Click="FileDown_Click" Margin="{StaticResource LayoutAuxActionGap}" Width="32" MinWidth="32" Padding="4" />
                         </WrapPanel>
                         <CheckBox x:Name="CombineBox" Margin="0,4,0,10" Content="Дополнительно собрать письмо и приложения в один PDF"/>
-                        <TextBlock Text="Выпуски (двойной щелчок — открыть папку):" Margin="0,0,0,4"/>
+                        <TextBlock x:Name="ReleasesLabel" Text="Выпуски (двойной щелчок — открыть папку):" Margin="0,0,0,4"/>
                         <ListBox x:Name="ReleasesBox" Height="110" MouseDoubleClick="Releases_DoubleClick"/>
                     </StackPanel>
                     <DataGrid local:TableColumnMenu.Key="letter-files" local:TableColumnMenu.Protect="Название" x:Name="FilesGrid" AutoGenerateColumns="False" IsReadOnly="True"

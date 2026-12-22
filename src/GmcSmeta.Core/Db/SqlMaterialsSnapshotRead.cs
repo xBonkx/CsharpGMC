@@ -36,6 +36,31 @@ internal static class SqlMaterialsSnapshotRead
     private readonly record struct DocumentRow(decimal TransportAmount, decimal? TransportCost,
         string NoteJson, bool Locked, bool MarkupOwner);
 
+    // Private to one reader and one owner system. SQL emits native graph ID order,
+    // which is often already the display order within a section, even when systems interleave.
+    private sealed class DisplayBand
+    {
+        private readonly List<CostMaterialsPosition> _rows = [];
+        private readonly List<long?> _orders = [];
+        private bool _ordered = true;
+
+        internal void Add(CostMaterialsPosition position, long? order)
+        {
+            if (_ordered && _rows.Count != 0)
+            {
+                var byOrder = Nullable.Compare(_orders[^1], order);
+                _ordered = byOrder < 0 || byOrder == 0 && _rows[^1].Id <= position.Id;
+            }
+            _rows.Add(position);
+            _orders.Add(order);
+        }
+
+        // Stable fallback, including SQL NULL first and the original source order on exact ties.
+        internal List<CostMaterialsPosition> Finish() => _ordered ? _rows :
+            Enumerable.Range(0, _rows.Count).OrderBy(i => _orders[i]).ThenBy(i => _rows[i].Id)
+                .Select(i => _rows[i]).ToList();
+    }
+
     // Строка документа: транспорт и блокировка таблицы, затем предикаты владельца наценки —
     // объект не в архиве, протокол записи v2, схема 32, КП не в архиве.
     private const string DocumentSql = """
@@ -120,7 +145,8 @@ internal static class SqlMaterialsSnapshotRead
         var owner = (long)contractId;
         var document = default(DocumentRow);
         var systems = new Dictionary<long, (string Name, long? Parent, long? Order)>();
-        var positions = new List<(long? SystemOrder, long SystemId, long? Order, CostMaterialsPosition Position)>();
+        var bands = new Dictionary<long, DisplayBand>();
+        var positionCount = 0;
         static bool Flag(IDataRecord row, int i) => !row.IsDBNull(i) && SqlFlag.Read(row, i);
         static long? Order(IDataRecord row, int ordinal) => row.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(row, ordinal);
         if (r.Read())
@@ -155,8 +181,13 @@ internal static class SqlMaterialsSnapshotRead
             token.ThrowIfCancellationRequested();
             if (SqlInteger.ReadInt64(row, ContractId) != owner || Flag(row, OutOfKp)) return;
             var position = SqlServerCostSummary.ReadMaterialsPosition(row, PositionOrdinals, captureProcurementIdentity);
-            if (!systems.TryGetValue(position.SystemId, out var system)) throw new SqlLinkedFinancialGraph.IncompleteMaterialSystems();
-            positions.Add((system.Order, position.SystemId, Order(row, PositionOrder), position));
+            if (!bands.TryGetValue(position.SystemId, out var band))
+            {
+                if (!systems.ContainsKey(position.SystemId)) throw new SqlLinkedFinancialGraph.IncompleteMaterialSystems();
+                bands.Add(position.SystemId, band = new());
+            }
+            band.Add(position, Order(row, PositionOrder));
+            positionCount = checked(positionCount + 1);
             if (position.ParentId is not null || roots is null || operands is null) return;
             if (roots.Count == SqlPurchasePriceKeyCommand.MaxOwnedPositions)
             {
@@ -179,13 +210,23 @@ internal static class SqlMaterialsSnapshotRead
         CostMaterialsData BuildDisplay()
         {
             token.ThrowIfCancellationRequested();
-            var ordered = positions.OrderBy(p => p.SystemOrder).ThenBy(p => p.SystemId).ThenBy(p => p.Order).ThenBy(p => p.Position.Id)
-                .Select(p => p.Position).ToArray();
-            token.ThrowIfCancellationRequested();
             var sections = systems.OrderBy(s => s.Value.Order).ThenBy(s => s.Key)
-                .Select(s => (s.Key, s.Value.Name, s.Value.Parent.HasValue, s.Value.Parent)).ToArray();
+                .Select(s => (Id: s.Key, s.Value.Name, s.Value.Parent.HasValue, s.Value.Parent)).ToArray();
+            // The first two position sort keys are exactly the section order above. Empty
+            // sections stay in the display metadata; no foreign system enters the bands.
+            List<CostMaterialsPosition> ordered;
+            if (bands.Count == 1) ordered = bands.Values.First().Finish();
+            else
+            {
+                ordered = new(positionCount);
+                foreach (var section in sections)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (bands.TryGetValue(section.Id, out var band)) ordered.AddRange(band.Finish());
+                }
+            }
             token.ThrowIfCancellationRequested();
-            return new(sections, ordered, document.TransportAmount, document.TransportCost, document.Locked)
+            return new(sections, ordered.AsReadOnly(), document.TransportAmount, document.TransportCost, document.Locked)
                 { TransportNoteJson = document.NoteJson };
         }
         if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");

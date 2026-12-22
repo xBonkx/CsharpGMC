@@ -33,6 +33,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool IsExplicitMaterialsPriceClear =>
         materialsPriceClear && displayGroup is null && Intent.AtomicGroupId is not null;
     private readonly bool directMaterialsPrice;
+    private readonly bool preparedGroupMoney;
     private readonly SqlClipboardPriceTargets? clipboardTargets;
     internal bool RequiresOwnedClipboardPriceJournalProof => clipboardTargets is not null;
     internal bool IsDirectExistingMaterialsPrice => directMaterialsPrice && HasMaterialFactMarkupDependency;
@@ -64,20 +65,92 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     // Prepared only by the background group editor, against its immutable whole-contract identity.
     // The established direct-adapter budget is distinct from the synchronous editor budget.
-    internal sealed class PreparedPurchase
+    internal sealed class PreparedEstimateGroup
     {
-        private PreparedPurchase(SqlPurchasePriceKeyCommand command, decimal price) => (Command,Price) = (command,price);
+        private PreparedEstimateGroup(SqlPurchasePriceKeyCommand command, decimal price, SqlScopedNumericCell[] qty,
+            decimal? amount = null, EstimateDocument? money = null, SqlScopedNumericCell[]? prices = null) =>
+            (Command,Price,quantities,Amount,MoneyPreview,materialPrices) = (command,price,qty,amount,money,prices);
+        private readonly SqlScopedNumericCell[] quantities;
+        private readonly SqlScopedNumericCell[]? materialPrices;
         internal SqlPurchasePriceKeyCommand Command { get; }
         internal decimal Price { get; }
-        internal static PreparedPurchase? From(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity, string key) =>
-            command.ProvesPreparedPurchase(identity,key,out var price) ? new(command,price) : null;
+        internal decimal? Amount { get; }
+        internal EstimateDocument? MoneyPreview { get; }
+        internal bool Matches(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current) =>
+            Command.Field == SqlPositionNumericField.PurchasePrice ||
+            Command.MatchesMoneyGroupQuantities(quantities,current,SqlPurchasePriceWriteCommand.MaxPositions) &&
+            (materialPrices is null || materialPrices.Select((p,i) => Command.MatchesAmountDependency(i,p,current)).All(ok => ok));
+
+        internal bool MatchesOwner(SqlEstimateIdentityOriginal? identity,string key) =>
+            identity is not null && Command.ProvesPreparedPrice(identity,key,Command.Field,out _);
+
+        internal static PreparedEstimateGroup? From(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity, string key) =>
+            command.ProvesPreparedPrice(identity,key,SqlPositionNumericField.PurchasePrice,out var price) ? new(command,price,[]) : null;
+
+        internal static PreparedEstimateGroup? FromMoney(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity,
+            string key, EstimateDocument document, decimal displayed, IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells)
+        {
+            var field = command.Field;
+            var work = field == SqlPositionNumericField.WorkPrice;
+            if (field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) || work && document.SmrMode != "pos" ||
+                document.ContractId != identity.Owner.ContractId || document.Locked || document.MoneyFromStages || document.RoundRows is null ||
+                !command.ProvesPreparedPrice(identity,key,field,out var price) || (decimal)(double)price != price) return null;
+            var ids = command.PositionIds.ToArray();
+            var wanted = ids.ToHashSet();
+            var members = document.PositionsInOrder.Where(r => wanted.Contains(r.Id)).ToArray();
+            if (members.Length != ids.Length || members.Select(r => r.Id).Distinct().Count() != ids.Length) return null;
+            var rows = members.ToDictionary(r => (long)r.Id);
+            var qty = new SqlScopedNumericCell[ids.Length];
+            var prices = work ? new SqlScopedNumericCell[ids.Length] : null;
+            var column = SqlPositionNumericPolicy.Column(field);
+            for (var i = 0; i < ids.Length; i++)
+            {
+                var id = ids[i];
+                var root = identity.Rows[id]; var row = rows[id];
+                if (row.SystemId != root.System || row.Name != (root.Name.Value as string) || row.Unit != (root.Unit.Value as string) ||
+                    !cells.TryGetValue((id,"qty"),out var q) || !command.MatchesSaleQuantity(i,q,cells) ||
+                    q.Value.Value is not double quantity || quantity > (double)NumberText.MaxNumber ||
+                    !root.Quantity.Equals(q.Value) || row.Qty != Money.FromDouble(quantity)) return null;
+                try
+                {
+                    string[] keys = work ? ["qty","price","work_price"] : ["qty","price"];
+                    if (SqlFormulaKeyEvidence.ReadSelected(root.Formulas,keys).Values.Any(v => v.Value is not null)) return null;
+                }
+                catch (InvalidDataException) { return null; }
+                if (prices is not null)
+                {
+                    if (row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
+                        !cells.TryGetValue((id,"price"),out var sale) || sale.Field != SqlPositionNumericField.SalePrice ||
+                        !command.MatchesAmountDependency(i,sale,cells) || !Displays(sale.Value,row.Price) ||
+                        !Displays(command.Changes(i).Price.Expected,row.WorkPrice) || row.Amount != Money.Amount(row.Qty,row.Price)) return null;
+                    prices[i] = sale;
+                }
+                qty[i] = q;
+            }
+            // The group amount column is MATERIALS. A work edit changes only
+            // the member labour amounts and the contract's position-based SMR.
+            decimal? projected = work ? members.Sum(r => r.Amount) == displayed ? displayed : null :
+                EstimateGroups.PreviewPreparedPriceAmount(members,ids,displayed,command.Intent.Changes);
+            if (projected is not decimal amount) return null;
+            var literal = price.ToString(CultureInfo.InvariantCulture);
+            var money = EstimateEditPreview.TryCreate(document,ids.Select(id => new EstimateEditPreview.Edit(checked((int)id),column,literal)).ToArray());
+            if (money is null || money.PositionsInOrder.Where(r => wanted.Contains(r.Id)).Sum(r => r.Amount) != amount) return null;
+            // Bind the existing terminal journal writer only to this proven
+            // literal group. No normal edit, clipboard or formula route changes.
+            var guarded = new SqlPurchasePriceKeyCommand(command.originals,command.Intent,field,command.displayGroup,
+                command.FixtureNonce,preparedGroupMoney:true);
+            return new(guarded,price,qty,amount,money,prices);
+        }
+
+        private static bool Displays(SqlWriteValue native, decimal? displayed) => native.Value is null ? displayed is null :
+            native.Value is double value && value >= 0 && value <= (double)NumberText.MaxNumber && Money.FromDouble(value) == displayed;
     }
 
-    private bool ProvesPreparedPurchase(SqlEstimateIdentityOriginal identity, string key, out decimal price)
+    private bool ProvesPreparedPrice(SqlEstimateIdentityOriginal identity, string key, SqlPositionNumericField field, out decimal price)
     {
         price = 0m;
-        if (originals.Length <= MaxInteractivePurchaseMembers ||
-            !TryGetEstimateGroupPrice(SqlPositionNumericField.PurchasePrice, SqlPurchasePriceWriteCommand.MaxPositions, out price) ||
+        if (field != SqlPositionNumericField.WorkPrice && originals.Length <= MaxInteractivePurchaseMembers ||
+            !TryGetEstimateGroupPrice(field, SqlPurchasePriceWriteCommand.MaxPositions, out price) ||
             identity.Nonce != FixtureNonce || identity.Owner is not { Locked: false, Kind: "kp", BaseContractId: null, StageOf: null } owner ||
             owner.ContractId != originals[0].Identity.ContractId || owner.ObjectId != originals[0].Identity.ObjectId ||
             owner.ProtocolEpoch != Intent.ProtocolEpoch || !MatchesOwnedGroupComposition(identity.Group(key))) return false;
@@ -97,7 +170,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private bool TryGetEstimateGroupPrice(SqlPositionNumericField field, int limit, out decimal price)
     {
         price = 0m;
-        if (field is not (SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) || Field != field || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
+        if (!(field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice ||
+                field == SqlPositionNumericField.WorkPrice && limit == SqlPurchasePriceWriteCommand.MaxPositions) || Field != field || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
             originals.Length < 2 || originals.Length > limit || Intent.AtomicGroupId is null ||
             !RequiresInEstimate || FixtureNonce is null) return false;
         for (var i = 0; i < originals.Length; i++)
@@ -119,8 +193,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool MatchesSaleGroupQuantities(IReadOnlyList<SqlScopedNumericCell> frozen,
         IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current)
     {
-        if (Field != SqlPositionNumericField.SalePrice || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
-            originals.Length is < 2 or > MaxInteractivePurchaseMembers || frozen.Count != originals.Length) return false;
+        return Field == SqlPositionNumericField.SalePrice && MatchesMoneyGroupQuantities(frozen,current,MaxInteractivePurchaseMembers);
+    }
+
+    private bool MatchesMoneyGroupQuantities(IReadOnlyList<SqlScopedNumericCell> frozen,
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current,int limit)
+    {
+        if (Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
+            originals.Length < 2 || originals.Length > limit || frozen.Count != originals.Length) return false;
         for (var i = 0; i < frozen.Count; i++)
             if (!MatchesSaleQuantity(i,frozen[i],current)) return false;
         return true;
@@ -161,11 +241,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     internal bool TryComposeIndependentEstimateNumber(SqlPurchasePriceKeyCommand next, IReadOnlyList<SqlScopedNumericCell> groupQty,
         IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current,
-        out EstimateLeafProof proof, out decimal value, PreparedPurchase? purchase = null)
+        out EstimateLeafProof proof, out decimal value, PreparedEstimateGroup? prepared = null)
     {
         proof = null!; value = 0m;
-        if (!(purchase is null ? TryGetInteractiveEstimatePrice(SqlPositionNumericField.SalePrice,out _) &&
-                MatchesSaleGroupQuantities(groupQty,current) : ReferenceEquals(purchase.Command,this) && groupQty.Count == 0) ||
+        if (!(prepared is null ? TryGetInteractiveEstimatePrice(SqlPositionNumericField.SalePrice,out _) &&
+                MatchesSaleGroupQuantities(groupQty,current) : ReferenceEquals(prepared.Command,this) && groupQty.Count == 0 && prepared.Matches(current)) ||
             !HasIndependentEstimateIntent(next)) return false;
         var leaf = next.originals[0].Identity;
         var change = next.Changes(0);
@@ -234,8 +314,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
         SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsPriceClear = false,
         bool formulaCreationHistory = false, bool formulaCreationFromEstimateEditor = false, bool? areaClearJournalHistory = null,
-        bool directMaterialsPrice = false, SqlClipboardPriceTargets? clipboardTargets = null)
+        bool directMaterialsPrice = false, SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false)
     {
+        this.preparedGroupMoney = preparedGroupMoney;
         this.clipboardTargets = clipboardTargets;
         FixtureNonce = fixtureNonce;
         this.materialsPriceClear = materialsPriceClear;
@@ -279,7 +360,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 (formulaCreationHistory || formulaCreationFromEstimateEditor &&
                     (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice || EditsFormula(0))) ||
              directOwnedComponentFormula ||
-             ownedEstimateFormulaGroup && (formulaCreationHistory || formulaCreationFromEstimateEditor &&
+             ownedEstimateFormulaGroup && (preparedGroupMoney || formulaCreationHistory || formulaCreationFromEstimateEditor &&
                 Enumerable.Range(0, originals.Length).Any(EditsFormula)));
         // Classify only direct commands by their value transition. The inverse
         // of a normal area entry can also look like a clear, but is not ours.
@@ -901,7 +982,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var inverse = step.CreateInverse(operationId,
             FixtureNonce is not null ? FixtureKind : markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true));
         if (RequiresOwnedFormulaCreationJournalProof)
-            return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsPriceClear, formulaCreationHistory: true);
+            return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsPriceClear, formulaCreationHistory: true,preparedGroupMoney:preparedGroupMoney);
         if (Field == SqlPositionNumericField.ManualArea)
             return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsPriceClear,
                 areaClearJournalHistory: RequiresOwnedAreaClearJournalProof);
@@ -1077,6 +1158,6 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record,
             directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof,
             directAreaClearJournalProof: RequiresOwnedAreaClearJournalProof, directMaterialsPrice: directMaterialsPrice,
-            clipboardTargets: clipboardTargets, materialsPriceClear: materialsPriceClear);
+            clipboardTargets: clipboardTargets, materialsPriceClear: materialsPriceClear,preparedGroupMoney:preparedGroupMoney);
     }
 }

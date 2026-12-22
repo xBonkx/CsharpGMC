@@ -417,7 +417,8 @@ public partial class EstimateView
                 ParentExpenseReadback: expenseReadback,
                 // The exact sparse owned-only window cannot change the confirmed membership.
                 // A full fallback must resolve the key against every visible and hidden root.
-                EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document)) &&
+                EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document) &&
+                        (purchasePair.Projection?.Prepared?.MatchesOwner(identityCells,purchasePair.Key) ?? true)) &&
                     (purchasePair.Projection is null || purchasePair.Projection.Matches(cells) && purchasePair.Projection.MatchesDisplay(document))
                     ? purchasePair.Operation : null,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
@@ -966,7 +967,7 @@ public partial class EstimateView
     {
         var queue = _scopedQueue;
         _scopedQueue = null;
-        _clearPreparedPurchasePreview?.Invoke();
+        _clearPreparedGroupPricePreview?.Invoke();
         _scopedCellBurst = null;
         if (queue is not null) _ = queue.SealScopedAndDrainAsync();
     }

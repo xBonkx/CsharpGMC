@@ -22,7 +22,7 @@ public static partial class SqlServerDatabase
     };
 
     internal static void ExpandOwnAreaBySystemInTransaction(SqlConnection conn, SqlTransaction tx,
-        SqlAreaBySystemCommand.Original original, IReadOnlyList<long> summaries, IReadOnlyList<int> affectedGroups, bool clearMode)
+        SqlAreaBySystemCommand.Original original, IReadOnlyList<long> summaries, IReadOnlyList<int> affectedGroups, bool clearMode, long? removeOwnedSystem=null)
     {
         var originals = original.Image.Snapshot.Rows("positions").ToDictionary(r => SqlInteger.RequireInt64(r["id"]));
         var count = 0;
@@ -38,6 +38,22 @@ public static partial class SqlServerDatabase
             }
             DeleteAreaSummary(conn, tx, summary, requireOwnedUnreferenced: true);
         }
+        if (removeOwnedSystem is long system)
+        {
+            if (!clearMode || original.NewWholeSystemOrder is not int order)
+                throw new DBConcurrencyException("Не подтверждена полная отмена служебного раздела м².");
+            RequireAreaTargetEdges(conn,tx,system,empty:true);
+            using var cleanup=new SqlCommand(AreaExpandCleanupSql+"""
+                 AND [order]=@order AND parent_id IS NULL AND stage_sys_src IS NULL AND smr_amount IS NULL
+                 AND DATALENGTH(heading)=0 AND DATALENGTH(source_num)=0
+                 AND name COLLATE Latin1_General_100_BIN2=@name AND DATALENGTH(name)=DATALENGTH(@name)
+                """,conn,tx);
+            cleanup.Parameters.Add("@system",SqlDbType.BigInt).Value=system;
+            cleanup.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
+            cleanup.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=Area.AllSystems;
+            cleanup.Parameters.Add("@order",SqlDbType.Int).Value=order;
+            if (SqlDmlCount.Execute(cleanup)!=1) throw new DBConcurrencyException("Служебный раздел м² изменился.");
+        }
         // Restore the exact native home and order; never renumber or erase a
         // section which already existed before the current collapse.
         // An untouched sibling still needs the original m² mode.
@@ -45,6 +61,37 @@ public static partial class SqlServerDatabase
             throw new DBConcurrencyException("Режим м² изменился во время собственной отмены.");
         AreaLog(conn, tx, original.Identity.ContractId, original.Identity.ObjectId,
             $"{original.Title}: м² развёрнуто обратно — {count} строк");
+    }
+
+    // The full КП image excludes incoming links from other documents. The same
+    // reviewed system-schema prerequisite as system-copy Undo covers these seek ranges.
+    internal static void RequireAreaTargetEdges(SqlConnection conn, SqlTransaction tx, long id, bool empty,
+        IReadOnlyList<long>? removedSummaries = null, CancellationToken token = default)
+    {
+        var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (ROWLOCK,HOLDLOCK,FORCESEEK)";
+        var probes = new List<string>
+        {
+            "EXISTS(SELECT 1 FROM dbo.systems"+hint+" WHERE parent_id=@id)",
+            "EXISTS(SELECT 1 FROM dbo.systems"+hint+" WHERE stage_sys_src=@id)"
+        };
+        if (empty) probes.Add("EXISTS(SELECT 1 FROM dbo.positions"+hint+" WHERE system_id=@id)");
+        if (removedSummaries is not null)
+        {
+            probes.Add("EXISTS(SELECT 1 FROM dbo.systems"+hint+" WHERE id=@id)");
+            var incoming = SqlKpCopyUndoSql.Incoming.Where(e => e.Target == SqlKpCopyUndoSql.Side.Position)
+                .Select(e => (e.Table,e.Column)).Append(("positions","id"));
+            foreach (var (table,column) in incoming)
+                probes.Add("EXISTS(SELECT 1 FROM OPENJSON(@removed) WITH(id bigint '$') src JOIN dbo."+table+
+                    " d"+hint+" ON d.["+column+"]=src.id)");
+        }
+        using var cmd = new SqlCommand("SELECT CONVERT(bit,CASE WHEN "+string.Join(" OR ",probes)+
+            " THEN 0 ELSE 1 END);",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+        if (removedSummaries is not null)
+            cmd.Parameters.Add("@removed",SqlDbType.NVarChar,-1).Value=System.Text.Json.JsonSerializer.Serialize(removedSummaries);
+        using var cancel = SqlReadCancellation.Register(cmd,token);
+        if (!SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token)))
+            throw new SqlWriteDependencyException("Служебный раздел м² занят или изменился.");
     }
 
     // Recreating a selected group can append it after its untouched siblings.

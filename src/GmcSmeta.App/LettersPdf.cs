@@ -2,6 +2,7 @@ using System.IO;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Media;
@@ -28,16 +29,43 @@ public static class LettersPdf
             new TextRange(document.ContentStart, document.ContentEnd).Load(memory, DataFormats.Xaml);
         }
         else
-        {
-            // Python writes Qt HTML. This fallback is deliberately non-executable and preserves
-            // readable text. Exact legacy Qt HTML styling needs a separate importer.
-            var value = Regex.Replace(body ?? "", @"(?i)<br\s*/?>|</p\s*>|</li\s*>", "\n");
-            value = Regex.Replace(value, "<[^>]+>", "");
-            value = WebUtility.HtmlDecode(value);
-            foreach (var line in value.Replace("\r", "").Split('\n'))
+            foreach (var line in ImportedBodyText(body).Replace("\r", "").Split('\n'))
                 document.Blocks.Add(new Paragraph(new Run(line)) { Margin = new Thickness(0, 2, 0, 5) });
-        }
         return document;
+    }
+
+    private static string ImportedBodyText(string body)
+    {
+        // Python writes Qt HTML. Keep text only; do not activate markup or links.
+        var value = Regex.Replace(body ?? "", @"(?i)<br\s*/?>|</p\s*>|</li\s*>", "\n", RegexOptions.NonBacktracking);
+        return WebUtility.HtmlDecode(Regex.Replace(value, "<[^>]+>", "", RegexOptions.NonBacktracking));
+    }
+
+    internal static FlowDocument PlainBody(string text)
+    {
+        var document = new FlowDocument();
+        document.Blocks.Add(new Paragraph(new Run(text)) { Margin = new Thickness(0, 2, 0, 5) });
+        return document;
+    }
+
+    // Display saved SQL text without loading external resources or instantiating stored XAML.
+    internal static string SnapshotBodyText(string body)
+    {
+        if (!body.StartsWith("xaml:", StringComparison.Ordinal)) return ImportedBodyText(body);
+        using var stream = new MemoryStream(Convert.FromBase64String(body[5..]));
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings
+            { XmlResolver = null, DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 1_000_000 });
+        var text = new StringBuilder();
+        while (reader.Read())
+        {
+            if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace)
+                text.Append(reader.Value);
+            else if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "Run")
+                text.Append(reader.GetAttribute("Text"));
+            else if ((reader.NodeType == XmlNodeType.Element && reader.LocalName == "LineBreak") ||
+                (reader.NodeType == XmlNodeType.EndElement && reader.LocalName == "Paragraph")) text.AppendLine();
+        }
+        return text.ToString();
     }
 
     public static string SaveBody(FlowDocument body)

@@ -56,13 +56,13 @@ public partial class EstimateView
     }
 
     private sealed record GroupPriceProjection(decimal Price, decimal Amount, SqlPurchasePriceKeyCommand Command,
-        SqlScopedNumericCell[] Quantities, string SmrMode, bool? RoundRows, SqlPurchasePriceKeyCommand.PreparedPurchase? Purchase = null)
+        SqlScopedNumericCell[] Quantities, string SmrMode, bool? RoundRows, SqlPurchasePriceKeyCommand.PreparedEstimateGroup? Prepared = null)
     {
         internal ImmutableStack<SqlPurchasePriceKeyCommand.EstimateLeafProof> Following { get; init; } =
             ImmutableStack<SqlPurchasePriceKeyCommand.EstimateLeafProof>.Empty;
-        internal bool Matches(ScopedCells? cells) => cells is not null && (Purchase is not null || Command.MatchesSaleGroupQuantities(Quantities,cells.Numbers)) &&
+        internal bool Matches(ScopedCells? cells) => cells is not null && (Prepared?.Matches(cells.Numbers) ?? Command.MatchesSaleGroupQuantities(Quantities,cells.Numbers)) &&
             Following.All(leaf => leaf.Matches(cells.Numbers));
-        internal bool MatchesDisplay(EstimateDocument document) => Following.IsEmpty ||
+        internal bool MatchesDisplay(EstimateDocument document) => Following.IsEmpty && Prepared?.MoneyPreview is null ||
             document.SmrMode == SmrMode && document.RoundRows == RoundRows && !document.Locked && !document.MoneyFromStages;
     }
 
@@ -163,8 +163,9 @@ public partial class EstimateView
             materialNoteReadback = own.OperationId;
             return basis.Cells with { AdditionalText = Overlay(basis.Cells.AdditionalText, exact.AdditionalText) };
         }
-        var fields = sale is null || sale.Purchase is not null && sale.Following.IsEmpty
+        var fields = sale is null || sale.Command.Field == SqlPositionNumericField.PurchasePrice && sale.Following.IsEmpty
             ? (SqlPositionFeedFields)0 : SqlPositionFeedFields.Quantity;
+        if (sale?.Prepared?.Command.Field == SqlPositionNumericField.WorkPrice) fields |= SqlPositionFeedFields.SalePrice;
         var plainAreaIds = sale?.Following.Where(leaf => leaf.Field == SqlPositionNumericField.Quantity).Select(leaf => leaf.Id).ToHashSet();
         if (plainAreaIds is { Count: > 0 }) fields |= SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkPrice;
         else plainAreaIds = null;
@@ -356,22 +357,23 @@ public partial class EstimateView
             () => BeginScopedPricePreview(row, field, input, preparedPrice: price, groupAmount: sale?.Amount));
     }
 
-    private bool AcceptPreparedPurchase(EditableEstimateRow row, long[] ids, string input, string nonce,
-        SqlWritePreparedCommand prepared, SqlPurchasePriceKeyCommand.PreparedPurchase purchase,
+    private bool AcceptPreparedGroupPrice(EditableEstimateRow row, long[] ids, string field, string input, string nonce,
+        SqlWritePreparedCommand prepared, SqlPurchasePriceKeyCommand.PreparedEstimateGroup witness,
         CellEditRecoveryLedger.Attempt recovery)
     {
         if (_scopedCellBurst is not null || _scopedWritePending || _estimate is not { } document ||
             _scopedCursor is not { IsPartial: false } cursor || !ScopedEstimateReady(document) || _scopedUnresolved is not null ||
             !OrdinaryEstimateMoneyOwner || _temporaryGroupMode != EstimateGroups.Same || !EstimateTablePanel.IsVisible ||
             _visibleEstimateMode != "estimate" || !EstimateGrid.Items.Contains(row) || !row.GroupMemberIds.SequenceEqual(ids) ||
-            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true || !ReferenceEquals(prepared.Adapter,purchase.Command) ||
+            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true || !ReferenceEquals(prepared.Adapter,witness.Command) ||
+            SqlPositionNumericPolicy.Column(witness.Command.Field) != field || witness.MoneyPreview is not null && !PreparedGroupMoneyReady ||
             !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch))
             return false;
-        var projection = new GroupPriceProjection(purchase.Price,row.Source.Amount,purchase.Command,[],document.SmrMode,document.RoundRows,purchase);
+        var projection = new GroupPriceProjection(witness.Price,witness.Amount ?? row.Source.Amount,witness.Command,[],document.SmrMode,document.RoundRows,witness);
         var burst = new ScopedCellBurst(document,cursor,nonce,_sqlConnectionString,null)
             { PurchasePair = new(prepared.Intent.OperationId,row.GroupKey,ids,projection) };
-        return EnqueueScopedBurstInput(burst,ids[0],"purchase_price",input,row.Source.Name,prepared,
-            () => BeginPreparedPurchasePreview(row,burst,purchase.Price), preparedRecovery: recovery);
+        return EnqueueScopedBurstInput(burst,ids[0],field,input,row.Source.Name,prepared,
+            () => BeginPreparedGroupPricePreview(row,burst,field,witness), preparedRecovery: recovery);
     }
 
     // Before opening the next editor only its frozen source is known. Before
@@ -422,7 +424,7 @@ public partial class EstimateView
                 if (pair.Projection is null) independent = first.AllowsIndependentEstimateNumber(next);
                 else if (pair.Projection is { } sale && ReferenceEquals(sale.Command,first) &&
                     _scopedGroupPricePreview is { } held && EstimateGrid.Items.Contains(held) && _scopedCells is { } cells &&
-                    first.TryComposeIndependentEstimateNumber(next,sale.Quantities,cells.Numbers,out var proof,out var value,sale.Purchase))
+                    first.TryComposeIndependentEstimateNumber(next,sale.Quantities,cells.Numbers,out var proof,out var value,sale.Prepared))
                 {
                     independent = true;
                     composed = pair with { Projection = sale with { Following = sale.Following.Push(proof) } };
@@ -484,7 +486,7 @@ public partial class EstimateView
                         { IsGroup: false, IsVirtual: false, IsSub: false, IsAreaSummary: false, OutOfKp: false } &&
                      prepared.Adapter is SqlPurchasePriceKeyCommand && field is ("qty" or "price" or "work_price"));
                 if (burst.CanProjectEstimateMoney && groupPrice && pair!.Projection is { } sale)
-                    TrackGroupMoneyEdit(pair.Members, field, sale.Price.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    TrackGroupMoneyEdit(pair.Members, field, sale.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),sale.Prepared?.MoneyPreview);
                 else if (burst.CanProjectEstimateMoney)
                     TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input);
                 else InvalidateScopedBurstMoney(burst);
@@ -512,7 +514,7 @@ public partial class EstimateView
     private void InvalidateScopedBurstMoney(ScopedCellBurst burst)
     {
         InvalidateMaterialsComponentBurstMoney(burst);
-        if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedPurchasePreview?.Invoke();
+        if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedGroupPricePreview?.Invoke();
         if (burst.CostTabOwner is null && ReferenceEquals(burst.Document, _estimate) && !_detached &&
             _visibleEstimateMode == "estimate" && _cellMoneyPreviewActive && !_cellMoneyUnknown)
             InvalidateCellMoneyPreview();

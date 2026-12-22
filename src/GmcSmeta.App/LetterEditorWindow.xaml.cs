@@ -16,14 +16,16 @@ namespace GmcSmeta.App;
 
 public partial class LetterEditorWindow : Window
 {
-    private readonly LettersArchive _archive;
+    private readonly LettersArchive? _legacyArchive;
+    private LettersArchive _archive => _legacyArchive ?? throw new InvalidOperationException("Доступен только просмотр.");
+    private bool SnapshotOnly => _legacyArchive is null;
     private readonly string _connectionString;
     private readonly LetterDocument _letter;
     private bool _loading;
     private bool _commitUncertain, _busy, _closed, _closeApproved, _revisionConflict;
     private long _numberRequest;
     private LetterSaveAttempt? _pendingSaveAttempt;
-    private bool LegacyAdmissionCurrent => !_closed && MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString);
+    private bool LegacyAdmissionCurrent => !SnapshotOnly && !_closed && MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString);
     private void RequireLegacyAdmission()
     {
         if (!LegacyAdmissionCurrent)
@@ -43,12 +45,29 @@ public partial class LetterEditorWindow : Window
     }
 
     public LetterEditorWindow(LettersArchive archive, LetterDocument letter, string connectionString)
+        : this(archive, letter, connectionString, null) { }
+
+    internal static LetterEditorWindow ViewSnapshot(LetterDocument letter, string plainBody) => new(null, letter, "", plainBody);
+
+    private LetterEditorWindow(LettersArchive? archive, LetterDocument letter, string connectionString, string? plainBody)
     {
-        InitializeComponent();
-        _archive = archive;
+        _legacyArchive = archive;
         _letter = letter;
+        _loading = true;
+        InitializeComponent();
         _connectionString = connectionString;
-        LoadLetter();
+        LoadLetter(plainBody);
+        if (SnapshotOnly)
+        {
+            foreach (UIElement action in EditorActions.Children)
+                if (action != CloseButton) action.Visibility = Visibility.Collapsed;
+            NumberButton.Visibility = FormattingBar.Visibility = CompanyButton.Visibility = ObjectButton.Visibility =
+                FileCommands.Visibility = CombineBox.Visibility = Visibility.Collapsed;
+            ReleasesLabel.Text = "Зарегистрированные выпуски:";
+            Title += " · просмотр";
+            StatusText.Text = $"Сохранённая версия {letter.Revision} · только просмотр. " +
+                (letter.Sent is { } sent ? $"Отправлено {sent.Date} · {sent.Channel} · {sent.Destination}" : "Черновик.");
+        }
         Closed += (_, _) => { _closed = true; _numberRequest++; };
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _busy);
         PreviewKeyDown += async (_, args) =>
@@ -59,7 +78,7 @@ public partial class LetterEditorWindow : Window
         };
     }
 
-    private void LoadLetter()
+    private void LoadLetter(string? plainBody = null)
     {
         _loading = true;
         try
@@ -74,12 +93,12 @@ public partial class LetterEditorWindow : Window
             GreetingBox.Text = _letter.Greeting;
             SignerBox.Text = _letter.Signer;
             ScanMode.IsChecked = _letter.UseScan;
-            BodyBox.Document = LettersPdf.ReadBody(_letter.Body);
+            BodyBox.Document = SnapshotOnly ? LettersPdf.PlainBody(plainBody ?? "") : LettersPdf.ReadBody(_letter.Body);
             ContextNote.Text = _letter.ContractId is not null ? "Привязка: " + _letter.ContractLabel : "";
             StatusText.Text = _letter.Sent is { } s
                 ? $"Отправлено {s.Date} · {s.Channel} · {s.Destination}"
                 : "Черновик · отправка учитывается вручную, программа ничего не отправляет";
-            var sent = _letter.Sent is not null;
+            var sent = SnapshotOnly || _letter.Sent is not null;
             foreach (var box in new[] { NumberBox, DateBox, ObjectBox, SubjectBox,
                          SenderBox, RecipientBox, GreetingBox, SignerBox })
                 box.IsReadOnly = sent;
@@ -152,18 +171,18 @@ public partial class LetterEditorWindow : Window
 
     private void Number_Changed(object sender, TextChangedEventArgs e)
     {
-        if (!_loading && _letter.Sent is null) { _numberRequest++; _letter.NumberAuto = false; }
+        if (!SnapshotOnly && !_loading && _letter.Sent is null) { _numberRequest++; _letter.NumberAuto = false; }
     }
 
     private void Date_LostFocus(object sender, RoutedEventArgs e)
     {
-        if (_loading || _busy || _closed || _letter.Sent is not null || !_letter.NumberAuto || _letter.Date == DateBox.Text.Trim()) return;
+        if (SnapshotOnly || _loading || _busy || _closed || _letter.Sent is not null || !_letter.NumberAuto || _letter.Date == DateBox.Text.Trim()) return;
         AutoNumber_Click(sender, e);
     }
 
     private async void AutoNumber_Click(object sender, RoutedEventArgs e)
     {
-        if (_loading || _busy || _closed || _letter.Sent is not null || _commitUncertain || _revisionConflict) return;
+        if (SnapshotOnly || _loading || _busy || _closed || _letter.Sent is not null || _commitUncertain || _revisionConflict) return;
         var date = DateBox.Text.Trim();
         var id = _letter.Id;
         var request = ++_numberRequest;
@@ -555,7 +574,7 @@ public partial class LetterEditorWindow : Window
     private async void Editor_Closing(object? sender, CancelEventArgs e)
     {
         if (_busy) { e.Cancel = true; return; }
-        if (_closeApproved) return;
+        if (SnapshotOnly || _closeApproved) return;
         e.Cancel = true;
         if (_commitUncertain || _revisionConflict || !LegacyAdmissionCurrent)
         {
@@ -574,7 +593,7 @@ public partial class LetterEditorWindow : Window
 
     private async Task RunAsync(Func<Task> action, bool allowReadOnly = false)
     {
-        if (_busy || _closed) return;
+        if (SnapshotOnly || _busy || _closed) return;
         if (!allowReadOnly && (_commitUncertain || _revisionConflict || !LegacyAdmissionCurrent))
         {
             MessageBox.Show(this, "Запись заблокирована. Откройте письмо заново после проверки истории.", "Письмо");

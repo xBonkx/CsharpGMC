@@ -161,6 +161,50 @@ public sealed class SqlMaterialsSnapshotReadTests
         Assert.All(data.Positions.Where(p => p.Id != 101), p => Assert.Null(p.NativeProcurementId));
     }
 
+    [Theory]
+    [InlineData(false)] // one non-empty, already ordered band: no sort or flattening
+    [InlineData(true)]  // interleaved bands: only section 11 needs the stable fallback
+    public void OpeningBandsMatchTheFullLegacySortIncludingNullsAndTies(bool mixed)
+    {
+        var positions = Enumerable.Range(1, 513).Select(i =>
+        {
+            var system = mixed && i % 2 == 0 ? 11 : 10;
+            var ordinal = mixed ? (i + 1) / 2 : i;
+            long? order = system == 10 ? (ordinal <= 3 ? null : ordinal / 5 - 8)
+                : ordinal % 19 == 0 ? null : 7 - ordinal % 11;
+            return new Pos(i, system, system == 10 ? 2 : 1, order,
+                i % 13 == 0 ? 1L : null, "П" + i, "шт", i, 17,
+                ProcurementId: i % 5 == 0 ? i + 700L : null, Fact: i % 5 == 0 ? i : null);
+        }).Concat(new Pos[] { new(600, 11, 1, null, null, "Вне КП", "шт", 1, 10, OutOfKp: true),
+            new(601, 20, 1, null, null, "Этап", "шт", 1, 10, Contract: StageContract) }).ToArray();
+
+        var expectedOrder = positions.Where(p => p.Contract == Owner && !p.OutOfKp)
+            .OrderBy(p => p.SystemOrder).ThenBy(p => p.SystemId).ThenBy(p => p.Order).ThenBy(p => p.Id);
+        using var legacy = ScriptedReader.Of(("id,system_id,parent_id,name,unit,qty,price,purchase_price,cost_price,supplier,cost_color,cost_note,extra_json,procurement_id"
+            .Split(','), expectedOrder.Select(LegacyPosition).ToArray()));
+        var expected = new List<CostMaterialsPosition>();
+        var ordinals = new SqlServerCostSummary.MaterialsPositionOrdinals(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+        while (legacy.Read()) expected.Add(SqlServerCostSummary.ReadMaterialsPosition(legacy, ordinals, true));
+
+        using var reader = Batch(positions, Document());
+        CostMaterialsData? opening = null;
+        var result = SqlMaterialsSnapshotRead.Read(reader, (int)Owner, true, default, display =>
+        {
+            Assert.Equal("epoch", reader.GetName(0)); // production positions-ready boundary
+            Assert.Equal(expected, display.Positions);
+            Assert.Equal(new long[] { 11, 10 }, display.Systems.Select(s => s.Id));
+            opening = display;
+        });
+        Assert.Same(opening, result.Data);
+        Assert.Throws<NotSupportedException>(() => ((IList<CostMaterialsPosition>)result.Data.Positions).Clear());
+        Assert.NotNull(result.Markup);
+        var plain = SqlLinkedFinancialGraph.Read(Owner, Graph(positions, [Owner, StageContract]), null);
+        Assert.NotNull(plain);
+        Assert.NotNull(result.Graph);
+        Assert.True(SqlLinkedFinancialGraph.Same(plain, result.Graph));
+        Assert.Equal(plain.Cells.Keys.ToArray(), result.Graph.Cells.Keys.ToArray());
+    }
+
     [Fact]
     public void ProcurementIdentityIsCapturedOnlyOnRequest()
     {

@@ -22,7 +22,8 @@ public partial class ActsEditorView
         SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled,bool ExtraDeletionEnabled,bool ExtraEditEnabled,
         SqlActChargeOriginal? ExtraEditHeader,string? DeletionUnavailable,bool HasStoredFormula,
         SqlActQuantityCommand.Original? ExtraDeleteOnlyGraph,
-        (long PositionId,SqlActChargeOriginal Header)? SpecialEmptyDelete);
+        (long PositionId,SqlActChargeOriginal Header)? SpecialEmptyDelete,
+        SqlActExtraCommand.Original? ManualEmptyDelete = null);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -210,19 +211,26 @@ public partial class ActsEditorView
             bool CurrentTarget()=>current() && (special is null ? ScopedExtraRowAvailable(row) :
                 CanDeleteSavedEmptyExtra(row) && ReferenceEquals(SpecialEmptyDeleteHeader(row.PositionId),special));
             if(!CurrentTarget() || _sheet is not { } sheet) return;
-            var basis=special is null ? await ReadScopedExtraAsync(target,sheet,row.SystemId,row.PositionId) :
+            var manual=_scopedInputs?.ManualEmptyDelete;
+            if(manual is not null && (manual.LinkedDeletionTarget!=row.PositionId || !ReferenceEquals(manual.Header,special)))
+                manual=null;
+            var basis=manual ?? (special is null ? await ReadScopedExtraAsync(target,sheet,row.SystemId,row.PositionId) :
                 await SqlActExtraCommand.CaptureForSheetAsync(target.ConnectionString,target.ScopedNonce!,
                     target.ContractId,target.ActId,row.SystemId,sheet,target.ScopedCursor!.ProtocolEpoch,
-                    linkedDeletionTarget:row.PositionId,captureSpecialEmptyHeader:true);
+                    linkedDeletionTarget:row.PositionId,captureSpecialEmptyHeader:true));
             if(!CurrentTarget() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet)) return;
-            if(special is not null)
+            if(_scopedActAgreementId is long agreement && basis.Header.Identity.AgreementId!=agreement)
+                throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
+            if(special is not null && manual is null)
             {
                 if(!SqlActExtraCommand.SameSpecialEmptyHeader(special,basis.Header))
                     throw new SqlWriteDependencyException("Изменились реквизиты или суммы особой формы. Обновите КС-2.");
                 SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,basis);
             }
-            var command=SqlActExtraCommand.Delete(target.ScopedNonce!,basis,row.PositionId,Guid.NewGuid(),_scopedSession);
-            var warning=basis.Lines.Any(line=>line.PositionId==row.PositionId && line.Qty==0d)
+            var id=row.PositionId;
+            var command=await Task.Run(()=>SqlActExtraCommand.Delete(target.ScopedNonce!,basis,id,Guid.NewGuid(),_scopedSession));
+            if(!CurrentTarget() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet)) return;
+            var warning=manual is not null || basis.Lines.Any(line=>line.PositionId==id && line.Qty==0d)
                 ? "\n\nУдаление нельзя отменить." : "";
             if(!Confirm("Удаление доппозиции","Удалить из КС-2 позицию «"+row.Name+"»?"+warning)) return;
             if(!CurrentTarget() || !GridEditInteraction.TryCommitEditor(ActGrid) || !CurrentTarget()) return;
@@ -430,9 +438,33 @@ public partial class ActsEditorView
             }
             catch(SqlWriteDependencyException)
             { extras=extraDeletion=false; /* unsupported financial owner stays read-only */ }
+        // A stored manual payable must not enable ordinary Add/Delete or
+        // infer safety from a formatted zero. Capture this one private row,
+        // its dependencies and every native act line BEFORE enabling Delete.
+        SqlActExtraCommand.Original? manualEmpty=null;
+        if(extraAdapter && details is { Signed:false,ContractLocked:false,ManualTotalCents:>=0,SmrBySystem:false,SmrMode:"sum",
+                DiscountOverride:true,DiscountPercent:0m } && details.Id==actId && details.ContractId==contractId &&
+            extraGrossAdjustment==0 && string.IsNullOrEmpty(details.SectionAmountsJson) && !hasFormula &&
+            sheet.Positions.Where(IsSavedEmptyExtra).Take(2).ToArray() is [var zero] &&
+            sheet.Positions.Any(p=>p.SystemId==zero.SystemId && !p.OutOfKp && p.LineId>0 && p.LineQty>0m && p.LinePrice>0m))
+            try
+            {
+                var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,zero.SystemId,token,
+                    linkedDeletionTarget:zero.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true);
+                if(native.Header.Identity.Form==sheet.Form && native.Header.Identity.ActNumber==details.Number &&
+                    native.Header.Identity.ManualTotalCents==details.ManualTotalCents &&
+                    SqlActExtraCommand.CanDeleteSavedManualEmpty(native,zero.PositionId))
+                {
+                    SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,native);
+                    manualEmpty=native;
+                    specialEmptyDelete=(zero.PositionId,native.Header);
+                }
+            }
+            catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
+            { /* an unproven optional deletion never blocks viewing the act */ }
         return new(charges,quantities,quantityAdapter ? graph : null,fullRest,signature,deletion,properties,adjustment,
             extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader,deletionUnavailable,hasFormula,
-            !quantityAdapter && extraDeletion ? graph : null,specialEmptyDelete);
+            !quantityAdapter && extraDeletion ? graph : null,specialEmptyDelete,manualEmpty);
     }
 
     private string ScopedDeleteUnavailableReason()

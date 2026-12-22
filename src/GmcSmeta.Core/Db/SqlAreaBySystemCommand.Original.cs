@@ -17,7 +17,9 @@ internal sealed partial class SqlAreaBySystemCommand
         internal IReadOnlyList<AreaCollapsePlan.Group> Groups { get; }
         internal bool RectangularOnly { get; }
         internal long? ExistingWholeSystemId { get; }
-        internal string Mode => Area.CollapseMode(whole: ExistingWholeSystemId.HasValue, rectangularOnly: RectangularOnly);
+        internal int? NewWholeSystemOrder { get; }
+        internal bool Whole => ExistingWholeSystemId.HasValue || NewWholeSystemOrder.HasValue;
+        internal string Mode => Area.CollapseMode(whole: Whole, rectangularOnly: RectangularOnly);
         internal Original? RectangularVariant { get; }
         internal Original? WholeVariant { get; }
         internal Original? WholeRectangularVariant { get; }
@@ -27,10 +29,23 @@ internal sealed partial class SqlAreaBySystemCommand
             if (tx.IsolationLevel != IsolationLevel.Snapshot)
                 throw new InvalidOperationException("Свёртка м² использует точный снимок показанного КП.");
             var inspected = ReadOwned(conn, tx, contractId, token);
-            return new Original(inspected.Identity, inspected.Image);
+            return ForDisplay(conn,tx,inspected,token);
         }
 
-        internal Original(SqlSectionIdentity identity, CellWriteBaseline image)
+        internal static Original ForDisplay(SqlConnection conn,SqlTransaction tx,Inspection inspected,CancellationToken token) =>
+            new(inspected.Identity, inspected.Image, () =>
+            {
+                if (!SupportsWholeCreation(conn,tx,token)) return false;
+                // The native find uses the database collation (including trailing
+                // spaces). Never claim a similarly named pre-existing section.
+                using var find = new SqlCommand("SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@contract AND name=@name) THEN 0 ELSE 1 END)",conn,tx);
+                find.Parameters.Add("@contract",SqlDbType.BigInt).Value=inspected.Identity.ContractId;
+                find.Parameters.Add("@name",SqlDbType.NVarChar,255).Value=Area.AllSystems;
+                using var cancel = SqlReadCancellation.Register(find,token);
+                return SqlFlag.Require(SqlReadCancellation.Scalar(find,token));
+            });
+
+        internal Original(SqlSectionIdentity identity, CellWriteBaseline image,Func<bool>? allowsNewWholeSystem=null)
         {
             var doc = image.Snapshot.Rows("contract").Single();
             if (identity.Kind != "kp" || identity.StageOf is not null || identity.AgreementId is not null ||
@@ -72,17 +87,31 @@ internal sealed partial class SqlAreaBySystemCommand
             if (rectangular.Count != 0)
                 RectangularVariant = new(Identity, Image, rectangular, rectangularOnly: true);
 
-            // Never infer ownership from a display title alone. Accept exactly one
-            // native, root section already belonging to this KP. Undo must leave it.
+            // An existing target stays in place on Undo. When there is no target,
+            // admit creation only with a proven native shape and a protected ID.
             var targets = systems.Values.Where(row => Equals(row["name"], Area.AllSystems)).Take(2).ToArray();
-            if (targets is not [var target] ||
-                !target.TryGetValue("contract_id", out var owner) || owner is null ||
-                SqlInteger.RequireInt64(owner) != Identity.ContractId ||
-                !target.TryGetValue("parent_id", out var parent) || parent is not null ||
-                !target.TryGetValue("stage_sys_src", out var stage) || stage is not null ||
-                SqlInteger.RequireInt64(target["id"]) is not (> 0 and <= int.MaxValue)) return;
-
-            var destination = SqlInteger.RequireInt64(target["id"]);
+            long? destination = null;
+            int? newOrder = null;
+            if (targets.Length == 0)
+            {
+                if (systems.Count==0 || systems.Count>=AreaCollapsePlan.MaxPositions ||
+                    systems.Values.Any(row=>!HasNativeSectionShape(row,identity.ContractId)) ||
+                    allowsNewWholeSystem?.Invoke()!=true) return;
+                var highest=systems.Values.Max(row=>(int)row["order"]!);
+                if (highest==int.MaxValue) return;
+                newOrder=highest+1;
+            }
+            else
+            {
+                if (targets.Length != 1) return;
+                var target = targets[0];
+                if (!target.TryGetValue("contract_id", out var owner) || owner is null ||
+                    SqlInteger.RequireInt64(owner) != Identity.ContractId ||
+                    !target.TryGetValue("parent_id", out var parent) || parent is not null ||
+                    !target.TryGetValue("stage_sys_src", out var stage) || stage is not null ||
+                    SqlInteger.RequireInt64(target["id"]) is not (> 0 and <= int.MaxValue)) return;
+                destination = SqlInteger.RequireInt64(target["id"]);
+            }
             WholeVariant = Whole(false);
             WholeRectangularVariant = Whole(true);
 
@@ -90,18 +119,44 @@ internal sealed partial class SqlAreaBySystemCommand
             {
                 var groups = AreaCollapsePlan.Build(roots, whole: true, rectangularOnly).Groups;
                 return groups.Count == 0 ? null :
-                    new(Identity, Image, Array.AsReadOnly(groups.ToArray()), rectangularOnly, destination);
+                    new(Identity, Image, Array.AsReadOnly(groups.ToArray()), rectangularOnly, destination, newOrder);
             }
         }
 
         private Original(SqlSectionIdentity identity, CellWriteBaseline image, IReadOnlyList<AreaCollapsePlan.Group> groups,
-            bool rectangularOnly, long? existingWholeSystemId = null)
+            bool rectangularOnly, long? existingWholeSystemId = null, int? newWholeSystemOrder = null)
         {
             Identity = identity;
             Image = image;
             Groups = groups;
             RectangularOnly = rectangularOnly;
             ExistingWholeSystemId = existingWholeSystemId;
+            NewWholeSystemOrder = newWholeSystemOrder;
+        }
+
+        // A newly appended native section must have a fully predictable nine-column
+        // image. Unknown columns/defaults remain on the existing by-system route.
+        private static bool HasNativeSectionShape(Dictionary<string,object?> row,long contract) =>
+            row.Count==9 && row.TryGetValue("contract_id",out var c) && Equals(c,contract) &&
+            row.TryGetValue("order",out var order) && order is int &&
+            row.TryGetValue("stage_sys_src",out var stage) && stage is null &&
+            row.ContainsKey("id") && row.ContainsKey("name") && row.ContainsKey("parent_id") &&
+            row.ContainsKey("heading") && row.ContainsKey("source_num") && row.ContainsKey("smr_amount");
+
+        internal static bool SupportsWholeCreation(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+        {
+            if (!SqlKpCopyUndoSql.IsSystemSchemaEligible(conn, tx, token)) return false;
+            // UndoSnapshot skips binary/hidden columns. Do not delete a section
+            // with an unrepresented physical value even if every displayed row looks native.
+            using var cmd = new SqlCommand("""
+                SELECT CONVERT(bit, CASE WHEN COUNT_BIG(*) = 9 AND
+                  COUNT_BIG(CASE WHEN name COLLATE Latin1_General_100_BIN2 IN
+                    ('id','contract_id','name','order','parent_id','smr_amount','heading','source_num','stage_sys_src')
+                    AND system_type_id=user_type_id AND is_hidden=0 AND is_computed=0 THEN 1 END) = 9
+                  THEN 1 ELSE 0 END) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.systems',N'U');
+                """, conn, tx);
+            using var cancel = SqlReadCancellation.Register(cmd, token);
+            return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
         }
 
         // Rectangular-by-system only removes original candidates with the
@@ -131,18 +186,31 @@ internal sealed partial class SqlAreaBySystemCommand
         // trigger (including a journal trigger) might leave in the database.
         internal CellWriteBaseline ProjectCollapsed(IReadOnlyList<long> summaries)
         {
+            // The protected wire envelope puts the independent system first. Inside
+            // the adapter summaries keep their original group ordinals; the system is last.
+            long? made=null;
+            if (NewWholeSystemOrder.HasValue)
+            {
+                if (summaries.Count!=Groups.Count+1 || summaries[^1] is <=0 or >int.MaxValue)
+                    throw new InvalidDataException("Нет защищённого ID служебного раздела.");
+                made=summaries[^1];
+                if (Image.Snapshot.Rows("systems").Any(row=>SqlInteger.RequireInt64(row["id"])==made))
+                    throw new InvalidDataException("ID нового раздела уже занят.");
+                summaries=summaries.Take(Groups.Count).ToArray();
+            }
             if (summaries.Count != Groups.Count || summaries.Any(id => id is <= 0 or > int.MaxValue) ||
                 summaries.Distinct().Count() != summaries.Count)
                 throw new InvalidDataException("Нет полного состава сводных строк м².");
             var rows = Image.Snapshot.Rows("positions").ToDictionary(row => SqlInteger.RequireInt64(row["id"]));
             var next = rows.Values.GroupBy(r => SqlInteger.RequireInt64(r["system_id"]))
                 .ToDictionary(g => g.Key, g => checked(g.Max(r => (int)r["order"]!) + 1));
-            if (ExistingWholeSystemId is long existing) next.TryAdd(existing, 0);
+            var destination=ExistingWholeSystemId ?? made;
+            if (destination is long existing) next.TryAdd(existing, 0);
             for (var index = 0; index < summaries.Count; index++)
             {
                 var id = summaries[index];
                 var group = Groups[index];
-                var system = ExistingWholeSystemId ?? group.OriginalSystemId!.Value;
+                var system = destination ?? group.OriginalSystemId!.Value;
                 var values = AreaCollapsePlan.SumSourceRows(group.Rows.Select(child => rows[child.Id]).Select(row =>
                     new AreaCollapsePlan.SummaryComponent((string)row["name"]!, (string)row["unit"]!,
                         Decimal(row["qty"]), Decimal(row["price"]), NullableDecimal(row["purchase_price"]),
@@ -157,8 +225,11 @@ internal sealed partial class SqlAreaBySystemCommand
                     throw new InvalidDataException("ID сводной строки совпал с исходной позицией.");
                 foreach (var child in group.Rows)
                 {
-                    if (ExistingWholeSystemId is null && child.SystemId != system)
+                    if (destination is null && child.SystemId != system)
                         throw new InvalidDataException("Свёртка затрагивает чужую систему.");
+                    // INSERT computes MAX(order) across all rows in the destination,
+                    // including children already moved by preceding whole-KP groups.
+                    if (destination.HasValue) next[system] = Math.Max(next[system], checked(child.Order + 1));
                     var native = rows[child.Id];
                     rows[child.Id] = new(native, StringComparer.Ordinal)
                     {
@@ -170,6 +241,17 @@ internal sealed partial class SqlAreaBySystemCommand
             }
             var basis = Image.Snapshot;
             var tables = basis.TableNames.ToDictionary(key => key, key => basis.Rows(key).ToList());
+            if (made is long systemId)
+            {
+                var native=new Dictionary<string,object?>(StringComparer.Ordinal)
+                {
+                    ["id"]=systemId, ["contract_id"]=Identity.ContractId, ["name"]=Area.AllSystems,
+                    ["order"]=NewWholeSystemOrder!.Value, ["parent_id"]=null, ["smr_amount"]=null,
+                    ["heading"]="", ["source_num"]="", ["stage_sys_src"]=null
+                };
+                tables["systems"].Add(tables["systems"][0].Keys.ToDictionary(k=>k,k=>native[k],StringComparer.Ordinal));
+                tables["systems"]=tables["systems"].OrderBy(r=>SqlInteger.RequireInt64(r["id"])).ToList();
+            }
             tables["positions"] = rows.OrderBy(r => r.Key).Select(r => r.Value).ToList();
             tables["contract"] = [new(basis.Rows("contract").Single(), StringComparer.Ordinal) { ["m2_mode"] = Mode }];
             return new(new UndoSnapshot(Image.ContractId, tables), Image.Context);
@@ -185,6 +267,8 @@ internal sealed partial class SqlAreaBySystemCommand
             var collapsed = ProjectCollapsed(summaries);
             if (expanded.Count == 0) return collapsed;
             if (expanded.Count == Groups.Count) return Image;
+            if (NewWholeSystemOrder.HasValue)
+                throw new SqlWriteDependencyException("Собственный новый раздел м² разворачивается целиком.");
             var summaryIds = expanded.Select(index => summaries[index]).ToHashSet();
             var originalIds = expanded.SelectMany(index => Groups[index].Rows).Select(child => child.Id).ToHashSet();
             var restored = Image.Snapshot.Rows("positions").Where(row => originalIds.Contains(SqlInteger.RequireInt64(row["id"])))
@@ -199,11 +283,14 @@ internal sealed partial class SqlAreaBySystemCommand
         internal static bool MatchesImage(CellWriteBaseline expected, CellWriteBaseline actual)
         {
             if (!expected.MatchesDocument(actual)) return false;
-            var observedRows = actual.Snapshot.Rows("positions");
-            var expectedRows = expected.Snapshot.Rows("positions");
-            for (var index = 0; index < expectedRows.Count; index++)
-                foreach (var column in expectedRows[index])
-                    if (!SqlWriteValue.From(column.Value).MatchesNative(observedRows[index][column.Key])) return false;
+            foreach (var table in new[] { "positions", "systems" })
+            {
+                var observedRows = actual.Snapshot.Rows(table);
+                var expectedRows = expected.Snapshot.Rows(table);
+                for (var index = 0; index < expectedRows.Count; index++)
+                    foreach (var column in expectedRows[index])
+                        if (!SqlWriteValue.From(column.Value).MatchesNative(observedRows[index][column.Key])) return false;
+            }
             return true;
         }
 
