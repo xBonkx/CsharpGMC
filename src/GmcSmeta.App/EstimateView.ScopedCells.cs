@@ -100,6 +100,10 @@ public partial class EstimateView
     {
         ids = [];
         var fields = (SqlPositionFeedFields)0;
+        // The estimate does not normally project Summary planning prices. Only
+        // its existing direct one-root journal route can add this confirmed key.
+        var directWork = basis.Writes.Length == 1 &&
+            basis.Writes[0].Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true };
         foreach (var (adapter, receipt) in basis.Writes)
         {
             token.ThrowIfCancellationRequested();
@@ -109,7 +113,7 @@ public partial class EstimateView
                 SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } => "note",
                 _ => ""
             };
-            if (field is not ("price" or "qty" or "purchase_price" or "work_price" or "note")) return null;
+            if (!directWork && field is not ("price" or "qty" or "purchase_price" or "work_price" or "note")) return null;
             fields |= SqlPositionFeedProjection.GroupFor(field);
             foreach (var change in receipt.Changes)
             {
@@ -117,27 +121,28 @@ public partial class EstimateView
                 if (target.Entity != SqlWriteEntity.Position ||
                     target.Field != field && target.Field != "formula_" + field ||
                     !(field == "note" ? basis.Cells.Notes.ContainsKey(target.Id) :
-                        basis.Cells.Numbers.ContainsKey((target.Id, field)))) return null;
+                        basis.Cells.Numbers.ContainsKey((target.Id, directWork ? "purchase_price" : field)))) return null;
                 ids.Add(target.Id);
             }
         }
         if (ids.Count == 0 || ids.Count > SqlFeedSnapshot.MaxLargeRows) return null;
         var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch);
-        if (fresh is null || !basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))) return null;
+        if (fresh is null || directWork && fresh.Numbers.Count != 1 ||
+            !basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))) return null;
         return basis.Cells with
         {
             Notes = Overlay(basis.Cells.Notes, fresh.Notes),
-            Numbers = Overlay(basis.Cells.Numbers, fresh.Numbers)
+            Numbers = Overlay(basis.Cells.Numbers, fresh.Numbers, directWork)
         };
 
-        // A combined read must never grant a new editable field.
+        // Ordinary combined reads must never grant a new editable field.
         static IReadOnlyDictionary<K,V> Overlay<K,V>(IReadOnlyDictionary<K,V> source,
-            IReadOnlyDictionary<K,V> changes) where K : notnull
+            IReadOnlyDictionary<K,V> changes, bool addVerifiedKey = false) where K : notnull
         {
             if (changes.Count == 0) return source;
             var result = new Dictionary<K,V>(source);
             foreach (var (key, value) in changes)
-                if (source.ContainsKey(key)) result[key] = value;
+                if (addVerifiedKey || source.ContainsKey(key)) result[key] = value;
             return result;
         }
     }

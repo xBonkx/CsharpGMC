@@ -45,8 +45,10 @@ public partial class EstimateView
         if (frozen.IsProcurementAbsent && proposedName.Length == 0) return;
         var creationAdmitted = _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
         _summarySupplierReadPending = true;
+        Action<PendingCellOutcome>? pending = null;
         try
         {
+            pending = BeginSummaryDisplay(edit, "supplier", proposedName);
             // Only a deliberate commit incurs a bounded directory read. Reuse
             // the authoritative exact read to prove eligibility, never as a
             // replacement for the user's published supplier/source original.
@@ -86,12 +88,15 @@ public partial class EstimateView
             var prepared = result.Absence is { } absence
                 ? PrepareFirstSupplier(absence)
                 : result.CreateByName ? PrepareNewSupplier() : PrepareKnownSupplier();
+            var cellOutcome = pending;
+            pending = null; // From handoff on, only the FIFO/readback may settle this display.
             await SubmitScopedCellAsync(prepared, [position], row.Name, "supplier", input,
                 ownerBeforeAdmission: () => selectionCurrent?.Invoke() != false && session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
                     ReferenceEquals(window, Window.GetWindow(this)) && ScopedSummaryInlineAdmissionCurrent(edit) &&
                     ReferenceEquals(_scopedSummarySuppliers?.GetValueOrDefault(position), frozen) &&
                     (!(result.CreateByName || result.Absence is not null) ||
-                        _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true));
+                        _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true),
+                cellOutcome: cellOutcome);
 
             SqlWritePreparedCommand PrepareFirstSupplier(SqlMaterialSupplierAbsence absence)
             {
@@ -122,7 +127,11 @@ public partial class EstimateView
         {
             if (Current()) SetStatus("Поставщик не сохранён: " + ex.Message, true);
         }
-        finally { _summarySupplierReadPending = false; }
+        finally
+        {
+            NotifyPendingCellOutcome(pending, PendingCellOutcome.Rejected); // Includes no-op, moved selection and lookup failure.
+            _summarySupplierReadPending = false;
+        }
     }
 
     private sealed record SummarySupplierTarget(long Id, SummaryRow Row,

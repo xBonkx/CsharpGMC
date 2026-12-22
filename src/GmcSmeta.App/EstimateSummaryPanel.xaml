@@ -440,7 +440,7 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding QtyText}" Style="{StaticResource SummaryQuantity}"/>
+                        <TextBlock Text="{Binding PreviewQtyText}" Style="{StaticResource SummaryQuantity}"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
@@ -459,7 +459,7 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding SupplierText}" Style="{StaticResource CompactCostText}"/>
+                        <TextBlock Text="{Binding PreviewSupplierText}" Style="{StaticResource CompactCostText}"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
@@ -711,7 +711,7 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding TotalCostText}" Style="{StaticResource SummaryMoney}"/>
+                        <TextBlock Text="{Binding PreviewTotalCostText}" Style="{StaticResource SummaryMoney}"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
@@ -730,7 +730,7 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding TotalSellText}" Style="{StaticResource SummaryMoney}"/>
+                        <TextBlock Text="{Binding PreviewTotalSellText}" Style="{StaticResource SummaryMoney}"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>

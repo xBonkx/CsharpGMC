@@ -86,7 +86,7 @@ public sealed class KsSummaryPresentationSourceTests
         Assert.DoesNotContain("_ownedProgressObserved = null", owned);
         Assert.Contains("await _ownedProgressReadGate.WaitAsync(token)", owned);
         Assert.Contains("finally { _ownedProgressReadGate.Release(); }", owned);
-        Assert.Contains("PublishProgress(summary, result.Extras!, result.Totals, \"\", CanContinuePublication)", owned);
+        Assert.Contains("PublishProgress(summary, result.Extras!, result.Totals, \"\", CanContinuePublication, prepared)", owned);
         Assert.Contains("_ownedProgressTimer?.Stop();", owned);
         Assert.Contains("SummaryGrid.IsMouseCaptureWithin", owned);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owned);

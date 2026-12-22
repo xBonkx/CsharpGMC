@@ -205,7 +205,7 @@
             <DataGridTemplateColumn ClipboardContentBinding="{Binding QtyText}" local:TableColumnMenu.FitDisplayPath="QtyText" Header="Кол-во" Width="64"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                    <TextBlock Text="{Binding QtyText}" Style="{StaticResource CompactCostCenter}"/>
+                    <TextBlock Text="{Binding PreviewQtyText}" Style="{StaticResource CompactCostCenter}"/>
                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate><DataTemplate>
                     <TextBox Text="{Binding QtyRaw, Mode=OneTime}" TextAlignment="Center" VerticalContentAlignment="Center"
@@ -338,7 +338,7 @@
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostTextHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding NoteText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                        <TextBlock Text="{Binding PendingNoteText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    Foreground="#334155"
                                    ToolTip="{Binding NoteTooltip, Converter={StaticResource NonBlankToolTip}}"/>
                     </DataTemplate>

@@ -489,11 +489,19 @@ public partial class ShipmentsPane : UserControl
             await RecoverScopedShipmentPendingAsync(scopedPending);
             return;
         }
-        if (HeaderDirty() && !Ask("Обновление", "Отбросить несохранённые реквизиты?")) return;
+        var discardHeaderDraft = _scopedNonce is not null ? HasHeaderDraft() : HeaderDirty();
+        if (discardHeaderDraft)
+        {
+            var selected = _shipmentSelectionGeneration;
+            var basis = _objectSnapshot;
+            if (!Ask("Обновление", "Отбросить несохранённые реквизиты?") ||
+                selected != _shipmentSelectionGeneration || !ReferenceEquals(basis, _objectSnapshot) ||
+                !IsLoaded || !IsVisible || _quantityBusy || _building) return;
+        }
         var readback = _shipmentReadback;
         var attachment = _attachmentGeneration;
         var load = _loadGeneration + 1;
-        await ReloadAsync(requiredReadback: false);
+        await ReloadAsync(requiredReadback: false, discardHeaderDraft: discardHeaderDraft);
         bool CanConfirmReadback() => readback is { Committed: false } &&
             ReferenceEquals(_shipmentReadback, readback) && IsLoaded && IsVisible && LegacyAdmissionCurrent &&
             attachment == _attachmentGeneration && load == _loadGeneration &&
@@ -590,7 +598,7 @@ public partial class ShipmentsPane : UserControl
     }
 
     // Compare with the loaded header, not a newly selected ListBox item.
-    private bool HeaderDirty() => !string.IsNullOrEmpty(_revision) && HasHeaderDraft();
+    private bool HeaderDirty() => HasPublishedShipment && HasHeaderDraft();
 
     // Unloading invalidates the revision, but does not make unsaved text disposable.
     private bool HasHeaderDraft()

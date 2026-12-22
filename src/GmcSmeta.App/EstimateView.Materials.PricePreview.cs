@@ -5,17 +5,21 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note }
+
     public sealed partial class MaterialsRow
     {
         private PendingCellDisplay? _salePreview;
-        private bool _previewCost;
-        private bool _previewFact;
-        public string PendingSaleText => !_previewCost && !_previewFact ? _salePreview?.Text ?? PriceText : PriceText;
-        public string PendingCostText => _previewCost ? _salePreview?.Text ?? CostText : CostText;
-        public string PendingFactText => _previewFact ? _salePreview?.Text ?? FactText : FactText;
-        public bool PendingCostMissing => _previewCost && _salePreview?.Text is { } pending
-            ? pending == "—" : CostMissing;
-        public string PendingCostTooltip => _previewCost && _salePreview?.Text is not null ? "" : CostTooltip;
+        private MaterialDisplayCell _displayCell;
+        private string Display(MaterialDisplayCell cell, string original) =>
+            _displayCell == cell ? _salePreview?.Text ?? original : original;
+        public string PendingSaleText => Display(MaterialDisplayCell.Sale, PriceText);
+        public string PendingCostText => Display(MaterialDisplayCell.Cost, CostText);
+        public string PendingFactText => Display(MaterialDisplayCell.Fact, FactText);
+        public string PendingNoteText => Display(MaterialDisplayCell.Note, NoteText);
+        public bool PendingCostMissing => _displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
+            ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing;
+        public string PendingCostTooltip => _displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is not null ? "" : CostTooltip;
         public string PendingSaleStatus => _salePreview?.Status ?? "";
         public string PendingSaleMarker => PendingSaleStatus switch
         {
@@ -23,12 +27,11 @@ public partial class EstimateView
             "Исход неизвестен" => "?",
             _ => "…"
         };
-        public string PriceTooltip => _previewCost || _previewFact ? "" : PendingSaleStatus;
+        public string PriceTooltip => _displayCell == MaterialDisplayCell.Sale ? PendingSaleStatus : "";
 
-        internal PendingCellDisplay.Edit BeginSalePreview(string text, bool cost, bool fact)
+        internal PendingCellDisplay.Edit BeginSalePreview(string text, MaterialDisplayCell cell)
         {
-            _previewCost = cost && !fact;
-            _previewFact = fact;
+            _displayCell = cell;
             return (_salePreview ??= new()).Begin(text);
         }
 
@@ -41,6 +44,8 @@ public partial class EstimateView
         {
             try
             {
+                PropertyChanged?.Invoke(this, new(nameof(PendingNoteText)));
+                PropertyChanged?.Invoke(this, new(nameof(NoteTooltip)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleText)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingCostText)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingFactText)));
@@ -104,14 +109,39 @@ public partial class EstimateView
         bool cost = false, bool fact = false)
     {
         var row = editor.Row;
-        if (row.IsGroup || row.IsSub || row.IsSystemHeader || editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId ||
+        return row.IsGroup || row.IsSub || row.IsSystemHeader ? null : BeginMaterialsCellDisplay(editor, text,
+            fact ? MaterialDisplayCell.Fact : cost ? MaterialDisplayCell.Cost : MaterialDisplayCell.Sale);
+    }
+
+    private Action<PendingCellOutcome>? BeginMaterialsPreparedPreview(ScopedMaterialsEditor editor, string input,
+        SqlWritePreparedCommand prepared)
+    {
+        if (!editor.Row.IsGroup && editor.Field != "cost_note") return BeginMaterialsSalePreview(editor, input);
+        var cell = editor.Field switch
+        {
+            "cost_note" when prepared.Adapter is SqlSchema32NoteCommand { IsMaterialNote: true } => MaterialDisplayCell.Note,
+            "price" when prepared.Adapter is SqlPurchasePriceKeyCommand => MaterialDisplayCell.Sale,
+            "purchase_price" when prepared.Adapter is SqlPurchasePriceKeyCommand &&
+                editor.Ids.All(id => _materialsById.TryGetValue(id, out var p) && p.Fact is null) => MaterialDisplayCell.Cost,
+            _ => (MaterialDisplayCell?)null
+        };
+        if (cell is null) return null;
+        var text = GmcSmeta.Core.Domain.MaterialsMerge.PreparedCellText(prepared.Intent.Changes, editor.Ids, editor.Field);
+        return text is null ? null : BeginMaterialsCellDisplay(editor, text, cell.Value);
+    }
+
+    private Action<PendingCellOutcome>? BeginMaterialsCellDisplay(ScopedMaterialsEditor editor, string text, MaterialDisplayCell cell)
+    {
+        var row = editor.Row;
+        if (row.IsSystemHeader || (row.IsGroup ? !row.MemberIds.Order().SequenceEqual(editor.Ids) :
+            editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId) ||
             editor.Visit != _materialsFeedVisit || editor.Contract != _contractId ||
             editor.Nonce != _scopedReadNonce || !ReferenceEquals(editor.Snapshot, _materialsData) ||
             _detached || _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible ||
             !GridSelectionScope.IsCurrentRow(MaterialsGrid, row))
             return null;
 
-        var token = row.BeginSalePreview(text, cost, fact);
+        var token = row.BeginSalePreview(text, cell);
         var preview = new MaterialsSalePreview(token, editor.Visit);
         _materialsSalePreviews[row] = preview;
         row.NotifySalePreview();

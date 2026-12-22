@@ -12,6 +12,9 @@ public sealed class CostTabIdentityPreviewSourceTests
         var grid = AppResourceSource.ReadSource(panel);
         Assert.Contains("Path=\"PreviewIdentityName\"", grid);
         Assert.Contains("Text=\"{Binding PreviewIdentityUnit}\"", grid);
+        Assert.Contains("Text=\"{Binding PreviewQtyText}\"", grid);
+        Assert.Contains("ClipboardContentBinding=\"{Binding QtyText}\"", grid);
+        Assert.Contains("Text=\"{Binding QtyRaw, Mode=" + editorMode + "}\"", grid);
         Assert.Contains("ClipboardContentBinding=\"{Binding Name}\"", grid);
         Assert.Contains("ClipboardContentBinding=\"{Binding Unit}\"", grid);
         Assert.Contains("Text=\"{Binding Name, Mode=" + editorMode + "}\"", grid);
@@ -28,6 +31,18 @@ public sealed class CostTabIdentityPreviewSourceTests
         Assert.True(validation >= 0 && validation < display && display < worker);
         Assert.Contains("ownerBeforeAdmission: () => Current() && ScopedIdentityHandoffReady(), cellOutcome: preview", source);
         Assert.Contains("NotifyPendingCellOutcome(preview, PendingCellOutcome.Rejected);", source);
+    }
+
+    [Fact]
+    public void QuantityUsesTheDisplaySlotNotTheNativeEvidenceAcrossBothWriteRoutes()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.CostCompanyQuantity.cs");
+        AssertOrdered(route, "preview=BeginCostTabQuantityPreview(row,value)", "await Task.Run");
+        Assert.Contains("ownerBeforeAdmission:Current,cellOutcome:preview", route);
+        Assert.Contains("NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected)", route);
+        Assert.Contains("displayAccepted: () => { if (current()) preview = BeginCostTabQuantityPreview(row, input); }", route);
+        Assert.Contains("SubmitScalarCostTabQuantityAsync(prepared, ids", AppResourceSource.ReadSource("EstimateView.CostSummary.cs"));
+        Assert.Contains("SubmitScalarCostTabQuantityAsync(prepared, ids", AppResourceSource.ReadSource("EstimateView.Materials.cs"));
     }
 
     [Fact]

@@ -454,6 +454,8 @@ public partial class ActsEditorView
             if(Math.Abs(value-old)<0.005m) { box.Text=FormatChargeInput(old); return; }
             var command=SqlActChargeCommand.CreateOwnedSchema32(_scopedReadNonce!,basis,Guid.NewGuid(),_scopedSession,value);
             BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),ChargeLabel(kind)+": "+raw);
+            // Only normalize the admitted input; signed totals and SQL originals remain authoritative.
+            box.Text=FormatChargeInput(value);
         }
         catch(Exception ex)
         {
@@ -926,7 +928,7 @@ public partial class ActsEditorView
             if(!OwnView() || prepared is not { } batch) return;
             // Release our exact reservation and enter the existing FIFO on the same dispatcher turn.
             _scopedFormulaQuantityPreparation = null;
-            await BeginScopedActWrite(batch.Command,batch.Input);
+            await BeginScopedActWrite(batch.Command,batch.Input,previewQuantities:true);
         }
         catch(Exception ex) { if(SameView()) ShowActBatchWarning(ex.Message); }
         finally
@@ -960,7 +962,7 @@ public partial class ActsEditorView
                 !GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) ||
                 GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput()) return;
             if(command is null) { SetStatus("Нечего добавлять: всё уже сдано или не выдано."); return; }
-            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),"Сдать выданное на объект");
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),"Сдать выданное на объект",previewQuantities:true);
         }
         catch(Exception ex) { if(IsVisible && IsCurrentReadCommand(target)) ShowActBatchWarning(ex.Message); }
         finally { _issuedPreparing=false; }
@@ -978,16 +980,20 @@ public partial class ActsEditorView
             $"Строк с остатком: {plan.Edits.Count}, примерно {Money.Format(plan.Amount)} ₽ по ценам сметы "+
             "(+ СМР, транспорт и ПНР, если остались)."+
             (plan.HasLinked ? "\nСтроки со ссылками пересчитаются по формулам." : ""))) return;
-        if(!ScopedCanSubmit || !ReferenceEquals(_scopedInputs,inputs) ||
-            !ReferenceEquals(_sheet,sheet) || !Equals(Current,act)) return;
-        try
+        if(!ScopedCanSubmit || !ReferenceEquals(_scopedInputs,inputs) || !ReferenceEquals(_sheet,sheet) ||
+            !Equals(Current,act) || CaptureScopedReadTarget() is not { } target) return;
+        var session=_scopedSession;
+        await RunScopedQuantityBatchAsync(target,sheet,inputs,null,async _ =>
         {
-            var command=SqlActQuantityCommand.CreateFullRestOwnedSchema32(_scopedReadNonce!,graph,balance,
-                Guid.NewGuid(),_scopedSession,Guid.NewGuid());
-            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),
-                "Сдать весь остаток по договору (объёмы и суммы)");
-        }
-        catch(Exception ex) { ShowActBatchWarning(ex.Message); }
+            var frozen=CaptureFormulaPreparationInput(graph);
+            var amounts=balance with { OtherActs=balance.OtherActs.ToArray(),Charges=balance.Charges.ToArray() };
+            return await Task.Run(() =>
+            {
+                var command=SqlActQuantityCommand.CreateFullRestOwnedSchema32(target.ScopedNonce!,frozen,amounts,
+                    Guid.NewGuid(),session,Guid.NewGuid());
+                return (SqlWriteExecutor.Prepare(command.Intent,command),"Сдать весь остаток по договору (объёмы и суммы)");
+            });
+        });
     }
 
     private void ResetScopedActHistory()
@@ -1084,7 +1090,8 @@ public partial class ActsEditorView
             _ => false
         };
 
-    private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0,ScopedHistory? historySource=null)
+    private Task BeginScopedActWrite(SqlWritePreparedCommand command,string input,int direction=0,ScopedHistory? historySource=null,
+        bool previewQuantities=false)
     {
         var ready=command.Adapter switch
         {
@@ -1115,8 +1122,25 @@ public partial class ActsEditorView
             _ownedLinkedAct is null && _sheet is { Form:"" } && command.Adapter is
                 (SqlActQuantityCommand { RequiresTerminalGraph:false } or SqlActChargeCommand { RequiresTerminalGraph:false }),
             historySource,_scopedHistoryCursor);
+        // Preview the prepared numbers, never recalculate a formula from the raw menu input.
+        // Only realized ordinary lines need painting while this protected command owns the editor.
+        var previews=previewQuantities && _scopedInputs is { } inputs
+            ? (from row in GridViewportOffsets.RealizedRows(ActGrid).Select(c=>c.Item).OfType<KsRowVm>()
+               where !row.IsSection && !row.OutOfKp && inputs.Quantities.ContainsKey(row.PositionId)
+               let value=PreparedQuantityText(command,inputs.Quantities[row.PositionId].Rows[0].Target,row.Now)
+               where value!=row.Now
+               select (Row:row,Value:value)).ToArray() : [];
         _scopedPending=pending;
-        return ScopedWriteCompletion=RunScopedActWriteAsync(pending,reconcileOnly:false);
+        var completion=RunScopedActWriteAsync(pending,reconcileOnly:false);
+        if(previewQuantities && _scopedInputs is { } shown)
+            foreach(var (kind,basis) in shown.Charges)
+            {
+                var index=SqlWriteReceipt.FindTarget(command.Intent,SqlActChargeCommand.Target(basis));
+                if(index>=0 && command.Intent.Changes[index].Desired.Value is double amount)
+                    ChargeEditor(kind).Text=FormatChargeInput(Money.FromDouble(amount));
+            }
+        return ScopedWriteCompletion=previews.Length==0 ? completion : Task.WhenAll(previews.Select(
+            p=>ShowScopedQuantityInputAsync(p.Row,p.Value,completion)));
     }
 
     // An owned window cannot cancel an ancestor's close by cancelling its

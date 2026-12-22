@@ -44,11 +44,13 @@ internal sealed partial class SqlRootPositionInsertCommand
     private static IEnumerable<SqlWriteExpectation> FirstSectionCatalogDependencies(
         IReadOnlyList<SqlCatalogRootInsert> picks)
     {
-        foreach(var data in picks)
+        for(var i=0;i<picks.Count;i++)
         {
+            var data=picks[i];
             var p=data.Pick;
             SqlWriteExpectation Source(string field, object? value) =>
                 new(new(SqlWriteEntity.CatalogItem,p.CatalogId,field),SqlWriteValue.From(value));
+            yield return Source("catalog_insert_ordinal",(long)i);
             yield return Source("catalog_insert_key",p.Key);
             yield return Source("catalog_insert_name",p.Name);
             yield return Source("catalog_insert_unit",p.Unit);
@@ -106,7 +108,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         var ids=new List<long>(1+result.PositionIds.Count){result.SectionId};
         ids.AddRange(result.PositionIds);
         var receipt=ExactReceipt(intent,original.RequiresProtectedIdentity
-            ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,ids) : null);
+            ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,ids,independentParent:true) : null);
         if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         var verified=ReadCreatedFirstSection(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(intent),
             requireProtected:original.RequiresProtectedIdentity,emitted:receipt.GeneratedIdentity,
@@ -127,38 +129,6 @@ internal sealed partial class SqlRootPositionInsertCommand
             requireProtected:original.RequiresProtectedIdentity,emitted:null,lockForRemoval:true,default);
         if(created.SectionId!=sectionId || !created.PositionIds.SequenceEqual(positionIds))
             throw new SqlWriteDependencyException("Собственный первый раздел или позиции уже изменены.");
-        using(var count=new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE contract_id=@contract",conn,tx))
-        {
-            count.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
-            if(SqlInteger.RequireInt64(count.ExecuteScalar())!=1)
-                throw new SqlWriteDependencyException("Нельзя отменить создание первого раздела: в документе уже есть другие разделы.");
-        }
-        using(var linked=new SqlCommand("""
-            SELECT TOP(1) 1 FROM dbo.systems WITH (UPDLOCK,HOLDLOCK)
-            WHERE (parent_id=@section OR stage_sys_src=@section) AND contract_id=@contract
-            UNION ALL
-            SELECT TOP(1) 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
-            WHERE p.system_id=@section AND p.parent_id IS NOT NULL
-            UNION ALL
-            SELECT TOP(1) 1 FROM dbo.act_lines a WITH (UPDLOCK,HOLDLOCK)
-            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=a.position_id WHERE p.system_id=@section
-            UNION ALL
-            SELECT TOP(1) 1 FROM dbo.procurement q WITH (UPDLOCK,HOLDLOCK)
-            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=q.position_id WHERE p.system_id=@section
-            UNION ALL
-            SELECT TOP(1) 1 FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK)
-            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=m.position_id WHERE p.system_id=@section
-            UNION ALL
-            SELECT TOP(1) 1 FROM dbo.shipment_lines s WITH (UPDLOCK,HOLDLOCK)
-            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=s.position_id WHERE p.system_id=@section;
-            """,conn,tx))
-        {
-            linked.Parameters.Add("@section",SqlDbType.BigInt).Value=sectionId;
-            linked.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
-            if(linked.ExecuteScalar() is not null)
-                throw new SqlWriteDependencyException("Нельзя отменить создание первого раздела: появились связанные строки.");
-        }
         var marker=SqlActLifecycleCommand.CreationMarker(intent.OperationId);
         var now=DateTime.Now;
         var user=Environment.UserName;
@@ -224,8 +194,8 @@ internal sealed partial class SqlRootPositionInsertCommand
                 throw new SqlWriteDependencyException("Журнал не подтвердил созданный первый раздел.");
             if(emitted is not null && !payload.AsSpan().SequenceEqual(emitted))
                 throw new InvalidDataException("Защищённая квитанция первого раздела не совпала с журналом.");
-            expected=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1+count);
-            if(expected.Any(id=>id<=0 || id>int.MaxValue) || expected.Distinct().Count()!=expected.Length)
+            expected=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1+count,independentParent:true);
+            if(expected.Any(id=>id<=0 || id>int.MaxValue))
                 throw new InvalidDataException("Некорректные защищённые ID первого раздела.");
         }
         var marker=SqlActLifecycleCommand.CreationMarker(source.OperationId);
@@ -254,10 +224,17 @@ internal sealed partial class SqlRootPositionInsertCommand
         }
         if(expected is not null && expected[0]!=sectionId)
             throw new InvalidDataException("ID первого раздела не совпал с защищённой квитанцией.");
+        if(!SameOwner(Read(conn,tx,original.Identity.ContractId,sectionId,false,token),
+            original with { SystemId=sectionId,Name=SqlServerDatabase.FirstSectionName }))
+            throw new SqlWriteDependencyException("Изменился исходный документ первого раздела.");
         using(var sectionRow=new SqlCommand($"""
             SELECT TOP(2) sy.id,sy.parent_id,sy.[order],sy.name,sy.smr_amount,sy.heading,sy.source_num,sy.stage_sys_src
             FROM dbo.systems sy {(lockForRemoval ? "WITH (UPDLOCK,HOLDLOCK)" : "WITH (HOLDLOCK)")}
-            WHERE sy.id=@section AND sy.contract_id=@contract;
+            WHERE sy.id=@section AND sy.contract_id=@contract
+              AND NOT EXISTS(SELECT 1 FROM dbo.systems peer WITH (HOLDLOCK)
+                  WHERE peer.contract_id=@contract AND peer.id<>@section)
+              AND NOT EXISTS(SELECT 1 FROM dbo.systems linked WITH (HOLDLOCK)
+                  WHERE linked.parent_id=@section OR linked.stage_sys_src=@section);
             """,conn,tx))
         {
             sectionRow.Parameters.Add("@section",SqlDbType.BigInt).Value=sectionId;
@@ -280,16 +257,22 @@ internal sealed partial class SqlRootPositionInsertCommand
                 throw new SqlWriteDependencyException("Состав позиций первого раздела изменился.");
         }
         var rows=new List<(long Id,long? ParentId,long? CatalogId,string Name,string Unit,double Qty,
-            double Price,double? Purchase,int Order,bool Outside,long? StageSource,string Formulas,string Note,string Extra)>();
+            double Price,double? Purchase,int Order)>();
         using(var positions=new SqlCommand($"""
             SELECT TOP(@limit) p.id,p.parent_id,p.catalog_item_id,p.name,p.unit,p.qty,p.price,p.purchase_price,
-                   p.[order],p.out_of_kp,p.stage_src,p.formulas,p.note,p.extra_json
+                   p.[order]
             FROM dbo.change_log l WITH (HOLDLOCK)
             JOIN dbo.positions p {(lockForRemoval ? "WITH (UPDLOCK,HOLDLOCK)" : "WITH (HOLDLOCK)")} ON p.id=l.entity_id
             WHERE l.contract_id=@contract AND l.object_id=@object
               AND l.entity=N'position' AND l.action=N'create'
               AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
-              AND p.system_id=@section
+              AND p.system_id=@section AND p.out_of_kp=0 AND p.stage_src IS NULL
+              {NewPositionDefaultsSql}
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WITH (HOLDLOCK) WHERE linked.parent_id=p.id OR linked.stage_src=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s WITH (HOLDLOCK) WHERE s.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer WITH (HOLDLOCK)
                   WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>l.id)
             ORDER BY p.[order],p.id;
@@ -305,15 +288,13 @@ internal sealed partial class SqlRootPositionInsertCommand
             {
                 if(rows.Count==count)
                     throw new SqlWriteDependencyException("Лишние позиции в первом разделе.");
-                string Text(int ordinal)=>r.IsDBNull(ordinal)?"":r.GetString(ordinal);
+                string Text(int ordinal)=>r.GetString(ordinal);
                 double? NullableDouble(int ordinal)=>r.IsDBNull(ordinal)?null:r.GetDouble(ordinal);
                 rows.Add((SqlInteger.ReadInt64(r,0),
                     r.IsDBNull(1)?null:SqlInteger.ReadInt64(r,1),
                     r.IsDBNull(2)?null:SqlInteger.ReadInt64(r,2),
                     Text(3),Text(4),r.GetDouble(5),r.GetDouble(6),NullableDouble(7),
-                    SqlInteger.ReadInt32(r,8),!r.IsDBNull(9)&&r.GetBoolean(9),
-                    r.IsDBNull(10)?null:SqlInteger.ReadInt64(r,10),
-                    Text(11),Text(12),Text(13)));
+                    SqlInteger.ReadInt32(r,8)));
             }
             if(r.NextResult()) throw new InvalidDataException("Неожиданный результат чтения первого раздела.");
         }
@@ -327,8 +308,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             var pick=data.Pick;
             SqlWriteValue Purchase(double? value)=>value is double v?SqlWriteValue.From(v):SqlWriteValue.From(null);
             if(row.Order!=i || row.ParentId is not null || row.CatalogId!=pick.CatalogId ||
-                row.Name!=pick.Name || row.Unit!=pick.Unit || row.Outside || row.StageSource is not null ||
-                row.Formulas.Length!=0 || row.Note.Length!=0 || row.Extra.Length!=0 ||
+                row.Name!=pick.Name || row.Unit!=pick.Unit ||
                 !SqlWriteValue.From(row.Qty).Equals(SqlWriteValue.From(data.Quantity)) ||
                 !SqlWriteValue.From(row.Price).Equals(pick.Price) ||
                 !Purchase(row.Purchase).Equals(pick.PurchasePrice))
@@ -373,7 +353,13 @@ internal sealed partial class SqlRootPositionInsertCommand
             throw new SqlWriteDependencyException("Удалённый первый раздел не совпал с подтверждённой отменой.");
         var ids=new List<long>(count);
         using(var positions=new SqlCommand("""
-            SELECT TOP(@limit) l.entity_id FROM dbo.change_log l WITH (HOLDLOCK)
+            SELECT TOP(@limit) l.entity_id,CASE WHEN NOT EXISTS(SELECT 1 FROM dbo.positions p WITH (HOLDLOCK)
+                    WHERE p.id=l.entity_id OR p.parent_id=l.entity_id OR p.stage_src=l.entity_id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=l.entity_id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=l.entity_id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=l.entity_id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s WITH (HOLDLOCK) WHERE s.position_id=l.entity_id)
+                THEN 1 ELSE 0 END FROM dbo.change_log l WITH (HOLDLOCK)
             WHERE l.contract_id=@contract AND l.object_id=@object
               AND l.entity=N'position' AND l.action=N'delete'
               AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
@@ -387,7 +373,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             using var r=SqlReadCancellation.ExecuteReader(positions,token);
             while(r.Read())
             {
-                if(ids.Count==count || r.IsDBNull(0))
+                if(ids.Count==count || r.IsDBNull(0) || r.GetInt32(1)!=1)
                     throw new SqlWriteDependencyException("Лишние записи удаления позиций первого раздела.");
                 var id=SqlInteger.ReadInt64(r,0);
                 if(id<=0 || id>int.MaxValue || ids.Contains(id))
@@ -401,19 +387,15 @@ internal sealed partial class SqlRootPositionInsertCommand
             (ids.Count!=expectedPositions.Count || !ids.OrderBy(x=>x).SequenceEqual(expectedPositions.OrderBy(x=>x))))
             throw new SqlWriteDependencyException("Удалённые позиции не совпали с подтверждённой отменой.");
         using(var systems=new SqlCommand(
-            "SELECT COUNT_BIG(*) FROM dbo.systems WITH (HOLDLOCK) WHERE contract_id=@contract",conn,tx))
+            "SELECT COUNT_BIG(*) FROM dbo.systems WITH (HOLDLOCK) WHERE contract_id=@contract OR id=@section OR parent_id=@section OR stage_sys_src=@section",conn,tx))
         {
             systems.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
+            systems.Parameters.Add("@section",SqlDbType.BigInt).Value=sectionId;
             if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(systems,token))!=0)
                 throw new SqlWriteDependencyException("В документе уже есть другой раздел.");
         }
-        foreach(var id in ids)
-        {
-            using var exists=new SqlCommand("SELECT TOP(1) 1 FROM dbo.positions WITH (HOLDLOCK) WHERE id=@id",conn,tx);
-            exists.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
-            if(SqlReadCancellation.Scalar(exists,token) is not null)
-                throw new SqlWriteDependencyException("Удалённая позиция первого раздела всё ещё существует.");
-        }
+        if(!SameOriginal(ReadEmptyContract(conn,tx,original.Identity.ContractId,token),original))
+            throw new SqlWriteDependencyException("Изменился исходный документ после отмены первого раздела.");
         return new(sectionId,ids.AsReadOnly());
     }
 
@@ -441,7 +423,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         if(emitted is not null && !payload.AsSpan().SequenceEqual(emitted))
             throw new InvalidDataException("Защищённая квитанция первого раздела не совпала с журналом.");
-        var decoded=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1+firstSectionCatalog!.Count);
+        var decoded=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1+firstSectionCatalog!.Count,independentParent:true);
         if(decoded[0]!=created.SectionId || !decoded.Skip(1).SequenceEqual(created.PositionIds))
             throw new InvalidDataException("ID первого раздела или позиций не совпали с защищённой квитанцией.");
     }

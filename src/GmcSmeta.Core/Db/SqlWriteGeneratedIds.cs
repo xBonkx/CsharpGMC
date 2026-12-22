@@ -17,7 +17,7 @@ internal static class SqlWriteGeneratedIds
             intent.ProtocolEpoch, intent.RequestFingerprint) { }
     }
 
-    internal static byte[] Encode(SqlWriteIntent intent, string nonce, IReadOnlyList<long> ids)
+    internal static byte[] Encode(SqlWriteIntent intent, string nonce, IReadOnlyList<long> ids, bool independentParent = false)
     {
         if (intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
             throw new InvalidDataException("Generated identity requires an admitted protocol epoch.");
@@ -38,7 +38,7 @@ internal static class SqlWriteGeneratedIds
         foreach (var id in ids)
         {
             if (written == count) throw new InvalidDataException("Invalid generated identity count.");
-            ValidateId(seen, id);
+            ValidateId(seen, id, independentParent && written == 0);
             writer.Write(id);
             written++;
         }
@@ -56,7 +56,7 @@ internal static class SqlWriteGeneratedIds
     internal static long[] Decode(byte[] payload, SqlWriteIntent intent, string nonce, int expectedCount) =>
         Decode(payload, new RequestIdentity(intent), nonce, expectedCount);
 
-    internal static long[] Decode(byte[] payload, RequestIdentity identity, string nonce, int expectedCount)
+    internal static long[] Decode(byte[] payload, RequestIdentity identity, string nonce, int expectedCount, bool independentParent = false)
     {
         if (payload.Length != PayloadBytes(expectedCount) ||
             identity.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty)
@@ -73,7 +73,7 @@ internal static class SqlWriteGeneratedIds
         for (var i = 0; i < ids.Length; i++)
         {
             var id = reader.ReadInt64();
-            ValidateId(seen, id);
+            ValidateId(seen, id, independentParent && i == 0);
             ids[i] = id;
         }
         return ids;
@@ -193,8 +193,9 @@ internal static class SqlWriteGeneratedIds
         ? Guid.ParseExact(nonce, "N")
         : throw new InvalidDataException("Generated identity requires the exact canonical fixture owner.");
 
-    private static void ValidateId(HashSet<long> seen, long id)
+    // Same v1 bytes. Only the first section insertion has a parent from a different SQL table.
+    private static void ValidateId(HashSet<long> seen, long id, bool separateEntity)
     {
-        if (id <= 0 || !seen.Add(id)) throw new InvalidDataException("Invalid generated ID set.");
+        if (id <= 0 || (!separateEntity && !seen.Add(id))) throw new InvalidDataException("Invalid generated ID set.");
     }
 }

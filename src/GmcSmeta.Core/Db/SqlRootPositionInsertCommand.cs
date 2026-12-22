@@ -44,17 +44,17 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Не подтверждён пустой документ для создания первого раздела.");
             ValidateFirstSectionCatalog(this.firstSectionCatalog,original.Identity,reverse);
             insertionOrder=0;
-            var target=new SqlWriteTarget(SqlWriteEntity.Contract,original.Identity.ContractId,"root_position_creation");
-            var change=reverse is { Delete:true }
-                ? new SqlWriteChange(target,SqlWriteValue.From(reverse.ConfirmedOperation.ToString("N")),SqlWriteValue.From(null))
-                : new SqlWriteChange(target,SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")));
-            var reverseEvidence=reverse is null ? Array.Empty<SqlWriteExpectation>() : FirstSectionReverseEvidence(reverse);
-            IEnumerable<SqlWriteExpectation> protectedEvidence=[
+            var contractTarget=new SqlWriteTarget(SqlWriteEntity.Contract,original.Identity.ContractId,"root_position_creation");
+            var contractChange=reverse is { Delete:true }
+                ? new SqlWriteChange(contractTarget,SqlWriteValue.From(reverse.ConfirmedOperation.ToString("N")),SqlWriteValue.From(null))
+                : new SqlWriteChange(contractTarget,SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")));
+            var firstReverseEvidence=reverse is null ? Array.Empty<SqlWriteExpectation>() : FirstSectionReverseEvidence(reverse);
+            IEnumerable<SqlWriteExpectation> firstProtectedEvidence=[
                 new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"root_protected_identity"),SqlWriteValue.From(true))];
-            if(reverse is { Delete:true } own)
-                protectedEvidence=protectedEvidence.Append(new(new(SqlWriteEntity.Contract,original.Identity.ContractId,
-                    "root_history_fingerprint"),SqlWriteValue.From(own.ConfirmedIdentity.RequestFingerprint)));
-            Intent=new(operation,session,FixtureKind,new[] { change },
+            if(reverse is { Delete:true } firstRemoval)
+                firstProtectedEvidence=firstProtectedEvidence.Append(new(new(SqlWriteEntity.Contract,original.Identity.ContractId,
+                    "root_history_fingerprint"),SqlWriteValue.From(firstRemoval.ConfirmedIdentity.RequestFingerprint)));
+            Intent=new(operation,session,FixtureKind,new[] { contractChange },
                 original.Identity.Dependencies().Concat([
                     new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"name"),SqlWriteValue.From(original.ContractName)),
                     new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"smr_amount"),original.Smr),
@@ -63,7 +63,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                     new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"root_section_count"),SqlWriteValue.From(0L)),
                     new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"root_section_name"),
                         SqlWriteValue.From(SqlServerDatabase.FirstSectionName))
-                ]).Concat(reverseEvidence).Concat(protectedEvidence)
+                ]).Concat(firstReverseEvidence).Concat(firstProtectedEvidence)
                   .Concat(FirstSectionCatalogDependencies(this.firstSectionCatalog)),
                 protocolEpoch:original.Identity.ProtocolEpoch);
             scope=new(original.Identity.IdentityScopes().Concat([
@@ -264,12 +264,10 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         (p.parent_id=@parent OR (p.parent_id IS NULL AND @parent IS NULL))
         AND p.stage_src IS NULL AND p.catalog_item_id IS NULL
         AND p.[order]=@order AND p.out_of_kp=0 AND p.qty=1 AND p.price=0
-        AND DATALENGTH(p.name)=0 AND DATALENGTH(p.num)=0 AND DATALENGTH(p.basis)=0
+        AND DATALENGTH(p.name)=0
         AND p.unit COLLATE Latin1_General_100_BIN2=N'шт' AND DATALENGTH(p.unit)=DATALENGTH(N'шт')
-        AND DATALENGTH(p.note)=0 AND DATALENGTH(p.formulas)=0 AND DATALENGTH(p.extra_json)=0
-        AND p.purchase_price IS NULL AND p.work_price IS NULL AND p.work_sell IS NULL
-        AND p.work_cost IS NULL AND p.source_row IS NULL AND p.area_manual IS NULL
-        AND DATALENGTH(p.cost_note)=0 AND DATALENGTH(p.cost_color)=0
+        AND p.purchase_price IS NULL
+        """ + "\n" + NewPositionDefaultsSql + "\n" + """
         -- A blank insertion owns exactly the new position and its audit.
         -- No dependent business row may be introduced by DML/audit triggers.
         AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.parent_id=p.id OR linked.stage_src=p.id)
@@ -277,6 +275,14 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=p.id)
+        """;
+
+    private const string NewPositionDefaultsSql = """
+        AND DATALENGTH(p.num)=0 AND DATALENGTH(p.basis)=0
+        AND DATALENGTH(p.note)=0 AND DATALENGTH(p.formulas)=0 AND DATALENGTH(p.extra_json)=0
+        AND p.work_price IS NULL AND p.work_sell IS NULL AND p.work_cost IS NULL
+        AND p.source_row IS NULL AND p.area_manual IS NULL
+        AND DATALENGTH(p.cost_note)=0 AND DATALENGTH(p.cost_color)=0
         """;
 
     internal long ReadCreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default) =>

@@ -19,6 +19,30 @@ public static class MaterialsMerge
             yield return group.Members;
     }
 
+    // Only the edited cell, never aggregates or the writer's originals. For a merged price
+    // use exactly the same per-member rounding as MaterialsMerge.Summarize before formatting.
+    internal static string? PreparedCellText(IEnumerable<SqlWriteChange> changes, long[] ids, string field)
+    {
+        var values = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == field)
+            .OrderBy(c => c.Target.Id).ToArray();
+        if (values.Length == 0 || !values.Select(c => c.Target.Id).SequenceEqual(ids)) return null;
+        string? text = null;
+        foreach (var c in values)
+        {
+            var next = (field, c.Desired.Value) switch
+            {
+                ("cost_note", null) => "", ("cost_note", string note) => note,
+                ("purchase_price", null) => "", ("price", null) => Money.Format(0m),
+                ("price" or "purchase_price", double d) when d >= 0d && d < (double)decimal.MaxValue =>
+                    Money.Format(Money.Round2(Money.FromDouble(d))),
+                _ => null
+            };
+            if (next is null || text is not null && next != text) return null;
+            text = next;
+        }
+        return text;
+    }
+
     public static Summary Summarize(IEnumerable<CostMaterialsPosition> positions)
     {
         decimal qty = 0m, sum = 0m, costSum = 0m, cov = 0m;

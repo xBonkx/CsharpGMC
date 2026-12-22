@@ -12,6 +12,34 @@ public sealed class ShipmentOwnedCommandTests
     private static SqlServerShipments.ShipmentInfo Shipment(bool fixedList = false) =>
         new(5, "3", new DateTime(2026, 12, 20), "Прораб", "Кладовщик", fixedList, fixedList ? 1 : 0, "");
 
+    [Theory]
+    [InlineData("number")]
+    [InlineData("date")]
+    [InlineData("recipient")]
+    [InlineData("issued_by")]
+    public void SingleRequisiteMatchesOnlyTheSubmittedValueOnItsOriginalShipment(string field)
+    {
+        var before = Shipment();
+        var after = field switch
+        {
+            "number" => before with { Number = "4" },
+            "date" => before with { Date = before.Date.AddDays(1) },
+            "recipient" => before with { Recipient = "Другой получатель" },
+            _ => before with { IssuedBy = "Другой кладовщик" }
+        };
+        var session = Guid.NewGuid();
+        var command = new SqlServerShipments.OwnedShipmentHeader(Nonce, Cursor, 7, before,
+            new(7, before, []), after.Number, after.Date, after.Recipient, after.IssuedBy,
+            Guid.NewGuid(), session);
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal(field, change.Target.Field);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        Assert.True(command.MatchesReadback([after], session, result));
+        Assert.False(command.MatchesReadback([before], session, result));
+        Assert.False(command.MatchesReadback([after with { Id = after.Id + 1 }], session, result));
+    }
+
     [Fact]
     public void ShipmentEntityAndKindsAreReviewedOptionalExtensions()
     {

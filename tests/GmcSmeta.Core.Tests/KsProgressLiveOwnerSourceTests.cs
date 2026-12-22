@@ -22,7 +22,10 @@ public sealed class KsProgressLiveOwnerSourceTests
         var floors = owned.IndexOf("!cursor.IsCompletedContinuationOf(requiredFloor)", StringComparison.Ordinal);
         var totals = owned.IndexOf("Totals.ReadOneWithRules(conn, contract, ct", StringComparison.Ordinal);
         var postRead = owned.IndexOf("!ReachesLiveParent(result.Checkpoint.Cursor)", StringComparison.Ordinal);
-        var bind = owned.IndexOf("PublishProgress(summary, result.Extras!, result.Totals, \"\", CanContinuePublication)", StringComparison.Ordinal);
+        var bind = owned.IndexOf("PublishProgress(summary, result.Extras!, result.Totals, \"\", CanContinuePublication, prepared)", StringComparison.Ordinal);
+        var project = owned.IndexOf("await Task.Run(() => PrepareProgressRows(sheet, onlyRest, token), token)", StringComparison.Ordinal);
+        var revalidate = owned.IndexOf("if (!Current() || !ReachesLiveParent(result.Checkpoint.Cursor) || !UiReady()) return;", project, StringComparison.Ordinal);
+        Assert.True(project > postRead && revalidate > project && revalidate < bind);
         var final = owned.LastIndexOf("if (!CanContinuePublication())", StringComparison.Ordinal);
         var admit = owned.IndexOf("_ownedProgressCursor = result.Checkpoint.Cursor;", StringComparison.Ordinal);
         Assert.True(gate >= 0 && pin > gate && read > pin && floors > read && totals > floors && postRead > totals && bind > postRead && final > bind && admit > final);

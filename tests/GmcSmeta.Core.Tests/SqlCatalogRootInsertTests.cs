@@ -14,6 +14,29 @@ public sealed class SqlCatalogRootInsertTests
     }
 
     [Fact]
+    public void FirstSectionReceiptAllowsSameIdAcrossTablesButRejectsDuplicateOrReorderedPositions()
+    {
+        var (section,pick)=Sample(null);
+        var empty=section with { SystemId=0,Name="" };
+        var session=Guid.NewGuid(); var op=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
+        var choices=new[] { (pick,1m), (pick with { CatalogId=92,Name="Other" },2m) };
+        var command=SqlRootPositionInsertCommand.CreateOwnedCatalogFirstSection(nonce,empty,choices,op,session);
+        Assert.NotEqual(command.Intent.RequestFingerprint,SqlRootPositionInsertCommand.CreateOwnedCatalogFirstSection(
+            nonce,empty,choices.Reverse().ToArray(),op,session).Intent.RequestFingerprint);
+        var payload=SqlWriteGeneratedIds.Encode(command.Intent,nonce,[42,42,73],independentParent:true);
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            { GeneratedIdentity=payload };
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var undo=command.CreateUndo(session,ack,Guid.NewGuid(),new SqlRootPositionInsertCommand.FirstSectionIds(42,[42,73]));
+        Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="root_history_section" && e.Expected.MatchesNative(42L));
+        Assert.Throws<InvalidDataException>(()=>command.CreateUndo(session,ack,Guid.NewGuid(),new SqlRootPositionInsertCommand.FirstSectionIds(42,[73,42])));
+        Assert.Throws<InvalidDataException>(()=>SqlWriteGeneratedIds.Decode(payload,command.Intent,nonce,3));
+        Assert.Throws<InvalidDataException>(()=>SqlWriteGeneratedIds.Encode(command.Intent,nonce,[42,73,73],independentParent:true));
+        var corrupt=payload.ToArray(); Array.Copy(corrupt,corrupt.Length-16,corrupt,corrupt.Length-8,8);
+        Assert.Throws<InvalidDataException>(()=>SqlWriteGeneratedIds.Decode(corrupt,new SqlWriteGeneratedIds.RequestIdentity(command.Intent),nonce,3,independentParent:true));
+    }
+
+    [Fact]
     public void PickerChecksEveryExactDisplayedOfferBeforeOneConfirmedWrite()
     {
         var navigation = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs");

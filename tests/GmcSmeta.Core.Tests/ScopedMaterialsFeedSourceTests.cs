@@ -24,6 +24,10 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("_materialsLoadVersion == version && _materialsFeedVisit == visit", poll);
         Assert.Contains("_serverRevision == revision && _materialsRevision == initialRevision", poll);
         Assert.Contains("!token.IsCancellationRequested && CanPollScopedMaterials(foreground)", poll);
+        var changed = poll.IndexOf("if (result.Snapshot is { } snapshot)", StringComparison.Ordinal);
+        var capture = poll.IndexOf("var options = CaptureMaterialsProjectionOptions();", StringComparison.Ordinal);
+        Assert.True(changed >= 0 && capture > changed);
+        Assert.Contains("if (viewAtStart != (_materialsMode, _materialsSort, _materialsOrderVersion)) return;", poll[changed..capture]);
         var prepare = poll.IndexOf("var prepared = await", StringComparison.Ordinal);
         var publish = poll.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision,", StringComparison.Ordinal);
         Assert.True(prepare >= 0 && publish > prepare && poll[prepare..publish].Contains("if (!Current()"));

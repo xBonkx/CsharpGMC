@@ -1731,8 +1731,14 @@ public partial class EstimateView
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
                     originalEdit?.IdentityTextField ?? (column == "markup" ? column : ScopedSummaryNumericField(column)!);
                 _scopedSummaryInlineEdit = null;
+                if (column == "qty" && row.Kind == "pos" && row.MemberIds is [var position] && position == row.PositionId)
+                {
+                    _ = SubmitScalarCostTabQuantityAsync(prepared, ids, row.Name, text, row, () => ScopedSummaryInlineAdmissionCurrent(edit));
+                    return;
+                }
                 _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,
-                    ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit));
+                    ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit),
+                    cellOutcome: row.IsTransport ? BeginSummaryTransportDisplay(edit, prepared) : null);
             }
             catch (Exception ex)
             {

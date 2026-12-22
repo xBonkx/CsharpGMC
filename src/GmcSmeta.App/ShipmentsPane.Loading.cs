@@ -320,10 +320,10 @@ public partial class ShipmentsPane
     }
 
     private async Task ReloadAsync(bool preserveStatus = false, long? requestedId = null,
-        bool reuseObject = false, bool allowUnchanged = false, bool requiredReadback = true)
+        bool reuseObject = false, bool allowUnchanged = false, bool requiredReadback = true, bool discardHeaderDraft = false)
     {
         if (!IsLoaded || _building || _bindingOrdinaryScopedShipment) return;
-        if (!requiredReadback && (HasShipmentGridEdit() || _scopedNonce is not null && HasHeaderDraft())) return;
+        if (!requiredReadback && (HasShipmentGridEdit() || _scopedNonce is not null && !discardHeaderDraft && HasHeaderDraft())) return;
         // Never finish a live cell to unblock a mandatory receipt. A completed
         // cell can leave an idle WPF row transaction; settle only that row.
         if (requiredReadback && HasShipmentGridEdit())
@@ -565,7 +565,9 @@ public partial class ShipmentsPane
             ExportExcelButton.IsEnabled = ExportPdfButton.IsEnabled = false;
             if (!CurrentSnapshot()) return false;
             _snapshotCanWrite = snapshot.Object.CanWrite;
-            if (!_snapshotCanWrite) _editingFixedId = 0;
+            if (_scopedNonce is null ? !_snapshotCanWrite :
+                !ScopedKindEnabled(snapshot.Object, SqlServerShipments.OwnedShipmentHeader.FixtureKind))
+                _editingFixedId = 0;
             _shipments = snapshot.Object.Shipments.ToList();
             if (!ShipmentCombo.Items.OfType<ShipmentItem>().Select(i => i.Info).SequenceEqual(_shipments))
             {

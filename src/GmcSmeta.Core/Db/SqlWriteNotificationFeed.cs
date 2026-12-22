@@ -89,7 +89,7 @@ public sealed record SqlWriteFeedPage
             if (!ContainsNotificationAfter(basis, change) || !pending.Remove(change.OperationId, out var receipt) ||
                 change.ClientSessionId != receipt.ClientSessionId || change.RequestFingerprint != receipt.RequestFingerprint ||
                 change.Targets.Count == 0 || change.Targets.Any(t => t.Entity != SqlWriteEntity.Position ||
-                    t.Field is not ("price" or "qty" or "purchase_price" or "work_price" or "note")) ||
+                    t.Field is not ("price" or "qty" or "purchase_price" or "work_price" or "work_cost" or "work_sell" or "note")) ||
                 !receipt.Changes.Where(c => !c.Before.Equals(c.After)).Select(c => c.Target).SequenceEqual(change.Targets))
                 return false;
         }

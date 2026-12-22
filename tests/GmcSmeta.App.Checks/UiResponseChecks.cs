@@ -39,6 +39,22 @@ internal static class UiResponseChecks
         Require(summary.PreviewWorkCostText == "99" && summary.PreviewSalePriceText == "1" && summary.WorkCostText == "3", "SMR cost preview targeted another cell");
         reject(PendingCellOutcome.Rejected);
         Require(summary.PreviewWorkCostText == "3", "SMR cost rollback failed");
+        summary.SupplierRaw = "Старый";
+        var firstSupplier = summary.BeginSalePricePreview("Новый", "supplier");
+        var secondSupplier = summary.BeginSalePricePreview("Другой", "supplier");
+        firstSupplier(PendingCellOutcome.Rejected);
+        secondSupplier(PendingCellOutcome.Uncertain);
+        Require(summary.PreviewSupplierText == "Другой" && summary.SupplierRaw == "Старый",
+            "Late supplier rejection or uncertain outcome changed the edit or its source");
+        secondSupplier(PendingCellOutcome.Rejected);
+        Require(summary.PreviewSupplierText == summary.SupplierText, "Unsubmitted supplier name remained displayed");
+        summary.TotalCostText = "5"; summary.TotalSellText = "7";
+        var transport = summary.BeginSalePricePreview("", "t_cost");
+        Require(summary.PreviewTotalCostText == "" && summary.PreviewTotalSellText == "7" && summary.TotalCostText == "5",
+            "Transport clear changed a different column or the authoritative row");
+        transport(PendingCellOutcome.Confirmed);
+        summary.ClearSalePricePreview();
+        Require(summary.PreviewTotalCostText == "5", "Transport readback did not replace pending amount");
         CheckOrder();
         Console.WriteLine("PASS UI response: numeric/KS/SMR display, unchanged originals, late rollback and one-row Move/rollback without Reset");
     }

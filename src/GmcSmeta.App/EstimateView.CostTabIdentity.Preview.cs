@@ -4,11 +4,11 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    // Do not change Name/Unit: they still identify the native row to editing,
-    // grouping, search, export and FIFO admission. Only the cell paints this value.
+    // The editor, grouping, export and FIFO keep the original snapshot; only the cell paints the pending value.
     private static readonly ConditionalWeakTable<object, PendingCellDisplay> IdentityNamePreviews = new();
     private static readonly ConditionalWeakTable<object, PendingCellDisplay> IdentityUnitPreviews = new();
-    private sealed record CostTabIdentityPreview(object Row, bool IsName, PendingCellDisplay Display, PendingCellDisplay.Edit Edit)
+    private static readonly ConditionalWeakTable<object, PendingCellDisplay> QuantityPreviews = new();
+    private sealed record CostTabIdentityPreview(object Row, string DisplayProperty, PendingCellDisplay Display, PendingCellDisplay.Edit Edit)
     {
         internal bool Settled { get; set; }
         internal bool Materials => Row is MaterialsRow;
@@ -18,10 +18,15 @@ public partial class EstimateView
     private Action<PendingCellOutcome> BeginCostTabIdentityPreview(object row, string field, string text)
     {
         ClearCostTabIdentityPreview(_costTabIdentityPreview);
-        var isName = field == "name";
-        var slots = isName ? IdentityNamePreviews : IdentityUnitPreviews;
+        var (slots, property) = field switch
+        {
+            "name" => (IdentityNamePreviews, nameof(MaterialsRow.PreviewIdentityName)),
+            "unit" => (IdentityUnitPreviews, nameof(MaterialsRow.PreviewIdentityUnit)),
+            "qty" => (QuantityPreviews, nameof(MaterialsRow.PreviewQtyText)),
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
         var display = slots.GetValue(row, static _ => new());
-        var pending = _costTabIdentityPreview = new(row, isName, display, display.Begin(text));
+        var pending = _costTabIdentityPreview = new(row, property, display, display.Begin(text));
         NotifyCostTabIdentityPreview(pending);
         return outcome =>
         {
@@ -53,29 +58,31 @@ public partial class EstimateView
     {
         try
         {
-            if (pending.Row is MaterialsRow materials) materials.NotifyIdentityPreview(pending.IsName);
-            else if (pending.Row is SummaryRow summary) summary.NotifyIdentityPreview(pending.IsName);
+            if (pending.Row is MaterialsRow materials) materials.NotifyIdentityPreview(pending.DisplayProperty);
+            else if (pending.Row is SummaryRow summary) summary.NotifyIdentityPreview(pending.DisplayProperty);
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
     }
 
     public sealed partial class MaterialsRow
     {
+        public string PreviewQtyText => QuantityPreviews.TryGetValue(this, out var slot) ? slot.Text ?? QtyText : QtyText;
         public string PreviewIdentityName => IdentityNamePreviews.TryGetValue(this, out var slot) ? slot.Text ?? Name : Name;
         public string PreviewIdentityUnit => IdentityUnitPreviews.TryGetValue(this, out var slot) ? slot.Text ?? Unit : Unit;
 
-        internal void NotifyIdentityPreview(bool isName)
+        internal void NotifyIdentityPreview(string property)
         {
-            PropertyChanged?.Invoke(this, new(isName ? nameof(PreviewIdentityName) : nameof(PreviewIdentityUnit)));
-            if (isName) PropertyChanged?.Invoke(this, new(nameof(NameTooltip)));
+            PropertyChanged?.Invoke(this, new(property));
+            if (property == nameof(PreviewIdentityName)) PropertyChanged?.Invoke(this, new(nameof(NameTooltip)));
         }
     }
 
     public sealed partial record SummaryRow
     {
+        public string PreviewQtyText => QuantityPreviews.TryGetValue(this, out var slot) ? slot.Text ?? QtyText : QtyText;
         public string PreviewIdentityName => IdentityNamePreviews.TryGetValue(this, out var slot) ? slot.Text ?? Name : Name;
         public string PreviewIdentityUnit => IdentityUnitPreviews.TryGetValue(this, out var slot) ? slot.Text ?? Unit : Unit;
 
-        internal void NotifyIdentityPreview(bool isName) => Notify(isName ? nameof(PreviewIdentityName) : nameof(PreviewIdentityUnit));
+        internal void NotifyIdentityPreview(string property) => Notify(property);
     }
 }

@@ -88,7 +88,7 @@ public partial class ContractActsWorkspace : UserControl
     private SqlServerActs.SummaryData? _summary;
     private List<KsSummaryVm>? _summaryAllRows;
     private List<KsSummaryVm>? _summaryRestRows;
-    private readonly Dictionary<long, KsSummaryVm> _summaryPositionViews = new();
+    private Dictionary<long, KsSummaryVm> _summaryPositionViews = new();
     private (long Id, string Number)[] _summaryColumnKeys = Array.Empty<(long, string)>();
 
     public ContractActsWorkspace()
@@ -538,13 +538,19 @@ public partial class ContractActsWorkspace : UserControl
     }
 
     private bool PublishProgress(SqlServerActs.SummaryData summary,
-        IReadOnlyList<SqlServerActs.ExtraRow> extras, ContractTotals? totals, string revision, Func<bool>? canContinue = null)
+        IReadOnlyList<SqlServerActs.ExtraRow> extras, ContractTotals? totals, string revision, Func<bool>? canContinue = null, PreparedProgressRows? prepared = null)
     {
         if (!ClearSummarySnapshot(canContinue)) return false;
         _summary = summary;
         _extras = extras;
         _totals = totals;
         _summaryRevision = revision;
+        if (prepared is not null)
+        {
+            _summaryPositionViews = prepared.Positions;
+            if (prepared.OnlyRest) _summaryRestRows = prepared.Rows;
+            else _summaryAllRows = prepared.Rows;
+        }
         _summaryActs = summary.Acts.ToList();
         BuildSummaryColumns();
         if (canContinue?.Invoke() == false) return false;
@@ -615,11 +621,22 @@ public partial class ContractActsWorkspace : UserControl
 
     private static string QtyText(decimal v) => KsQuantityDisplay.Display(v);
 
-    private List<KsSummaryVm> BuildSummaryRows(bool onlyRest)
+    private sealed record PreparedProgressRows(bool OnlyRest, List<KsSummaryVm> Rows, Dictionary<long, KsSummaryVm> Positions);
+
+    private static PreparedProgressRows PrepareProgressRows(SqlServerActs.SummaryData summary, bool onlyRest, CancellationToken token)
     {
+        var positions = new Dictionary<long, KsSummaryVm>();
+        return new(onlyRest, BuildSummaryRows(summary, onlyRest, positions, token), positions);
+    }
+
+    private List<KsSummaryVm> BuildSummaryRows(bool onlyRest) =>
+        _summary is { } summary ? BuildSummaryRows(summary, onlyRest, _summaryPositionViews, default) : new();
+
+    private static List<KsSummaryVm> BuildSummaryRows(SqlServerActs.SummaryData summary, bool onlyRest,
+        Dictionary<long, KsSummaryVm> byId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var rows = new List<KsSummaryVm>();
-        var summary = _summary;
-        if (summary is null) return rows;
         // One indexed projection for the current filter, preserving section order.
         foreach (var (system, sectionHeader, positions) in KsWorkspaceProjection.VisibleSummaryGroups(summary, onlyRest))
         {
@@ -636,7 +653,8 @@ public partial class ContractActsWorkspace : UserControl
             });
             foreach (var p in positions)
             {
-                if (!_summaryPositionViews.TryGetValue(p.PositionId, out var item))
+                token.ThrowIfCancellationRequested();
+                if (!byId.TryGetValue(p.PositionId, out var item))
                 {
                     item = new KsSummaryVm
                     {
@@ -653,7 +671,7 @@ public partial class ContractActsWorkspace : UserControl
                         LeftRaw = p.Left,
                         PerAct = p.PerAct,
                     };
-                    _summaryPositionViews.Add(p.PositionId, item);
+                    byId.Add(p.PositionId, item);
                 }
                 rows.Add(item);
             }

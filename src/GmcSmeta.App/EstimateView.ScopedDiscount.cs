@@ -258,7 +258,7 @@ public partial class EstimateView
             }
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
-            if (pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost &&
+            if (sparseCells is null && pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost &&
                 planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)
             {
                 var field = planning.Field == SqlPositionNumericField.WorkCost

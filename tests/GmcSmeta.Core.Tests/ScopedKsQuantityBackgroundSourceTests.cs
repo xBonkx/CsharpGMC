@@ -70,4 +70,33 @@ public sealed class ScopedKsQuantityBackgroundSourceTests
         Assert.Contains("PrepareScopedFormulaQuantity(", mixed);
         Assert.DoesNotContain("BeginScopedActWrite(", mixed);
     }
+
+    [Fact]
+    public void FullRestUsesSameFrozenBackgroundBatchAndDoesNotWriteDuringConfirmation()
+    {
+        var source = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
+        var rest = source.Split("private async Task FillScopedAllRestAsync()")[1].Split("private void ResetScopedActHistory()")[0];
+        var confirm = rest.IndexOf("if(!Confirm(", StringComparison.Ordinal);
+        var owner = rest.IndexOf("CaptureScopedReadTarget()", StringComparison.Ordinal);
+        var batch = rest.IndexOf("await RunScopedQuantityBatchAsync(", StringComparison.Ordinal);
+        var freeze = rest.IndexOf("CaptureFormulaPreparationInput(graph)", StringComparison.Ordinal);
+        var worker = rest.IndexOf("await Task.Run(", StringComparison.Ordinal);
+        var prepare = rest.IndexOf("CreateFullRestOwnedSchema32(", StringComparison.Ordinal);
+        Assert.True(confirm >= 0 && confirm < owner && owner < batch && batch < freeze && freeze < worker && worker < prepare);
+        Assert.DoesNotContain("BeginScopedActWrite(", rest);
+    }
+
+    [Fact]
+    public void BatchPaintUsesTheSinglePreparedIntentAndExistingTokenWithoutMutatingConfirmedTotals()
+    {
+        var source = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
+        var entry = source.Split("private Task BeginScopedActWrite(")[1].Split("private void AttachScopedWriteCloseGuards(")[0];
+        Assert.Contains("GridViewportOffsets.RealizedRows(ActGrid)", entry);
+        Assert.Contains("PreparedQuantityText(command,inputs.Quantities[row.PositionId].Rows[0].Target,row.Now)", entry);
+        Assert.Contains("ShowScopedQuantityInputAsync(p.Row,p.Value,completion)", entry);
+        Assert.Contains("SqlWriteReceipt.FindTarget(command.Intent,SqlActChargeCommand.Target(basis))", entry);
+        Assert.DoesNotContain("TotalValue.Text", entry);
+        Assert.DoesNotContain("row.Now=", entry);
+        Assert.Equal(1, entry.Split("RunScopedActWriteAsync(").Length - 1);
+    }
 }

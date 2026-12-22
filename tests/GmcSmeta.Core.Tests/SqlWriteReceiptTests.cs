@@ -18,7 +18,7 @@ public sealed class SqlWriteReceiptTests
             protocolEpoch: epoch));
         SqlWriteNotification Event(SqlWriteReceipt r, long version) => SqlWriteNotificationCodec.Decode(
             SqlWriteNotificationCodec.Encode(r, epoch), r.OperationId, session, epoch, r.RequestFingerprint, version);
-        foreach (var field in new[] { "qty", "purchase_price", "work_price", "note" })
+        foreach (var field in new[] { "qty", "purchase_price", "work_price", "work_cost", "work_sell", "note" })
         {
             var first = Make("price");
             var second = Make(field);

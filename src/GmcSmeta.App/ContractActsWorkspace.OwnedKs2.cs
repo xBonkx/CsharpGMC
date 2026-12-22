@@ -132,6 +132,13 @@ public partial class ContractActsWorkspace
             bool UiReady() => window.IsActive && Mouse.LeftButton == MouseButtonState.Released &&
                 !SummaryGrid.IsMouseCaptureWithin && !System.Windows.Interop.ComponentDispatcher.IsThreadModal;
             if (!Current() || !ReachesLiveParent(result.Checkpoint.Cursor) || !UiReady()) return;
+            PreparedProgressRows? prepared = null;
+            if (result.Summary is { } sheet)
+            {
+                var onlyRest = SummaryRestOnly.IsChecked == true;
+                prepared = await Task.Run(() => PrepareProgressRows(sheet, onlyRest, token), token);
+                if (!Current() || !ReachesLiveParent(result.Checkpoint.Cursor) || !UiReady()) return;
+            }
             publishing = true;
             _ownedProgressObserved = result.Checkpoint.Cursor;
             bool CanContinuePublication() => SameRequest() && UiReady() &&
@@ -148,7 +155,7 @@ public partial class ContractActsWorkspace
             if (result.Summary is { } summary)
             {
                 _ownedProgressBinding = new(cancellation);
-                bound = PublishProgress(summary, result.Extras!, result.Totals, "", CanContinuePublication);
+                bound = PublishProgress(summary, result.Extras!, result.Totals, "", CanContinuePublication, prepared);
             }
             if (!bound || !CanContinuePublication())
             {

@@ -176,7 +176,11 @@ public sealed class ShipmentReadLifecycleTests
             recheck < poll.IndexOf("publishing = true;", StringComparison.Ordinal));
         Assert.Contains("if (nonce is not null && !ReferenceEquals(displayed, _scopedShipmentCursor)) return;", loader);
         Assert.Contains("attachment != _attachmentGeneration || !IsLoaded", loader);
-        Assert.Contains("(HasShipmentGridEdit() || _scopedNonce is not null && HasHeaderDraft())) return;", loader);
+        Assert.Contains("(HasShipmentGridEdit() || _scopedNonce is not null && !discardHeaderDraft && HasHeaderDraft())) return;", loader);
+        Assert.Contains("HeaderDirty() => HasPublishedShipment && HasHeaderDraft()", pane);
+        Assert.Contains("HasPublishedShipment => _scopedNonce is null ? _revision.Length > 0 : _objectSnapshot?.Cursor is { IsPartial: false }", pane);
+        Assert.Contains("requiredReadback: false, discardHeaderDraft: discardHeaderDraft", pane);
+        Assert.Contains("!ScopedKindEnabled(snapshot.Object, SqlServerShipments.OwnedShipmentHeader.FixtureKind)", publication);
         var revoke = publication.IndexOf("_needsReloadAfterAttach = true;", StringComparison.Ordinal);
         var bind = publication.IndexOf("ApplyShipment(snapshot", StringComparison.Ordinal);
         var admit = publication.IndexOf("_needsReloadAfterAttach = false;", StringComparison.Ordinal);

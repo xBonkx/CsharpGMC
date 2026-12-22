@@ -290,7 +290,7 @@ public partial class EstimateView
         var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);
         var version = _materialsLoadVersion;
         var visit = _materialsFeedVisit;
-        var options = CaptureMaterialsProjectionOptions();
+        var viewAtStart = (_materialsMode, _materialsSort, _materialsOrderVersion);
         // Only a fully published, settled display may skip its rebuild.
         var published = canProbe && previous is not null && MaterialsRowsPublished(previous);
         var observed = _materialsFeedObserved;
@@ -334,6 +334,10 @@ public partial class EstimateView
             }
             if (result.Snapshot is { } snapshot)
             {
+                // Forking the frozen sort keys copies the full sort index. An unchanged journal
+                // (the usual tab revisit) needs only its checkpoint, not a row projection.
+                if (viewAtStart != (_materialsMode, _materialsSort, _materialsOrderVersion)) return;
+                var options = CaptureMaterialsProjectionOptions();
                 // Equal data may not represent the temporary order on screen.
                 var orderPreviewDisplayed = _materialsPendingOrder is { IsDisplayed: true };
                 var prepared = await Task.Run(() =>

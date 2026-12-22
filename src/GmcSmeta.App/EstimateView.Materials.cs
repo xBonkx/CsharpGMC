@@ -103,7 +103,7 @@ public partial class EstimateView
             : CostMissing ? "Закупочная цена не указана — двойной щелчок, чтобы вписать"
             : "";
         public string MarkupTooltip => MarkupWarn ? "Необычная наценка — проверьте закупочную цену" : "";
-        public string NoteTooltip => (NoteText.Length == 0 ? "" : NoteText + "\n\n") +
+        public string NoteTooltip => (PendingNoteText.Length == 0 ? "" : PendingNoteText + "\n\n") +
             "Наши пометки — двойной щелчок, чтобы вписать. Заказчик их не видит";
     }
 
@@ -486,6 +486,17 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
+            if (field == "qty" && !row.IsSub && !row.IsGroup && ids is [var position] && position == row.PositionId)
+            {
+                var source = row.Source;
+                bool Current() => !_detached && _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible &&
+                    editor.Visit == _materialsFeedVisit && editor.Contract == _contractId && editor.Nonce == _scopedReadNonce &&
+                    ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(editor.Snapshot, _materialsData) &&
+                    ReferenceEquals(editor.Originals, _scopedMaterialsCells) && ReferenceEquals(source, row.Source) &&
+                    row.PositionId == position && MaterialsGrid is { } grid && GridSelectionScope.IsCurrentRow(grid, row);
+                _ = SubmitScalarCostTabQuantityAsync(prepared, ids, "Материалы: " + row.Name, input, row, Current);
+                return true;
+            }
             var componentQuantity = field == "qty" && row.IsSub;
             var invoiceFact = field == "cost_price" && !row.IsGroup && !row.IsSub &&
                 prepared.Adapter is SqlProcurementFieldCommand { IsMaterialInvoiceFact: true };
@@ -524,7 +535,7 @@ public partial class EstimateView
                         (row.IsGroup ? row.MemberIds.Order().SequenceEqual(ids) : row.PositionId == ids[0])) &&
                     ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);
                 var pricePreview = invoiceFact ? BeginMaterialsInvoiceFactPreview(editor, prepared)
-                    : BeginMaterialsSalePreview(editor, input);
+                    : BeginMaterialsPreparedPreview(editor, input, prepared);
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
                     ownerBeforeAdmission: InlineOwnerCurrent, cellOutcome: pricePreview);
                 return admitted;

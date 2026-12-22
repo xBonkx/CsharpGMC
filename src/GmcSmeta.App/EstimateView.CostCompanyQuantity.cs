@@ -82,7 +82,7 @@ public partial class EstimateView
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
             ReferenceEquals(basis,ScopedMaterialsCompanyQuantityBasis(row,"qty",editor.Cursor));
         // Materials has historically treated an empty numeric edit as zero.
-        return SubmitScopedCostCompanyQuantityAsync(basis,editor.Ids,"Материалы: "+row.Name,input,
+        return SubmitScopedCostCompanyQuantityAsync(row,basis,editor.Ids,"Материалы: "+row.Name,input,
             preserveEmptyAsZero:true,ownerCurrent:Current);
     }
 
@@ -91,17 +91,36 @@ public partial class EstimateView
         var basis=edit.CompanyQuantityBasis!;
         bool Current()=>edit.Field=="qty" && ReferenceEquals(basis,_scopedSummaryFinancial) &&
             FinancialBasisCurrent(basis,_scopedSummaryCursor) && ScopedSummaryInlineAdmissionCurrent(edit);
-        return SubmitScopedCostCompanyQuantityAsync(basis,edit.MemberIds,"Сводная: "+edit.Row.Name,input,
+        return SubmitScopedCostCompanyQuantityAsync(edit.Row,basis,edit.MemberIds,"Сводная: "+edit.Row.Name,input,
             preserveEmptyAsZero:false,ownerCurrent:Current);
     }
 
-    private async Task SubmitScopedCostCompanyQuantityAsync(ScopedFinancialBasis basis,long[] ids,string name,string input,
+    private Action<PendingCellOutcome> BeginCostTabQuantityPreview(object row, string value)
+    {
+        if (SqlServerDatabase.ValidateCellInput("qty", value, out _, out _, out var quantity) is { } error)
+            throw new ArgumentException(error);
+        return BeginCostTabIdentityPreview(row, "qty", NumberText.QtyText(quantity ?? 0m));
+    }
+
+    // A prepared scalar already has its original native value. Paint only when the
+    // same editor reaches the FIFO, without waiting for SQL or changing that proof.
+    private Task SubmitScalarCostTabQuantityAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids,
+        string name, string input, object row, Func<bool> current)
+    {
+        Action<PendingCellOutcome>? preview = null;
+        return SubmitScopedCellAsync(prepared, ids, name, "qty", input, ownerBeforeAdmission: current,
+            cellOutcome: outcome => NotifyPendingCellOutcome(preview, outcome),
+            displayAccepted: () => { if (current()) preview = BeginCostTabQuantityPreview(row, input); });
+    }
+
+    private async Task SubmitScopedCostCompanyQuantityAsync(object row,ScopedFinancialBasis basis,long[] ids,string name,string input,
         bool preserveEmptyAsZero,Func<bool> ownerCurrent)
     {
         var session=_scopedSession;
         var connection=_sqlConnectionString;
         var recovery=_cellRecovery.Begin(ids,"qty",input,name);
         var preparing=false;
+        Action<PendingCellOutcome>? preview=null;
         bool Current()=>session==_scopedSession && connection==_sqlConnectionString && ownerCurrent();
         try
         {
@@ -111,6 +130,8 @@ public partial class EstimateView
             SetStatus("Подготовка изменения количества…",false);
             var position=ids.Single();
             var value=preserveEmptyAsZero && string.IsNullOrWhiteSpace(input) ? "0" : input;
+            if (string.IsNullOrWhiteSpace(value)) throw new ArgumentException("Количество не может быть пустым.");
+            preview=BeginCostTabQuantityPreview(row,value);
             var prepared=await Task.Run(()=>
             {
                 var command=SqlFinancialGraphCommand.CreateDirectCompanyQuantity(basis.Original,position,value,Guid.NewGuid(),session);
@@ -119,10 +140,11 @@ public partial class EstimateView
             _scopedWritePending=false;
             preparing=false;
             if(!Current()) throw new SqlWriteDependencyException("Исходная строка изменилась. Ввод сохранён для восстановления.");
-            await SubmitScopedCellAsync(prepared,ids,name,"qty",input,ownerBeforeAdmission:Current);
+            await SubmitScopedCellAsync(prepared,ids,name,"qty",input,ownerBeforeAdmission:Current,cellOutcome:preview);
         }
         catch(Exception ex)
         {
+            NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery,false,ex.Message);
             SetStatus(ex.Message,true);
             ScheduleCellRecoveryReport();
