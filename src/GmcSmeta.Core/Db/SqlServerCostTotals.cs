@@ -38,13 +38,19 @@ public sealed record CostTotalsData(
         return (mc + wc + (oc + tc), ms + ws + (os + ts));
     }
 
+    // Internal expenses affect only one cost line. Use the same NULL/zero
+    // display rule as the full SQL projection for both preview and readback.
+    internal CostTotalsData WithExpense(string key, decimal? value) => this with
+    {
+        Lines = Lines.Select(line => line.Key == key
+            ? line with { Cost = CostArticleProjection.DisplayCost(value) } : line).ToArray()
+    };
+
     public CostTotalsData PreviewLine(string key, string column, decimal? value)
     {
-        var lines = Lines.Select(line => line.Key != key ? line : column == "cost"
-            ? line with { Cost = value is 0m ? null : value }
-            : line with { Sell = value ?? 0m }).ToArray();
+        if (column == "cost") return WithExpense(key, value);
+        var lines = Lines.Select(line => line.Key == key ? line with { Sell = value ?? 0m } : line).ToArray();
         var next = this with { Lines = lines };
-        if (column == "cost") return next;
         var net = next.ArticleSubtotals().Sell;
         var vat = VatTop ? Money.Round2(net * VatRate / 100m) : 0m;
         var gross = VatTop ? Money.Round2(net + vat) : net;
@@ -107,11 +113,83 @@ public static class SqlServerCostTotals
             Summary.Data.DocumentTotals?.Id == contract && CostSummaryOrigin.Matches(Summary.Data, connection, contract);
     }
 
+    // Retain the completed, unfiltered Totals data from before a direct expense edit.
+    // No predicted cell/tile values cross the readback boundary.
+    internal sealed record OwnExpense(CostTotalsData Data, SqlTotalsArticleOriginal Before,
+        SqlWriteFeedCursor Published, IReadOnlySet<string> Kinds, SqlTotalsArticleCommand Command,
+        SqlWriteExecutionResult Result, Guid Session)
+    {
+        internal bool CanProbe(string nonce, int contract, SqlWriteFeedCursor? published, SqlWriteFeedCursor? observed) =>
+            nonce == Command.FixtureNonce && contract == Before.ContractId && ReferenceEquals(Published, published) &&
+            observed?.IsCompletedContinuationOf(Published) == true && Published.ProtocolEpoch == Command.Intent.ProtocolEpoch &&
+            Before.ProtocolEpoch == Published.ProtocolEpoch && DirectReceipt;
+
+        private bool DirectReceipt => !Result.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(Session, Command.Intent, Result);
+
+        internal string? ProvenField(SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint)
+        {
+            if (checkpoint.HistoryLost || !checkpoint.EnabledKinds.SetEquals(Kinds) ||
+                !checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) ||
+                !DirectReceipt ||
+                Result.Receipt!.Changes is not [var delta] || !Command.IsIndependentArticle(delta.Target.Field) ||
+                !SqlTotalsArticlePolicy.TryFind(delta.Target.Field, out var article) || SqlTotalsArticlePolicy.IsClient(article) ||
+                delta.Target != Before.Target(article) || !delta.Before.Equals(Before.Value(article)) ||
+                !Command.MatchesReadbackOwner(Before) || Before.Locked.Value is not false ||
+                checkpoint.Window is not { } page || !ReferenceEquals(page.Cursor, checkpoint.Cursor) ||
+                !page.ProvesCellWrites(Published, [Result.Receipt], singleInternalArticle: true)) return null;
+            return delta.Target.Field;
+        }
+
+        internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh)
+        {
+            if (!DirectReceipt || !Command.MatchesIndependentArticle(Result.Receipt!, fresh) || !Before.SameIdentity(fresh) ||
+                !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode) ||
+                Result.Receipt!.Changes is not [var delta] || delta.Target.Field != field ||
+                !SqlTotalsArticlePolicy.TryFind(field,out var selected) || SqlTotalsArticlePolicy.IsClient(selected) ||
+                SqlTotalsArticlePolicy.Articles.Any(a => a!=selected && !Before.Value(a).Equals(fresh.Value(a)))) return null;
+            var key = selected switch
+            {
+                SqlTotalsArticle.PnrCost => "pnr", SqlTotalsArticle.TransportCost => "trans",
+                SqlTotalsArticle.ConsumablesCost => "consumables", SqlTotalsArticle.OtherCost => "other",
+                SqlTotalsArticle.ReserveCost => "reserve", _ => null
+            };
+            if (key is null || Data.Locked || !Data.MatchesShownArticle(key,"cost",delta.Before)) return null;
+            return Data.WithExpense(key, fresh.Value(selected).Value is double n ? Money.FromDouble(n) : null);
+        }
+    }
+
+    private static (SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals Data) ReadOwnExpense(
+        SqlConnection conn, SqlTransaction tx, int contract, SqlWriteFeedCursor owner, SqlWriteFeedCursor observed,
+        OwnExpense expense, CancellationToken ct)
+    {
+        // Start at the exact grid publication, not a newer parent/idle cursor. Even an
+        // unrelated event, truncated window or changed admission uses the canonical full read.
+        var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
+            probeCursor: expense.Published, probeKinds: expense.Kinds,
+            retainedDisplayed: owner.Version < expense.Published.Version ? owner : expense.Published);
+        if (!checkpoint.Cursor.IsCompletedContinuationOf(owner) || !checkpoint.Cursor.IsCompletedContinuationOf(observed))
+            throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
+        if (expense.ProvenField(checkpoint) is { } field)
+        {
+            try
+            {
+                var fresh=SqlTotalsArticleOriginal.Read(conn,tx,contract,ct,schema32Fixture:true);
+                if (expense.Project(field,fresh) is { } data)
+                    return (checkpoint,new OwnedTotals(data,fresh,checkpoint.Cursor,checkpoint.EnabledKinds,false));
+            }
+            catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException)
+            { /* no longer a representable plain direct article */ }
+        }
+        return (checkpoint,ReadOwnedTotals(conn,tx,contract,checkpoint,ct));
+    }
+
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
         int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default,
-        SqlWriteFeedCursor? observed = null, SqlWriteFeedCursor? published = null, OwnedSummarySource? summary = null) =>
+        SqlWriteFeedCursor? observed = null, SqlWriteFeedCursor? published = null, OwnedSummarySource? summary = null, OwnExpense? expense = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
+            if (expense?.CanProbe(nonce,contractId,published,observed) == true)
+                return ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct).Data;
             if (observed is null && published is null && summary is { } cached && cached.Matches(conn, contractId, displayed))
             {
                 // Start at Summary's own observed watermark, not the current
@@ -136,9 +214,14 @@ public static class SqlServerCostTotals
     internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)> PollOwnedTotalsAsync(
         string connection, string nonce, int contractId, SqlWriteFeedCursor owner,
         SqlWriteFeedCursor? observed, IReadOnlySet<string>? kinds, CancellationToken token,
-        SqlWriteFeedCursor? published = null) =>
+        SqlWriteFeedCursor? published = null, OwnExpense? expense = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
+            if (expense?.CanProbe(nonce,contractId,published,observed) == true)
+            {
+                var read=ReadOwnExpense(conn,tx,contractId,owner,observed!,expense,ct);
+                return (read.Checkpoint, (OwnedTotals?)read.Data);
+            }
             var canProbe = kinds is not null && observed?.IsCompletedContinuationOf(owner) == true;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 displayed: canProbe ? null : owner,

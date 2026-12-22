@@ -162,10 +162,34 @@ public static partial class SqlServerCostSummary
         return rows.ContainsKey(id) ? rows : null;
     }
 
+    // Display evidence only. A work row has no supplier-picker witness. Its Summary
+    // quantity comes from the plain-root query excluding purchases, children, stages and acts.
+    private readonly record struct RenameLeaf(long System, long Object, string? Name, string? Unit, string? Form, long? Catalog);
+
+    private static RenameLeaf? WorkRenameLeaf(SqlScopedNumericCell? quantity, long id, long contract, Guid? epoch)
+    {
+        if (quantity is not { Field: SqlPositionNumericField.Quantity, Identity: { Schema32Fixture: true,
+            EstimateScalarOnly: false, ComponentNumeric: false, ParentId: null, StageSourceId: null,
+            Form.Value: "" or "kp", Name.Value: string name, Unit.Value: string unit } n } ||
+            n.PositionId != id || n.ContractId != contract || n.ProtocolEpoch != epoch ||
+            !EstimateStatistics.IsWorkName(name) || n.CatalogId.Value is not (null or long) ||
+            quantity.Value.Value is not (null or double)) return null;
+        return new(n.SystemId, n.ObjectId, name, unit, (string)n.Form.Value, (long?)n.CatalogId.Value);
+    }
+
+    internal static bool MatchesSummaryWorkRenameSource(SqlEstimateIdentityOriginal native, SqlScopedNumericCell? quantity,
+        long id, long system, string name, string unit) =>
+        WorkRenameLeaf(quantity, id, native.Owner.ContractId, native.Owner.ProtocolEpoch) is { } leaf &&
+        native.Owner is { CompanyId: null } && native.Owner.ObjectId == leaf.Object && native.Owner.Form == leaf.Form &&
+        leaf.Name == name && leaf.Unit == unit && leaf.System == system && !native.HasChildren(id) &&
+        SqlEstimateIdentityCommand.SupportsCostTabRootText(native, id, "name") &&
+        native.Rows[id] is { } row && row.Name.MatchesNative(name) && row.Unit.MatchesNative(unit) &&
+        row.System == system && row.Quantity.Equals(quantity!.Value) && row.Catalog.MatchesNative(leaf.Catalog);
+
     // Only the prepared native value decides membership, never what was typed in the editor.
     internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummaryTextRows(CostSummaryData data,
         IReadOnlyList<SqlWriteChange> changes, SqlEstimateIdentityCommand? identity = null,
-        SummarySupplierWitness? vacant = null, CancellationToken token = default)
+        SummarySupplierWitness? vacant = null, CancellationToken token = default, SqlScopedNumericCell? workQuantity = null)
     {
         if (changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "name" or "unit" } target } c] ||
             c.Expected.Value is not (null or string) || c.Desired.Value is not (null or string) ||
@@ -180,22 +204,27 @@ public static partial class SqlServerCostSummary
             // Only the admitted ordinary cost-tab root writer owns this rename and catalog
             // assignment. SQL fences children, stage/act references and the catalog receipt.
             // Neither the four Summary columns nor contractual Totals depend on this label.
-            if (!work || EstimateStatistics.IsWorkName(row.Name) || identity is not { IsCostTabRootText: true } ||
+            if (EstimateStatistics.IsWorkName(row.Name) != row.Work || identity is not { IsCostTabRootText: true } ||
                 !ReferenceEquals(identity.Intent.Changes, changes) || row is not { ProcurementIdentityKnown: true,
                     NativeProcurementId: null, Fact: false, FactPrice: null, Supplier.Length: 0, Kids: false, ComponentCost: 0m } ||
-                row.UCost != row.Plan || vacant is not { IsProcurementAbsent: true, NativeInvoiceFact: null, SupplierId: null,
-                    SupplierName: null, Source.Length: 0, Form: "" or "kp" } || vacant.SystemId != row.SystemId ||
-                vacant.PositionName != row.Name || vacant.Unit != row.Unit || data.DocumentTotals is not { Kind: "kp" } totals ||
-                data.Origin?.ContractId != totals.Id || totals.Form != vacant.Form || totals.Smr != data.SmrContract) return null;
+                row.UCost != row.Plan || data.DocumentTotals is not { Kind: "kp" } totals ||
+                data.Origin?.ContractId != totals.Id || totals.Smr != data.SmrContract) return null;
+            RenameLeaf? leaf = !work ? WorkRenameLeaf(workQuantity, target.Id, totals.Id, identity.Intent.ProtocolEpoch) :
+                vacant is { IsProcurementAbsent: true, NativeInvoiceFact: null, SupplierId: null,
+                    SupplierName: null, Source.Length: 0, Form: "" or "kp" }
+                    ? new(vacant.SystemId, vacant.ObjectId, vacant.PositionName, vacant.Unit, vacant.Form, vacant.CatalogId) : null;
+            if (leaf is not { } before || row.SystemId != before.System || row.Name != before.Name ||
+                row.Unit != before.Unit || totals.Form != before.Form ||
+                !work && row.Qty != (workQuantity!.Value.Value is double q ? Money.FromDouble(q) : 0m)) return null;
             bool Witness(SqlWriteEntity entity, long id, string field, object? expected) =>
                 identity.Intent.Expectations.Any(e => e.Target.Entity == entity && e.Target.Id == id &&
                     e.Target.Field == field && e.Expected.MatchesNative(expected));
-            if (!Witness(SqlWriteEntity.Contract, totals.Id, "object_id", vacant.ObjectId) ||
-                !Witness(SqlWriteEntity.Contract, totals.Id, "form", vacant.Form) ||
+            if (!Witness(SqlWriteEntity.Contract, totals.Id, "object_id", before.Object) ||
+                !Witness(SqlWriteEntity.Contract, totals.Id, "form", before.Form) ||
                 !Witness(SqlWriteEntity.Contract, totals.Id, "company_id", null) ||
-                !Witness(SqlWriteEntity.Position, row.Id, "unit", vacant.Unit) ||
-                !Witness(SqlWriteEntity.Position, row.Id, "system_id", vacant.SystemId) ||
-                !Witness(SqlWriteEntity.Position, row.Id, "catalog_item_id", vacant.CatalogId)) return null;
+                !Witness(SqlWriteEntity.Position, row.Id, "unit", before.Unit) ||
+                !Witness(SqlWriteEntity.Position, row.Id, "system_id", before.System) ||
+                !Witness(SqlWriteEntity.Position, row.Id, "catalog_item_id", before.Catalog)) return null;
         }
         return new Dictionary<long, CostSummaryRow> { [row.Id] = name ? row with { Name = value, Work = work } : row with { Unit = value } };
     }

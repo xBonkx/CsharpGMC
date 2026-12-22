@@ -80,11 +80,16 @@ internal sealed class SqlSectionOrderOriginal
         IEnumerable<(long Id, long? ParentId)> displayed, int maxEntries = MaxSections, int minEntries = 2)
     {
         RequireTree(entries, maxEntries, minEntries);
+        return InDisplayOrder(entries).Select(e => (e.Id, e.ParentId))
+            .SequenceEqual(displayed.Take(maxEntries + 1));
+    }
+
+    // Same native sibling ranking for the displayed preimage and a receipt-backed inverse.
+    internal static IEnumerable<Entry> InDisplayOrder(IEnumerable<Entry> entries)
+    {
         var children = entries.ToLookup(e => e.ParentId);
-        var expected = children[null].OrderBy(e => e.Order).ThenBy(e => e.Id)
-            .SelectMany(root => new[] { root }.Concat(children[root.Id].OrderBy(e => e.Order).ThenBy(e => e.Id)))
-            .Select(e => (e.Id, e.ParentId));
-        return expected.SequenceEqual(displayed.Take(maxEntries + 1));
+        return children[null].OrderBy(e => e.Order).ThenBy(e => e.Id)
+            .SelectMany(root => new[] { root }.Concat(children[root.Id].OrderBy(e => e.Order).ThenBy(e => e.Id)));
     }
 
     internal static long[] RequirePermutation(IReadOnlyList<Entry> entries, IEnumerable<long> requested,
@@ -438,6 +443,25 @@ internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return new(FixtureNonce,original.Advance(receipt),
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
+    }
+
+    // A reparent command has an extra parent_id target besides all native ranks.
+    internal bool IsSiblingOrder => Intent.Changes.Count == original.Entries.Count;
+
+    // Display only. Use this inverse's native ranks, not an earlier WPF snapshot.
+    internal EstimateDocument? PreviewSiblingOrder(EstimateDocument document, SqlSectionIdentity identity)
+    {
+        if (original.Identity != identity || !IsSiblingOrder)
+            return null; // Reparenting also changes section totals.
+        try
+        {
+            if (!original.SameScope(SqlSectionOrderOriginal.FromDisplayed(identity, document))) return null;
+            var desired = Intent.Changes.ToDictionary(c => c.Target.Id, c => (int)c.Desired.Value!);
+            var order = SqlSectionOrderOriginal.InDisplayOrder(original.Entries.Select(e =>
+                e with { Order = desired[e.Id] })).Select(e => e.Id).ToArray();
+            return EstimateMovePreview.TryCreateSectionOrder(document, order);
+        }
+        catch (SqlWriteDependencyException) { return null; }
     }
 
     // The common receipt comparison checks actual order values. Also prove

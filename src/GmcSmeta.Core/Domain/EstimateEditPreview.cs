@@ -22,8 +22,12 @@ public static class EstimateEditPreview
     // Private to the checked Materials component-quantity projection. Normal estimate edits,
     // groups, drafts and writes cannot opt into dependent existing positions.
     internal static EstimateDocument? TryComponentQuantity(EstimateDocument source, Edit quantity,
-        int parent, CancellationToken token) => quantity.Field == "qty" && quantity.PositionId > 0 && parent > 0
-            ? TryCreateCore(source, [], [quantity], null, token, parent) : null;
+        int parent, CancellationToken token) => TryComponentQuantities(source, [quantity], parent, token);
+
+    internal static EstimateDocument? TryComponentQuantities(EstimateDocument source, IReadOnlyList<Edit> edits,
+        int parent, CancellationToken token) => parent > 0 && edits.Count is > 0 and <= 10_000 &&
+            edits.All(e => e.Field == "qty" && e.PositionId > 0)
+                ? TryCreateCore(source, [], edits, null, token, parent) : null;
 
     private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,
         IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, int? componentParent)

@@ -54,7 +54,7 @@ public partial class EstimateView
         internal SqlWriteReceipt? ConfirmedReceipt { get; set; }
     }
 
-    // The pair owns both member rows. A subsequent direct numeric edit needs
+    // The grouped purchase owns every member row. A subsequent direct numeric edit needs
     // a separate ordinary leaf, its own literal basis and disjoint intents.
     private sealed record EstimatePurchasePair(Guid Operation, string Key, long[] Members)
     {
@@ -250,26 +250,31 @@ public partial class EstimateView
         !row.IsVirtual && !row.IsSub && !row.IsSystem && !row.IsAreaSummary && !row.OutOfKp &&
         !pair.Members.Contains(row.Id) && _scopedCells is { } cells &&
         cells.Numbers.TryGetValue((row.Id, field), out var number) && number.FormulaEvidence.Value is null &&
-        _scopedEstimateIdentity is { } identity && ReferenceEquals(_scopedIdentityCursor, burst.Cursor) &&
-        identity.Nonce == burst.Nonce && identity.Owner.ContractId == _contractId &&
-        identity.Rows.TryGetValue(row.Id, out var leaf) && leaf is { Parent: null, StageSource: null } &&
-        !identity.HasChildren(row.Id) && !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlPurchasePriceKeyCommand);
+        HasPublishedIndependentLeaf(row.Id, burst.Cursor, burst.Nonce) &&
+        !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlPurchasePriceKeyCommand);
+
+    private bool HasPublishedIndependentLeaf(long id, SqlWriteFeedCursor? cursor, string? nonce) =>
+        cursor is not null && _scopedEstimateIdentity is { } identity && ReferenceEquals(_scopedIdentityCursor, cursor) &&
+        identity.Nonce == nonce && identity.Owner.ContractId == _contractId &&
+        identity.Rows.TryGetValue(id, out var leaf) && leaf is { Parent: null, StageSource: null, Outside: not true } &&
+        !identity.HasChildren(id);
 
     private bool IsOrdinaryEstimatePurchasePair(EditableEstimateRow row, string field, string input,
         long[] ids, ScopedCells cells) =>
         _scopedCellBurst is null && !_scopedWritePending && OrdinaryEstimateMoneyOwner && field == "purchase_price" &&
-        ids is [> 0 and <= int.MaxValue, > 0 and <= int.MaxValue] && ids[0] != ids[1] &&
+        ids.Length is >= 2 and <= SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers && ids.Distinct().Count() == ids.Length &&
         input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
         SqlFormulaKeyEvidence.FromInput(field, input).Value is null && !row.IsAreaSummary &&
-        ids.All(id => cells.Numbers.TryGetValue((id, field), out var n) &&
-            n.Identity is { ParentId: null, ComponentNumeric: false } && n.FormulaEvidence.Value is null &&
+        ids.All(id => id is > 0 and <= int.MaxValue && cells.Numbers.TryGetValue((id, field), out var n) &&
+            n.Identity is { ParentId: null, StageSourceId: null, ComponentNumeric: false } && n.FormulaEvidence.Value is null &&
+            (ids.Length == 2 || HasPublishedIndependentLeaf(id, _scopedCursor, _scopedReadNonce)) &&
             RowViewIndex.ByPositionId.TryGetValue((int)id, out var member) &&
-            !member.IsSub && !member.IsAreaSummary && !member.OutOfKp);
+            !member.IsVirtual && !member.IsSystem && !member.IsSub && !member.IsAreaSummary && !member.OutOfKp);
 
     private bool AcceptEstimatePurchasePair(EditableEstimateRow row, string field, string input,
         long[] ids, ScopedCells cells, string nonce, Func<bool>? ownerBeforeAdmission)
     {
-        // Exactly two bounded literals: never scan/format the document or run
+        // Bounded native literals: never calculate a full document or run
         // SQL here. The normal group factory keeps its native membership fence.
         var key = row.GroupKey;
         var document = _estimate;
@@ -280,13 +285,13 @@ public partial class EstimateView
             !EstimateTablePanel.IsVisible || _visibleEstimateMode != "estimate" || !OrdinaryEstimateMoneyOwner ||
             !ReferenceEquals(cells, _scopedCells) || !ReferenceEquals(cursor, _scopedCursor) ||
             !EstimateGrid.Items.Contains(row) || row.GroupKey != key || !row.GroupMemberIds.SequenceEqual(ids) ||
-            prepared.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
+            prepared.Adapter is not SqlPurchasePriceKeyCommand group || !group.TryGetInteractiveEstimatePurchase(out var price) ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch) ||
             ownerBeforeAdmission?.Invoke() == false) return false;
         var burst = new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
             { PurchasePair = new(prepared.Intent.OperationId, key, ids) };
         return EnqueueScopedBurstInput(burst, ids[0], field, input, row.Source.Name, prepared,
-            () => BeginScopedPricePreview(row, field, input));
+            () => BeginScopedPricePreview(row, field, input, preparedGroupPurchase: price));
     }
 
     // Before opening the next editor only its frozen source is known. Before

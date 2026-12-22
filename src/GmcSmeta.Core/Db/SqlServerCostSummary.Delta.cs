@@ -230,6 +230,7 @@ public static partial class SqlServerCostSummary
         }
         if (rows.Count != ids.Length || !reader.NextResult()) return null;
         var components = 0;
+        var componentCosts = new SummaryComponentCosts();
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -238,13 +239,15 @@ public static partial class SqlServerCostSummary
                 continue; // global outside-estimate extra does not belong to this root
             var cost = CostOf(reader, 6, 4);
             if (cost is null) continue;
-            if (reader.IsDBNull(0) || !rows.TryGetValue(SqlInteger.ReadInt64(reader, 0), out var owner)) return null;
+            if (reader.IsDBNull(0)) return null;
+            var parentId = SqlInteger.ReadInt64(reader, 0);
+            if (!rows.ContainsKey(parentId)) return null;
             var qty = reader.IsDBNull(2) ? 0m :
                 Money.FromDouble(Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture));
-            rows[owner.Id] = FoldSummaryComponent(owner, qty, cost.Value);
+            componentCosts.Add(parentId, qty, cost.Value);
         }
         if (reader.NextResult()) return null;
         token.ThrowIfCancellationRequested();
-        return Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id])).ToArray());
+        return Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id], componentCosts.For(id))).ToArray());
     }
 }

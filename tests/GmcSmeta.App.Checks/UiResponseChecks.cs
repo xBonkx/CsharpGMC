@@ -14,6 +14,7 @@ internal static class UiResponseChecks
     {
         SummaryFirstSupplierPreviewChecks.Run();
         SummaryWorkRenamePreviewChecks.Run();
+        SummaryMaterialRenamePreviewChecks.Run();
         var source = new EstimateRow(RowKind.Position, 1, 0, 1, false, "1", "Труба", "м", 2m, 3m, 6m, 1m, false, "") { WorkPrice = 4m };
         var row = new EditableEstimateRow(source);
         foreach (var field in new[] { "qty", "price", "purchase_price", "work_price" })

@@ -184,15 +184,20 @@ public partial class EstimateView
     {
         if (_costSummaryData is not { } data) return cell;
         var identity = prepared.Adapter as SqlEstimateIdentityCommand;
-        var vacant = identity is { IsCostTabRootText: true } && prepared.Intent.Changes is [{ Target.Id: var position }] &&
+        SqlServerCostSummary.SummarySupplierWitness? vacant = null;
+        SqlScopedNumericCell? workQuantity = null;
+        if (identity is { IsCostTabRootText: true } && prepared.Intent.Changes is [{ Target.Id: var position }] &&
             _scopedCellBurst is { Running: true, CostTabOwner: not null } burst &&
-            burst.Accepted.Any(c => ReferenceEquals(c.Command, prepared)) && SummarySupplierSelectionDocument
-            ? _scopedSummarySuppliers?.GetValueOrDefault(position) : null;
+            burst.Accepted.Any(c => ReferenceEquals(c.Command, prepared)) && SummarySupplierSelectionDocument)
+        {
+            vacant = _scopedSummarySuppliers?.GetValueOrDefault(position);
+            workQuantity = _scopedSummaryNumbers?.Numbers.GetValueOrDefault((position, "qty"));
+        }
         // The label is already painted. Resolve even an unindexed snapshot on the projection
         // worker; the next independent editor need not wait for a scan or for the SQL receipt.
         return WithSummaryDraft(cell, prepared, new(new Dictionary<long, CostSummaryRow>(), true, true, Text: true,
             Inputs: [], TextRows: token => SqlServerCostSummary.PreparedSummaryTextRows(data,
-                prepared.Intent.Changes, identity, vacant, token)));
+                prepared.Intent.Changes, identity, vacant, token, workQuantity)));
     }
 
     private Action<PendingCellOutcome>? WithSummaryDraft(Action<PendingCellOutcome>? cell,

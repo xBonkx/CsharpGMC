@@ -24,52 +24,77 @@ public static partial class SqlServerCostSummary
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport) return null;
         return directComponent is { } pair
-            ? PreviewComponent(estimate, materials, pair.Child, pair.Parent, operations, token)
+            ? PreviewMaterialsComponentFamily(estimate, materials,
+                operations.Select(op => new MaterialsComponentInput(pair.Child, pair.Parent, op)), token)
             : PreviewContractInputs(estimate, operations, token, materials);
     }
 
-    private static ContractTotals? PreviewComponent(EstimateDocument estimate, CostMaterialsData materials,
-        int child, int parent, IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token)
-    {
-        if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId || child <= 0 ||
-            parent <= 0 || child == parent || estimate.Locked || estimate.MoneyFromStages ||
-            operations.Take(2).ToArray() is not [var operation] || operation.Count != 2) return null;
-        // The owned component writer emits exactly the logical quantity and its own formula key.
-        // No guessed side effects or other members of an active burst. Formula replacements wait.
-        var quantity = operation.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty"));
-        if (quantity is null || !operation.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty") &&
-            c.Expected.Equals(c.Desired)) || quantity.Expected.Equals(quantity.Desired) ||
-            !TryDecode(quantity.Expected.Value, out var before) || !TryDecode(quantity.Desired.Value, out var after)) return null;
+    internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes);
 
-        // Both readers must agree on this exact simple family, including invisible children.
-        // Never mistake an area, a moved row, a nested or an extra child for the proven pair.
-        CostMaterialsPosition? leaf = null, root = null;
+    // Every edit has its own admitted writer and exact native parent. The family is taken
+    // from the two complete snapshots, not the visible rows or the edit selection.
+    internal static ContractTotals? PreviewMaterialsComponentFamily(EstimateDocument estimate, CostMaterialsData materials,
+        IEnumerable<MaterialsComponentInput> inputs, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport || estimate.Locked ||
+            estimate.MoneyFromStages || estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId) return null;
+        int? parent = null;
+        var beforeQty = new Dictionary<int, decimal>();
+        var edits = new List<EstimateEditPreview.Edit>();
+        foreach (var (child, owner, changes) in inputs)
+        {
+            token.ThrowIfCancellationRequested();
+            parent ??= owner;
+            if (owner <= 0 || owner != parent || child <= 0 || child == owner || changes.Count != 2 || edits.Count >= 10_000) return null;
+            var qty = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty"));
+            if (qty is null || !changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty") &&
+                c.Expected.Equals(c.Desired)) || qty.Expected.Equals(qty.Desired) ||
+                !TryDecode(qty.Expected.Value, out var before) || !TryDecode(qty.Desired.Value, out var after) ||
+                !beforeQty.TryAdd(child, before)) return null;
+            edits.Add(new(child, "qty", after.ToString(CultureInfo.InvariantCulture)));
+        }
+        if (parent is not int parentId) return null;
+        var family = new Dictionary<long, CostMaterialsPosition>();
         foreach (var p in materials.Positions)
         {
             token.ThrowIfCancellationRequested();
-            if (p.ParentId == child || p.ParentId == parent && p.Id != child) return null;
-            if (p.Id == parent) { if (root is not null) return null; root = p; }
-            if (p.Id == child) { if (leaf is not null) return null; leaf = p; }
+            if (p.Id != parentId && p.ParentId != parentId) continue;
+            if (p.Id is <= 0 or > int.MaxValue || p.IsAreaSummary || p.Work ||
+                (p.Id == parentId && p.ParentId is not null) || !family.TryAdd(p.Id, p)) return null;
         }
-        if (root is not { ParentId: null, IsAreaSummary: false, Work: false } ||
-            leaf is not { IsAreaSummary: false, Work: false } || leaf.ParentId != parent ||
-            leaf.SystemId != root.SystemId || leaf.Qty != before) return null;
-        var seen = 0;
+        if (!family.TryGetValue(parentId, out var root)) return null;
+        foreach (var (child, before) in beforeQty)
+            if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != parentId || leaf.Qty != before) return null;
+        foreach (var p in materials.Positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (p.ParentId is long owner && owner != parentId && family.ContainsKey(owner) ||
+                family.TryGetValue(p.Id, out var member) && !ReferenceEquals(member, p)) return null;
+        }
+
+        // All direct children, including untouched/folded siblings, must occur exactly
+        // once on both sides. A different parent/system, nested row or missing member
+        // makes even a numerically unchanged total unsuitable for publication.
+        var seen = new HashSet<long>();
         foreach (var row in estimate.Rows)
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
-            if (row.ParentPositionId == child || row.ParentPositionId == parent && row.Id != child) return null;
-            var material = row.Id == child ? leaf : row.Id == parent ? root : null;
-            if (material is null) continue;
-            if (row.ParentPositionId != material.ParentId || row.IsSub != material.ParentId.HasValue ||
+            if (row.ParentPositionId is int owner && owner != parentId && family.ContainsKey(owner)) return null;
+            if (!family.TryGetValue(row.Id, out var material))
+            {
+                if (row.ParentPositionId == parentId) return null;
+                continue;
+            }
+            if (!seen.Add(row.Id) || material.SystemId != root.SystemId ||
+                row.ParentPositionId != material.ParentId || row.IsSub != material.ParentId.HasValue ||
                 row.IsAreaSummary || row.OutOfKp || row.SystemId != material.SystemId || row.Qty != material.Qty ||
-                row.Price != material.Price || row.Name != material.Name || row.Unit != material.Unit) return null;
-            seen++;
+                row.Price != material.Price || row.PurchasePrice != material.Plan ||
+                row.Name != material.Name || row.Unit != material.Unit) return null;
         }
-        if (seen != 2) return null;
-        var projected = EstimateEditPreview.TryComponentQuantity(estimate, new(child, "qty",
-            after.ToString(CultureInfo.InvariantCulture)), parent, token);
+        if (seen.Count != family.Count) return null;
+        var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, parentId, token);
         return projected?.Totals == estimate.Totals ? estimate.Totals : null;
     }
 

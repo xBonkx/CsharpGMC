@@ -135,6 +135,43 @@ public static class EstimateMovePreview
         return Renumber(source, next);
     }
 
+    // Section order does not own position values. Move complete contiguous blocks
+    // of the current native snapshot, never reconstruct a position from history.
+    internal static EstimateDocument? TryCreateSectionOrder(EstimateDocument source, IReadOnlyList<long> order)
+    {
+        var headers = source.Rows.Where(r => r.IsSystem).ToArray();
+        if (order.Count != headers.Length || headers.Length is < 2 or > EstimateDragPlan.MaxPositions ||
+            headers[0].SortKey != 0 || !CompleteSnapshot(source, headers,
+                source.Rows.Where(r => !r.IsSystem).ToArray(), allowLargePositionCount: true) ||
+            source.NativePositionOrders is not { } native || native.Count != source.Positions) return null;
+
+        var ends = headers.Select((h, i) => (h, end: i + 1 < headers.Length ? headers[i + 1].SortKey : source.Rows.Count))
+            .ToDictionary(b => (long)b.h.SystemId);
+        var next = new List<EstimateRow>(source.Rows.Count);
+        int? rootSystem = null;
+        foreach (var id in order)
+        {
+            if (!ends.Remove(id, out var block)) return null;
+            var header = block.h;
+            if (header.ParentSystemId is null) rootSystem = header.SystemId;
+            else if (header.ParentSystemId != rootSystem) return null;
+            if (header.Level != (header.ParentSystemId is null ? 0 : 1)) return null;
+            next.Add(header);
+            int? root = null;
+            for (var i = header.SortKey + 1; i < block.end; i++)
+            {
+                var row = source.Rows[i];
+                if (row.Id <= 0 || row.SystemId != id || !native.TryGetValue(row.Id, out var basis) ||
+                    basis.SystemId != id || basis.ParentId != row.ParentPositionId ||
+                    row.IsSub != row.ParentPositionId.HasValue || row.Level != header.Level + (row.IsSub ? 2 : 1) ||
+                    row.IsSub && row.ParentPositionId != root) return null;
+                if (!row.IsSub) root = row.Id;
+                next.Add(row);
+            }
+        }
+        return Renumber(source, next);
+    }
+
     // Display a complete, already-proved order of one section. Reuse the same
     // canonical numbering as a forward move; the confirmed source is untouched.
     internal static EstimateDocument? TryCreatePositionOrder(EstimateDocument source, int system,

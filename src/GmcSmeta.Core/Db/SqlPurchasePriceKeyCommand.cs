@@ -52,13 +52,35 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Intent.OperationId != other.Intent.OperationId && SqlPlainPositionRead.SameIdentity(originals[0].Identity, other.originals[0].Identity) &&
         !WritesDependency(Intent, other.Intent) && !WritesDependency(other.Intent, Intent);
 
+    // Keep synchronous construction/preview independent of the size of the document.
+    // Larger selections still use the existing background financial preparation.
+    internal const int MaxInteractivePurchaseMembers = 8;
+
+    internal bool TryGetInteractiveEstimatePurchase(out decimal price)
+    {
+        price = 0m;
+        if (Field != SqlPositionNumericField.PurchasePrice || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
+            originals.Length is < 2 or > MaxInteractivePurchaseMembers || Intent.AtomicGroupId is null ||
+            !RequiresInEstimate || FixtureNonce is null) return false;
+        for (var i = 0; i < originals.Length; i++)
+        {
+            if (originals[i].Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
+                originals[i].Identity.ObjectId != originals[0].Identity.ObjectId ||
+                Changes(i) is not { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: double native })
+                return false;
+            // Group presentation compares the reader's decimals, not the editor text.
+            var displayed = Money.FromDouble(native);
+            if (i != 0 && displayed != price) return false;
+            price = displayed;
+        }
+        return true;
+    }
+
     // Admission only. The existing FIFO, group fence, SQL CAS and both inverse
     // factories still execute independently against their own originals.
     internal bool AllowsIndependentEstimateNumber(SqlPurchasePriceKeyCommand next)
     {
-        if (Field != SqlPositionNumericField.PurchasePrice || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
-            originals.Length != 2 || Intent.AtomicGroupId is null || !RequiresInEstimate || FixtureNonce is null ||
-            next.FixtureNonce != FixtureNonce || Intent.ProtocolEpoch != next.Intent.ProtocolEpoch ||
+        if (!TryGetInteractiveEstimatePurchase(out _) || next.FixtureNonce != FixtureNonce || Intent.ProtocolEpoch != next.Intent.ProtocolEpoch ||
             Intent.ClientSessionId != next.Intent.ClientSessionId || Intent.OperationId == next.Intent.OperationId ||
             next.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) ||
             next.originals is not [var cell] || next.Intent.AtomicGroupId is not null || !next.RequiresInEstimate ||
@@ -66,9 +88,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             cell.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
             cell.Identity.ContractId != originals[0].Identity.ContractId || cell.Identity.ObjectId != originals[0].Identity.ObjectId ||
             originals.Any(row => row.Identity.PositionId == cell.Identity.PositionId)) return false;
-        static bool Literal(SqlPurchasePriceKeyCommand c, int i) =>
-            c.Changes(i) is { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: double };
-        return Literal(this, 0) && Literal(this, 1) && Literal(next, 0) &&
+        return next.Changes(0) is { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: double } &&
             !WritesDependency(Intent, next.Intent) && !WritesDependency(next.Intent, Intent);
     }
 

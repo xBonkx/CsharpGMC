@@ -48,12 +48,18 @@ public partial class EstimateView
 
     // Summary indents regular positions under a system header; that is
     // presentation, not a component/ownership flag. SQL proves ParentId.
-    private SqlEstimateIdentityOriginal? SummaryCostTabIdentity(SummaryRow row, string field) =>
-        _summaryMode == "kp" && row.Kind == "pos" && !row.IsWork && !row.IsTransport && !row.IsFact &&
-        !row.HasKids && row.MemberIds is [var id] && id == row.PositionId &&
-        _summaryFeedObserved?.IsCompletedContinuationOf(_scopedSummaryCursor) == true
-            ? CostTabRootIdentity(id, row.SystemId, row.Name, row.Unit, field, _scopedSummaryCursor, _summaryFeedKinds)
-            : null;
+    private SqlEstimateIdentityOriginal? SummaryCostTabIdentity(SummaryRow row, string field)
+    {
+        if (_summaryMode != "kp" || row.Kind != "pos" || row.IsTransport || row.IsFact || row.HasKids ||
+            row.MemberIds is not [var id] || id != row.PositionId ||
+            _summaryFeedObserved?.IsCompletedContinuationOf(_scopedSummaryCursor) != true) return null;
+        var native = CostTabRootIdentity(id, row.SystemId, row.Name, row.Unit, field, _scopedSummaryCursor, _summaryFeedKinds);
+        if (!row.IsWork || native is null) return native;
+        return field == "name" && row is { SupplierRaw.Length: 0, SupplierMixed: false, SupplierGroupKey: null } &&
+            SummarySupplierSelectionDocument && SqlServerCostSummary.MatchesSummaryWorkRenameSource(native,
+                _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id, "qty")), id, row.SystemId, row.Name, row.Unit)
+            ? native : null;
+    }
 
     private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode)
     {

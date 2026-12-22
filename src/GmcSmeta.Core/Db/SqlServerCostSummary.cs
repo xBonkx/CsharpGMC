@@ -98,15 +98,17 @@ public static partial class SqlServerCostSummary
 
     public static IReadOnlyList<CostSummaryRow> FinalizeRows(IEnumerable<CostSummaryRow> source)
     {
-        return source.Select(FinalizeRow).ToList();
+        return source.Select(row => FinalizeRow(row)).ToList();
     }
 
-    private static CostSummaryRow FinalizeRow(CostSummaryRow row)
+    private static CostSummaryRow FinalizeRow(CostSummaryRow row, decimal? componentSubtotal = null)
     {
         var mSell = row.Qty * row.UPrice;
         return row with
         {
-            MCost = decimal.Round(row.MCost + (row.UCost is { } cu ? row.Qty * cu : 0m), 2),
+            MCost = decimal.Round((componentSubtotal ?? row.MCost) + (row.UCost is { } cu ? row.Qty * cu : 0m), 2),
+            ComponentCost = componentSubtotal ?? row.ComponentCost,
+            Kids = componentSubtotal.HasValue || row.Kids,
             MSell = decimal.Round(mSell, 2),
             WCost = row.UWcost is { } wc ? decimal.Round(wc * row.Qty, 2) : 0m,
             WSell = row.UWsell is { } ws ? decimal.Round(ws * row.Qty, 2) : 0m,

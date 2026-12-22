@@ -24,6 +24,7 @@ public partial class EstimateView
         internal Action? ClearFigures { get; set; }
         internal Action? RestoreTiles { get; set; }
         internal List<TotalsBatchCell>? Batch { get; init; }
+        internal (string Connection, int Visit, SqlServerCostTotals.OwnExpense Evidence)? Expense { get; set; }
     }
     private sealed record TotalsBatchCell(TotalsRow Row, string Column, decimal? Input)
     {
@@ -118,17 +119,29 @@ public partial class EstimateView
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
         return EnqueueScopedBurstInput(burst, transport.Original.ContractId, field, input, "Итоги", prepared,
-            () => BeginTotalsArticlePreview(transport, column, value),
+            () => BeginTotalsArticlePreview(transport, column, value, burst, command),
             CaptureCostGridIdleRow(grid, transport.Row, () => !_detached && IsLoaded && _visibleEstimateMode == "totals" &&
                 grid.IsVisible && ReferenceEquals(grid, TotalsGrid) && _sqlConnectionString == connection &&
                 _scopedReadNonce == nonce && _scopedSession == session && visit == _totalsFeedVisit && load == _totalsLoadVersion &&
                 ReferenceEquals(_estimate, document) && ReferenceEquals(_scopedCursor, cursor) && ReferenceEquals(grid.ItemsSource, source)));
     }
 
-    private Action<PendingCellOutcome> BeginTotalsArticlePreview(TotalsTransportInput transport, string column, decimal? amount)
+    private Action<PendingCellOutcome> BeginTotalsArticlePreview(TotalsTransportInput transport, string column, decimal? amount,
+        ScopedCellBurst burst, SqlTotalsArticleCommand command)
     {
         var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [] };
         var batch = pending.Batch!;
+        // A second input retires the single-receipt shortcut for the whole burst.
+        pending.Expense = null;
+        var basis = column == "cost" && batch.Count == 0 && _totalsPublishedRead is { } read &&
+            ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
+            ReferenceEquals(read.Original, transport.Original) ? read.Totals : null;
+        var published = _totalsPublishedCursor;
+        var kinds = _totalsFeedKinds;
+        var connection = _sqlConnectionString;
+        var visit = _totalsFeedVisit;
+        var session = _scopedSession;
+        var accepted = burst.Accepted[^1];
         var item = new TotalsBatchCell(transport.Row, column, amount);
         batch.Add(item);
         pending.Outcome = null;
@@ -141,7 +154,19 @@ public partial class EstimateView
             if (!Owned()) return;
             item.Outcome = outcome;
             pending.Outcome = batch.All(c => c.Outcome.HasValue) ? outcome : null;
-            if (outcome == PendingCellOutcome.Confirmed) return;
+            if (outcome == PendingCellOutcome.Confirmed)
+            {
+                // A recovered unknown COMMIT may be historically confirmed, but never
+                // use it for this shortcut. Accept only the directly acknowledged FIFO item.
+                if (batch.Count == 1 && basis is not null && published is not null && kinds is not null &&
+                    !_serverConflict && visit == _totalsFeedVisit && connection == _sqlConnectionString &&
+                    ReferenceEquals(accepted.Command.Adapter,command) && accepted.Completion.IsCompletedSuccessfully &&
+                    accepted.Completion.Result is {Saved:true,UnknownCommit:false,ScopedResult:{ } result} direct &&
+                    !direct.RequiresScopedReconciliation(session,command.Intent) && SqlWriteReceipt.IsConfirmed(session,command.Intent,result) &&
+                    ReferenceEquals(result.Receipt,accepted.ConfirmedReceipt))
+                    pending.Expense = (connection,visit,new(basis,transport.Original,published,kinds,command,result,session));
+                return;
+            }
             item.Row.SetPendingDisplay(column, outcome == PendingCellOutcome.Uncertain ? display + " ?" : null);
             // On refusal/unknown show only the confirmed totals until publication.
             if (Owned()) pending.ClearFigures?.Invoke();

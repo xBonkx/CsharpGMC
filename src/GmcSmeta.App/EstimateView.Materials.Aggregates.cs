@@ -181,15 +181,22 @@ public partial class EstimateView
             }
             var batches = pending.Select(v => v.Batch!).Distinct().ToArray();
             bool AllPending() => pending.All(v => v.SettledAfter == long.MaxValue);
-            var directComponent = batches is [var only] ? only.DirectComponent : null;
+            var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var projectContract = AllPending() && SameContractBasis() && batches.All(b => b.Inputs is not null);
             var (projected, contract) = await Task.Run(() =>
             {
                 var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token);
                 // Only complete batches with the original immutable rows contribute. Never infer
                 // the contract total from the visible group, formatted cells or Materials tiles.
-                var total = aggregate is not null && projectContract ?
-                    SqlServerCostSummary.PreviewMaterialsContract(estimate!, data, batches.Select(b => b.Inputs!), request.Token, directComponent) : null;
+                ContractTotals? total = null;
+                if (aggregate is not null && projectContract)
+                    total = componentFamily
+                        ? SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!, data, batches.Select(b =>
+                        {
+                            var (child, parent) = b.DirectComponent!.Value;
+                            return new SqlServerCostSummary.MaterialsComponentInput(child, parent, b.Inputs!);
+                        }), request.Token)
+                        : SqlServerCostSummary.PreviewMaterialsContract(estimate!, data, batches.Select(b => b.Inputs!), request.Token);
                 return (aggregate, total);
             }, request.Token);
             if (!Current()) return;
@@ -197,7 +204,7 @@ public partial class EstimateView
             if (Current() && contract is not null && AllPending() && SameContractBasis() && MaterialsView is { } view)
             {
                 var label = view.MatContractPreview;
-                label.Text = directComponent is not null
+                label.Text = componentFamily
                     ? $"К оплате без изменения: {MatMoney(contract.Total)} ₽ · предварительно"
                     : $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
                 var vatLabel = estimate!.VatTop ? "НДС сверху" : "в том числе НДС";

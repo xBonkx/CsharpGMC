@@ -687,7 +687,7 @@ public partial class EstimateView
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             if (await TryRunScopedPositionToSectionHistoryAsync(undo,previous)) return;
             if (await TryRunScopedSystemCopyHistoryAsync(undo, previous)) return;
-            if (await TryRunScopedPositionOrderHistoryAsync(undo, previous)) return;
+            if (await TryRunScopedOrderHistoryAsync(undo, previous)) return;
             if (await TryRunScopedAreaHistoryAsync(undo, previous)) return;
             if (await TryRunScopedRateTransferHistoryAsync(undo, previous)) return;
             if (await TryRunScopedExcelQuantityHistoryAsync(undo, previous)) return;

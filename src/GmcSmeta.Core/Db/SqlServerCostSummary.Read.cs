@@ -141,17 +141,31 @@ public static partial class SqlServerCostSummary
         };
     }
 
-    private static CostSummaryRow FoldSummaryComponent(CostSummaryRow owner, decimal qty, decimal cost) =>
-        owner with { MCost = decimal.Round(owner.MCost + qty * cost, 2),
-            ComponentCost = decimal.Round(owner.MCost + qty * cost, 2), Kids = true };
+    // Reader-private totals: no row clone per component and no entry for roots without
+    // a priced component. A zero subtotal is present (Kids=true), unlike a missing one.
+    internal sealed class SummaryComponentCosts
+    {
+        private Dictionary<long, decimal>? _costs;
 
-    internal static void FinalizePrivateSummaryRows(List<CostSummaryRow> rows, CancellationToken token)
+        internal void Add(long parent, decimal qty, decimal cost)
+        {
+            _costs ??= new();
+            _costs[parent] = decimal.Round(_costs.GetValueOrDefault(parent) + qty * cost, 2);
+        }
+
+        internal decimal? For(long id) =>
+            _costs is not null && _costs.TryGetValue(id, out var value) ? value : null;
+    }
+
+    internal static void FinalizePrivateSummaryRows(List<CostSummaryRow> rows, CancellationToken token,
+        SummaryComponentCosts? components = null)
     {
         token.ThrowIfCancellationRequested();
         for (var i = 0; i < rows.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            rows[i] = FinalizeRow(rows[i]);
+            var row = rows[i];
+            rows[i] = FinalizeRow(row, components?.For(row.Id));
         }
     }
 
@@ -222,8 +236,8 @@ public static partial class SqlServerCostSummary
         }
 
         var rows = new List<CostSummaryRow>();
-        // Build the exact unique root index during the existing reader pass.
-        var rowIndex = new Dictionary<long, int>();
+        // Preserve the unique root set without a second scan or a slot per child.
+        var rootIds = new HashSet<long>();
         {
             while (r.Read())
             {
@@ -264,8 +278,7 @@ public static partial class SqlServerCostSummary
                         row.SystemId, SqlInteger.ReadInt64(r, 19), r.GetString(2), r.GetString(3), r.GetString(20),
                         r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21)));
                 }
-                // Add (not assignment) preserves rejection of ambiguous root IDs.
-                rowIndex.Add(row.Id, rows.Count);
+                if (!rootIds.Add(row.Id)) throw new ArgumentException($"Повторяющийся ID строки Сводной: {row.Id}.");
                 rows.Add(row);
             }
         }
@@ -273,6 +286,7 @@ public static partial class SqlServerCostSummary
         // Комплектующие: их закуп прибавляется к своей строке; вне КП — в «Куплено вне КП».
         // The root lookup avoids a second full pass and O(positions × components) scans.
         decimal outCost = 0m;
+        var components = new SummaryComponentCosts();
         Next();
         {
             while (r.Read())
@@ -297,9 +311,7 @@ public static partial class SqlServerCostSummary
                 if (cost is null) continue;
                 if (r.IsDBNull(0)) continue;
                 var parentId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
-                if (!rowIndex.TryGetValue(parentId, out var index)) continue;
-                var owner = rows[index];
-                rows[index] = FoldSummaryComponent(owner, qty, cost.Value);
+                if (rootIds.Contains(parentId)) components.Add(parentId, qty, cost.Value);
             }
         }
 
@@ -369,7 +381,7 @@ public static partial class SqlServerCostSummary
         // index, retaining the public pure projection for borrowed collections.
         // Consume and close the reader before the CPU-only finalization.
         using (StartupTrace.Measure("cost_summary_financial_projection"))
-            FinalizePrivateSummaryRows(rows, token);
+            FinalizePrivateSummaryRows(rows, token, components);
         token.ThrowIfCancellationRequested();
         if (totalsMetadata is null && !openingSummary && contractId > 0)
         {

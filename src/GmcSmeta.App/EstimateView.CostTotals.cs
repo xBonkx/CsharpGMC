@@ -64,6 +64,7 @@ public partial class EstimateView
     // Parent identity, last full financial snapshot, and latest no-change observation.
     private SqlWriteFeedCursor? _totalsFeedOwner, _totalsPublishedCursor, _totalsFeedObserved;
     private IReadOnlySet<string>? _totalsFeedKinds;
+    private SqlServerCostTotals.OwnedTotals? _totalsPublishedRead;
     private int _totalsFeedVisit;
     private bool _totalsBindingIncomplete;
     private readonly SemaphoreSlim _totalsReadGate = new(1, 1);
@@ -150,6 +151,7 @@ public partial class EstimateView
     {
         SupersedeTotalsRead();
         _costTotalsData = null;
+        _totalsPublishedRead = null;
         _totalsTransportInput = null;
         _scopedTotalsGridOriginal = null;
         // Invalidation retires the view, not the last observed journal identity.
@@ -171,6 +173,13 @@ public partial class EstimateView
         !_scopedWritePending && _scopedUnresolved is null && Volatile.Read(ref _pendingWrites) == 0 &&
         _totalsPendingDisplay is { Outcome: not null } settled ? settled : null;
 
+    private SqlServerCostTotals.OwnExpense? OwnExpenseReadback(TotalsPendingDisplay? pending) =>
+        pending is {Outcome:PendingCellOutcome.Confirmed,Batch:[{Outcome:PendingCellOutcome.Confirmed}],Expense:{ } saved} &&
+        ReferenceEquals(pending,_totalsPendingDisplay) && saved.Visit==_totalsFeedVisit && saved.Connection==_sqlConnectionString &&
+        saved.Evidence.Session==_scopedSession && saved.Evidence.Command.FixtureNonce==_scopedReadNonce &&
+        saved.Evidence.Before.ContractId==_contractId && ReferenceEquals(saved.Evidence.Published,_totalsPublishedCursor) &&
+        !_detached && !_serverConflict && _saveError is null && _scopedUnresolved is null ? saved.Evidence : null;
+
     private async Task LoadCostTotalsAsync()
     {
         if (_estimate is null || TotalsPanel is null || _detached) return;
@@ -181,6 +190,7 @@ public partial class EstimateView
         if (ReferenceEquals(_scopedEstimatePollOwner, TotalsPanel))
             _scopedEstimatePollCancellation?.Cancel();
         var pendingDisplay = CaptureTotalsPendingReadback();
+        var expense = OwnExpenseReadback(pendingDisplay);
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -230,7 +240,8 @@ public partial class EstimateView
             !_detached && _visibleEstimateMode == "totals" && expected == _serverRevision &&
             _scopedReadNonce == nonce && ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
             visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved) &&
-            Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(TotalsGrid);
+            Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(TotalsGrid) &&
+            (expense is null || ReferenceEquals(expense,OwnExpenseReadback(pendingDisplay)));
         try
         {
             EnsureTotalsView();
@@ -266,7 +277,7 @@ public partial class EstimateView
                     }
                     else
                         financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract,
-                            displayed, token, observedHistory, published, firstSummary);
+                            displayed, token, observedHistory, published, firstSummary, expense);
                 }
                 finally { _totalsReadGate.Release(); }
                 if (financial is null || !ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
@@ -359,6 +370,7 @@ public partial class EstimateView
             if (!PublicationCurrent()) return;
             if (financial.HistoryLost) ClearScopedEstimateHistory();
             _totalsFeedOwner = owner;
+            _totalsPublishedRead = financial;
             _totalsPublishedCursor = financial.Cursor;
             _totalsFeedObserved = observed = financial.Cursor;
             _totalsFeedKinds = financial.EnabledKinds;
@@ -410,6 +422,7 @@ public partial class EstimateView
         // The immediate read may have encountered a WPF row transaction.
         // Retry through the existing idle poll without an unchanged shortcut.
         var pendingDisplay = CaptureTotalsPendingReadback();
+        var expense = OwnExpenseReadback(pendingDisplay);
         var canReuse = pendingDisplay is null && previous is not null && published is not null &&
             _totalsRevision == revision && ReferenceEquals(owner, _totalsFeedOwner) &&
             observed?.IsCompletedContinuationOf(owner) == true;
@@ -418,7 +431,8 @@ public partial class EstimateView
             _totalsLoadVersion == version && _totalsFeedVisit == visit && _serverRevision == revision &&
             ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(previous, _costTotalsData) &&
             ReferenceEquals(original, _scopedTotalsGridOriginal) && ReferenceEquals(observed, _totalsFeedObserved) &&
-            ReferenceEquals(pendingDisplay, _totalsPendingDisplay);
+            ReferenceEquals(pendingDisplay, _totalsPendingDisplay) &&
+            (expense is null || ReferenceEquals(expense,OwnExpenseReadback(pendingDisplay)));
         try
         {
             await _totalsReadGate.WaitAsync(token);
@@ -426,7 +440,7 @@ public partial class EstimateView
             try
             {
                 result = await SqlServerCostTotals.PollOwnedTotalsAsync(connection, nonce, contract, owner,
-                    observed, canReuse ? _totalsFeedKinds : null, token, published);
+                    observed, canReuse ? _totalsFeedKinds : null, token, published, expense);
             }
             finally { _totalsReadGate.Release(); }
             if (!Current()) return;
