@@ -81,7 +81,7 @@ public sealed class KsMutationAccessSourceTests
         var access = source.IndexOf("var contractCanWrite = ReadContractWriteAccess(conn, contractId, token);", StringComparison.Ordinal);
         var acts = source.IndexOf("var acts = cachedActs", StringComparison.Ordinal);
         var resolve = source.IndexOf("var id = ResolveRequestedAct(acts, requestedId, exactRequested);", StringComparison.Ordinal);
-        var projection = source.IndexOf("ReadActProjection(conn, contractId, id, totals, rules, token);", StringComparison.Ordinal);
+        var projection = source.IndexOf("ReadActProjection(conn, contractId, id, totals, rules, token,", StringComparison.Ordinal);
         var baseline = source.IndexOf("var writeBaseline = contractCanWrite", StringComparison.Ordinal);
         var after = source.IndexOf("var after = Revision();", StringComparison.Ordinal);
         var fence = source.IndexOf("if (KsReadRevisionPolicy.IsStable(before, after))", StringComparison.Ordinal);

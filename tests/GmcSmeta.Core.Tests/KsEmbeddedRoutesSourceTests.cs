@@ -248,7 +248,7 @@ public sealed class KsEmbeddedRoutesSourceTests
     public void LinkedReportProofAlsoChecksTheSheetBeforeCompletingTheSnapshot()
     {
         var source = Source("ActsEditorView.Loading.cs");
-        var sheet = source.IndexOf("var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32)", StringComparison.Ordinal);
+        var sheet = source.IndexOf("var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32,positionTotals)", StringComparison.Ordinal);
         var proof = source.IndexOf("SqlServerKsPrintData.SameLinkedReportSheet", StringComparison.Ordinal);
         var publishProof = source.IndexOf("linkedReportLinesConfirmed = true", StringComparison.Ordinal);
         Assert.True(sheet >= 0 && proof > sheet && publishProof > proof);
@@ -539,7 +539,7 @@ public sealed class KsEmbeddedRoutesSourceTests
     [Fact]
     public void CachedActReturnRefreshesSettingsAndCannotReviveAnOldMenuVisit()
     {
-        var host = Source("ContractActsWorkspace.xaml.cs");
+        var host = Source("ContractActsWorkspace.xaml.cs").Replace("\r\n", "\n");
         Assert.Contains("ActsPage.IsVisibleChanged += (_, _) => SettingsButton.IsEnabled = CanOpenSettings;", host);
         var visibility = host[host.IndexOf("IsVisibleChanged += (_, _) =>\n", StringComparison.Ordinal)..
             host.IndexOf("public void Bind(", StringComparison.Ordinal)];

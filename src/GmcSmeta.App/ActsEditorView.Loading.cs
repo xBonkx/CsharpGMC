@@ -162,8 +162,14 @@ public partial class ActsEditorView
             var before = Revision();
             // Read document access even when there are no acts yet. The same revision fence covers it.
             var contractCanWrite = ReadContractWriteAccess(conn, contractId, token);
+            Dictionary<long, decimal>? positionTotals = null;
+            List<SqlServerActs.ActInfo> FreshActs()
+            {
+                positionTotals = new Dictionary<long, decimal>();
+                return SqlServerActs.ActsOf(conn, contractId, token: token, positionTotals: positionTotals);
+            }
             var acts = cachedActs is not null && KsReadRevisionPolicy.IsStable(cachedRevision, before)
-                ? cachedActs : SqlServerActs.ActsOf(conn, contractId, token: token);
+                ? cachedActs : FreshActs();
             var id = ResolveRequestedAct(acts, requestedId, exactRequested);
             ContractTotals? totals = null;
             TagRules? rules = null;
@@ -178,7 +184,8 @@ public partial class ActsEditorView
                 }
                 else (totals, rules) = Totals.ReadOneWithRules(conn, contractId, token);
             }
-            var (sheet, details, sharedExtras) = ReadActProjection(conn, contractId, id, totals, rules, token);
+            var (sheet, details, sharedExtras) = ReadActProjection(conn, contractId, id, totals, rules, token,
+                positionTotals: positionTotals);
             var writeBaseline = contractCanWrite
                 ? SqlServerDatabase.ReadCellWriteBaseline(conn, null, contractId, token) : null;
             var after = Revision();
@@ -201,13 +208,14 @@ public partial class ActsEditorView
 
     private static (SqlServerActs.ActSheetData? Sheet, SqlServerActs.ActDetails? Details, HashSet<long> SharedExtras)
         ReadActProjection(SqlConnection conn, int contractId, long id, ContractTotals? totals, TagRules? rules,
-            CancellationToken token, SqlTransaction? transaction = null, int? rehearsalSchema = null)
+            CancellationToken token, SqlTransaction? transaction = null, int? rehearsalSchema = null,
+            IReadOnlyDictionary<long, decimal>? positionTotals = null)
     {
         if(id==0) return (null,null,new());
         var details=SqlServerActs.ReadDetails(conn,id,token,transaction,rehearsalSchema,
             expectedContractId:rehearsalSchema==32 ? contractId : null);
         if(details.ContractId!=contractId) throw new InvalidOperationException("Акт относится к другому договору.");
-        var sheet=SqlServerActs.ActSheet(conn,id,contractId,token,rules,totals?.Form,transaction);
+        var sheet=SqlServerActs.ActSheet(conn,id,contractId,token,rules,totals?.Form,transaction,positionTotals);
         var shared=sheet.Positions.Any(p=>p.OutOfKp)
             ? ReadSharedExtras(conn,id,token,transaction) : new HashSet<long>();
         return (sheet,details,shared);
@@ -273,11 +281,12 @@ public partial class ActsEditorView
                 return new ActLoadSnapshot(new(),requestedId,"",null,null,null,null,new(),false,
                     ScopedCursor:cursor,EnabledKinds:checkpoint.EnabledKinds,ReusePublished:true,
                     ScopedAgreementId:expectedAgreementId);
-            var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct);
+            var positionTotals=new Dictionary<long,decimal>();
+            var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct,positionTotals);
             var id=ResolveRequestedAct(acts,requestedId,exactRequested);
             var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
             if(totals is null) throw new InvalidOperationException("Договор КС не найден.");
-            var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32);
+            var (sheet,details,shared)=ReadActProjection(conn,contractId,id,totals,rules,ct,tx,32,positionTotals);
             if (requireLinkedReportProof && linked?.ExpectedReportLines is { } displayedLines)
             {
                 if (sheet is null || !SqlServerKsPrintData.SameLinkedReportSheet(displayedLines,sheet.Positions,ct))

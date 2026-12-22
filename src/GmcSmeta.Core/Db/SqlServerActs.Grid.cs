@@ -49,7 +49,7 @@ public static partial class SqlServerActs
     /// </summary>
     public static ActSheetData ActSheet(SqlConnection conn, long actId, long contractId,
         CancellationToken token = default, TagRules? snapshotRules = null, string? snapshotForm = null,
-        SqlTransaction? transaction = null)
+        SqlTransaction? transaction = null, IReadOnlyDictionary<long, decimal>? positionTotals = null)
     {
         token.ThrowIfCancellationRequested();
         var form = snapshotForm ?? "";
@@ -80,7 +80,7 @@ public static partial class SqlServerActs
             }
         }
 
-        void ReadPositions(IDataReader r, Dictionary<long, decimal> closedByOthers)
+        void ReadPositions(IDataReader r, IReadOnlyDictionary<long, decimal> closedByOthers)
         {
             decimal D(int i) => r.IsDBNull(i) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
@@ -110,33 +110,87 @@ public static partial class SqlServerActs
             }
         }
 
+        void ApplyClosedPositionTotals(IReadOnlyDictionary<long, decimal> totals)
+        {
+            var closed = ClosedByOthersFromPositionTotals(totals, positions);
+            for (var i = 0; i < positions.Count; i++)
+            {
+                var row = positions[i];
+                var value = closed.GetValueOrDefault(row.PositionId);
+                if (row.ClosedByOthers != value)
+                    positions[i] = row with { ClosedByOthers = value };
+            }
+        }
+
         // All three SELECTs observe the same transaction Snapshot. Keep
         // their original aggregation/conversion policy, including per-line
         // decimal closed quantities; do not replace it with SQL SUM(float).
         if (transaction?.IsolationLevel == IsolationLevel.Snapshot)
         {
-            using var read = new SqlCommand(systemsQuery + "; " + ClosedByActsQuery + "; " +
-                ActSheetPositionsQuery(), conn, transaction);
-            read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
-            read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
-            read.Parameters.Add("@exclude", SqlDbType.BigInt).Value = actId;
-            using var cancellation = SqlReadCancellation.Register(read, token);
-            using var r = SqlReadCancellation.ExecuteReader(read, token);
-            void Next()
+            if (positionTotals is not null)
             {
+                // Act lines were already read with their position IDs for the
+                // financial list in the same Snapshot. Reuse them instead of
+                // reading act_lines.qty again. The selected act's own quantities
+                // are subtracted from the per-position totals below.
+                using var read = new SqlCommand(systemsQuery + "; " + ActSheetPositionsQuery(),
+                    conn, transaction);
+                read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+                read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
+                using var cancellation = SqlReadCancellation.Register(read, token);
+                using var r = SqlReadCancellation.ExecuteReader(read, token);
+                ReadSystems(r);
                 token.ThrowIfCancellationRequested();
-                var hasNext = r.NextResult();
+                if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет строк акта КС.");
+                ReadPositions(r, positionTotals);
                 token.ThrowIfCancellationRequested();
-                if (!hasNext) throw new InvalidOperationException("Неполный пакет строк акта КС.");
+                if (r.NextResult()) throw new InvalidOperationException("Лишний набор строк акта КС.");
+                ApplyClosedPositionTotals(positionTotals);
             }
-            ReadSystems(r);
-            Next();
-            var closedByOthers = ReadClosedQuantities(r, token);
-            Next();
-            ReadPositions(r, closedByOthers);
-            var hasMore = r.NextResult();
-            token.ThrowIfCancellationRequested();
-            if (hasMore) throw new InvalidOperationException("Лишний набор строк акта КС.");
+            else
+            {
+                using var read = new SqlCommand(systemsQuery + "; " + ClosedByActsQuery + "; " +
+                    ActSheetPositionsQuery(), conn, transaction);
+                read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+                read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
+                read.Parameters.Add("@exclude", SqlDbType.BigInt).Value = actId;
+                using var cancellation = SqlReadCancellation.Register(read, token);
+                using var r = SqlReadCancellation.ExecuteReader(read, token);
+                void Next()
+                {
+                    token.ThrowIfCancellationRequested();
+                    var hasNext = r.NextResult();
+                    token.ThrowIfCancellationRequested();
+                    if (!hasNext) throw new InvalidOperationException("Неполный пакет строк акта КС.");
+                }
+                ReadSystems(r);
+                Next();
+                var closedByOthers = ReadClosedQuantities(r, token);
+                Next();
+                ReadPositions(r, closedByOthers);
+                var hasMore = r.NextResult();
+                token.ThrowIfCancellationRequested();
+                if (hasMore) throw new InvalidOperationException("Лишний набор строк акта КС.");
+            }
+        }
+        else if (positionTotals is not null)
+        {
+            using (var read = new SqlCommand(systemsQuery, conn, transaction))
+            {
+                read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+                using var cancellation = SqlReadCancellation.Register(read, token);
+                using var r = SqlReadCancellation.ExecuteReader(read, token);
+                ReadSystems(r);
+            }
+            using (var read = new SqlCommand(ActSheetPositionsQuery(), conn, transaction))
+            {
+                read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
+                read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+                using var cancellation = SqlReadCancellation.Register(read, token);
+                using var r = SqlReadCancellation.ExecuteReader(read, token);
+                ReadPositions(r, positionTotals);
+            }
+            ApplyClosedPositionTotals(positionTotals);
         }
         else
         {
@@ -173,6 +227,24 @@ public static partial class SqlServerActs
         token.ThrowIfCancellationRequested();
         return new ActSheetData(systems, rows, refNumbers, refDisplay, numManual, form)
         { NativeOwner=transaction?.IsolationLevel==IsolationLevel.Snapshot ? (contractId,actId) : null };
+    }
+
+    // Already-read per-position totals include the selected act. Subtract its
+    // own line quantities, keeping the same per-line Money.FromDouble values.
+    internal static Dictionary<long, decimal> ClosedByOthersFromPositionTotals(
+        IReadOnlyDictionary<long, decimal> totals, IReadOnlyList<ActSheetRow> positions)
+    {
+        var own = new Dictionary<long, decimal>();
+        foreach (var row in positions)
+            if (row.LineId is not null)
+                own[row.PositionId] = own.GetValueOrDefault(row.PositionId) + row.LineQty;
+        var closed = new Dictionary<long, decimal>(totals.Count);
+        foreach (var (positionId, total) in totals)
+            closed[positionId] = total - own.GetValueOrDefault(positionId);
+        foreach (var (positionId, quantity) in own)
+            if (!closed.ContainsKey(positionId))
+                closed[positionId] = 0m;
+        return closed;
     }
 
     // One scoped movement aggregate provides both the quantity and existence

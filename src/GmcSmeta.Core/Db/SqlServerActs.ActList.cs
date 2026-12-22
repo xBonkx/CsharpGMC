@@ -15,17 +15,20 @@ public static partial class SqlServerActs
     /// No per-act round trips, retained material line lists or nested DataReaders.
     /// </summary>
     public static List<ActInfo> ActsOf(SqlConnection conn, long contractId, SqlTransaction? transaction = null,
-        CancellationToken token = default)
+        CancellationToken token = default, Dictionary<long, decimal>? positionTotals = null)
     {
         token.ThrowIfCancellationRequested();
-        return ActsOfVersion(conn,contractId,transaction,SqlSchemaCompatibility.HasPreviewColumns(conn)?31:28,token);
+        return ActsOfVersion(conn,contractId,transaction,SqlSchemaCompatibility.HasPreviewColumns(conn)?31:28,token,
+            positionTotals);
     }
 
     // Internal explicit-version projection for isolated migration finance snapshots.
     // The normal application still uses the existing guarded Open and name policy.
     internal static List<ActInfo> ActsOfVersion(SqlConnection conn,long contractId,
-        SqlTransaction? transaction,int schemaVersion, CancellationToken token = default) =>
-        ReadActsOfVersion(conn, new[] { contractId }, transaction, schemaVersion, token);
+        SqlTransaction? transaction,int schemaVersion, CancellationToken token = default,
+        Dictionary<long, decimal>? positionTotals = null) =>
+        ReadActsOfVersion(conn, new[] { contractId }, transaction, schemaVersion, token,
+            positionTotals: positionTotals);
 
     // Keep multi-document reads bounded and stream material totals per act.
     // No arbitrary cross-object
@@ -76,7 +79,7 @@ public static partial class SqlServerActs
 
     private static List<ActInfo> ReadActsOfVersion(SqlConnection conn, IReadOnlyList<long> contractIds,
         SqlTransaction? transaction, int schemaVersion, CancellationToken token,
-        Dictionary<string, string>? ruleJson = null)
+        Dictionary<string, string>? ruleJson = null, Dictionary<long, decimal>? positionTotals = null)
     {
         token.ThrowIfCancellationRequested();
         if (contractIds.Count is < 1 or > ActDocumentBatchSize)
@@ -96,8 +99,11 @@ public static partial class SqlServerActs
             bool Signed, decimal Smr, decimal Transport, decimal Pnr, bool Exact,
             long Adjustment, decimal VatRate, string Form, string DsNo, string DsDate,
             decimal Discount, bool Override, long ManualTotal, string SectionJson, bool BySystem, string DsExtra, long ContractId)>();
-        var materialQuery = "SELECT al.act_id,al.qty,al.price FROM dbo.act_lines al " +
-            "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id" + predicate;
+        var materialQuery = positionTotals is null
+            ? "SELECT al.act_id,al.qty,al.price FROM dbo.act_lines al " +
+              "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id" + predicate
+            : "SELECT al.act_id,al.position_id,al.qty,al.price FROM dbo.act_lines al " +
+              "JOIN dbo.acts a ON a.id=al.act_id WHERE a.contract_id" + predicate;
         var headerQuery =
             "SELECT a.id,a.number,a.[date],a.period_from,a.period_to,a.signed," +
             "ISNULL(a.smr_amount,0),ISNULL(a.transport_amount,0),ISNULL(a.pnr_amount,0)," +
@@ -190,14 +196,22 @@ public static partial class SqlServerActs
         // same reader and exact decimal conversions.
         void ReadMaterials(DbDataReader r)
         {
+            var collectPositions = positionTotals is not null;
+            var qtyOrdinal = collectPositions ? 2 : 1;
+            var priceOrdinal = qtyOrdinal + 1;
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
                 var id = SqlInteger.ReadInt64(r, 0);
-                var qty = r.IsDBNull(1) ? 0m : KsFinancialPolicy.NativeDecimal(
-                    Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
-                var price = r.IsDBNull(2) ? 0m : KsFinancialPolicy.NativeDecimal(
-                    Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture));
+                var positionId = collectPositions ? SqlInteger.ReadInt64(r, 1) : 0L;
+                var qtyRaw = r.IsDBNull(qtyOrdinal) ? 0d :
+                    Convert.ToDouble(r.GetValue(qtyOrdinal), CultureInfo.InvariantCulture);
+                var qty = r.IsDBNull(qtyOrdinal) ? 0m : KsFinancialPolicy.NativeDecimal(qtyRaw);
+                var price = r.IsDBNull(priceOrdinal) ? 0m : KsFinancialPolicy.NativeDecimal(
+                    Convert.ToDouble(r.GetValue(priceOrdinal), CultureInfo.InvariantCulture));
+                if (positionTotals is not null)
+                    positionTotals[positionId] = positionTotals.GetValueOrDefault(positionId) +
+                        Money.FromDouble(qtyRaw);
                 if (materials.TryGetValue(id, out var accumulator))
                 {
                     accumulator.Add(qty, price);

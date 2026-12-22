@@ -8,6 +8,8 @@ S‑01 · Подстановка пустых закупочных цен гот
 
 [Проверки и прежняя сводка](https://github.com/xBonkx/CsharpGMC/blob/198d77d07f0119e084680a9e84e6e3415d6179b1/CURRENT_TASK.md) · [Открытие вкладок](docs/S1_TAB_OPEN_LATENCY_20261219.md) · [GRID](docs/GRID_UNIFY_TODO_20261213.md)
 
+№17 (часть КС‑2): повтор qty «Сдано ранее» между `ActsOfVersion`/`ClosedByActsQuery` убран в основном открытии, прежний маршрут сохранён; сборка и адресные тесты, живая приёмка отдельно.
+
 Заменять сводку при смене цели. Историю хранить у соответствующего ID.
 
 R44.22 (прежний №02) — CODE DONE. Маршрут в [памятке](docs/DEVELOPMENT_PATTERNS.md), Windows/SQL [№886](docs/S1_ACCEPT_662.md#s01-accept-886). Открытая очередь №01–20.

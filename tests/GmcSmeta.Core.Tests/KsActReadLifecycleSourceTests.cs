@@ -118,7 +118,7 @@ public sealed class KsActReadLifecycleSourceTests
         var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
         var extra = File.ReadAllText(Path.Combine(app, "ActsEditorView.ExtraMenu.cs"));
         Assert.Contains("IsVisibleChanged += (_, _) => UpdateActReadVisibility();", editor);
-        Assert.Contains("Loaded += (_, _) => UpdateActReadVisibility();", editor);
+        Assert.Contains("Loaded += (_, _) =>\n        {\n            UpdateActReadVisibility();", editor.Replace("\r\n", "\n"));
         Assert.Contains("if (_actLoadRequired || ActWritePending ||", loader);
         Assert.Contains("_resumeActId = _activeReadActId;", loader);
         Assert.Contains("_resumeActId is not long id", loader);
@@ -246,7 +246,8 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("ReferenceEquals(history, _scopedHistoryCursor)", feed);
         Assert.Contains("ownerCursor: observed ?? displayed ?? launch, requiredDisplayed: retained, launchCursor: launch", feed);
         Assert.Contains("ReferenceEquals(launch, _scopedActLaunchCursor)", feed);
-        Assert.Contains("editable == _scopedEditable && ReferenceEquals(linked, _ownedLinkedAct)", feed);
+        Assert.Contains("editable == _scopedEditable && expectedAgreementId == _scopedActAgreementId &&", feed);
+        Assert.Contains("ReferenceEquals(linked, _ownedLinkedAct);", feed);
         Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", feed);
         Assert.Contains("Mouse.LeftButton == MouseButtonState.Released && !ActGrid.IsMouseCaptureWithin", feed);
         Assert.Contains("loaded.ScopedCursor is not { IsPartial:false } next", feed);
