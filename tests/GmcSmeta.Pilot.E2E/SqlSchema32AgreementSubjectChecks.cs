@@ -10,7 +10,7 @@ internal static class SqlSchema32AgreementSubjectChecks
     internal static Fixture Seed(SqlConnection conn, SqlTransaction tx, string nonce)
     {
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
-        using var seed = new SqlCommand("""
+        using var seed = new SqlCommand(SqlRuntimeInstaller.LegalIndexDdl + "\n" + """
             ALTER TABLE dbo.agreements ALTER COLUMN subject nvarchar(2000) NOT NULL;
             IF @signerFixture=1 BEGIN
                 -- Reviewed optional shapes on fresh synthetic fixtures ONLY; standard widths stay read-only.
@@ -19,13 +19,6 @@ internal static class SqlSchema32AgreementSubjectChecks
                 IF COL_LENGTH(N'dbo.agreements',N'customer_address')<>4000 OR COL_LENGTH(N'dbo.agreements',N'cust_post')<>510
                     THROW 51007,'Unexpected optional legal/signer fixture widths',1;
             END;
-            CREATE INDEX IX_s1_subject_agreement_owner ON dbo.agreements(object_id,archived,id);
-            CREATE INDEX IX_s1_subject_member ON dbo.contracts(agreement_id,id);
-            CREATE INDEX IX_s1_subject_object_docs ON dbo.contracts(object_id,kind,id);
-            CREATE INDEX IX_s1_subject_base ON dbo.contracts(base_contract_id,id);
-            CREATE INDEX IX_s1_subject_stage ON dbo.contracts(stage_of,id);
-            CREATE INDEX IX_s1_subject_acts ON dbo.acts(contract_id,signed,id);
-            CREATE INDEX IX_s1_subject_migration ON dbo.agreement_migration_links(agreement_id,document_id);
 
             INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
                 cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,

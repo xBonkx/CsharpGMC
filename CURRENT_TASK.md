@@ -7,3 +7,5 @@
 S-01 · 24.12.2026 · №11 PARTIAL. Для [№A1120](docs/S1_ACCEPT_A1000.md#s01-accept-a1120) закреплена [проверка Enter в КП с организацией](docs/S1_IMPLEMENTATION.md#s01-enter-company). Остальные поля и переходы между вкладками открыты.
 
 24.12.2026 · №07 [R41](docs/S1_R41.md) — общий лимит ввода подписанта в договоре и КС, см. [памятку](docs/DEVELOPMENT_PATTERNS.md). №07 открыт.
+
+24.12.2026 · №07 передан на [приёмку A1121](docs/S1_ACCEPT_A1000.md#s01-accept-a1121). Без сборки и прогона. [Общая проверка комплекта](docs/DEVELOPMENT_PATTERNS.md).

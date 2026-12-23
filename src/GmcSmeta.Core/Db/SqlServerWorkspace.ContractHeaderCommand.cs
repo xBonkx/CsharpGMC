@@ -29,11 +29,11 @@ public static partial class SqlServerWorkspace
             SqlWriteValue StageNo, string? LockedBy, SqlWriteValue LockedAt);
         internal sealed record Basis(Guid Epoch, long Id, Owner Identity, ContractPropertiesRow Row,
             NativeControls? Controls = null, IReadOnlyList<NativeCompany>? Companies = null, bool NumberEligible = false,
-            ApplicationCard? Card = null, IReadOnlyList<SqlObjectHeaderCommand.TagEvidence>? FormOptions = null);
+            ApplicationCard? Card = null, IReadOnlyList<SqlObjectHeaderCommand.TagEvidence>? FormOptions = null, string? Family = null);
         internal sealed record ApplicationCard(long Id, string RowVersion);
         private readonly Basis original;
         private readonly NativeCompany? selectedCompany;
-        private sealed record FormFence(SqlObjectHeaderCommand.TagEvidence Before, SqlObjectHeaderCommand.TagEvidence After);
+        private sealed record FormFence(SqlObjectHeaderCommand.TagEvidence Before, SqlObjectHeaderCommand.TagEvidence After, string? Family);
         private readonly FormFence? formFence;
 
         private SqlContractHeaderCommand(string nonce, Basis basis, Guid operation, Guid session,
@@ -42,7 +42,7 @@ public static partial class SqlServerWorkspace
                     [new(Target(basis.Id, "header_owner"), SqlWriteValue.From(OwnerDigest(basis.Identity))),
                      .. SelectedExpectation(basis.Id, selected),
                      .. (form is null ? [] : new SqlWriteExpectation[] {new(Target(basis.Id, "form_directory"),
-                         SqlWriteValue.From(SqlActSignatureCommand.Digest(form)))}),
+                         SqlWriteValue.From(form.Family is null ? SqlActSignatureCommand.Digest(new { form.Before, form.After }) : SqlActSignatureCommand.Digest(form)))}),
                      .. (basis.Card is { } card ? new SqlWriteExpectation[] {new(new(SqlWriteEntity.Agreement, card.Id, "row_version"), SqlWriteValue.From(card.RowVersion))} : [])],
                     protocolEpoch: basis.Epoch), selected, form) { }
 
@@ -78,21 +78,23 @@ public static partial class SqlServerWorkspace
         {
             var owner = basis.Identity;
             // Do not normalize compound inputs into an apparently ordinary change.
-            var linked = basis.Card is { Id: > 0, RowVersion.Length: 16 } && owner.DocumentKind == "main" &&
-                basis.Row.Display is { Kind: "main", BaseContractId: null, StageOf: null, Locked: false };
+            var linked = basis.Card is { Id: > 0, RowVersion.Length: 16 } && (owner.DocumentKind is "main" or "dop") &&
+                basis.Row.Display.Kind == owner.DocumentKind && basis.Row.Display is { StageOf: null, Locked: false } &&
+                (owner.DocumentKind == "dop" ? basis.Family is not null : basis.Row.Display.BaseContractId is null);
             if (linked)
             {
-                if (input.Kind != "main" || input.AgreementId != basis.Card!.Id ||
-                    input.AnnexNumber != owner.AnnexNumber || input.BaseContractId.HasValue ||
+                if (input.Kind != owner.DocumentKind || input.AgreementId != basis.Card!.Id ||
+                    input.AnnexNumber != owner.AnnexNumber || input.BaseContractId != basis.Row.Display.BaseContractId ||
                     input.CompanyId != owner.CompanyId || input.VatRate.HasValue ||
-                    input.Number != owner.Number || input.Date != owner.Date || input.Form != (owner.Form ?? ""))
-                    throw new SqlWriteDependencyException("Изменить можно только название и примечание этого приложения.");
+                    input.Number != owner.Number || input.Date != owner.Date)
+                    throw new SqlWriteDependencyException("Недопустимое изменение связанных реквизитов.");
             }
             else if (basis.Card is not null || owner.DocumentKind is not ("kp" or "dop") || input.Kind != owner.DocumentKind ||
                 input.BaseContractId.HasValue || input.AgreementId.HasValue ||
                 !string.IsNullOrEmpty(input.AnnexNumber))
                 throw new SqlWriteDependencyException("Для этого режима доступны дата, название, организация, НДС и примечание КП.");
-            var value = NormalizeContractProperties(basis.Id, input);
+            var value = NormalizeContractProperties(basis.Id, linked && input.Kind == "dop"
+                ? input with { AgreementId = null } : input);
             var changes = new List<SqlWriteChange>(4);
             NativeCompany? selected = null;
             void Add(string field, string? before, string? after)
@@ -102,18 +104,20 @@ public static partial class SqlServerWorkspace
             }
             Add("name", basis.Row.Name, ResolveOrdinaryContractName(basis.Row.Name, value.Name));
             Add("note", basis.Row.Note, value.Note == basis.Row.Display.Note ? basis.Row.Note : value.Note);
-            if (linked) return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes, selected: null);
+            if (linked && owner.DocumentKind == "dop" && changes.Count != 0)
+                throw new SqlWriteDependencyException("В связанном ДС можно изменить только форму.");
+            if (linked && value.Form == (owner.Form ?? "")) return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes, selected: null);
             if (value.Form != (owner.Form ?? ""))
             {
-                if (owner.DocumentKind != "kp" || !basis.NumberEligible || basis.FormOptions is not { } tags ||
+                if ((linked ? basis.Family is null : owner.DocumentKind != "kp" || !basis.NumberEligible) || basis.FormOptions is not { } tags ||
                     changes.Count != 0 || !StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()) ||
                     !StringComparer.Ordinal.Equals(value.Number, owner.Number.Trim()) ||
                     value.CompanyId != owner.CompanyId || value.VatRate.HasValue)
-                    throw new SqlWriteDependencyException("Форма сохраняется отдельно и только у КП без этапов, ДС и актов.");
+                    throw new SqlWriteDependencyException("Сохраните форму отдельно. Требуется подтверждённый состав документов.");
                 SqlObjectHeaderCommand.TagEvidence ExactTag(string key) =>
                     tags.SingleOrDefault(t => StringComparer.Ordinal.Equals(t.Key, key)) ??
                     throw new SqlWriteDependencyException("Выбранной формы нет в снимке справочника.");
-                var form = new FormFence(ExactTag(owner.Form ?? ""), ExactTag(value.Form));
+                var form = new FormFence(ExactTag(owner.Form ?? ""), ExactTag(value.Form), linked ? basis.Family : null);
                 Add("form", owner.Form, value.Form);
                 return new(nonce, basis, operation, session, changes, selected: null, form);
             }
@@ -199,34 +203,127 @@ public static partial class SqlServerWorkspace
             Guid epoch, CancellationToken token, bool includeCompanies = false, bool includeNumberAdmission = false, long? expectedAgreementId = null)
         {
             var basis = Read(conn, tx, id, objectId, epoch, false, token, expectedAgreementId);
-            if (basis.Card is not null) return basis;
+            if (basis.Card is not null)
+            {
+                if (!includeNumberAdmission || !NumberIndexesPresent(conn, tx, token, linked: true)) return basis;
+                var family = ReadFamily(conn, tx, basis, false, token);
+                return family is null ? basis : WithForms(basis with { Family = family });
+            }
             if (includeCompanies) basis = basis with { Companies = ReadNativeCompanies(conn, tx, token) };
             if (!includeNumberAdmission || !NumberOwnerEligible(basis) ||
                 !NumberIndexesPresent(conn, tx, token) || !NumberHasNoIncoming(conn, tx, id, write: false, token))
                 return basis;
-            basis = basis with { NumberEligible = true };
-            try
+            return WithForms(basis with { NumberEligible = true });
+
+            Basis WithForms(Basis candidate)
             {
-                var tags = SqlObjectHeaderCommand.ReadTagChoices(conn, tx, token);
-                return tags.Any(tag => StringComparer.Ordinal.Equals(tag.Key, basis.Identity.Form ?? ""))
-                    ? basis with { FormOptions = tags } : basis;
+                try
+                {
+                    var tags = SqlObjectHeaderCommand.ReadTagChoices(conn, tx, token);
+                    return tags.Any(tag => StringComparer.Ordinal.Equals(tag.Key, candidate.Identity.Form ?? ""))
+                        ? candidate with { FormOptions = tags } : candidate;
+                }
+                catch (SqlWriteDependencyException) { return candidate; }
             }
-            catch (SqlWriteDependencyException) { return basis; } // leave other properties available
+        }
+
+        // The selected form is already covered by Owner and the reversible change.
+        // Keep every other form native (including NULL) across save, readback and Undo.
+        private static string? ReadFamily(SqlConnection conn, SqlTransaction tx, Basis basis, bool write, CancellationToken token) =>
+            ReadFamily(conn, tx, basis.Identity.ObjectId, basis.Card!.Id, basis.Id, write, token);
+
+        internal static string? ReadFamily(SqlConnection conn, SqlTransaction tx, long objectId, long agreementId,
+            long? selectedForm, bool write, CancellationToken token)
+        {
+            var hold = write ? ",HOLDLOCK" : "";
+            var related = write ? " WITH(HOLDLOCK)" : "";
+            using var cmd = new SqlCommand($$"""
+                SELECT c.id,c.kind,c.number,c.base_contract_id,c.agreement_id,c.company_id,c.form,
+                       c.annex_number,c.vat_rate,c.locked,c.stage_of,c.stage_rest
+                FROM dbo.contracts c WITH(FORCESEEK(IX_s1_subject_object_docs(object_id)){{hold}})
+                WHERE c.object_id=@object AND c.kind IN (N'main',N'dop') ORDER BY c.id;
+                SELECT c.id,a.id,a.signed
+                FROM dbo.contracts c WITH(FORCESEEK(IX_s1_subject_member(agreement_id)){{hold}})
+                LEFT JOIN dbo.acts a WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){{hold}}) ON a.contract_id=c.id
+                WHERE c.agreement_id=@agreement ORDER BY c.id,a.id;
+                SELECT TOP(1) c.id FROM dbo.contracts c WITH(FORCESEEK(IX_s1_subject_member(agreement_id)){{hold}})
+                WHERE c.agreement_id=@agreement AND (
+                    EXISTS(SELECT 1 FROM dbo.contracts s WITH(FORCESEEK(IX_s1_subject_stage(stage_of)){{hold}})
+                           WHERE s.stage_of=c.id)
+                    OR EXISTS(SELECT 1 FROM dbo.contracts d WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
+                              WHERE d.base_contract_id=c.id AND (d.agreement_id IS NULL OR d.agreement_id<>@agreement)))
+                UNION ALL SELECT agreement_id FROM dbo.agreement_migration_links{{related}} WHERE agreement_id=@agreement
+                UNION ALL SELECT agreement_id FROM dbo.agreement_files{{related}} WHERE agreement_id=@agreement;
+                """, conn, tx);
+            cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+            cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;
+            using var cancellation = SqlReadCancellation.Register(cmd, token);
+            using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+            var docs = new List<SqlServerKsContractScope.Document>();
+            var members = new Dictionary<long, object>();
+            long? Id(int i) => r.IsDBNull(i) ? null : SqlInteger.ReadInt64(r, i);
+            string? Text(int i) => r.IsDBNull(i) ? null : r.GetString(i);
+            while (r.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var id = SqlInteger.ReadInt64(r, 0);
+                var kind = r.GetString(1);
+                var parent = Id(3);
+                docs.Add(new(id, objectId, kind, Text(2) ?? "", "", parent, Text(6) ?? "", 0m, ""));
+                if (Id(4) != agreementId) continue;
+                if (kind is not ("main" or "dop") || r.IsDBNull(9) || Convert.ToBoolean(r.GetValue(9)) ||
+                    !r.IsDBNull(10) || r.IsDBNull(11) || Convert.ToBoolean(r.GetValue(11))) return null;
+                members.Add(id, new { kind, Number = Text(2), parent, Company = Id(5),
+                    Form = id == selectedForm ? null : Text(6), Annex = Text(7), Vat = r.IsDBNull(8) ? null : r.GetValue(8) });
+            }
+            var mains = docs.Where(d => d.Kind == "main" && members.ContainsKey(d.Id)).Select(d => d.Id).ToHashSet();
+            if (selectedForm is long selected && !members.ContainsKey(selected) ||
+                members.Count != 0 && mains.Count == 0 ||
+                docs.Any(d => members.ContainsKey(d.Id) && d.BaseContractId is long parent &&
+                    (d.Kind != "dop" || !mains.Contains(parent)))) return null;
+            // Each reporting group must be completely owned by this agreement.
+            var covered = new HashSet<long>();
+            foreach (var main in mains)
+            {
+                if (covered.Contains(main)) continue;
+                foreach (var doc in SqlServerKsContractScope.ResolveDocuments(main, docs))
+                {
+                    if (!members.ContainsKey(doc.Id)) return null;
+                    covered.Add(doc.Id);
+                }
+            }
+            if (!covered.SetEquals(members.Keys) || !r.NextResult()) return null;
+            var seen = new HashSet<long>();
+            var acts = new List<long[]>();
+            while (r.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var id = SqlInteger.ReadInt64(r, 0);
+                if (!members.ContainsKey(id)) return null;
+                seen.Add(id);
+                if (Id(1) is not long act) continue;
+                if (r.IsDBNull(2) || Convert.ToBoolean(r.GetValue(2))) return null;
+                acts.Add([id, act]);
+            }
+            if (!seen.SetEquals(members.Keys) || !r.NextResult() || r.Read()) return null;
+            return SqlActSignatureCommand.Digest(new { members, acts });
         }
 
         // Reuse the reviewed exact leading keys from the legal fixture. An
         // absent or untrusted index leaves only the previous header fields
         // enabled; no serializable scan across the contracts/acts tables.
-        private static bool NumberIndexesPresent(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+        internal static bool NumberIndexesPresent(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool linked = false)
         {
             using var cmd = new SqlCommand("""
                 SELECT CASE WHEN NOT EXISTS (
                     SELECT 1 FROM (VALUES
+                        (N'contracts',N'IX_s1_subject_member',N'agreement_id'),
+                        (N'contracts',N'IX_s1_subject_object_docs',N'object_id'),
                         (N'contracts',N'IX_s1_subject_base',N'base_contract_id'),
                         (N'contracts',N'IX_s1_subject_stage',N'stage_of'),
                         (N'acts',N'IX_s1_subject_acts',N'contract_id')
                     ) AS needed(tbl,idx,col)
-                    WHERE NOT EXISTS (
+                    WHERE (@linked=1 OR needed.col NOT IN (N'object_id',N'agreement_id')) AND NOT EXISTS (
                         SELECT 1 FROM sys.indexes i JOIN sys.index_columns k
                            ON i.object_id=k.object_id AND i.index_id=k.index_id AND k.key_ordinal=1
                         JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
@@ -237,6 +334,7 @@ public static partial class SqlServerWorkspace
                            AND c.is_computed=0)
                 ) THEN 1 ELSE 0 END;
                 """, conn, tx);
+            cmd.Parameters.Add("@linked", SqlDbType.Bit).Value = linked;
             using var cancellation = SqlReadCancellation.Register(cmd, token);
             return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
         }
@@ -274,10 +372,11 @@ public static partial class SqlServerWorkspace
                 "discount_percent,declared_material,declared_total,stage_sum,pnr_cost,consumables_cost,other_cost,reserve_cost," +
                 "kp_phase,source_file,source_sheet,[order],created_at,stage_no,locked_by,locked_at FROM dbo.contracts" +
                 (write ? " WITH(UPDLOCK,HOLDLOCK)" : "") +
-                " WHERE id=@id AND object_id=@object AND locked=0 AND stage_rest=0 AND stage_of IS NULL AND base_contract_id IS NULL " +
+                " WHERE id=@id AND object_id=@object AND locked=0 AND stage_rest=0 AND stage_of IS NULL " +
                 (expectedAgreementId.HasValue
-                    ? "AND kind COLLATE Latin1_General_100_BIN2=N'main' AND DATALENGTH(kind)=8 AND stage_no IS NULL AND agreement_id=@agreement "
-                    : "AND kind IN (N'kp', N'dop') AND agreement_id IS NULL AND (annex_number IS NULL OR DATALENGTH(annex_number)=0) ") +
+                    ? "AND ((kind COLLATE Latin1_General_100_BIN2=N'main' AND DATALENGTH(kind)=8 AND base_contract_id IS NULL) " +
+                      "OR (kind COLLATE Latin1_General_100_BIN2=N'dop' AND DATALENGTH(kind)=6)) AND stage_no IS NULL AND agreement_id=@agreement "
+                    : "AND base_contract_id IS NULL AND kind IN (N'kp', N'dop') AND agreement_id IS NULL AND (annex_number IS NULL OR DATALENGTH(annex_number)=0) ") +
                 "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links" +
                 (write ? " WITH(HOLDLOCK)" : "") + " WHERE document_id=@id)" +
                 " AND NOT EXISTS(SELECT 1 FROM dbo.meta" + (write ? " WITH(HOLDLOCK)" : "") +
@@ -326,8 +425,9 @@ public static partial class SqlServerWorkspace
             }
             var row = ReadContractPropertiesRow(conn, tx, id, lockForWrite: write);
             if (row.Display.Id != id || row.Display.ObjectId != objectId ||
-                (card is null ? row.Display.Kind is not ("kp" or "dop") : row.Display.Kind != "main") || row.Display.Locked || row.Display.StageOf.HasValue ||
-                row.Display.BaseContractId.HasValue)
+                (card is null ? row.Display.Kind is not ("kp" or "dop") : row.Display.Kind is not ("main" or "dop")) ||
+                row.Display.Locked || row.Display.StageOf.HasValue ||
+                (row.Display.BaseContractId.HasValue && (card is null || row.Display.Kind != "dop")))
                 throw new SqlWriteDependencyException("Изменился исходный владелец реквизитов КП.");
             return new(epoch, id, new(objectId, row.Display.Number, row.Display.Date,
                 row.Display.CompanyId, row.Display.VatRate, row.Form, annex, number, date, row.Display.Kind), row, controls, Card: card);
@@ -443,6 +543,7 @@ public static partial class SqlServerWorkspace
 
         internal bool MatchesFormDirectory(SqlConnection conn, SqlTransaction tx, bool write, CancellationToken token = default) =>
             formFence is not { } form ||
+            (form.Family is null || ReadFamily(conn, tx, original, write, token) == form.Family) &&
             SqlObjectHeaderCommand.ReadTag(conn, tx, form.Before.Key, write, token) == form.Before &&
             SqlObjectHeaderCommand.ReadTag(conn, tx, form.After.Key, write, token) == form.After;
 
@@ -478,7 +579,7 @@ public static partial class SqlServerWorkspace
                     throw new SqlWriteConflictException(new(change.Target, change.Expected, current, change.Desired, Isolated: false));
             }
             var guardedOwner = formFence is not null || intent.Changes.Any(c => c.Target.Field == "number");
-            if (guardedOwner && (!NumberOwnerEligible(before) || !NumberIndexesPresent(conn, tx, default) ||
+            if (guardedOwner && original.Card is null && (!NumberOwnerEligible(before) || !NumberIndexesPresent(conn, tx, default) ||
                 !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)))
                 throw new SqlWriteDependencyException("Не подтверждено самостоятельное КП без связанных этапов, ДС и актов.");
             if (!MatchesFormDirectory(conn, tx, write: true))
@@ -502,7 +603,7 @@ public static partial class SqlServerWorkspace
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default, AgreementId);
             RequireSelectedCompany(conn, tx, desired);
             if (after.Card != before.Card || !after.Identity.SameNative(desired) || !MatchesNativeControls(before.Controls, after.Controls, intent) ||
-                (guardedOwner && !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)) ||
+                (guardedOwner && original.Card is null && !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)) ||
                 !MatchesFormDirectory(conn, tx, write: true) ||
                 !SameUnchangedDisplay(before.Row.Display with { Number = desired.Number, Date = desired.Date,
                     CompanyId = desired.CompanyId, VatRate = desired.VatRate, Form = desired.Form ?? "" }, after.Row.Display) ||

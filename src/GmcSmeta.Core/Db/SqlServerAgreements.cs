@@ -90,10 +90,12 @@ public static class SqlServerAgreements
     }
 
     internal static IReadOnlyList<Company> Companies(SqlConnection conn, SqlTransaction? tx = null,
-        CancellationToken token = default)
+        CancellationToken token = default, long? lockCompany = null)
     {
         token.ThrowIfCancellationRequested();
-        using var cmd = new SqlCommand("SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies ORDER BY [order],id", conn, tx);
+        using var cmd = new SqlCommand("SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies " +
+            (lockCompany.HasValue ? "WITH(HOLDLOCK) WHERE id=@company" : "ORDER BY [order],id"), conn, tx);
+        if (lockCompany is long id) cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = id;
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<Company>();

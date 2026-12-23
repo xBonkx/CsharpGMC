@@ -7,6 +7,9 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlContractHeaderCommandTests
 {
+    private static SqlWriteReceipt Receipt(Command c) => new(c.Intent,
+        c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)));
+
     private static Command.Basis Original(string? name = "КП", string? note = null)
     {
         var info = new ContractInfo(10, 4, "kp", "", "", name ?? "", null, null, 20, note ?? "", "",
@@ -15,6 +18,47 @@ public sealed class SqlContractHeaderCommandTests
     }
     private static Command? Create(Command.Basis basis, ContractProperties properties) =>
         Command.Create(Guid.NewGuid().ToString("N"), basis, properties, Guid.NewGuid(), Guid.NewGuid());
+
+    [Theory]
+    [InlineData("main", null)]
+    [InlineData("dop", 17L)]
+    public void LinkedFormRequiresFamilyAndOnlyChangesTheSelectedForm(string kind, long? parent)
+    {
+        var seed = Original();
+        var basis = seed with
+        {
+            Identity = seed.Identity with { DocumentKind = kind },
+            Row = seed.Row with { Display = seed.Row.Display with { Kind = kind, BaseContractId = parent } },
+            Card = new(7, "0000000000000001"), Family = "family",
+            FormOptions = [new("",null,null), new("dns","ДНС",null,11)]
+        };
+        var input = new ContractProperties(Kind:kind, Name:"КП", BaseContractId:parent, Form:"dns") { AgreementId = 7 };
+        var cmd = Create(basis, input)!;
+        var change = Assert.Single(cmd.Intent.Changes);
+        Assert.Equal("form", change.Target.Field);
+        Assert.Equal(basis.Id, change.Target.Id);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { Family = null },input));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis,input with { CompanyId = 12 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis,input with { Note = "другая" }));
+        var inverse = cmd.CreateInverse(cmd.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, Receipt(cmd)), Guid.NewGuid());
+        Assert.Null(Assert.Single(inverse.Intent.Changes).Desired.Value);
+    }
+
+    [Fact]
+    public void ContractorKeepsNativeNullAndWhitespaceAndDoesNotTargetContractVat()
+    {
+        var basis = new SqlAgreementCompanyCommand.Basis(Guid.NewGuid(),4,7,"0000000000000001","members",
+            new(null,null,"До ",""));
+        var cmd = new SqlAgreementCompanyCommand(Guid.NewGuid().ToString("N"),basis,
+            new(8,"Краткое"," ","После","ФИО"),Guid.NewGuid());
+        Assert.Equal(4,cmd.Intent.Changes.Count);
+        Assert.All(cmd.Intent.Changes,c => Assert.Equal(SqlWriteEntity.Agreement,c.Target.Entity));
+        var full = Assert.Single(cmd.Intent.Changes,c => c.Target.Field == "contractor_full");
+        Assert.Null(full.Expected.Value);
+        Assert.Equal("Краткое",full.Desired.Value);
+        Assert.Equal("До ",Assert.Single(cmd.Intent.Changes,c => c.Target.Field == "contractor_post").Expected.Value);
+    }
 
     [Theory]
     [InlineData(null)]
@@ -224,8 +268,6 @@ public sealed class SqlContractHeaderCommandTests
             Assert.Contains(command.PrepareScope(command.Intent).Requests,
                 s => s == new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, before.Id, role), SqlWriteLockMode.Exclusive));
         var after = before with { Identity = before.Identity with { Number = next, NativeNumber = next } };
-        static SqlWriteReceipt Receipt(Command c) => new(c.Intent,
-            c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)));
         var receipt = Receipt(command);
         Assert.True(command.MatchesReadback(after, receipt));
         Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { NativeNumber = next + " " } }, receipt));
@@ -316,8 +358,6 @@ public sealed class SqlContractHeaderCommandTests
             Identity = before.Identity with { Date = "29.02.2028", NativeDate = "29.02.2028" },
             Row = before.Row with { Name = "КП 2", Note = "другое" }
         };
-        static SqlWriteReceipt Receipt(Command c) => new(c.Intent,
-            c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)));
         var receipt = Receipt(command);
         Assert.True(command.MatchesReadback(after, receipt));
         Assert.False(command.MatchesReadback(after with { Row = after.Row with { Note = "чужое" } }, receipt));
@@ -421,8 +461,6 @@ public sealed class SqlContractHeaderCommandTests
         Assert.True(writes.SetEquals(new[] { "company_id", "date", "vat_rate" }.Select(field =>
             new SqlWriteScopeKey(SqlWriteEntity.Contract, before.Id, SqlWriteScopeRole.Field, field))));
 
-        static SqlWriteReceipt Receipt(Command c) => new(c.Intent,
-            c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)));
         var after = before with { Identity = before.Identity with
             { Date = next, NativeDate = next, CompanyId = nextCompany, VatRate = expectedRate } };
         var receipt = Receipt(command);

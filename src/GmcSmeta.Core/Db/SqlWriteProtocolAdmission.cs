@@ -133,7 +133,7 @@ internal static class SqlWriteProtocolAdmission
         if (intent.Kind == SqlMaterialComponentUnitCommand.FixtureKind) command.CommandText += SqlWriteGeneratedIds.RequireFixtureColumnSql;
         var standardGeneratedIdentity = IsStandardGeneratedIdentityKind(intent.Kind);
         if (standardGeneratedIdentity) command.CommandText += SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql;
-        var exactLinkedNoteKind = standardGeneratedIdentity || intent.Kind is SqlOwnedAgreementSubjectCommand.AddressKind or SqlCatalogRenameCommand.FixtureKind or StandardRateTransferKind or SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlKsCustomerSignerCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind or SqlServerShipments.OwnedShipmentDelete.FixtureKind or SqlServerShipments.OwnedShipmentHeader.FixtureKind
+        var exactLinkedNoteKind = standardGeneratedIdentity || intent.Kind is SqlOwnedAgreementSubjectCommand.AddressKind or SqlAgreementCompanyCommand.FixtureKind or SqlCatalogRenameCommand.FixtureKind or StandardRateTransferKind or SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlKsCustomerSignerCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind or SqlServerShipments.OwnedShipmentDelete.FixtureKind or SqlServerShipments.OwnedShipmentHeader.FixtureKind
             ? " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)"
             : "";
         command.CommandText +=
@@ -243,10 +243,11 @@ internal static class SqlWriteProtocolAdmission
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
-        kind is StandardRateTransferKind or SqlCatalogRenameCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.AddressKind or SqlOrderIssueCommand.FixtureKind;
+        kind is StandardRateTransferKind or SqlCatalogRenameCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.AddressKind or SqlAgreementCompanyCommand.FixtureKind or SqlOrderIssueCommand.FixtureKind;
     // Ordinary administrative deployment uses this same closed adapter registry.
     internal static string[] RuntimeInstallKinds => Fixture32.Keys.Append(SqlSystemCopyCommand.FixtureKind)
         .Append(SqlPositionToSectionCommand.FixtureKind).Append(SqlOrderIssueCommand.FixtureKind)
+        .Append(SqlAgreementCompanyCommand.FixtureKind)
         .Order(StringComparer.Ordinal).ToArray();
 
     // Row equality alone accepts converted protocol values or a nullable /
@@ -315,6 +316,7 @@ internal static class SqlWriteProtocolAdmission
             var emptyDopCreate = BindExtension("@manifestEmptyDopCreateKind", SqlEmptyDopCreateCommand.FixtureKind);
             var emptyKpCreate = BindExtension("@manifestEmptyKpCreateKind", SqlEmptyKpCreateCommand.FixtureKind);
             var kpArchive = BindExtension("@manifestKpArchiveKind", SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind);
+            var legalCompany = BindExtension("@manifestLegalCompany", SqlAgreementCompanyCommand.FixtureKind);
             var customerAddress = BindExtension("@manifestAgreementAddressKind", SqlOwnedAgreementSubjectCommand.AddressKind);
             var agreementSubject = BindExtension("@manifestAgreementSubjectKind", SqlOwnedAgreementSubjectCommand.FixtureKind);
             var ksCustomerSigner = BindExtension("@manifestKsCustomerSignerKind", SqlKsCustomerSignerCommand.FixtureKind);
@@ -338,6 +340,7 @@ internal static class SqlWriteProtocolAdmission
             exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + legalCompany + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + customerAddress + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + catalogRename + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + kpCopy + " THEN 1 ELSE 0 END" +
@@ -363,7 +366,8 @@ internal static class SqlWriteProtocolAdmission
     internal static string? RequireFixtureNonce(string kind, ISqlWriteAdapter adapter)
     {
         string? nonce;
-        if (kind == SqlOwnedAgreementSubjectCommand.AddressKind) nonce = adapter is SqlOwnedAgreementSubjectCommand { IsAddress:true } address ? address.FixtureNonce : null;
+        if (kind == SqlAgreementCompanyCommand.FixtureKind) nonce = (adapter as SqlAgreementCompanyCommand)?.FixtureNonce;
+        else if (kind == SqlOwnedAgreementSubjectCommand.AddressKind) nonce = adapter is SqlOwnedAgreementSubjectCommand { IsAddress:true } address ? address.FixtureNonce : null;
         else if (kind == SqlCatalogRenameCommand.FixtureKind) nonce = (adapter as SqlCatalogRenameCommand)?.FixtureNonce;
         else if (string.Equals(kind, StandardRateTransferKind, StringComparison.Ordinal))
             nonce = (adapter as SqlServerRateTransfer.OwnedCommand)?.FixtureNonce;
@@ -419,7 +423,7 @@ internal static class SqlWriteProtocolAdmission
         AppendOptionalRecoveryFence(command,SqlCatalogRenameCommand.FixtureKind);
     internal static void AppendAddressRecoveryFence(SqlCommand command) =>
         AppendOptionalRecoveryFence(command,SqlOwnedAgreementSubjectCommand.AddressKind);
-    private static void AppendOptionalRecoveryFence(SqlCommand command,string kind)
+    internal static void AppendOptionalRecoveryFence(SqlCommand command,string kind)
     {
         command.Parameters.Add("@catalogFenceKind",SqlDbType.NVarChar,64).Value = kind;
         command.CommandText += "IF CASE WHEN (" + BindSchema32RuntimeManifest(command) + ") AND (" +

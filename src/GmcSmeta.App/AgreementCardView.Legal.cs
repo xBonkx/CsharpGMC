@@ -96,7 +96,7 @@ public partial class AgreementCardView
         _scopedNonce is not null && (snapshot.OwnedSubjectBasis is { } basis &&
         !StringComparer.Ordinal.Equals(LegalSubjectBox.Text,basis.Subject) ||
         snapshot.OwnedAddressBasis is { } address && !StringComparer.Ordinal.Equals(LegalCustomerAddressBox.Text,address.Subject) ||
-        ChangedSignerEditors(snapshot).Length!=0);
+        ChangedSignerEditors(snapshot).Length!=0 || CompanyChanged(snapshot));
 
     private async void LegalPdf_Add(object sender, RoutedEventArgs e)
     {
@@ -325,7 +325,7 @@ public partial class AgreementCardView
         if (!Current()) return false;
         if (!PaintSignerEditors(snapshot,Current,pending)) return false;
         if (!Current()) return false;
-        SaveButton.IsEnabled = CanEditOwnedSubject(snapshot, pending) || CanEditOwnedAddress(snapshot,pending);
+        SaveButton.IsEnabled = CanEditOwnedSubject(snapshot, pending) || CanEditOwnedAddress(snapshot,pending) || CanEditCompany(snapshot,pending);
         if (!Current()) return false;
         ClearPendingPdf();
         return true;
@@ -386,9 +386,16 @@ public partial class AgreementCardView
 
     private void LegalCompany_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!LegacyCardCurrent() || _loadingLegal || _loadingCard || _saving || LegalCompanySelector.SelectedItem is not SqlServerAgreements.Company company) return;
-        LegalContractorFullBox.Text = string.IsNullOrWhiteSpace(company.FullName) ? company.Name : company.FullName;
-        LegalContractorPostBox.Text = company.Position;
-        LegalContractorNameBox.Text = company.Signer;
+        if (_loadingLegal || _loadingCard || _saving) return;
+        var basis = _snapshot?.OwnedCompany;
+        if (!LegacyCardCurrent() && (_snapshot is not { } current || !CanEditCompany(current))) return;
+        var fields = _scopedNonce is not null && !CompanyChanged(_snapshot!) ? basis?.Value :
+            LegalCompanySelector.SelectedItem is SqlServerAgreements.Company company
+                ? SqlAgreementCompanyCommand.Contractor.From(company) : null;
+        if (fields is null) return;
+        LegalContractorFullBox.Text = fields.Full ?? "";
+        LegalContractorPostBox.Text = fields.Post ?? "";
+        LegalContractorNameBox.Text = fields.Name ?? "";
+        PaintAddressUndo();
     }
 }

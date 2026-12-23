@@ -79,7 +79,7 @@ public partial class AgreementCardView : UserControl
             if (page.HasPendingOwnedCardOutcome)
             {
                 e.Cancel = true;
-                page.StatusText.Text = page._ownedLegalCreatePending?.Subject is not null ? "Сначала сверьте сохранение реквизита договора." :
+                page.StatusText.Text = page._ownedLegalCreatePending?.IsField == true ? "Сначала сверьте сохранение реквизита договора." :
                     page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." :
                     page._ownedLegalCreatePending is not null ? "Создание подтверждено. Завершите сверку карточки." :
                     "Сначала дождитесь или сверьте запись PDF.";
@@ -198,12 +198,13 @@ public partial class AgreementCardView : UserControl
             Fields.IsEnabled = true;
             if (!Current()) return false;
             SaveButton.IsEnabled = !snapshot.RequiresLegalSelection &&
-                (LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot));
+                (LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot) || CanEditCompany(snapshot));
             if (!Current()) return false;
             StatusText.Text = snapshot.RequiresLegalSelection
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
                 : _scopedNonce is not null ? (_ownedLegalCreateBasis is not null
                     ? "Тестовый режим S-01: можно создать первый юридический договор."
+                    : CanEditCompany(snapshot) ? "Смену подрядчика сохраняйте отдельно. Организация и НДС в КП не изменятся."
                     : snapshot.OwnedSigner is not null ? "Доступные поля договора и подписанта сохраняются по одному."
                     : CanEditOwnedAddress(snapshot) ? (CanEditOwnedSubject(snapshot) ? "Предмет и адрес заказчика сохраняются по одному полю." : "Можно изменить адрес заказчика.")
                     : CanEditOwnedSubject(snapshot) ? "Можно изменить предмет договора."
@@ -256,7 +257,12 @@ public partial class AgreementCardView : UserControl
         CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf);
     private bool CanEditOwnedAddress(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlAgreementPdfRegisterCommand? resolvedPdf=null) =>
-        CanEditOwnedField(snapshot,snapshot.OwnedAddressBasis,resolvedPdf) &&
+        CanEditOwnedField(snapshot,snapshot.OwnedAddressBasis,resolvedPdf) && LegalSelectionCurrent(snapshot);
+    private bool CanEditCompany(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlAgreementPdfRegisterCommand? resolvedPdf=null) =>
+        snapshot.OwnedCompany is { } company &&
+        CanEditOwnedField(snapshot,company.ObjectId,company.AgreementId,resolvedPdf) && LegalSelectionCurrent(snapshot);
+    private bool LegalSelectionCurrent(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
         Equals(LegalSelector.SelectedValue,snapshot.SelectedLegal?.Id) &&
         snapshot.ScopedCursor?.IsCompletedContinuationOf(_scopedShellFloor?.Invoke())==true;
     private (TextBox Box,SqlKsCustomerSignerCommand.Field Field)[] SignerEditors() =>
@@ -271,6 +277,9 @@ public partial class AgreementCardView : UserControl
     private bool PaintSignerEditors(SqlServerWorkspace.AgreementCardSnapshot? editable,Func<bool> current,
         SqlAgreementPdfRegisterCommand? resolvedPdf=null)
     {
+        if (!current()) return false;
+        if (_scopedNonce is not null)
+            LegalCompanySelector.IsEnabled = editable is not null && CanEditCompany(editable, resolvedPdf);
         foreach(var (box,field) in SignerEditors())
         {
             if(!current()) return false;
@@ -282,10 +291,13 @@ public partial class AgreementCardView : UserControl
     }
     private bool CanEditOwnedField(SqlServerWorkspace.AgreementCardSnapshot snapshot,SqlOwnedAgreementSubjectCommand.Original? field,
         SqlAgreementPdfRegisterCommand? resolvedPdf) =>
+        field is not null && CanEditOwnedField(snapshot,field.ObjectId,field.AgreementId,resolvedPdf);
+    private bool CanEditOwnedField(SqlServerWorkspace.AgreementCardSnapshot snapshot, long objectId, long agreementId,
+        SqlAgreementPdfRegisterCommand? resolvedPdf) =>
         _scopedNonce is not null && CardVisitCurrent(_cardVisit) && !_ownedLegalCreateDraft &&
         _ownedLegalCreatePending is null && !snapshot.RequiresLegalSelection &&
         (resolvedPdf is null ? _pendingPdf is null : IsAcceptedPdfReadback(snapshot,resolvedPdf)) &&
-        field is not null && field.ObjectId==_objectId && snapshot.SelectedLegal?.Id==field.AgreementId;
+        objectId==_objectId && snapshot.SelectedLegal?.Id==agreementId;
 
     private void SetSelectionOnly(bool selectionOnly)
     {
@@ -340,7 +352,7 @@ public partial class AgreementCardView : UserControl
         if (_scopedNonce is not null)
         {
             if (_ownedLegalCreatePending is null &&
-                (_ownedLegalCreateDraft || _snapshot is { } scoped && (CanEditOwnedSubject(scoped) || CanEditOwnedAddress(scoped))))
+                (_ownedLegalCreateDraft || _snapshot is { } scoped && (CanEditOwnedSubject(scoped) || CanEditOwnedAddress(scoped) || CanEditCompany(scoped))))
                 await RunOwnedLegalCreateAsync();
             return;
         }

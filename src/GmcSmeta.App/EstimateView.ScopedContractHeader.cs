@@ -25,8 +25,8 @@ public partial class EstimateView
     };
 
     private static bool IsLinkedApplicationHeader(DocRow doc) => doc is
-        { Kind: "main", BaseContractId: null, IsStage: false, StageRest: false,
-          LegalIdentity: { ActiveCard: true, AgreementId: > 0 } };
+        { IsStage: false, StageRest: false, LegalIdentity: { ActiveCard: true, AgreementId: > 0 } } &&
+        (doc is { Kind: "main", BaseContractId: null } || doc.Kind == "dop");
 
     internal static bool IsOwnedContractHeaderDocument(DocRow doc) =>
         !doc.Locked && !doc.IsKpArchived &&
@@ -203,11 +203,21 @@ public partial class EstimateView
                 ?? (info.Form.Length == 0 ? [] : [new(info.Form, info.Form)]);
             var dialog = new ContractDialog(snapshot.ObjectName, info, companies, tags, [], false) { Owner = main };
             var linkedApplication = basis.Card is not null;
-            var historicalDs = info.Kind == "dop";
+            var historicalDs = info.Kind == "dop" && !linkedApplication;
+            if (linkedApplication && info.Kind == "dop" && basis.FormOptions is not { Count: > 1 })
+            {
+                ShowScopedHeaderIssue("Для смены формы ДС нужен подтверждённый комплект и доступный справочник форм.");
+                return;
+            }
             dialog.CaptionText.Text = historicalDs ? "Организация и НДС ДС" : "Реквизиты КП";
             if (linkedApplication)
             {
-                dialog.CaptionText.Text = "Название и примечание приложения";
+                dialog.CaptionText.Text = info.Kind == "dop" ? "Форма ДС" : "Реквизиты приложения";
+                if (info.Kind == "dop")
+                {
+                    dialog.BaseCombo.IsEnabled = false;
+                    dialog.NameBox.IsReadOnly = dialog.NoteBox.IsReadOnly = true;
+                }
                 dialog.DateBox.IsReadOnly = dialog.VatBox.IsReadOnly = true;
                 dialog.CompanyCombo.IsEnabled = false;
                 dialog.VatHint.Text = "Номер, дата, организация и НДС здесь не изменяются.";
@@ -282,7 +292,8 @@ public partial class EstimateView
             {
                 var command = linkedApplication
                     ? ContractHeaderCommand.Create(nonce, basis, new ContractProperties(Kind: info.Kind, Number: info.Number, Date: info.Date,
-                        CompanyId: info.CompanyId, Form: info.Form, Name: value.Name, Note: value.Note)
+                        CompanyId: info.CompanyId, BaseContractId: info.BaseContractId, Form: changedForm ? value.Form : info.Form,
+                        Name: info.Kind == "dop" ? info.Name : value.Name, Note: info.Kind == "dop" ? info.Note : value.Note)
                         { AgreementId = basis.Card!.Id, AnnexNumber = basis.Identity.AnnexNumber }, Guid.NewGuid(), session)
                     : ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: changedNumber ? value.Number : info.Number, Date: value.Date,
                     Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
@@ -292,7 +303,7 @@ public partial class EstimateView
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
             if (prepared is null) { _scopedContractHeaderDraft = null; return; }
             await SubmitScopedEstimateAsync(prepared,
-                linkedApplication ? "Название и примечание приложения" : historicalDs ? "Организация и НДС ДС" : "Реквизиты КП", "header", value.Name,
+                linkedApplication ? "Реквизиты документа" : historicalDs ? "Организация и НДС ДС" : "Реквизиты КП", "header", value.Name,
                 ownerBeforeAdmission: OwnerBeforeAdmission);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

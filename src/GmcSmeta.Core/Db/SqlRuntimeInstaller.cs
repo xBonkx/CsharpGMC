@@ -7,6 +7,23 @@ namespace GmcSmeta.Core.Db;
 /// No fixture provenance, schema-version migration, business DML, retry or implicit repair.</summary>
 internal static class SqlRuntimeInstaller
 {
+    internal const string LegalIndexDdl = """
+        IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.agreements') AND name=N'IX_s1_subject_agreement_owner')
+            CREATE INDEX IX_s1_subject_agreement_owner ON dbo.agreements(object_id,archived,id);
+        IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.contracts') AND name=N'IX_s1_subject_member')
+            CREATE INDEX IX_s1_subject_member ON dbo.contracts(agreement_id,id);
+        IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.contracts') AND name=N'IX_s1_subject_object_docs')
+            CREATE INDEX IX_s1_subject_object_docs ON dbo.contracts(object_id,kind,id);
+        IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.contracts') AND name=N'IX_s1_subject_base')
+            CREATE INDEX IX_s1_subject_base ON dbo.contracts(base_contract_id,id);
+        IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.contracts') AND name=N'IX_s1_subject_stage')
+            CREATE INDEX IX_s1_subject_stage ON dbo.contracts(stage_of,id);
+        IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.acts') AND name=N'IX_s1_subject_acts')
+            CREATE INDEX IX_s1_subject_acts ON dbo.acts(contract_id,signed,id);
+        IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.agreement_migration_links') AND name=N'IX_s1_subject_migration')
+            CREATE INDEX IX_s1_subject_migration ON dbo.agreement_migration_links(agreement_id,document_id);
+        """;
+
     internal sealed record Result(string Deployment, Guid Epoch, int Guards, int Adapters);
     internal static readonly string[] AddedTables = ["gmc_write_protocol", "gmc_write_guard_manifest",
         "gmc_write_adapters", "gmc_write_operations", "gmc_write_runtime"];
@@ -76,6 +93,7 @@ internal static class SqlRuntimeInstaller
         SqlWriteSchemaReview.RequireRuntimeInstallShape(review, runtimeOptionsReady: true);
         SqlCatalogPurchaseIndexes.Ensure(conn, tx);
         SqlEmptyKpFolderIndex.Ensure(conn, tx);
+        Execute(LegalIndexDdl, conn, tx);
 
         Execute(SqlWriteProtocolSchema.JournalDdl + SqlWriteGeneratedIds.FixtureColumnDdl +
             "ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING WITH(TRACK_COLUMNS_UPDATED=OFF);", conn, tx);
