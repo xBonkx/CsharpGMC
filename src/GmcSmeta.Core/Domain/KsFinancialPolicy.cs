@@ -47,18 +47,20 @@ public static class KsFinancialPolicy
     {
         private decimal _total;
         public int Count { get; private set; }
-        public decimal Total => decimal.Round(_total, 2, rowsExact
-            ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+        public decimal Total => TotalWithout(0m);
+        internal decimal TotalWithout(decimal exactTerm) => decimal.Round(_total-exactTerm,2,
+            rowsExact ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
 
-        public void Add(decimal quantity, decimal price)
+        public void Add(decimal quantity,decimal price) => AddTerm(quantity,price);
+        internal decimal AddTerm(decimal quantity,decimal price)
         {
-            var product = quantity * price;
-            if (roundEachRow && !rowsExact)
-                product = decimal.Round(product, 9, MidpointRounding.ToEven);
-            _total += rowsExact ? product :
-                decimal.Round(product, 2, roundEachRow
-                    ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
-            Count = checked(Count + 1);
+            var product=quantity*price;
+            if(roundEachRow && !rowsExact) product=decimal.Round(product,9,MidpointRounding.ToEven);
+            var term=rowsExact ? product : decimal.Round(product,2,roundEachRow
+                ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+            _total+=term;
+            Count=checked(Count+1);
+            return term;
         }
     }
 

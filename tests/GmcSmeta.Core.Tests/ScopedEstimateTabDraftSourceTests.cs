@@ -164,6 +164,28 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void StandaloneMaterialGroupCanBorrowTheWarmEstimateOnlyBetweenItsRealAdmissionAndReceipt()
+    {
+        var dispatch=Read("EstimateView.ScopedDiscount.cs").Split("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(")[1];
+        var enqueue=dispatch.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);",StringComparison.Ordinal);
+        var capture=dispatch.IndexOf("admitted?.Invoke(completion);",StringComparison.Ordinal);
+        var receipt=dispatch.IndexOf("var receipt = await completion;",StringComparison.Ordinal);
+        var withdraw=dispatch.IndexOf("Withdraw();",receipt,StringComparison.Ordinal);
+        Assert.True(enqueue >= 0 && enqueue < capture && capture < receipt && receipt < withdraw);
+        var lease=Read("EstimateView.AcceptedMoney.cs").Split("private void CaptureAdmittedMaterialGroup(")[1].Split("// One immutable calculation")[0];
+        Assert.Contains("!completion.IsCompleted",lease);
+        Assert.Contains("ReferenceEquals(batch.Inputs,writer.Intent.Changes)",lease);
+        Assert.Contains("ReferenceEquals(observed,_materialsFeedObserved) && Same(observed)",lease);
+        Assert.Contains("ready.Result is not { } delta",lease);
+        Assert.Contains("ReferenceEquals(own.Command,writer)",lease);
+        Assert.DoesNotContain("_scopedCellBurst =",lease);
+        Assert.DoesNotContain("EnqueueScoped",lease);
+        var materials=Read("EstimateView.Materials.Aggregates.cs");
+        Assert.Contains("ReferenceEquals(oneBatch.Inputs,entry.Command.Intent.Changes)",materials);
+        Assert.Contains("AcceptedMoneyImage.Create(estimate!,result,[groupInput],request.Token)",materials);
+    }
+
+    [Fact]
     public void OnlyAnAlreadyAcceptedSameDocumentFifoMayNavigateWhileSaveOrReadbackIsPending()
     {
         var cells = Read("EstimateView.ScopedCells.cs");

@@ -213,8 +213,15 @@ public partial class EstimateView
             if (sale is not null && projectContract)
                 sale.EstimateSale = (ready = BeginSaleCalculation(estimate!, sale.Batch!.Before.Keys.Single()))?.Result;
             var tab = _acceptedCellTab;
+            var groupInput = tab is { StandaloneCurrent:not null, Burst.Accepted:[var entry] } && batches is [var oneBatch] &&
+                ReferenceEquals(oneBatch.Inputs,entry.Command.Intent.Changes) ? entry.Command.Intent.Changes : null;
             EstimateDocument? image = null;
-            void Capture(EstimateDocument result) { image = result; ready?.Capture(result); }
+            AcceptedMoneyImage? groupImage = null;
+            void Capture(EstimateDocument result)
+            {
+                image = result; ready?.Capture(result);
+                if (groupInput is not null) groupImage = AcceptedMoneyImage.Create(estimate!,result,[groupInput],request.Token);
+            }
             var (projected, contract) = await Task.Run(() =>
             {
                 var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token);
@@ -248,8 +255,12 @@ public partial class EstimateView
             if (tab is { Mode: "materials" } && request.IsCurrent && AllPending() && SameContractBasis() &&
                 tab.Burst.Accepted.Count == batches.Length && tab.Burst.Accepted.All(a =>
                     batches.Any(b => ReferenceEquals(b.Inputs, a.Command.Intent.Changes))))
-                KeepAcceptedMoney(tab, image, () => SameContractBasis() && pending.All(p => !p.Uncertain &&
-                    _materialsSalePreviews.ContainsValue(p)));
+            {
+                if (groupImage is not null) tab.Delta = Task.FromResult<AcceptedMoneyImage?>(groupImage);
+                if (tab.StandaloneCurrent is null || groupImage is not null)
+                    KeepAcceptedMoney(tab, image, () => SameContractBasis() && pending.All(p => !p.Uncertain &&
+                        _materialsSalePreviews.ContainsValue(p)));
+            }
             if (!Current()) return;
             Paint(projected);
             if (Current() && contract is not null && AllPending() && SameContractBasis() && seriesCurrent() && MaterialsView is { } view)

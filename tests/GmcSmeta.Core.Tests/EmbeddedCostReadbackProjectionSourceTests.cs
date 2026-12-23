@@ -66,7 +66,8 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("PrepareMaterialsProjection(materials, materialsOptions, CancellationToken.None)", queue);
         Assert.Contains("queue.Count == 0 ? observed.Prepared : null", queue);
         var materials = Source("EstimateView.Materials.cs");
-        Assert.Contains("PrepareMaterialsProjection(data, options, token, initialFilter)", materials);
+        Assert.Contains("PrepareCheckedMaterialsGridAsync(snapshot.data, options, initialFilter", materials);
+        Assert.Contains("PrepareMaterialsProjection(data, options, token, filter)", Source("EstimateView.Materials.OpeningViewport.cs"));
         Assert.Contains("ReferenceEquals(prepared.Data, data)", materials);
         foreach (var guard in new[] { "!ReferenceEquals(prepared.Data, data)",
             "prepared.Options.Contract != _contractId", "prepared.Options.Mode != _materialsMode",

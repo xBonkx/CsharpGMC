@@ -422,6 +422,45 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Fact]
+    public void CompleteMaterialSaleGroupBorrowsOnlyItsExactAcceptedImageAndKeepsOneNativeUndo()
+    {
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid();
+        var cells = new long[]{1,2}.Select(id => new SqlScopedNumericCell(OrdinaryRoot(epoch,id),
+            SqlPositionNumericField.SalePrice,SqlWriteValue.From(10d),SqlWriteValue.From(null))).ToArray();
+        var cmd = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(epoch.ToString("N"),cells,Guid.NewGuid(),session,
+            cells.ToDictionary(c=>c.PositionId,_=>"12.5"),Guid.NewGuid(),
+            SqlCostGroupOriginal.FromOwnedMaterials(cells,[("Фланец","шт")]),requireInEstimate:true);
+        Assert.True(cmd.RequiresOwnedMaterialsJournalProof && cmd.MatchesOwnedGroupComposition([2,1]));
+        Assert.False(cmd.MatchesOwnedGroupComposition([1,3]));
+        var writer=SqlWriteExecutor.Prepare(cmd.Intent,cmd);
+        EstimateRow Row(int id) => new(RowKind.Position,1,id,id,false,id.ToString(),"Фланец","шт",id,10m,id*10m,null,false,"") {SystemId=14};
+        var a=Row(1); var b=Row(2);
+        var h=new EstimateRow(RowKind.System,0,0,0,false,"","Система","",0,0,0,null,false,"") {SystemId=14};
+        var baseline=new EstimateDocument(12,"","","","","",20,true,false,"",1,2,[h,a,b],[a,b],
+            new ContractTotals(12,"kp","",20,0,0,0,0,0,0,0,0,2)) {RoundRows=true};
+        var doc=EstimateDeletePreview.Calculate(baseline,baseline.Rows,true);
+        var data=new CostMaterialsData([],new[]{a,b}.Select(r=>new CostMaterialsPosition(r.Id,14,null,r.Name,r.Unit,
+            r.Qty,r.Price,null,null,"","","",false)).ToArray(),0,null,false);
+        AcceptedMoneyImage? delta=null;
+        var total=SqlServerCostSummary.PreviewMaterialsContract(doc,data,[writer.Intent.Changes],default,
+            share:result=>delta=AcceptedMoneyImage.Create(doc,result,[writer.Intent.Changes],default));
+        Assert.NotNull(delta);
+        Assert.Equal(total,delta.Document.Totals);
+        Assert.Equal(37.5m,delta.Sections.Single().After.Amount);
+        var screen=new EditableEstimateRow(a);
+        bool pending=true;
+        var retire=screen.ShareCostPrice(null,()=>pending,delta.Positions[1].After);
+        Assert.Equal(12.5m,screen.DisplayAmount);
+        pending=false; retire();
+        Assert.Equal(10m,screen.DisplayAmount);
+        Assert.Same(a,screen.Source);
+        var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        Assert.Equal(cmd.Intent.AtomicGroupId,cmd.CreateInverse(session,confirmed,Guid.NewGuid()).Intent.AtomicGroupId);
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+    }
+
+    [Fact]
     public void PublishedMaterialsGroupMustKeepTheExactCapturedMembers()
     {
         var native = OrdinaryRoot(Guid.NewGuid(), 15);

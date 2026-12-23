@@ -1,0 +1,77 @@
+using System.Xml.Linq;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlMixedSummaryPlanReadTests
+{
+    private static readonly string[] Names = ["epoch","system_id","object_id","name","unit","catalog_item_id",
+        "price","contract_name","system_name","form","purchase_price","formulas","procurement_id","fact","id"];
+    private static object?[] Row(Guid epoch, long id, long? purchase, double? fact = null) =>
+        [epoch, 2L, 3L, "Деталь", "шт", null, 2d, "КП", "Раздел", "kp", Math.BitIncrement(1d), "{}", purchase, fact, id];
+
+    [Theory]
+    [InlineData("ok")]
+    [InlineData("wrong-procurement")]
+    [InlineData("missing-independent")]
+    [InlineData("fact-even-zero")]
+    [InlineData("wrong-epoch")]
+    [InlineData("duplicate")]
+    [InlineData("missing-purchased")]
+    [InlineData("reordered")]
+    public void MixedSelectionReadsOnlyPurchasedRemainderAndPublishesOnlyExactOrderedNativeSet(string mode)
+    {
+        var epoch = Guid.NewGuid();
+        long[] shown = [20, 10, 30, 40];
+        var purchases = new Dictionary<long,long> { [10] = 71, [40] = 79 };
+        // Transport-free test of the command/result-set codec. Production only
+        // enters it after Matches(actualSnapshotTransaction, owner) succeeds.
+        var selection = new SqlMaterialMarkupOriginal.SummarySelection(null!, 1, shown, purchases);
+        using var cmd = new SqlCommand(SqlFinancialGraphCommand.DirectCompanyQuantitySql(false, true));
+        var quantityStatement = cmd.CommandText;
+        selection.AppendPurchased(cmd);
+        Assert.Equal(quantityStatement + "\n" + SqlMaterialMarkupOriginal.MaterialOperandSql(true), cmd.CommandText);
+        var selected = XElement.Parse((string)cmd.Parameters["@targets"].Value)
+            .Elements("t").Select(x => ((long)x.Attribute("id")!, (int)x.Attribute("n")!)).ToArray();
+        Assert.Equal(new[] { (10L, 0), (40L, 1) }, selected);
+        Assert.Equal(1L, cmd.Parameters["@contract"].Value);
+
+        var first = Row(epoch, 10, mode == "wrong-procurement" ? 7 : 71, mode == "fact-even-zero" ? 0d : null);
+        var last = Row(mode == "wrong-epoch" ? Guid.NewGuid() : epoch, 40, 79);
+        object?[][] purchased = mode switch
+        { "duplicate" => [first, first], "missing-purchased" => [first], "reordered" => [last,first], _ => [first,last] };
+        using var reader = ScriptedReader.Of((Names, [Row(epoch, 30, null), Row(epoch, 20, null)]), (Names, purchased));
+        var operands = new SqlMaterialMarkupOriginal.OperandReader(1);
+        var found = new Dictionary<long,SqlMaterialMarkupOriginal>();
+        while (reader.Read())
+        {
+            var id = reader.GetInt64(14);
+            if (mode != "missing-independent" || id != 30) found.Add(id, operands.Read(reader, id));
+        }
+        if (mode is "duplicate" or "missing-purchased" or "reordered")
+        {
+            Assert.Throws<SqlWriteDependencyException>(() => selection.ReadPurchased(reader, found, operands, default));
+            Assert.Null(selection.Complete);
+            return;
+        }
+        Assert.True(selection.ReadPurchased(reader, found, operands, default));
+        Assert.False(reader.NextResult());
+        selection.Finish(found, epoch);
+        if (mode != "ok") { Assert.Null(selection.Complete); return; }
+        Assert.Equal(shown, selection.Complete!.Select(r => r.PositionId));
+        Assert.Equal(4, reader.MaterialOperandEpochReads); // each native operand was decoded once across both sets
+        Assert.All(selection.Complete, r => Assert.Equal(Math.BitIncrement(1d), r.Plan.Price.Value));
+        Assert.Equal(new long?[] { null, 71, null, 79 }, selection.Complete.Select(r => r.ProcurementId));
+    }
+
+    [Fact]
+    public void AllIndependentDoesNotAppendAnEmptyPlanQuery()
+    {
+        var selection = new SqlMaterialMarkupOriginal.SummarySelection(null!, 1, [1L], null);
+        using var cmd = new SqlCommand("quantity");
+        selection.AppendPurchased(cmd);
+        Assert.Equal("quantity", cmd.CommandText);
+        Assert.Empty(cmd.Parameters.Cast<SqlParameter>());
+    }
+}

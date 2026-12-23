@@ -45,6 +45,7 @@ internal static class MaterialsPrewarmChecks
             var connection = "Data Source=.;Initial Catalog=GmcSmeta_MaterialsPrewarm;Integrated Security=true;TrustServerCertificate=true";
             var page = new EstimateView(new SqlConnection(connection),
                 new DocRow(1, 1, "kp", "КП", "", "", "", "", false, 0, 0, 0, 0), connection);
+            MaterialsCheckedOpeningChecks.Run(page);
             window.Content = page;
             window.Show();
             Settle(page);

@@ -1,6 +1,3 @@
-using System.Collections.ObjectModel;
-using System.Windows.Controls;
-using System.Windows.Threading;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -8,6 +5,65 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // A standalone Materials group uses its real single-command completion/recovery. The shared
+    // display context never becomes the writable _scopedCellBurst or authorizes another admission.
+    private void CaptureAdmittedMaterialGroup(SqlWritePreparedCommand writer, Task<ContractCellSaveQueue.Receipt> completion,
+        CellEditRecoveryLedger.Attempt recovery, Action<PendingCellOutcome> settled)
+    {
+        if (completion.IsCompleted || _scopedCellBurst is not null || _acceptedCellTab is not null || !OrdinaryEstimateMoneyOwner ||
+            _visibleEstimateMode != "materials" || _materialsMode != "same" || !MaterialsPanel.IsVisible ||
+            _estimate is not { } doc || _scopedCursor is not { IsPartial:false } owner || _scopedReadNonce is not { } nonce ||
+            writer.Adapter is not SqlPurchasePriceKeyCommand { Field:SqlPositionNumericField.SalePrice, RequiresOwnedMaterialsJournalProof:true,
+                HasDisplayedGroup:true } command || !ReferenceEquals(command.Intent,writer.Intent) || writer.Intent.AtomicGroupId is null ||
+            !SqlServerCostSummary.UnsignedMaterialOwner(writer,_contractId) ||
+            _scopedMaterialsEditor is not { Field:"price", Row:{ IsGroup:true, IsSystemHeader:false } row } editor ||
+            editor.Ids.Length is < 2 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
+            !ReferenceEquals(row,MaterialsGrid.CurrentCell.Item) || !command.MatchesOwnedGroupComposition(editor.Ids) ||
+            !recovery.PositionIds.SequenceEqual(editor.Ids) ||
+            _materialsSalePreviews.Count != 1 || !_materialsSalePreviews.TryGetValue((row,null),out var paint) ||
+            paint.Uncertain || paint.SupersededFinancial || !paint.Financial || paint.Batch is not { } batch ||
+            !ReferenceEquals(batch.Inputs,writer.Intent.Changes) || batch.Before.Count != editor.Ids.Length ||
+            batch.After.Count != editor.Ids.Length || !editor.Ids.All(id => batch.Before.TryGetValue(id,out var before) &&
+                before is { ParentId:null, Fact:null, NativeProcurementId:null, Work:false, IsAreaSummary:false } &&
+                batch.After.TryGetValue(id,out var after) && after == (before with { Price=after.Price })) ||
+            writer.Intent.Changes.Any(c => c.Target.Field != "price" &&
+                (c.Target.Field != "formula_price" || c.Expected.Value is not null || c.Desired.Value is not null))) return;
+        var rows=MaterialsGrid.ItemsSource; var built=_materialsBuilt; var visit=_materialsFeedVisit;
+        var cursor=_scopedMaterialsCursor; var observed=_materialsFeedObserved; var snapshot=_materialsData;
+        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version == owner.Version && c.IsCompletedContinuationOf(owner);
+        bool Owns() => !completion.IsCompleted && !_detached && OrdinaryEstimateMoneyOwner && _materialsMode == "same" &&
+            visit == _materialsFeedVisit && _materialsRevision == _serverRevision && _publishedEstimateRevision == _serverRevision &&
+            ReferenceEquals(snapshot,_materialsData) && ReferenceEquals(snapshot,editor.Snapshot) &&
+            ReferenceEquals(built,_materialsBuilt) && ReferenceEquals(rows,MaterialsGrid.ItemsSource) &&
+            ReferenceEquals(cursor,_scopedMaterialsCursor) && ReferenceEquals(cursor,_materialsFeedBasis) && Same(cursor) &&
+            ReferenceEquals(observed,_materialsFeedObserved) && Same(observed) && Same(_scopedFeedCursor ?? owner) &&
+            ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,null))) && !paint.Uncertain &&
+            paint.SettledAfter == long.MaxValue && _materialsSalePreviews.Count == 1;
+        if (!Owns()) return;
+        var display = new ScopedCellBurst(doc,owner,nonce,_sqlConnectionString,null) { Running=true };
+        display.Accepted.Add(new(editor.Ids[0], "price",writer,recovery,completion) { PricePreview=settled });
+        CaptureAcceptedCellTab(display);
+        if (_acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,display)) tab.StandaloneCurrent=Owns;
+    }
+
+    private void RetireAdmittedMaterialGroup(SqlWritePreparedCommand writer)
+    {
+        if (_acceptedCellTab is { StandaloneCurrent:not null, Burst.Accepted:[var own] } && ReferenceEquals(own.Command,writer))
+            RetireAcceptedCellTab();
+    }
+
+    private bool CanShowAdmittedMaterialGroup(AcceptedCellTab tab,string mode)
+    {
+        if (!ReferenceEquals(tab,NavigableCellTab)) return false;
+        if (mode == tab.Mode) return true;
+        if (mode != "estimate" || tab.Delta is not { IsCompletedSuccessfully:true } ready || ready.Result is not { } delta ||
+            !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing || HasActiveEstimateEdit() ||
+            _rowViewIndex is not { } index || !ReferenceEquals(index.Rows,_rows)) return false;
+        return delta.Positions.Values.All(pair => index.MountedPosition(pair.Before.Id) is { IsVirtual:false, IsGroup:false } row &&
+            row.Source == pair.Before && row.PreviewQtyText == row.QtyText && row.PreviewPriceText == row.DisplayPriceText &&
+            row.PreviewPurchaseText == row.PurchaseText) && delta.Sections.All(pair => index.FindSection(pair.Before.SystemId)?.Source == pair.Before);
+    }
+
     // One immutable calculation per admitted FIFO prefix. A new ticket gets another tab object.
     // These are display leases, never editor baselines or evidence for a write/Undo.
     private void KeepAcceptedMoney(AcceptedCellTab tab, EstimateDocument? image, Func<bool> current,
@@ -22,30 +78,6 @@ public partial class EstimateView
         if (tab.Navigated) ShowAcceptedMoney(tab);
     }
 
-    // The real grid receives one collection. No command obtains SQL originals from this display.
-    private async Task<bool> BindOpeningRows<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo)
-    {
-        if (!current() || grid.ItemsSource is not null) return false;
-        int count = EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight > 0 ? grid.ActualHeight : DocumentBodyRow.ActualHeight, 64);
-        var visible = new ObservableCollection<T>(rows.Take(Math.Max(1, count)));
-        void BlockEdit(object? sender, DataGridBeginningEditEventArgs e) => e.Cancel = true;
-        grid.BeginningEdit += BlockEdit;
-        undo.Push(() =>
-        {
-            grid.BeginningEdit -= BlockEdit;
-            if (ReferenceEquals(grid.ItemsSource, visible)) grid.ItemsSource = null;
-        });
-        grid.ItemsSource = visible;
-        bool Owns() => current() && ReferenceEquals(grid.ItemsSource, visible);
-        while (visible.Count < rows.Count && Owns())
-        {
-            await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
-            var end = Math.Min(visible.Count + 64, rows.Count);
-            while (visible.Count < end && Owns()) visible.Add(rows[visible.Count]);
-        }
-        return Owns();
-    }
-
     private async void ShowAcceptedMoney(AcceptedCellTab tab)
     {
         try { await ShowAcceptedMoneyAsync(tab); }
@@ -58,7 +90,7 @@ public partial class EstimateView
         var burst = tab.Burst;
         if (mode == tab.Mode || tab.Display is not null || tab.SharedPrice is not null ||
             !ReferenceEquals(tab, NavigableCellTab) || !OrdinaryEstimateMoneyOwner ||
-            mode == "estimate" && burst.Accepted is [{ Field: "price" or "purchase_price" }]) return;
+            mode == "estimate" && tab.StandaloneCurrent is null && burst.Accepted is [{ Field: "price" or "purchase_price" }]) return;
         if (tab.Image is null && tab.Mode == "estimate" && burst.Accepted.All(a => a.Field == "purchase_price"))
         {
             tab.Image = burst.Document;

@@ -20,6 +20,29 @@ public sealed class MaterialsOpeningViewportSourceTests
     }
 
     [Fact]
+    public void CheckedColdRowsStayInTheRealGridUntilAuthoritativeHandoff()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var completeRead = route.IndexOf("scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(", StringComparison.Ordinal);
+        var cascade = route.IndexOf("await PrepareCheckedMaterialsGridAsync(scoped.Data", completeRead, StringComparison.Ordinal);
+        var publish = route.IndexOf("PublishScopedMaterialsSnapshot(scoped", cascade, StringComparison.Ordinal);
+        Assert.True(completeRead >= 0 && cascade > completeRead && publish > cascade);
+        Assert.Contains("!scoped.HistoryLost && !scoped.Cursor.IsPartial", route[cascade..publish]);
+        Assert.Contains("scoped.Cursor.IsCompletedContinuationOf(owner) && !ScopedLoadInvalid()", route[cascade..publish]);
+        Assert.Contains("ReferenceEquals(opening.Data, data) && ReferenceEquals(opening.Source, MaterialsGrid.ItemsSource)", route);
+
+        var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
+        Assert.Contains("ReferenceEquals(visit, _checkedMaterialsOpening) && Current()", handoff);
+        Assert.Contains("BindOpeningRows(grid, await first.Task, Live", handoff);
+        Assert.DoesNotContain("PublishScopedMaterialsEvidence", handoff);
+        var grid = AppResourceSource.ReadSource("EstimateView.OpeningViewport.cs");
+        Assert.Contains("grid.BeginningEdit += BlockEdit;", grid);
+        Assert.Contains("if (!ReferenceEquals(visible[i], rows[i])) return false;", grid);
+        Assert.Contains("while (visible.Count < end && Owns()) visible.Add", grid);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, visible) && retained?.Invoke() != true", grid);
+    }
+
+    [Fact]
     public void TheFirstScreenIsDisplayOnlyAndSharesTheExistingSqlAndCanonicalBuilder()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

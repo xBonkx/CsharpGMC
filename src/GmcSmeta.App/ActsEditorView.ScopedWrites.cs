@@ -89,9 +89,9 @@ public partial class ActsEditorView
         if(empty.Length!=0) return empty.Length==1 ? empty : [];
         if(cents<=0) return [];
         var extras=sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue)
-            .Take(SqlActExtraCommand.MaxDeletionExtras+1).ToArray();
-        if(extras.Length is 0 or >SqlActExtraCommand.MaxDeletionExtras ||
-            extras.Length>1 && (extras.Any(row=>row.SystemId!=extras[0].SystemId) || sheet.Systems.Any(s=>s.IsSub)) ||
+            .Take(SqlActExtraCommand.MaxOriginalRows+1).ToArray();
+        if(extras.Length is 0 or >SqlActExtraCommand.MaxOriginalRows ||
+            extras.Length>1 && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) ||
             extras.Any(row=>row is not {LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m,LineFormula.Length:0} ||
                 bits.WorkPrice!=0 || !(BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d) ||
                 !(BitConverter.Int64BitsToDouble(bits.Price)>0d))) return [];
@@ -471,7 +471,7 @@ public partial class ActsEditorView
                 DiscountOverride:true,DiscountPercent:0m } && details.Id==actId && details.ContractId==contractId &&
             extraGrossAdjustment==0 && string.IsNullOrEmpty(details.SectionAmountsJson) && !hasFormula &&
             ManualDeleteCandidates(sheet,details.ManualTotalCents) is [var first,..] selected &&
-            sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp && p.LineId>0 && p.LineQty>0m && p.LinePrice>0m))
+            (selected.Length>1 || sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp && p.LineId>0 && p.LineQty>0m && p.LinePrice>0m)))
             try
             {
                 var payable=!IsSavedEmptyExtra(first);
@@ -479,22 +479,15 @@ public partial class ActsEditorView
                     throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
                 var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,first.SystemId,token,
                     linkedDeletionTarget:first.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true,
-                    capturePayableTag:payable,privatePayableIds:selected.Length>1 ? selected.Select(r=>r.PositionId).ToArray() : null);
+                    capturePayableTag:payable,privatePayableOwners:selected.Length>1 ? selected.ToDictionary(r=>r.PositionId,r=>r.SystemId) : null);
                 if(payable) native=native with {PayableAct=acts.Single(a=>a.Id==actId)};
                 if(native.Header.Identity.Form==sheet.Form && native.Header.Identity.ActNumber==details.Number &&
                     native.Header.Identity.ManualTotalCents==details.ManualTotalCents)
                 {
                     SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,native);
-                    var admitted=new Dictionary<long,SqlActExtraCommand.Original>();
-                    foreach(var row in selected)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        if(native.ForPrivatePayable(row.PositionId) is { } own &&
-                            (payable ? SqlActExtraCommand.PrivatePayableAfter(own,row.PositionId) is not null :
-                                SqlActExtraCommand.CanDeleteSavedManualEmpty(own,row.PositionId)))
-                            admitted.Add(row.PositionId,own);
-                    }
-                    manualDeletes=admitted;
+                    manualDeletes=payable ? SqlActExtraCommand.AdmitPrivatePayables(native,selected.Select(row=>row.PositionId),token) :
+                        SqlActExtraCommand.CanDeleteSavedManualEmpty(native,first.PositionId)
+                            ? new Dictionary<long,SqlActExtraCommand.Original>{{first.PositionId,native}} : null;
                 }
             }
             catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
@@ -1405,14 +1398,15 @@ public partial class ActsEditorView
         }
     }
 
-    private sealed record PayableRemoval(long Removed,long System,string Section,
-        IReadOnlyDictionary<long,(long LineId,string Before,string After)> Extras)
+    private sealed record PayableRemoval(long Removed,long System,string? Section,
+        IReadOnlyDictionary<long,(long LineId,long SystemId,string Before,string After)> Extras)
     {
         public bool Matches(SqlServerActs.ActSheetData? sheet) =>
             sheet is not null && !sheet.Positions.Any(p=>p.PositionId==Removed) &&
+            (Section is not null)==sheet.Positions.Any(p=>p.SystemId==System) &&
             sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue).Count()==Extras.Count &&
             sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue).All(p=>
-                Extras.TryGetValue(p.PositionId,out var row) && p.LineId==row.LineId && p.NumText==row.After);
+                Extras.TryGetValue(p.PositionId,out var row) && p.LineId==row.LineId && p.SystemId==row.SystemId && p.NumText==row.After);
     }
 
     private static PayableRemoval PlanPayableRemoval(SqlServerActs.ActSheetData sheet,SqlServerActs.ActDetails? details,
@@ -1420,9 +1414,9 @@ public partial class ActsEditorView
     {
         var after=delete.PrivatePayableSheetAfter(sheet);
         var original=sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue).ToDictionary(p=>p.PositionId);
-        var section=ProjectActSections(after,details,false,basis.PayableAct!.RoundRows).Single(s=>s.SystemId==basis.SystemId);
-        return new(id,basis.SystemId,SectionAmountText(section),after.Positions.Where(p=>original.ContainsKey(p.PositionId))
-            .ToDictionary(p=>p.PositionId,p=>(p.LineId!.Value,original[p.PositionId].NumText,p.NumText)));
+        var section=ProjectActSections(after,details,false,basis.PayableAct!.RoundRows).SingleOrDefault(s=>s.SystemId==basis.SystemId);
+        return new(id,basis.SystemId,section is null ? null : SectionAmountText(section),after.Positions.Where(p=>original.ContainsKey(p.PositionId))
+            .ToDictionary(p=>p.PositionId,p=>(p.LineId!.Value,p.SystemId,original[p.PositionId].NumText,p.NumText)));
     }
 
     private Action? ShowPayableRemoval(PayableRemoval change)
@@ -1431,18 +1425,22 @@ public partial class ActsEditorView
             ActGrid.SelectedItem is not KsRowVm selected || selected.PositionId!=change.Removed) return null;
         var index=rows.IndexOf(selected);
         var section=rows.FirstOrDefault(r=>r.IsSection && r.SystemId==change.System);
-        if(index<0 || section is null) return null;
+        if(index<0 || section is null || selected.SystemId!=change.System) return null;
+        var sectionIndex=rows.IndexOf(section);
+        if(sectionIndex<0 || sectionIndex>=index || change.Section is null && rows.Any(r=>!r.IsSection &&
+            r.SystemId==change.System && r.PositionId!=change.Removed)) return null;
         var numbers=rows.Where(r=>!r.IsSection && change.Extras.ContainsKey(r.PositionId))
             .Select(r=>(Row:r,N:change.Extras[r.PositionId])).ToArray();
-        if(numbers.Any(x=>x.Row.Num!=x.N.Before)) return null;
+        if(numbers.Any(x=>x.Row.Num!=x.N.Before || x.Row.SystemId!=x.N.SystemId)) return null;
         var previous=section.Amount;
         rows.RemoveAt(index);
         foreach(var (row,n) in numbers) row.Num=n.After;
-        section.Amount=change.Section;
+        if(change.Section is null) rows.RemoveAt(sectionIndex); else section.Amount=change.Section;
         return ()=>
         {
             if(!ReferenceEquals(_rows,rows) || !ReferenceEquals(ActGrid.ItemsSource,rows)) return;
             foreach(var (row,n) in numbers) row.Num=n.Before;
+            if(change.Section is null && !rows.Contains(section)) rows.Insert(Math.Min(sectionIndex,rows.Count),section);
             section.Amount=previous;
             if(!rows.Contains(selected)) rows.Insert(Math.Min(index,rows.Count),selected);
         };

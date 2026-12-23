@@ -143,7 +143,7 @@ public partial class EstimateView
             var mayReuse = pending is null && stageReadbacks.Length == 0 && !hasCellReadbacks &&
                 !string.IsNullOrEmpty(publishedRevision) && probeCursor is not null &&
                 ReferenceEquals(probeCursor, cachedBasis) && probeKinds is not null;
-            var checkCells = sparse is not null && stageReadbacks.Length == 0 &&
+            var checkCells = sparse is not null && stageReadbacks.Length == 0 && firstSupplierReceipts.Length == 0 &&
                 probeKinds is not null && requiredDisplayed is not null &&
                 // Idle polling may replace the cursor instance at the same version.
                 requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
@@ -458,7 +458,7 @@ public partial class EstimateView
                         requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document)),
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
-                FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(
+                FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(
                     conn, tx, _contractId, nonce, cursor.ProtocolEpoch, supplierSession, firstSupplierReceipts, ct),
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
@@ -1094,7 +1094,7 @@ public partial class EstimateView
                 ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(basis, _scopedEstimateFinancial) &&
                 ReferenceEquals(estimate, _estimate) && connectionString == _sqlConnectionString &&
                 !_serverConflict && _publishedEstimateRevision == _serverRevision;
-            var paint = CanShowScopedPriceDiscount && (!result.Smr || estimate.SmrMode is "sum" or "pos");
+            var paint = CanShowScopedPriceDiscount && (!result.Smr || estimate.SmrMode is "sum" or "pos" or "percent");
             var (prepared, projection) = await Task.Run(() =>
             {
                 var command = SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis.Original,
@@ -1167,7 +1167,9 @@ public partial class EstimateView
         var ownerRefused = false;
         try
         {
-            var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted);
+            var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,
+                field == "price" && historyDirection == 0 && cellOutcome is not null && _visibleEstimateMode == "materials"
+                    ? completion => CaptureAdmittedMaterialGroup(prepared, completion, recovery, cellOutcome) : null);
             confirmed = outcome.Confirmed;
             unknown = outcome.Unknown;
             failure = outcome.Failure;
@@ -1276,7 +1278,8 @@ public partial class EstimateView
         bool DirectConflict = false, bool OwnerRefused = false);
 
     private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(SqlWritePreparedCommand prepared,
-        string connectionString, string nonce, Guid epoch, Func<bool>? ownerBeforeAdmission = null, Action? displayAccepted = null)
+        string connectionString, string nonce, Guid epoch, Func<bool>? ownerBeforeAdmission = null, Action? displayAccepted = null,
+        Action<Task<ContractCellSaveQueue.Receipt>>? admitted = null)
     {
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
@@ -1311,7 +1314,11 @@ public partial class EstimateView
             unknown = true; // an admitted task may have reached SQL
             try { displayAccepted?.Invoke(); }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+            try { admitted?.Invoke(completion); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             var receipt = await completion;
+            Withdraw();
+
             var execution = receipt.ScopedResult;
             unknown = receipt.RequiresScopedReconciliation(_scopedSession, prepared.Intent);
             directConflict = !unknown && execution is { State: SqlWriteExecutionState.Rejected, Conflict: not null } &&
@@ -1343,8 +1350,14 @@ public partial class EstimateView
             else
                 failure = receipt.Error ?? "SQL Server не подтвердил запись.";
         }
-        catch (Exception ex) { failure = ex.Message; }
+        catch (Exception ex) { Withdraw(); failure = ex.Message; }
         return new(confirmed, unknown, failure, directConflict);
+
+        void Withdraw()
+        {
+            try { if (admitted is not null) RetireAdmittedMaterialGroup(prepared); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        }
     }
 
     private bool VerifyScopedFinancialReadback(EstimateLoad loaded, bool scopedContinuation)

@@ -49,7 +49,10 @@ internal sealed partial class SqlFinancialGraphCommand
                 !Is(SqlWriteEntity.Contract,owner,"locked",false) || !Is(SqlWriteEntity.Contract,owner,"stage_of",null) ||
                 !Is(SqlWriteEntity.Contract,owner,"stage_rest",false) || !Is(SqlWriteEntity.Object,original.Identity.ObjectId,"archived",false) ||
                 !Is(SqlWriteEntity.Contract,owner,"kind","kp") || !Is(SqlWriteEntity.Contract,owner,"form",source.Form) ||
-                (mode=="sum" && !Header("smr_amount",source.Totals.Smr)) || !Header("transport_amount",source.Totals.Transport) ||
+                (mode=="sum" && !Header("smr_amount",source.Totals.Smr)) ||
+                // The percentage is unchanged. Prove the reader's actual rate, not the current rounded SMR sum.
+                (mode=="percent" && (source.RoundRows!=true || !Header("smr_percent",source.SmrPercent))) ||
+                !Header("transport_amount",source.Totals.Transport) ||
                 !Header("pnr_amount",source.Totals.Pnr) || source.Form!=source.Totals.Form || source.VatRate!=source.Totals.VatRate ||
                 !SqlRootPositionInsertCommand.BatchMoneyBasis(source) ||
                 !expected.Cells.TryGetValue(new(SqlWriteEntity.Contract,owner,"smr_amount"),out var next) ||
@@ -79,7 +82,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 !TryAmount(qty.Value, out var quantity) || quantity != row.Qty ||
                 !cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, "price"), out var price) ||
                 !TryAmount(price.Value, out var amount) || amount != row.Price ||
-                PriceDiscountSmrMode=="pos" && row.Amount!=Money.Amount(quantity,amount)) return null;
+                PriceDiscountSmrMode is ("pos" or "percent") && row.Amount!=Money.Amount(quantity,amount)) return null;
         }
         if (ids.Count != 0) return null;
         var prices = new Dictionary<int, decimal>();
@@ -88,7 +91,7 @@ internal sealed partial class SqlFinancialGraphCommand
         foreach (var change in Intent.Changes)
         {
             if (change.Expected.Equals(change.Desired)) continue;
-            if (PriceDiscountSmrMode is not null && change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,source.ContractId,"smr_amount")) continue;
+            if (PriceDiscountSmrMode is ("sum" or "pos") && change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,source.ContractId,"smr_amount")) continue;
             var field=change.Target.Field;
             if (change.Target.Entity!=SqlWriteEntity.Position || (field!="price" && !(field=="work_price" && PriceDiscountSmrMode=="pos")) ||
                 !rows.TryGetValue(change.Target.Id, out var row) ||
@@ -244,7 +247,7 @@ internal sealed partial class SqlFinancialGraphCommand
         return new(o, expected, operation, session,
             (conn, tx, _) => SqlEstimatePriceDiscount.ApplyCore(conn, tx, owner, objectId, title, smrMode,
                 percent, smr, wholeRubles),
-            externalGuard: Guard, witnesses: witnesses) {PriceDiscountSmrMode=smr && modeValue is ("sum" or "pos") &&
+            externalGuard: Guard, witnesses: witnesses) {PriceDiscountSmrMode=smr && modeValue is ("sum" or "pos" or "percent") &&
                 o.Identity is { Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null } ? smrMode : null};
     }
 }

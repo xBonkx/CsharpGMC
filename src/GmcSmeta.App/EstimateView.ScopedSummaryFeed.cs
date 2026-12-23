@@ -128,8 +128,12 @@ public partial class EstimateView
                 numbers?.Numbers.ContainsKey((row.Id, "purchase_price")) != true)
                 .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray() : [];
         var sharedPlans = !checkpoint.HistoryLost && planCandidates.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
-            planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null)
-            ? new SqlMaterialMarkupOriginal.SummarySelection(tx, contract, planCandidates.Select(row => row.Id).ToArray()) : null;
+            planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null or > 0) &&
+            planCandidates.Any(row => row.NativeProcurementId is null) &&
+            planCandidates.Select(row => row.Id).Distinct().Count() == planCandidates.Length
+            ? new SqlMaterialMarkupOriginal.SummarySelection(tx, contract, planCandidates.Select(row => row.Id).ToArray(),
+                planCandidates.Where(row => row.NativeProcurementId.HasValue)
+                    .ToDictionary(row => row.Id, row => row.NativeProcurementId!.Value)) : null;
         var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
         // A private menu basis can extend the legal proof without broadening
         // admission for other financial commands or rereading the same graph.

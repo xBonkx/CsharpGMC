@@ -51,11 +51,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     {
         internal SqlStageTargetCommand.TagWitness? PayableTag {get;init;}
         internal SqlServerActs.ActInfo? PayableAct {get;init;}
-        internal IReadOnlySet<long>? ProvedPrivatePayableIds {get;init;}
+        internal IReadOnlyDictionary<long,long>? PrivatePayableOwners {get;init;}
+        internal IReadOnlySet<long>? PayableSystems {get;init;}
         internal Original? ForPrivatePayable(long id) =>
             LinkedDeletionTarget==id ? this :
-            PayableAct is not null && ProtectedDeletion is {Count:0} && ProvedPrivatePayableIds?.Contains(id)==true
-                ? this with { LinkedDeletionTarget=id } : null;
+            PayableAct is not null && ProtectedDeletion is {Count:0} && PrivatePayableOwners?.TryGetValue(id,out var system)==true
+                ? this with { LinkedDeletionTarget=id,SystemId=system } : null;
         internal bool HasLinkedExtras {get;init;}
         internal bool AllowDeletionFinancialMetadata {get;init;}
         internal bool AllowDeletionChildStage {get;init;}
@@ -82,8 +83,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,original);
         var rows=sheet.Positions.Where(p=>p.PositionId!=positionId).ToArray();
         if(!rows.Any(p=>p.OutOfKp && p.LineId.HasValue)) return sheet with {Positions=rows};
-        if(sheet.Systems.Any(s=>s.IsSub) || rows.Any(p=>p.OutOfKp && p.LineId.HasValue && p.SystemId!=original.SystemId))
-            throw new SqlWriteDependencyException("Для перенумерации нужен один плоский раздел доппозиций.");
+        if(sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) || sheet.Positions.Any(p=>p.OutOfKp && p.LineId.HasValue &&
+            (original.PrivatePayableOwners?.TryGetValue(p.PositionId,out var owner)!=true || owner!=p.SystemId)))
+            throw new SqlWriteDependencyException("Не подтверждены владельцы плоских разделов доппозиций.");
         var numbered=KsActSheetProjection.NumberRows(sheet.Systems.Select(s=>(s.SystemId,s.Label,s.ParentId)).ToArray(),
             rows,sheet.NumManual);
         return sheet with { Positions=numbered.Rows,RefNumbers=numbered.RefNumbers,RefDisplay=numbered.RefDisplay };
@@ -376,6 +378,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,h.Identity.ContractId,role),SqlWriteLockMode.Exclusive))
                 : new[]{new SqlWriteScopeRequest(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive)}
                     .Concat(formulaDeletion?.Scopes()??Enumerable.Empty<SqlWriteScopeRequest>()))
+            .Concat(original.PayableSystems is null ? [] : new[]{SqlWriteScopeRole.Structure,SqlWriteScopeRole.Membership}
+                .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,h.Identity.ContractId,role),SqlWriteLockMode.Exclusive)))
             .Concat(Intent.Changes.Where(c=>!largeDeletion || c.Target.Entity is not (SqlWriteEntity.Position or SqlWriteEntity.ActLine))
                 .Select(c=>SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))));
         SqlWriteScopeLocks.RequireDomainBudget(scope);
@@ -517,11 +521,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal static bool CanDeleteSavedManualEmpty(Original original,long positionId) =>
         CanDeleteSavedManualPrivate(original,positionId,payable:false);
 
-    internal static KsFinancialPolicy.Amounts? PrivatePayableAfter(Original o,long id)
+    private static SqlServerActs.ActInfo? VerifiedPayableAct(Original o)
     {
         if(o.PayableAct is not { Signed:false,ManualTotalCents:>0,DiscountPercent:0m,DiscountOverride:true,
                 GrossAdjustmentCents:0,SmrBySystem:false,SectionAmountsJson:"" } act ||
-            !CanDeleteSavedManualPrivate(o,id,payable:true) || o.PayableTag is not {Oversized:false} tag ||
+            o.PayableTag is not {Oversized:false} tag ||
             o.Header.SignatureFinancialSettings is not { VatRateBits:long bits, RowsExact:bool exact } ||
             o.Header.Value.Value is not double pnr) return null;
         var h=o.Header.Identity;
@@ -537,35 +541,75 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             act.VatRate!=Money.FromDouble(BitConverter.Int64BitsToDouble(bits)) || act.VatRate is <0m or >100m ||
             act.Smr!=Money.FromDouble(o.Smr) || act.Transport!=Money.FromDouble(o.Transport) || act.Pnr!=Money.FromDouble(pnr))
             return null;
-        KsFinancialPolicy.Amounts Amounts(decimal material)=>KsFinancialPolicy.Calculate(material,act.Smr,
-            act.Transport,act.Pnr,act.VatRate,act.VatOnTop,manualTotalCents:act.ManualTotalCents);
-        var before=Amounts(act.Materials);
-        if(before.Gross!=act.Total || before.Vat!=act.Vat || before.Ks3Net!=act.Ks3Net ||
-            KsQuantityPreview.ReplaceMaterials(act,o.Lines.Select(l=>(l.Qty,l.Price)),
-                o.Lines.Where(l=>l.PositionId!=id).Select(l=>(l.Qty,l.Price)),true) is not decimal next ||
-            next>=before.Materials) return null;
-        return Amounts(next);
+        var before=PayableAmounts(act,act.Materials);
+        return before.Gross==act.Total && before.Vat==act.Vat && before.Ks3Net==act.Ks3Net ? act : null;
     }
 
-    private static bool CanDeleteSavedManualPrivate(Original original,long positionId,bool payable)
+    private static KsFinancialPolicy.Amounts PayableAmounts(SqlServerActs.ActInfo act,decimal material) =>
+        KsFinancialPolicy.Calculate(material,act.Smr,act.Transport,act.Pnr,act.VatRate,act.VatOnTop,manualTotalCents:act.ManualTotalCents);
+
+    internal static KsFinancialPolicy.Amounts? PrivatePayableAfter(Original o,long id)
+    {
+        if(VerifiedPayableAct(o) is not { } act || !CanDeleteSavedManualPrivate(o,id,payable:true) ||
+            KsQuantityPreview.ReplaceMaterials(act,o.Lines.Select(l=>(l.Qty,l.Price)),
+                o.Lines.Where(l=>l.PositionId!=id).Select(l=>(l.Qty,l.Price)),true) is not decimal next ||
+            next>=act.Materials) return null;
+        return PayableAmounts(act,next);
+    }
+
+    private sealed class PayableIndex(Original o)
+    {
+        internal readonly Dictionary<long,Position> Positions=o.Positions.ToDictionary(p=>p.Id);
+        internal readonly Dictionary<long,Line> Lines=o.Lines.ToDictionary(l=>l.PositionId);
+        internal readonly bool HasFormula=o.Lines.Any(l=>l.Formula.Length!=0);
+        internal readonly ILookup<long,PeerLine> Peers=o.PeerLines.ToLookup(p=>p.Line.PositionId);
+        internal readonly HashSet<long> PaidOrdinarySystems=o.Positions.Where(p=>p.Root && !p.Extra)
+            .Join(o.Lines.Where(l=>l.Qty>0d && l.Price>0d),p=>p.Id,l=>l.PositionId,(p,_)=>p.SystemId).ToHashSet();
+        internal readonly HashSet<long> PaidPrivateIds=PaidPrivateSiblings(o).ToHashSet();
+    }
+
+    private static IEnumerable<long> PaidPrivateSiblings(Original o) =>
+        o.PrivatePayableOwners is not {Count:>1} owners ? [] : o.Positions
+            .Where(p=>p is { Extra:true, Root:true, CanonicalNew:true, Unsafe:false, Shared:false, RetainOnDelete:false } &&
+                owners.GetValueOrDefault(p.Id)==p.SystemId)
+            .Join(o.Lines.Where(l=>l.Qty>0.000001d && l.Price>0 && ValidQuantity(l.Qty) && ValidNativePrice(l.Price) &&
+                SameFloat(l.WorkPrice,0d) && l.Formula.Length==0),p=>p.Id,l=>l.PositionId,(p,_)=>p.Id);
+
+    internal static Dictionary<long,Original> AdmitPrivatePayables(Original native,IEnumerable<long> ids,CancellationToken token)
+    {
+        var admitted=new Dictionary<long,Original>();
+        if(VerifiedPayableAct(native) is not { } act ||
+            KsQuantityPreview.PrivateRemovalMaterials(act,native.Lines,token) is not { } totals) return admitted;
+        var index=new PayableIndex(native);
+        foreach(var id in ids)
+        {
+            token.ThrowIfCancellationRequested();
+            if(totals.TryGetValue(id,out var next) && next<act.Materials && native.ForPrivatePayable(id) is { } own &&
+                CanDeleteSavedManualPrivate(own,id,true,index))
+                admitted.Add(id,own);
+        }
+        return admitted;
+    }
+
+    private static bool CanDeleteSavedManualPrivate(Original original,long positionId,bool payable,PayableIndex? index=null)
     {
         if(!original.AllowDeletionFinancialMetadata || !IsManualEmptyOwner(original.Header.Identity) ||
-            original.Lines.Any(line=>line.Formula.Length!=0) ||
+            (index?.HasFormula ?? original.Lines.Any(line=>line.Formula.Length!=0)) ||
             original.Header.NativeRequisites is not {Length:3} ds || ds.Any(v=>v?.Length>SqlWriteBinaryCodec.MaxTextLength*sizeof(char)) ||
             !CanDeleteSpecialEmpty(original.Header) || original.LinkedDeletionTarget!=positionId ||
             original.DeletionInputFormula.Length!=0 || original.ProtectedEditTarget.HasValue || original.PositiveQuantityTarget.HasValue)
             return false;
         try
         {
-            var position=RequirePosition(original,positionId);
-            var own=original.Lines.Single(l=>l.PositionId==positionId);
+            var position=RequirePosition(original,positionId,index:index);
+            var own=index?.Lines[positionId] ?? original.Lines.Single(l=>l.PositionId==positionId);
             if(payable)
             {
                 if(own.Price<=0d || position.SystemId!=original.SystemId || original.HasLinkedExtras) return false;
-                RequireExactDeletionQuantity(position,own,original.PeerLines,linkedReferencesVerified:true);
+                RequireExactDeletionQuantity(position,own,index is null ? original.PeerLines : index.Peers[positionId].ToArray(),linkedReferencesVerified:true);
             }
             else if(!SameFloat(own.Qty,0d)) return false;
-            RequireExactEmptyPrivateDeletion(original,position,own,payable);
+            RequireExactEmptyPrivateDeletion(original,position,own,payable,index);
             return true;
         }
         catch(SqlWriteDependencyException) { return false; }
@@ -573,7 +617,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     // Explicit deletion of an already saved empty row, not a zero quantity
     // edit or a relaxation of the shared/cascade aggregate check.
-    private static void RequireExactEmptyPrivateDeletion(Original original,Position position,Line own,bool payable=false)
+    private static void RequireExactEmptyPrivateDeletion(Original original,Position position,Line own,bool payable=false,PayableIndex? index=null)
     {
         var manual=original.AllowDeletionFinancialMetadata && IsManualEmptyOwner(original.Header.Identity);
         if(original.LinkedDeletionTarget!=position.Id || original.ProtectedDeletion is not {Count:0} ||
@@ -585,16 +629,23 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             own.Id<=0 || own.Formula.Length!=0 || !SameFloat(own.WorkPrice,0d) ||
             !payable && !SameFloat(position.Qty,0d) || !SameFloat(position.RemainingQty,0d) ||
             !ValidNativePrice(position.Price) || !ValidNativePrice(own.Price) ||
-            original.PeerLines.Any(p=>p.Line.PositionId==position.Id) ||
+            (index?.Peers.Contains(position.Id) ?? original.PeerLines.Any(p=>p.Line.PositionId==position.Id)) ||
             !original.RemainingFormulaValuesExact || original.FormulaDeletion is not null ||
-            original.Lines.Any(line=>line.Formula.Contains('@')))
+            (index?.HasFormula ?? original.Lines.Any(line=>line.Formula.Contains('@'))))
             throw new SqlWriteDependencyException("Нулевая доппозиция не подтверждена как своя строка без зависимостей.");
+        bool KeepsPaidSibling()
+        {
+            // A proved, retained private act line is also a native paid sibling. The selected
+            // section may disappear; neither its SQL identity nor another section is deleted.
+            if(payable && (index is not null ? index.PaidPrivateIds.Count>(index.PaidPrivateIds.Contains(position.Id) ? 1 : 0) :
+                PaidPrivateSiblings(original).Any(id=>id!=position.Id))) return true;
+            return index?.PaidOrdinarySystems.Contains(position.SystemId) ?? original.Positions.Any(p=>p.Root && !p.Extra &&
+                p.SystemId==position.SystemId && original.Lines.Any(line=>line.PositionId==p.Id && line.Qty>0d && line.Price>0d));
+        }
         if((original.Header.Identity.Form.Length!=0 || manual) &&
             (!CanDeleteSpecialEmpty(original.Header) || !original.Header.UnselectedAmounts[0].MatchesNative(original.Transport) ||
                 !original.Header.UnselectedAmounts[1].MatchesNative(original.Smr) ||
-                original.Header.Identity.Form.Length!=0 && original.SpecialRequisites is null ||
-                !original.Positions.Any(p=>p.Root && !p.Extra && p.SystemId==position.SystemId &&
-                    original.Lines.Any(line=>line.PositionId==p.Id && line.Qty>0d && line.Price>0d))))
+                original.Header.Identity.Form.Length!=0 && original.SpecialRequisites is null || !KeepsPaidSibling()))
             throw new SqlWriteDependencyException("Не подтверждены реквизиты или неизменная оплачиваемая часть особой формы.");
     }
 
@@ -602,12 +653,13 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         ActQuantityInput.MatchesIndependentFormula(line.Formula,line.Qty) ||
         linkedReferencesVerified && line.Formula.Length<=1024 && line.Formula.Contains('@');
 
-    private static Position RequirePosition(Original original,long positionId,bool allowProtectedLinks=false)
+    private static Position RequirePosition(Original original,long positionId,bool allowProtectedLinks=false,PayableIndex? index=null)
     {
-        var p=original.Positions.SingleOrDefault(p=>p.Id==positionId);
+        var p=index is null ? original.Positions.SingleOrDefault(p=>p.Id==positionId) : index.Positions.GetValueOrDefault(positionId);
         var retained=allowProtectedLinks && (original.LinkedDeletionTarget??original.ProtectedEditTarget??original.PositiveQuantityTarget)==positionId &&
             p?.RetainOnDelete==true && original.ProtectedDeletion is {Count:>0};
-        if(p is null || !p.Extra || !p.Root || p.Unsafe && !retained || original.Lines.Count(l=>l.PositionId==positionId)!=1)
+        if(p is null || !p.Extra || !p.Root || p.Unsafe && !retained ||
+            !(index?.Lines.ContainsKey(positionId) ?? (original.Lines.Count(l=>l.PositionId==positionId)==1)))
             throw new SqlWriteDependencyException("Доппозиция имеет общие или защищённые зависимости.");
         return p;
     }
@@ -627,7 +679,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             """;
     // Read one overflow row so the existing 10000-row guard rejects, rather
     // than accepting a truncated original or draining an unbounded result.
-    private const int MaxOriginalRows=10000;
+    internal const int MaxOriginalRows=10000;
     private const string PositionProjection="""
             SELECT TOP(@maxOriginalRowsPlusOne) p.*,
                 CASE WHEN EXISTS(SELECT 1 FROM dbo.procurement l WHERE l.position_id=p.id)
@@ -748,7 +800,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
     }
 
-    internal const int MaxDeletionExtras=256;
+    private const int MaxDeletionExtras=256;
     internal static DeletionCascade ReadDeletionCascade(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IReadOnlyList<long>? confirmedIds=null,CancellationToken token=default)
     {
@@ -908,15 +960,22 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null,
         long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null,
         bool allowDeletionFinancialMetadata=false,bool allowDeletionChildStage=false,bool captureSpecialEmptyHeader=false,
-        bool capturePayableTag=false,IReadOnlyList<long>? privatePayableIds=null)
+        bool capturePayableTag=false,IReadOnlyDictionary<long,long>? privatePayableOwners=null,IReadOnlySet<long>? payableSystems=null)
     {
         // A displayed Snapshot can prove the absence of links for a bounded set once.
-        // Each eventual write still re-reads only its selected target before DML and after the journal.
-        if(privatePayableIds is not null && (!capturePayableTag || tx.IsolationLevel!=IsolationLevel.Snapshot ||
-            privatePayableIds.Count is <2 or >MaxDeletionExtras || !linkedDeletionTarget.HasValue ||
-            !privatePayableIds.Contains(linkedDeletionTarget.Value) || privatePayableIds.Any(id=>id<=0) ||
-            privatePayableIds.Distinct().Count()!=privatePayableIds.Count))
-            throw new SqlWriteDependencyException("Недостоверный состав личных доппозиций КС-2.");
+        // Each write retains the attested section layout and rechecks the selected target's detailed links before/after DML.
+        if(privatePayableOwners is not null)
+        {
+            if(!capturePayableTag || tx.IsolationLevel!=IsolationLevel.Snapshot || privatePayableOwners.Count is <2 or >MaxOriginalRows ||
+                linkedDeletionTarget is not long selected || privatePayableOwners.GetValueOrDefault(selected)!=systemId ||
+                privatePayableOwners.Any(p=>p.Key<=0 || p.Value<=0) || payableSystems is not null)
+                throw new SqlWriteDependencyException("Недостоверный состав личных доппозиций КС-2.");
+            var systems=privatePayableOwners.Values.ToHashSet();
+            if(systems.Count>1) payableSystems=systems;
+        }
+        if(payableSystems is not null && (!capturePayableTag || payableSystems.Count is <2 or >MaxOriginalRows ||
+            !payableSystems.Contains(systemId) || payableSystems.Any(id=>id<=0)))
+            throw new SqlWriteDependencyException("Недостоверный состав разделов КС-2.");
         if(capturePayableTag && (!captureSpecialEmptyHeader || !allowDeletionFinancialMetadata))
             throw new SqlWriteDependencyException("Нет полного исходного ручного итога.");
         if(captureSpecialEmptyHeader && (!linkedDeletionTarget.HasValue || protectedEditTarget.HasValue ||
@@ -978,34 +1037,43 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             AND NOT EXISTS(SELECT 1 FROM dbo.contracts child WHERE child.base_contract_id=@cid)
             AND NOT EXISTS(SELECT 1 FROM dbo.acts peer WHERE peer.contract_id=@cid AND (peer.signed=1 OR peer.signed IS NULL))
             """;
+        var systemSet=payableSystems is null ? "" : """
+            DECLARE @payableSystems TABLE(id bigint PRIMARY KEY);
+            INSERT @payableSystems(id) SELECT k.value('(@id)[1]','bigint') FROM @systems.nodes('/ids/i') AS x(k);
+            """;
+        var inSystems=payableSystems is null ? "=@system" : "IN(SELECT id FROM @payableSystems)";
         using var cmd=new SqlCommand($$"""
             {{UnknownLinksSql}}
-            SELECT sy.* FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@cid;
+            {{systemSet}}
+            SELECT sy.* FROM dbo.systems sy WHERE sy.id {{inSystems}} AND sy.contract_id=@cid ORDER BY sy.id;
             SELECT smr_amount,transport_amount{{specialFields}}
             FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0
             {{specialGuard}} {{manualGuard}};
             WITH peerAmounts AS (
                 SELECT l.position_id,ROUND(SUM(l.qty),6) AS qty,COUNT_BIG(*) AS count
                 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
-                WHERE p.system_id=@system AND l.act_id<>@act GROUP BY l.position_id
+                WHERE p.system_id {{inSystems}} AND l.act_id<>@act GROUP BY l.position_id
             )
             {{PositionProjection}}
             FROM dbo.positions p LEFT JOIN peerAmounts peers ON peers.position_id=p.id
-            WHERE p.system_id=@system ORDER BY p.id;
+            WHERE p.system_id {{inSystems}} ORDER BY p.id;
             SELECT TOP(@maxOriginalRowsPlusOne) al.id,al.position_id,al.qty,al.qty_formula,al.price,al.work_price
             FROM dbo.act_lines al WHERE al.act_id=@act ORDER BY al.position_id,al.id;
             SELECT TOP(@maxOriginalRowsPlusOne) a.id,a.contract_id,a.signed,l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price
             FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
             LEFT JOIN dbo.acts a ON a.id=l.act_id
-            WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
+            WHERE p.system_id {{inSystems}} AND p.out_of_kp=1 AND l.act_id<>@act ORDER BY l.id;
             IF @hasDeletionInputFormula=1 OR EXISTS(SELECT 1 FROM dbo.act_lines WHERE act_id=@act AND DATALENGTH(qty_formula)<>0)
                 OR EXISTS(
                     SELECT 1 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
-                    WHERE p.system_id=@system AND p.out_of_kp=1 AND l.act_id<>@act AND CHARINDEX(N'@',l.qty_formula)>0)
+                    WHERE p.system_id {{inSystems}} AND p.out_of_kp=1 AND l.act_id<>@act AND CHARINDEX(N'@',l.qty_formula)>0)
                 SELECT TOP(@maxOriginalRowsPlusOne) p.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id;
             ELSE SELECT CONVERT(bigint,NULL) AS id WHERE 1=0;
             """,conn,tx);
+        if(payableSystems is not null) cmd.Parameters.Add("@systems",SqlDbType.Xml).Value=new System.Xml.Linq.XElement("ids",
+            payableSystems.Select(id=>new System.Xml.Linq.XElement("i",new System.Xml.Linq.XAttribute("id",id))))
+            .ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
         if(capturePayableTag) cmd.Parameters.Add("@payableAgreement",SqlDbType.BigInt).Value=h.Identity.AgreementId;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
@@ -1035,23 +1103,43 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         if(protectedTarget.HasValue)
         {
-            if(privatePayableIds is null)
+            if(privatePayableOwners is null)
             {
                 cmd.CommandText+=ProtectedDeletionQueries("@retainedPosition");
                 cmd.Parameters.Add("@retainedPosition",SqlDbType.BigInt).Value=protectedTarget.Value;
             }
             else
             {
-                var keys=privatePayableIds.Select((id,i)=>cmd.Parameters.Add("@payable"+i,SqlDbType.BigInt)).ToArray();
-                for(var i=0;i<keys.Length;i++) keys[i].Value=privatePayableIds[i];
-                cmd.CommandText+=ProtectedDeletionQueries(string.Join(",",keys.Select(p=>p.ParameterName)));
+                // The exact set is checked against the displayed owners below. No per-ID parameters or auxiliary SQL reads.
+                cmd.CommandText+=ProtectedDeletionQueries("SELECT al.position_id FROM dbo.act_lines al JOIN dbo.positions p "+
+                    "ON p.id=al.position_id WHERE al.act_id=@act AND p.out_of_kp=1 AND p.system_id "+inSystems);
             }
         }
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!r.Read()) throw new SqlWriteDependencyException("Раздел не принадлежит договору.");
-        var systemDigest=DigestFields(r,Enumerable.Range(0,r.FieldCount).ToArray());
-        if(r.Read() || !r.NextResult() || !r.Read()) throw new InvalidDataException("Нет финансового оригинала КС.");
+        var columns=Enumerable.Range(0,r.FieldCount).ToArray();
+        string systemDigest;
+        if(payableSystems is null)
+        {
+            systemDigest=DigestFields(r,columns);
+            if(r.Read()) throw new InvalidDataException("Неоднозначный владелец раздела КС.");
+        }
+        else
+        {
+            var members=new HashSet<long>(); var digests=new List<string>(payableSystems.Count);
+            var ordinal=r.GetOrdinal("id"); var parent=r.GetOrdinal("parent_id");
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                if(!r.IsDBNull(parent) && SqlInteger.ReadInt64(r,parent)!=0 || !members.Add(SqlInteger.ReadInt64(r,ordinal)))
+                    throw new SqlWriteDependencyException("Для удаления нужны подтверждённые плоские разделы КС.");
+                digests.Add(DigestFields(r,columns));
+            } while(r.Read());
+            if(!payableSystems.SetEquals(members)) throw new SqlWriteDependencyException("Изменились разделы КС.");
+            systemDigest=SqlActSignatureCommand.Digest(digests);
+        }
+        if(!r.NextResult() || !r.Read()) throw new InvalidDataException("Нет финансового оригинала КС.");
         var smr=r.GetDouble(0); var transport=r.GetDouble(1);
         SqlWriteValue Ds(int ordinal)=>SqlWriteValue.From(r.IsDBNull(ordinal)?null:r.GetString(ordinal));
         var specialRequisites=h.Identity.SpecialForm is null ? null :
@@ -1086,12 +1174,17 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 throw new InvalidDataException("Глобальное отсутствие удалённой строки или состав оставшихся ссылок не подтверждены.");
         }
         var protectedDeletion=protectedTarget.HasValue?ReadProtectedDeletion(r,
-            privatePayableIds?.ToDictionary(id=>id,_=>systemId) ?? new Dictionary<long,long>{{protectedTarget.Value,systemId}},
+            privatePayableOwners ?? new Dictionary<long,long>{{protectedTarget.Value,systemId}},
             h.Identity.ObjectId,token):null;
-        if(privatePayableIds is not null && (protectedDeletion is not {Count:0} ||
-            !privatePayableIds.ToHashSet().SetEquals(positions.Where(p=>p.Extra && p.Root && !p.Shared &&
-                !p.Unsafe && !p.RetainOnDelete && p.CanonicalNew).Select(p=>p.Id).Intersect(lines.Select(l=>l.PositionId)))))
-            throw new SqlWriteDependencyException("Не подтверждён состав личных доппозиций без защищённых ссылок.");
+        if(privatePayableOwners is not null)
+        {
+            var own=lines.Select(l=>l.PositionId).ToHashSet();
+            var extras=positions.Where(p=>p.Extra && own.Contains(p.Id)).ToArray();
+            if(protectedDeletion is not {Count:0} || extras.Length!=privatePayableOwners.Count ||
+                extras.Any(p=>!p.Root || p.Shared || p.Unsafe || p.RetainOnDelete || !p.CanonicalNew ||
+                    privatePayableOwners.GetValueOrDefault(p.Id)!=p.SystemId))
+                throw new SqlWriteDependencyException("Не подтверждён состав личных доппозиций без защищённых ссылок.");
+        }
         if(protectedDeletion is not null)
         {
             var target=positions.SingleOrDefault(p=>p.Id==protectedTarget.Value);
@@ -1145,7 +1238,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula,protectedEditTarget,positiveQuantityTarget)
             {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId)),
                 SpecialRequisites=specialRequisites,AllowDeletionFinancialMetadata=allowDeletionFinancialMetadata,
-                AllowDeletionChildStage=allowDeletionChildStage,PayableTag=payableTag,ProvedPrivatePayableIds=privatePayableIds?.ToHashSet()};
+                AllowDeletionChildStage=allowDeletionChildStage,PayableTag=payableTag,PrivatePayableOwners=privatePayableOwners,PayableSystems=payableSystems};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
@@ -1381,7 +1474,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             deletionInputFormula:original.DeletionInputFormula,protectedEditTarget:original.ProtectedEditTarget,
             expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget,
             allowDeletionFinancialMetadata:original.AllowDeletionFinancialMetadata,allowDeletionChildStage:original.AllowDeletionChildStage,
-            captureSpecialEmptyHeader:specialEmpty,capturePayableTag:original.PayableAct is not null);
+            captureSpecialEmptyHeader:specialEmpty,capturePayableTag:original.PayableAct is not null,payableSystems:original.PayableSystems);
         if(current.PayableTag!=original.PayableTag || current.Digest!=original.Digest || !current.Header.Identity.SameNative(h.Identity) ||
             h.Identity.SpecialForm is not null && current.SpecialRequisites is null ||
             specialEmpty && (!SameSpecialEmptyHeader(h,current.Header) || current.SpecialRequisites!=original.SpecialRequisites) ||
@@ -1459,7 +1552,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             linkedDeletionTarget:original.LinkedDeletionTarget,protectedEditTarget:original.ProtectedEditTarget,
             expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget,
             allowDeletionFinancialMetadata:original.AllowDeletionFinancialMetadata,allowDeletionChildStage:original.AllowDeletionChildStage,
-            captureSpecialEmptyHeader:specialEmpty,capturePayableTag:original.PayableAct is not null);
+            captureSpecialEmptyHeader:specialEmpty,capturePayableTag:original.PayableAct is not null,payableSystems:original.PayableSystems);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
         var samePositions=IsCloneUndo ? SameNativeSequence(after.Positions,cloneSource!.original.Positions,SameNative) :
             action==Action.Move || clone

@@ -31,21 +31,22 @@ public partial class EstimateView
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
         MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null,
         MaterialsPreparationCounts? previousCounts = null,
-        Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0)
+        Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0,
+        Action<MaterialsRow[]>? gridOpening = null)
     {
         token.ThrowIfCancellationRequested();
         var bands = options.Mode == "kp" && options.Sort == "kp" ? new MaterialsProjection.KpBands() : null;
         var (top, byId, topIndices) = MaterialsProjection.BuildLookup(data.Positions, token, bands);
         var labels = MaterialsProjection.SystemLabels(data.Systems);
         MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows) => initialFilter is { } filter
-            ? MaterialsVisibleRows.PrepareDetached(rows, filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, token)
+            ? MaterialsVisibleRows.PrepareDetached(rows, filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, token, linked: gridOpening is not null)
             : null;
         if (bands is not null)
         {
             var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token);
             MaterialsTileTotals.GroupedCounts ExactCounts() =>
                 grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token);
-            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingViewport, openingRows, bands);
+            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingViewport, openingRows, bands, gridOpening);
             var exact = ExactCounts();
             return new(data, top, byId, topIndices, labels, exact.Total, rows, options, exact,
                 InitialVisibility: PrepareVisibility(rows));

@@ -26,7 +26,7 @@ internal sealed class MaterialsVisibleRows
         bool[] Expansion, List<Row> Rows, bool[]? Eligible = null);
     private FilterCache? _lastUiFilter;
 
-    internal MaterialsVisibleRows(IReadOnlyList<Row> rows, System.Threading.CancellationToken token = default)
+    internal MaterialsVisibleRows(IReadOnlyList<Row> rows, System.Threading.CancellationToken token = default, bool linked = false)
     {
         token.ThrowIfCancellationRequested();
         // All callers already own the ordered row list. Fill the immutable
@@ -38,13 +38,13 @@ internal sealed class MaterialsVisibleRows
         {
             token.ThrowIfCancellationRequested();
             var row = rows[i];
-            row.HasChildren = false;
+            if (!linked) row.HasChildren = false;
             var parent = -1;
             if (row.Parent is { } p)
             {
                 if (!indexes.TryGetValue(p, out parent))
                     throw new InvalidOperationException("Родитель строки материалов отсутствует.");
-                p.HasChildren = true;
+                if (!linked) p.HasChildren = true;
                 parents.Add(parent);
             }
             indexes.Add(row, i);
@@ -65,12 +65,12 @@ internal sealed class MaterialsVisibleRows
         }
     }
 
-    // Only for new, detached rows owned exclusively by the worker. The
-    // index and initial filter are transferred together before any WPF binding.
+    // A checked opening can already display a bounded prelinked prefix. In that case
+    // the worker only reads its hierarchy; disclosure stays fenced until full publication.
     internal static MaterialsVisibleRows PrepareDetached(IReadOnlyList<Row> rows, string query,
-        bool missing, bool noPrice, long? system, System.Threading.CancellationToken token)
+        bool missing, bool noPrice, long? system, System.Threading.CancellationToken token, bool linked = false)
     {
-        var index = new MaterialsVisibleRows(rows, token);
+        var index = new MaterialsVisibleRows(rows, token, linked);
         var expansion = index.CaptureExpansion(query);
         var words = GridSearchQuery.Words(query);
         var eligible = index.BuildEligibility(words, missing, noPrice, system, token);
@@ -79,6 +79,8 @@ internal sealed class MaterialsVisibleRows
         token.ThrowIfCancellationRequested();
         return index;
     }
+
+    internal IReadOnlyList<Row> PreparedVisibleRows => _lastUiFilter!.Rows;
 
     private MaterialsVisibleRows(Entry[] entries, int[] parentIndices,
         IReadOnlyList<Row> sourceRows, Dictionary<Row, int> indexes,

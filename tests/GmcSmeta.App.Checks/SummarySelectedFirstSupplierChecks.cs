@@ -49,6 +49,30 @@ internal static class SummarySelectedFirstSupplierChecks
             !ReferenceEquals(draft.Rows[2], already) || !ReferenceEquals(draft.Rows[3], other) || original.Amounts != next.Amounts)
             throw new Exception("Explicit first assignment did not preserve unselected rows, queue owners, filtered amounts or group membership.");
 
+        var mergedData = doc with { Rows = [row, second with { Name = " а " }, other] };
+        var mergedB = b with { Name = " а " };
+        var mergedW = wb with { PositionName = mergedB.Name };
+        var mergedNative = new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness> { [1] = wa, [2] = mergedW };
+        var folded = SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce, [(a,7L), (mergedB,null)],
+            supplier, supplier.Name, Guid.NewGuid(),session,sameGroup:(a.Name,a.Unit));
+        var mergedLabels = EstimateView.SummaryFirstSupplierPreview(mergedData, SqlWriteExecutor.Prepare(folded.Intent,folded),
+            mergedNative,groupedSelection:true)!;
+        var mergedNext = SqlServerCostSummary.OverlaySummaryMoney(mergedData,[mergedLabels],CostMissingPrice.None,out _,default)!;
+        var systems = new Dictionary<long,string> { [8]="Р1", [9]="Р2" };
+        EstimateView.SummaryProjection Together(CostSummaryData data) => EstimateView.BuildSummaryProjection(
+            new(data,new CostSummarySearchIndex(data.Rows,systems),systems,null,"","same","kp",false,
+                CostMissingPrice.None,new(),new(),new()),default);
+        var before = Together(mergedData); var after = Together(mergedNext);
+        var group = before.Rows.Single(r=>r.IsMerged);
+        var painted = after.Rows.Single(r=>r.IsMerged);
+        if (!EstimateView.SameFirstSupplierMember(group,wa) || !EstimateView.SameFirstSupplierMember(group,mergedW) ||
+            EstimateView.SameFirstSupplierMember(group,wb) || EstimateView.SameFirstSupplierMember(group,wa with { Source="shop" }) ||
+            EstimateView.SameFirstSupplierMember(group,wa with { NativeInvoiceFact=0.0 }) ||
+            EstimateView.SameFirstSupplierMember(group with { HasKids=true },wa) || EstimateView.SameFirstSupplierMember(group with { IsTransport=true },wa) ||
+            !group.MemberIds.SequenceEqual(painted.MemberIds) || painted.SupplierRaw != supplier.Name || painted.SupplierMixed ||
+            before.Amounts != after.Amounts || group.MCostText != painted.MCostText || group.MSellText != painted.MSellText ||
+            !ReferenceEquals(mergedNext.Rows[2],other)) throw new Exception("Wrong merged supplier membership, label or amounts.");
+
         foreach (var witness in new[] {wb with { CatalogId = 7 }, wb with { ObjectId = 5 }, wb with { Source = "shop" },
             wb with { ProcurementId = 10 }, wb with { NativeInvoiceFact = 0d }, wb with { PositionName = "А" }})
             if (EstimateView.SummaryFirstSupplierPreview(doc, prepared,

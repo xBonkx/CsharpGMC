@@ -69,10 +69,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     internal static SqlMaterialSupplierCreateCommand CreateSummaryBatch(string nonce,
         (SqlMaterialSupplierAbsence Original, long? CatalogId)[] selection, SqlSupplierChoice? choice,
-        string proposedName, Guid operation, Guid session, bool exactFirstName = false)
+        string proposedName, Guid operation, Guid session, bool exactFirstName = false, (string Name, string Unit)? sameGroup = null)
     {
         proposedName = RequireName(proposedName);
         if (!FitsSummaryCreation(selection.Length) ||
+            sameGroup is not null && (choice is null || exactFirstName || selection.Length > SqlProcurementFieldCommand.MaxPositions) ||
             selection.Length > SqlProcurementFieldCommand.MaxPositions && choice is null && !exactFirstName ||
             selection.Any(row => row.CatalogId is <= 0) ||
             selection.Select(row => row.Original.PositionId).Distinct().Count() != selection.Length ||
@@ -80,7 +81,18 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Изменился исходный снимок закупок Сводной.");
         return CreateBatchCore(nonce, selection.Select(row => row.Original).ToArray(), choice,
             choice is null ? proposedName : null, operation, session, proposedName,
-            selection.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), exactFirstName: exactFirstName);
+            selection.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), groupKey: sameGroup, exactFirstName: exactFirstName);
+    }
+
+    // A folded Summary row is a selector rather than an arbitrary list of IDs.
+    // The identical name/unit range is checked again inside Apply, after the journal,
+    // during readback and by the existing inverse; a prior Snapshot cannot authorize DML.
+    internal void RequireFirstSummaryGroup(SqlConnection conn, SqlTransaction tx)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        if (!summaryLeaves || materialGroup is null || selected is null || previous is not null ||
+            createTargets.Length < 2) throw new SqlWriteDependencyException("Нет полного исходного состава группы.");
+        materialGroup.RequireCurrent(conn, tx);
     }
 
     // Keep every original per-row lock. Reserve five shared owner/directory keys;

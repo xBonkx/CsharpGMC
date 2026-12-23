@@ -88,33 +88,46 @@ public sealed class KsQuantityPreview
     internal static decimal? ReplaceMaterials(SqlServerActs.ActInfo act,IEnumerable<(double Qty,double Price)> before,
         IEnumerable<(double Qty,double Price)> after,bool fullGraph)
     {
-        KsFinancialPolicy.MaterialAccumulator? Sum(IEnumerable<(double Qty,double Price)> lines)
-        {
-            var sum=new KsFinancialPolicy.MaterialAccumulator(act.RowsExact,act.RoundRows);
-            decimal largest=0; int scale=0;
-            foreach(var (qty,price) in lines)
-            {
-                var q=KsFinancialPolicy.NativeDecimal(qty); var p=KsFinancialPolicy.NativeDecimal(price);
-                if(act.RowsExact)
-                {
-                    var term=q*p; largest=Math.Max(largest,Math.Abs(term)); scale=Math.Max(scale,term.Scale);
-                }
-                sum.Add(q,p);
-            }
-            // SQL can enumerate in a different order. Only publish an exact aggregate if all
-            // native decimal products fit together at their shared scale, without loss on addition.
-            if(act.RowsExact && sum.Count>1)
-            {
-                decimal limit=10000000000000000000000000000m/sum.Count;
-                for(var i=0;i<scale;i++) limit/=10m;
-                if(largest>limit) return null;
-            }
-            return sum;
-        }
-        if(Sum(before) is not { } old || old.Count>act.Lines) return null;
-        if(old.Count==act.Lines) return old.Total==act.Materials ? Sum(after)?.Total : null;
-        if(fullGraph || act.RowsExact || Sum(after) is not { } next) return null;
+        if(NativeSum(act,before) is not { } old || old.Count>act.Lines) return null;
+        if(old.Count==act.Lines) return old.Total==act.Materials ? NativeSum(act,after)?.Total : null;
+        if(fullGraph || act.RowsExact || NativeSum(act,after) is not { } next) return null;
         return act.Materials-old.Total+next.Total;
+    }
+
+    // The full aggregate and every subset must fit exactly at the shared decimal scale.
+    // The paid-row menu can then subtract any individual native term, not its rounded display.
+    private static KsFinancialPolicy.MaterialAccumulator? NativeSum(SqlServerActs.ActInfo act,
+        IEnumerable<(double Qty,double Price)> lines,Action<decimal>? captureTerm=null)
+    {
+        var sum=new KsFinancialPolicy.MaterialAccumulator(act.RowsExact,act.RoundRows);
+        decimal largest=0; int scale=0;
+        foreach(var (qty,price) in lines)
+        {
+            var term=sum.AddTerm(KsFinancialPolicy.NativeDecimal(qty),KsFinancialPolicy.NativeDecimal(price));
+            if(act.RowsExact || captureTerm is not null)
+            { largest=Math.Max(largest,Math.Abs(term)); scale=Math.Max(scale,term.Scale); }
+            captureTerm?.Invoke(term);
+        }
+        if((act.RowsExact || captureTerm is not null) && sum.Count>1)
+        {
+            decimal limit=10000000000000000000000000000m/sum.Count;
+            for(var i=0;i<scale;i++) limit/=10m;
+            if(largest>limit) return null;
+        }
+        return sum;
+    }
+
+    internal static IReadOnlyDictionary<long,decimal>? PrivateRemovalMaterials(SqlServerActs.ActInfo act,
+        IReadOnlyList<SqlActExtraCommand.Line> lines,CancellationToken token)
+    {
+        if(lines.Count!=act.Lines) return null;
+        var terms=new List<decimal>(lines.Count);
+        if(NativeSum(act,lines.Select(l=>{token.ThrowIfCancellationRequested(); return (l.Qty,l.Price);}),terms.Add)
+            is not { } sum || sum.Total!=act.Materials) return null;
+        var result=new Dictionary<long,decimal>(lines.Count);
+        for(var i=0;i<lines.Count;i++)
+            if(!result.TryAdd(lines[i].PositionId,sum.TotalWithout(terms[i]))) return null;
+        return result;
     }
 
     // Existing saved extra only. A generated line/clone is never keyed by a guessed ID.

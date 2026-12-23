@@ -1086,7 +1086,10 @@ public partial class EstimateView
                     throw;
                 }
                 // A prefix never authorizes edits. Publish the same formatter's full result only after SQL committed.
-                var (prepared, supplierMatches) = early is not null ? (await early, false) : await Task.Run(() =>
+                var (prepared, supplierMatches) = early is not null ? (await early, false) : supplierPublication is null
+                    ? (await PrepareCheckedMaterialsGridAsync(scoped.Data, options, initialFilter, version,
+                        () => !scoped.HistoryLost && !scoped.Cursor.IsPartial &&
+                            scoped.Cursor.IsCompletedContinuationOf(owner) && !ScopedLoadInvalid(), token), false) : await Task.Run(() =>
                     (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter),
                         supplierPublication is not null && scoped.Suppliers is { } suppliers &&
                         supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent,
@@ -1098,20 +1101,22 @@ public partial class EstimateView
                     catch (OperationCanceledException) { return; }
                 }
                 if (ScopedLoadInvalid()) return;
-                HideMaterialsOpeningViewport(version);
+                if (_checkedMaterialsOpening?.Version != version) HideMaterialsOpeningViewport(version);
                 PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,
                     pricePreviewReadback, prewarm, identityReadback);
                 if (prewarm && _visibleEstimateMode == "estimate") LayoutPreparedMaterials();
                 return;
             }
             if (_scopedReadNonce is not null) return;
+            var legacyDocument = _estimate;
+            var legacyVisit = _materialsFeedVisit;
             var snapshot = await Task.Run(async () =>
             {
                 using var conn = await SqlServerDatabase.OpenAsync(connection, token).ConfigureAwait(false);
                 var revision = await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(revision)) throw new InvalidOperationException("SQL Server не подтвердил ревизию.");
                 if (revision != expected || CostTabRevisionPolicy.CanReuse(expected, ownRevision, revision, force))
-                    return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null, Prepared: (MaterialsPreparedProjection?)null);
+                    return (data: (CostMaterialsData?)null, revision, baseline: (CellWriteBaseline?)null);
                 using var timing = StartupTrace.Measure("embedded_materials_sql_and_projection");
                 var data = SqlServerCostSummary.TryMaterialsFromPublishedBaseline(publishedBaseline,
                     contract, expected, revision, token) ?? SqlServerCostSummary.MaterialsData(conn, contract, token);
@@ -1121,8 +1126,7 @@ public partial class EstimateView
                     revision != await SqlServerDatabase.RevisionAsync(conn, token).ConfigureAwait(false))
                     throw new InvalidOperationException("Данные изменились во время чтения материалов. Повторите обновление.");
                 token.ThrowIfCancellationRequested();
-                return (data: (CostMaterialsData?)data, revision, baseline: (CellWriteBaseline?)baseline,
-                    Prepared: (MaterialsPreparedProjection?)PrepareMaterialsProjection(data, options, token, initialFilter));
+                return (data: (CostMaterialsData?)data, revision, baseline: (CellWriteBaseline?)baseline);
             }, token);
             if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 (_detached && !_materialsBusy) || !ConfirmCostTabRevision(expected, snapshot.revision)) return;
@@ -1133,9 +1137,15 @@ public partial class EstimateView
                 StartupTrace.Mark("embedded_materials_revision_hit");
                 return;
             }
+            bool LegacyOwner() => CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) &&
+                !token.IsCancellationRequested && _scopedReadNonce is null && expected == _serverRevision &&
+                ReferenceEquals(legacyDocument, _estimate) && legacyVisit == _materialsFeedVisit;
+            var checkedProjection = await PrepareCheckedMaterialsGridAsync(snapshot.data, options, initialFilter, version,
+                () => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0, token);
+            if (!LegacyOwner() || (_detached && !_materialsBusy)) return;
             using var bind = StartupTrace.Measure("embedded_materials_bind");
             _materialsData = snapshot.data;
-            _materialsPreparedProjection = snapshot.Prepared;
+            _materialsPreparedProjection = checkedProjection;
             _materialsCellBaseline = snapshot.baseline;
             _materialsCellBaselineRevision = snapshot.revision;
             MaterialsPrepareCache();
@@ -1153,6 +1163,9 @@ public partial class EstimateView
         }
         finally
         {
+            if (_checkedMaterialsOpening is { Complete: true } visit && visit.Version == version)
+                visit.Retain = request.IsCurrent && ReferenceEquals(_materialsData, visit.Data) &&
+                    _materialsRevision.Length != 0 && _materialsRevision == _serverRevision;
             HideMaterialsOpeningViewport(version);
             if (request.IsCurrent)
             {
@@ -1254,7 +1267,9 @@ public partial class EstimateView
                 () => groupedCounts!, CancellationToken.None);
         }
         else built = MaterialsBuildView(data);
-        var initialVisibility = _materialsBuilt.Count == 0 && MaterialsGrid.ItemsSource is null
+        var initialVisibility = _materialsBuilt.Count == 0 &&
+            (MaterialsGrid.ItemsSource is null || _checkedMaterialsOpening is { Complete: true } opening &&
+             ReferenceEquals(opening.Data, data) && ReferenceEquals(opening.Source, MaterialsGrid.ItemsSource))
             ? prepared?.InitialVisibility : null;
         // No live rows exist in this branch, so the detached list is exactly
         // the one indexed by the worker. Refreshes retain the old reuse path.
@@ -1376,9 +1391,10 @@ public partial class EstimateView
         Dictionary<long, string> labels,
         Func<MaterialsTileTotals.GroupedCounts> groupedCounts,
         CancellationToken token, Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0,
-        MaterialsProjection.KpBands? bands = null)
+        MaterialsProjection.KpBands? bands = null, Action<MaterialsRow[]>? gridOpening = null)
     {
         var rows = new List<MaterialsRow>();
+        List<MaterialsRow>? first = gridOpening is not null && openingRows > 0 ? new(openingRows) : null;
         List<MaterialsOpeningRow>? opening = openingViewport is not null && openingRows > 0 ? new(openingRows) : null;
         token.ThrowIfCancellationRequested();
         var countsBySystem = opening is null ? groupedCounts().BySystem : null;
@@ -1399,6 +1415,15 @@ public partial class EstimateView
         void Add(MaterialsRow row, bool visible = true)
         {
             rows.Add(row);
+            if (visible && first is not null)
+            {
+                first.Add(row);
+                if (first.Count == openingRows)
+                {
+                    gridOpening!(first.ToArray());
+                    first = null;
+                }
+            }
             if (!visible || opening is null) return;
             opening.Add(new(row.Num, row.Name, row.Unit, row.QtyText, row.PriceText, row.CostText, row.IsSystemHeader));
             if (opening.Count == openingRows)
@@ -1423,15 +1448,17 @@ public partial class EstimateView
             var header = MaterialsKpHeader(id, name != "Без системы" ? num.ToString(Ru) : "",
                 labels.GetValueOrDefault(id, name), isSub, countsBySystem?.GetValueOrDefault(id));
             if (countsBySystem is null) (pendingHeaders ??= []).Add(header);
-            Add(header, visible: opening is not null && members.Count != 0);
+            if (gridOpening is not null) header.HasChildren = members.Count != 0;
+            Add(header, visible: members.Count != 0);
             if (name != "Без системы") num++;
             foreach (var p in members)
             {
                 token.ThrowIfCancellationRequested();
                 var position = MaterialsPositionRow(p, num.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
-                Add(position);
                 var kids = bands.Get(true, p.Id);
-                if (opening is not null && !position.IsExpanded)
+                if (gridOpening is not null) position.HasChildren = kids.Count != 0;
+                Add(position);
+                if ((opening is not null || first is not null) && !position.IsExpanded)
                 {
                     var count = kids.Count;
                     if (count != 0)
@@ -1451,6 +1478,7 @@ public partial class EstimateView
                 num++;
             }
         }
+        if (first is { Count: > 0 }) gridOpening!(first.ToArray());
         if (opening is { Count: > 0 })
         {
             token.ThrowIfCancellationRequested();

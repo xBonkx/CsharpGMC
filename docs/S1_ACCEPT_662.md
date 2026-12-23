@@ -1323,3 +1323,29 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
 - [ ] **№973 · Удаление одной из нескольких приватных оплачиваемых допстрок КС (№6) — CODE READY, live acceptance NOT RUN.** В одном плоском разделе выбранная личная оплачиваемая строка исчезает предварительно; номера остальных и канонические суммы обновляются, ручная оплата неизменна. Пакетная проверка ссылок, прежние ProtectedDeletionQueries, RequireExactDeletionQuantity, DeleteExtraLineCore, NumberRows, ProjectActSections, полный защищённый reload по receipt. Структурного Undo нет и предупреждение сохраняется. Смешанные/вложенные разделы, разделяемые/защищённые/формульные строки открыты.
 
 Windows Release `dotnet build GmcSmeta.slnx`: 464 предупреждения / 0 ошибок. Адресные xUnit 255/256 PASS, 0 пропусков. Прежний source-сбой SqlMaterialsPlannedPurchaseTests.SummaryIndentForARegularSystemPositionDoesNotBlockIdentityInput воспроизведён на той же assertion с исходными src 0d105d1 и тем же тестовым бинарником. Полный прогон, живая SQL/WPF на 2500+ строк/двух клиентах и №785 не выполнялись.
+
+<a id="s01-accept-974"></a>
+
+- [ ] **№974 · Общий каскад проверенного холодного снимка Материалов (№13) — CODE READY, live acceptance NOT RUN.** Штатная MaterialsGrid и настоящие канонические MaterialsRow на высоту+4, точные суммы разделов с первого кадра. Работник завершает форматирование; общий BindOpeningRows<T> теперь в OpeningViewport, одна коллекция, порции по 64, сохранение фокуса/выделения/прокрутки. Проверены идентичность префикса, owner, снимок и отмена; готовность записи только после полного binding. Пассивный №943 и прочие режимы не расширены.
+
+<a id="s01-accept-975"></a>
+
+- [ ] **№975 · Смешанный снимок Сводной: один SQL-пакет для планов (№17) — CODE READY, live acceptance NOT RUN.** №17.2: обычная часть декодируется из текущего CompanyQuantity resultset, только закупочные позиции — вторым resultset того же SqlCommand через канонический MaterialOperandSql. Один OperandReader budget и OrderComplete, native FLOAT/порядок сохранены. При несовпадении состава либо receipt остаётся ReadCurrent full fallback. Отдельный SELECT/roundtrip для планов убран в доказанном смешанном КП.
+
+<a id="s01-accept-976"></a>
+
+- [ ] **№976 · Группа отпускных цен Материалов → тёплый КП вне FIFO (№17) — CODE READY, live acceptance NOT RUN.** №17.3: полная группа «Одинаковые вместе», 2–8 исходных обычных строк (имеющийся interactive budget). Уже вычисленный Materials Contract превращается в AcceptedMoneyImage в том же worker; одна готовая цена/строки/разделы/итог, показ лишь после реального EnqueueScoped, с теми же completion/recovery. Отзыв sibling lease при квитанции/отказе/исключении, без повтора SQL и отдельного финансового расчёта. Cold/иной checkpoint, сложные графы, СМР outside FIFO отдельно.
+
+<a id="s01-accept-977"></a>
+
+- [ ] **№977 · Скидка на расценки с процентной СМР (№15) — CODE READY, live acceptance NOT RUN.** Обычное неподписанное КП с exact round_rows=true: writer масштабирует price, но не smr_percent/скрытый smr_amount; native ставка проверена с опубликованным документом. Общий EstimateEditPreview/Totals.PercentSmr даёт точные суммы, post-admission overlay и inverse+MatchesReadback. Прочие режимы, false/unknown тег, сложные графы открыты.
+
+<a id="s01-accept-978"></a>
+
+- [ ] **№978 · Полная объединённая группа: первый известный поставщик (№4) — CODE READY, live acceptance NOT RUN.** Штатное меню «Поставщик для выбранных», режим «Одинаковые вместе», 2–32 обычных пустых корня; FoldInFirstSeenOrder/MaterialsMerge.IdentityKey, контрактный Membership lock, native range RequireCurrent в snapshot/записи/post-journal. Один CreateSummaryBatch и один Undo. Фильтрованные/смешанные/фактические, новые имена и большие группы не допускаются. Исправлены два guard №972: структурные receipts исключены из stage readback, enabled kind проверяется перед native lookup.
+
+<a id="s01-accept-979"></a>
+
+- [ ] **№979 · Удаление приватной допстроки среди нескольких плоских разделов КС (№6) — CODE READY, live acceptance NOT RUN.** Все чистые приватные оплачиваемые группы нескольких плоских разделов в нативном бюджете 10000; снят искусственный порог 256. Материалы O(строк + кандидатов) общим accumulator при открытии; перед записью точная выбранная полная сверка. Один SQL-пакет разделов и защищённых ссылок, прежняя запись/receipt/unknown и no-Undo warning. При удалении последней строки раздела меняется только представление, соседние ID/номера/суммы/ручная оплата сохранены. Общие, вложенные, связанные, распределённые графы открыты.
+
+Windows Release `dotnet build GmcSmeta.slnx`: 467 предупреждений / 0 ошибок. Адресные xUnit 275/280 PASS, 0 пропусков. Пять прежних source-сбоев MaterialsViewMenuSourceTests (2), EmbeddedCostReadbackProjectionSourceTests (2), SqlMaterialsPlannedPurchaseTests (1) воспроизведены с исходными src e0ad996 на тех же assertions и бинарнике. `--materials-prewarm-check` PASS (синтетический WPF, в том числе 6601 строка, смена владельца и сохранение selection, без SQL), `SummarySelectedFirstSupplierChecks.Run` PASS. Полный прогон, живая SQL/WPF на 2500+ строк/двух клиентах и №785 не выполнялись.

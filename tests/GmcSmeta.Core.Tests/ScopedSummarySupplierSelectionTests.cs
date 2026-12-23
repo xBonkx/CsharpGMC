@@ -464,6 +464,43 @@ public sealed class ScopedSummarySupplierSelectionTests
             c => Assert.Equal(c.Expected, c.Desired));
     }
 
+    [Fact]
+    public void SameSummaryFirstAssignmentBindsNativeRangeAsWellAsRowsAndGuardedInverse()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var operation = Guid.NewGuid();
+        var a = new SqlMaterialSupplierAbsence(12, 31, epoch, 8, 4, null, "Труба", "м", false, null, null)
+            { OrdinaryRootForm = "kp" };
+        var b = a with { PositionId = 32, SystemId = 10, Name = " труба ", Unit = "М" };
+        var choice = new SqlSupplierChoice(88, "Завод", epoch);
+        var key = (a.Name, a.Unit);
+        SqlMaterialSupplierCreateCommand Make(SqlMaterialSupplierAbsence other, SqlSupplierChoice? c, bool folded = true) =>
+            SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce, [(a, null), (other, 11L)], c, choice.Name, operation,
+                session, sameGroup: folded ? key : null);
+        var group = Make(b, choice);
+        var explicitSelection = Make(b, choice, false);
+        var range = Assert.Single(group.Intent.Expectations.Except(explicitSelection.Intent.Expectations));
+        Assert.NotEqual(group.Intent.RequestFingerprint, explicitSelection.Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Make(b with { Name = "Другая" }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Make(b with { Unit = "кг" }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Make(b with { ParentId = a.PositionId }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Make(b with { Locked = true }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Make(b, null));
+        Assert.Throws<SqlWriteDependencyException>(() => Make(a, choice));
+        var proofs = new[] {
+            new SqlMaterialSupplierCreateCommand.CreatedProof(101, new DateTime(123456), "user", new(88, choice.Name)),
+            new SqlMaterialSupplierCreateCommand.CreatedProof(102, new DateTime(123457), "user", new(88, choice.Name)) };
+        var payload = group.EncodeBatchProof(proofs);
+        var receipt = new SqlWriteReceipt(group.Intent, group.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            { GeneratedIdentity = payload };
+        var undo = group.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Contains(range, undo.Intent.Expectations);
+        Assert.Equal(proofs, undo.DecodeBatchProof(payload, new(group.Intent)));
+        Assert.Throws<InvalidDataException>(() => undo.DecodeBatchProof(payload, new(explicitSelection.Intent)));
+        Assert.Equal(new long[] {31,32}, undo.Intent.Changes.Select(c => c.Target.Id));
+        Assert.All(undo.Intent.Changes, change => Assert.Null(change.Desired.Value));
+    }
+
     private static long[] LeafIds(SqlProcurementFieldCommand command) => command.Intent.Expectations
         .Where(e => e.Target.Field == "summary_supplier_leaf").Select(e => e.Target.Id).Order().ToArray();
 

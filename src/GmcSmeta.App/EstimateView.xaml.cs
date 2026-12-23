@@ -720,6 +720,7 @@ public partial class EstimateView : UserControl
     private sealed record AcceptedCellTab(ScopedCellBurst Burst, string Mode, DataGrid Grid, object? Rows, object? Row)
     {
         internal bool Navigated { get; set; }
+        internal Func<bool>? StandaloneCurrent { get; set; }
         internal string? PreviousMode { get; init; }
         internal Action? SharedPrice;
         internal EstimateDocument? Image;
@@ -754,7 +755,8 @@ public partial class EstimateView : UserControl
     }
 
     private AcceptedCellTab? NavigableCellTab => _acceptedCellTab is { Burst: var burst } tab &&
-        ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
+        (ReferenceEquals(burst, _scopedCellBurst) || _scopedCellBurst is null && tab.StandaloneCurrent?.Invoke() == true) &&
+        ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
         !_detached && IsLoaded && IsVisible && IsEnabled && !_inlineStagesOn && !_stageReadbackRequired &&
         _scopedStageReadbacks.Count == 0 && _scopedConfirmedReadback is null && _scopedUnresolved is null &&
@@ -768,7 +770,7 @@ public partial class EstimateView : UserControl
         var tab = _acceptedCellTab;
         _acceptedCellTab = null;
         tab?.RetireSharedPrice();
-        if (tab is not { Navigated: true }) return;
+        if (tab is not { Navigated: true, StandaloneCurrent: null }) return;
         Clear(tab.Mode);
         if (tab.PreviousMode is { } previous) Clear(previous);
         void Clear(string mode)
@@ -817,7 +819,9 @@ public partial class EstimateView : UserControl
     }
 
     private bool HasPendingTabWrite(RadioButton target) =>
-        HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null) || _summarySupplierReadPending &&
+        HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null) ||
+        _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowAdmittedMaterialGroup(group,
+            target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : "") || _summarySupplierReadPending &&
             (_isKp || _visibleEstimateMode == "summary" || target == ContractActsTab);
 
     private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)
@@ -907,6 +911,7 @@ public partial class EstimateView : UserControl
         var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab : null;
         if (mode != _visibleEstimateMode)
         {
+            if (_acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowAdmittedMaterialGroup(group, mode)) return;
             _acceptedCellTab?.RetireSharedPrice();
             if (accepted?.Mode == "materials" && _visibleEstimateMode == "materials" && _materialsAggregateQueued)
                 RefreshMaterialsAggregate();

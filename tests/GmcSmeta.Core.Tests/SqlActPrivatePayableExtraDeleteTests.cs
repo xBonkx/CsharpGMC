@@ -60,22 +60,28 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
     }
 
     [Theory]
-    [InlineData(7L,false,false)]
-    [InlineData(13L,true,true)]
-    [InlineData(7L,true,true)]
-    public void MultiplePrivateExtrasDeleteOnlyChosenIdentityAndRenumberSurvivor(long chosen,bool top,bool manualNumbers)
+    [InlineData(7L,false,false,false)]
+    [InlineData(13L,true,true,false)]
+    [InlineData(7L,true,true,false)]
+    [InlineData(7L,false,false,true)]
+    [InlineData(7L,true,true,true)]
+    [InlineData(13L,true,false,true)]
+    public void MultiplePrivateExtrasDeleteOnlyChosenIdentityAndRenumberSurvivor(long chosen,bool top,bool manualNumbers,bool multi)
     {
         var o=Basis(top);
-        var added=o.Positions[0] with {Id=13,Order=2,Qty=1,Price=12};
+        var added=o.Positions[0] with {Id=13,Order=2,Qty=1,Price=12,SystemId=multi ? 6 : 5};
         var extraLine=new SqlActExtraCommand.Line(14,13,1,"",12,0);
         var before=KsFinancialPolicy.Calculate(93m,3,5,7,20,top,manualTotalCents:12345);
         var act=o.PayableAct! with { Lines=3,Materials=before.Materials,Total=before.Gross,Vat=before.Vat,Ks3Net=before.Ks3Net };
         o=o with {Positions=[..o.Positions,added],Lines=[..o.Lines,extraLine],PayableAct=act,
-            ProvedPrivatePayableIds=new HashSet<long>{7,13}};
+            PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,added.SystemId}},PayableSystems=multi ? new HashSet<long>{5,6} : null};
         Assert.Null(o.ForPrivatePayable(11));
         Assert.Null((o with {ProtectedDeletion=new(1,"peer")}).ForPrivatePayable(13));
-        Assert.Null((o with {ProvedPrivatePayableIds=null}).ForPrivatePayable(13));
-        var target=o.ForPrivatePayable(chosen)!;
+        Assert.Null((o with {PrivatePayableOwners=null}).ForPrivatePayable(13));
+        var admitted=SqlActExtraCommand.AdmitPrivatePayables(o,[7,13],default);
+        Assert.Equal(2,admitted.Count);
+        var target=admitted[chosen];
+        Assert.Equal(chosen==13 ? added.SystemId : 5,target.SystemId);
         var cmd=SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),target,chosen,Guid.NewGuid(),Guid.NewGuid());
         var left=chosen==7 ? 13 : 7;
         var line=o.Lines.Single(l=>l.PositionId==chosen);
@@ -91,7 +97,7 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             return new(id,p.SystemId,num,p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,p.Extra,"",l.Id,(decimal)l.Qty,"",
                 (decimal)l.Price,0,0,0,false) {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),0)};
         }
-        var sheet=new SqlServerActs.ActSheetData([new(5,"Раздел",false,0)],
+        var sheet=new SqlServerActs.ActSheetData(multi ? [new(5,"Раздел",false,0),new(6,"Второй",false,0)] : [new(5,"Раздел",false,0)],
             [Row(11,anchor),Row(7,anchor+".1"),Row(13,anchor+".2")],new Dictionary<long,string>(),new Dictionary<long,string>(),
             manualNumbers,top ? "dns" : "") {NativeOwner=(2,4)};
         var projected=cmd.PrivatePayableSheetAfter(sheet);
@@ -99,13 +105,47 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         Assert.Equal(anchor+".1",projected.Positions[1].NumText);
         Assert.Equal(o.Lines.Single(l=>l.PositionId==left).Id,projected.Positions[1].LineId);
         Assert.Equal(anchor+".2",sheet.Positions[2].NumText);
-        var section=Assert.Single(KsActSheetProjection.Sections(projected,null,false,false));
-        Assert.Equal(chosen==7 ? 62.98m : 81m,section.Amount); // section rounds displayed rows; act uses native exact total
+        var sections=KsActSheetProjection.Sections(projected,null,false,false);
+        Assert.Equal(chosen==7 ? 62.98m : 81m,sections.Sum(s=>s.Amount)); // sections round visible rows; act uses native exact total
+        if(multi)
+        {
+            Assert.Equal(chosen==7 ? 50.98m : 81m,sections.Single(s=>s.SystemId==5).Amount);
+            if(chosen==7) Assert.Equal(12m,sections.Single(s=>s.SystemId==6).Amount);
+            else Assert.DoesNotContain(sections,s=>s.SystemId==6);
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
+                Systems=[sheet.Systems[0],sheet.Systems[1] with {ParentId=5,IsSub=true}]}));
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
+                Positions=[sheet.Positions[0],sheet.Positions[1],sheet.Positions[2] with {SystemId=5}]}));
+        }
         Assert.True(cmd.MatchesPayableAfter(act with {Lines=2,Materials=cmd.PayableAfter!.Materials,
             Vat=cmd.PayableAfter.Vat,Ks3Net=cmd.PayableAfter.Ks3Net}));
         Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {NativeOwner=(2,99)}));
         Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
             Positions=[sheet.Positions[0],sheet.Positions[1],sheet.Positions[2] with {NativeLineBits=(0,0,0)}]}));
+    }
+
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void RemovalIndexMatchesCanonicalFullTotalsWithMoreThan256PrivateRows(bool exact,bool roundRows)
+    {
+        var o=Basis();
+        var rows=Enumerable.Range(1,301).Select(i=>new SqlActExtraCommand.Line(i,i,1.003,"",i%3+0.005,0)).ToArray();
+        var materials=KsFinancialPolicy.Materials(rows.Select(l=>(KsFinancialPolicy.NativeDecimal(l.Qty),KsFinancialPolicy.NativeDecimal(l.Price))),exact,roundRows);
+        var act=o.PayableAct! with { Lines=rows.Length,Materials=materials,RowsExact=exact,RoundRows=roundRows };
+        var map=KsQuantityPreview.PrivateRemovalMaterials(act,rows,default);
+        Assert.Equal(rows.Length,map!.Count);
+        foreach(var index in new[]{0,150,300})
+        {
+            var removed=rows[index];
+            var expected=KsQuantityPreview.ReplaceMaterials(act,rows.Select(l=>(l.Qty,l.Price)),
+                rows.Where(l=>l.PositionId!=removed.PositionId).Select(l=>(l.Qty,l.Price)),true);
+            Assert.Equal(expected,map[removed.PositionId]);
+        }
+        Assert.Null(KsQuantityPreview.PrivateRemovalMaterials(act with {Materials=materials+.01m},rows,default));
+        Assert.Null(KsQuantityPreview.PrivateRemovalMaterials(act,rows.Skip(1).ToArray(),default));
     }
 
     [Fact]

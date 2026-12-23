@@ -86,6 +86,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var found = joined ? new Dictionary<long, SqlMaterialMarkupOriginal>() : null;
         var operands = joined ? new SqlMaterialMarkupOriginal.OperandReader(identity.ContractId) : null;
         using var cmd=CompanyQuantityCommand(conn,tx,identity,null,joined);
+        if (joined) plans!.AppendPurchased(cmd);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         try
@@ -105,9 +106,16 @@ internal sealed partial class SqlFinancialGraphCommand
                 if(!ids.Add(id) || ids.Count>SqlPurchasePriceKeyCommand.MaxOwnedPositions)
                     return null;
             }
+            if (joined)
+                try
+                {
+                    if (!plans!.ReadPurchased(reader, found, operands!, token)) found = null;
+                }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException or InvalidDataException)
+                { found = null; } // do not revoke exact independent quantities for an optional plan
             if (reader.NextResult()) return null;
             token.ThrowIfCancellationRequested();
-            plans?.Finish(found);
+            plans?.Finish(found, identity.ProtocolEpoch);
             return ids;
         }
         catch(SqlWriteDependencyException) { return null; } // optional admission does not revoke unrelated prices

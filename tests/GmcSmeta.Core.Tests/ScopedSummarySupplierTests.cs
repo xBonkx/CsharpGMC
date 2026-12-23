@@ -300,6 +300,17 @@ public sealed class ScopedSummarySupplierTests
         Assert.Equal(applied ? new[] { a.Intent.OperationId, b.Intent.OperationId } : new[] { a.Intent.OperationId }, dispatched);
     }
 
+    [Fact]
+    public void FirstSupplierPairReconcilesStructuralReceiptsOnlyInAnAdmittedFullSnapshot()
+    {
+        var route = Source("GmcSmeta.App/EstimateView.ScopedDiscount.cs");
+        Assert.Contains("stageReadbacks.Length == 0 && firstSupplierReceipts.Length == 0 &&", route);
+        var eligibility = route[route.IndexOf("FirstSupplierBurstProof: firstSupplierReceipts", StringComparison.Ordinal)..
+            route.IndexOf("SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts", StringComparison.Ordinal)];
+        Assert.Contains("!enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind)", eligibility);
+        Assert.Contains("!enabled.Contains(SqlProcurementFieldCommand.FixtureKind)", eligibility);
+    }
+
     private static string Source(string file)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
