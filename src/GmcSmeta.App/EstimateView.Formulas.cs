@@ -75,6 +75,9 @@ public partial class EstimateView
             original = new(financial, text);
             return true;
         }
+        // A pending literal belongs to its own editor only, never to a numbered formula pick.
+        if (_scopedCellBurst is { } burst && RepeatEstimateSale(burst,id,field)?.ProjectedSale is { } projected)
+        { original = new(projected, projected.InputText); return true; }
         if (!TryGetDisplayedFormulaNumber(id, field, out var number)) return false;
         original = new(number, number.InputText);
         return true;

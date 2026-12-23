@@ -73,6 +73,14 @@ internal static class SummaryFirstSupplierPreviewChecks
             uniform.MSellText != GmcSmeta.Core.Money.Format(2 * row.MSell) || uniform.QtyText != GmcSmeta.Core.NumberText.QtyText(2 * row.Qty))
             throw new Exception("Merged/filtered supplier preview lost its first member, exact name or amounts.");
 
+        CostSummaryRow[] interleaved = [row with { Id = 4, Name = " Клапан ", Unit = " ШТ " },
+            row with {Id = 2}, row with {Id = 7, Name = "КЛАПАН", Unit = "шт"}, row with {Id = 8, Name = "Клапан"}];
+        var materialIds = MaterialsMerge.Groups(interleaved.Select(r => new CostMaterialsPosition(r.Id, r.SystemId, null,
+            r.Name, r.Unit, r.Qty, 1m, r.Plan, r.FactPrice, r.Supplier, "", "", false))).Select(g => g.Select(r => r.Id));
+        var summaryIds = View(data with {Rows = interleaved}, mode: "same").Rows.Where(r => r.IsPositionRow).Select(r => r.MemberIds);
+        if (!materialIds.Select(ids => string.Join(",", ids)).SequenceEqual(summaryIds.Select(ids => string.Join(",", ids))))
+            throw new Exception("Materials and Summary disagree on the ordering or membership of equal-name groups.");
+
         if (!EstimateView.SummarySupplierLeafMode("sup", true, position, witness) ||
             EstimateView.SummarySupplierLeafMode("sup", false, position, witness) ||
             EstimateView.SummarySupplierLeafMode("sup", true, target, witness) ||

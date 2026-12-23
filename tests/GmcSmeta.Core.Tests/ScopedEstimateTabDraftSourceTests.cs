@@ -100,7 +100,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
     public void OnlyAnAlreadyAcceptedSameDocumentFifoMayNavigateWhileSaveOrReadbackIsPending()
     {
         var cells = Read("EstimateView.ScopedCells.cs");
-        var enqueue = cells.Split("completion = queue.EnqueueScoped(prepared, reservation);")[1];
+        var enqueue = cells.Split("queue.EnqueueScoped(prepared, reservation);")[1];
+        Assert.Contains("queue.EnqueueAfterOwnEstimateSale(prepared, reservation, prior, predecessor.Completion)", cells[..cells.IndexOf("burst.Accepted.Add(accepted);")]);
         Assert.Contains("burst.Accepted.Add(accepted);\n        CaptureAcceptedCellTab(burst);", enqueue.Replace("\r\n", "\n"));
         var src = Read("EstimateView.xaml.cs");
         var proof = src.Split("private AcceptedCellTab? NavigableCellTab =>")[1].Split("private void RetireAcceptedCellTab")[0];

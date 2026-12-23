@@ -127,6 +127,47 @@ public sealed class KsActSheetProjectionTests
         Assert.Equal((decimal)expected + 10m, perPosition[0].Amount);
     }
 
+    private sealed class CountedRows(SqlServerActs.ActSheetRow[] rows) : IReadOnlyList<SqlServerActs.ActSheetRow>
+    {
+        public int Reads, Enumerations;
+        public int Count => rows.Length;
+        public SqlServerActs.ActSheetRow this[int i] { get { Reads++; return rows[i]; } }
+        public IEnumerator<SqlServerActs.ActSheetRow> GetEnumerator()
+        {
+            Enumerations++;
+            return ((IEnumerable<SqlServerActs.ActSheetRow>)rows).GetEnumerator();
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpeningGroupsShareTheAmountPassAndKeepExactSourceOrder(bool interleaved)
+    {
+        var native = Enumerable.Range(0, 10000).Select(i =>
+            Row(i / 2 + 1, 1 + (interleaved ? i % 2 : i / 5000), "", inAct: i % 3 != 0) with
+            { LineQty = i % 5 - 2, LinePrice = 2.675m }).ToArray();
+        var rows = new CountedRows(native);
+        var sheet = Sheet() with { Positions = rows };
+        var sections = KsActSheetProjection.Sections(sheet, null, false, false, out var index, default);
+        var before = rows.Reads;
+        Assert.Equal(native.Where(p => p.SystemId == 1).Take(28), index.For(1, default).Take(28));
+        Assert.Equal(interleaved ? 1 : 0, rows.Enumerations);
+        Assert.Equal(interleaved ? 0 : 28, rows.Reads - before);
+        foreach (var section in sections)
+        {
+            var expected = native.Where(p => p.SystemId == section.SystemId).ToArray();
+            Assert.Equal(expected, index.For(section.SystemId, default));
+            Assert.Equal(expected.Where(p => p.LineId is not null).Sum(p =>
+                decimal.Round(p.LineQty * p.LinePrice, 2, MidpointRounding.ToEven)), section.Material);
+        }
+        Assert.Equal(interleaved ? 1 : 0, rows.Enumerations);
+        Assert.Empty(index.For(3, default));
+        Assert.Throws<OperationCanceledException>(() => KsActSheetProjection.Sections(
+            sheet, null, false, false, out _, new CancellationToken(true)));
+    }
+
     [Fact]
     public void SectionProjectionSupports25000PositionsWithoutDroppingEmptyOrUnclosedRules()
     {

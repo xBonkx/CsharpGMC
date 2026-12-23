@@ -181,7 +181,7 @@ public partial class EstimateView
     {
         rows ??= new Dictionary<long, CostSummaryRow>();
         var complete = SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes, rows, out var fixedDocument);
-        var writer = complete && !fixedDocument && rows.Count == 1 && prepared.Adapter is SqlPurchasePriceKeyCommand ? prepared : null;
+        var writer = complete && !fixedDocument && rows.Count == 1 && prepared.Adapter is (SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand) ? prepared : null;
         return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: prepared.Intent.Changes, RootWriter: writer));
     }
 

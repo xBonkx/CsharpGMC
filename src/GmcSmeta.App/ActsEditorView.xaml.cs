@@ -556,7 +556,8 @@ public partial class ActsEditorView : UserControl
         SqlServerActs.ActDetails? details, bool roundRows, CancellationToken token,
         int limit = 0, Action<KsRowVm[]>? opening = null)
     {
-        var items = new ObservableCollection<KsRowVm>();
+        // WPF observes only the completed collection; do not notify for each unpublished row.
+        var items = new List<KsRowVm>();
         void Add(KsRowVm row)
         {
             items.Add(row);
@@ -566,8 +567,8 @@ public partial class ActsEditorView : UserControl
         if (sheet is not null)
         {
             token.ThrowIfCancellationRequested();
-            var sections = ProjectActSections(sheet, details, details?.SmrMode == "pos", roundRows);
-            var positionsBySystem = sheet.Positions.ToLookup(p => p.SystemId);
+            var sections = ProjectActSections(sheet, details, details?.SmrMode == "pos", roundRows,
+                out var positionsBySystem, token);
             foreach (var section in sections)
             {
                 token.ThrowIfCancellationRequested();
@@ -579,14 +580,14 @@ public partial class ActsEditorView : UserControl
                     Amount = SectionAmountText(section), RowBack = back, NowCellBack = back,
                 });
                 if (section.Unallocated) continue;
-                foreach (var position in positionsBySystem[section.SystemId])
+                foreach (var position in positionsBySystem.For(section.SystemId, token))
                 {
                     token.ThrowIfCancellationRequested();
                     Add(PositionRow(position, sheet, roundRows));
                 }
             }
         }
-        return items;
+        return new ObservableCollection<KsRowVm>(items);
     }
 
     private bool BuildGrid(Func<bool>? isCurrent, ObservableCollection<KsRowVm>? prepared = null)

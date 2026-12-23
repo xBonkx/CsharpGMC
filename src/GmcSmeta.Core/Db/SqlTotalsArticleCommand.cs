@@ -45,6 +45,7 @@ internal static class SqlTotalsArticlePolicy
     {
         SqlTotalsArticle.PnrAmount => "pnr_fifo_previous",
         SqlTotalsArticle.TransportAmount => "transport_fifo_previous",
+        SqlTotalsArticle.SmrAmount => "smr_fifo_previous",
         _ => null
     };
 
@@ -896,11 +897,11 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
                 ? articles.Where((article, index) => article != SqlTotalsArticle.TransportAmount ||
                     !articleChanges[index].Expected.Equals(articleChanges[index].Desired))
                 : articles);
-        var repeatTransport = Predecessor?.Article == SqlTotalsArticle.TransportAmount;
+        var repeatedSumSale = Predecessor is { Article: not SqlTotalsArticle.PnrAmount };
         if (articles.Any(SqlTotalsArticlePolicy.IsClient) &&
                 (!original.Locked.Equals(current.Locked) || original.LegalHasActs != current.LegalHasActs ||
                  !original.SameStageEditability(current)) ||
-            (repeatTransport || articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null)) && !original.SmrMode.Equals(current.SmrMode))
+            (repeatedSumSale || articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null)) && !original.SmrMode.Equals(current.SmrMode))
             throw new SqlWriteDependencyException("Displayed client article editability changed.");
         for (var i = 0; i < articles.Length; i++)
         {
@@ -1069,7 +1070,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         }
         else if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
         if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode) ||
-            repeatTransport && !modeBefore.Equals(original.SmrMode) ||
+            repeatedSumSale && !modeBefore.Equals(original.SmrMode) ||
             articles.Any(SqlTotalsArticlePolicy.IsClient) && (current.LegalHasActs != final.LegalHasActs ||
                 !current.SameStageEditability(final)))
             throw new SqlWriteDependencyException("Totals document dependencies changed during the write.");

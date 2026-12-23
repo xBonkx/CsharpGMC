@@ -382,6 +382,34 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             (bulk ? NoBulkDependency(next.Intent) : !WritesDependency(Intent, next.Intent) && !WritesDependency(next.Intent, Intent));
     }
 
+    // A provisional editor value only. Dispatch of the successor must still match the
+    // real predecessor receipt and the normal SQL CAS; no synthetic ACK or raw JSON.
+    internal SqlScopedNumericCell? ProjectLiteralEstimateSale()
+    {
+        if (Field != SqlPositionNumericField.SalePrice || FixtureNonce is null || !RequiresInEstimate ||
+            originals is not [var basis] || basis.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
+            Intent.AtomicGroupId is not null || HasDisplayedGroup || RequiresOwnedMaterialsJournalProof ||
+            RequiresOwnedClipboardPriceJournalProof || Changes(0) is not
+            { Formula: { Expected.Value: null, Desired.Value: null }, Price: { Desired.Value: double } price } ||
+            price.Expected.Equals(price.Desired)) return null;
+        return new(basis.Identity, Field, price.Desired, SqlWriteValue.From(null));
+    }
+
+    internal bool FollowsConfirmedEstimateSale(SqlPurchasePriceKeyCommand prior, ContractCellSaveQueue.Receipt acknowledgement)
+    {
+        if (!acknowledgement.Saved || acknowledgement.RequiresScopedReconciliation(Intent.ClientSessionId, prior.Intent) ||
+            acknowledgement.ScopedResult is not { } result || prior.FixtureNonce != FixtureNonce ||
+            prior.Intent.ProtocolEpoch != Intent.ProtocolEpoch || prior.Intent.OperationId == Intent.OperationId ||
+            prior.ProjectLiteralEstimateSale() is null || ProjectLiteralEstimateSale() is null) return false;
+        try
+        {
+            var confirmed = prior.AdvanceOwnedLogical(Intent.ClientSessionId, result);
+            return SqlPlainPositionRead.SameIdentity(confirmed.Identity, originals[0].Identity) &&
+                confirmed.Value.Equals(originals[0].Price) && confirmed.FormulaEvidence.Equals(originals[0].Formula);
+        }
+        catch (InvalidOperationException) { return false; }
+    }
+
     private bool FindMember(long id) => MemberIndex(id) >= 0;
     private int MemberIndex(long id)
     {

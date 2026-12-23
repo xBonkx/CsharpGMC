@@ -154,21 +154,64 @@ public static class KsActSheetProjection
         return visible;
     }
 
+    // Owned by one projection only. Index ranges while calculating the section amounts that
+    // must precede the passive viewport. SQL normally supplies one contiguous band per system;
+    // a borrowed/reshuffled sheet falls back to stable grouping of this same row source.
+    internal sealed class SectionRows
+    {
+        private readonly IReadOnlyList<SqlServerActs.ActSheetRow> _rows;
+        private readonly Dictionary<long, (int Start, int Count, decimal Amount)> _bands = [];
+        private bool _interleaved;
+        private ILookup<long, SqlServerActs.ActSheetRow>? _fallback;
+        internal SectionRows(IReadOnlyList<SqlServerActs.ActSheetRow> rows, bool roundRows, CancellationToken token)
+        {
+            _rows = rows;
+            for (var i = 0; i < rows.Count;)
+            {
+                var start = i;
+                var row = rows[i];
+                var system = row.SystemId;
+                if (_bands.TryGetValue(system, out var band)) _interleaved = true;
+                else band.Start = start;
+                do
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (row.LineId is not null)
+                        band.Amount += decimal.Round(row.LineQty * row.LinePrice, 2,
+                            roundRows ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+                } while (++i < rows.Count && (row = rows[i]).SystemId == system);
+                band.Count += i - start;
+                _bands[system] = band;
+            }
+        }
+
+        internal bool Has(long system) => _bands.ContainsKey(system);
+        internal decimal Amount(long system) => _bands.GetValueOrDefault(system).Amount;
+        internal IEnumerable<SqlServerActs.ActSheetRow> For(long system, CancellationToken token)
+        {
+            if (!_bands.TryGetValue(system, out var band)) yield break;
+            if (_interleaved)
+            {
+                _fallback ??= _rows.ToLookup(p => { token.ThrowIfCancellationRequested(); return p.SystemId; });
+                foreach (var row in _fallback[system]) yield return row;
+            }
+            else
+                for (var i = band.Start; i < band.Start + band.Count; i++) yield return _rows[i];
+        }
+    }
+
     /// <summary>Same section presentation for opening and quantity readback.
     /// Include manual allocations and negative material amounts, never alter SQL totals.</summary>
     public static IReadOnlyList<SectionDisplay> Sections(SqlServerActs.ActSheetData sheet,
-        KsActAllocation.SectionAmounts? manual, bool perPosition, bool roundRows)
+        KsActAllocation.SectionAmounts? manual, bool perPosition, bool roundRows) =>
+        Sections(sheet, manual, perPosition, roundRows, out _, default);
+
+    internal static IReadOnlyList<SectionDisplay> Sections(SqlServerActs.ActSheetData sheet,
+        KsActAllocation.SectionAmounts? manual, bool perPosition, bool roundRows, out SectionRows rows, CancellationToken token)
     {
-        var material = new Dictionary<long, decimal>();
-        foreach (var row in sheet.Positions)
-        {
-            material.TryAdd(row.SystemId, 0m);
-            if (row.LineId is not null)
-                material[row.SystemId] += decimal.Round(row.LineQty * row.LinePrice, 2,
-                    roundRows ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
-        }
+        var index = rows = new SectionRows(sheet.Positions, roundRows, token);
         var included = IncludeSectionAncestors(sheet.Systems, sheet.Systems
-            .Where(s => material.ContainsKey(s.SystemId) ||
+            .Where(s => index.Has(s.SystemId) ||
                 (!perPosition && (manual?.Smr.GetValueOrDefault(s.SystemId) ?? 0m) != 0m) ||
                 (manual?.Transport.GetValueOrDefault(s.SystemId) ?? 0m) != 0m)
             .Select(s => s.SystemId));
@@ -179,7 +222,7 @@ public static class KsActSheetProjection
             var transport = manual?.Transport.GetValueOrDefault(system.SystemId) ?? 0m;
             if (!included.Contains(system.SystemId)) continue;
             result.Add(new SectionDisplay(system.SystemId, system.Label, system.IsSub,
-                material.GetValueOrDefault(system.SystemId), work, transport));
+                index.Amount(system.SystemId), work, transport));
         }
         if (manual is not null)
         {

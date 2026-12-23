@@ -48,6 +48,25 @@ public sealed class MaterialsMergeTests
     }
 
     [Fact]
+    public void FirstSeenFoldConsumesEachMatchImmediatelyWithoutBufferingOrSorting()
+    {
+        var processed = 0;
+        IEnumerable<int> Source()
+        {
+            foreach (var value in new[] {2, 1, 2, 3})
+            {
+                var before = processed;
+                yield return value;
+                Assert.Equal(before + 1, processed);
+            }
+        }
+        var groups = CostViewGroups.FoldInFirstSeenOrder(Source(), x => x,
+            (key, x) => { processed++; return new List<int> { x }; },
+            (group, x) => { processed++; group.Add(x); }, default);
+        Assert.Equal(new[] {2, 2, 1, 3}, groups.SelectMany(group => group));
+    }
+
+    [Fact]
     public void EffectiveFactMissingCostsAndMixedFieldsRemainDistinct()
     {
         var result=MaterialsMerge.Summarize(new[]

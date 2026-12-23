@@ -41,7 +41,7 @@ public sealed class ContractCellSaveQueue
     }
 
     private sealed record Entry(Edit? Edit, TaskCompletionSource<Receipt> Completion,
-        OrderedWriteGate.Ticket? Reservation, SqlWritePreparedCommand? Command = null)
+        OrderedWriteGate.Ticket? Reservation, SqlWritePreparedCommand? Command = null, Func<bool>? VerifiedPredecessor = null)
     {
         internal int PayloadBytes => Command?.Intent.EncodedPayloadBytes ?? 0;
     }
@@ -111,6 +111,20 @@ public sealed class ContractCellSaveQueue
             throw new InvalidOperationException("Scoped edits are not admitted to a legacy queue.");
         }
         return EnqueueCore(null, reservation, command);
+    }
+
+    internal Task<Receipt> EnqueueAfterOwnEstimateSale(SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation,
+        SqlPurchasePriceKeyCommand prior, Task<Receipt> predecessor)
+    {
+        if (_scoped is null || command.Adapter is not SqlPurchasePriceKeyCommand next)
+        {
+            DiscardUnusedReservation(reservation);
+            throw new InvalidOperationException("Scoped numeric command required.");
+        }
+        // Never block the sole consumer waiting for a future ticket. In a genuine FIFO
+        // the earlier completion has already been published, even if WPF hasn't seen it.
+        return EnqueueCore(null, reservation, command, () => predecessor.IsCompletedSuccessfully &&
+            next.FollowsConfirmedEstimateSale(prior, predecessor.Result));
     }
 
     // A wrong-protocol caller may discard only an unused ticket it successfully
@@ -195,7 +209,7 @@ public sealed class ContractCellSaveQueue
         }
     }
 
-    private Task<Receipt> EnqueueCore(Edit? edit, OrderedWriteGate.Ticket? reservation, SqlWritePreparedCommand? command)
+    private Task<Receipt> EnqueueCore(Edit? edit, OrderedWriteGate.Ticket? reservation, SqlWritePreparedCommand? command, Func<bool>? verifiedPredecessor = null)
     {
         lock (_sync)
         {
@@ -269,7 +283,7 @@ public sealed class ContractCellSaveQueue
             }
             var completion = new TaskCompletionSource<Receipt>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-            _items.Enqueue(new Entry(edit, completion, reservation, command));
+            _items.Enqueue(new Entry(edit, completion, reservation, command, verifiedPredecessor));
             _outstanding++;
             _pendingPayloadBytes += bytes;
             _idle ??= new TaskCompletionSource<bool>(
@@ -376,7 +390,9 @@ public sealed class ContractCellSaveQueue
             {
                 if (entry.Command is { } command)
                 {
-                    receipt = await _scoped!.DispatchAsync(scopedBurst!, command, entry.Reservation!).ConfigureAwait(false);
+                    receipt = entry.VerifiedPredecessor?.Invoke() == false
+                        ? Receipt.Reject("Правка не отправлена: предыдущее значение не подтверждено.") with { ScopedIntent = command.Intent }
+                        : await _scoped!.DispatchAsync(scopedBurst!, command, entry.Reservation!).ConfigureAwait(false);
                 }
                 else
                 {

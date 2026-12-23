@@ -315,6 +315,14 @@ public static partial class SqlServerCostSummary
                 family.TryGetValue(p.Id, out var member) && !ReferenceEquals(member, p)) return null;
         }
 
+        if (!MatchesEstimateFamily(estimate, family, parents, token)) return null;
+        var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, owners, token, saleEdit);
+        return saleEdit is not null ? projected?.Totals : projected?.Totals == estimate.Totals ? estimate.Totals : null;
+    }
+
+    private static bool MatchesEstimateFamily(EstimateDocument estimate, IReadOnlyDictionary<long, CostMaterialsPosition> family,
+        HashSet<long> parents, CancellationToken token)
+    {
         // All direct children, including untouched/folded siblings, must occur exactly
         // once on both sides. A different parent/system, nested row or missing member
         // makes even a numerically unchanged total unsuitable for publication.
@@ -323,22 +331,31 @@ public static partial class SqlServerCostSummary
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
-            if (row.ParentPositionId is int owner && !parents.Contains(owner) && family.ContainsKey(owner)) return null;
+            if (row.ParentPositionId is int owner && !parents.Contains(owner) && family.ContainsKey(owner)) return false;
             if (!family.TryGetValue(row.Id, out var material))
             {
-                if (row.ParentPositionId is int target && parents.Contains(target)) return null;
+                if (row.ParentPositionId is int target && parents.Contains(target)) return false;
                 continue;
             }
             if (!seen.Add(row.Id) || material.ParentId is long root && material.SystemId != family[root].SystemId ||
                 row.ParentPositionId != material.ParentId || row.IsSub != material.ParentId.HasValue ||
                 row.IsAreaSummary || row.OutOfKp || row.SystemId != material.SystemId || row.Qty != material.Qty ||
                 row.Price != material.Price || row.PurchasePrice != material.Plan ||
-                row.Name != material.Name || row.Unit != material.Unit) return null;
+                row.Name != material.Name || row.Unit != material.Unit) return false;
         }
-        if (seen.Count != family.Count) return null;
-        var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, owners, token, saleEdit);
-        return saleEdit is not null ? projected?.Totals : projected?.Totals == estimate.Totals ? estimate.Totals : null;
+        return seen.Count == family.Count;
     }
+
+    // A real graph command contains every financial effect. Only one root sale and
+    // its physical formula map may accompany this projection; never drop a linked effect.
+    internal static SqlFinancialGraphCommand? IsolatedGraphSale(SqlWritePreparedCommand? writer,
+        IReadOnlyList<SqlWriteChange> changes, long id) =>
+        writer?.Adapter is SqlFinancialGraphCommand graph && ReferenceEquals(writer.Intent, graph.Intent) &&
+        ReferenceEquals(changes, writer.Intent.Changes) && changes.Count == 2 &&
+        changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, id, "price")) &&
+        changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, id, "formulas")) &&
+        graph.Original.Identity is { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null, Schema32Fixture: true }
+            ? graph : null;
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null,
@@ -349,6 +366,7 @@ public static partial class SqlServerCostSummary
         var edits = new List<EstimateEditPreview.Edit>();
         var originals = new Dictionary<(int Id, string Field), decimal>();
         SqlWriteChange? formula = null;
+        SqlFinancialGraphCommand? graphSale = null;
         int operationCount = 0;
         foreach (var operation in operations)
         {
@@ -358,6 +376,20 @@ public static partial class SqlServerCostSummary
                 token.ThrowIfCancellationRequested();
                 if (c.Expected.Equals(c.Desired)) continue;
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
+                if (c.Target.Field == "formulas")
+                {
+                    if (IsolatedGraphSale(rootWriter, operation, c.Target.Id) is not { } graph ||
+                        graph.Original.Identity.ContractId != estimate.ContractId) return null;
+                    try
+                    {
+                        var old = SqlFormulaKeyEvidence.Read(c.Expected, "price");
+                        var next = SqlFormulaKeyEvidence.Read(c.Desired, "price");
+                        if (!SqlFormulaKeyEvidence.Patch(c.Expected, "price", old, next).Equals(c.Desired)) return null;
+                        formula = new(new(SqlWriteEntity.Position, c.Target.Id, "formula_price"), old, next);
+                    }
+                    catch (InvalidDataException) { return null; }
+                    graphSale = graph; continue;
+                }
                 if (c.Target.Field is "formula_qty" or "formula_price")
                 {
                     if (rootWriter?.Adapter is not SqlPurchasePriceKeyCommand number ||
@@ -386,7 +418,7 @@ public static partial class SqlServerCostSummary
             foreach (var p in materials.Positions)
             {
                 token.ThrowIfCancellationRequested();
-                if (formula is not null && p.ParentId == formula.Target.Id) return null;
+                if (graphSale is null && formula is not null && p.ParentId == formula.Target.Id) return null;
                 if (p.Id is > 0 and <= int.MaxValue && ids.Contains((int)p.Id) &&
                     (p.ParentId is not null || p.IsAreaSummary || p.Work || !materialInputs.TryAdd((int)p.Id, p))) return null;
             }
@@ -404,17 +436,26 @@ public static partial class SqlServerCostSummary
                 formulaBasis = (s.SystemId, s.Name, s.Unit, s.Qty, s.UPrice);
             else return null;
         }
+        if (graphSale is not null)
+        {
+            if (formulaBasis is not {} basis || !SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(graphSale.Original,
+                    new(formula!.Target.Id, basis.System, basis.Name, basis.Unit), out var price, out var oldKey) ||
+                !oldKey.Equals(formula.Expected) || !TryDecode(price.Value, out var native) || native != basis.Price ||
+                !graphSale.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, formula.Target.Id, "qty"), out var qty) ||
+                !TryDecode(qty.Value, out var nativeQty) || nativeQty != basis.Qty) return null;
+            if (!MatchesGraphSaleChildren(graphSale, formula.Target.Id, estimate, materials, token)) return null;
+        }
         foreach (var row in estimate.Rows)
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
-            if (formula is not null && row.ParentPositionId == formula.Target.Id) return null;
+            if (graphSale is null && formula is not null && row.ParentPositionId == formula.Target.Id) return null;
             if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
                 (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price)) return null;
             if (formula?.Target.Id == row.Id)
             {
                 if (formulaBasis != ((long)row.SystemId, row.Name, row.Unit, row.Qty, row.Price) ||
-                    !MatchesCostIdentity(rootWriter!, row.Id, null, row.SystemId, row.Name, row.Unit)) return null;
+                    graphSale is null && !MatchesCostIdentity(rootWriter!, row.Id, null, row.SystemId, row.Name, row.Unit)) return null;
                 try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), edits[0].Field).Equals(formula.Expected)) return null; }
                 catch (InvalidDataException) { return null; }
             }
@@ -424,6 +465,46 @@ public static partial class SqlServerCostSummary
         return originals.Count == 0 ? EstimateEditPreview.TryCreate(estimate, [], edits, token: token)?.Totals : null;
 
         static bool Ordinary(EstimateRow row) => !row.IsSub && row.ParentPositionId is null && !row.IsAreaSummary && !row.OutOfKp;
+    }
+
+    // Summary edits leaves only. Materials can edit a parent; all children (even
+    // folded ones) must agree with the captured graph and the complete estimate.
+    private static bool MatchesGraphSaleChildren(SqlFinancialGraphCommand graph, long root, EstimateDocument estimate,
+        CostMaterialsData? materials, CancellationToken token)
+    {
+        var native = graph.Original.Graph.Cells;
+        var children = new HashSet<long>();
+        foreach (var cell in native)
+        {
+            token.ThrowIfCancellationRequested();
+            if (cell.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } && cell.Value.MatchesNative(root))
+                children.Add(cell.Key.Id);
+        }
+        if (materials is null) return children.Count == 0 && !estimate.Rows.Any(r => !r.IsSystem && r.ParentPositionId == root);
+        var family = new Dictionary<long, CostMaterialsPosition>();
+        foreach (var p in materials.Positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (p.ParentId is long owner && children.Contains(owner)) return false;
+            if (p.Id != root && p.ParentId != root && !children.Contains(p.Id)) continue;
+            if (p.Work || p.IsAreaSummary || p.Id == root && p.ParentId is not null ||
+                p.Id != root && (p.ParentId != root || !children.Contains(p.Id)) || !family.TryAdd(p.Id,p)) return false;
+            if (p.Id == root) continue;
+            bool Is(string key, object? value) => native.TryGetValue(new(SqlWriteEntity.Position,p.Id,key), out var x) && x.MatchesNative(value);
+            bool Amount(string key, decimal value) => native.TryGetValue(new(SqlWriteEntity.Position,p.Id,key), out var x) &&
+                TryDecode(x.Value,out var v) && v == value;
+            if (!Is("system_id",p.SystemId) || !Is("stage_src",null) || !Is("out_of_kp",false) || !Is("name",p.Name) ||
+                !Is("unit",p.Unit) || !Amount("qty",p.Qty) || !Amount("price",p.Price)) return false;
+        }
+        if (family.Count != children.Count + 1 || !family.ContainsKey(root)) return false;
+        if (children.Count != 0)
+            foreach (var c in native)
+            {
+                token.ThrowIfCancellationRequested();
+                if (c.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } &&
+                    c.Value.Value is long parent && children.Contains(parent)) return false;
+            }
+        return MatchesEstimateFamily(estimate, family, [root], token);
     }
 
     // Shared by Summary and both Materials projections: use the estimator's six-place native FLOAT,

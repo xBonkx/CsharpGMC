@@ -1,3 +1,6 @@
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Domain;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
@@ -93,6 +96,73 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
         Set(nameof(native.Unit), SqlWriteValue.From("шт")); Set(nameof(native.CatalogId), SqlWriteValue.From(null));
         Set(nameof(native.Form), SqlWriteValue.From(""));
         return native;
+    }
+
+    [Theory]
+    [InlineData("applied",2)]
+    [InlineData("rejected",1)]
+    [InlineData("unknown",1)]
+    [InlineData("foreign",1)]
+    [InlineData("one-bit",1)]
+    public async Task RepeatedEstimateSaleUsesVerifiedPreviousReceiptWithoutBlockingInput(string outcome, int writes)
+    {
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
+        SqlPurchasePriceKeyCommand Sale(SqlScopedNumericCell before, string input) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,before,Guid.NewGuid(),session,input,
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand c) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new(c.Intent,c.Intent.Changes.Select(d => new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired))));
+        static SqlWritePreparedCommand Prepare(SqlPurchasePriceKeyCommand c) => SqlWriteExecutor.Prepare(c.Intent,c);
+        var original = new SqlScopedNumericCell(OrdinaryRoot(epoch,10),SqlPositionNumericField.SalePrice,SqlWriteValue.From(12d),SqlWriteValue.From(null));
+        var first = Sale(original,"27.1");
+        var projected = Assert.IsType<SqlScopedNumericCell>(first.ProjectLiteralEstimateSale());
+        var wrong = new SqlScopedNumericCell(original.Identity,original.Field,SqlWriteValue.From(Math.BitIncrement((double)projected.Value.Value!)),SqlWriteValue.From(null));
+        var second = Sale(outcome == "one-bit" ? wrong : projected,"35");
+        Assert.Null(Sale(projected,"=32+3").ProjectLiteralEstimateSale());
+        var calls = new List<Guid>(); var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new OrderedWriteGate();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,async command =>
+        {
+            calls.Add(command.Intent.OperationId);
+            if (ReferenceEquals(command.Intent,first.Intent))
+            {
+                await hold.Task;
+                if (outcome == "rejected") return new(SqlWriteExecutionState.Rejected);
+                if (outcome == "unknown") return new(SqlWriteExecutionState.Unconfirmed);
+                if (outcome == "foreign") return Confirm(Sale(original,"27.1"));
+            }
+            return Confirm((SqlPurchasePriceKeyCommand)command.Adapter);
+        }));
+        var screen = new EditableEstimateRow(new EstimateRow(RowKind.Position,10,1,1,false,"1","Труба","шт",2m,12m,24m,null,false,""));
+        var firstPaint = screen.BeginNumericPreview("price","27,10",27.1m);
+        var secondPaint = screen.BeginNumericPreview("price","35,00",35m);
+        var a = queue.EnqueueScoped(Prepare(first),gate.Reserve());
+        var b = queue.EnqueueAfterOwnEstimateSale(Prepare(second),gate.Reserve(),first,a);
+        try { Assert.False(b.IsCompleted); } finally { hold.SetResult(); }
+        var end = await b.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(writes,calls.Count);
+        Assert.Equal(outcome == "applied",end.Saved);
+        if (!end.Saved)
+        {
+            Assert.False(end.UnknownCommit); // second never reached SQL; do not reconcile or replay it
+            Assert.DoesNotContain(second.Intent.OperationId,calls);
+            return;
+        }
+        firstPaint(PendingCellOutcome.Confirmed);
+        Assert.Equal("35,00",screen.PreviewPriceText);
+        Assert.Equal(70m,screen.DisplayAmount);
+        Assert.Equal(12m,screen.Source.Price);
+        secondPaint(PendingCellOutcome.Confirmed);
+        Assert.Equal(70m,screen.DisplayAmount);
+        var both = new[] {(await a).ScopedResult!.Receipt!,end.ScopedResult!.Receipt!};
+        Assert.True(SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(session,both,[both[1]]));
+        Assert.Equal(both[0].Changes[1].After,both[1].Changes[1].Before);
+        var undoB = second.CreateInverse(session,end.ScopedResult!,Guid.NewGuid());
+        var undoA = first.CreateInverse(session,(await a).ScopedResult!,Guid.NewGuid());
+        Assert.Equal(projected.Value,undoB.Intent.Changes[1].Desired);
+        Assert.Equal(original.Value,undoA.Intent.Changes[1].Desired);
+        Assert.Equal(projected.Value,undoA.CreateInverse(session,Confirm(undoA),Guid.NewGuid()).Intent.Changes[1].Desired);
+        Assert.Equal(SqlWriteValue.From(35d),undoB.CreateInverse(session,Confirm(undoB),Guid.NewGuid()).Intent.Changes[1].Desired);
     }
 
     [Theory]

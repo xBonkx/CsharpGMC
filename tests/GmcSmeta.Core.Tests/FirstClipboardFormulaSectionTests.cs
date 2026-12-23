@@ -183,6 +183,56 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.True(undo.CreateRedo(Session,Ack(undo),Guid.NewGuid()).CreatesFirstSection);
     }
 
+    [Fact]
+    public void TwoFormulaFamiliesWithTheSameNamedWorkComponentKeepTheirOwnParentsFormulasAndReceipt()
+    {
+        const string work="""{"work_price":"=2+2"}""";
+        var first=Position(18,7,Map);
+        var second=Position(20,7,work) with {SortKey=3};
+        EstimateRow Part(EstimateRow parent,int id,decimal qty) => new EstimateRow(RowKind.Position,2,parent.SortKey+1,id,true,"",
+            "Монтаж крепления","шт",qty,0,0,null,false,"") {ParentPositionId=parent.Id,SystemId=7};
+        var a=Part(first,19,2); var b=Part(second,21,5);
+        var sourceRows=new[]{first,a,second,b};
+        var familySizes=new Dictionary<EstimateRow,(int,int)>(ReferenceEqualityComparer.Instance){{first,(0,1)},{second,(2,1)}};
+        var src=Document(false) with {ContractId=42,Positions=4,Rows=[Header(7),..sourceRows],
+            PositionsInOrder=new EstimateReader.OpeningPositions([..sourceRows],true,familySizes),
+            NativePositionOrders=sourceRows.ToDictionary(r=>r.Id,r=>(7,r.ParentPositionId,(int?)r.SortKey,(long?)null,(bool?)false))};
+        CopiedRow FreezeFamily(EstimateRow root,EstimateRow child) =>
+            Command.FirstFormulaOriginal.Capture(Nonce,Source,root.Id,7,Leaf with {Formulas=root.Formulas,
+                Children=[new(child.Name,child.Unit,child.Qty,child.Note)]},Cells(),src,root)!.Verify(Nonce,Target);
+        var roots=new[]{FreezeFamily(first,a),FreezeFamily(second,b)};
+        var command=Command.CreateOwnedFirstClipboardFamilies(Nonce,Empty,roots,[71,90,71,90],Guid.NewGuid(),Session);
+        var ev=command.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.CatalogItem)
+            .ToDictionary(e=>e.Target.Field,e=>e.Expected.Value);
+        Assert.Equal(Map,ev["clipboard_formulas_0"]); Assert.Equal(work,ev["clipboard_formulas_2"]);
+        Assert.Equal(0L,Convert.ToInt64(ev["clipboard_parent_ordinal_1"])); Assert.Equal(2L,Convert.ToInt64(ev["clipboard_parent_ordinal_3"]));
+        var drafts=sourceRows.Select((r,i)=>r with {Id=-2-i,SystemId=-1,ParentPositionId=r.IsSub?-1-i:null}).ToArray();
+        var before=Document(false);
+        var projected=Assert.IsType<EstimateDocument>(Command.PreviewFirstCatalogMoney(before,Header(-1),roots,drafts,true));
+        Assert.Equal(48m,projected.Totals.Smr); Assert.Equal(0m,projected.Statistics.WorkRows);
+        var liveRows=sourceRows.Select((r,i)=>r with {Id=91+i,SystemId=47,ParentPositionId=r.IsSub?90+i:null}).ToArray();
+        var live=EstimateDeletePreview.Calculate(before with {Systems=1,Positions=4,
+            NativeSectionOrders=new Dictionary<int,int?>{[47]=0},NativeSectionSources=new Dictionary<int,long?>{[47]=null},
+            NativePositionOrders=liveRows.Select((r,i)=>(r,i)).ToDictionary(x=>x.r.Id,x=>(47,x.r.ParentPositionId,(int?)x.i,(long?)null,(bool?)false))},
+            [Header(47),..liveRows],true);
+        Assert.Equal(live.Totals,projected.Totals); Assert.Equal(live.Statistics,projected.Statistics);
+        var ids=new Command.FirstSectionIds(47,[91,92,93,94]);
+        var shown=Empty with {SystemId=47,Name=SqlServerDatabase.FirstSectionName,
+            Members=[new(91,null,0,null,false),new(92,91,1,null,false),new(93,null,2,null,false),new(94,93,3,null,false)]};
+        SqlWriteExecutionResult Ack(Command c) => new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(c.Intent,
+            c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(c.Intent,Nonce,[47,91,92,93,94],independentParent:true)});
+        Assert.Equal(before.Totals,command.PreviewFirstSectionHistory(live,shown,Session,Ack(command),ids,false)!.Removed!.Totals);
+        Assert.Null(command.PreviewFirstSectionHistory(live,shown with { Members=[..shown.Members!.Take(3),new(94,91,3,null,false)] },
+            Session,Ack(command),ids,false));
+        var undo=command.CreateUndo(Session,Ack(command),Guid.NewGuid(),ids);
+        var redo=undo.PreviewFirstSectionHistory(before,Empty,Session,Ack(undo),ids,true)!.Redo!;
+        Assert.Equal(new[]{Map,work},redo.Select(r=>r.Formulas));
+        Assert.Equal(new[]{2m,5m},redo.Select(r=>Assert.Single(r.Children!).Qty));
+        Assert.Equal(projected.Totals,Command.PreviewFirstCatalogMoney(before,Header(-1),redo,drafts,true)!.Totals);
+        Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+    }
+
     [Theory]
     [InlineData("""{"qty":"=A1+1"}""")]
     [InlineData("""{"price":"=0.1+0.1"}""")]

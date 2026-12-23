@@ -322,15 +322,8 @@ public partial class EstimateView
         if (input.Mode == "same")
         {
             // «Одинаковые вместе»: одна строка на (наименование + ед.), суммы количеств
-            var merged = new List<SummaryRec>();
-            var map = new Dictionary<(string, string), SummaryRec>();
-            foreach (var r in rows)
-            {
-                token.ThrowIfCancellationRequested();
-                var key = GmcSmeta.Core.Domain.MaterialsMerge.IdentityKey(r.Name, r.Unit);
-                if (map.TryGetValue(key, out var m)) MergeInto(m, r);
-                else merged.Add(map[key] = ToRec(r));
-            }
+            var merged = CostViewGroups.FoldInFirstSeenOrder(rows,
+                static r => MaterialsMerge.IdentityKey(r.Name, r.Unit), static (_, r) => ToRec(r), MergeInto, token);
             var list = SortRecs(merged, input.Sort);
             foreach (var item in list)
             {

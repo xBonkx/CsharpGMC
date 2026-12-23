@@ -379,8 +379,8 @@ public partial class EstimateView
         foreach (var id in ids)
             if (!_materialsById.TryGetValue(id, out var source) || !sources.TryAdd(id, source) ||
                 !row.IsGroup && !ReferenceEquals(row.Source, source)) return null;
-        var result = ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row]).GetValueOrDefault(row);
-        if (!row.IsGroup && !row.IsSub && !row.HasChildren && result?.PreparedMoneyBatch is { } batch &&
+        var result = ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row], prepared).GetValueOrDefault(row);
+        if (!row.IsGroup && !row.IsSub && (!row.HasChildren || prepared.Adapter is SqlFinancialGraphCommand) && result?.PreparedMoneyBatch is { } batch &&
             field is "qty" or "price") batch.NativeWriter = prepared;
         return result;
     }
@@ -544,7 +544,7 @@ public partial class EstimateView
     // inputs remain original; group rounding, actual-vs-plan and effective markup use the normal renderer.
     internal static IReadOnlyDictionary<MaterialsRow, MaterialsRow> ProjectMaterialsMoney(
         IReadOnlyList<SqlWriteChange> changes, string column, IReadOnlyDictionary<long, CostMaterialsPosition> sources,
-        IReadOnlyList<MaterialsRow> displayed)
+        IReadOnlyList<MaterialsRow> displayed, SqlWritePreparedCommand? writer = null)
     {
         var result = new Dictionary<MaterialsRow, MaterialsRow>();
         if (column is not ("qty" or "price" or "purchase_price" or "cost_price")) return result;
@@ -583,7 +583,8 @@ public partial class EstimateView
                 // A formula accompanies its numeric postimage. Other changed amounts (transport,
                 // discount, linked positions etc.) are not evidence for the full Materials total.
                 complete &= c.Expected.Equals(c.Desired) || c.Target.Entity == SqlWriteEntity.Position &&
-                    sources.ContainsKey(c.Target.Id) && key == "formula_" + column;
+                    sources.ContainsKey(c.Target.Id) && (key == "formula_" + column || key == "formulas" &&
+                        column == "price" && SqlServerCostSummary.IsolatedGraphSale(writer, changes, c.Target.Id) is not null);
                 continue;
             }
             if (!Decode(c.Expected.Value, out var before) || !Decode(c.Desired.Value, out var value)) return result;

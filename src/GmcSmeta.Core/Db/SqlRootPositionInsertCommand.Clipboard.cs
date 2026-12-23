@@ -19,8 +19,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         rows.Sum(r=>1L+(r.Children?.Count??0))<SqlPositionOrderOriginal.MaxPositions &&
         rows.All(r=>r is FirstFormulaCopy proved ? proved.Unchanged && proved.Epoch==empty.Identity.ProtocolEpoch :
             r.GetType()==typeof(CopiedRow) && PlainDisplayRoot(r)) &&
-        (!rows.Any(r=>r is FirstFormulaCopy) || rows.All(r=>!EstimateStatistics.IsWorkName(r.Name) &&
-            r.Children?.Any(c=>EstimateStatistics.IsWorkName(c.Name))!=true)) &&
+        (!rows.Any(r=>r is FirstFormulaCopy) || rows.All(r=>!EstimateStatistics.IsWorkName(r.Name))) &&
         SqlServerDatabase.ValidateCopiedRows(rows) is null;
 
     internal static SqlRootPositionInsertCommand CreateOwnedFirstClipboard(string nonce,Original empty,IReadOnlyList<CopiedRow> rows,

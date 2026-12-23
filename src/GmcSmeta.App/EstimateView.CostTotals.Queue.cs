@@ -111,7 +111,7 @@ public partial class EstimateView
             _scopedCellBurst?.Accepted is not { Count: > 0 } inputs ||
             _totalsPendingDisplay?.Batch is not { } visible || visible.Count != inputs.Count ||
             !visible.All(i => ReferenceEquals(i.Row,row) && i.Column == column) ||
-            (inputs.Count > 1 || article == SqlTotalsArticle.TransportAmount) && (!OrdinaryEstimateMoneyOwner || _estimate?.SmrMode != "sum" ||
+            (inputs.Count > 1 || article != SqlTotalsArticle.PnrAmount) && (!OrdinaryEstimateMoneyOwner || _estimate?.SmrMode != "sum" ||
                 original.SmrMode.Value is not "sum" || _doc.CompanyId is not null)) return null;
         var last = inputs[^1];
         return last.Field == SqlTotalsArticlePolicy.Column(article) && last.Command.Adapter is SqlTotalsArticleCommand command &&

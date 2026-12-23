@@ -63,12 +63,40 @@ public sealed class MaterialsSaleThenComponentTests
     }
 
 
-    [Theory]
-    [InlineData(SqlPositionNumericField.SalePrice)]
-    [InlineData(SqlPositionNumericField.Quantity)]
-    public void StandaloneRootFormulaUsesExactPreparedScalarNotFormulaText(SqlPositionNumericField field)
+    private SqlWritePreparedCommand GraphSale(bool child = false, bool act = false)
     {
-        var cmd = Prepare(1,null,field,2,"=1/8");
+        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        void Set(SqlWriteEntity entity, long id, string field, object? value) =>
+            cells.Add(new(entity, id, field), SqlWriteValue.From(value));
+        Set(SqlWriteEntity.System,14,"contract_id",12L); Set(SqlWriteEntity.Object,13,"archived",false);
+        Set(SqlWriteEntity.Contract,12,"object_id",13L); Set(SqlWriteEntity.Contract,12,"kind","kp");
+        Set(SqlWriteEntity.Contract,12,"locked",false); Set(SqlWriteEntity.Contract,12,"stage_of",null);
+        void Row(long id,long? parent)
+        {
+            void P(string field,object? value) => Set(SqlWriteEntity.Position,id,field,value);
+            P("parent_id",parent); P("stage_src",null); P("out_of_kp",false); P("system_id",14L);
+            P("name","Строка "+id); P("unit","шт"); P("qty",2d); P("price",2d); P("formulas",null);
+        }
+        Row(1,null); if (child) Row(2,1);
+        if (act)
+        {
+            Set(SqlWriteEntity.Act,5,"signed",false); Set(SqlWriteEntity.Act,5,"contract_id",12L);
+            Set(SqlWriteEntity.ActLine,6,"act_id",5L); Set(SqlWriteEntity.ActLine,6,"position_id",1L);
+            Set(SqlWriteEntity.ActLine,6,"price",2d);
+        }
+        var original = new SqlFinancialGraphOriginal(Nonce,
+            new(12,13,_epoch,"","kp",null,null,null,"",null,null,null,false,true),new(12,cells));
+        var graph = SqlFinancialGraphCommand.CreateCells(original,"price",new Dictionary<long,string>{ [1]="=1/8" },Guid.NewGuid(),_session);
+        return SqlWriteExecutor.Prepare(graph.Intent,graph);
+    }
+
+    [Theory]
+    [InlineData(SqlPositionNumericField.SalePrice, true)]
+    [InlineData(SqlPositionNumericField.SalePrice, false)]
+    [InlineData(SqlPositionNumericField.Quantity, false)]
+    public void StandaloneRootFormulaUsesExactPreparedScalarNotFormulaText(SqlPositionNumericField field, bool graph)
+    {
+        var cmd = graph ? GraphSale() : Prepare(1,null,field,2,"=1/8");
         var native = cmd.Intent.Changes;
         var row = new EstimateRow(RowKind.Position,1,1,1,false,"1","Строка 1","шт",2,2,4,0,false,""){ SystemId=14 };
         var section = new EstimateRow(RowKind.System,0,0,0,false,"","Система","",0,0,0,null,false,""){SystemId=14};
@@ -113,6 +141,25 @@ public sealed class MaterialsSaleThenComponentTests
             Assert.Null(Summary(e,summary with {Rows=[other]},cmd,native));
         Assert.Null(Summary(e with {Locked=true},summary,cmd,native));
         Assert.Null(Summary(e with {Rows=[section,row with {Formulas="{\""+key+"\":null}"}]},summary,cmd,native));
+        if (graph)
+        {
+            var parent = GraphSale(child:true);
+            var child = row with {Id=2,SortKey=2,Name="Строка 2",IsSub=true,Level=2,ParentPositionId=1};
+            var family = EstimateDeletePreview.Calculate(e,[section,row,child],true);
+            var leaf = position with {Id=2,Name=child.Name,ParentId=1};
+            var all = m with {Positions=[position,leaf]};
+            var recalculated = EstimateDeletePreview.Calculate(family,[section,after,child],true).Totals;
+            Assert.Equal(recalculated,Project(family,all,parent,parent.Intent.Changes)); // even when the child is folded
+            Assert.Null(Project(family,m,parent,parent.Intent.Changes));
+            Assert.Null(Project(e,all,parent,parent.Intent.Changes));
+            Assert.Null(Project(family,all with {Positions=[position,leaf with {Price=3}]},parent,parent.Intent.Changes));
+            Assert.Null(Project(family,all with {Positions=[position,leaf,leaf with {Id=3,ParentId=2}]},parent,parent.Intent.Changes));
+            var withAct = GraphSale(act:true);
+            Assert.Null(Project(e,m,withAct,withAct.Intent.Changes));
+            Assert.Null(Summary(e,summary,withAct,withAct.Intent.Changes));
+            Assert.Null(Summary(e,summary,parent,parent.Intent.Changes));
+
+        }
 
     }
 

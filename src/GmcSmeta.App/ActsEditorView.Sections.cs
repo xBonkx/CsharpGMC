@@ -10,7 +10,12 @@ public partial class ActsEditorView
         ProjectActSections(sheet, _details, _isPosSmr, _roundRows);
 
     private static IReadOnlyList<KsActSheetProjection.SectionDisplay> ProjectActSections(
-        SqlServerActs.ActSheetData sheet, SqlServerActs.ActDetails? details, bool positional, bool roundRows)
+        SqlServerActs.ActSheetData sheet, SqlServerActs.ActDetails? details, bool positional, bool roundRows) =>
+        ProjectActSections(sheet, details, positional, roundRows, out _, default);
+
+    private static IReadOnlyList<KsActSheetProjection.SectionDisplay> ProjectActSections(
+        SqlServerActs.ActSheetData sheet, SqlServerActs.ActDetails? details, bool positional, bool roundRows,
+        out KsActSheetProjection.SectionRows positionsBySystem, CancellationToken token)
     {
         var manual = details is not null && !string.IsNullOrEmpty(details.SectionAmountsJson)
             ? KsActAllocation.Resolve(
@@ -20,7 +25,7 @@ public partial class ActsEditorView
                 details.Smr, details.Transport, positional, details.SmrBySystem,
                 details.SectionAmountsJson, roundRows)
             : null;
-        return KsActSheetProjection.Sections(sheet, manual, positional, roundRows);
+        return KsActSheetProjection.Sections(sheet, manual, positional, roundRows, out positionsBySystem, token);
     }
 
     private static string SectionAmountText(KsActSheetProjection.SectionDisplay section) =>

@@ -15,21 +15,27 @@ internal static class CostViewGroups
 
     internal static List<(TKey Key, List<T> Members)> InFirstSeenOrder<T, TKey>(
         IEnumerable<T> positions, Func<T, TKey> keySelector, CancellationToken token = default)
-        where TKey : notnull
+        where TKey : notnull => FoldInFirstSeenOrder(positions, keySelector,
+            static (key, row) => (Key: key, Members: new List<T> { row }),
+            static (group, row) => group.Members.Add(row), token);
+
+    // Keep only the state the caller uses: raw members for Materials, a running record for Summary.
+    internal static List<TGroup> FoldInFirstSeenOrder<T, TKey, TGroup>(IEnumerable<T> rows, Func<T, TKey> keyOf,
+        Func<TKey, T, TGroup> first, Action<TGroup, T> append, CancellationToken token) where TKey : notnull
     {
-        var byKey = new Dictionary<TKey, List<T>>();
-        var groups = new List<(TKey, List<T>)>();
-        foreach (var position in positions)
+        var indices = new Dictionary<TKey, int>();
+        var groups = new List<TGroup>();
+        foreach (var row in rows)
         {
             token.ThrowIfCancellationRequested();
-            var key = keySelector(position);
-            if (!byKey.TryGetValue(key, out var members))
+            var key = keyOf(row);
+            ref var index = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(indices, key, out var exists);
+            if (exists) append(groups[index], row);
+            else
             {
-                members = new List<T>();
-                byKey.Add(key, members);
-                groups.Add((key, members));
+                index = groups.Count;
+                groups.Add(first(key, row));
             }
-            members.Add(position);
         }
         return groups;
     }

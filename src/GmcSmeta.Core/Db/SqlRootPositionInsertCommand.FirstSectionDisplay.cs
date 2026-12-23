@@ -12,7 +12,8 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     private static bool MatchesFirstCopy(EstimateRow row,int system,CopiedRow input,long? parent) =>
         (input is FirstFormulaCopy f ? parent is null && f.Unchanged : input.GetType()==typeof(CopiedRow) && PlainDisplayRoot(input)) &&
-        !EstimateStatistics.IsWorkName(input.Name) && MatchesDisplayRow(row,input,system,parent);
+        // FlattenClipboardFamilies gives a component zero sale and no purchase/SMR; its name never contributes root money.
+        (parent.HasValue || !EstimateStatistics.IsWorkName(input.Name)) && MatchesDisplayRow(row,input,system,parent);
 
     private static bool FirstDisplayBasis(EstimateDocument d,IReadOnlyDictionary<long,string>? ownFormulas=null) =>
         BatchMoneyBasis(d,ownFormulas) && (d.SmrMode != "systems" || d.Totals.Smr == 0m);

@@ -15,6 +15,8 @@ public sealed class RepeatedTotalsPnrReadbackTests
     [InlineData(SqlTotalsArticle.PnrAmount,true, true)]
     [InlineData(SqlTotalsArticle.TransportAmount,false, true)]
     [InlineData(SqlTotalsArticle.TransportAmount,true, false)]
+    [InlineData(SqlTotalsArticle.SmrAmount,false, false)]
+    [InlineData(SqlTotalsArticle.SmrAmount,true, true)]
     public async Task BothInputsAreAdmittedBeforeAckButOnlyConfirmedPredecessorCanAdvanceAndUndo(SqlTotalsArticle article,bool vatTop,bool restoreOriginal)
     {
         var f = OwnTotalsBothClientReadbackTests.Publish(vatTop,"sum",2);
@@ -33,7 +35,7 @@ public sealed class RepeatedTotalsPnrReadbackTests
         var next = SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,first.Before,article,first.Command,one,
             Guid.NewGuid(),f.Session,restoreOriginal ? Money.FromDouble((double)a.Expected.Value!) : 97.987655m);
         var b = next.Intent.Changes[0];
-        var preview = f.Grid.PreviewLine(article == SqlTotalsArticle.PnrAmount ? "pnr" : "trans","sell",Money.FromDouble((double)b.Desired.Value!));
+        var preview = f.Grid.PreviewLine(article switch { SqlTotalsArticle.PnrAmount => "pnr", SqlTotalsArticle.TransportAmount => "trans", _ => "smr" },"sell",Money.FromDouble((double)b.Desired.Value!));
         var proposed = f.Before.ToArray(); proposed[(int)article] = b.Desired;
         Assert.True(f.Full(proposed).Grid.SameTotals(preview));
         var two = queue.EnqueueScoped(SqlWriteExecutor.Prepare(next.Intent,next),gate.Reserve());
@@ -48,8 +50,8 @@ public sealed class RepeatedTotalsPnrReadbackTests
                 first.Before.Dependencies([article]).Append(oldLink),protocolEpoch:first.Published.ProtocolEpoch);
             Assert.Equal(legacy.RequestFingerprint,next.Intent.RequestFingerprint);
         }
-        string link = article == SqlTotalsArticle.PnrAmount ? "pnr_fifo_previous" : "transport_fifo_previous";
-        Assert.Equal(article == SqlTotalsArticle.TransportAmount,next.Intent.Expectations.Any(x=>x.Target==first.Before.SmrModeTarget && x.Expected.MatchesNative("sum")));
+        string link = article switch { SqlTotalsArticle.PnrAmount => "pnr_fifo_previous", SqlTotalsArticle.TransportAmount => "transport_fifo_previous", _ => "smr_fifo_previous" };
+        Assert.Equal(article != SqlTotalsArticle.PnrAmount,next.Intent.Expectations.Any(x=>x.Target==first.Before.SmrModeTarget && x.Expected.MatchesNative("sum")));
         Assert.Contains(next.Intent.Expectations,x => x.Target.Field==link &&
             x.Expected.MatchesNative(first.Command.Intent.OperationId.ToString("N")+":"+first.Command.Intent.RequestFingerprint));
         hold.Dispose();
@@ -71,6 +73,7 @@ public sealed class RepeatedTotalsPnrReadbackTests
         SqlTotalsArticleOriginal Fresh() { reads++; return f.Capture(final); }
         var result = Assert.IsType<SqlServerCostTotals.OwnedTotals>(batch.ProjectPublication(window,Fresh,basis));
         Assert.Equal(f.Full(final).Document,result.Parent!.Totals);
+        Assert.Equal(f.Full(final).Document.Smr,result.Parent!.Statistics.Smr);
         Assert.True(f.Full(final).Grid.SameTotals(result.Totals));
         Assert.Same(parent.Rows,result.Parent.Rows); Assert.Equal(1,reads);
         Assert.Null(batch.ProjectPublication(window with { HistoryLost=true },Fresh,basis));
@@ -82,7 +85,8 @@ public sealed class RepeatedTotalsPnrReadbackTests
         Assert.Null(batch.ProjectPublication(window,Fresh,basis));
         var undo2 = next.CreateInverse(f.Session,second.Result,Guid.NewGuid());
         var undo1 = first.Command.CreateInverse(f.Session,first.Result,Guid.NewGuid());
-        Assert.False(undo2.RequiresParentSeriesProof); Assert.DoesNotContain(undo2.Intent.Expectations,x=>x.Target.Field==link || x.Target==first.Before.SmrModeTarget);
+        Assert.False(undo2.RequiresParentSeriesProof); Assert.DoesNotContain(undo2.Intent.Expectations,x=>x.Target.Field==link);
+        Assert.Equal(article == SqlTotalsArticle.SmrAmount,undo2.Intent.Expectations.Any(x=>x.Target==first.Before.SmrModeTarget && x.Expected.MatchesNative("sum")));
         Assert.Equal(b.Desired,undo2.Intent.Changes[0].Expected); Assert.Equal(a.Desired,undo2.Intent.Changes[0].Desired);
         Assert.Equal(a.Desired,undo1.Intent.Changes[0].Expected); Assert.Equal(a.Expected,undo1.Intent.Changes[0].Desired);
     }
@@ -94,6 +98,9 @@ public sealed class RepeatedTotalsPnrReadbackTests
     [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.ConfirmedApplied)]
     [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.Rejected)]
     [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(SqlTotalsArticle.SmrAmount,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.SmrAmount,SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlTotalsArticle.SmrAmount,SqlWriteExecutionState.Unconfirmed)]
     public async Task ContinuousEditsUseEveryOwnReceiptAndOneTerminalRead(SqlTotalsArticle article,SqlWriteExecutionState secondState)
     {
         var f = OwnTotalsBothClientReadbackTests.Publish(true,"sum",4);
@@ -109,7 +116,7 @@ public sealed class RepeatedTotalsPnrReadbackTests
         }));
         var commands = new List<SqlTotalsArticleCommand>();
         var pending = new List<Task<ContractCellSaveQueue.Receipt>>();
-        foreach (var value in new[]{45.125875m,81.5m,45.125875m,0m})
+        foreach (decimal? value in new decimal?[]{45.125875m,81.5m,article == SqlTotalsArticle.SmrAmount ? null : 45.125875m,0m})
         {
             var cmd = commands.Count == 0 ? first.Command :
                 SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,first.Before,article,commands[^1],pending[^1],
@@ -159,11 +166,20 @@ public sealed class RepeatedTotalsPnrReadbackTests
         SqlTotalsArticleOriginal Fresh() { reads++; return f.Capture(final); }
         var result = Assert.IsType<SqlServerCostTotals.OwnedTotals>(batch.ProjectPublication(f.Window(events),Fresh,basis));
         Assert.Same(parent.Rows,result.Parent!.Rows); Assert.Equal(f.Full(final).Document,result.Parent.Totals);
+        Assert.Equal(f.Full(final).Document.Smr,result.Parent!.Statistics.Smr);
         Assert.True(f.Full(final).Grid.SameTotals(result.Totals)); Assert.Equal(1,reads);
         Assert.Null(steps[0].PairWith(steps[2]));
         Assert.Null(batch.ProjectPublication(f.Window(events[0],events[2],events[1],events[3]),Fresh,basis));
         Assert.Null(batch.ProjectPublication(f.Window(events[0],events[1],events[3]),Fresh,basis));
         Assert.Equal(1,reads);
+        if (article == SqlTotalsArticle.SmrAmount)
+        {
+            var cleared=final.ToArray(); cleared[(int)article]=SqlWriteValue.From(null);
+            Assert.True(f.Full(cleared).Grid.SameTotals(result.Totals)); // NULL and 0 display identically
+            Assert.Null(batch.ProjectPublication(f.Window(events),() => f.Capture(cleared),basis));
+            Assert.Null(batch.ProjectPublication(f.Window(events),() => f.Capture(final,locked:true),basis));
+            Assert.Null(batch.ProjectPublication(f.Window(events),Fresh,basis with { Document=parent with { SmrMode="pos" } }));
+        }
         for (var i=3;i>=0;i--)
         {
             var undo = commands[i].CreateInverse(f.Session,steps[i].Result,Guid.NewGuid());
@@ -198,6 +214,8 @@ public sealed class RepeatedTotalsPnrReadbackTests
     [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.Unconfirmed)]
     [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.Rejected)]
     [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(SqlTotalsArticle.SmrAmount,SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlTotalsArticle.SmrAmount,SqlWriteExecutionState.Unconfirmed)]
     public async Task FailureOrUnknownStopsFollowingInputBeforeDispatch(SqlTotalsArticle article,SqlWriteExecutionState state)
     {
         var f = OwnTotalsBothClientReadbackTests.Publish(false,"sum",2);
