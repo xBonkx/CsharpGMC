@@ -1,3 +1,4 @@
+using GmcSmeta.App;
 using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -274,7 +275,33 @@ public sealed class MaterialsSaleThenComponentTests
         var salePaint = positions[0] with { Price=7.35m };
         Assert.True(SqlServerCostSummary.MatchesRootSaleSnapshot(sale,positions[0],salePaint));
         Assert.False(SqlServerCostSummary.MatchesRootSaleSnapshot(sale,positions[0],salePaint with { Qty=4 }));
-        var first = SqlServerCostSummary.PreviewMaterialsContract(e,m,[sale.Intent.Changes],default);
+        SharedSaleFrame? frame = null;
+        var first = SqlServerCostSummary.PreviewMaterialsContract(e,m,[sale.Intent.Changes],default,
+            share: image => frame = SharedSaleFrame.Capture(e, image, e.Rows[1], e.Rows[0]));
+        Assert.NotNull(frame);
+        Assert.Equal(36.75m, frame.After.Amount);
+        Assert.Equal(first, frame.Header.Totals);
+        Assert.Equal(frame.SectionBefore.Amount + 10.50m, frame.SectionAfter.Amount);
+        Assert.Same(e.Rows, frame.Header.Rows); // only financial header data is borrowed
+        var token = new PendingCellDisplay().Begin(Money.Format(frame.After.Price));
+        bool current = true;
+        var editable = new EditableEstimateRow(frame.Before);
+        var retire = editable.ShareCostPrice(token, () => current, frame.After);
+        Assert.Equal(token.Text, editable.PreviewPriceText);
+        Assert.Equal(36.75m, editable.DisplayAmount);
+        Assert.Same(frame.Before, editable.Source); Assert.Equal(5.25m, editable.Source.Price);
+        current = false; // refusal, replacement or a different feed floor
+        Assert.Equal(editable.DisplayPriceText, editable.PreviewPriceText);
+        Assert.Equal(frame.Before.Amount, editable.DisplayAmount);
+        retire();
+        Assert.Null(SharedSaleFrame.Capture(e,e, e.Rows[1], e.Rows[0]));
+        Assert.Null(SharedSaleFrame.Capture(e,frame.Header, frame.After, frame.SectionAfter));
+        Assert.Null(SharedSaleFrame.Capture(e,e,e.Rows[1] with { SortKey = 99 },e.Rows[0]));
+        Assert.Null(SharedSaleFrame.Capture(e,e,e.Rows[1],e.Rows[0] with { ParentSystemId = 7 }));
+        var called = false;
+        Assert.Null(SqlServerCostSummary.PreviewMaterialsContract(e, m with { Locked = true }, [sale.Intent.Changes], default,
+            share: _ => called = true));
+        Assert.False(called);
         var joined = SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[child],default,sale);
         var after = rows.Select(r=>r.Id switch { 1=>r with { Price=7.35m },3=>r with { Qty=3.5m },_=>r }).ToArray();
         var canonical = EstimateDeletePreview.Calculate(e,[header,..after],true);

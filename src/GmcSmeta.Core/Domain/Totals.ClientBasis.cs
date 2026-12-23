@@ -122,6 +122,9 @@ public static partial class Totals
             contract.SmrMode == mode && contract.Pnr == pnr && contract.Transport == transport &&
             contract.SmrAmount == smrAmount && contract.SmrPercent == smrPercent;
 
+        internal bool MatchesTerms(TotalsContract actual, TagRules rules) =>
+            actual == contract && roundRows == rules.Has(actual.Form,"round_rows") && vatTop == rules.Has(actual.Form,"vat_top");
+
         internal ClientBasis? TryReprice(string mode, decimal pnr, decimal transport, decimal smrAmount, decimal smrPercent)
         {
             if (contract.SmrMode != mode) return null;

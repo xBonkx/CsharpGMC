@@ -102,7 +102,8 @@ public partial class EstimateView
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
         ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null,
-        ParentTotalsRead? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null);
+        ParentTotalsRead? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null,
+        SqlTotalsArticleOriginal? VerifiedHeaderSeries = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -181,7 +182,29 @@ public partial class EstimateView
                     expenseReadback = new(sparse.Writes, expense, financial, fresh);
                 }
             }
-            if (checkCells && sparse is { Expense: null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
+            SqlTotalsArticleOriginal? verifiedHeader = null;
+            if (checkCells && pending is null && sparse is {HeaderOriginal:{ } headerNativeBase, ParentFifo:{ } headerFifo} &&
+                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlTotalsArticleCommand.FixtureKind) &&
+                checkpoint.Window?.ProvesCellWrites(requiredDisplayed!,headerFifo.Select(p => p.Receipt).ToArray(),
+                    articles:headerFifo.Select(p => SqlTotalsArticlePolicy.TryFind(p.Receipt.Changes[0].Target.Field,out var a) ? a :
+                        throw new InvalidOperationException("Неизвестная статья КП.")).ToArray(),percentHeader:true) == true)
+            {
+                metadata=Workspace.ReadDocumentMetadata(conn,_contractId,ct,tx);
+                if (metadata is { Kind:"kp", Locked:false, IsStage:false, StageRest:false, IsKpArchived:false, BaseContractId:null,CompanyId:null } &&
+                    metadata.Id==_contractId && metadata.ObjectId==headerNativeBase.ObjectId && metadata.Title==sparse.Document.Title &&
+                    metadata.KindTitle==sparse.Document.KindTitle && metadata.KpPhase==sparse.Document.KpPhase)
+                {
+                    try
+                    {
+                        var native=SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,_contractId,"kp",ct);
+                        if (headerNativeBase.ProjectPercentHeader(sparse.Document,headerFifo.Select(p =>
+                            ((SqlTotalsArticleCommand)p.Adapter).Intent.Changes[0]),native) is { } projected)
+                        { document=projected; sparseCells=sparse.Cells; verifiedHeader=native; }
+                    }
+                    catch (SqlWriteDependencyException) { /* Reload changed ownership through the full snapshot below. */ }
+                }
+            }
+            if (checkCells && sparse is { Expense: null, HeaderOriginal:null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
                 checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Journal ?? sparse.Writes.Select(w => w.Receipt).ToArray(),
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
@@ -190,7 +213,8 @@ public partial class EstimateView
                 sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Projection,
                     sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? (native,line) => { literalNative = native; display = line; } : null);
                 if (sparseCells is not null)
-                    document = display is not null ? display.Complete(conn,tx,sparse.Document,ids,ct) : EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
+                    document = display is not null ? display.Complete(conn,tx,sparse.Document,ids,
+                        sparse.Structure!.Identity.Owner,requiredDisplayed!,checkpoint.Window!,ct) : EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
                         .GetAwaiter().GetResult();
                 if (document is null) { sparseCells = null; materialNoteReadback = null; literalNative = null; }
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");
@@ -221,7 +245,7 @@ public partial class EstimateView
                         metadata.Kind == "kp" ? document.Totals : null);
                 }
                 catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
-            SqlTotalsArticleOriginal? articles = expenseReadback?.Original;
+            SqlTotalsArticleOriginal? articles = expenseReadback?.Original ?? verifiedHeader;
             SqlSmrModeOriginal? mode = null;
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
             // Reuse the safe-mode identity only for the existing independent KP
@@ -430,7 +454,7 @@ public partial class EstimateView
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
-                ParentExpenseReadback: expenseReadback,
+                ParentExpenseReadback: expenseReadback, VerifiedHeaderSeries: verifiedHeader,
                 VerifiedBulkGroup: bulkReceipt.Adapter is SqlPurchasePriceKeyCommand bulkGroup && cells is not null &&
                     bulkGroup.MatchesPreparedBulkReadback(identityCells,bulkReceipt.Receipt,cells.Numbers) ? bulkReceipt.Receipt : null,
                 // The exact sparse owned-only window cannot change the confirmed membership.
@@ -1328,7 +1352,7 @@ public partial class EstimateView
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
-                    ? (loaded.ParentExpenseReadback?.Original ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
+                    ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }

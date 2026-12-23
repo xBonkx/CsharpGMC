@@ -556,7 +556,7 @@ public partial class EstimateView
         if (SmrEdit.IsReadOnly) return;
         // The display rounds to three fractional digits. Merely leaving the field
         // must not overwrite a stored percentage with higher precision.
-        if (SmrEdit.Text.Trim() == NumberText.QtyText(_estimate.SmrPercent)) return;
+        if (CurrentHeaderPreview is null && SmrEdit.Text.Trim() == NumberText.QtyText(_estimate.SmrPercent)) return;
         SaveTotalsFieldFromEdit(SmrEdit, "smr_percent", _estimate.SmrPercent, "Процент СМР");
     }
 
@@ -597,7 +597,7 @@ public partial class EstimateView
         // Submit sets its own pending flag before calling the admission guard.
         return new(original, article, () => !_detached && IsLoaded && IsVisible && IsEnabled &&
             TotalsFooterPanel.IsVisible && _visibleEstimateMode == "estimate" &&
-            !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
+            !_serverConflict && (!_saveAwaitingReadback || CurrentHeaderPreview is not null) && _saveError is null && !_refreshing &&
             visit == _scopedEstimateVisit && nonce == _scopedReadNonce && session == _scopedSession &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
             cursor is { IsPartial: false } && ReferenceEquals(original, _scopedArticleOriginal) &&
@@ -606,6 +606,62 @@ public partial class EstimateView
             original.ContractId == _contractId && _publishedEstimateRevision == _serverRevision &&
             ReferenceEquals(box, field is "smr_amount" or "smr_percent" ? SmrEdit :
                 field == "transport_amount" ? TransportEdit : PnrEdit) && box.IsVisible && !box.IsReadOnly);
+    }
+
+    private bool EditingPendingPercentHeader => _scopedCellBurst is { HeaderOriginal:not null } &&
+        TotalsFooterPanel.IsVisible && (SmrEdit.IsKeyboardFocusWithin || TransportEdit.IsKeyboardFocusWithin || PnrEdit.IsKeyboardFocusWithin);
+
+    private EstimateDocument? CurrentHeaderPreview =>
+        _scopedCellBurst is { HeaderOriginal:not null, HeaderPreview:{ } projected } burst &&
+        ScopedCellBurstCurrent(burst,"estimate") ? projected : null;
+
+    // These are the three independent, typed КП footer boxes; the ruble SMR row
+    // on Итоги never becomes a percentage editor. Other cells keep their own gates.
+    private bool EnqueuePercentHeader(HeaderTotalsInput header, string field, decimal? amount, string input, string caption)
+    {
+        if (!OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || !header.Current() ||
+            _estimate is not { SmrMode:"percent" } doc || _scopedCursor is not { IsPartial:false } floor ||
+            _scopedReadNonce is not { } nonce || _scopedCells is null ||
+            !ScopedArticleAvailable(header.Original,header.Article) || !PreparedGroupMoneyReady) return false;
+        var active = _scopedCellBurst;
+        if (active is null ? !ScopedEstimateReady(doc) : !ReferenceEquals(active.HeaderOriginal,header.Original) ||
+            !ScopedCellBurstCurrent(active,"estimate") || active.Accepted.Count >= SqlWriteQueueMode.MaxPendingCommands ||
+            !active.Accepted.All(PendingOrConfirmedPrice)) return false;
+        var visit = _scopedEstimateVisit;
+        var burst = active ?? new ScopedCellBurst(doc,floor,nonce,_sqlConnectionString,null)
+            { HeaderOriginal=header.Original, CostTabOwner=() => visit==_scopedEstimateVisit && TotalsFooterPanel.IsVisible &&
+                ReferenceEquals(header.Original,_scopedArticleOriginal) };
+        var previous=burst.Accepted.LastOrDefault(i => i.Field==field);
+        var command=PrepareFifoArticle(nonce,header.Original,header.Article,field,amount,previous);
+        var change=command.Intent.Changes.Single();
+        if (change.Expected.Equals(change.Desired)) return true;
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,floor.ProtocolEpoch) ||
+            header.Original.ProjectPercentHeader(doc,burst.Accepted.Select(i => i.Command.Intent.Changes[0]).Append(change)) is not { } next)
+            return false;
+        return EnqueueScopedBurstInput(burst,doc.ContractId,field,input,caption,prepared,() =>
+        {
+            burst.HeaderPreview=next;
+            PublishEstimateMoney(next,preserveEditor:true);
+            SmrHintText.Text=$"= {N2(next.Totals.Smr)} ₽";
+            SmrEdit.ToolTip=$"Процент от материалов (Enter — сохранить): {NumberText.QtyText(next.SmrPercent)}% = {N2(next.Totals.Smr)} ₽";
+            return outcome =>
+            {
+                if (outcome == PendingCellOutcome.Confirmed || burst.HeaderPreview is null ||
+                    !ReferenceEquals(_scopedCellBurst,burst) || !ReferenceEquals(_estimate,doc) ||
+                    !ReferenceEquals(_scopedCursor,floor) || _detached) return;
+                burst.HeaderPreview=null;
+                if (_visibleEstimateMode=="estimate")
+                {
+                    PublishEstimateMoney(doc,preserveEditor:true);
+                    SetSmrControls(doc);
+                    // A previous member may have committed; do not present its old
+                    // or hypothetical new total as authoritative while recovering.
+                    if (outcome == PendingCellOutcome.Uncertain || burst.Accepted.Any(i => i.ConfirmedReceipt is not null))
+                        PublishCellMoneyWaiting();
+                }
+            };
+        });
     }
 
     private bool IsVisibleHeaderTotalsHistory(SqlWritePreparedCommand command) =>
@@ -645,6 +701,9 @@ public partial class EstimateView
     private async void SaveTotalsFieldFromEdit(TextBox box, string field, decimal? current, string caption)
     {
         if (_estimate is not { } snapshot || snapshot.Locked || box.IsReadOnly) return;
+        if (CurrentHeaderPreview is { } preview)
+            current = field switch { "smr_percent" => preview.SmrPercent, "transport_amount" => preview.Totals.Transport,
+                "pnr_amount" => preview.Totals.Pnr, _ => current };
         var displayedRevision = _publishedEstimateRevision;
         var text = box.Text.Trim();
         decimal? value;
@@ -671,6 +730,15 @@ public partial class EstimateView
             if (header is null)
             {
                 await ApplyScopedArticleAsync(_scopedArticleOriginal, field, value, caption, box.Text);
+                return;
+            }
+            try
+            {
+                if (EnqueuePercentHeader(header,field,value,box.Text,caption)) return;
+            }
+            catch (Exception ex) when (ex is SqlWriteDependencyException or ArgumentException or OverflowException)
+            {
+                SetStatus(caption + ": " + ex.Message,true);
                 return;
             }
             _headerTotalsInput = header;

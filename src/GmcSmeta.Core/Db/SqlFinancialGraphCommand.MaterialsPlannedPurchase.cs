@@ -10,14 +10,44 @@ internal sealed partial class SqlFinancialGraphCommand
     // The full financial graph knows the native price and its owner, but not
     // whether that price is obscured by a current invoice. The exact operand
     // comes from the same Materials Snapshot, never from display text.
-    internal static bool SupportsMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph, SqlMaterialMarkupOriginal row)
+    internal static bool MaterialsPlanOwner(SqlSectionIdentity owner) =>
+        owner is { Kind: "kp", CompanyId: > 0, AgreementId: null, BaseContractId: null,
+            StageOf: null, AnnexNumber: "", Locked: false, Schema32Fixture: true };
+
+    internal static bool SupportsMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph, SqlMaterialMarkupOriginal row) =>
+        SupportsMaterialsPlannedPurchase(graph, row, null);
+
+    // Construction and use are scoped to this immutable graph. A caller cannot
+    // supply a foreign/empty link set to bypass the scalar command's predicate.
+    internal static Func<SqlMaterialMarkupOriginal, bool> SummaryPlanSelection(SqlFinancialGraphOriginal graph,
+        int count, CancellationToken token)
+    {
+        if (count < 2) return row => SupportsMaterialsPlannedPurchase(graph, row);
+        HashSet<long>? linked = null;
+        bool Linked(long position)
+        {
+            if (linked is null)
+            {
+                linked = [];
+                foreach (var cell in graph.Graph.Cells)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (cell.Key.Entity == SqlWriteEntity.Position && cell.Key.Field is "parent_id" or "stage_src" &&
+                        cell.Value.Value is long id) linked.Add(id); // exact MatchesNative(long), not a conversion
+                }
+            }
+            return linked.Contains(position);
+        }
+        return row => { token.ThrowIfCancellationRequested(); return SupportsMaterialsPlannedPurchase(graph, row, Linked); };
+    }
+
+    private static bool SupportsMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph, SqlMaterialMarkupOriginal row,
+        Func<long,bool>? linked)
     {
         var owner = graph.Identity;
         var plan = row.Plan;
         var id = plan.PositionId;
-        if (owner is not { Kind: "kp", CompanyId: > 0, AgreementId: null, BaseContractId: null,
-            StageOf: null, AnnexNumber: "", Locked: false, Schema32Fixture: true } ||
-            graph.Graph.OwnerId != owner.ContractId || row.ProcurementId is <= 0 || row.Fact.Value is not null ||
+        if (!MaterialsPlanOwner(owner) || graph.Graph.OwnerId != owner.ContractId || row.ProcurementId is <= 0 || row.Fact.Value is not null ||
             plan.Field != SqlPositionNumericField.PurchasePrice || plan.Price.Value is double raw && !double.IsFinite(raw) ||
             plan.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false } ||
             !SqlPlainPositionRead.SameIdentity(row.Sale.Identity, plan.Identity) ||
@@ -31,8 +61,8 @@ internal sealed partial class SqlFinancialGraphCommand
         return Match("parent_id",null) && Match("stage_src",null) && Match("out_of_kp",false) &&
             Match("system_id",plan.Identity.SystemId) && Match("name",plan.Identity.Name.Value) &&
             Match("unit",plan.Identity.Unit.Value) && Match("formulas",plan.Formulas.Value) &&
-            !graph.Graph.Cells.Any(cell => cell.Key.Entity == SqlWriteEntity.Position &&
-                cell.Key.Field is "parent_id" or "stage_src" && cell.Value.MatchesNative(id));
+            !(linked?.Invoke(id) ?? graph.Graph.Cells.Any(cell => cell.Key.Entity == SqlWriteEntity.Position &&
+                cell.Key.Field is "parent_id" or "stage_src" && cell.Value.MatchesNative(id)));
     }
 
     internal static SqlFinancialGraphCommand CreateMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph,

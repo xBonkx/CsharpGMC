@@ -223,9 +223,9 @@ public partial class EstimateView
         finally { _cellMoneyWorkerRunning = false; }
     }
 
-    private void PublishCellMoneyTotals(EstimateDocument result)
+    private void PublishCellMoneyTotals(EstimateDocument result, bool preserveEditor = false)
     {
-        PublishEstimateMoney(result);
+        PublishEstimateMoney(result, preserveEditor);
         SourceCheckChip.Visibility = Visibility.Collapsed;
         SmrHintText.Text = result.SmrMode == "percent"
             ? $"= {N2(result.Totals.Smr)} ₽ · предварительно"

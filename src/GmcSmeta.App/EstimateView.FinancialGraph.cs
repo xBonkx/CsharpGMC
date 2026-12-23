@@ -20,7 +20,7 @@ public partial class EstimateView
     // separate read did; the table of that batch does not depend on it.
     private static ScopedFinancialBasis? ReadScopedFinancialBasis(SqlConnection connection, SqlTransaction transaction,
         string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token, bool allowNumberedMainPrice = false, bool estimateCells = false,
-        SqlMaterialsSnapshotRead.Result? shared = null)
+        SqlMaterialsSnapshotRead.Result? shared = null, SqlMaterialMarkupOriginal.SummarySelection? summaryPlans = null)
     {
         if (cursor.IsPartial || !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
         token.ThrowIfCancellationRequested();
@@ -28,7 +28,7 @@ public partial class EstimateView
         {
             var original = shared is { } read
                 ? read.Graph is { } graph ? SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, graph: graph) : null
-                : SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, allowNumberedMainPrice, estimateCells);
+                : SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, allowNumberedMainPrice, estimateCells, summaryPlans: summaryPlans, token: token);
             token.ThrowIfCancellationRequested();
             if (original is null) return null;
             if (original.Identity.ProtocolEpoch != cursor.ProtocolEpoch)

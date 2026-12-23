@@ -126,6 +126,47 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         Assert.Null(captured.WithTotals(before with { ContractId = _contract + 1 },[_otherSystemRow],actual.Totals,rules));
     }
 
+    [Theory]
+    [InlineData(SqlPositionFeedFields.SalePrice)]
+    [InlineData(SqlPositionFeedFields.Quantity)]
+    public void SecondOwnedLiteralUsesCanonicalDeltaWithoutReadingPositionsAgain(SqlPositionFeedFields changed)
+    {
+        Database.Exec(_conn,"ALTER TABLE contracts ADD COLUMN discount_percent REAL NOT NULL DEFAULT 0");
+        Database.Exec(_conn,$"UPDATE contracts SET smr_mode='pos',smr_percent=9 WHERE id={_contract}");
+        Database.Exec(_conn,$"UPDATE positions SET work_price=0.25 WHERE id={_top}");
+        var epoch = Guid.NewGuid();
+        SqlWriteFeedCursor At(int version) => new(epoch,version,1,7);
+        var owner = new SqlSectionIdentity(_contract,3,epoch,"tst","kp",null,null,null,"",null,null,null,false,true);
+        EstimateReader.LiteralDisplayRow Capture(SqlPositionFeedFields mask)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT NULL,p.system_id,3,p.name,p.unit,p.catalog_item_id,p.note,'КП','Раздел','tst',0" +
+                SqlPlainPositionRead.LiteralDisplayExtra +
+                $" FROM positions p CROSS JOIN (SELECT {(int)mask} AS mask) requested WHERE p.id={_top}";
+            using var r=cmd.ExecuteReader(); Assert.True(r.Read());
+            return new(r,_contract,_top);
+        }
+        var original=EstimateReader.Load(_conn,_contract);
+        Database.Exec(_conn,$"UPDATE positions SET price=102.025 WHERE id={_top}");
+        var first=Assert.IsType<EstimateDocument>(Capture(SqlPositionFeedFields.SalePrice)
+            .CompleteTotals(_conn,null,original,owner,At(1),At(2),default));
+        AssertDocumentsEqual(EstimateReader.Load(_conn,_contract),first);
+
+        var field=changed==SqlPositionFeedFields.SalePrice ? "price" : "qty";
+        Database.Exec(_conn,$"UPDATE positions SET {field}=2.125 WHERE id={_top}");
+        var expected=EstimateReader.Load(_conn,_contract);
+        var terminal=Capture(changed);
+        // Any whole numeric requery now fails. Rules/contract still come from SQL;
+        // selected terminal row is the already captured native postimage.
+        Database.Exec(_conn,"ALTER TABLE positions RENAME TO offline_positions");
+        AssertDocumentsEqual(expected,Assert.IsType<EstimateDocument>(
+            terminal.CompleteTotals(_conn,null,first,owner,At(2),At(3),default)));
+        Assert.Throws<SqliteException>(() => terminal.CompleteTotals(_conn,null,first,owner,At(3),At(4),default));
+        Assert.Null(terminal.CompleteTotals(_conn,null,first,owner with {ObjectId=4},At(2),At(3),default));
+        Database.Exec(_conn,$"UPDATE contracts SET discount_percent=7 WHERE id={_contract}");
+        Assert.Null(terminal.CompleteTotals(_conn,null,first,owner,At(2),At(3),default));
+    }
+
     [Fact]
     public void SinglePriceRefreshUpdatesNestedAmountsAndPreservesUnrelatedRows()
     {

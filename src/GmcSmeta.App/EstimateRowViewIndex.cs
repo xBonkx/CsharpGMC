@@ -332,3 +332,22 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     public string SectionName(int systemId, string fallback) =>
         FindSection(systemId)?.Name ?? fallback;
 }
+
+// A transient header/line/section display frame, not another editor snapshot.
+// The reader assigns each row its document ordinal (SortKey). Verify the actual
+// rows at both ordinals rather than scanning the estimate again to extract them.
+internal sealed record SharedSaleFrame(EstimateDocument Basis, EstimateDocument Header, EstimateRow Before,
+    EstimateRow After, EstimateRow SectionBefore, EstimateRow SectionAfter)
+{
+    internal static SharedSaleFrame? Capture(EstimateDocument basis, EstimateDocument image, EstimateRow row, EstimateRow section)
+    {
+        if (basis.ContractId != image.ContractId || basis.Rows.Count != image.Rows.Count || row.IsSystem || row.IsSub ||
+            row.ParentPositionId is not null || row.OutOfKp || row.IsAreaSummary || !section.IsSystem || section.ParentSystemId is not null ||
+            section.SystemId != row.SystemId || (uint)row.SortKey >= basis.Rows.Count || (uint)section.SortKey >= basis.Rows.Count ||
+            basis.Rows[row.SortKey] != row || basis.Rows[section.SortKey] != section) return null;
+        var after = image.Rows[row.SortKey]; var nextSection = image.Rows[section.SortKey];
+        if (after.Price == row.Price || after != (row with { Price = after.Price, Amount = after.Amount }) ||
+            nextSection != (section with { Amount = nextSection.Amount })) return null;
+        return new(basis, basis with { Totals = image.Totals, Statistics = image.Statistics }, row, after, section, nextSection);
+    }
+}

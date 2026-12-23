@@ -15,17 +15,35 @@ public sealed class ScopedEstimateTabDraftSourceTests
     public void SharedPurchaseAcquiresOwnerBeforeSwitchAndRetiresWithoutAnotherWriteOrRecalculation()
     {
         var nav = Read("EstimateView.xaml.cs").Split("private void ApplyEstimateMode(string mode)")[1];
-        Assert.Contains("ShareCostPurchaseWithEstimate(accepted)", nav.Split("CancelInactiveCostReads(mode);")[0]);
-        var share = Read("EstimateView.PricePreview.cs").Split("private void ShareCostPurchaseWithEstimate(")[1]
+        Assert.Contains("ShareCostPriceWithEstimate(accepted)", nav.Split("CancelInactiveCostReads(mode);")[0]);
+        var share = Read("EstimateView.PricePreview.cs").Split("private void ShareCostPriceWithEstimate(")[1]
             .Split("private Action? _clearPreparedGroupPricePreview")[0];
         foreach (var guard in new[] { "CostPricePaintCurrent(", "LiteralRootPrice(item.Command)", "basis.Value.Equals(change.Expected)",
             "CurrentMaterialMoneyPair(", "ReferenceEquals(draft.RootWriter, item.Command)", "ReferenceEquals(token, s.DisplayedPurchase)",
-            "PendingOrConfirmedPrice(item)", "SameFloor(sourceCursor)", "target.SharePurchase(token, Current)" })
+            "PendingOrConfirmedPrice(item)", "SameFloor(sourceCursor)", "target.ShareCostPrice(token, Current, frame?.After)" })
             Assert.Contains(guard, share);
         foreach (var prohibited in new[] { "Enqueue", "BeginNumericPreview", "LoadMaterialsAsync", "SetDocument(", "ComposeSummaryPriceInputs" })
             Assert.DoesNotContain(prohibited, share);
-        Assert.Contains("_acceptedCellTab?.RetireSharedPurchase();",
+        Assert.Contains("_acceptedCellTab?.RetireSharedPrice();",
             Read("EstimateView.ScopedCells.cs").Split("private void InvalidateScopedBurstMoney(")[1].Split("InvalidateMaterialsComponentBurstMoney(burst);")[0]);
+    }
+
+    [Fact]
+    public void SharedSaleReusesTheInFlightMaterialsCalculationAndPublishesOnlyItsCurrentFrame()
+    {
+        var materials = Read("EstimateView.Materials.Aggregates.cs");
+        Assert.Contains("SharedSaleFrame.Capture(estimate!, image, row, section)", materials);
+        Assert.Contains("request.IsCurrent && SameContractBasis() && AllPending()", materials);
+        Assert.Contains("finally { ready?.TrySetResult(null); }", materials);
+        var share = Read("EstimateView.PricePreview.cs").Split("private void ShareCostPriceWithEstimate(")[1]
+            .Split("private Action? _clearPreparedGroupPricePreview")[0];
+        Assert.Contains("var image = await calculation;", share);
+        Assert.Contains("if (!left && Current() && SharedSaleLayout && PreparedGroupMoneyReady", share);
+        Assert.Contains("frame.Before != target.Source", share);
+        Assert.Contains("section?.Source != frame.SectionBefore", share);
+        Assert.Contains("PublishCellMoneyTotals(frame.Header, preserveEditor: true)", share);
+        Assert.DoesNotContain("Task.Run", share);
+        Assert.DoesNotContain("EstimateEditPreview.TryCreate", share);
     }
 
     [Fact]

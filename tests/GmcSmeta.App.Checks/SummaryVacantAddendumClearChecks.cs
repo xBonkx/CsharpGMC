@@ -86,5 +86,30 @@ internal static class SummaryVacantAddendumClearChecks
         if (!NativeRows(null) || NativeRows(70L) || !undo.RequiresSummaryClearFactProof ||
             !undo.IsSummaryAddendumPlanClear || !SqlLinkedFinancialGraph.Same(basis.Graph, undo.ExpectedGraph))
             throw new Exception("New procurement failed to revoke the clear or own Undo lost the exact graph.");
+
+        // Ctrl-select two ordinary positions while a third row of the same (unfiltered)
+        // system stays visible. Its procurement is a guard, not a target or an Undo write.
+        Row(4, system);
+        var untouched = first with { Id = 4, Name = "Кран 4", NativeProcurementId = 70 };
+        var expanded = data with { Rows = [first, second, other, untouched] };
+        foreach (var owner in new[] { identity, identity with { Kind = "main", AnnexNumber = "3", BaseContractId = null, BaseNumber = null } })
+        {
+            var graph = basis with { Identity = owner, Graph = new(contract, cells) };
+            var members = EstimateView.LinkedSummaryPlanMembers(graph, system, expanded.Rows, targets, unfilteredHeading: false);
+            if (members is not { Length: 3 } ||
+                EstimateView.LinkedSummaryPlanMembers(graph, system, expanded.Rows, [Target(first), Target(other)], false) is not null ||
+                EstimateView.LinkedSummaryPlanMembers(graph, system, [first, second, untouched with { FactPrice = 0m }], targets, false) is not null)
+                throw new Exception("The selection used incomplete, mixed-system or invoice evidence.");
+            var batch = SqlFinancialGraphCommand.CreateSummaryPlanClear(graph, targets, Guid.NewGuid(), session, system, members);
+            var intent = SqlWriteExecutor.Prepare(batch.Intent, batch).Intent;
+            var expected = new SqlWriteExpectation(new(SqlWriteEntity.Procurement, 70, "cost_price"), SqlWriteValue.From(null));
+            var changed = intent.Changes.Where(c => c.Target.Field == "purchase_price").Select(c => c.Target.Id).Order();
+            var own = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+            var inverse = batch.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, own), Guid.NewGuid());
+            if (!changed.SequenceEqual(new long[] {1, 2}) || !intent.Expectations.Contains(expected) ||
+                !inverse.Intent.Expectations.Contains(expected) || !SqlLinkedFinancialGraph.Same(graph.Graph, inverse.ExpectedGraph) ||
+                intent.Changes.Concat(inverse.Intent.Changes).Any(c => c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is not (1 or 2)))
+                throw new Exception("Explicit multi-selection wrote or restored an unselected position.");
+        }
     }
 }

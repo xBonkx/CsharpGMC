@@ -21,14 +21,14 @@ public static partial class SqlServerCostSummary
     internal static ContractTotals? PreviewMaterialsContract(EstimateDocument estimate, CostMaterialsData materials,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token,
         (int Child, int Parent)? directComponent = null, SqlWritePreparedCommand? rootWriter = null,
-        IReadOnlyList<SqlWritePreparedCommand>? fifo = null)
+        IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null)
     {
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport) return null;
         return directComponent is { } pair
             ? PreviewMaterialsComponentFamily(estimate, materials,
                 operations.Select(op => new MaterialsComponentInput(pair.Child, pair.Parent, op)), token)
-            : PreviewContractInputs(estimate, operations, token, materials, rootWriter, fifo: fifo);
+            : PreviewContractInputs(estimate, operations, token, materials, rootWriter, fifo: fifo, share: share);
     }
 
     internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes,
@@ -381,7 +381,7 @@ public static partial class SqlServerCostSummary
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null,
-        SqlWritePreparedCommand? rootWriter = null, CostSummaryData? summary = null, IReadOnlyList<SqlWritePreparedCommand>? fifo = null)
+        SqlWritePreparedCommand? rootWriter = null, CostSummaryData? summary = null, IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null)
     {
         if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId ||
             estimate.Locked || estimate.MoneyFromStages) return null;
@@ -511,7 +511,9 @@ public static partial class SqlServerCostSummary
             if (originals.Remove((row.Id, "qty"), out var qty) && (row.Qty != qty || !Ordinary(row)) ||
                 originals.Remove((row.Id, "price"), out var price) && (row.Price != price || !Ordinary(row))) return null;
         }
-        return originals.Count == 0 && plans.Count == 0 ? EstimateEditPreview.TryCreate(estimate, [], edits, token: token)?.Totals : null;
+        if (originals.Count != 0 || plans.Count != 0 || EstimateEditPreview.TryCreate(estimate, [], edits, token: token) is not {} image) return null;
+        share?.Invoke(image); // this validated calculation can also paint the warm КП; never a publication/receipt
+        return image.Totals;
 
         static bool Ordinary(EstimateRow row) => !row.IsSub && row.ParentPositionId is null && !row.IsAreaSummary && !row.OutOfKp;
     }

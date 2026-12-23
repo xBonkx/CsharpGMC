@@ -42,14 +42,15 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     }
     // `graph` was already captured in the caller's Snapshot batch (SqlMaterialsSnapshotRead);
     // only the exact identity and the independent quantities are read here.
-    internal static SqlFinancialGraphOriginal Capture(SqlConnection conn, SqlTransaction tx, long owner, string nonce, bool allowNumberedMainPrice=false, bool estimateCells=false, SqlLinkedFinancialGraph.Snapshot? graph=null)
+    internal static SqlFinancialGraphOriginal Capture(SqlConnection conn, SqlTransaction tx, long owner, string nonce, bool allowNumberedMainPrice=false, bool estimateCells=false, SqlLinkedFinancialGraph.Snapshot? graph=null,
+        SqlMaterialMarkupOriginal.SummarySelection? summaryPlans=null, CancellationToken token=default)
     {
         if(tx.IsolationLevel!=System.Data.IsolationLevel.Snapshot) throw new SqlWriteDependencyException("Финансовый оригинал требует Snapshot отображения.");
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Fixture nonce required.");
         var identity=estimateCells ? ReadEstimateCellIdentity(conn,tx,owner) : ReadIdentity(conn,tx,owner,allowNumberedMainPrice);
         graph ??= SqlLinkedFinancialGraph.Read(conn,tx,owner);
         return new(nonce,identity,graph)
-        { EstimateCells=estimateCells, IndependentCompanyQuantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,identity) };
+        { EstimateCells=estimateCells, IndependentCompanyQuantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,identity,summaryPlans,token) };
     }
 }
 

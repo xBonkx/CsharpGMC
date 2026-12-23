@@ -79,6 +79,59 @@ public sealed class SqlMaterialsPlannedPurchaseTests
     }
 
     [Theory]
+    [InlineData("stage_src", 3L, false)]
+    [InlineData("parent_id", 3L, false)]
+    [InlineData("system_id", 3L, true)]
+    [InlineData("parent_id", 3, true)] // int and long are distinct SQL original values
+    [InlineData("parent_id", null, true)]
+    public void SummaryBatchMatchesIndependentRowAndDoesNotBorrowOtherGraph(string field, object? value, bool allowed)
+    {
+        var (original,row) = Original(null, null, Math.BitIncrement(2d));
+        var cells = original.Graph.Cells.ToDictionary();
+        cells[new(SqlWriteEntity.Position,4,field)] = SqlWriteValue.From(value);
+        var graph = original with { Graph = new(1, cells) };
+        var first = SqlFinancialGraphCommand.SummaryPlanSelection(original, 10000, default);
+        var second = SqlFinancialGraphCommand.SummaryPlanSelection(graph, 10000, default);
+        Assert.True(first(row)); Assert.Equal(allowed, second(row));
+        Assert.Equal(SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(graph,row), second(row));
+        Assert.True(first(row)); // both closures are tied to their own immutable graph
+        Assert.False(second(row with { Fact = SqlWriteValue.From(0d) }));
+        Assert.Throws<OperationCanceledException>(() =>
+            SqlFinancialGraphCommand.SummaryPlanSelection(graph, 2, new CancellationToken(true))(row));
+    }
+
+    [Fact]
+    public void MissingDifferentOrUnexpectedProcurementOriginalReturnsToWholeKeyedRead()
+    {
+        var row = Original(null, null, Math.BitIncrement(2d)).Row;
+        var raw = new Dictionary<long,SqlMaterialMarkupOriginal> { [3] = row };
+        Assert.Same(row, Assert.Single(SqlMaterialMarkupOriginal.OrderComplete([3], raw)!));
+        Assert.Null(SqlMaterialMarkupOriginal.OrderComplete([3,5], raw));
+        Assert.Null(SqlMaterialMarkupOriginal.OrderComplete([9], raw));
+        raw[5] = row;
+        Assert.Null(SqlMaterialMarkupOriginal.OrderComplete([3,5], raw)); // no pairing by ordinal alone
+        raw.Remove(5); raw[3] = row with { ProcurementId = 73L };
+        Assert.Null(SqlMaterialMarkupOriginal.OrderComplete([3], raw));
+        raw[3] = row with { Fact = SqlWriteValue.From(0d) };
+        Assert.Null(SqlMaterialMarkupOriginal.OrderComplete([3], raw));
+    }
+
+    [Fact]
+    public void CompanySnapshotExtendsOnlySelectAndKeepsTheEntireAbsencePredicate()
+    {
+        var direct = SqlFinancialGraphCommand.DirectCompanyQuantitySql(false);
+        var combined = SqlFinancialGraphCommand.DirectCompanyQuantitySql(false, summaryOperands: true);
+        const string from = " FROM dbo.positions";
+        Assert.Equal(direct[direct.IndexOf(from,StringComparison.Ordinal)..],
+            combined[combined.IndexOf(from,StringComparison.Ordinal)..]);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)", combined);
+        Assert.Contains("@epoch," + SqlMaterialMarkupOriginal.OperandFields +
+            "CAST(NULL AS bigint),CAST(NULL AS float),p.id,p.extra_json", combined);
+        Assert.Throws<ArgumentException>(() =>
+            SqlFinancialGraphCommand.DirectCompanyQuantitySql(true, summaryOperands:true));
+    }
+
+    [Theory]
     [InlineData(0d)]
     [InlineData(7d)]
     public void InvoiceEvenRealZeroForbidsEditingHiddenPlan(double fact)

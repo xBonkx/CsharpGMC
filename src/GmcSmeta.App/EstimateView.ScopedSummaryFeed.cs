@@ -122,7 +122,15 @@ public partial class EstimateView
         if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
-        var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token);
+        var planCandidates = !locked && document.Kind == "kp" && !cursor.IsPartial &&
+            enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
+            ? summary.Rows.Where(row => !row.Fact && !row.Kids &&
+                numbers?.Numbers.ContainsKey((row.Id, "purchase_price")) != true)
+                .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray() : [];
+        var sharedPlans = !checkpoint.HistoryLost && planCandidates.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
+            planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null)
+            ? new SqlMaterialMarkupOriginal.SummarySelection(tx, contract, planCandidates.Select(row => row.Id).ToArray()) : null;
+        var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
         // Only clear-price menus consume this stronger same-Snapshot proof.
         if (financial is { } candidate)
         {
@@ -148,7 +156,7 @@ public partial class EstimateView
         {
             Financial = financial,
             NumberedPlan = numberedPlan,
-            Plans = ReadScopedSummaryPlans(conn, tx, summary, financial, numbers, token)
+            Plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, token)
         };
     }
 
@@ -200,27 +208,26 @@ public partial class EstimateView
     };
 
     private static IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? ReadScopedSummaryPlans(
-        SqlConnection conn, SqlTransaction tx, CostSummaryData data, ScopedFinancialBasis? financial,
-        ScopedCells? numbers, CancellationToken token)
+        SqlConnection conn, SqlTransaction tx, CostSummaryRow[] candidates, ScopedFinancialBasis? financial,
+        SqlMaterialMarkupOriginal.SummarySelection? shared, CancellationToken token)
     {
-        if (financial is not { Original.Identity: { Kind: "kp", Locked: false, StageOf: null } owner })
+        if (financial is not { Original.Identity: { } owner } || !SqlFinancialGraphCommand.MaterialsPlanOwner(owner))
             return null;
-        var candidates = data.Rows.Where(row => !row.Fact && !row.Kids &&
-                numbers?.Numbers.ContainsKey((row.Id, "purchase_price")) != true)
-            .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
         if (candidates.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions) return null;
         token.ThrowIfCancellationRequested();
         try
         {
-            var rows = SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId,
+            var rows = (shared?.Matches(tx, owner.ContractId) == true ? shared.Complete : null) ??
+                SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId,
                 candidates.Select(row => row.Id).ToArray(), snapshotRead: true);
             token.ThrowIfCancellationRequested();
+            var supports = SqlFinancialGraphCommand.SummaryPlanSelection(financial.Original, candidates.Length, token);
             return rows.Zip(candidates)
                 .Where(pair => pair.First.Plan.ProtocolEpoch == owner.ProtocolEpoch && pair.First.Fact.Value is null &&
                     pair.First.Plan.Identity.SystemId == pair.Second.SystemId &&
                     SummaryPlanDisplay(pair.First.Plan.Price) == pair.Second.Plan &&
                     pair.Second.Plan == pair.Second.UCost &&
-                    SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(financial.Original, pair.First))
+                    supports(pair.First))
                 .ToDictionary(pair => pair.First.PositionId, pair => pair.First);
         }
         catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException or InvalidDataException)

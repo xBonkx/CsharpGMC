@@ -93,6 +93,8 @@ public partial class EstimateView
     {
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? CostTabOwner { get; init; }
+        internal SqlTotalsArticleOriginal? HeaderOriginal { get; init; }
+        internal EstimateDocument? HeaderPreview { get; set; }
         internal ScopedCells? ParentTotalsCells { get; init; }
         internal SqlServerCostTotals.OwnedTotals? TotalsBasis { get; set; }
         internal SqlServerCostTotals.OwnExpense? TotalsEvidence { get; set; }
@@ -120,7 +122,7 @@ public partial class EstimateView
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
         SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
-        ScalarStructure? Structure = null);
+        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -191,6 +193,16 @@ public partial class EstimateView
                     ReferenceEquals(last.Adapter,kv.Value.Adapter) && ReferenceEquals(last.Receipt,kv.Value.Receipt)) &&
                 expense.CanRetainParent(document, cursor, burst.Nonce, fifo))
                 return new(document, cells, latest, Expense: expense, ParentFifo: fifo);
+        }
+        if (burst.HeaderOriginal is { } original && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+            original.ObjectId == _objectId && ReferenceEquals(original,_scopedArticleOriginal))
+        {
+            var fifo = burst.Accepted.Select(i => (i.Command.Adapter, Receipt:i.ConfirmedReceipt!)).ToArray();
+            if (fifo.Length != 0 && burst.Accepted.All(i => i.Command.Adapter is SqlTotalsArticleCommand c &&
+                i.Completion.IsCompletedSuccessfully && i.ConfirmedReceipt is not null &&
+                ReferenceEquals(c.DirectResult(i.Completion.Result,_scopedSession)?.Receipt,i.ConfirmedReceipt)) &&
+                fifo.GroupBy(i => i.Receipt.Changes[0].Target).Select(g => g.Last()).ToHashSet().SetEquals(latest))
+                return new(document,cells,latest,ParentFifo:fifo,HeaderOriginal:original);
         }
         if (latest.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);
@@ -643,7 +655,7 @@ public partial class EstimateView
             else accepted.PricePreview = beginPreview();
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
-        if (QuietTotalsPreview) SyncTotalsEditAvailability();
+        if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();
         else SetStatus("Сохранение ячеек…", false);
         return true;
     }
@@ -654,7 +666,7 @@ public partial class EstimateView
 
     private void InvalidateScopedBurstMoney(ScopedCellBurst burst)
     {
-        _acceptedCellTab?.RetireSharedPurchase();
+        _acceptedCellTab?.RetireSharedPrice();
         InvalidateMaterialsComponentBurstMoney(burst);
         if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedGroupPricePreview?.Invoke();
         if ((burst.CostTabOwner is null || burst.HasCrossTabSale) && ReferenceEquals(burst.Document, _estimate) && !_detached &&
@@ -740,7 +752,7 @@ public partial class EstimateView
             _scopedWritePending = false;
             _saveAwaitingReadback = true;
             Interlocked.Decrement(ref _pendingWrites);
-            if (QuietTotalsPreview) SyncTotalsEditAvailability();
+            if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();
             else SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
             _reloadTimer.Stop();
             _reloadTimer.Start();
@@ -769,6 +781,7 @@ public partial class EstimateView
 
     private bool TryFinishScopedEstimateEditorForReadback()
     {
+        if (EditingPendingPercentHeader) return false;
         if (!ScopedEstimateEditorReadbackPending || _detached || !IsLoaded)
             return !HasActiveEstimateEdit();
 

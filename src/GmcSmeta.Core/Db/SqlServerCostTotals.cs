@@ -207,12 +207,10 @@ public static class SqlServerCostTotals
             try
             {
                 return parent.SmrPercent == (raw is double n ? Money.FromDouble(n) : 0m) &&
-                    client.Smr == PercentSmr(client.Materials, parent.SmrPercent);
+                    client.Smr == GmcSmeta.Core.Domain.Totals.PercentSmr(client.Materials, parent.SmrPercent);
             }
             catch (OverflowException) { return false; }
         }
-
-        private static decimal PercentSmr(decimal materials, decimal percent) => Money.Round2(materials * percent / 100m);
 
         // The domain limit is the distinct, explicitly supported native fields,
         // not an arbitrary number of successful acknowledgements.
@@ -347,9 +345,9 @@ public static class SqlServerCostTotals
                 basis.Smr != NativeBefore(SqlTotalsArticle.SmrAmount) || !smr.SellEditable)) return null;
             if (percentChanged && (Before.SmrMode.Value is not "percent" ||
                 Before.Value(SqlTotalsArticle.SmrPercent).Value is not (null or double) ||
-                basis.Smr != PercentSmr(basis.Materials, NativeBefore(SqlTotalsArticle.SmrPercent)))) return null;
+                basis.Smr != GmcSmeta.Core.Domain.Totals.PercentSmr(basis.Materials, NativeBefore(SqlTotalsArticle.SmrPercent)))) return null;
             var clientBasis = smrChanged ? basis with { Smr = Native(SqlTotalsArticle.SmrAmount) ?? 0m } :
-                percentChanged ? basis with { Smr = PercentSmr(basis.Materials, Native(SqlTotalsArticle.SmrPercent) ?? 0m) } : basis;
+                percentChanged ? basis with { Smr = GmcSmeta.Core.Domain.Totals.PercentSmr(basis.Materials, Native(SqlTotalsArticle.SmrPercent) ?? 0m) } : basis;
             var header = document = GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
                 transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
                 pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);

@@ -78,7 +78,7 @@ public sealed record SqlWriteFeedPage
     // Every visible change must belong to this editor's confirmed receipts.
     // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
-        bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null)
+        bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count) return false;
@@ -92,7 +92,8 @@ public sealed record SqlWriteFeedPage
             {
                 var a = articles[i]; var r = receipts[i];
                 if (i > 0 && Notifications[i].CommitVersion <= Notifications[i-1].CommitVersion ||
-                    !SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, receipts.Count) ||
+                    (percentHeader ? a is not (SqlTotalsArticle.SmrPercent or SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount) :
+                        !SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, receipts.Count)) ||
                     r.Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } target } delta] ||
                     latest.TryGetValue(a,out var prior) && (SqlTotalsArticlePolicy.RepeatLink(a) is null ||
                         prior.Target != target || !prior.After.Equals(delta.Before)) ||

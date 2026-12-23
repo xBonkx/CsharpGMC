@@ -30,7 +30,7 @@ public sealed class ScopedSummaryPriceRefusalTests
     {
         var grid = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.CostSummary.cs"));
         var summary = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.ScopedSummaryFeed.cs"));
-        Assert.Contains("Plans = ReadScopedSummaryPlans(conn, tx, summary, financial, numbers, token)", summary);
+        Assert.Contains("Plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, token)", summary);
         Assert.Contains("candidates.Select(row => row.Id).ToArray(), snapshotRead: true", summary);
         Assert.Contains("pair.First.Fact.Value is null", summary);
         Assert.Contains("SummaryPlanDisplay(pair.First.Plan.Price) == pair.Second.Plan", summary);

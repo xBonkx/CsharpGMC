@@ -192,6 +192,7 @@ public partial class EstimateView
             }
             if (Current()) MaterialsFillTiles(projected?.Tiles ?? baseline);
         }
+        TaskCompletionSource<SharedSaleFrame?>? ready = null;
         try
         {
             if (_serverConflict || _scopedUnresolved is not null || pending.Length == 0 ||
@@ -207,6 +208,15 @@ public partial class EstimateView
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
             var projectContract = AllPending() && SameContractBasis() && batches.All(b => b.Inputs is not null);
             var series = PendingRootMoneySeries("materials",batches.Length,out var seriesCurrent);
+            var sale = pending is [{ Batch: { Before.Count: 1, After.Count: 1, Scalar: MaterialDisplayCell.Sale, NativeWriter: {} writerForSale } } onePrice] &&
+                SqlServerCostSummary.LiteralRootPrice(writerForSale) is { Target.Field: "price" } ? onePrice : null;
+            var index = _rowViewIndex;
+            var row = sale is not null && index is not null && ReferenceEquals(index.Rows, _rows)
+                ? index.MountedPosition((int)sale.Batch!.Before.Keys.Single())?.Source : null;
+            var section = row is null ? null : index!.FindSection(row.SystemId)?.Source;
+            if (sale is not null && section is not null && projectContract)
+                sale.EstimateSale = (ready = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            SharedSaleFrame? shared = null;
             var (projected, contract) = await Task.Run(() =>
             {
                 var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token);
@@ -229,10 +239,14 @@ public partial class EstimateView
                         SqlServerCostSummary.MatchesRootPriceSnapshot(writer,original,next))
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer);
                     else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token,
-                        rootWriter: CurrentMoneyWriter(batches is [var one] ? one.NativeWriter : null, cursor), fifo: series);
+                        rootWriter: CurrentMoneyWriter(batches is [var one] ? one.NativeWriter : null, cursor), fifo: series,
+                        share: row is null || section is null ? null : image => shared = SharedSaleFrame.Capture(estimate!, image, row, section));
                 }
                 return (aggregate, total);
             }, request.Token);
+            // A sibling may have been opened while this same calculation was in flight. Its
+            // visual lease rechecks both owners; never republish a hidden Materials grid.
+            if (ready is not null && request.IsCurrent && SameContractBasis() && AllPending()) ready.TrySetResult(shared);
             if (!Current()) return;
             Paint(projected);
             if (Current() && contract is not null && AllPending() && SameContractBasis() && seriesCurrent() && MaterialsView is { } view)
@@ -249,5 +263,6 @@ public partial class EstimateView
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); if (Current() && _materialsAggregatePainted) Paint(null); }
+        finally { ready?.TrySetResult(null); }
     }
 }

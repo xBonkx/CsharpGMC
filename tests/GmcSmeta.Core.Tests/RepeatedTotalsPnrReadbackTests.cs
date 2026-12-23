@@ -10,6 +10,69 @@ public sealed class RepeatedTotalsPnrReadbackTests
             new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
 
     [Theory]
+    [InlineData(true,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(false,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(false,SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(false,SqlWriteExecutionState.Rejected)]
+    public async Task KpPercentHeaderProjectsExactMoneyBeforeWritesAndReconcilesEachFifoMember(bool vatTop,SqlWriteExecutionState middle)
+    {
+        const SqlTotalsArticle pct=SqlTotalsArticle.SmrPercent,tr=SqlTotalsArticle.TransportAmount;
+        var f=OwnTotalsBothClientReadbackTests.Publish(vatTop,"percent",3);
+        var a=f.Write(pct,13.81875m); var b=f.Write(tr,10.38m);
+        var c=a.Document!;
+        var doc=new EstimateDocument(c.Id,"КП","КП","","",c.Form,c.VatRate,vatTop,false,"",1,c.Positions,[],[],c)
+            { SmrMode="percent", SmrPercent=4.015m, RoundRows=vatTop, Statistics=EstimateReader.Statistics(c) };
+        var hits=0;
+        var gate=new OrderedWriteGate(); using var hold=gate.Reserve(); await hold.WaitAsync();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(f.Session,f.End.ProtocolEpoch,cmd =>
+            Task.FromResult(++hits==2 && middle!=SqlWriteExecutionState.ConfirmedApplied ? new SqlWriteExecutionResult(middle) : Confirm(cmd))));
+        Task<ContractCellSaveQueue.Receipt> Submit(SqlTotalsArticleCommand cmd) =>
+            queue.EnqueueScoped(SqlWriteExecutor.Prepare(cmd.Intent,cmd),gate.Reserve());
+        var one=Submit(a.Command); var two=Submit(b.Command);
+        var back=SqlTotalsArticleCommand.FollowingArticle(a.Command.FixtureNonce!,a.Before,pct,a.Command,one,Guid.NewGuid(),f.Session,
+            doc.SmrPercent,mixedPrefix:true,intervening:[new(b.Command,two)]);
+        var three=Submit(back);
+        var changes=new[]{a.Command.Intent.Changes.Single(),b.Command.Intent.Changes.Single(),back.Intent.Changes.Single()};
+        var after=f.Before.ToArray();
+        for(int i=0;i<changes.Length;i++)
+        {
+            after[(int)(i==1?tr:pct)]=changes[i].Desired;
+            var expected=f.Full(after).Document;
+            var got=Assert.IsType<EstimateDocument>(a.Before.ProjectPercentHeader(doc,changes.Take(i+1)));
+            Assert.Equal(expected,got.Totals); Assert.Equal(EstimateReader.Statistics(expected),got.Statistics);
+            Assert.Equal(Money.FromDouble((double)after[(int)pct].Value!),got.SmrPercent);
+            Assert.Same(doc.Rows,got.Rows); Assert.Same(doc.PositionsInOrder,got.PositionsInOrder);
+        }
+        Assert.Equal(0,hits); Assert.False(three.IsCompleted);
+        hold.Dispose(); var acks=await Task.WhenAll(one,two,three).WaitAsync(TimeSpan.FromSeconds(5));
+        if (middle!=SqlWriteExecutionState.ConfirmedApplied)
+        {
+            Assert.Equal(2,hits); Assert.False(acks[2].Saved); Assert.Null(back.DirectArticleAcknowledgement()); return;
+        }
+        var steps=new[]{a with { Result=acks[0].ScopedResult! },b with { Result=acks[1].ScopedResult! },
+            a with {Command=back,Result=acks[2].ScopedResult!}};
+        var events=steps.Select((step,i)=>f.Event(step,11+i)).ToArray();
+        var receipts=steps.Select(step=>step.Result.Receipt!).ToArray();
+        bool Proves(params SqlWriteNotification[] es)=>f.Window(es).Window!.ProvesCellWrites(a.Published,receipts,articles:[pct,tr,pct],percentHeader:true);
+        Assert.True(Proves(events)); Assert.False(Proves(events[0],events[2])); Assert.False(Proves(events[1],events[0],events[2]));
+        Assert.False(Proves(events[0],f.Event(f.Write(tr,10.38m),12),events[2]));
+        Assert.NotNull(a.Before.ProjectPercentHeader(doc,changes,f.Capture(after)));
+        var peer=after.ToArray(); peer[(int)pct]=SqlWriteValue.From(Math.BitIncrement((double)peer[(int)pct].Value!));
+        Assert.Equal(f.Full(after).Document,f.Full(peer).Document);
+        Assert.Null(a.Before.ProjectPercentHeader(doc,changes,f.Capture(peer)));
+        Assert.Null(a.Before.ProjectPercentHeader(doc,changes,f.Capture(after,locked:true)));
+        Assert.Null(a.Before.ProjectPercentHeader(doc with { SmrPercent=4m },changes));
+        Assert.Null(a.Before.ProjectPercentHeader(doc with { MoneyFromStages=true },changes));
+        Assert.Null(a.Before.ProjectPercentHeader(doc,[changes[2]]));
+        for (int i=2;i>=0;i--)
+        {
+            var inverse=steps[i].Command.CreateInverse(f.Session,steps[i].Result,Guid.NewGuid()).Intent.Changes.Single();
+            var index=(int)(i==1?tr:pct); Assert.Equal(after[index],inverse.Expected); after[index]=inverse.Desired;
+        }
+        Assert.Equal(f.Before,after);
+    }
+
+    [Theory]
     [InlineData(SqlTotalsArticle.PnrAmount,true, false)]
     [InlineData(SqlTotalsArticle.PnrAmount,false, false)]
     [InlineData(SqlTotalsArticle.PnrAmount,true, true)]

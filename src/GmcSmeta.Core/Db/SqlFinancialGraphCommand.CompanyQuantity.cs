@@ -14,7 +14,7 @@ internal sealed partial class SqlFinancialGraphCommand
     // Review only independent KP material rows with a company in their exact
     // native owner. The same absence predicates run under locks before the
     // write and after the journal (including inverse and no-op).
-    internal static string DirectCompanyQuantitySql(bool lockAbsence)
+    internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false)
     {
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
@@ -25,8 +25,13 @@ internal sealed partial class SqlFinancialGraphCommand
             ? $"NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.parent_id=p.id OR child.stage_src=p.id)"
             : "NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)" +
               " AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.stage_src=p.id)";
+        if (lockAbsence && summaryOperands) throw new ArgumentException("Summary operands are read-only.");
+        // The native predicate below proves there is NO procurement row. All
+        // other fields/ordinals are the existing material operand projection.
+        var columns = summaryOperands ? "@epoch," + SqlMaterialMarkupOriginal.OperandFields +
+            "CAST(NULL AS bigint),CAST(NULL AS float),p.id,p.extra_json" : "p.id,p.extra_json";
         return $"""
-            SELECT p.id,p.extra_json FROM dbo.positions p{rootHold}
+            SELECT {columns} FROM dbo.positions p{rootHold}
             JOIN dbo.systems sy{hold} ON sy.id=p.system_id
             JOIN dbo.contracts c{hold} ON c.id=sy.contract_id
             JOIN dbo.objects o{hold} ON o.id=c.object_id
@@ -47,23 +52,24 @@ internal sealed partial class SqlFinancialGraphCommand
             """;
     }
 
-    private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position)
+    private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false)
     {
-        var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null),conn,tx);
+        var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null, summaryOperands:summaryOperands),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
+        if (summaryOperands) cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = identity.ProtocolEpoch;
         if(position is long id) cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
         return cmd;
     }
 
-    private static bool IsOrdinaryQuantityRow(SqlDataReader reader,SqlFeedProjectionBudget budget)
+    private static bool IsOrdinaryQuantityRow(SqlDataReader reader,SqlFeedProjectionBudget budget, int extra = 1)
     {
-        budget.Charge(reader,1);
-        if(reader.IsDBNull(1) || string.IsNullOrWhiteSpace(reader.GetString(1))) return true;
+        budget.Charge(reader,extra);
+        if(reader.IsDBNull(extra) || string.IsNullOrWhiteSpace(reader.GetString(extra))) return true;
         try
         {
-            using var json=JsonDocument.Parse(reader.GetString(1));
+            using var json=JsonDocument.Parse(reader.GetString(extra));
             return json.RootElement.ValueKind==JsonValueKind.Object &&
                 (!json.RootElement.TryGetProperty("m2",out var area) || area.ValueKind==JsonValueKind.Null);
         }
@@ -71,22 +77,38 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     internal static IReadOnlySet<long>? ReadIndependentCompanyQuantities(SqlConnection conn,SqlTransaction tx,
-        SqlSectionIdentity identity)
+        SqlSectionIdentity identity, SqlMaterialMarkupOriginal.SummarySelection? plans = null, CancellationToken token = default)
     {
         if(!IsIndependentCompanyQuantityOwner(identity)) return null;
         var ids=new HashSet<long>();
         var budget=new SqlFeedProjectionBudget();
-        using var cmd=CompanyQuantityCommand(conn,tx,identity,null);
-        using var reader=cmd.ExecuteReader();
+        bool joined = plans?.Matches(tx, identity.ContractId) == true;
+        var found = joined ? new Dictionary<long, SqlMaterialMarkupOriginal>() : null;
+        var operands = joined ? new SqlMaterialMarkupOriginal.OperandReader(identity.ContractId) : null;
+        using var cmd=CompanyQuantityCommand(conn,tx,identity,null,joined);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         try
         {
             while(reader.Read())
             {
-                if(!IsOrdinaryQuantityRow(reader,budget)) continue;
-                if(!ids.Add(SqlInteger.ReadInt64(reader,0)) || ids.Count>SqlPurchasePriceKeyCommand.MaxOwnedPositions)
+                token.ThrowIfCancellationRequested();
+                var id = SqlInteger.ReadInt64(reader, joined ? 14 : 0);
+                if (found is not null && plans!.Wanted.Contains(id))
+                    try
+                    {
+                        if (!found.TryAdd(id, operands!.Read(reader, id))) found = null;
+                    }
+                    catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException or InvalidDataException)
+                    { found = null; } // optional plan rejection must not revoke independent quantities
+                if(!IsOrdinaryQuantityRow(reader,budget,joined ? SqlMaterialMarkupOriginal.OperandColumns : 1)) continue;
+                if(!ids.Add(id) || ids.Count>SqlPurchasePriceKeyCommand.MaxOwnedPositions)
                     return null;
             }
-            return !reader.NextResult() ? ids : null;
+            if (reader.NextResult()) return null;
+            token.ThrowIfCancellationRequested();
+            plans?.Finish(found);
+            return ids;
         }
         catch(SqlWriteDependencyException) { return null; } // optional admission does not revoke unrelated prices
     }

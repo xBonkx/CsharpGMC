@@ -101,7 +101,7 @@ public partial class EstimateView
 
     internal static SqlFinancialGraphCommand.SummaryPlanClearTarget[]? LinkedSummaryPlanMembers(
         SqlFinancialGraphOriginal original, long system, IReadOnlyList<CostSummaryRow> rows,
-        IReadOnlyList<SqlFinancialGraphCommand.SummaryPlanClearTarget> targets, bool unfiltered)
+        IReadOnlyList<SqlFinancialGraphCommand.SummaryPlanClearTarget> targets, bool unfilteredHeading)
     {
         if (targets.Count == 0) return null;
         var full = rows.Where(r => r.SystemId == system).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
@@ -110,10 +110,10 @@ public partial class EstimateView
         var members = full.Select(r => new SqlFinancialGraphCommand.SummaryPlanClearTarget(
             new(r.Id, r.SystemId, r.Name, r.Unit), r.NativeProcurementId)).ToArray();
         var selected = targets.ToHashSet();
-        // Only a filtered heading may omit a ДС row. The writer reserves every native
-        // member; the frozen heading, not that reservation, determines which rows change.
+        // A complete ДС heading cannot omit a row. A filtered heading or explicit selection
+        // may cover a subset; every native member is still guarded.
         return selected.Count == targets.Count &&
-            (!unfiltered || original.Identity.Kind != "dop" || selected.Count == members.Length) &&
+            (!unfilteredHeading || original.Identity.Kind != "dop" || selected.Count == members.Length) &&
             selected.IsSubsetOf(members) && SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original, system, members)
             ? members : null;
     }
@@ -231,9 +231,11 @@ public partial class EstimateView
         var main = document.Kind == "main";
         var addendum = document.Kind == "dop";
         var numbered = main && FinancialBasisCurrent(_scopedSummaryNumberedPlan, cursor) ? _scopedSummaryNumberedPlan : null;
+        var linkedSelection = (addendum || numbered is not null) && !groupedPlan && selection.Length > 1 &&
+            !acrossSystems && !estimate.MoneyFromStages;
         if (addendum || numbered is not null)
         {
-            if (linkedSystem || (!groupedPlan && selection.Length == 1 &&
+            if (linkedSelection || linkedSystem || (!groupedPlan && selection.Length == 1 &&
                 (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost")))))
                 AddFinancialPlanClear(purchase, numbered);
             return;
@@ -430,9 +432,9 @@ public partial class EstimateView
             }
             if (!hasValue) return;
             SqlFinancialGraphCommand.SummaryPlanClearTarget[]? linkedMembers = null;
-            if (linkedSystem)
+            if (linkedSystem || linkedSelection)
             {
-                linkedMembers = LinkedSummaryPlanMembers(original, system, data.Rows, targets, ScopedSummaryUnfiltered);
+                linkedMembers = LinkedSummaryPlanMembers(original, system, data.Rows, targets, unfilteredHeading: linkedSystem && ScopedSummaryUnfiltered);
                 if (linkedMembers is null) return;
             }
             var countLabel = linkedMembers is { Length: var total } && total != targets.Length
@@ -441,7 +443,7 @@ public partial class EstimateView
             SqlWritePreparedCommand Prepare()
             {
                 var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(original, targets, Guid.NewGuid(), session,
-                    linkedSystem: linkedSystem ? system : null, linkedMembers: linkedMembers);
+                    linkedSystem: linkedMembers is not null ? system : null, linkedMembers: linkedMembers);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
             item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),

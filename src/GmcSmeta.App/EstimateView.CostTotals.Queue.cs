@@ -146,13 +146,7 @@ public partial class EstimateView
             _estimate is not { } document || TotalsGrid is not { } grid ||
             (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsArticleBurstOpen)) return false;
         var previous = PendingArticlePredecessor(transport.Row,column);
-        var command = previous?.Command.Adapter is SqlTotalsArticleCommand first
-            ? SqlTotalsArticleCommand.FollowingArticle(nonce,transport.Original,transport.Article,first,previous.Completion,Guid.NewGuid(),_scopedSession,value,
-                mixedPrefix: _scopedCellBurst!.Accepted.Any(i => i.Field != field),
-                intervening: _scopedCellBurst.Accepted.SkipWhile(i => !ReferenceEquals(i,previous)).Skip(1)
-                    .Select(i => new SqlTotalsArticleCommand.FifoInput((SqlTotalsArticleCommand)i.Command.Adapter,i.Completion)).ToArray())
-            : SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, transport.Original, Guid.NewGuid(), _scopedSession,
-                new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
+        var command = PrepareFifoArticle(nonce,transport.Original,transport.Article,field,value,previous);
         if (previous is not null && command.Intent.Changes[0].Expected.Equals(command.Intent.Changes[0].Desired)) return true;
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
@@ -174,6 +168,16 @@ public partial class EstimateView
                 _scopedReadNonce == nonce && _scopedSession == session && visit == _totalsFeedVisit && load == _totalsLoadVersion &&
                 ReferenceEquals(_estimate, document) && ReferenceEquals(_scopedCursor, cursor) && ReferenceEquals(grid.ItemsSource, source)));
     }
+
+    private SqlTotalsArticleCommand PrepareFifoArticle(string nonce, SqlTotalsArticleOriginal original,
+        SqlTotalsArticle article, string field, decimal? value, ScopedCellInput? previous) =>
+        previous?.Command.Adapter is SqlTotalsArticleCommand first
+            ? SqlTotalsArticleCommand.FollowingArticle(nonce,original,article,first,previous.Completion,Guid.NewGuid(),_scopedSession,value,
+                mixedPrefix: _scopedCellBurst!.Accepted.Any(i => i.Field != field),
+                intervening: _scopedCellBurst.Accepted.SkipWhile(i => !ReferenceEquals(i,previous)).Skip(1)
+                    .Select(i => new SqlTotalsArticleCommand.FifoInput((SqlTotalsArticleCommand)i.Command.Adapter,i.Completion)).ToArray())
+            : SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), _scopedSession,
+                new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
 
     private Action<PendingCellOutcome> BeginTotalsArticlePreview(TotalsTransportInput transport, string column, decimal? amount,
         ScopedCellBurst burst)

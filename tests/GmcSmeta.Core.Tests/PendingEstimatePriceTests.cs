@@ -17,7 +17,7 @@ public sealed class PendingEstimatePriceTests
         var source = new PendingCellDisplay();
         var ticket = source.Begin("8,25");
         bool valid = true;
-        var retire = row.SharePurchase(ticket, () => valid && ReferenceEquals(source.Current, ticket));
+        var retire = row.ShareCostPrice(ticket, () => valid && ReferenceEquals(source.Current, ticket));
         Assert.Equal("8,25", row.PreviewPurchaseText);
         Assert.Equal(EstimateVisualPolicy.Money(1m), row.PurchaseText);
         Assert.Equal(6m, row.DisplayAmount);
@@ -27,7 +27,7 @@ public sealed class PendingEstimatePriceTests
         Assert.Equal(row.PurchaseText, row.PreviewPurchaseText);
 
         var next = source.Begin("9,50");
-        row.SharePurchase(next, () => ReferenceEquals(next, source.Current));
+        row.ShareCostPrice(next, () => ReferenceEquals(next, source.Current));
         retire(); // stale owner must not clear a newer publication
         Assert.Equal("9,50", row.PreviewPurchaseText);
         Assert.True(source.Complete(next, PendingCellOutcome.Confirmed));

@@ -89,7 +89,8 @@ public static partial class EstimateReader
         // are the same columns that carried the native write witness, not a second SELECT.
         private static readonly PositionColumns Columns = new(19,1,20,21,3,4,12,13,11,22,6,23,14,24,25,26,15,27);
         private readonly PositionRow row;
-        private readonly long contract;
+        private readonly long contract, objectId;
+        private readonly SqlPositionFeedFields mask;
         private readonly SqlTransaction? capture;
         internal LiteralDisplayRow(DbDataReader r, long contractId, long position, SqlTransaction? snapshot = null)
         {
@@ -97,18 +98,83 @@ public static partial class EstimateReader
             if (r.FieldCount != 28 || SqlInteger.ReadInt64(r,19) != position || !r.IsDBNull(20) ||
                 (SqlPositionFeedFields)r.GetInt32(16) is not (SqlPositionFeedFields.SalePrice or SqlPositionFeedFields.Quantity))
                 throw new InvalidDataException("Unexpected literal estimate row or owner.");
+            mask = (SqlPositionFeedFields)r.GetInt32(16); objectId = SqlInteger.ReadInt64(r,2);
             row = ReadPositionCurrent(r,Columns,-1);
         }
 
         private bool Matches(EstimateDocument current,IReadOnlyCollection<long> ids) =>
             current.ContractId == contract && ids.Count == 1 && ids.Contains(row.Id);
 
+        // A basis belongs to the exact rows/totals and completed journal boundary that
+        // produced it. A full reload or a different sparse update publishes plain lists.
+        private sealed class LiteralPositions(List<EstimateRow> positions, List<EstimateRow> rows,
+            SqlSectionIdentity owner, SqlWriteFeedCursor cursor, Totals.ClientBasis basis)
+            : System.Collections.ObjectModel.ReadOnlyCollection<EstimateRow>(positions)
+        {
+            internal Totals.ClientBasis? Current(EstimateDocument shown, SqlSectionIdentity actual, SqlWriteFeedCursor floor) =>
+                owner == actual && floor.Version == cursor.Version && floor.IsCompletedContinuationOf(cursor) &&
+                ReferenceEquals(rows,shown.Rows) && ReferenceEquals(basis.Document,shown.Totals) ? basis : null;
+        }
+
         internal EstimateDocument? Complete(SqlConnection conn,SqlTransaction tx,EstimateDocument current,
-            IReadOnlyCollection<long> ids,CancellationToken token)
+            IReadOnlyCollection<long> ids,SqlSectionIdentity owner,SqlWriteFeedCursor floor,SqlWriteFeedPage page,CancellationToken token)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
-            return ReferenceEquals(tx,capture) && Matches(current,ids) ? WithSparseSqlTotals(conn,current.ContractId,token,tx,
-                (totals,rules) => WithTotals(current,ids,totals,rules,token)) : null;
+            if (!ReferenceEquals(tx,capture) || !Matches(current,ids)) return null;
+            // Caller verified the complete own-only receipt window AND native terminal cell.
+            // Only an ordinary included root and a single changed literal may retain a sum.
+            var field = mask == SqlPositionFeedFields.SalePrice ? "price" : "qty";
+            if (owner is not { Schema32Fixture:true,Kind:"kp",StageOf:null,Locked:false,CompanyId:null,AgreementId:null,BaseContractId:null } ||
+                owner.ObjectId != objectId || owner.ContractId != contract || owner.ProtocolEpoch != floor.ProtocolEpoch ||
+                current.Locked || current.MoneyFromStages || row.OutOfKp || current.Form != owner.Form ||
+                current.SmrMode is not ("sum" or "pos" or "percent") ||
+                page.MoreInWindow || !page.HasValidContinuationFrom(floor) ||
+                page.Notifications is not [{ Targets:[{ Entity:SqlWriteEntity.Position } target] }] ||
+                target.Id != row.Id || target.Field != field || current.Totals.Positions > SqlFeedSnapshot.MaxLargeRows)
+                return WithSparseSqlTotals(conn,current.ContractId,token,tx,(totals,rules) => WithTotals(current,ids,totals,rules,token));
+
+            return CompleteTotals(conn,tx,current,owner,floor,page.Cursor,token);
+        }
+
+        // Separate entry for strict-Snapshot callers above and offline SQL arithmetic tests below.
+        internal EstimateDocument? CompleteTotals(DbConnection conn,DbTransaction? tx,EstimateDocument current,
+            SqlSectionIdentity owner,SqlWriteFeedCursor floor,SqlWriteFeedCursor next,CancellationToken token)
+        {
+            if (current.ContractId != contract || owner.ContractId != contract || owner.ObjectId != objectId ||
+                !next.IsCompletedContinuationOf(floor) || owner.ProtocolEpoch != floor.ProtocolEpoch) return null;
+            Totals.ClientBasis? advanced = null;
+            ContractTotals? totals;
+            TagRules? rules = null;
+            if (current.PositionsInOrder is LiteralPositions held && held.Current(current,owner,floor) is { } basis)
+            {
+                // Always recheck the inexpensive rule/contract result sets. Never carry a stale
+                // discount, VAT or SMR setting; systems mode needs separate section evidence.
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx; cmd.CommandText = Totals.OwnedContractTermsSql;
+                var id = cmd.CreateParameter(); id.ParameterName = "@id"; id.Value = contract; cmd.Parameters.Add(id);
+                using var cancel = SqlReadCancellation.Register(cmd,token);
+                using var r = SqlReadCancellation.ExecuteReader(cmd,token);
+                rules = TagRules.Read(r);
+                if (!r.NextResult() || Totals.ReadOwnedContractTerms(r) is not { } terms ||
+                    !basis.MatchesTerms(terms,rules)) return null;
+                var fields = new Dictionary<long,SqlPositionFeedFields> { [row.Id] = mask };
+                var observed = new Dictionary<long,Totals.ClientRow> { [row.Id] = new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m) };
+                if (!basis.MatchesChanges(fields,observed,token)) return null;
+                advanced = basis.TryAdvance(fields,observed,token);
+            }
+            if (advanced is null)
+            {
+                // First eligible edit (or precision fallback): build the optional witness
+                // during the canonical scan already needed, without a second positions query.
+                var capture = new Totals.ClientCapture();
+                totals = Totals.ReadSqlBatch(conn,new ContractReadScope([current.ContractId]),out rules,
+                    rehearsalSchema:32,token:token,transaction:tx,clientCapture:capture).SingleOrDefault();
+                advanced = capture.Basis;
+            }
+            else totals = advanced.Document;
+            if (totals is null) return null;
+            return TryBuildSparse(current,new() { [row.Id] = row },totals,rules!,1,token,
+                advanced is null ? null : (positions,rows) => new LiteralPositions(positions,rows,owner,next,advanced));
         }
 
         internal EstimateDocument? WithTotals(EstimateDocument current,IReadOnlyCollection<long> ids, ContractTotals totals,
@@ -153,7 +219,8 @@ public static partial class EstimateReader
     /// </summary>
     private static EstimateDocument? TryBuildSparse(EstimateDocument current,
         Dictionary<int, PositionRow> fresh, ContractTotals totals, TagRules rules,
-        int expectedCount, CancellationToken token)
+        int expectedCount, CancellationToken token,
+        Func<List<EstimateRow>,List<EstimateRow>,IReadOnlyList<EstimateRow>>? ownPositions = null)
     {
         token.ThrowIfCancellationRequested();
         if (fresh.Count != expectedCount) return null;
@@ -209,6 +276,6 @@ public static partial class EstimateReader
 
         token.ThrowIfCancellationRequested();
 
-        return current with { Rows = rows, PositionsInOrder = inOrder, Totals = totals, Statistics = statistics, RoundRows = roundRows };
+        return current with { Rows = rows, PositionsInOrder = ownPositions?.Invoke(inOrder,rows) ?? inOrder, Totals = totals, Statistics = statistics, RoundRows = roundRows };
     }
 }

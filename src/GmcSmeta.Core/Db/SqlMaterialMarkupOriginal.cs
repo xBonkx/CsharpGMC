@@ -62,9 +62,9 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
     // (SqlMaterialsSnapshotRead) starts its positions row with exactly these columns.
     internal const int OperandColumns = 15;
 
-    private const string MaterialOperandsCommand = """
-            SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.price,
-                   c.name,sy.name,c.form,p.purchase_price,p.formulas,pr.id,pr.cost_price,p.id
+    internal const string OperandFields =
+        "p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.price,c.name,sy.name,c.form,p.purchase_price,p.formulas,";
+    private const string MaterialOperandsCommand = "SELECT pm.epoch," + OperandFields + "pr.id,pr.cost_price,p.id " + """
             FROM @targets.nodes('/targets/t') x(t)
             JOIN dbo.positions p ON p.id=x.t.value('@id','bigint')
             JOIN dbo.systems sy ON sy.id=p.system_id
@@ -133,6 +133,37 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
                 new(identity, Number(10), formulas, SqlPositionNumericField.PurchasePrice),
                 reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12), Number(13));
         }
+    }
+
+    // A one-call handoff, never a cross-transaction cache. An unproved or
+    // incomplete selection falls back to ReadCurrent for the entire display order.
+    internal sealed class SummarySelection(SqlTransaction tx, long contract, long[] ids)
+    {
+        internal HashSet<long> Wanted { get; } = ids.ToHashSet();
+        internal IReadOnlyList<SqlMaterialMarkupOriginal>? Complete { get; private set; }
+        internal bool Matches(SqlTransaction current, long owner) =>
+            owner == contract && ReferenceEquals(current, tx) && current.Connection is not null &&
+            current.IsolationLevel == IsolationLevel.Snapshot && ids.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
+            Wanted.Count == ids.Length;
+
+        internal void Finish(IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? found)
+        {
+            Complete = OrderComplete(ids, found);
+        }
+    }
+
+    internal static IReadOnlyList<SqlMaterialMarkupOriginal>? OrderComplete(long[] ids,
+        IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? rows)
+    {
+        if (rows is null || rows.Count != ids.Length) return null;
+        var ordered = new SqlMaterialMarkupOriginal[ids.Length];
+        for (var i = 0; i < ids.Length; i++)
+        {
+            if (!rows.TryGetValue(ids[i], out var row) || row.PositionId != ids[i] ||
+                row.ProcurementId is not null || row.Fact.Value is not null) return null;
+            ordered[i] = row;
+        }
+        return ordered;
     }
 
     internal static decimal? Decimal(SqlWriteValue value) => value.Value switch

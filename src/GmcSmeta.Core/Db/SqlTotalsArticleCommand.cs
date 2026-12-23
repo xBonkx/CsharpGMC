@@ -2,6 +2,8 @@ using System.Data;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
 
+using GmcSmeta.Core.Domain;
+
 namespace GmcSmeta.Core.Db;
 
 /// <summary>Direct Totals fields; client amounts are separately admitted. Not mode switching.</summary>
@@ -33,7 +35,7 @@ internal static class SqlTotalsArticlePolicy
     }
 
     // The sum-mode SMR is a direct sale like PNR/transport; its native
-    // mode and full header are checked by OwnExpense. Percent stays single.
+    // mode and full header are checked by the owner of the input.
     internal static bool IsOwnReadbackArticle(SqlTotalsArticle a, int receiptCount = 1) => a is
         SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
         SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount or
@@ -50,6 +52,7 @@ internal static class SqlTotalsArticlePolicy
         SqlTotalsArticle.PnrAmount => "pnr_fifo_previous",
         SqlTotalsArticle.TransportAmount => "transport_fifo_previous",
         SqlTotalsArticle.SmrAmount => "smr_fifo_previous",
+        SqlTotalsArticle.SmrPercent => "smr_percent_fifo_previous",
         SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
             SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost => Column(article) + "_fifo_previous",
         _ => null
@@ -144,6 +147,41 @@ public sealed partial class SqlTotalsArticleOriginal
     internal SqlWriteTarget SmrModeTarget => new(SqlWriteEntity.Contract, ContractId, "smr_mode");
     internal SqlWriteTarget TransportNoteTarget => new(SqlWriteEntity.Contract, ContractId, "transport_note");
     internal SqlWriteTarget TransportSupplierBasisTarget => new(SqlWriteEntity.Contract, ContractId, "transport_supplier_basis");
+
+    // КП footer, not the ruble SMR row in Итоги. Reprice the captured header only;
+    // a projection is never a replacement for the immutable SQL writer preimage.
+    internal EstimateDocument? ProjectPercentHeader(EstimateDocument parent, IEnumerable<SqlWriteChange> inputs,
+        SqlTotalsArticleOriginal? terminal = null)
+    {
+        if (!Schema32Fixture || LegalOwner is not null || StageGroup || Locked.Value is not false ||
+            SmrMode.Value is not "percent" || parent is not { SmrMode:"percent", Locked:false, MoneyFromStages:false, RoundRows:not null } ||
+            parent.ContractId != ContractId || parent.Totals is not { Kind:"kp" } client || client.Id != ContractId ||
+            !Form.MatchesNative(parent.Form) || client.Form != parent.Form || client.VatRate != parent.VatRate ||
+            parent.Statistics != EstimateReader.Statistics(client)) return null;
+        static decimal Number(SqlWriteValue v) => v.Value switch { null => 0m, double d when double.IsFinite(d) => Money.FromDouble(d),
+            _ => throw new OverflowException() };
+        try
+        {
+            var next = (SqlWriteValue[])values.Clone();
+            decimal V(SqlTotalsArticle a) => Number(next[(int)a]);
+            ContractTotals Reprice() => Totals.WithClientArticles(client with
+                { Smr = Totals.PercentSmr(client.Materials,V(SqlTotalsArticle.SmrPercent)) },parent.VatTop,
+                V(SqlTotalsArticle.TransportAmount),V(SqlTotalsArticle.PnrAmount));
+            if (parent.SmrPercent != V(SqlTotalsArticle.SmrPercent) || client != Reprice()) return null;
+            foreach (var c in inputs)
+            {
+                if (!SqlTotalsArticlePolicy.TryFind(c.Target.Field,out var a) ||
+                    a is not (SqlTotalsArticle.SmrPercent or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount) ||
+                    c.Target != Target(a) || !next[(int)a].Equals(c.Expected)) return null;
+                next[(int)a] = c.Desired;
+            }
+            if (terminal is not null && (!SameIdentity(terminal) || !Locked.Equals(terminal.Locked) ||
+                !SmrMode.Equals(terminal.SmrMode) || !next.SequenceEqual(terminal.values))) return null;
+            var result = Reprice();
+            return parent with { SmrPercent=V(SqlTotalsArticle.SmrPercent), Totals=result, Statistics=EstimateReader.Statistics(result) };
+        }
+        catch (OverflowException) { return null; }
+    }
 
     internal bool SameTransportEvidence(SqlTotalsArticleOriginal other) =>
         SameIdentity(other) && Locked.Equals(other.Locked) && LegalHasActs == other.LegalHasActs && TransportNote is not null &&

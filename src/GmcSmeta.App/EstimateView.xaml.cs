@@ -194,6 +194,7 @@ public partial class EstimateView : UserControl
         PhaseButton.Visibility = _isKp ? Visibility.Visible : Visibility.Collapsed;
 
         _reloadTimer = new EstimateRefreshScheduler(Dispatcher, () => RefreshAfterSave(this, EventArgs.Empty));
+        TotalsFooterPanel.LostKeyboardFocus += (_, _) => _reloadTimer.Wake();
         foreach (var grid in new[] { EstimateGrid, MaterialsGrid, SummaryGrid, TotalsGrid })
         {
             if (grid is null) continue;
@@ -445,7 +446,7 @@ public partial class EstimateView : UserControl
     }
 
 
-    private void PublishEstimateMoney(EstimateDocument est)
+    private void PublishEstimateMoney(EstimateDocument est, bool preserveEditor = false)
     {
         using var totalsTiming = StartupTrace.Measure("estimate_ui_header_totals");
         MaterialsText.Text = N2(est.VatTop ? est.Totals.Materials : est.Statistics.Materials);
@@ -460,13 +461,16 @@ public partial class EstimateView : UserControl
             MaterialsText.ClearValue(ToolTipProperty);
 
         TransportCard.Visibility = Visibility.Visible;
-        TransportEdit.Text = est.Totals.Transport == 0m ? "0" : N2(est.Totals.Transport);
+        if (!preserveEditor || !TransportEdit.IsKeyboardFocusWithin)
+            TransportEdit.Text = est.Totals.Transport == 0m ? "0" : N2(est.Totals.Transport);
         // Python kp_editor._fill_totals: keep a zero PNR field only in position-based SMR.
         // Other modes can enter the amount through the dedicated «Итоги» tab.
         PnrCard.Visibility = est.SmrMode == "pos" || est.Totals.Pnr != 0m
             ? Visibility.Visible : Visibility.Collapsed;
-        PnrEdit.Text = est.Totals.Pnr == 0m ? "0" : N2(est.Totals.Pnr);
-        SmrEdit.Text = est.SmrMode == "percent"
+        if (!preserveEditor || !PnrEdit.IsKeyboardFocusWithin)
+            PnrEdit.Text = est.Totals.Pnr == 0m ? "0" : N2(est.Totals.Pnr);
+        if (!preserveEditor || !SmrEdit.IsKeyboardFocusWithin)
+            SmrEdit.Text = est.SmrMode == "percent"
             ? NumberText.QtyText(est.SmrPercent)
             : N2(string.IsNullOrWhiteSpace(est.SmrMode) || est.SmrMode == "sum"
                 ? est.Statistics.Smr : est.Totals.Smr);
@@ -717,8 +721,8 @@ public partial class EstimateView : UserControl
     {
         internal bool Navigated { get; set; }
         internal string? PreviousMode { get; init; }
-        internal Action? SharedPurchase;
-        internal void RetireSharedPurchase() => Interlocked.Exchange(ref SharedPurchase, null)?.Invoke();
+        internal Action? SharedPrice;
+        internal void RetireSharedPrice() => Interlocked.Exchange(ref SharedPrice, null)?.Invoke();
     }
     private AcceptedCellTab? _acceptedCellTab;
     private bool RetainingAcceptedCellTab { get; set; }
@@ -729,7 +733,7 @@ public partial class EstimateView : UserControl
         { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };
         if (grid is null) return;
         var previous = _acceptedCellTab is { Navigated: true } old && ReferenceEquals(old.Burst,burst) ? old : null;
-        _acceptedCellTab?.RetireSharedPurchase();
+        _acceptedCellTab?.RetireSharedPrice();
         _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource, grid.CurrentCell.Item)
             { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode };
     }
@@ -748,7 +752,7 @@ public partial class EstimateView : UserControl
     {
         var tab = _acceptedCellTab;
         _acceptedCellTab = null;
-        tab?.RetireSharedPurchase();
+        tab?.RetireSharedPrice();
         if (tab is not { Navigated: true }) return;
         Clear(tab.Mode);
         if (tab.PreviousMode is { } previous) Clear(previous);
@@ -888,8 +892,8 @@ public partial class EstimateView : UserControl
         var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab : null;
         if (mode != _visibleEstimateMode)
         {
-            _acceptedCellTab?.RetireSharedPurchase();
-            if (mode == "estimate" && accepted is not null) ShareCostPurchaseWithEstimate(accepted);
+            _acceptedCellTab?.RetireSharedPrice();
+            if (mode == "estimate" && accepted is not null) ShareCostPriceWithEstimate(accepted);
         }
         CancelInactiveCostReads(mode);
         _visibleEstimateMode = mode;
@@ -1102,6 +1106,7 @@ public partial class EstimateView : UserControl
     {
         // Synchronous projection callbacks must not start another rebind or
         // begin editing a row while the source and its selection are changing.
+        if (_acceptedCellTab is { SharedPrice: not null, Burst.Accepted: [{ Field: "price" }] } shared && !SharedSaleLayout) shared.RetireSharedPrice();
         if (_estimateProjectionPublishing || HasActiveEstimateEdit()) return DeferEstimateProjection();
         _estimateProjectionPublishing = true;
         try
@@ -1856,7 +1861,7 @@ public partial class EstimateView : UserControl
         EstimateReloadGate.CanReusePublishedRevision(_publishedEstimateRevision,
             _serverRevision, observedRevision, Volatile.Read(ref _undoCheckpointNeeded) != 0);
 
-    private bool HasActiveEstimateEdit() => HasGridEdit(EstimateGrid);
+    private bool HasActiveEstimateEdit() => HasGridEdit(EstimateGrid) || EditingPendingPercentHeader;
 
     private static bool IsInside(DependencyObject child, DependencyObject parent)
     {

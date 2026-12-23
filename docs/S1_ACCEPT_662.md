@@ -1251,3 +1251,25 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
 - [ ] **№958 · №07, очистка плановой цены в отфильтрованном разделе ДС.** Общий CreateSummaryPlanClear выполняет только отображённые target IDs; полный native witness содержит скрытый состав и отсутствие факта/закупа вне доказанного scope, включая base contract и guard подписей. Собственный Undo только изменённых ячеек; неполный unfiltered раздел по-прежнему запрещён. Проверить видимые/скрытые строки, появление факта/чужую правку и unknown COMMIT. Комплектующие, связанные формы/этапы и группы сверх бюджета остаются.
 
 Общие проверки №953–958: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 251/251 PASS, 0 пропусков. CODE DONE только для описанных сценариев; живая WPF/SQL и фактическая задержка NOT RUN.
+
+<a id="s01-accept-959"></a>
+
+- [ ] **№959 · №20.2, общий SQL количества и native плана Сводной КП компании.** При полном совпадении standalone IDs в одном Snapshot существующий company SELECT возвращает native operands через общий OperandReader; отдельный XML планов не нужен: эта пара 2→1. Смешанный состав, закупка, missing/duplicate ID, overflow, другой snapshot — прежний точный fallback. Один ленивый индекс incoming parent_id/stage_src заменяет K обходов графа; locked SQL и scalar writer сохраняют исходные guards. Проверить 2 500–10 000, отсутствие/появление закупки и связей, cancellation; полный linked graph и supplier-work остаются.
+
+<a id="s01-accept-960"></a>
+
+- [ ] **№960 · №20.3, клиентская цена Материалы → тёплый КП.** Одна обычная literal строка в собственном разделе: общий accepted token, готовый EstimateEditPreview/ContractPreview и точные суммы строки, раздела, НДС/итога/скидки; уже начатый расчёт переиспользуется без второго SQL/калькулятора. Проверить отозванный токен, отказ/unknown, peer, late ACK, повторное переключение, редактор, Undo. Сводная→КП продажа и qty/связи отдельно.
+
+<a id="s01-accept-961"></a>
+
+- [ ] **№961 · №20.4, повторная точечная сверка обычного КП.** Первая точная одиночная цена/qty готовит ClientCapture в обязательном SQL; следующая с полным собственным журналом переиспользует ClientBasis.TryAdvance от native postimage и повторно проверенных terms/tag с точным текущим owner/checkpoint. Остальной protected financial graph свежий; при owner/cursor/terms mismatch, связанном КП или неподходящей точности — полный readback. Проверить первые и последующие правки, потерю журнала/чужой edit, режимы, native NULL, Undo.
+
+<a id="s01-accept-962"></a>
+
+- [ ] **№962 · №17, видимый процент СМР в подвале обычного КП.** Процент, СМР, НДС/скидка и итог появляются до SQL; %→ПНР/транспорт→% идёт в общем FIFO и подтверждается точным собственным журналом/native readback. Отдельная квитанция и Undo; при потере истории/peer/неподтверждённой базе полный fallback, unknown COMMIT не повторять. Не раскрывает скрытые формы, этапы и смешанный ввод qty не расширены.
+
+<a id="s01-accept-963"></a>
+
+- [ ] **№963 · №07, Сводная ДС или номерного приложения, multiselect одной системы.** Ctrl/Shift выбрать 2+ обычные позиции в режиме «Как в КП», очистить закупочную цену. Существующий typed writer проверяет полный native состав/факты и сохраняет только выбранные ID; единая квитанция и own Undo. Проверить скрытые/невыбранные строки, чужую систему, факт, смену owner/selection, отказ и unknown. Комплектующие/этапы/межсистемное выделение остаются.
+
+Общие проверки №959–963: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 319/325 PASS, 0 пропусков. Исправлена тестовая SQLite fixture discount_percent; после повторной проверки шесть прежних source-сбоев с теми же ожиданиями воспроизведены на src 9062716: ScopedSummaryFeedSourceTests.ExplicitSummaryRecoveryRetainsRevokedDisplayFloorAndRechecksBothObservations, SameSummaryCanRecoverOwnPriceHistoryOnlyAfterItsReadPublishes, SummaryPollingUsesSharedCheckpointAndNeverPublishesAnUnprovedDelta; SqlMaterialsPlannedPurchaseTests.SummaryIndentForARegularSystemPositionDoesNotBlockIdentityInput; EstimateReloadSchedulingSourceTests.Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher, ScopedIdleFeedKeepsCancellationAndContextThroughPublication. CODE DONE только для описанных сценариев, живая WPF/SQL и фактическая задержка NOT RUN. №20.1: 15 эталонов Python прошли, production false mode не менялся — недостаёт общей native пары + tag на всех вкладках.

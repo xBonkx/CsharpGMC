@@ -142,6 +142,7 @@ public partial class EstimateView
         internal CostMaterialsData? Snapshot { get; init; }
         internal bool Financial { get; init; }
         internal bool SupersededFinancial { get; init; }
+        internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
         internal bool Uncertain { get; set; }
         internal MaterialMoneyBatch? Batch { get; init; }
         internal long SettledAfter { get; set; } = long.MaxValue;
@@ -765,6 +766,7 @@ public partial class EstimateView
 
     private void ClearMaterialsSalePreviews()
     {
+        if (_acceptedCellTab is { Mode: "materials" } tab) tab.RetireSharedPrice();
         ResetMaterialsAggregate(restoreTiles: true);
         if (_materialsSalePreviews.Count == 0) return;
         var entries = _materialsSalePreviews.ToArray();

@@ -57,13 +57,16 @@ public partial class EstimateView
         };
     }
 
-    // A unit purchase does not alter КП sale/work totals. Its existing native projection
-    // and display token are enough for the warm КП row: no SQL, new writer, or third model.
-    private void ShareCostPurchaseWithEstimate(AcceptedCellTab tab)
+    private bool SharedSaleLayout => _temporaryGroupMode == EstimateViewProjection.DocumentOrder &&
+        _temporarySort == EstimateViewProjection.DocumentOrder && !_flatTemporaryView &&
+        !_noPriceTemporaryView && string.IsNullOrWhiteSpace(EstimateSearch.Text);
+
+    // Reuse the accepted cost token; a sale additionally needs its exact line, section and contract. No SQL or writer.
+    private void ShareCostPriceWithEstimate(AcceptedCellTab tab)
     {
         var burst = tab.Burst;
         if (!OrdinaryEstimateMoneyOwner || tab.Mode != _visibleEstimateMode || tab.Mode is not ("materials" or "summary") ||
-            burst.Accepted is not [{ Field: "purchase_price", PricePreview: not null } item] ||
+            burst.Accepted is not [{ Field: "purchase_price" or "price", PricePreview: not null } item] ||
             item.Id is <= 0 or > int.MaxValue || !CostPricePaintCurrent(burst, tab.Mode, item.Id, [item.Command]) ||
             !SqlServerCostSummary.UnsignedMaterialOwner(item.Command, _contractId) ||
             !HasPublishedIndependentLeaf(item.Id, burst.Cursor, burst.Nonce) ||
@@ -72,25 +75,35 @@ public partial class EstimateView
             basis.FormulaEvidence.Value is not null || _rowViewIndex is not { } index || !ReferenceEquals(index.Rows, _rows) ||
             index.MountedPosition((int)item.Id) is not { IsVirtual: false, IsGroup: false, IsSystem: false, IsSub: false,
                 IsAreaSummary: false, OutOfKp: false } target) return;
+        var sale = item.Field == "price";
+        var scalar = sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
         var change = SqlServerCostSummary.LiteralRootPrice(item.Command);
         if (change?.Desired.Value is not double desired || change.Target.Id != item.Id || change.Target.Field != item.Field ||
             desired is not (>= 0 and <= (double)NumberText.MaxNumber) || !basis.Value.Equals(change.Expected) ||
             change.Expected.Value is not (null or (double and >= 0 and <= (double)NumberText.MaxNumber)) ||
-            target.PreviewPurchaseText != target.PurchaseText || target.PurchaseText != EstimateVisualPolicy.Money(target.Source.PurchasePrice) ||
-            (change.Expected.Value is double old ? Money.FromDouble(old) : (decimal?)null) != target.Source.PurchasePrice) return;
+            (sale ? tab.Mode != "materials" || !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing ||
+                target.PreviewPriceText != target.DisplayPriceText || target.PriceText != EstimateVisualPolicy.Money(target.Source.Price) ||
+                target.QtyText != EstimateVisualPolicy.Quantity(target.Source.Qty) :
+                target.PreviewPurchaseText != target.PurchaseText || target.PurchaseText != EstimateVisualPolicy.Money(target.Source.PurchasePrice)) ||
+            (change.Expected.Value is double old ? Money.FromDouble(old) : (decimal?)null) !=
+                (sale ? target.Source.Price : target.Source.PurchasePrice)) return;
         var value = Money.FromDouble(desired);
         PendingCellDisplay.Edit token;
         Func<bool> sourceCurrent;
         SqlWriteFeedCursor? sourceCursor;
-        if (tab.Row is MaterialsRow m && tab.Mode == "materials" && _materialsSalePreviews.TryGetValue((m, MaterialDisplayCell.Cost), out var material) &&
-            CurrentMaterialMoneyPair(material, m, item, out var before, out var after) && after.Plan == value &&
+        Task<SharedSaleFrame?>? calculation = null;
+        EditableEstimateRow? section = null;
+        if (tab.Row is MaterialsRow m && tab.Mode == "materials" && _materialsSalePreviews.TryGetValue((m, scalar), out var material) &&
+            CurrentMaterialMoneyPair(material, m, item, out var before, out var after) && (sale ? after.Price : after.Plan) == value &&
             SqlServerCostSummary.MatchesRootPriceSnapshot(item.Command, before, after))
         {
+            if (sale && ((calculation = material.EstimateSale) is null || before.Qty != target.Source.Qty ||
+                before.SystemId != target.Source.SystemId || (section = index.FindSection(target.Source.SystemId)) is null)) return;
             token = material.Token;
             sourceCursor = _scopedMaterialsCursor;
-            sourceCurrent = () => !material.Uncertain && ReferenceEquals(material.Snapshot, _materialsData) &&
+            sourceCurrent = () => !material.Uncertain && (!sale || ReferenceEquals(calculation, material.EstimateSale)) && ReferenceEquals(material.Snapshot, _materialsData) &&
                 ReferenceEquals(sourceCursor, _scopedMaterialsCursor) && SameFloor(_materialsFeedObserved) &&
-                ReferenceEquals(material, _materialsSalePreviews.GetValueOrDefault((m, MaterialDisplayCell.Cost)));
+                ReferenceEquals(material, _materialsSalePreviews.GetValueOrDefault((m, scalar)));
         }
         else if (tab.Row is SummaryRow s && tab.Mode == "summary" && s.MemberIds is [var id] && id == item.Id &&
             s.DisplayedPurchase is {} shown && _summaryMoneyDrafts.TryGetValue(item.Command.Intent.OperationId, out var draft) &&
@@ -113,9 +126,50 @@ public partial class EstimateView
             ReferenceEquals(tab.Rows, tab.Grid.ItemsSource) && ReferenceEquals(_scopedCells, cells) && ReferenceEquals(_rowViewIndex, index) &&
             ReferenceEquals(index.Rows, _rows) && ReferenceEquals(index.MountedPosition((int)item.Id), target) && SameFloor(_scopedFeedCursor ?? burst.Cursor) && sourceCurrent();
         if (!SameFloor(sourceCursor) || token.Text != EstimateVisualPolicy.Money(value) || !Current()) return;
-        var release = target.SharePurchase(token, Current);
-        if (Current()) tab.SharedPurchase = release;
-        else release(); // A PropertyChanged handler may already have retired this publication.
+        if (calculation is null || calculation.IsCompletedSuccessfully) Paint(calculation?.Result);
+        else
+        {
+            bool left = false;
+            tab.SharedPrice = () => left = true;
+            _ = Finish();
+            async Task Finish()
+            {
+                try
+                {
+                    var image = await calculation;
+                    if (!left && Current() && SharedSaleLayout && PreparedGroupMoneyReady && _visibleEstimateMode == "estimate") Paint(image);
+                }
+                catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+            }
+        }
+
+        void Paint(SharedSaleFrame? frame)
+        {
+            if (sale && (frame is null || !ReferenceEquals(frame.Basis, burst.Document) || frame.Before != target.Source ||
+                frame.After.Price != value || section?.Source != frame.SectionBefore)) return;
+            var release = target.ShareCostPrice(token, Current, frame?.After);
+            if (!Current()) { release(); return; }
+            if (frame is not null && section is not null)
+            {
+                var hint = (SmrHintText.Text, SmrHintText.Visibility);
+                var releaseRow = release;
+                release = () =>
+                {
+                    releaseRow();
+                    section.SetEditAmountPreview(false);
+                    if (ReferenceEquals(frame.Basis, _estimate) && !_cellMoneyPreviewActive)
+                    {
+                        PublishEstimateMoney(frame.Basis, preserveEditor: true);
+                        (SmrHintText.Text, SmrHintText.Visibility) = hint;
+                    }
+                };
+                tab.SharedPrice = release;
+                section.SetEditAmountPreview(false, frame.SectionAfter.Amount);
+                if (Current() && ReferenceEquals(tab.SharedPrice, release)) PublishCellMoneyTotals(frame.Header, preserveEditor: true);
+            }
+            else tab.SharedPrice = release;
+            if (!Current() && ReferenceEquals(tab.SharedPrice, release)) tab.RetireSharedPrice();
+        }
     }
 
     private Action? _clearPreparedGroupPricePreview;

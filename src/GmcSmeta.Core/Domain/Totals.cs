@@ -340,7 +340,7 @@ public static partial class Totals
         materials = Money.Round2(materials);
         var smr = c.SmrMode switch
         {
-            "percent" => Money.Round2(materials * c.SmrPercent / 100m),
+            "percent" => PercentSmr(materials, c.SmrPercent),
             "systems" => Money.Round2(systemsSmr),
             "pos" => Money.Round2(workSum),
             _ => c.SmrAmount,
@@ -349,6 +349,8 @@ public static partial class Totals
         return FinishClientArticles(c.Id, c.Kind, c.Form, c.VatRate, materials, smr, c.Transport, c.Pnr,
             positionCount, c.DiscountPercent, vatTop);
     }
+
+    internal static decimal PercentSmr(decimal materials, decimal percent) => Money.Round2(materials * percent / 100m);
 
     // Only the two direct client articles changed. Materials and SMR already
     // came from the complete canonical document, not from formatted grid rows.
