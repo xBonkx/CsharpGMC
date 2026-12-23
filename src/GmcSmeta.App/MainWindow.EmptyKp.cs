@@ -124,7 +124,22 @@ public partial class MainWindow
                 (!origin.Page || ReferenceEquals(_selectedObject, obj)) && _objects.Any(o => ReferenceEquals(o, obj));
             if (!Current()) throw new SqlWriteDependencyException("Папка изменилась. Откройте «Новое КП» заново.");
             var connection = origin.Route.Connection;
-            var basis = await SqlEmptyKpCreateCommand.CaptureAsync(connection, nonce, obj.Id, displayed);
+            SqlEmptyKpCreateCommand.Basis basis;
+            try { basis = await SqlEmptyKpCreateCommand.CaptureAsync(connection, nonce, obj.Id, displayed); }
+            catch (SqlEmptyKpFolderIndex.CaptureFailure capture)
+            {
+                bool SameVisit() => _emptyKpPending is null && Current() && ReferenceEquals(displayed,ScopedShellCursor);
+                if (!SameVisit()) return;
+                LogError(capture);
+                string diagnostic;
+                try { diagnostic = await capture.DescribeAsync(connection,nonce); }
+                catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Data.DataException)
+                {
+                    diagnostic = SqlEmptyKpFolderIndex.Describe(null,null,null);
+                }
+                if (SameVisit()) ReportEmptyKp(diagnostic);
+                return;
+            }
             if (!Current() || basis.ObjectId != obj.Id || !StringComparer.Ordinal.Equals(basis.Name, obj.Name) ||
                 !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 throw new SqlWriteDependencyException("Изменились папка или данные формы. Откройте «Новое КП» заново.");
@@ -171,8 +186,7 @@ public partial class MainWindow
         {
             LogError(ex);
             var reason = ex is Microsoft.Data.SqlClient.SqlException { Number: 8622 }
-                ? "SQL не смог построить адресный план (8622). Попросите администратора проверить индекс " +
-                  "dbo.contracts(object_id) в установке S-01: --empty-kp-folder-status."
+                ? "SQL не смог построить адресный план (8622)."
                 : ex.Message;
             ReportEmptyKp(_emptyKpPending is null ? reason :
                 "Откройте «Новое КП» для сверки прежней операции без повторной записи. " + reason, show: !closeRecovery);

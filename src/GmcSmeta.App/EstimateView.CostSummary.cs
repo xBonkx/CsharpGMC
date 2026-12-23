@@ -1352,7 +1352,7 @@ public partial class EstimateView
         // A confirmed but unpublished read can be relinquished only for an exact new row
         // of this same burst. This preflight alone never authorizes editing or enqueue.
         if (resumingRead && (_scopedCellBurst is not { Running: false, CostTabOwner: not null } previous ||
-            previous.Accepted.Any(c => c.Id == row.PositionId) || !previous.CostTabOwner())) return false;
+            previous.Arrival is not null && column!="m_uprice" || previous.Accepted.Any(c => c.Id == row.PositionId) || !previous.CostTabOwner())) return false;
         var displayCurrent = resumingRead ? SummaryDisplayOwnerCurrent : SummaryDisplayCurrent;
         if (_scopedCellBurst is { } held && _firstSupplierPeers.TryGetValue(held, out _)) return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
@@ -1384,7 +1384,7 @@ public partial class EstimateView
             // native planning value is the one frozen by this Summary publication.
             !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
         if (_scopedCellBurst is {} transfer && (transfer.CostTabOwner is null || transfer.Arrival is WarmSummaryQty))
-            return field=="price" && WarmSiblingInput(transfer,"summary") is WarmSummaryQty warm && !warm.Contains(id) &&
+            return field=="price" && WarmSiblingInput(transfer,"summary",resumingRead) is WarmSummaryQty warm && !warm.Contains(id) &&
                 WarmSalePeer(transfer,id,source) is {} target && SummarySaleLineMatches(row,target.Source) &&
                 SameSummarySalePeer(target.Source,transfer,originals,estimateCells) &&
                 CostRowPriceInputReady(transfer,source);

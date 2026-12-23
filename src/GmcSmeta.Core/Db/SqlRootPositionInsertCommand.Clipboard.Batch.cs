@@ -32,7 +32,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static bool HasMaterialFamilyShape(CopiedRow row) =>
         row.Children is {Count:>0} && !EstimateStatistics.IsWorkName(row.Name);
 
-    internal static bool NeedsNativeFamilyPaste(IReadOnlyList<CopiedRow> rows)
+    internal static bool NeedsNativeFamilyProof(IReadOnlyList<CopiedRow> rows)
     {
         bool map=false,plain=false,allFamilies=true;
         foreach(var row in rows)
@@ -213,10 +213,10 @@ internal sealed partial class SqlRootPositionInsertCommand
         SupportsClipboardFamiliesTarget(section,[row],anchor);
 
     internal static bool SupportsClipboardFamiliesTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
-        rows.All(r=>r.Children?.Any(c=>c.Formulas.Length!=0)!=true) && OrdinaryFamilyTarget(section,rows,anchor);
+        !NeedsNativeFamilyProof(rows) && OrdinaryFamilyTarget(section,rows,anchor);
 
     internal static bool SupportsPastedClipboardFamilies(string nonce,Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
-        !rows.Any(r=>r is FirstFormulaCopy) ? !NeedsNativeFamilyPaste(rows) && SupportsClipboardFamiliesTarget(section,rows,anchor) :
+        !rows.Any(r=>r is FirstFormulaCopy) ? SupportsClipboardFamiliesTarget(section,rows,anchor) :
         ProvenComponentFormulaFamilies(rows,nonce,section.Identity.ProtocolEpoch) &&
         OrdinaryFamilyTarget(section,rows,anchor);
 

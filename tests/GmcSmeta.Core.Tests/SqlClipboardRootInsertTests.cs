@@ -368,7 +368,9 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("CaptureFormulaSource(source,shape)?.Invoke(root,picked[0])",route);
         Assert.Contains("duplicateFormula:formula",route);
         Assert.Contains("var proof=duplicateFormula",route);
-        Assert.Contains("proof.Select(p=>p.Verify(nonce,section.Identity))",route);
+        Assert.Contains("NeedsNativeFamilyProof(picked)",route);
+        Assert.Contains("!picked.All(SqlRootPositionInsertCommand.HasMaterialFamilyShape)",route);
+        Assert.Contains("proof.Select(p=>p.Verify(nonce,section.Identity,bindPlainFamily:true))",route);
         var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.CrossSection.cs");
         Assert.Contains("RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true",source);
         Assert.Contains("ExpectedClipboardParent(ids,i,first)",source);

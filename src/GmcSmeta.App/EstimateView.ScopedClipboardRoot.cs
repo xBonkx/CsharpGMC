@@ -161,16 +161,16 @@ public partial class EstimateView
             .ToLookup(r=>r.Source.ParentPositionId!.Value,r=>r.Id);
         // Duplicate copies only the selected complete families, in document order; any
         // intervening rows remain where they are. Native donor orders are proved separately.
-        if(picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)==true))
+        if(SqlRootPositionInsertCommand.NeedsNativeFamilyProof(picked))
         {
             if(ordered.Length!=picked.Length || !selected.All(r=>r.Source.ParentPositionId is null) ||
-                picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)!=true || EstimateStatistics.IsWorkName(r.Name)) ||
+                !picked.All(SqlRootPositionInsertCommand.HasMaterialFamilyShape) ||
                 picked.Sum(r=>1L+r.Children!.Count)>Math.Min(PastedPositions.MaxRows,SqlPositionOrderOriginal.MaxPositions-(section.Members?.Count??0)) ||
                 !SqlRootPositionInsertCommand.SupportsClipboardRoot(section,picked[0] with {Children=null},last.Id)) return null;
             var shape=EstimateClipboardProjection.ClassifyFamilies(ordered.Select((r,i)=>
                 new EstimateClipboardProjection.FamilySource(r.Id,r.Source.SystemId,picked[i].Children!.Count,displayedChildrenByRoot[r.Id].ToArray())).ToArray(),
                 source.Positions,source.NativePositionOrders);
-            if(shape!=EstimateClipboardProjection.FamilyShape.Complete || CaptureFormulaSource(source,shape,liveSections:cross ? originals : null) is not { } capture) return null;
+            if(shape!=EstimateClipboardProjection.FamilyShape.Complete || CaptureFormulaSource(source,shape,liveSections:cross ? originals : null,bindPlainFamily:true) is not { } capture) return null;
             var proofs=new SqlRootPositionInsertCommand.FirstFormulaOriginal[picked.Length];
             for(int i=0;i<proofs.Length;i++)
             {
@@ -283,7 +283,7 @@ public partial class EstimateView
                 }
                 else if(proof is not null)
                 {
-                    var verified=proof.Select(p=>p.Verify(nonce,section.Identity)).ToArray();
+                    var verified=proof.Select(p=>p.Verify(nonce,section.Identity,bindPlainFamily:true)).ToArray();
                     row=verified[0]; roots=verified;
                     if(bundle is not null) bundle=verified;
                 }

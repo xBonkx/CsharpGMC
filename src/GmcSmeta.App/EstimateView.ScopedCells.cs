@@ -387,7 +387,7 @@ public partial class EstimateView
                 draft.Complete && ReferenceEquals(draft.RootWriter,cmd) && ReferenceEquals(draft.Inputs,cmd.Intent.Changes) &&
                 ReferenceEquals(draft.PriceOwner,row) && draft.Rows.GetValueOrDefault(row.PositionId) is {} post &&
                 row.ShownMoney.Value is {} money && !ReferenceEquals(money,row) && money.MSellText==SumText(post.MSell))
-                Paints.TryAdd(row.PositionId,(row,(entry,_)=>ReferenceEquals(cmd,entry.Command) && ReferenceEquals(paint,row.DisplayedPrice(true)) &&
+                Paints.TryAdd(row.PositionId,(row,(entry,settled)=>ReferenceEquals(cmd,entry.Command) && row.OwnsSalePaint(paint,settled) &&
                     ReferenceEquals(money,row.ShownMoney.Value) &&
                     ReferenceEquals(draft,view._summaryMoneyDrafts.GetValueOrDefault(cmd.Intent.OperationId)) &&
                     ReferenceEquals(post,draft.Rows.GetValueOrDefault(entry.Id))));
@@ -410,15 +410,18 @@ public partial class EstimateView
                     ReferenceEquals(batch.Before.GetValueOrDefault(entry.Id),row.Source)));
         }
     }
-    private WarmQtyArrival? WarmSiblingInput(ScopedCellBurst burst,string mode)
+    private WarmQtyArrival? WarmSiblingInput(ScopedCellBurst burst,string mode,bool probeReadback=false)
     {
+        // Candidate-only lookup. TryContinueScopedInputReadback revalidates the entire
+        // native ledger and publication generation before it can cancel this reader.
+        if(probeReadback) return _inputReadback is {WarmTab:{} parked} lease && lease.Mode==mode && lease.Count==burst.Accepted.Count &&
+            ReferenceEquals(lease.Burst,burst) && ReferenceEquals(parked,NavigableCellTab) && InputVisitCurrent(lease)
+            ? burst.Arrival : null;
         if (burst.Accepted.Count>=SqlWriteQueueMode.MaxPendingCommands || _refreshing || _reloadCancellation is not null || burst.PurchasePair is not null ||
             NavigableCellTab is not { Navigated:true } tab || mode!=_visibleEstimateMode || !ReferenceEquals(tab.Burst,burst)) return null;
-        // Summary has not proved an input handoff over a partially or fully acknowledged prefix.
-        if(mode=="summary" && (!burst.Running || _saveAwaitingReadback || _scopedCellReadbacks.Count!=0)) return null;
         if(!burst.Running || _saveAwaitingReadback)
             return !burst.Running && _saveAwaitingReadback && burst.SupersededOwnRead is {WarmTab:{} held} read &&
-                ReferenceEquals(held,tab) && read.Count==burst.Accepted.Count && InputVisitCurrent(read) && held.ImageCurrent?.Invoke()==true
+                ReferenceEquals(held,tab) && read.Count==burst.Accepted.Count && InputVisitCurrent(read) && CurrentWarmReadImage(held)
                 ? WarmPaintPrefix(tab,mode,read.Count) : null;
         return InitialWarmQty(burst,mode) ?? RunningWarmPaint(tab,mode);
     }
@@ -490,6 +493,15 @@ public partial class EstimateView
 
     // Never arm an unknown COMMIT, a move, a group or a publication. Each
     // accepted ticket must have its exact own positive journal ACK retained.
+    private static bool CurrentWarmReadImage(AcceptedCellTab tab) => tab.Image is {} image && tab.ImageCurrent?.Invoke()==true &&
+        (tab.Burst.Arrival switch
+        {
+            WarmInputPrefix {Prepared:{} material} => material.Count==tab.Burst.Accepted.Count && ReferenceEquals(material.Image,image),
+            WarmSummaryQty {Prepared:{} summary} => summary.Count==tab.Burst.Accepted.Count && ReferenceEquals(summary.Image,image) &&
+                ReferenceEquals(summary.Last,tab.Burst.Accepted[^1]) && ReferenceEquals(summary.Amounts,tab.SummaryAmounts),
+            _=>false
+        });
+
     private bool CanContinueInputReadback(long request,CancellationTokenSource read,ScopedCellBurst burst) =>
         _refreshing && ReferenceEquals(read,_reloadCancellation) && !read.IsCancellationRequested && _reloadGate.IsLatest(request) &&
         _saveAwaitingReadback && !_scopedWritePending && _scopedQueue is { Blocked:false } && ScopedQueuePending==0 &&
@@ -502,8 +514,8 @@ public partial class EstimateView
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
         (burst.Arrival is null ? burst.Accepted.All(a=>ExactInputReceipt(burst,a)) :
-            NavigableCellTab is {Image:not null} tab && ReferenceEquals(tab.Burst,burst) && tab.ImageCurrent?.Invoke()==true &&
-            burst.Arrival is WarmInputPrefix && WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
+            NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
+            WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
 
     private bool ExactInputReceipt(ScopedCellBurst burst,ScopedCellInput a) =>
             DirectInput(a.Command) && a.Command.FixtureNonce==burst.Nonce &&
@@ -517,7 +529,7 @@ public partial class EstimateView
     {
         if (_scopedCellBurst is { } burst && CanContinueInputReadback(request,read,burst))
             _inputReadback=new(request,read,burst,_scopedCells!,_scopedQueue!,_scopedFeedCursor,_scopedEstimateVisit,_visibleEstimateMode)
-                {WarmTab=burst.AdoptedPrefix is null ? null : NavigableCellTab};
+                {WarmTab=burst.Arrival is null ? null : NavigableCellTab};
     }
 
     private bool InputVisitCurrent(InputReadback lease) => lease.Mode==_visibleEstimateMode && lease.Visit==_scopedEstimateVisit &&

@@ -388,6 +388,15 @@ public sealed class FirstClipboardFormulaSectionTests
     public void FullPlainAndFormulaFamiliesUseOneExactNativePasteAndInverse(bool sameDocument,bool rootMap) =>
         CheckTwoFormulaFamilies(sameDocument,splitSections:true,duplicate:false,plainFirst:true,secondRootOnly:rootMap);
 
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void LiveDuplicateOfPlainAndFormulaFamiliesBindsBothDonorsBeforeOneInsert(bool splitSections,bool rootMap) =>
+        CheckTwoFormulaFamilies(sameDocument:true,splitSections:splitSections,duplicate:true,separated:!splitSections,
+            skippedFamily:!splitSections,plainFirst:true,secondRootOnly:rootMap);
+
     private static void CheckTwoFormulaFamilies(bool sameDocument,bool splitSections,bool duplicate,bool separated=false,bool skippedFamily=false,bool nested=false,bool differentParents=false,int? firstParent=null,int? secondParent=null,bool rootOnlyFirst=false,bool plainFirst=false,bool secondRootOnly=false)
     {
         // Identical catalog names, distinct values, nonmonotone generated IDs. Inserting before
@@ -483,9 +492,9 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0],raw[1]],50));
         if(plainFirst)
         {
-            Assert.True(Command.NeedsNativeFamilyPaste(raw));
+            Assert.True(Command.NeedsNativeFamilyProof(raw));
             Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,raw,50));
-            Assert.False(Command.NeedsNativeFamilyPaste([raw[0],raw[0]]));
+            Assert.False(Command.NeedsNativeFamilyProof([raw[0],raw[0]]));
             Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[raw[0],roots[1]],50));
             var doc=Snapshot(true,false,42,lostPlain:true);
             var r=doc.PositionsInOrder.Single(row=>row.Id==18);
@@ -520,6 +529,21 @@ public sealed class FirstClipboardFormulaSectionTests
             duplicate ?
             Command.CreateOwnedClipboardDuplicateFamilies(Nonce,original,roots,[18,22],[71,90,71,90],22,Guid.NewGuid(),Session) :
             Command.CreateOwnedPastedClipboardFamilies(Nonce,original,roots,[71,90,71,90],50,Guid.NewGuid(),Session);
+        if(plainFirst && duplicate)
+        {
+            bool CanDuplicate(CopiedRow[] rows) => cross ? Command.SupportsClipboardCrossSectionDuplicate(original,sections,rows,crossRoots,22,displayed) :
+                Command.SupportsClipboardDuplicateFamilies(original,rows,[18,22],22,displayed);
+            Assert.True(CanDuplicate(roots));
+            Assert.False(CanDuplicate(raw)); // root-only formula must not fall through to ordinary Ctrl+D
+            Assert.False(CanDuplicate([raw[0],roots[1]]));
+            Assert.False(CanDuplicate([other[0],roots[1]])); // same IDs, distinct native publication/bit
+            Assert.False(CanDuplicate([roots[0] with {Children=[]},roots[1]]));
+            Assert.True(Command.PastedFamilyMoneyBasis(before,roots,liveDuplicate:true));
+            Assert.False(Command.PastedFamilyMoneyBasis(Snapshot(true,false,42,lostPlain:true),roots,liveDuplicate:true));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==18 && e.Target.Field=="clipboard_source_ordinal" && e.Expected.MatchesNative(0));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==19 && e.Target.Field=="clipboard_source_parent" && e.Expected.MatchesNative(18L));
+            Assert.DoesNotContain(cmd.Intent.Changes,e=>e.Target.Entity==SqlWriteEntity.Position && e.Target.Id is 18 or 19 or 22 or 23);
+        }
         if(cross)
         {
             bool Supports(CopiedRow[] rows) => Command.SupportsClipboardCrossSectionDuplicate(original,sections,rows,crossRoots,22,displayed);
@@ -663,7 +687,7 @@ public sealed class FirstClipboardFormulaSectionTests
         var remaining=EstimateDeletePreview.TryCreate(after,display.Ids)!;
         Assert.Equal(before.Totals,remaining.Totals); Assert.Equal(before.PositionsInOrder.Select(r=>r.Id),remaining.PositionsInOrder.Select(r=>r.Id));
         var undo=cmd.CreateUndo(Session,saved,Guid.NewGuid(),97); var removed=Ack(undo,ids);
-        if(cross) Assert.DoesNotContain(undo.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_source_",StringComparison.Ordinal) ||
+        if(cross || plainFirst && duplicate) Assert.DoesNotContain(undo.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_source_",StringComparison.Ordinal) ||
             e.Target.Field=="clipboard_enclosing_contract");
         var redoRows=undo.DisplayPlainBatchHistory(before,original,Session,removed,97)!.Rows;
         Assert.Equal(new[]{rootOnlyFirst||plainFirst?"":ChildQty,secondRootOnly?"":ChildPlan},redoRows.Select(r=>Assert.Single(r.Children!).Formulas));

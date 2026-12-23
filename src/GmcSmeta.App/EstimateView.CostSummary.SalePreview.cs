@@ -149,6 +149,8 @@ public partial class EstimateView
             NotifyBurstColumns();
         }
         internal PendingCellDisplay.Edit? DisplayedPrice(bool sale) => Prices?.GetValueOrDefault(sale ? "m_uprice" : "m_ucost")?.Display.Current;
+        internal bool OwnsSalePaint(PendingCellDisplay.Edit edit,bool confirmed) =>
+            Prices?.GetValueOrDefault("m_uprice")?.Display.OwnsPaint(edit,confirmed)==true;
         private string PreviewText(string field, string fallback) => Prices?.GetValueOrDefault(field)?.Display.Text ?? fallback;
         internal decimal? MarkupUnitCost { get; init; }
         public string PreviewMarkupText => VisibleBurst?.MarkupText ??

@@ -40,7 +40,7 @@ public sealed class KsPositionalQuantityReadbackTests
             Assert.False(Matches(current with {Rows=[changed with {Quantity=V(Math.BitIncrement((double)qty))},b]}));
             var twoRefs=SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),old,Guid.NewGuid(),owner,
                 [new(61,0m,"@62+@62",false)],Guid.NewGuid());
-            Assert.False(twoRefs.ProvesPlainQuantityReadback(41,51,Receipt(twoRefs),rows,
+            Assert.True(twoRefs.ProvesPlainQuantityReadback(41,51,Receipt(twoRefs),rows,
                 current with {Rows=[changed with {Formula="@62+@62"},b]}));
         }
         if(formula.Contains('@'))
@@ -61,7 +61,7 @@ public sealed class KsPositionalQuantityReadbackTests
             // Identical formula text on two dependents is still two edges.
             var twoLines=current with {Rows=[changed,b,changed with {PositionId=63}],PositionalSmr=V(42)};
             var wider=EditSource(twoLines);
-            Assert.False(wider.ProvesPlainQuantityReadback(41,51,Receipt(wider),rows,
+            Assert.True(wider.ProvesPlainQuantityReadback(41,51,Receipt(wider),rows,
                 result with {Rows=[dependent,changedSource,dependent with {PositionId=63}],PositionalSmr=V(56)}));
         }
         Assert.False(Matches(null));

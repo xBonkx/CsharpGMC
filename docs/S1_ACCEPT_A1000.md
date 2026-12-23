@@ -417,3 +417,25 @@ Windows-проверка общего пакета A1083–A1088 на изоли
 - [ ] **№A1094 Ctrl+V: полная plain+formula mix с точным native source (№15) - CODE READY, live two-client acceptance NOT RUN.** Прежний bit-exact native ReadPositionCurrent pass сохраняет компактное подтверждение обычных семей у formula-containing opening (≤1 bit на позицию, no raw copy), точный child count/owner/native parent/roundtrip/row instance. Common stamp checker для обеих семей, one native append/receipt/Undo/Redo; 0 новых SQL. Same/cross KP × root/component formula, loss of bit/foreign nonce/changed source rejects; raw mixed/replacement по-прежнему закрыты.
 
 Windows-проверка общего пакета A1089–A1094 на изолированной копии main `834c42c4c382a175a75e8433d036ac973274b919`: Release 0 ошибок/486 предупреждений (20.54 с); xUnit 152/152 PASS (494 ms, 0 skipped); WPF 4/4 PASS: Сводная warm forward 2 и 9 tickets + обе unknown, обратная ветвь; Материалы 2/3/9 и оба направления; КС 2500; `--ks-requisites-spacing-check` PASS, реальный prepare exact signer и own inverse с модельным terminal witness, isolated scratch. Native budget 2–128 by code; 9 actual WPF. +233/−105 source lines без тестов/docs; git diff --check PASS. Без БД в этих проверках, версия и релиз отдельно.
+
+<a id="s01-accept-a1095"></a>
+
+- [ ] **№A1095 Сводная: независимая правка при частичном или полном ACK (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Тот же WarmPaintPrefix/ExactInputReceipt и lease собственного reader, что в Материалах. Mixed ACK-head/pending-tail, полностью подтверждённая 2–9 серия при own parked readback: exact prepared image, родной checkpoint, все receipts/tokens, следующий native price получает один ticket и дельту. 0 дополнительных SQL, чужая epoch/подмена receipt/snapshot не отменяют reader. WPF totals 94→136 и 318→360, success/reject/unknown/own Undo.
+
+<a id="s01-accept-a1096"></a>
+
+- [ ] **№A1096 ReadSummaryPlanBasis: linked identity+graph одним batch (№17.2) - CODE READY, live two-client acceptance NOT RUN.** Для холодного физического этапа/ДС Сводной 2→1 SQL roundtrips, Все 18 полей старого identity (включая 3 отдельных реквизита родителя/основания) и целый native graph прежние; epoch отсекается до graph и при decode. При captured graph только отдельная linked identity (1→1) и тот же graph; write/Undo/CAS/journal отдельно.
+
+<a id="s01-accept-a1097"></a>
+
+- [ ] **№A1097 КС-2: позиционная СМР и локальные цепочки/ветвления (№14) - CODE READY, live two-client acceptance NOT RUN.** Один общий A1075 exact formula proof и A1080 native CalculatedSmr в том же Snapshot. Local chain/branch/rewiring private ordinary act, own Undo/Redo: повторный package 3 SELECT→0; убран только лимит количества ссылок. Full membership/formulas/historical tariffs/qty/own receipt/SMR и external/cycle/linked/foreign/signatures/allocations/КС3 guards сохраняются.
+
+<a id="s01-accept-a1098"></a>
+
+- [ ] **№A1098 КП Ctrl+D: полная обычная + полная формульная семья (№15) - CODE READY, live two-client acceptance NOT RUN.** Прежний NeedsNativeFamilyProof и exact plain stamp A1094 для Ctrl+V переиспользуются в live Ctrl+D с native before/after доноров и последнего якоря. Ordinary+formula (root/component), несмежные/разные sections, one typed receipt and own Undo/Redo; raw/partial/foreign reject. SQL/DML/cache/receipt unchanged.
+
+<a id="s01-accept-a1099"></a>
+
+- [ ] **№A1099 BUG 8622: точная диагностика target до допуска записи - CODE READY, live two-client acceptance NOT RUN.** При исключении именно folder Read(locked:false) до формы и _emptyKpPending, на exact owner/route/cursor/epoch ошибка может прочитать metadata status существующим schema/index probe. После await тот же owner обязателен. Только безопасные server/database name и Ready / missing reviewed seek / unknown, не connection string. На успехе или post-admission/unknown COMMIT никаких новых запросов/retries/DDL. Existing DEMO schema still pending user target.
+
+Windows-проверка общего пакета A1095–A1099 на изолированной копии main `278ccc4b8352b3d295795b6be134c64c76e6b90d`: Release 0 ошибок/486 предупреждений (20.37 с), адресные xUnit 118/118 PASS (244 ms). WPF materials PASS (15 сценариев including resumed/mixed), KS PASS (2500 строк). Первичный Summary тест ошибочно после serverConflict (правильно отозванный AcceptedCellTab) сбрасывал flag и ожидал возрождения прежней вкладки. Исправлен только тест: отдельный conflict fixture с проверкой физического отзыва/сохранности reader+квитанций и отказа после сброса flag; позитивные fresh fixtures сохраняют exact owner. App.Checks incremental 0 ошибок/16 предупреждений (1.65 с); Summary 15/15 PASS, включая полный ACK 2/2 и 9/9, mixed 1/2 и 2/9, unknown/reject/own Undo; conflict no new SQL/lease resurrection. WPF в итоге 3/3, без повторного полного прогона и изменений production. +141/−43 source lines без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты.

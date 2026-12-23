@@ -20,12 +20,20 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         using var cmd = new SqlCommand(SqlSectionOrderOriginal.SummaryPlanIdentitySql, conn, tx);
         cmd.Parameters.Add("@id", System.Data.SqlDbType.BigInt).Value = owner;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var result = DecodeSummaryPlanOwner(reader,owner);
+        if (reader.NextResult()) throw new SqlWriteDependencyException("Изменилось основание Сводной.");
+        return result;
+    }
+
+    internal static (SqlSectionIdentity Identity, PlanLink Link) DecodeSummaryPlanOwner(
+        System.Data.Common.DbDataReader reader, long owner)
+    {
         if (!reader.Read()) throw new SqlWriteDependencyException("Недоступен документ Сводной.");
         var identity = SqlSectionIdentity.ReadOwnedRow(reader, owner, 0);
         string? Value(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
         var link = new PlanLink(Value(15), Value(16), Value(17));
-        if (identity.Locked || reader.Read() || reader.NextResult())
+        if (identity.Locked || reader.Read())
             throw new SqlWriteDependencyException("Изменилось основание Сводной.");
         return (identity, link);
     }
@@ -65,18 +73,28 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         "\nIF @@ROWCOUNT <> 1 RETURN;\nDECLARE @owner bigint=@id;\n" + SqlLinkedFinancialGraph.Sql;
     internal static readonly string SnapshotBasisSql = WithSnapshotGraph(IdentitySql);
     internal static readonly string EstimateCellSnapshotBasisSql = WithSnapshotGraph(SqlSectionOrderOriginal.EstimateCellIdentitySql);
+    // Match the existing epoch check on the server as well: a stale cursor must not
+    // cause the rest of the batch to read the graph. The linked SQL and fields stay intact.
+    internal static readonly string SummaryPlanSnapshotBasisSql = WithSnapshotGraph(
+        SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';') + " AND pm.epoch=@epoch;");
 
     internal static (SqlSectionIdentity Identity, SqlLinkedFinancialGraph.Snapshot Graph) DecodeSnapshotBasis(
         System.Data.Common.DbDataReader reader, long owner, SqlTransaction? transaction, CancellationToken token, bool estimateCells = false)
     {
         var identity = SqlSectionIdentity.ReadOwned(reader,owner,token);
         if (estimateCells && identity.Locked) throw new SqlWriteDependencyException("Документ заблокирован.");
+        return (identity,DecodeSnapshotGraph(reader,owner,transaction,token));
+    }
+
+    internal static SqlLinkedFinancialGraph.Snapshot DecodeSnapshotGraph(System.Data.Common.DbDataReader reader,
+        long owner, SqlTransaction? transaction, CancellationToken token)
+    {
         if (!reader.NextResult()) throw new InvalidDataException("Неполный финансовый снимок.");
         var graph = SqlLinkedFinancialGraph.Read(owner,reader,null,transaction)
             ?? throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
         if (reader.NextResult()) throw new InvalidDataException("Unexpected financial snapshot result.");
         token.ThrowIfCancellationRequested();
-        return (identity,graph);
+        return graph;
     }
 
     // `graph` was already captured in the caller's Snapshot batch (SqlMaterialsSnapshotRead);

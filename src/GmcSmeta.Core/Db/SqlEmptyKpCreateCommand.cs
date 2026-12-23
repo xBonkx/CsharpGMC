@@ -79,7 +79,13 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
                 !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token).Contains(FixtureKind) ||
                 !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
                 throw new SqlWriteDependencyException("Создание пустого КП не допущено в этой сессии.");
-            var basis = Read(conn, tx, objectId, cursor, locked: false, token);
+            Basis basis;
+            try { basis = Read(conn, tx, objectId, cursor, locked: false, token); }
+            catch (SqlException error) when (error.Number==8622)
+            {
+                // Capture only. Never diagnose a failed write, terminal read or reconciliation here.
+                throw new SqlEmptyKpFolderIndex.CaptureFailure(conn.DataSource,conn.Database,cursor,error);
+            }
             if (basis.Members.Count >= MaxMembers)
                 throw new SqlWriteDependencyException("Слишком много документов для независимого создания КП в этом объекте.");
             return basis with { NativeCompanies = SqlServerWorkspace.ReadNativeCompanies(conn, tx, token) };

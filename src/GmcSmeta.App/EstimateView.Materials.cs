@@ -533,7 +533,7 @@ public partial class EstimateView
             other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId;
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
-            (held.AdoptedPrefix is {} adopted ? _inputReadback is {WarmTab:not null} && IndependentWarmSale(held,adopted) &&
+            (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && IndependentWarmSale(held,adopted) &&
                 ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id));
         return _scopedCellBurst is { } burst
             ? (ScopedCellBurstCurrent(burst, "materials") || WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && IndependentWarmSale(burst,prefix)) &&

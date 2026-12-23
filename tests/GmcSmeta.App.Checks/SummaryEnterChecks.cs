@@ -16,9 +16,12 @@ internal static class SummaryEnterChecks
         Scenario("kp",false); Scenario("kp",true);
         Scenario("kp",false,true); Scenario("kp",true,true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
+        Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
+        Scenario("kp",false,true,2,2,conflictingReader:true);
+        Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -129,16 +132,86 @@ internal static class SummaryEnterChecks
                 Check(ReferenceEquals(grid.ItemsSource,source) && rows[0].ShownMoney.Value.MSellText==Money.Format(30) &&
                     Enumerable.Range(1,count-1).All(i=>rows[i].ShownMoney.Value.MSellText==Money.Format(2*(11+i))),
                     "earlier accepted scalar lost its paint");
-                for(var i=1;i<count;i++)
+                var submitted=count;
+                var evidence=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
+                void Extend(int confirmed,CancellationTokenSource? reader)
+                {
+                    ScopedEnterHarness.Wait(()=>evidence.Count==confirmed,"collected own Summary receipt prefix");
+                    bool ReadIntact()=>reader?.IsCancellationRequested!=true;
+                    Check(Begin(rows[0],"m_uprice") is null && Begin(rows[count],"qty") is null && Begin(rows[^1],"m_uprice") is null && ReadIntact(),
+                        "same root, unsupported field or missing peer consumed the old reader");
+                    if(reader is not null)
+                    {
+                        var tab=h.Get("_acceptedCellTab")!;
+                        var image=tab.GetType().GetField("Image",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                        var retained=image.GetValue(tab); image.SetValue(tab,doc);
+                        try { Check(Begin(rows[count],"m_uprice") is null && ReadIntact(),"unrelated monetary image consumed the reader"); }
+                        finally { image.SetValue(tab,retained); }
+                    }
+                    var epoch=h.Get("_scopedCellReadbackEpoch");h.Set("_scopedCellReadbackEpoch",Guid.NewGuid());
+                    try { Check(Begin(rows[count],"m_uprice") is null && ReadIntact(),"foreign receipt owner acquired input"); }
+                    finally { h.Set("_scopedCellReadbackEpoch",epoch); }
+                    var keys=evidence.Keys.Cast<object>().ToArray();var old=evidence[keys[0]];
+                    if(keys.Length>1) evidence[keys[0]]=evidence[keys[^1]]; else evidence.Remove(keys[0]);
+                    try { Check(Begin(rows[count],"m_uprice") is null && ReadIntact(),"missing or substituted receipt acquired input"); }
+                    finally { evidence[keys[0]]=old; }
+                    if(reader is null)
+                    {
+                        h.Set("_serverConflict",true);
+                        try { Check(Begin(rows[count],"m_uprice") is null,"conflict acquired the pending prefix"); }
+                        finally { h.Set("_serverConflict",false); }
+                    }
+                    var next=Begin(rows[count],"m_uprice")??throw new InvalidOperationException("own ACK blocks independent Summary price");
+                    Check(reader is null || reader.IsCancellationRequested,"editor did not relinquish its own unpublished read");
+                    next.Text="31"; ScopedEnterHarness.Enter(grid); expectedTotal+=42; submitted++;
+                    Check(evidence.Count==confirmed && ReferenceEquals(grid.ItemsSource,source) &&
+                        rows[count].ShownMoney.Value.MSellText==Money.Format(62),"new line waited for readback or discarded its native ACK head");
+                    if(reader is not null) h.FinishObsoleteRead(reader);
+                    ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(expectedTotal) &&
+                        panel.SummaryTileSellValue.Text==Money.Format(expectedTotal) && panel.SummaryTileSellDetail.Text.Contains(Money.Format(expectedTotal)),
+                        "sum of original accepted image and new delta");
+                    Check((reader is not null || h.Submitted.Length==confirmed+1) && rows[0].ShownMoney.Value.MSellText==Money.Format(30) &&
+                        Enumerable.Range(1,count-1).All(k=>rows[k].ShownMoney.Value.MSellText==Money.Format(2*(11+k))),
+                        "independent input waited for the pending tail or displaced its display");
+                }
+                for(var i=1;i<submitted;i++)
                 {
                     h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==i+1,"next ordered native Summary price");
+                    var value=i==count ? 31 : 11+i;
                     Check(h.Submitted[i].Intent.ClientSessionId==h.Session && h.Submitted[i].Intent.Changes.Any(d=>
-                        d.Target.Id==rows[i].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is double price && price==11+i),
+                        d.Target.Id==rows[i].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is double price && price==value),
                         "wrong native owner, row or price");
-                    if(i==1 && count>2) Check(Begin(rows[count],"m_uprice") is null,"partial ACK granted unproved continuation");
+                    if(i==continueAt && i<count)
+                    {
+                        Extend(i,null);
+                        if(rejectPending) { submitted=i+1; break; }
+                    }
                 }
-                h.FinishCrossTab(count,unknown,false);
-                Console.WriteLine($"PASS warm КП qty → Summary prices before ACK: joint row/section/contract money, FIFO and own Undo; tickets={count}, unknown={unknown}");
+                if(continueAt==count)
+                {
+                    h.AckNext();
+                    var parked=h.HoldConfirmedReadback();
+                    if(conflictingReader)
+                    {
+                        // A real conflict revokes the whole accepted display. Even clearing
+                        // the bit cannot recreate the old tab or lend its reader to a new edit.
+                        h.Set("_serverConflict",true);
+                        Check(Begin(rows[count],"m_uprice") is null && h.Get("_acceptedCellTab") is null &&
+                            !parked.IsCancellationRequested && evidence.Count==count,"conflict did not revoke its display without stealing the reader");
+                        h.Set("_serverConflict",false);
+                        Check(Begin(rows[count],"m_uprice") is null && !parked.IsCancellationRequested &&
+                            h.Submitted.Length==count,"revoked Summary owner resurrected without new publication");
+                        Console.WriteLine("PASS conflicted Summary reader: rejected price, no new SQL and no stale tab revival");
+                        return;
+                    }
+                    Extend(count,parked);
+                    ScopedEnterHarness.Wait(()=>h.Submitted.Length==submitted,"new writer after held Summary read");
+                    Check(h.Submitted[^1].Intent.ClientSessionId==h.Session && h.Submitted[^1].Intent.Changes.Any(d=>
+                        d.Target.Id==rows[count].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 31d),
+                        "reader supplied a new writer original");
+                }
+                h.FinishCrossTab(submitted,unknown,rejectPending);
+                Console.WriteLine($"PASS warm КП qty → Summary prices: joint row/section/contract money, FIFO and own Undo; tickets={count}, continueAt={continueAt}, unknown={unknown}, rejectPending={rejectPending}");
                 return;
             }
             Edit(0,"m_uprice","12");

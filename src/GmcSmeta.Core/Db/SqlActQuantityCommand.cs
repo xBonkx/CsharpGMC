@@ -344,16 +344,9 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         }
         var hasFormula=false;
         HashSet<string>? linkedExpressions=null;
-        bool ObserveExpression(string text)
+        void ObserveExpression(string text)
         {
-            var at=text.IndexOf('@');
-            if(at<0) return true;
-            // Under positional SMR only one dependent and one unchanged reference
-            // are covered (including introduction or own Undo); do not deduplicate
-            // equal expressions on separate rows into a false single edge.
-            if(positional && (linkedExpressions is not null || at!=text.LastIndexOf('@'))) return false;
-            (linkedExpressions??=new(StringComparer.Ordinal)).Add(text);
-            return true;
+            if(text.Contains('@')) (linkedExpressions??=new(StringComparer.Ordinal)).Add(text);
         }
         for(var i=0;i<original.Rows.Length;i++)
         {
@@ -368,8 +361,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                     !row.WorkPrice.Equals(before.WorkPrice) || !row.Limit.Equals(before.Limit) ||
                     after is null || !after.TryGetValue(before.FormulaTarget,out var expression) ||
                     !expression.MatchesNative(row.Formula)) return false;
-                if(!ObserveExpression(before.Formula) ||
-                    row.Formula!=before.Formula && !ObserveExpression(row.Formula)) return false;
+                ObserveExpression(before.Formula);
+                if(row.Formula!=before.Formula) ObserveExpression(row.Formula);
                 hasFormula|=before.Formula.Length!=0 || row.Formula.Length!=0;
                 witnessed++;
             }

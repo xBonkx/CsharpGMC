@@ -15,6 +15,8 @@ internal sealed class PendingCellDisplay
     private Edit? _edit;
     private PendingCellOutcome? _outcome;
     internal Edit? Current => _edit;
+    internal bool OwnsPaint(Edit edit,bool confirmed) => ReferenceEquals(_edit,edit) &&
+        (confirmed ? _outcome==PendingCellOutcome.Confirmed : _outcome is null);
     internal string? Text => _edit?.Text;
     internal string Status => _edit is null ? "" : _outcome switch
     {

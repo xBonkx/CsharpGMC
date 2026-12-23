@@ -79,6 +79,59 @@ public sealed class FinancialSnapshotBasisTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(signed,Owner,null,default,estimateCells:true));
     }
 
+    private static DataTable LinkedOwner(string? parentAnnex, int count=1, bool locked=false)
+    {
+        object?[] row=[Epoch,9L,"","kp",3L,5L,null,"","0000000000000003","17",null,locked,23L,
+            "dop",7L,"ДС-12",parentAnnex,"Прил. 1"];
+        return Table(Enumerable.Range(0,row.Length).Select(i=>$"f{i}").ToArray(),Enumerable.Repeat(row,count).ToArray());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Прил. 02")]
+    public void LinkedSummaryUsesAllThreeExtraFieldsAndReusesWarmGraph(string? annex)
+    {
+        var packet=SqlFinancialGraphOriginal.SummaryPlanSnapshotBasisSql;
+        Assert.StartsWith(SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';')+" AND pm.epoch=@epoch;\nIF @@ROWCOUNT <> 1 RETURN;",packet);
+        Assert.EndsWith(SqlLinkedFinancialGraph.Sql,packet);
+        var nonce=Guid.NewGuid().ToString("N");
+        using var joined=new DataTableReader([LinkedOwner(annex),..Graph()]);
+        var cold=SqlFinancialGraphCommand.DecodeSummaryPlanBasis(joined,null,nonce,Owner,Epoch,null,default);
+        Assert.Equal(23L,cold.Identity.StageOf);
+        Assert.Equal(7L,cold.Identity.ParentBaseId);
+        Assert.Equal(new SqlFinancialGraphOriginal.PlanLink("ДС-12",annex,"Прил. 1"),cold.SummaryLink);
+        using var separateGraph=new DataTableReader(Graph());
+        Assert.True(SqlLinkedFinancialGraph.Same(SqlLinkedFinancialGraph.Read(Owner,separateGraph,null)!,cold.Graph));
+        using var identityOnly=new DataTableReader(LinkedOwner(annex));
+        var warm=SqlFinancialGraphCommand.DecodeSummaryPlanBasis(identityOnly,null,nonce,Owner,Epoch,cold with { SummaryLink=null },default);
+        Assert.Same(cold.Graph,warm.Graph);
+        Assert.Equal(cold.SummaryLink,warm.SummaryLink);
+
+        using var alien=new DataTableReader(LinkedOwner(annex));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.DecodeSummaryPlanBasis(alien,null,
+            nonce,Owner,Epoch,cold with { FixtureNonce=Guid.NewGuid().ToString("N") },default));
+        using var extra=new DataTableReader([LinkedOwner(annex),..Graph()]);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.DecodeSummaryPlanBasis(extra,null,nonce,Owner,Epoch,cold,default));
+    }
+
+    [Fact]
+    public void LinkedSummaryRejectsStaleEpochUnsignedIdentityFailureAndWrongGraphOwner()
+    {
+        var nonce=Guid.NewGuid().ToString("N");
+        void Reject(DataTable[] sets,Guid epoch)
+        {
+            using var reader=new DataTableReader(sets);
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.DecodeSummaryPlanBasis(reader,null,
+                nonce,Owner,epoch,null,default));
+        }
+        Reject([LinkedOwner("",count:0)],Epoch);
+        Reject([LinkedOwner("",count:2)],Epoch);
+        Reject([LinkedOwner("",locked:true)],Epoch);
+        Reject([LinkedOwner("")],Guid.NewGuid());
+        Reject([LinkedOwner(""),..Graph(Owner+1)],Epoch);
+    }
+
     [Fact]
     public void MissingDuplicateForeignAndIncompleteResultsAreNeverAccepted()
     {

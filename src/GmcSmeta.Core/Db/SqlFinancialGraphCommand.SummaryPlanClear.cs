@@ -45,12 +45,25 @@ internal sealed partial class SqlFinancialGraphCommand
         string nonce, long contract, Guid epoch, SqlFinancialGraphOriginal? captured, CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        var (identity, link) = SqlFinancialGraphOriginal.ReadSummaryPlanIdentity(conn, tx, contract, token);
+        using var cmd = new SqlCommand(captured is null ? SqlFinancialGraphOriginal.SummaryPlanSnapshotBasisSql
+            : SqlSectionOrderOriginal.SummaryPlanIdentitySql,conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
+        if (captured is null) cmd.Parameters.Add("@epoch",SqlDbType.UniqueIdentifier).Value=epoch;
+        using var cancel = SqlReadCancellation.Register(cmd,token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd,token);
+        return DecodeSummaryPlanBasis(reader,tx,nonce,contract,epoch,captured,token);
+    }
+
+    internal static SqlFinancialGraphOriginal DecodeSummaryPlanBasis(System.Data.Common.DbDataReader reader,
+        SqlTransaction? tx, string nonce, long contract, Guid epoch, SqlFinancialGraphOriginal? captured, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var (identity,link) = SqlFinancialGraphOriginal.DecodeSummaryPlanOwner(reader,contract);
         if (identity.ProtocolEpoch != epoch || captured is not null &&
-            (captured.Identity != identity || captured.FixtureNonce != nonce || captured.Graph.OwnerId != contract))
+            (captured.Identity != identity || captured.FixtureNonce != nonce || captured.Graph.OwnerId != contract || reader.NextResult()))
             throw new SqlWriteDependencyException("Сменился владелец закупочных цен.");
-        return new(nonce, identity, captured?.Graph ?? SqlLinkedFinancialGraph.Read(conn, tx, contract))
-            { EstimateCells = true, SummaryLink = link };
+        var graph = captured?.Graph ?? SqlFinancialGraphOriginal.DecodeSnapshotGraph(reader,contract,tx,token);
+        return new(nonce,identity,graph) { EstimateCells = true, SummaryLink = link };
     }
 
     internal static SqlFinancialGraphCommand CreateSummaryFamilyClear(SqlFinancialGraphOriginal basis,

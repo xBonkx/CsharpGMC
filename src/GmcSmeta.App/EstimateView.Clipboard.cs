@@ -119,7 +119,7 @@ public partial class EstimateView
         // The legacy projection can flatten a header or child into a bare
         // row. It does not by itself prove the source tree is complete.
         var familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
-        bool needsNativeProof=SqlRootPositionInsertCommand.NeedsNativeFamilyPaste(picked);
+        bool needsNativeProof=SqlRootPositionInsertCommand.NeedsNativeFamilyProof(picked);
         Dictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>? formulas=null;
         if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoots)
         {
