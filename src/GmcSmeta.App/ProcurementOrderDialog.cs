@@ -59,6 +59,33 @@ public sealed class ProcurementOrderDialog : Window
         _clearInvoice.Visibility = Visibility.Visible;
     }
 
+    private static string[] NormalizeSupplierNames(IEnumerable<string> names) =>
+        names.Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
+
+    private async Task LoadSupplierNamesAsync(string[] captured, CancellationToken token)
+    {
+        try
+        {
+            var full = await Task.Run(() => NormalizeSupplierNames(captured.Select(name =>
+            {
+                token.ThrowIfCancellationRequested();
+                return name;
+            })), token);
+            if (token.IsCancellationRequested) return;
+            _supplier.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (token.IsCancellationRequested) return;
+                var text = _supplier.Text;
+                _supplier.ItemsSource = full;
+                if (_supplier.Text != text) _supplier.Text = text;
+            }));
+        }
+        catch (OperationCanceledException) { }
+        catch { /* Suggestions are optional: keep the initial rows and free input. */ }
+    }
+
     public ProcurementOrderDialog(IReadOnlyList<ProcurementPreviewRow> rows,
         IEnumerable<string> supplierNames) : this(rows, supplierNames, null, null) { }
 
@@ -116,12 +143,18 @@ public sealed class ProcurementOrderDialog : Window
         _supplier = new ComboBox { IsEditable = true, IsTextSearchEnabled = true };
         if (readSupplierPage is null)
         {
-            var suppliers = supplierNames.Where(x => !string.IsNullOrWhiteSpace(x))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
-            _supplier.ItemsSource = suppliers;
+            var captured = supplierNames as string[] ?? supplierNames.ToArray();
+            _supplier.ItemsSource = captured.Length > 32
+                ? NormalizeSupplierNames(captured.Take(32))
+                : NormalizeSupplierNames(captured);
             _supplier.Text = current?.Supplier ?? "";
             Place(form, "Поставщик", _supplier, 1);
+            if (captured.Length > 32)
+            {
+                var supplierNamesCancel = new CancellationTokenSource();
+                Closed += (_, _) => { supplierNamesCancel.Cancel(); supplierNamesCancel.Dispose(); };
+                _ = LoadSupplierNamesAsync(captured, supplierNamesCancel.Token);
+            }
         }
         else
         {

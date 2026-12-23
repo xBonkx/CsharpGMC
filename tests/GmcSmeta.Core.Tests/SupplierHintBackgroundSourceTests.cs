@@ -50,9 +50,12 @@ public sealed class SupplierHintBackgroundSourceTests
     public void OrderDialogAssignsSupplierItemsOnce()
     {
         var dialog = Source("GmcSmeta.App/ProcurementOrderDialog.cs");
-        Assert.Contains("_supplier.ItemsSource = suppliers;", dialog);
+        Assert.Contains("var captured = supplierNames as string[] ?? supplierNames.ToArray();", dialog);
+        Assert.Contains("private static string[] NormalizeSupplierNames(IEnumerable<string> names) =>", dialog);
+        Assert.Contains("_supplier.ItemsSource = captured.Length > 32", dialog);
+        Assert.Contains("private async Task LoadSupplierNamesAsync(string[] captured, CancellationToken token)", dialog);
+        Assert.Contains("_supplier.ItemsSource = full;", dialog);
         Assert.DoesNotContain("_supplier.Items.Add", dialog);
-        Assert.Contains("var suppliers = supplierNames.Where(x => !string.IsNullOrWhiteSpace(x))", dialog);
     }
 
     [Fact]

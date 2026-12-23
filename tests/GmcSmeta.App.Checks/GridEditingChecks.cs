@@ -33,6 +33,20 @@ internal static class GridEditingChecks
         Require(box.ItemsSource is string[] && items.Length == 3 &&
             items.Contains(" Бета ") && items.Contains("Альфа") && items.Contains("Beta") &&
             box.Text == "Бета", "Order dialog assigns distinct sorted suppliers as one ItemsSource and keeps text");
+        var largeNames = Enumerable.Range(0, 100).Reverse().Select(i => $"Поставщик {i:000}").ToArray();
+        var large = new ProcurementOrderDialog(new[] { row }, largeNames) { ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            large.Show();
+            var largeBox = (ComboBox)typeof(ProcurementOrderDialog)
+                .GetField("_supplier", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(large)!;
+            Program.PumpUntil(() => largeBox.ItemsSource is string[] { Length: 100 }, "background order supplier list");
+            var sorted = ((string[])largeBox.ItemsSource!).ToArray();
+            Require(sorted[0] == "Поставщик 000" && sorted[^1] == "Поставщик 099" && largeBox.Text == "Бета",
+                "Order dialog prepares the full sorted supplier list in the background");
+        }
+        finally { large.Close(); }
     }
 
     internal static void Run()
