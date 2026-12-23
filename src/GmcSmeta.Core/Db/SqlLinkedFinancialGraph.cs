@@ -179,31 +179,45 @@ internal static partial class SqlLinkedFinancialGraph
     // The full guarded journal fences every other cell, but neither a cursor nor
     // a rounded display value is a native pre/postimage. Keep the old snapshot immutable.
     internal static Snapshot? AfterOwnLiteral(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor,
-        SqlWriteFeedPage page, SqlPurchasePriceOriginal native, SqlWriteReceipt own, Func<bool> termsCurrent)
+        SqlWriteFeedPage page, SqlPurchasePriceOriginal native, SqlWriteReceipt own, Func<bool> termsCurrent) =>
+        AfterOwnLiterals(graph, owner, floor, page, [(native, own)], termsCurrent);
+
+    internal static Snapshot? AfterOwnLiterals(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor,
+        SqlWriteFeedPage page, (SqlPurchasePriceOriginal Native, SqlWriteReceipt Own)[] edits, Func<bool> termsCurrent)
     {
         if (owner is not { Schema32Fixture: true, Kind: "kp", Locked: false, StageOf: null, AgreementId: null,
                 BaseContractId: null, CompanyId: null } || owner.ProtocolEpoch != floor.ProtocolEpoch ||
-            native.ProtocolEpoch != floor.ProtocolEpoch || graph.OwnerId != owner.ContractId || native.ContractId != graph.OwnerId ||
-            native.Identity is not { Schema32Fixture: true, ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
-            native.Identity.ObjectId != owner.ObjectId || !native.Identity.Form.MatchesNative(owner.Form) ||
-            native.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.Quantity) ||
-            own.Changes is not [var formula, var amount] || amount.Target != native.Target(SqlPositionNumericPolicy.Column(native.Field)) ||
-            formula.Target != native.Target("formula_" + amount.Target.Field) || formula.Before.Value is not null ||
-            formula.After.Value is not null || amount.Before.Value is not double || amount.After.Value is not double ||
-            amount.Before.Equals(amount.After) || !amount.After.Equals(native.Price) || !page.ProvesCellWrites(floor, [own])) return null;
+            graph.OwnerId != owner.ContractId || edits.Length is < 1 or > 2 ||
+            edits is [var first, var second] && (first.Native.PositionId == second.Native.PositionId ||
+                first.Native.Field == second.Native.Field || first.Own.ClientSessionId != second.Own.ClientSessionId) ||
+            !page.ProvesCellWrites(floor, Array.ConvertAll(edits, e => e.Own))) return null;
 
         bool Is(SqlWriteEntity entity, long id, string field, object? value) =>
             graph.Cells.TryGetValue(new(entity, id, field), out var old) && old.MatchesNative(value);
-        bool Row(string field, object? value) => Is(SqlWriteEntity.Position, native.PositionId, field, value);
-        if (!Row(amount.Target.Field, amount.Before.Value) || !Row("formulas", native.Formulas.Value) ||
-            !Row("system_id", native.Identity.SystemId) || !Row("parent_id", null) || !Row("stage_src", null) ||
-            !Row("out_of_kp", false) || !Row("name", native.Identity.Name.Value) || !Row("unit", native.Identity.Unit.Value) ||
-            !Is(SqlWriteEntity.System, native.Identity.SystemId, "contract_id", graph.OwnerId) ||
-            !Is(SqlWriteEntity.Object, owner.ObjectId, "archived", false) ||
+        var changes = new SqlWriteChange[edits.Length];
+        for (var i = 0; i < edits.Length; i++)
+        {
+            var (native, own) = edits[i];
+            bool Row(string field, object? value) => Is(SqlWriteEntity.Position, native.PositionId, field, value);
+            if (native.ProtocolEpoch != floor.ProtocolEpoch || native.ContractId != graph.OwnerId ||
+                native.Identity is not { Schema32Fixture: true, ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
+                native.Identity.ObjectId != owner.ObjectId || !native.Identity.Form.MatchesNative(owner.Form) ||
+                native.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.Quantity) ||
+                own.Changes is not [var formula, var amount] || amount.Target != native.Target(SqlPositionNumericPolicy.Column(native.Field)) ||
+                formula.Target != native.Target("formula_" + amount.Target.Field) || formula.Before.Value is not null ||
+                formula.After.Value is not null || amount.Before.Value is not double || amount.After.Value is not double ||
+                amount.Before.Equals(amount.After) || !amount.After.Equals(native.Price) ||
+                !Row(amount.Target.Field, amount.Before.Value) || !Row("formulas", native.Formulas.Value) ||
+                !Row("system_id", native.Identity.SystemId) || !Row("parent_id", null) || !Row("stage_src", null) ||
+                !Row("out_of_kp", false) || !Row("name", native.Identity.Name.Value) || !Row("unit", native.Identity.Unit.Value) ||
+                !Is(SqlWriteEntity.System, native.Identity.SystemId, "contract_id", graph.OwnerId)) return null;
+            changes[i] = new(amount.Target, amount.Before, amount.After);
+        }
+        if (!Is(SqlWriteEntity.Object, owner.ObjectId, "archived", false) ||
             graph.Cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
                 k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId) || !termsCurrent()) return null;
 
-        return Project(graph, [new(amount.Target, amount.Before, amount.After)], false, false, []);
+        return Project(graph, changes, false, false, []);
     }
 
     // Reuse the canonical native contract/tag projections, including the raw rules

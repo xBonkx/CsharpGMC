@@ -114,20 +114,60 @@ public partial class EstimateView
         string nonce, int contract, SqlWriteFeedCursor cursor, CancellationToken token,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
         ScopedFinancialBasis? displayed, SqlWriteFeedCursor? floor, SqlWriteFeedPage? page,
-        SqlSectionIdentity? owner, SqlPurchasePriceOriginal? native, CellReadback? sparse, EstimateDocument document)
+        SqlSectionIdentity? owner, SqlPurchasePriceOriginal? native, CellReadback? sparse, EstimateDocument document,
+        SqlEstimateIdentityOriginal? readIdentity, List<SqlPurchasePriceOriginal>? pairNative, Guid session)
     {
-        if (floor is null || page is null || owner is null || native is null || displayed is null ||
-            !ReferenceEquals(displayed.Cursor, floor) || !ReferenceEquals(page.Cursor, cursor) ||
-            sparse is not { Structure: { } structure, Journal: null, Writes: [(SqlPurchasePriceKeyCommand number, var own)] } ||
-            !ReferenceEquals(structure.Cursor, floor) || structure.Identity.Owner != owner ||
-            pending is { } single && (!ReferenceEquals(single.Command.Adapter, number) || !ReferenceEquals(single.Receipt, own)) ||
+        if (floor is null || page is null || displayed is null || !ReferenceEquals(displayed.Cursor, floor) ||
+            !ReferenceEquals(page.Cursor, cursor) || sparse is not { Journal: null } ||
             displayed.Original is not { EstimateCells: true, SummaryLink: null, IndependentCompanyQuantities: null } original ||
-            original.FixtureNonce != nonce || number.FixtureNonce != nonce || original.Identity != owner ||
-            owner.ContractId != contract || document.ContractId != contract || document.Locked || document.MoneyFromStages ||
-            document.Form != owner.Form || document.SmrMode is not ("sum" or "pos" or "percent")) return null;
+            original.FixtureNonce != nonce || original.Identity.ContractId != contract || document.ContractId != contract ||
+            document.Locked || document.MoneyFromStages || document.Form != original.Identity.Form ||
+            document.SmrMode is not ("sum" or "pos" or "percent")) return null;
         token.ThrowIfCancellationRequested();
-        var graph = SqlLinkedFinancialGraph.AfterOwnLiteral(original.Graph, owner, floor, page, native, own,
-            () => SqlLinkedFinancialGraph.LiteralTermsCurrent(connection, transaction, original.Graph, token));
+        bool TermsCurrent() => SqlLinkedFinancialGraph.LiteralTermsCurrent(connection, transaction, original.Graph, token);
+        SqlLinkedFinancialGraph.Snapshot? graph;
+        if (native is not null && owner is not null && original.Identity == owner && sparse.Structure is { } structure &&
+            ReferenceEquals(structure.Cursor, floor) && structure.Identity.Owner == owner &&
+            sparse.Writes is [(SqlPurchasePriceKeyCommand number, var own)] && number.FixtureNonce == nonce &&
+            (pending is null || ReferenceEquals(pending.Value.Command.Adapter, number) && ReferenceEquals(pending.Value.Receipt, own)))
+            graph = SqlLinkedFinancialGraph.AfterOwnLiteral(original.Graph, owner, floor, page, native, own, TermsCurrent);
+        else if (pending is null && pairNative is { Count: 4 } && readIdentity is { EstimateCells: true } &&
+            readIdentity.Nonce == nonce && readIdentity.Owner == original.Identity && sparse.Document.ContractId == contract &&
+            !sparse.Document.Locked && !sparse.Document.MoneyFromStages && sparse.Document.Form == document.Form &&
+            sparse.Document.RoundRows is bool rounding && document.RoundRows == rounding && sparse.Document.SmrMode == document.SmrMode &&
+            sparse.Writes is [(SqlPurchasePriceKeyCommand first, _), (SqlPurchasePriceKeyCommand second, _)] &&
+            first.Field != second.Field && first.AllowsIndependentRepeatOf(second))
+        {
+            // The common projection already read both raw price and qty for both roots,
+            // not just the edited token. The unchanged companion must still match the
+            // displayed graph, and both rows must match the fresh identity capture.
+            var edits = new (SqlPurchasePriceOriginal, SqlWriteReceipt)[2];
+            for (var i = 0; i < edits.Length; i++)
+            {
+                var (adapter, receipt) = sparse.Writes[i];
+                var command = (SqlPurchasePriceKeyCommand)adapter;
+                var intent = command.Intent;
+                if (command.FixtureNonce != nonce || intent.ProtocolEpoch != floor.ProtocolEpoch ||
+                    intent.ClientSessionId != session || receipt.ClientSessionId != session || receipt.OperationId != intent.OperationId ||
+                    receipt.RequestFingerprint != intent.RequestFingerprint || command.ProjectLiteralEstimateNumber() is not { } expected ||
+                    !readIdentity.Rows.TryGetValue(expected.PositionId, out var row) || readIdentity.HasChildren(row.Id) ||
+                    row is not { Parent: null, StageSource: null, Outside: false } ||
+                    pairNative.Where(n => n.PositionId == row.Id).ToArray() is not [var a, var b] ||
+                    a.Field == b.Field || a.Field != first.Field && a.Field != second.Field ||
+                    b.Field != first.Field && b.Field != second.Field) return null;
+                var (post, other) = a.Field == command.Field ? (a, b) : (b, a);
+                var quantity = post.Field == SqlPositionNumericField.Quantity ? post : other;
+                if (!post.Price.Equals(expected.Value) || !SqlPlainPositionRead.SameIdentity(expected.Identity, post.Identity) ||
+                    !SqlPlainPositionRead.SameIdentity(post.Identity, other.Identity) || !post.Formulas.Equals(other.Formulas) ||
+                    row.System != post.Identity.SystemId || !row.Name.Equals(post.Identity.Name) || !row.Unit.Equals(post.Identity.Unit) ||
+                    !row.Catalog.Equals(post.Identity.CatalogId) || !row.Quantity.Equals(quantity.Price) || !row.Formulas.Equals(post.Formulas) ||
+                    !original.Graph.Cells.TryGetValue(other.Target(SqlPositionNumericPolicy.Column(other.Field)), out var unchanged) ||
+                    !unchanged.Equals(other.Price)) return null;
+                edits[i] = (post, receipt);
+            }
+            graph = SqlLinkedFinancialGraph.AfterOwnLiterals(original.Graph, original.Identity, floor, page, edits, TermsCurrent);
+        }
+        else return null;
         return graph is not null ? new(cursor, original with { Graph = graph }) : null;
     }
 

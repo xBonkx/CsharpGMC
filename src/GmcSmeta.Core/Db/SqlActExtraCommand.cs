@@ -340,7 +340,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             else
             {
                 emptyDeletion=!recalculateDeletion && SameFloat(line.Qty,0d);
-                if(emptyDeletion) RequireExactEmptyPrivateDeletion(original,p,line);
+                if(emptyDeletion)
+                {
+                    // The full manual-money proof already ran the same exact zero and sibling guards.
+                    if(PayableAfter is null) RequireExactEmptyPrivateDeletion(original,p,line);
+                }
                 else RequireExactDeletionQuantity(p,line,original.PeerLines,original.LinkedDeletionTarget==positionId,
                     retainProtectedReferences:retainProtected);
                 if(shared || retainProtected) changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty)));
@@ -548,32 +552,55 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static KsFinancialPolicy.Amounts PayableAmounts(SqlServerActs.ActInfo act,decimal material) =>
         KsFinancialPolicy.Calculate(material,act.Smr,act.Transport,act.Pnr,act.VatRate,act.VatOnTop,manualTotalCents:act.ManualTotalCents);
 
+    private static bool MatchesRemovalDelta(Line own,decimal before,decimal after) =>
+        SameFloat(own.Qty,0d) ? after==before : after<before;
+
     internal static KsFinancialPolicy.Amounts? PrivatePayableAfter(Original o,long id)
     {
         if(VerifiedPayableAct(o) is not { } act || !CanDeleteSavedManualPrivate(o,id,payable:true) ||
             KsQuantityPreview.ReplaceMaterials(act,o.Lines.Select(l=>(l.Qty,l.Price)),
                 o.Lines.Where(l=>l.PositionId!=id).Select(l=>(l.Qty,l.Price)),true) is not decimal next ||
-            next>=act.Materials) return null;
+            !MatchesRemovalDelta(o.Lines.Single(l=>l.PositionId==id),act.Materials,next)) return null;
         return PayableAmounts(act,next);
     }
 
-    private sealed class PayableIndex(Original o)
+    private sealed class PayableIndex
     {
-        internal readonly Dictionary<long,Position> Positions=o.Positions.ToDictionary(p=>p.Id);
-        internal readonly Dictionary<long,Line> Lines=o.Lines.ToDictionary(l=>l.PositionId);
-        internal readonly bool HasFormula=o.Lines.Any(l=>l.Formula.Length!=0);
-        internal readonly ILookup<long,PeerLine> Peers=o.PeerLines.ToLookup(p=>p.Line.PositionId);
-        internal readonly HashSet<long> PaidOrdinarySystems=o.Positions.Where(p=>p.Root && !p.Extra)
-            .Join(o.Lines.Where(l=>l.Qty>0d && l.Price>0d),p=>p.Id,l=>l.PositionId,(p,_)=>p.SystemId).ToHashSet();
-        internal readonly HashSet<long> PaidPrivateIds=PaidPrivateSiblings(o).ToHashSet();
-    }
+        internal readonly Dictionary<long,Position> Positions;
+        internal readonly Dictionary<long,Line> Lines;
+        internal readonly bool HasFormula,CompletePrivateGroup;
+        internal readonly ILookup<long,PeerLine> Peers;
+        internal readonly HashSet<long> PaidOrdinarySystems;
 
-    private static IEnumerable<long> PaidPrivateSiblings(Original o) =>
-        o.PrivatePayableOwners is not {Count:>1} owners ? [] : o.Positions
-            .Where(p=>p is { Extra:true, Root:true, CanonicalNew:true, Unsafe:false, Shared:false, RetainOnDelete:false } &&
-                owners.GetValueOrDefault(p.Id)==p.SystemId)
-            .Join(o.Lines.Where(l=>l.Qty>0.000001d && l.Price>0 && ValidQuantity(l.Qty) && ValidNativePrice(l.Price) &&
-                SameFloat(l.WorkPrice,0d) && l.Formula.Length==0),p=>p.Id,l=>l.PositionId,(p,_)=>p.Id);
+        internal PayableIndex(Original o)
+        {
+            Positions=o.Positions.ToDictionary(p=>p.Id);
+            Lines=o.Lines.ToDictionary(l=>l.PositionId);
+            HasFormula=o.Lines.Any(l=>l.Formula.Length!=0);
+            Peers=o.PeerLines.ToLookup(p=>p.Line.PositionId);
+            PaidOrdinarySystems=o.Positions.Where(p=>p.Root && !p.Extra &&
+                Lines.TryGetValue(p.Id,out var own) && own.Qty>0d && own.Price>0d).Select(p=>p.SystemId).ToHashSet();
+            // The very last monetary line can be removed only if this exact, privately
+            // owned group retains another line. A displayed zero or a rounded aggregate is not proof.
+            if(o.PrivatePayableOwners is not {Count:>1} owners || o.ProtectedDeletion is not {Count:0} || HasFormula) return;
+            foreach(var (id,system) in owners)
+            {
+                if(!Positions.TryGetValue(id,out var p) || !Lines.TryGetValue(id,out var l) || p.SystemId!=system || Peers.Contains(id) ||
+                    p is not {Extra:true,Root:true,CanonicalNew:true,Shared:false,Unsafe:false,RetainOnDelete:false} ||
+                    l.Id<=0 || !SameFloat(l.WorkPrice,0d) || !ValidNativePrice(l.Price) || !ValidNativePrice(p.Price) ||
+                    !SameFloat(p.RemainingQty,0d)) return;
+                if(SameFloat(l.Qty,0d))
+                { if(!SameFloat(p.Qty,0d)) return; }
+                else
+                {
+                    if(l.Price<=0d) return;
+                    try { RequireExactDeletionQuantity(p,l,[],linkedReferencesVerified:true); }
+                    catch(SqlWriteDependencyException) { return; }
+                }
+            }
+            CompletePrivateGroup=true;
+        }
+    }
 
     internal static Dictionary<long,Original> AdmitPrivatePayables(Original native,IEnumerable<long> ids,CancellationToken token)
     {
@@ -584,8 +611,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         foreach(var id in ids)
         {
             token.ThrowIfCancellationRequested();
-            if(totals.TryGetValue(id,out var next) && next<act.Materials && native.ForPrivatePayable(id) is { } own &&
-                CanDeleteSavedManualPrivate(own,id,true,index))
+            if(totals.TryGetValue(id,out var next) && MatchesRemovalDelta(index.Lines[id],act.Materials,next) &&
+                native.ForPrivatePayable(id) is { } own && CanDeleteSavedManualPrivate(own,id,true,index))
                 admitted.Add(id,own);
         }
         return admitted;
@@ -601,12 +628,21 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             return false;
         try
         {
+            if(payable && original.PrivatePayableOwners is not null)
+            {
+                index??=new PayableIndex(original);
+                if(!index.CompletePrivateGroup || !original.PrivatePayableOwners.ContainsKey(positionId)) return false;
+            }
             var position=RequirePosition(original,positionId,index:index);
             var own=index?.Lines[positionId] ?? original.Lines.Single(l=>l.PositionId==positionId);
             if(payable)
             {
-                if(own.Price<=0d || position.SystemId!=original.SystemId || original.HasLinkedExtras) return false;
-                RequireExactDeletionQuantity(position,own,index is null ? original.PeerLines : index.Peers[positionId].ToArray(),linkedReferencesVerified:true);
+                if(position.SystemId!=original.SystemId || original.HasLinkedExtras) return false;
+                if(index?.CompletePrivateGroup!=true)
+                {
+                    if(own.Price<=0d) return false;
+                    RequireExactDeletionQuantity(position,own,original.PeerLines,linkedReferencesVerified:true);
+                }
             }
             else if(!SameFloat(own.Qty,0d)) return false;
             RequireExactEmptyPrivateDeletion(original,position,own,payable,index);
@@ -627,25 +663,23 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 SectionJson.Length:0,SmrBySystem:false} || !manual && original.Header.Identity.ManualTotalCents!=-1 ||
             !position.CanonicalNew || position.Unsafe || position.Shared || position.RetainOnDelete ||
             own.Id<=0 || own.Formula.Length!=0 || !SameFloat(own.WorkPrice,0d) ||
-            !payable && !SameFloat(position.Qty,0d) || !SameFloat(position.RemainingQty,0d) ||
+            (!payable || SameFloat(own.Qty,0d)) && !SameFloat(position.Qty,0d) || !SameFloat(position.RemainingQty,0d) ||
             !ValidNativePrice(position.Price) || !ValidNativePrice(own.Price) ||
             (index?.Peers.Contains(position.Id) ?? original.PeerLines.Any(p=>p.Line.PositionId==position.Id)) ||
             !original.RemainingFormulaValuesExact || original.FormulaDeletion is not null ||
             (index?.HasFormula ?? original.Lines.Any(line=>line.Formula.Contains('@'))))
             throw new SqlWriteDependencyException("Нулевая доппозиция не подтверждена как своя строка без зависимостей.");
-        bool KeepsPaidSibling()
+        bool KeepsProvedSibling()
         {
-            // A proved, retained private act line is also a native paid sibling. The selected
-            // section may disappear; neither its SQL identity nor another section is deleted.
-            if(payable && (index is not null ? index.PaidPrivateIds.Count>(index.PaidPrivateIds.Contains(position.Id) ? 1 : 0) :
-                PaidPrivateSiblings(original).Any(id=>id!=position.Id))) return true;
+            if(payable && original.PrivatePayableOwners?.ContainsKey(position.Id)==true &&
+                (index ?? new PayableIndex(original)).CompletePrivateGroup) return true;
             return index?.PaidOrdinarySystems.Contains(position.SystemId) ?? original.Positions.Any(p=>p.Root && !p.Extra &&
                 p.SystemId==position.SystemId && original.Lines.Any(line=>line.PositionId==p.Id && line.Qty>0d && line.Price>0d));
         }
         if((original.Header.Identity.Form.Length!=0 || manual) &&
             (!CanDeleteSpecialEmpty(original.Header) || !original.Header.UnselectedAmounts[0].MatchesNative(original.Transport) ||
                 !original.Header.UnselectedAmounts[1].MatchesNative(original.Smr) ||
-                original.Header.Identity.Form.Length!=0 && original.SpecialRequisites is null || !KeepsPaidSibling()))
+                original.Header.Identity.Form.Length!=0 && original.SpecialRequisites is null || !KeepsProvedSibling()))
             throw new SqlWriteDependencyException("Не подтверждены реквизиты или неизменная оплачиваемая часть особой формы.");
     }
 

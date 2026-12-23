@@ -15,11 +15,13 @@ internal static class SummaryPriceExchangeWorkbook
     private const string Sheet = "Цены материалов";
     private const string Format = "GMC:S01:summary-material-client-price:1";
     private static readonly string[] Headers = ["Позиция", "Раздел", "Наименование", "Ед.", "Было", "Новая цена клиенту", "Система"];
+    private static readonly string[] PlanHeaders = ["Позиция", "Раздел", "Наименование", "Ед.", "Было", "Новая плановая цена закупки", "Система"];
+    private static string[] Columns(SqlSummaryPriceExchange.Source s) => s.IsPlan ? PlanHeaders : s.Transport is null ? Headers : TransportHeaders;
     private static readonly string[] TransportHeaders = ["Ключ статьи", "Статья", "Сумма", "Ед.", "Было", "Новая сумма", "Документ"];
-    private static string SheetName(SqlSummaryPriceExchange.Source s) => s.Transport is null ? Sheet : "Транспорт КП";
+    private static string SheetName(SqlSummaryPriceExchange.Source s) => s.IsPlan ? "План закупки" : s.Transport is null ? Sheet : "Транспорт КП";
     private static string[] Metadata(SqlSummaryPriceExchange.Source s)
     {
-        string[] fields = [s.Transport is null ? Format : "GMC:S01:summary-transport:1",
+        string[] fields = [s.IsPlan ? "GMC:S01:summary-material-planned-purchase:1" : s.Transport is null ? Format : "GMC:S01:summary-transport:1",
             $"КП:{s.Contract.ToString(CultureInfo.InvariantCulture)}", $"Объект:{s.Object.ToString(CultureInfo.InvariantCulture)}",
             "Форма:" + s.Form, s.Owner, s.Graph];
         // Do not put private supplier/calculator text in a hidden Excel cell.
@@ -35,7 +37,7 @@ internal static class SummaryPriceExchangeWorkbook
     {
         var book = new XLWorkbook();
         var sheet = book.AddWorksheet(SheetName(source));
-        var headers = source.Transport is null ? Headers : TransportHeaders;
+        var headers = Columns(source);
         var meta = Metadata(source);
         for (var c = 0; c < meta.Length; c++) sheet.Cell(1,c+1).Value = meta[c];
         sheet.Row(1).Hide();
@@ -78,7 +80,7 @@ internal static class SummaryPriceExchangeWorkbook
         { XLDataType.Blank => "", XLDataType.Text => cell.GetString(), _ => throw Invalid() };
         var meta = Metadata(source);
         for (var c = 0; c < meta.Length; c++) if (Text(sheet.Cell(1,c+1)) != meta[c]) throw Invalid();
-        var headers = source.Transport is null ? Headers : TransportHeaders;
+        var headers = Columns(source);
         for (var c = 0; c < headers.Length; c++) if (Text(sheet.Cell(2,c+1)) != headers[c]) throw Invalid();
         var changes = new Dictionary<long,string>();
         for (var i = 0; i < source.Rows.Length; i++)
@@ -98,6 +100,7 @@ internal static class SummaryPriceExchangeWorkbook
                 throw new InvalidDataException($"Строка {i+3}: нужна цена от 0 до триллиона (до 6 знаков), без формул.");
             if (amount != r.Price) changes.Add(r.Id,SqlSummaryPriceExchange.PriceText(amount));
         }
+        if (source.IsPlan && changes.Count > 1) throw new InvalidDataException("Для этого обмена измените одну плановую цену. Ничего не загружено.");
         if (changes.Count > 256) throw new InvalidDataException("За один импорт можно изменить не более 256 цен.");
         return changes;
     }
@@ -107,7 +110,7 @@ internal static class SummaryPriceExchangeWorkbook
         var transport = s.Transport is not null;
         var rows=s.Rows.Where(r => prices.ContainsKey(r.Id)).Select(r => new SummaryRoundTripPlan.Change(
             new(transport ? null : r.Id,transport ? null : r.System,r.Name,r.Unit,
-                transport ? SqlTotalsArticlePolicy.Column((SqlTotalsArticle)r.Id) : "price",r.Price,prices[r.Id]),
+                transport ? SqlTotalsArticlePolicy.Column((SqlTotalsArticle)r.Id) : s.IsPlan ? "purchase_price" : "price",r.Price,prices[r.Id]),
             r.Section + ": " + r.Name,r.Price,SummaryRoundTripPlan.Status.Apply)).ToList();
         if (s.Transport is { } original && prices.ContainsKey((long)SqlTotalsArticle.TransportCost) &&
             !original.TransportNote!.MatchesNative(""))

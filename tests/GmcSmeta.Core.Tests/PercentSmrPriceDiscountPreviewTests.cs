@@ -9,9 +9,9 @@ public sealed class PercentSmrPriceDiscountPreviewTests
     private const int Position=19;
 
     private static (SqlFinancialGraphOriginal Native, EstimateDocument Source) Basis(bool vatTop=true,
-        double price=123.45d, double percent=12.5d)
+        double price=123.45d, double percent=12.5d,string name="Монтаж труб")
     {
-        var (native,doc)=FixedSmrPriceDiscountPreviewTests.Basis(mode:"percent",name:"Монтаж труб",vatTop:vatTop,sale:price,smr:999);
+        var (native,doc)=FixedSmrPriceDiscountPreviewTests.Basis(mode:"percent",name:name,vatTop:vatTop,sale:price,smr:999);
         var cells=native.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);
         cells[new(SqlWriteEntity.Contract,doc.ContractId,"smr_percent")]=SqlWriteValue.From(percent);
         var read=EstimateDeletePreview.Calculate(doc with {SmrPercent=Money.FromDouble(percent)},doc.Rows,true);
@@ -50,6 +50,37 @@ public sealed class PercentSmrPriceDiscountPreviewTests
         Assert.Equal(source.SmrPercent,restored.SmrPercent);
         Assert.Equal(display.Money.Totals,undo.CreateInverse(Session,Confirm(undo),Guid.NewGuid())
             .PreviewEstimatePriceDiscount(restored)!.Money.Totals);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AcceptedPercentWriterBorrowsTheSamePricesSmrAndVatForBothWarmCostPages(bool vatTop)
+    {
+        var (native,doc)=Basis(vatTop:vatTop,name:"Фланец");
+        var cmd=Discount(native);
+        var display=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(cmd.PreviewEstimatePriceDiscount(doc));
+        var delta=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(doc,display.Money,[cmd.Intent.Changes],default));
+        Assert.Same(display.Money,delta.Document);
+        var original=Assert.Single(doc.PositionsInOrder);
+        var row=new CostMaterialsPosition(original.Id,original.SystemId,null,original.Name,original.Unit,
+            original.Qty,original.Price,original.PurchasePrice,null,"","","",false);
+        var materials=new CostMaterialsData([], [row],doc.Totals.Transport,null,false);
+        var material=Assert.Single(delta.Materials(materials,default)!.Positions);
+        Assert.Equal(display.Prices[original.Id],material.Price);
+        Assert.Equal(333m,Money.Amount(material.Qty,material.Price));
+        var sr=new CostSummaryRow(row.Id,row.SystemId,row.Name,row.Unit,row.Qty,"",0,original.Amount,0,0,
+            true,false,true,true,null,row.Price,null,null,false,null,false,false);
+        var summary=new CostSummaryData([], [sr],[],[],doc.Totals.Smr) {DocumentTotals=doc.Totals,RoundClientRows=true};
+        var checkedSummary=Assert.IsType<CostSummaryData>(delta.Summary(summary,default));
+        Assert.Equal(333m,checkedSummary.Rows.Single().MSell);
+        Assert.Equal(41.63m,checkedSummary.SmrContract);
+        Assert.Same(display.Money.Totals,checkedSummary.DocumentTotals);
+        Assert.Equal(doc.Totals,summary.DocumentTotals);
+        Assert.Equal(original.Price,materials.Positions.Single().Price);
+        Assert.Null(delta.Materials(materials with {Positions=[row with { Price=row.Price+1 }]},default));
+        Assert.Null(delta.Summary(summary with {DocumentTotals=null},default));
+        Assert.Null(AcceptedMoneyImage.Create(doc,display.Money,[Discount(native,percent:20).Intent.Changes],default));
     }
 
     [Fact]

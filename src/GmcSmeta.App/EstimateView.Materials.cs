@@ -1049,43 +1049,44 @@ public partial class EstimateView
                     !ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||
                     (supplierPublication is not null && _scopedConfirmedReadback?.Receipt.OperationId == supplierPublication.Receipt.OperationId) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid);
-                var openingRows = MaterialsGrid is { IsVisible: true, IsArrangeValid: true, ActualHeight: > 0 } grid
-                    ? EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, chrome: 64)
-                    : EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, chrome: 175);
-                var canPreview = supplierPublication is null && initialFilter is { NoCost: false, NoPrice: false, SystemId: null } filter &&
-                    string.IsNullOrWhiteSpace(filter.Query) && _materialsData is null &&
-                    options is { Mode: "kp", Sort: "kp" } && openingRows > 0;
-                using var previewCancel = canPreview ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
-                var previewToken = previewCancel?.Token ?? token;
-                Task<MaterialsPreparedProjection>? early = null;
-                void StartDisplay(CostMaterialsData data)
+                var canOpenGrid = supplierPublication is null && initialFilter is { NoCost: false, NoPrice: false, SystemId: null } filter &&
+                    string.IsNullOrWhiteSpace(filter.Query) && _materialsData is null && options is { Mode: "kp", Sort: "kp" };
+                var source = canOpenGrid ? new TaskCompletionSource<CostMaterialsData>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                using var earlyCancel = canOpenGrid ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+                void OfferSource(CostMaterialsData data) => source!.TrySetResult(data);
+                var read = SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    void Post(IReadOnlyList<MaterialsOpeningRow> rows) =>
-                        _ = Dispatcher.InvokeAsync(() => OfferMaterialsOpeningViewport(version, rows,
-                            () => !previewToken.IsCancellationRequested && !ScopedLoadInvalid() &&
-                                options.OrderVersion == _materialsOrderVersion && options.Mode == _materialsMode &&
-                                options.Sort == _materialsSort, prewarm), DispatcherPriority.Background, previewToken);
-                    early = Task.Run(() => PrepareMaterialsProjection(data, options, previewToken, initialFilter, openingViewport: Post,
-                        openingRows: openingRows), previewToken);
-                }
+                    var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
+                    return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
+                        source is not null && !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? OfferSource : null);
+                }, token);
+                if (source is not null) await Task.WhenAny(source.Task, read);
+                var table = source?.Task.IsCompletedSuccessfully == true ? source.Task.Result : null;
+                bool SameTable(ScopedMaterialsSnapshot snapshot) => ReferenceEquals(snapshot.Data, table) &&
+                    !snapshot.HistoryLost && snapshot.Cursor.IsCompletedContinuationOf(owner);
+                bool EarlyOwner() => !read.IsCanceled && !read.IsFaulted && !ScopedLoadInvalid() &&
+                    (!read.IsCompletedSuccessfully || SameTable(read.Result));
+                var early = table is not null && EarlyOwner()
+                    ? PrepareCheckedMaterialsGridAsync(table, options, initialFilter, version, EarlyOwner,
+                        earlyCancel!.Token, prewarm: prewarm, nativeRead: read) : null;
                 ScopedMaterialsSnapshot scoped;
-                try
-                {
-                    scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
-                    {
-                        var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
-                        return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint,
-                            canPreview && checkpoint.Cursor.IsCompletedContinuationOf(owner) ? StartDisplay : null);
-                    }, token);
-                }
+                try { scoped = await read; }
                 catch
                 {
-                    previewCancel?.Cancel();
+                    earlyCancel?.Cancel();
+                    HideMaterialsOpeningViewport(version);
                     if (early is not null)
                         try { await early; } catch { /* preserve the original SQL failure */ }
                     throw;
                 }
-                // A prefix never authorizes edits. Publish the same formatter's full result only after SQL committed.
+                if (early is not null && !SameTable(scoped))
+                {
+                    // A reader fallback can replace the display. Never reuse rows or evidence across images.
+                    earlyCancel!.Cancel();
+                    HideMaterialsOpeningViewport(version);
+                    try { await early; } catch { /* only the replacement table can now be published */ }
+                    early = null;
+                }
                 var (prepared, supplierMatches) = early is not null ? (await early, false) : supplierPublication is null
                     ? (await PrepareCheckedMaterialsGridAsync(scoped.Data, options, initialFilter, version,
                         () => !scoped.HistoryLost && !scoped.Cursor.IsPartial &&
@@ -1390,28 +1391,14 @@ public partial class EstimateView
     internal static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
         Dictionary<long, string> labels,
         Func<MaterialsTileTotals.GroupedCounts> groupedCounts,
-        CancellationToken token, Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0,
-        MaterialsProjection.KpBands? bands = null, Action<MaterialsRow[]>? gridOpening = null)
+        CancellationToken token, int openingRows = 0, MaterialsProjection.KpBands? bands = null,
+        Action<MaterialsRow[]>? gridOpening = null)
     {
         var rows = new List<MaterialsRow>();
         List<MaterialsRow>? first = gridOpening is not null && openingRows > 0 ? new(openingRows) : null;
-        List<MaterialsOpeningRow>? opening = openingViewport is not null && openingRows > 0 ? new(openingRows) : null;
         token.ThrowIfCancellationRequested();
-        var countsBySystem = opening is null ? groupedCounts().BySystem : null;
-        List<MaterialsRow>? pendingHeaders = null;
-        void CompleteHeaderAmounts()
-        {
-            if (countsBySystem is not null) return;
-            token.ThrowIfCancellationRequested();
-            countsBySystem = groupedCounts().BySystem;
-            if (pendingHeaders is null) return;
-            foreach (var header in pendingHeaders)
-            {
-                token.ThrowIfCancellationRequested();
-                header.PrepareKpHeaderAmounts(countsBySystem.GetValueOrDefault(header.SystemId));
-            }
-            pendingHeaders = null;
-        }
+        // These are the actual grid headers, so their money must be exact before the handoff.
+        var countsBySystem = groupedCounts().BySystem;
         void Add(MaterialsRow row, bool visible = true)
         {
             rows.Add(row);
@@ -1424,19 +1411,11 @@ public partial class EstimateView
                     first = null;
                 }
             }
-            if (!visible || opening is null) return;
-            opening.Add(new(row.Num, row.Name, row.Unit, row.QtyText, row.PriceText, row.CostText, row.IsSystemHeader));
-            if (opening.Count == openingRows)
-            {
-                openingViewport!(opening.AsReadOnly());
-                opening = null;
-                CompleteHeaderAmounts();
-            }
         }
         token.ThrowIfCancellationRequested();
         bands ??= MaterialsProjection.KpBands.From(data.Positions, token);
         // Keep the canonical order but do not format hidden children in front of the first screen.
-        // Slots are private to this builder; the passive callback receives copied opening values only.
+        // Slots are private to this builder; only fully initialized visible row objects leave it.
         List<(int Start, MaterialsRow Parent)>? deferred = null;
         MaterialsRow Child(CostMaterialsPosition kid, MaterialsRow parent) =>
             MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), parent);
@@ -1446,8 +1425,7 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             var members = bands.Get(false, id);
             var header = MaterialsKpHeader(id, name != "Без системы" ? num.ToString(Ru) : "",
-                labels.GetValueOrDefault(id, name), isSub, countsBySystem?.GetValueOrDefault(id));
-            if (countsBySystem is null) (pendingHeaders ??= []).Add(header);
+                labels.GetValueOrDefault(id, name), isSub, countsBySystem.GetValueOrDefault(id));
             if (gridOpening is not null) header.HasChildren = members.Count != 0;
             Add(header, visible: members.Count != 0);
             if (name != "Без системы") num++;
@@ -1458,7 +1436,7 @@ public partial class EstimateView
                 var kids = bands.Get(true, p.Id);
                 if (gridOpening is not null) position.HasChildren = kids.Count != 0;
                 Add(position);
-                if ((opening is not null || first is not null) && !position.IsExpanded)
+                if (first is not null && !position.IsExpanded)
                 {
                     var count = kids.Count;
                     if (count != 0)
@@ -1479,12 +1457,6 @@ public partial class EstimateView
             }
         }
         if (first is { Count: > 0 }) gridOpening!(first.ToArray());
-        if (opening is { Count: > 0 })
-        {
-            token.ThrowIfCancellationRequested();
-            openingViewport!(opening.AsReadOnly());
-        }
-        CompleteHeaderAmounts(); // short or empty document: still finish the same authoritative projection
         if (deferred is not null)
         {
             foreach (var (start, parent) in deferred)

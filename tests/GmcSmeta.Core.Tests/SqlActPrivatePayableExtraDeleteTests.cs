@@ -124,6 +124,89 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             Positions=[sheet.Positions[0],sheet.Positions[1],sheet.Positions[2] with {NativeLineBits=(0,0,0)}]}));
     }
 
+    private static SqlActExtraCommand.Original Mixed(bool top=false,bool emptyFirst=true)
+    {
+        var o=Basis(top);
+        // No ordinary sibling: deleting the paid line leaves just the saved zero and the manual payable.
+        var first=o.Positions[0] with {Qty=emptyFirst ? 0d : 3d,Price=emptyFirst ? 0d : 10.005d};
+        var second=first with {Id=13,SystemId=6,Qty=emptyFirst ? 3d : 0d,Price=emptyFirst ? 10.005d : 0d};
+        var sum=KsFinancialPolicy.Calculate(30.02m,3,5,7,20,top,manualTotalCents:12345);
+        var act=o.PayableAct! with {Lines=2,Materials=sum.Materials,Vat=sum.Vat,Ks3Net=sum.Ks3Net,Total=sum.Gross};
+        return o with {Positions=[first,second],Lines=[new(8,7,first.Qty,"",first.Price,0),new(14,13,second.Qty,"",second.Price,0)],
+            PayableAct=act,PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,6}},PayableSystems=new HashSet<long>{5,6}};
+    }
+
+    [Theory]
+    [InlineData(7L,true,false)]
+    [InlineData(13L,true,true)]
+    [InlineData(7L,false,false)]
+    [InlineData(13L,false,true)]
+    public void MixedGroupUsesExactZeroOrPaidProofForEitherSelection(long id,bool emptyFirst,bool top)
+    {
+        var o=Mixed(top,emptyFirst);
+        var admitted=SqlActExtraCommand.AdmitPrivatePayables(o,[7,13],default);
+        Assert.Equal(2,admitted.Count);
+        var cmd=SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),admitted[id],id,Guid.NewGuid(),Guid.NewGuid());
+        var zero=(id==7)==emptyFirst;
+        var after=KsFinancialPolicy.Calculate(zero ? 30.02m : 0m,3,5,7,20,top,manualTotalCents:12345);
+        Assert.Equal(after,cmd.PayableAfter);
+        Assert.True(cmd.MatchesPayableAfter(o.PayableAct! with {Lines=1,Materials=after.Materials,Vat=after.Vat,Ks3Net=after.Ks3Net}));
+        Assert.False(cmd.SupportsStructuralHistory);
+        Assert.Equal(2,cmd.Intent.Changes.Count);
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal("extra_exists",c.Target.Field));
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target.Entity==SqlWriteEntity.ActLine && c.Target.Id==(id==7 ? 8 : 14));
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==id);
+
+        SqlServerActs.ActSheetRow Row(int i)
+        {
+            var p=o.Positions[i]; var l=o.Lines[i];
+            return new(p.Id,p.SystemId,i==0 ? ".1" : ".2",p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,true,"",l.Id,
+                (decimal)l.Qty,l.Formula,(decimal)l.Price,0,0,0,false) {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),
+                    BitConverter.DoubleToInt64Bits(l.Price),0)};
+        }
+        var sheet=new SqlServerActs.ActSheetData([new(5,"А",false,0),new(6,"Б",false,0)],[Row(0),Row(1)],
+            new Dictionary<long,string>(),new Dictionary<long,string>(),false,top ? "dns" : "") {NativeOwner=(2,4)};
+        var projected=cmd.PrivatePayableSheetAfter(sheet); var kept=Assert.Single(projected.Positions);
+        Assert.Equal(id==7 ? 13 : 7,kept.PositionId); Assert.Equal(id==7 ? 14L : 8L,kept.LineId);
+        Assert.Equal(".1",kept.NumText); Assert.Equal(".2",sheet.Positions[1].NumText);
+        var section=Assert.Single(KsActSheetProjection.Sections(projected,null,false,false));
+        Assert.Equal(kept.SystemId,section.SystemId); Assert.Equal(after.Materials,section.Amount);
+    }
+
+    [Fact]
+    public void IndependentlySavedZeroRowsKeepTheManualPayableAndStillRemoveOneRealLine()
+    {
+        var o=Mixed(top:true); var a=o.PayableAct!;
+        var same=KsFinancialPolicy.Calculate(0,3,5,7,20,true,manualTotalCents:12345);
+        o=o with {Positions=[o.Positions[0],o.Positions[1] with {Qty=0}],
+            Lines=[o.Lines[0],o.Lines[1] with {Qty=0}],PayableAct=a with {Materials=0,Vat=same.Vat,Ks3Net=same.Ks3Net}};
+        var admitted=SqlActExtraCommand.AdmitPrivatePayables(o,[7,13],default);
+        Assert.Equal(2,admitted.Count);
+        foreach(var (id,original) in admitted)
+        {
+            var cmd=SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),original,id,Guid.NewGuid(),Guid.NewGuid());
+            Assert.Equal(same,cmd.PayableAfter);
+            Assert.True(cmd.MatchesPayableAfter(o.PayableAct! with {Lines=1}));
+            Assert.False(cmd.MatchesPayableAfter(o.PayableAct));
+        }
+    }
+
+    [Fact]
+    public void MalformedZeroOrSiblingCannotBecomeGroupEvidence()
+    {
+        var o=Mixed(); var z=o.Positions[0]; var l=o.Lines[0]; var p=o.Positions[1]; var paid=o.Lines[1];
+        foreach(var changed in new[]{o with {Positions=[z with {Qty=0.0000001},p]},
+            o with {Lines=[l with {Qty=BitConverter.Int64BitsToDouble(long.MinValue)},paid]},
+            o with {Positions=[z,p with {Qty=4}]},o with {Lines=[l with {WorkPrice=1},paid]},
+            o with {Positions=[z with {RetainOnDelete=true},p]},o with {PeerLines=[new(77,2,false,l with {Id=99})]},
+            o with {PrivatePayableOwners=new Dictionary<long,long>{{7,6},{13,6}}}})
+        {
+            Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(changed,[7,13],default));
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(changed,7));
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(changed.ForPrivatePayable(13)!,13));
+        }
+    }
+
     [Theory]
     [InlineData(false,false)]
     [InlineData(false,true)]

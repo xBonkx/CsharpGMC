@@ -218,7 +218,8 @@ public partial class EstimateView
 
     private ScopedCells? ReadCellOriginals(SqlConnection conn, SqlTransaction tx, string nonce,
         CellReadback basis, Guid epoch, CancellationToken token, out HashSet<long> ids, out Guid? materialNoteReadback,
-        GroupPriceProjection? sale = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null)
+        GroupPriceProjection? sale = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null,
+        List<SqlPurchasePriceOriginal>? pairNative = null)
     {
         ids = [];
         materialNoteReadback = null;
@@ -268,7 +269,7 @@ public partial class EstimateView
             }
         }
         if (ids.Count == 0 || ids.Count > SqlFeedSnapshot.MaxLargeRows) return null;
-        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch, manualAreaIds: plainAreaIds, captureSingleNative: captureSingleNative);
+        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch, manualAreaIds: plainAreaIds, captureSingleNative: captureSingleNative, pairNative: pairNative);
         if (fresh is null || sale is not null && !sale.Matches(fresh) ||
             !basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))) return null;
         return basis.Cells with
@@ -907,7 +908,8 @@ public partial class EstimateView
         IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
         IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null,
         bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null,
-        IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null)
+        IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null,
+        List<SqlPurchasePriceOriginal>? pairNative = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -983,6 +985,7 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Недоступны точные исходные значения S-01.");
                 if (projection.LiteralDisplay is { } display && projection.Numbers is [var scalar])
                     captureSingleNative!(scalar,display);
+                pairNative?.AddRange(projection.Numbers); // same validated two-root projection, before it drops raw formula maps
                 foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
                 foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
                 foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))

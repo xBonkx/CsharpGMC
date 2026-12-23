@@ -1349,3 +1349,29 @@ Windows Release `dotnet build GmcSmeta.slnx`: 464 предупреждения /
 - [ ] **№979 · Удаление приватной допстроки среди нескольких плоских разделов КС (№6) — CODE READY, live acceptance NOT RUN.** Все чистые приватные оплачиваемые группы нескольких плоских разделов в нативном бюджете 10000; снят искусственный порог 256. Материалы O(строк + кандидатов) общим accumulator при открытии; перед записью точная выбранная полная сверка. Один SQL-пакет разделов и защищённых ссылок, прежняя запись/receipt/unknown и no-Undo warning. При удалении последней строки раздела меняется только представление, соседние ID/номера/суммы/ручная оплата сохранены. Общие, вложенные, связанные, распределённые графы открыты.
 
 Windows Release `dotnet build GmcSmeta.slnx`: 467 предупреждений / 0 ошибок. Адресные xUnit 275/280 PASS, 0 пропусков. Пять прежних source-сбоев MaterialsViewMenuSourceTests (2), EmbeddedCostReadbackProjectionSourceTests (2), SqlMaterialsPlannedPurchaseTests (1) воспроизведены с исходными src e0ad996 на тех же assertions и бинарнике. `--materials-prewarm-check` PASS (синтетический WPF, в том числе 6601 строка, смена владельца и сохранение selection, без SQL), `SummarySelectedFirstSupplierChecks.Run` PASS. Полный прогон, живая SQL/WPF на 2500+ строк/двух клиентах и №785 не выполнялись.
+
+<a id="s01-accept-980"></a>
+
+- [ ] **№980 · Холодные Материалы: один реальный каскад вместо отдельного предпросмотра (№13) — CODE READY, live acceptance NOT RUN.** Маршрут №943 теперь подаёт ранние строки того же снимка в PrepareCheckedMaterialsGridAsync → общий BindOpeningRows №974. Штатные колонки, канонические MaterialsRow, точные суммы разделов перед первым кадром, высота+4, остальное по 64 в той же коллекции. Удалены отдельные DTO/XAML/привязка. Hidden prewarm ждёт клика/размера, проверяет курсор, сокрытие stale/failed, при подмене только проверенная замена без повтора SQL. Другие виды/фильтры/вкладки отдельно.
+
+<a id="s01-accept-981"></a>
+
+- [ ] **№981 · Два независимых qty/price: один адресный readback финансового графа (№17) — CODE READY, live acceptance NOT RUN.** №17.4: два разных корня обычного КП, обе точные receipt/session и own-only окно; четыре свежих raw числовых originals включая untouched companion уже в ReadCellOriginals, fresh identity, отсутствие stage/act и точные rules+RoundRows. Один terms SELECT и общий Project вместо широкого перечитывания. Иные серии/системные/связанные и сомнительное окно → full fallback.
+
+<a id="s01-accept-982"></a>
+
+- [ ] **№982 · Скидка с процентным СМР: один принятый postimage в тёплых вкладках (№17) — CODE READY, live acceptance NOT RUN.** №17.3: ordinary KP, percent, до штатного интерактивного бюджета 8 изменённых цен, переход КП → тёплые Материалы/Сводная в режиме КП → обратно. AcceptedMoneyImage создаётся из уже рассчитанного projection.Money exact SqlFinancialGraphCommand; только фактический EnqueueScoped admission, исходные данные обоих views того же checkpoint. Тяжёлые проекции после admission фоном; один расчёт договора без повторного SQL. Lease снимается при receipt/unknown/ошибке; прочие графы, режимы, большой/cold/иной checkpoint остаются.
+
+<a id="s01-accept-983"></a>
+
+- [ ] **№983 · Скидка на расценки с СМР по разделам (№15) — CODE READY, live acceptance NOT RUN.** Обычное неподписанное КП, true round_rows, подготовленные цены и индивидуальная СМР разделов/подразделов, суммы КП и display-only примечания. Каждый раздел округляется writer-ом отдельно, нулевая собственная СМР родителя не дублирует потомков. Immutable native system ids, суммы/parent, точная исходная note и total, receipt/CreateInverse/MatchesReadback. Note setter/экспорт/фокус и скрытый smr_amount не затронуты; недоказанное обычный маршрут.
+
+<a id="s01-accept-984"></a>
+
+- [ ] **№984 · XLSX обмен одной плановой закупочной ценой (№5) — CODE READY, live acceptance NOT RUN.** Сводная: отдельный XLSX для одного ordinary неподписанного корня без закупочной строки/факта/комплектующих/этапа/формулы закупа. Native NULL→0 отличим, предпросмотр показывает прежние и новые цена/закуп по строке. Переиспользованы SummaryPriceExchange и CreateCellsCore с SummaryPlanClearTarget/RequireSummaryPlanClearFacts: exact отсутствие закупки до/после DML/readback/Undo. Один импорт/receipt/Undo; вторая правка, подмена вида, формула и несовпадающий исходник отказывают всему. Sale/transport форматы не менялись.
+
+<a id="s01-accept-985"></a>
+
+- [ ] **№985 · Смешанные нулевые и оплачиваемые приватные допстроки КС (№6) — CODE READY, live acceptance NOT RUN.** Выбранная строка в смешанной или полностью нулевой группе нескольких плоских разделов при ненулевом ручном итоге. Exact native +0, а не округлённый ноль; источники/цена/связи/владельцы подтверждаются тем же SQL и линейным accumulator #979. Удаление и перенумерация предварительно даже без денежного изменения, сохраняется ручная сумма, receipt/readback и no structural Undo warning. Формулы, подписанные, распределения, общие позиции, последний одиночный акт без свидетеля остаются.
+
+Windows Release `dotnet build GmcSmeta.slnx`: 469 предупреждений / 0 ошибок. Адресные xUnit 203/207 PASS, 0 пропусков. Четыре прежних source-сбоя MaterialsPrewarmSourceTests (1), EmbeddedCostReadbackProjectionSourceTests (2), ScopedMaterialsFeedSourceTests (1) воспроизведены с исходными src 6790378 и тем же тестовым бинарником. `--materials-prewarm-check` PASS (синтетический WPF, в том числе 6204 позиции, delayed success/failure, без SQL), `SummaryPriceExchangeChecks.Run` и `SummaryTransportExchangeChecks.Run` PASS (реальный XLSX). Полный прогон, живая SQL/WPF на 2500+ строк/двух клиентах, №785 не выполнялись.

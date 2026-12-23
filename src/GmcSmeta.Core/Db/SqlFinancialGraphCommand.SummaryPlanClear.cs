@@ -186,6 +186,44 @@ internal sealed partial class SqlFinancialGraphCommand
             operation, session, nullActPriceIsZero: true, summaryPlan: factProof);
     }
 
+    // A numeric XLSX suggestion is not a native operand. Accept one previously
+    // published absent-procurement leaf, then reuse the existing guarded price transaction and inverse.
+    internal static SqlFinancialGraphCommand CreateSummaryPlanExchange(SqlSummaryPriceExchange.Source source,
+        IReadOnlyDictionary<long,string> changes, Guid operation, Guid session)
+    {
+        if (source.PlanBasis is not { } basis || source.Transport is not null || changes.Count != 1 ||
+            basis.Identity is not { Kind:"kp", Locked:false, Schema32Fixture:true, CompanyId:null, StageOf:null,
+                AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" } owner ||
+            owner.ContractId!=source.Contract || owner.ObjectId!=source.Object || owner.Form!=source.Form)
+            throw Invalid();
+        var (id,input)=changes.Single();
+        var row=source.Rows.SingleOrDefault(r=>r.Id==id);
+        if (row is null || !decimal.TryParse(input,System.Globalization.NumberStyles.AllowDecimalPoint,
+                System.Globalization.CultureInfo.InvariantCulture,out var amount) || amount>NumberText.MaxNumber ||
+            decimal.Round(amount,6)!=amount || (decimal)(double)amount!=amount || SqlSummaryPriceExchange.PriceText(amount)!=input ||
+            row.Price==amount) throw Invalid();
+        var target=new SummaryPlanClearTarget(new(row.Id,row.System,row.Name,row.Unit),null);
+        if (!TryGetSummaryMaterialClearEvidence(basis,target.Row,"purchase_price",out var prior,out var formula) ||
+            !prior.MatchesNative(row.Price is decimal before ? (object)(double)before : null) || formula.Value is not null ||
+            basis.Graph.Cells.Any(c=>c.Key.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
+                c.Key.Entity==SqlWriteEntity.Contract && c.Key.Id!=owner.ContractId ||
+                c.Key.Entity==SqlWriteEntity.Position && c.Key.Field is ("parent_id" or "stage_src") && c.Value.MatchesNative(id)))
+            throw Invalid();
+        return CreateCellsCore(basis,"purchase_price",changes,operation,session,nullActPriceIsZero:true,summaryPlan:[target]);
+        static SqlWriteDependencyException Invalid() => new("Нужна одна числовая плановая цена обычной позиции без закупки.");
+    }
+
+    internal static void RequireSummaryPlanExchangeSources(SqlConnection conn, SqlTransaction tx,
+        SqlSummaryPriceExchange.Source source,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if (!source.IsPlan || source.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows)
+            throw new SqlWriteDependencyException("Недоступен исходный состав плановых цен.");
+        foreach (var rows in source.Rows.Chunk(SqlPurchasePriceKeyCommand.MaxOwnedPositions))
+            if (!ReadSummaryPlanClearFacts(conn,tx,rows.Select(r=>new SummaryPlanClearTarget(new(r.Id,r.System,r.Name,r.Unit),null)).ToArray(),token,snapshot:true))
+                throw new SqlWriteDependencyException("Изменился состав закупок. Обновите Сводную.");
+    }
+
     private static IEnumerable<SqlWriteExpectation> SummaryPlanClearDependencies(IEnumerable<SummaryPlanClearTarget> targets,
         string idExpectation = "material_plan_procurement_id", long? unnumberedBase = null, SqlFinancialGraphOriginal? linked = null)
     {

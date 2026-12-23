@@ -29,6 +29,7 @@ public sealed record EstimateRow(
     // The UI needs the owning section to insert a row without guessing from row numbers.
     public int SystemId { get; init; }
     public int? ParentSystemId { get; init; }
+    internal (decimal Amount,int? Parent)? SystemSmrBasis { get; init; } // section facts from the same reader as the note
     public int? ParentPositionId { get; init; }
     public decimal? WorkPrice { get; init; }
     public string Formulas { get; init; } = "";
@@ -441,10 +442,7 @@ public static partial class EstimateReader
         {
             if (!string.Equals(head.SmrMode, "systems", StringComparison.Ordinal)) return "";
             var subs = systemsByParent[system.Id];
-            var group = system.SmrAmount + subs.Sum(x => x.SmrAmount);
-            if (subs.Any() && system.SmrAmount == 0m)
-                return group != 0m ? $"СМР раздела {Money.Format(group)}" : "СМР раздела —";
-            return system.SmrAmount != 0m ? $"СМР {Money.Format(system.SmrAmount)}" : "СМР —";
+            return SystemSmrNote(system.SmrAmount,subs.Any() ? subs.Sum(x => x.SmrAmount) : null);
         }
 
         void AddSystem(SystemRow system, int level)
@@ -456,7 +454,7 @@ public static partial class EstimateReader
                 : showHeader ? (num++).ToString() : "";
             rows.Add(new EstimateRow(RowKind.System, level, sort++, 0, false, rowNum, system.Name, "",
                 0m, 0m, GroupMaterial(system), null, false, SystemNote(system))
-            { SystemId = system.Id, ParentSystemId = system.ParentId });
+            { SystemId = system.Id, ParentSystemId = system.ParentId, SystemSmrBasis = captureNativeSectionOrders && head.SmrMode=="systems" ? (system.SmrAmount,system.ParentId) : null });
         }
 
         void AddPositions(SystemRow system, int level)
@@ -535,6 +533,10 @@ public static partial class EstimateReader
             DeclaredTotal = head.DeclaredTotal
         };
     }
+
+    internal static string SystemSmrNote(decimal own,decimal? children) =>
+        children is decimal group && own==0m ? group!=0m ? $"СМР раздела {Money.Format(group)}" : "СМР раздела —" :
+        own!=0m ? $"СМР {Money.Format(own)}" : "СМР —";
 
     private static EstimateRow MakeRow(PositionRow p, int level, bool roundRows, int sortKey, string num, bool workCodes = false)
     {

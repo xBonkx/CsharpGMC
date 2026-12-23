@@ -42,12 +42,12 @@ internal static class SummaryRoundTripUi
         menu.IsOpen = true;
     }
 
-    internal static void AddPriceExchange(ContextMenu menu, Action export, Action import, bool transport = false)
+    internal static void AddPriceExchange(ContextMenu menu, Action export, Action import, bool transport = false, bool plan = false)
     {
-        var group = new MenuItem { Header = transport ? "Транспорт КП (обмен S-01)" : "Цены обычных материалов КП (обмен S-01)",
-            ToolTip = transport ? "Закуп и сумма клиенту вместе. Ручная смена закупа очищает прежний расчёт транспорта." : "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
-        var download = new MenuItem { Header = transport ? "Выгрузить суммы транспорта для правки…" : "Выгрузить цены клиенту для правки…" };
-        var upload = new MenuItem { Header = transport ? "Загрузить суммы транспорта…" : "Загрузить изменения цен…" };
+        var group = new MenuItem { Header = plan ? "План закупки материалов КП (обмен S-01)" : transport ? "Транспорт КП (обмен S-01)" : "Цены обычных материалов КП (обмен S-01)",
+            ToolTip = plan ? "За один импорт можно изменить плановую цену одной позиции без закупки и комплектующих." : transport ? "Закуп и сумма клиенту вместе. Ручная смена закупа очищает прежний расчёт транспорта." : "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
+        var download = new MenuItem { Header = plan ? "Выгрузить плановые цены для правки…" : transport ? "Выгрузить суммы транспорта для правки…" : "Выгрузить цены клиенту для правки…" };
+        var upload = new MenuItem { Header = plan ? "Загрузить изменение плановой цены…" : transport ? "Загрузить суммы транспорта…" : "Загрузить изменения цен…" };
         download.Click += (_, _) => export();
         upload.Click += (_, _) => import();
         group.Items.Add(download); group.Items.Add(upload); menu.Items.Insert(1,group);
@@ -113,7 +113,7 @@ internal static class SummaryRoundTripUi
         _ => "Не будет загружено"
     };
 
-    internal static bool Confirm(Window? owner, SummaryRoundTripPlan.Preview preview)
+    internal static bool Confirm(Window? owner, SummaryRoundTripPlan.Preview preview, string? detail = null)
     {
         var window = new Window
         {
@@ -127,7 +127,7 @@ internal static class SummaryRoundTripUi
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var caption = new TextBlock { Text =
             $"Документ №{preview.Identity.ContractId}. Изменений: {preview.Changes.Count}; " +
-            $"будет загружено: {preview.ApplicableCount}; остальные строки не изменятся.",
+            $"будет загружено: {preview.ApplicableCount}; остальные строки не изменятся." + (detail is null ? "" : "\n" + detail),
             TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutSummaryRoundTripCaptionGap") };
         layout.Children.Add(caption);
         var grid = new DataGrid { IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false,

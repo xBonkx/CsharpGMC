@@ -39,23 +39,97 @@ public partial class EstimateView
             ReferenceEquals(observed,_materialsFeedObserved) && Same(observed) && Same(_scopedFeedCursor ?? owner) &&
             ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,null))) && !paint.Uncertain &&
             paint.SettledAfter == long.MaxValue && _materialsSalePreviews.Count == 1;
-        if (!Owns()) return;
-        var display = new ScopedCellBurst(doc,owner,nonce,_sqlConnectionString,null) { Running=true };
-        display.Accepted.Add(new(editor.Ids[0], "price",writer,recovery,completion) { PricePreview=settled });
-        CaptureAcceptedCellTab(display);
-        if (_acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,display)) tab.StandaloneCurrent=Owns;
+        StartStandaloneMoney(doc,owner,nonce,editor.Ids[0],writer,completion,recovery,settled,Owns);
     }
 
-    private void RetireAdmittedMaterialGroup(SqlWritePreparedCommand writer)
+    private AcceptedCellTab? StartStandaloneMoney(EstimateDocument doc,SqlWriteFeedCursor owner,string nonce,long id,
+        SqlWritePreparedCommand writer,Task<ContractCellSaveQueue.Receipt> completion,CellEditRecoveryLedger.Attempt recovery,
+        Action<PendingCellOutcome> settled,Func<bool> owns)
+    {
+        if (_scopedCellBurst is not null || _acceptedCellTab is not null || !owns()) return null;
+        var display = new ScopedCellBurst(doc,owner,nonce,_sqlConnectionString,null) { Running=true };
+        display.Accepted.Add(new(id, "price",writer,recovery,completion) { PricePreview=settled });
+        CaptureAcceptedCellTab(display);
+        if (_acceptedCellTab is not { } tab || !ReferenceEquals(tab.Burst,display)) return null;
+        tab.StandaloneCurrent=owns;
+        return tab;
+    }
+
+    // Only the canonical percent-SMR graph projection already painted by this exact standalone writer.
+    // Validate the warm cost snapshots off-dispatcher after admission; no SQL or second contract calculation.
+    private void CaptureAdmittedDiscount(SqlWritePreparedCommand writer,Task<ContractCellSaveQueue.Receipt> completion,
+        CellEditRecoveryLedger.Attempt recovery,Action<PendingCellOutcome> settled,SqlFinancialGraphCommand.DiscountPriceDisplay projection)
+    {
+        if (completion.IsCompleted || !OrdinaryEstimateMoneyOwner || _visibleEstimateMode != "estimate" ||
+            !EstimateTablePanel.IsVisible || _estimate is not {SmrMode:"percent",RoundRows:true} doc ||
+            _scopedCursor is not { IsPartial:false } owner || _scopedReadNonce is not {} nonce ||
+            writer.Adapter is not SqlFinancialGraphCommand {PriceDiscountSmrMode:"percent"} graph ||
+            !ReferenceEquals(writer.Intent,graph.Intent) || !ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original) ||
+            !ReferenceEquals(projection.Money,_paintedDiscountMoney) || projection.WorkPrices.Count != 0 ||
+            projection.Prices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
+            projection.Money.ContractId != doc.ContractId) return;
+        var mat=_materialsData; var matGrid=MaterialsGrid?.ItemsSource; var matBasis=_scopedMaterialsCursor; var matSeen=_materialsFeedObserved;
+        var matRows=_materialsBuilt; var matVisit=_materialsFeedVisit;
+        var sum=_summaryPublishedAmounts; var sumGrid=SummaryGrid?.ItemsSource; var sumBasis=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved;
+        var sumBaseline=_summaryAggregateBaseline; var sumVisit=_summaryFeedVisit;
+        var visit=_scopedEstimateVisit; var session=_scopedSession;
+        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
+        bool Mat() => mat is not null && matGrid is not null && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading &&
+            _materialsKpContract==doc.ContractId && _materialsSalePreviews.Count==0 && !HasGridEdit(MaterialsGrid) && _materialsRevision==_serverRevision &&
+            matVisit==_materialsFeedVisit && ReferenceEquals(mat,_materialsData) && ReferenceEquals(mat,_materialsKpPublished) &&
+            _materialsKpCounts is not null && ReferenceEquals(matRows,_materialsBuilt) && ReferenceEquals(matGrid,MaterialsGrid?.ItemsSource) &&
+            ReferenceEquals(matBasis,_scopedMaterialsCursor) && ReferenceEquals(matBasis,_materialsFeedBasis) && Same(matBasis) &&
+            ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen);
+        bool Sum() => sum is not null && sumGrid is not null && _summaryMode=="kp" && !_summaryLoading && !_summaryBusy &&
+            sumVisit==_summaryFeedVisit && _summaryRevision==_serverRevision && _summaryMoneyDrafts.Count==0 &&
+            ReferenceEquals(sumBaseline,_summaryAggregateBaseline) && ReferenceEquals(sum,sumBaseline?.AmountSnapshot) &&
+            ReferenceEquals(sum,_summaryPublishedAmounts) && ReferenceEquals(sum.Data,_costSummaryData) && sum.Data.Origin?.ContractId==doc.ContractId &&
+            ReferenceEquals(sumGrid,SummaryGrid?.ItemsSource) && !HasGridEdit(SummaryGrid) && ReferenceEquals(owner,_scopedSummaryOwner) &&
+            ReferenceEquals(sumBasis,_scopedSummaryCursor) && Same(sumBasis) && ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen);
+        bool Owns() => !completion.IsCompleted && !_detached && OrdinaryEstimateMoneyOwner && session==_scopedSession &&
+            visit==_scopedEstimateVisit && ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original) &&
+            ReferenceEquals(projection.Money,_paintedDiscountMoney) && Same(_scopedFeedCursor ?? owner);
+        var warmMat=Mat(); var warmSum=Sum();
+        if (!warmMat && !warmSum || StartStandaloneMoney(doc,owner,nonce,projection.Prices.Keys.First(),writer,completion,recovery,settled,Owns) is not {} tab) return;
+        _=Prepare();
+        async Task Prepare()
+        {
+            using var work=tab.DiscountPreparation=new CancellationTokenSource();
+            var token=work.Token;
+            try
+            {
+                var ready=await Task.Run(() =>
+                {
+                    var delta=AcceptedMoneyImage.Create(doc,projection.Money,[writer.Intent.Changes],token);
+                    var material=warmMat ? delta?.Materials(mat!,token) : null;
+                    var summary=warmSum && delta?.Summary(sum!.Data,token) is {} next
+                        ? CostSummaryAmounts.TryUpdateSnapshot(sum!,next,token) ?? CostSummaryAmounts.PrepareSnapshot(next,token) : null;
+                    return (delta, material, summary);
+                },token);
+                if (ready.delta is null || !ReferenceEquals(tab,NavigableCellTab) || !Owns()) return;
+                tab.DiscountMaterials=ready.material;
+                tab.WarmDiscountTarget=mode => mode=="materials" && ready.material is not null && Mat() ||
+                    mode=="summary" && ready.summary is not null && Sum();
+                tab.Delta=Task.FromResult<AcceptedMoneyImage?>(ready.delta);
+                KeepAcceptedMoney(tab,projection.Money,Owns,ready.summary);
+            }
+            catch(OperationCanceledException) when(token.IsCancellationRequested) { }
+            catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+            finally { tab.DiscountPreparation=null; }
+        }
+    }
+
+    private void RetireStandaloneMoney(SqlWritePreparedCommand writer)
     {
         if (_acceptedCellTab is { StandaloneCurrent:not null, Burst.Accepted:[var own] } && ReferenceEquals(own.Command,writer))
             RetireAcceptedCellTab();
     }
 
-    private bool CanShowAdmittedMaterialGroup(AcceptedCellTab tab,string mode)
+    private bool CanShowStandaloneMoney(AcceptedCellTab tab,string mode)
     {
         if (!ReferenceEquals(tab,NavigableCellTab)) return false;
         if (mode == tab.Mode) return true;
+        if (tab.Mode=="estimate") return tab.WarmDiscountTarget?.Invoke(mode)==true;
         if (mode != "estimate" || tab.Delta is not { IsCompletedSuccessfully:true } ready || ready.Result is not { } delta ||
             !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing || HasActiveEstimateEdit() ||
             _rowViewIndex is not { } index || !ReferenceEquals(index.Rows,_rows)) return false;
@@ -127,7 +201,7 @@ public partial class EstimateView
         bool Current() => !token.IsCancellationRequested && ReferenceEquals(tab.Display, lease) &&
             ReferenceEquals(tab, NavigableCellTab) && mode == _visibleEstimateMode && OrdinaryEstimateMoneyOwner &&
             ReferenceEquals(tab.Grid.ItemsSource, tab.Rows) && _publishedEstimateRevision == _serverRevision &&
-            Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() && burst.Accepted.All(PendingOrConfirmedPrice);
+            Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() && tab.WarmDiscountTarget?.Invoke(mode) != false && burst.Accepted.All(PendingOrConfirmedPrice);
         bool SummaryCurrent() => _summaryRevision == _serverRevision && ReferenceEquals(_scopedSummaryOwner, burst.Cursor) &&
             Same(_scopedSummaryCursor) && Same(_summaryFeedObserved) && !_summaryBusy && !_summaryLoading;
         bool TotalsCurrent() => _totalsRevision == _serverRevision && ReferenceEquals(_totalsFeedOwner, burst.Cursor) &&
@@ -225,9 +299,10 @@ public partial class EstimateView
                     painted = Owns();
                     return;
                 }
+                var checkedMaterials=tab.DiscountMaterials;
                 var patch = await Task.Run(() =>
                 {
-                    if (delta.Materials(materials, token) is not { } updated) return null;
+                    if ((checkedMaterials ?? delta.Materials(materials, token)) is not { } updated) return null;
                     var before = materials.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
                     var after = updated.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
                     var aggregate = ProjectMaterialsAggregate(materials, grouping, built, [new(before, after)], grouped, ordered, token);

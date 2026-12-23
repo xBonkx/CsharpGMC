@@ -31,7 +31,7 @@ public partial class EstimateView
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
         MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null,
         MaterialsPreparationCounts? previousCounts = null,
-        Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0,
+        int openingRows = 0,
         Action<MaterialsRow[]>? gridOpening = null)
     {
         token.ThrowIfCancellationRequested();
@@ -46,7 +46,7 @@ public partial class EstimateView
             var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token);
             MaterialsTileTotals.GroupedCounts ExactCounts() =>
                 grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token);
-            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingViewport, openingRows, bands, gridOpening);
+            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingRows, bands, gridOpening);
             var exact = ExactCounts();
             return new(data, top, byId, topIndices, labels, exact.Total, rows, options, exact,
                 InitialVisibility: PrepareVisibility(rows));

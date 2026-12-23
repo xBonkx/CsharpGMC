@@ -8,6 +8,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private Action? _clearScopedDiscountDisplay;
+    private EstimateDocument? _paintedDiscountMoney;
 
     private bool CanShowScopedPriceDiscount => OrdinaryEstimateMoneyOwner && CanShowPendingInsert &&
         _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible &&
@@ -72,9 +73,13 @@ public partial class EstimateView
                 row.SortKey < 0 || row.SortKey >= source.Rows.Count || row.Source != source.Rows[row.SortKey]) return;
             if (row.IsSystem)
             {
-                if (sectionAmount(row) is not decimal amount || amount == row.Source.Amount) return;
-                tokens.Add(container, (row, outcome => { if (outcome != PendingCellOutcome.Confirmed) row.SetEditAmountPreview(false); }));
-                row.SetEditAmountPreview(false, amount);
+                var amount = sectionAmount(row);
+                var note = prices is not null && money.SmrMode=="systems" && money.Rows[row.SortKey].Note!=row.Source.Note
+                    ? money.Rows[row.SortKey].Note : null;
+                if (amount==row.Source.Amount) amount=null;
+                if (amount is null && note is null) return;
+                tokens.Add(container,(row, outcome => { if (outcome!=PendingCellOutcome.Confirmed) row.SetSectionDiscountPreview(null,null); }));
+                row.SetSectionDiscountPreview(amount,note);
             }
             else if (prices is not null)
             {
@@ -104,6 +109,7 @@ public partial class EstimateView
             if (!active) return;
             active = false;
             _clearScopedDiscountDisplay = null;
+            if (ReferenceEquals(_paintedDiscountMoney,money)) _paintedDiscountMoney=null;
             EstimateGrid.LoadingRow -= Loading;
             EstimateGrid.UnloadingRow -= Unloading;
             EstimateTablePanel.IsVisibleChanged -= VisibilityChanged;
@@ -120,7 +126,8 @@ public partial class EstimateView
         void Detached(object? sender, RoutedEventArgs e) => Withdraw();
         void VisibilityChanged(object? sender, DependencyPropertyChangedEventArgs e)
         {
-            if (!EstimateTablePanel.IsVisible) Withdraw();
+            if (!EstimateTablePanel.IsVisible && !(RetainingAcceptedCellTab && NavigableCellTab is { Mode:"estimate",
+                StandaloneCurrent:not null } tab && ReferenceEquals(tab.Burst.Document,source) && ReferenceEquals(tab.Image,money))) Withdraw();
         }
         void Begin()
         {
@@ -140,6 +147,7 @@ public partial class EstimateView
             SourceCheckChip.Visibility = Visibility.Collapsed;
             TotalCaption.Text += " (предварительно)";
             TotalsSummary.Text += " · Сверка с SQL Server…";
+            if (prices is not null && active && owner()) _paintedDiscountMoney=money;
         }
         void Complete(PendingCellOutcome outcome)
         {

@@ -58,6 +58,7 @@ internal static class MaterialsPrewarmChecks
             void Call(string method) => type.GetMethod(method, Private)!.Invoke(page, null);
             var realized = 0;
 
+            MaterialsEarlyNativeOpeningChecks.Run(page, panel);
             type.GetMethod("EnsureMaterialsView", Private)!.Invoke(page, null);
             var grid = (DataGrid)((EstimateMaterialsPanel)panel.Child).FindName("MaterialsGrid");
             int Rows() => GridViewportOffsets.RealizedRows(grid).Count();

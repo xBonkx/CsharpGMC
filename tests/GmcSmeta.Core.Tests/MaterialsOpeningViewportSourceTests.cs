@@ -3,18 +3,15 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsOpeningViewportSourceTests
 {
     [Fact]
-    public void WholeDocumentFinancialPassFollowsPassivePrefixAndPrecedesCompletedGrid()
+    public void TheFirstLiveRowsUseExactAmountsAndTheCanonicalFormatter()
     {
         var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
         var build = route[route.IndexOf("internal static List<MaterialsRow> MaterialsBuildKp(", StringComparison.Ordinal)..];
-        Assert.Contains("opening is null ? groupedCounts().BySystem : null", build);
-        var fullPrefix = build.IndexOf("openingViewport!(opening.AsReadOnly())", StringComparison.Ordinal);
-        var exact = build.IndexOf("CompleteHeaderAmounts();", fullPrefix, StringComparison.Ordinal);
-        var shortPrefix = build.IndexOf("openingViewport!(opening.AsReadOnly())", exact, StringComparison.Ordinal);
-        var finish = build.IndexOf("CompleteHeaderAmounts();", shortPrefix, StringComparison.Ordinal);
-        Assert.True(fullPrefix >= 0 && exact > fullPrefix && shortPrefix > exact && finish > shortPrefix);
-        Assert.Contains("token.ThrowIfCancellationRequested();", build[..fullPrefix]);
-        Assert.Contains("header.PrepareKpHeaderAmounts(countsBySystem.GetValueOrDefault(header.SystemId))", build);
+        var sums = build.IndexOf("var countsBySystem = groupedCounts().BySystem;", StringComparison.Ordinal);
+        var offer = build.IndexOf("gridOpening!(first.ToArray())", StringComparison.Ordinal);
+        Assert.True(sums >= 0 && offer > sums);
+        Assert.Contains("countsBySystem.GetValueOrDefault(id)", build);
+        Assert.Contains("if (first is not null && !position.IsExpanded)", build);
         Assert.Contains("grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token)",
             AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs"));
     }
@@ -23,7 +20,7 @@ public sealed class MaterialsOpeningViewportSourceTests
     public void CheckedColdRowsStayInTheRealGridUntilAuthoritativeHandoff()
     {
         var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
-        var completeRead = route.IndexOf("scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(", StringComparison.Ordinal);
+        var completeRead = route.IndexOf("scoped = await read;", StringComparison.Ordinal);
         var cascade = route.IndexOf("await PrepareCheckedMaterialsGridAsync(scoped.Data", completeRead, StringComparison.Ordinal);
         var publish = route.IndexOf("PublishScopedMaterialsSnapshot(scoped", cascade, StringComparison.Ordinal);
         Assert.True(completeRead >= 0 && cascade > completeRead && publish > cascade);
@@ -32,8 +29,8 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("ReferenceEquals(opening.Data, data) && ReferenceEquals(opening.Source, MaterialsGrid.ItemsSource)", route);
 
         var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
-        Assert.Contains("ReferenceEquals(visit, _checkedMaterialsOpening) && Current()", handoff);
-        Assert.Contains("BindOpeningRows(grid, await first.Task, Live", handoff);
+        Assert.Contains("ReferenceEquals(visit, _checkedMaterialsOpening) && Visible() && Eligible()", handoff);
+        Assert.Contains("BindOpeningRows(grid, prefix, Live", handoff);
         Assert.DoesNotContain("PublishScopedMaterialsEvidence", handoff);
         var grid = AppResourceSource.ReadSource("EstimateView.OpeningViewport.cs");
         Assert.Contains("grid.BeginningEdit += BlockEdit;", grid);
@@ -43,51 +40,32 @@ public sealed class MaterialsOpeningViewportSourceTests
     }
 
     [Fact]
-    public void TheFirstScreenIsDisplayOnlyAndSharesTheExistingSqlAndCanonicalBuilder()
+    public void EarlyOwnedTableAndCheckedFallbackUseOneGridAndOnlyConfirmedEvidence()
     {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
-        Assert.NotNull(root);
-        string App(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
-
-        var xaml = App("EstimateMaterialsPanel.xaml");
-        Assert.Contains("x:Name=\"MaterialsOpeningLayer\"", xaml);
-        Assert.Contains("x:Name=\"MaterialsOpeningRows\"", xaml);
-
-        var route = App("EstimateView.Materials.cs");
-        var load = route[route.IndexOf("private async Task LoadMaterialsAsync(", StringComparison.Ordinal)..];
-        var read = load.IndexOf("await SqlFeedSnapshot.RunOwnedSchema32Async(", StringComparison.Ordinal);
-        var post = load.IndexOf("OfferMaterialsOpeningViewport(", StringComparison.Ordinal);
-        var prepare = load.IndexOf("early = Task.Run(() => PrepareMaterialsProjection(data", StringComparison.Ordinal);
-        var handoff = load.IndexOf("checkpoint.Cursor.IsCompletedContinuationOf(owner) ? StartDisplay : null", StringComparison.Ordinal);
-        var join = load.IndexOf("early is not null ? (await early, false)", StringComparison.Ordinal);
-        var publish = load.IndexOf("PublishScopedMaterialsSnapshot(scoped", StringComparison.Ordinal);
-        Assert.True(post >= 0 && prepare > post && read > prepare && handoff > read && join > handoff && publish > join);
-        Assert.Contains("!ScopedLoadInvalid()", load[post..prepare]);
-        Assert.Contains("previewCancel?.Cancel();", load[handoff..join]);
-        Assert.Contains("if (ScopedLoadInvalid()) return;", load[join..publish]);
-        Assert.Contains("HideMaterialsOpeningViewport(version);", load[join..publish]);
-        Assert.Contains("HideMaterialsOpeningViewport(version);", load[publish..]);
-        var feed = App("EstimateView.ScopedMaterialsFeed.cs");
-        var data = feed.IndexOf("var data = common.Data;", StringComparison.Ordinal);
+        var xaml = AppResourceSource.ReadSource("EstimateMaterialsPanel.xaml");
+        Assert.DoesNotContain("MaterialsOpeningLayer", xaml);
+        Assert.DoesNotContain("MaterialsOpeningRows", xaml);
+        Assert.Contains("x:Name=\"MaterialsGrid\"", xaml);
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var read = route.IndexOf("var read = SqlFeedSnapshot.RunOwnedSchema32Async", StringComparison.Ordinal);
+        var race = route.IndexOf("await Task.WhenAny(source.Task, read)", read, StringComparison.Ordinal);
+        var start = route.IndexOf("PrepareCheckedMaterialsGridAsync(table", race, StringComparison.Ordinal);
+        var join = route.IndexOf("scoped = await read;", start, StringComparison.Ordinal);
+        var publish = route.IndexOf("PublishScopedMaterialsSnapshot(scoped", join, StringComparison.Ordinal);
+        Assert.True(read >= 0 && race > read && start > race && join > start && publish > join);
+        Assert.Contains("!checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(owner)", route[read..race]);
+        Assert.Contains("ReferenceEquals(snapshot.Data, table)", route[race..start]);
+        Assert.Contains("!ScopedLoadInvalid()", route[race..start]);
+        Assert.Contains("earlyCancel?.Cancel();", route[join..publish]);
+        Assert.Contains("early is not null && !SameTable(scoped)", route[join..publish]);
+        Assert.Contains("if (ScopedLoadInvalid()) return;", route[join..publish]);
+        var feed = AppResourceSource.ReadSource("EstimateView.ScopedMaterialsFeed.cs");
         var ready = feed.IndexOf("graphAndMarkup: financial, displayReady: displayReady", StringComparison.Ordinal);
-        var proof = feed.IndexOf("ReadScopedMaterialsCells(conn, tx", StringComparison.Ordinal);
-        Assert.True(ready >= 0 && data > ready && proof > data);
-        Assert.Contains("opening.Count == openingRows", route);
-        Assert.Contains("visible: position.IsExpanded", route);
-        Assert.Contains("OpeningViewportRowBudget(grid.ActualHeight", route);
-        Assert.DoesNotContain("if (data.Positions.Count <= openingRows) return;", route);
-        Assert.Contains("if (opening is { Count: > 0 })", route);
-
-        var layer = App("EstimateView.Materials.OpeningViewport.cs");
-        Assert.Contains("if (_materialsLoading) { ShowPrewarmedMaterialsOpening(); return; }", load);
+        Assert.True(ready >= 0 && feed.IndexOf("ReadScopedMaterialsCells(conn, tx", ready, StringComparison.Ordinal) > ready);
+        var layer = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
+        Assert.Contains("if (HiddenPrewarm()) _prewarmedMaterialsOpening", layer);
         Assert.Contains("if (pending.Version == _materialsLoadVersion) pending.Show();", layer);
-        Assert.Contains("if (_prewarmedMaterialsOpening?.Version == version) _prewarmedMaterialsOpening = null;", layer);
-        Assert.Contains("MaterialsOpeningRows.ItemsSource = rows;", layer);
-        Assert.Contains("MaterialsGrid?.ItemsSource is not null", layer);
-        Assert.DoesNotContain("MaterialsGrid.ItemsSource =", layer);
-        Assert.DoesNotContain("_materialsData =", layer);
-        Assert.DoesNotContain("_materialsRevision =", layer);
+        Assert.Contains("if (nativeRead is not null) await nativeRead;", layer);
         Assert.DoesNotContain("PublishScopedMaterialsEvidence(", layer);
         Assert.DoesNotContain("SqlFeedSnapshot.", layer);
     }

@@ -114,6 +114,7 @@ public partial class EstimateView
         Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null)
     {
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
+        var literalSession = _scopedSession;
         var pendingReadback = _scopedConfirmedReadback;
         var pending = pendingReadback?.Command;
         var areaUndo = CaptureScopedAreaHistoryProbe(undo: true);
@@ -168,6 +169,7 @@ public partial class EstimateView
             EstimateDocument? document = null;
             ScopedCells? sparseCells = null;
             SqlPurchasePriceOriginal? literalNative = null;
+            List<SqlPurchasePriceOriginal>? pairNative = pending is null && sparse is { Journal: null, Writes: [(SqlPurchasePriceKeyCommand first, _), (SqlPurchasePriceKeyCommand second, _)] } && first.AllowsIndependentRepeatOf(second) && first.Field != second.Field ? new(4) : null;
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
             ParentTotalsRead? expenseReadback = null;
@@ -215,7 +217,7 @@ public partial class EstimateView
             {
                 EstimateReader.LiteralDisplayRow? display = null;
                 sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Projection,
-                    sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? (native,line) => { literalNative = native; display = line; } : null);
+                    sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? (native,line) => { literalNative = native; display = line; } : null, pairNative);
                 if (sparseCells is not null)
                     document = display is not null ? display.Complete(conn,tx,sparse.Document,ids,
                         sparse.Structure!.Identity.Owner,requiredDisplayed!,checkpoint.Window!,ct) : EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
@@ -455,7 +457,8 @@ public partial class EstimateView
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
                     () => TryReadOwnLiteralFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
-                        requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document)),
+                        requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
+                        sparseCells is not null && identityCells?.Owner == structureIdentity ? identityCells : null, pairNative, literalSession)),
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
                 FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(
@@ -1094,7 +1097,7 @@ public partial class EstimateView
                 ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(basis, _scopedEstimateFinancial) &&
                 ReferenceEquals(estimate, _estimate) && connectionString == _sqlConnectionString &&
                 !_serverConflict && _publishedEstimateRevision == _serverRevision;
-            var paint = CanShowScopedPriceDiscount && (!result.Smr || estimate.SmrMode is "sum" or "pos" or "percent");
+            var paint = CanShowScopedPriceDiscount && (estimate.SmrMode=="systems" || !result.Smr || estimate.SmrMode is "sum" or "pos" or "percent");
             var (prepared, projection) = await Task.Run(() =>
             {
                 var command = SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis.Original,
@@ -1107,7 +1110,7 @@ public partial class EstimateView
             var display = ScopedPriceDiscountDisplay(estimate, projection, Current);
             await SubmitScopedEstimateAsync(prepared, "Скидка на расценки",
                 "price", result.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ownerBeforeAdmission: Current, cellOutcome: display.Complete, displayAccepted: display.Begin);
+                ownerBeforeAdmission: Current, cellOutcome: display.Complete, displayAccepted: display.Begin, discountImage: projection);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }
@@ -1115,7 +1118,8 @@ public partial class EstimateView
     private async Task SubmitScopedEstimateAsync(SqlWritePreparedCommand prepared, string caption,
         string field, string input, int historyDirection = 0, long? recoveryPosition = null,
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
-        Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null)
+        Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
+        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
@@ -1168,8 +1172,9 @@ public partial class EstimateView
         try
         {
             var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,
-                field == "price" && historyDirection == 0 && cellOutcome is not null && _visibleEstimateMode == "materials"
-                    ? completion => CaptureAdmittedMaterialGroup(prepared, completion, recovery, cellOutcome) : null);
+                field != "price" || historyDirection != 0 || cellOutcome is null ? null :
+                _visibleEstimateMode == "materials" ? completion => CaptureAdmittedMaterialGroup(prepared, completion, recovery, cellOutcome) :
+                discountImage is not null ? completion => CaptureAdmittedDiscount(prepared, completion, recovery, cellOutcome, discountImage) : null);
             confirmed = outcome.Confirmed;
             unknown = outcome.Unknown;
             failure = outcome.Failure;
@@ -1355,7 +1360,7 @@ public partial class EstimateView
 
         void Withdraw()
         {
-            try { if (admitted is not null) RetireAdmittedMaterialGroup(prepared); }
+            try { if (admitted is not null) RetireStandaloneMoney(prepared); }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }
     }

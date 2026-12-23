@@ -6,46 +6,13 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    // At most a viewport, never a partial Materials projection or editable row.
-    internal sealed record MaterialsOpeningRow(string Number, string Name, string Unit, string Quantity,
-        string Sale, string Purchase, bool Header);
-    private int? _materialsOpeningViewportVersion;
     private (int Version, Action Show)? _prewarmedMaterialsOpening;
-
-    private void OfferMaterialsOpeningViewport(int version, IReadOnlyList<MaterialsOpeningRow> rows, Func<bool> current, bool prewarm)
-    {
-        if (!current()) return;
-        // The first click may arrive after the formatter produced its prefix, but before SQL finishes.
-        if (prewarm && _visibleEstimateMode == "estimate")
-            _prewarmedMaterialsOpening = (version, () => ShowMaterialsOpeningViewport(version, rows, current));
-        else ShowMaterialsOpeningViewport(version, rows, current);
-    }
 
     private void ShowPrewarmedMaterialsOpening()
     {
         if (_visibleEstimateMode != "materials" || _prewarmedMaterialsOpening is not { } pending) return;
         _prewarmedMaterialsOpening = null;
         if (pending.Version == _materialsLoadVersion) pending.Show();
-    }
-
-    private void ShowMaterialsOpeningViewport(int version, IReadOnlyList<MaterialsOpeningRow> rows, Func<bool> current)
-    {
-        if (!current() || !_materialsLoading || _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible ||
-            _materialsData is not null || _materialsBuilt.Count != 0 || MaterialsGrid?.ItemsSource is not null ||
-            MaterialsView is not { } view || !string.IsNullOrWhiteSpace(MaterialsSearch.Text) ||
-            MaterialsNoCostToggle.IsChecked == true || MaterialsNoPriceToggle.IsChecked == true ||
-            MaterialsSystemFilter.SelectedItem is MatSystemOption { Id: not null })
-            return;
-
-        _materialsOpeningViewportVersion = version;
-        view.MaterialsOpeningRows.ItemsSource = rows;
-        if (_materialsOpeningViewportVersion != version || !current())
-        {
-            HideMaterialsOpeningViewport(version);
-            return;
-        }
-        view.MaterialsOpeningLayer.Visibility = Visibility.Visible;
-        StartupTrace.Mark("embedded_materials_opening_viewport_bound");
     }
 
     private sealed class CheckedMaterialsOpening(int version, CostMaterialsData data)
@@ -59,46 +26,83 @@ public partial class EstimateView
 
     private CheckedMaterialsOpening? _checkedMaterialsOpening;
 
-    // This route starts only after the authoritative read completed. Before the
-    // normal publication neither the snapshot evidence nor edit readiness is installed.
+    // Both the completed read and the earlier display result use this formatter.
+    // The early result never supplies an editable original: final publication also
+    // needs the completed native read to confirm the same exact table.
     private async Task<MaterialsPreparedProjection> PrepareCheckedMaterialsGridAsync(CostMaterialsData data,
-        MaterialsProjectionOptions options, MaterialsFilterOptions? filter, int version, Func<bool> owner, CancellationToken token)
+        MaterialsProjectionOptions options, MaterialsFilterOptions? filter, int version, Func<bool> owner, CancellationToken token,
+        bool prewarm = false, Task? nativeRead = null)
     {
         var grid = MaterialsGrid;
-        var budget = grid is { IsVisible: true, IsArrangeValid: true, ItemsSource: null }
+        int VisibleBudget() => grid is { IsVisible: true, IsArrangeValid: true }
             ? EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, 64) : 0;
-        bool Current() => owner() && _materialsLoading && !_detached && !_materialsBusy && !_serverConflict &&
-            _costTabSavingMode is null && !_saveAwaitingReadback && !_materialsSearchDirty &&
-            _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible && _materialsData is null &&
-            grid is { IsVisible: true } && ReferenceEquals(grid, MaterialsGrid) && _materialsBuilt.Count == 0 &&
-            !HasGridEdit(grid) && _materialsOrderVersion == options.OrderVersion && _materialsMode == options.Mode &&
-            _materialsSort == options.Sort && string.IsNullOrWhiteSpace(MaterialsSearch.Text) &&
+        var budget = VisibleBudget();
+        // A hidden prewarm has no grid viewport yet. Prepare an upper bound;
+        // the first actual bind uses the measured height on the visible visit.
+        if (budget == 0 && nativeRead is not null)
+            budget = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0);
+        bool Eligible() => owner() && !token.IsCancellationRequested && _materialsLoading && !_detached &&
+            !_materialsBusy && !_serverConflict && _costTabSavingMode is null && !_saveAwaitingReadback &&
+            !_materialsSearchDirty && _materialsData is null && ReferenceEquals(grid, MaterialsGrid) &&
+            _materialsBuilt.Count == 0 && !HasGridEdit(grid) && _materialsOrderVersion == options.OrderVersion &&
+            _materialsMode == options.Mode && _materialsSort == options.Sort && string.IsNullOrWhiteSpace(MaterialsSearch.Text) &&
             MaterialsNoCostToggle.IsChecked != true && MaterialsNoPriceToggle.IsChecked != true &&
             MaterialsSystemFilter.SelectedItem is not MatSystemOption { Id: not null };
-        if (grid is null || budget <= 0 || options is not { Mode: "kp", Sort: "kp" } ||
-            filter is not { NoCost: false, NoPrice: false, SystemId: null } || !string.IsNullOrWhiteSpace(filter.Query) || !Current())
+        bool Visible() => _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible && grid is { IsVisible: true };
+        bool HiddenPrewarm() => prewarm && _visibleEstimateMode == "estimate";
+        if (grid is null || grid.ItemsSource is not null || budget <= 0 || options is not { Mode: "kp", Sort: "kp" } ||
+            filter is not { NoCost: false, NoPrice: false, SystemId: null } || !string.IsNullOrWhiteSpace(filter.Query) ||
+            !(Visible() || HiddenPrewarm()) || !Eligible())
             return await Task.Run(() => PrepareMaterialsProjection(data, options, token, filter), token);
 
         var first = new TaskCompletionSource<MaterialsRow[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var work = Task.Run(() => PrepareMaterialsProjection(data, options, token, filter,
             openingRows: budget, gridOpening: rows => first.TrySetResult(rows)), token);
         await Task.WhenAny(first.Task, work);
+        if (!first.Task.IsCompletedSuccessfully || work.IsFaulted || work.IsCanceled || !Eligible())
+            return await work;
+        var visit = _checkedMaterialsOpening = new(version, data);
+        bool Live() => !work.IsFaulted && !work.IsCanceled && ReferenceEquals(visit, _checkedMaterialsOpening) && Visible() && Eligible();
+        async Task<IReadOnlyList<MaterialsRow>> Full() => (await work).InitialVisibility!.PreparedVisibleRows;
+        async Task Paint()
+        {
+            if (!Live() || grid.ItemsSource is not null) return;
+            if (VisibleBudget() == 0)
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded, token);
+            var measured = VisibleBudget();
+            if (measured <= 0 || !Live() || grid.ItemsSource is not null) return;
+            IReadOnlyList<MaterialsRow> prefix = first.Task.Result;
+            // A resized window may exceed the original worker budget.
+            if (prefix.Count == budget && measured > budget) prefix = await Full();
+            if (prefix.Count > measured) prefix = prefix.Take(measured).ToArray();
+            if (!Live() || grid.ItemsSource is not null) return;
+            var paint = BindOpeningRows(grid, prefix, Live, visit.Undo, Full, () => visit.Retain);
+            visit.Source = grid.ItemsSource;
+            StartupTrace.Mark("embedded_materials_opening_viewport_bound");
+            visit.Complete = await paint;
+        }
+        Task painting = Task.CompletedTask;
+        var confirmed = false;
         try
         {
-            if (first.Task.IsCompletedSuccessfully && !work.IsFaulted && !work.IsCanceled && Current() && grid.ItemsSource is null)
+            if (HiddenPrewarm()) _prewarmedMaterialsOpening = (version, () => painting = Paint());
+            else painting = Paint();
+            var prepared = await work;
+            // Keep the first-click handoff alive while the rest of SQL is pending.
+            if (nativeRead is not null) await nativeRead;
+            confirmed = true;
+            return prepared;
+        }
+        finally
+        {
+            if (_prewarmedMaterialsOpening?.Version == version) _prewarmedMaterialsOpening = null;
+            try { await painting; }
+            finally
             {
-                var visit = _checkedMaterialsOpening = new(version, data);
-                bool Live() => !work.IsCanceled && !work.IsFaulted && !token.IsCancellationRequested &&
-                    ReferenceEquals(visit, _checkedMaterialsOpening) && Current();
-                async Task<IReadOnlyList<MaterialsRow>> Full() => (await work).InitialVisibility!.PreparedVisibleRows;
-                var paint = BindOpeningRows(grid, await first.Task, Live, visit.Undo, Full, () => visit.Retain);
-                visit.Source = grid.ItemsSource;
-                visit.Complete = await paint;
-                if (!visit.Complete) HideMaterialsOpeningViewport(version);
+                if ((!confirmed || !visit.Complete) && ReferenceEquals(visit, _checkedMaterialsOpening))
+                    HideMaterialsOpeningViewport(version);
             }
         }
-        catch { await work; throw; } // observe the detached worker even after a binding failure
-        return await work;
     }
 
     private void HideMaterialsOpeningViewport(int version)
@@ -109,10 +113,5 @@ public partial class EstimateView
             while (visit.Undo.TryPop(out var release)) release();
         }
         if (_prewarmedMaterialsOpening?.Version == version) _prewarmedMaterialsOpening = null;
-        if (_materialsOpeningViewportVersion != version) return;
-        _materialsOpeningViewportVersion = null;
-        if (MaterialsView is not { } view) return;
-        view.MaterialsOpeningLayer.Visibility = Visibility.Collapsed;
-        view.MaterialsOpeningRows.ItemsSource = null;
     }
 }

@@ -81,6 +81,59 @@ internal static class SummaryPriceExchangeChecks
                 c.Target.Field is "price" or "formulas") &&
             SqlLinkedFinancialGraph.Same(original.Graph,cmd.CreateInverse(session,confirmed,Guid.NewGuid()).ExpectedGraph),
             "Native readback / one own receipt / exact Undo");
+        // A separate physical workbook, one editable PLAN (including a native NULL -> 0),
+        // preserved neighboring formulas, exact procurement absence, one receipt and guarded Undo.
+        var planCells=new Dictionary<SqlWriteTarget,SqlWriteValue>(cells);
+        void PlanCell(long id,string field,object? v)=>planCells[new(SqlWriteEntity.Position,id,field)]=SqlWriteValue.From(v);
+        foreach (var row in summary.Rows)
+        {
+            PlanCell(row.Id,"purchase_price",row.Id==10?1.25d:null); PlanCell(row.Id,"qty",2d);
+            PlanCell(row.Id,"formulas",row.Id==12?"{\"purchase_price\":\"=3+4\"}":"{\"price\":\"=3+4\"}");
+        }
+        var planOriginal=original with {Graph=new(1,planCells)};
+        var planData=summary with {Origin=new(1,"server","db","fixture",false),
+            Rows=summary.Rows.Select(r=>r with {Qty=2m,Plan=r.Id==10?1.25m:null,UCost=r.Id==10?1.25m:null,
+                MCost=r.Id==10?2.50m:0m,ProcurementIdentityKnown=true}).ToArray()};
+        SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
+        var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
+        Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&
+            Plan(planData with { Rows=[planData.Rows[0] with {NativeProcurementId=9}] }) is null &&
+            Plan(planData with { Rows=[planData.Rows[0] with {Fact=true}] }) is null &&
+            Plan(planData with { Rows=[planData.Rows[0] with {Qty=3m}] }) is null,"Unproved or stale plan basis");
+        using var purchase=SummaryPriceExchangeWorkbook.Create(plan);
+        var planSheet=purchase.Worksheet(1);
+        void InvalidPlan(Action action)
+        {
+            try {action();} catch (InvalidDataException) {return;} throw new Exception("Invalid plan book admitted.");
+        }
+        InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,source));
+        InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(opened,plan));
+        planSheet.Cell("F3").Value="3.50";
+        planSheet.Cell("F4").Value="0";
+        InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,plan));
+        planSheet.Cell("F4").Clear();
+        var planPath=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".xlsx");
+        IReadOnlyDictionary<long,string> planned;
+        try {purchase.SaveAs(planPath);planned=SummaryPriceExchangeWorkbook.Read(planPath,plan);}
+        finally {File.Delete(planPath);}
+        var change=SummaryPriceExchangeWorkbook.Preview(plan,planned).Changes.Single();
+        Require(change.Edit.Field=="purchase_price" && (decimal?)change.Edit.Old==1.25m && planned.Single().Value=="3.5",
+            "Wrong plan workbook field or original");
+        var planCmd=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,planned,Guid.NewGuid(),session);
+        Require(planCmd.RequiresSummaryClearFactProof && planCmd.Intent.Expectations.Any(x=>x.Target.Id==10 &&
+            x.Target.Field=="material_plan_procurement_id" && x.Expected.Value is null),"Missing native procurement range");
+        var expected=SqlServerCostSummary.PreparedMoneyRows(planData,[10],planCmd.Intent.Changes);
+        Require(expected[10].MCost==7m && expected[10].Plan==3.5m && planData.Rows[0].MCost==2.50m,"Wrong planned line amount");
+        var planAck=new SqlWriteReceipt(planCmd.Intent,planCmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var inverse=planCmd.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,planAck),Guid.NewGuid());
+        Require(inverse.RequiresSummaryClearFactProof && SqlLinkedFinancialGraph.Same(planOriginal.Graph,inverse.ExpectedGraph),"Ungarded or partial plan Undo");
+        NoHistory(()=>planCmd.CreateInverse(session,confirmed,Guid.NewGuid()));
+        planSheet.Cell("F3").Value="1.25";planSheet.Cell("F4").Value="0";
+        var zero=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,SummaryPriceExchangeWorkbook.Changes(purchase,plan),Guid.NewGuid(),session);
+        Require(zero.Intent.Changes.Any(c=>c.Target.Id==11 && c.Target.Field=="purchase_price" && c.Expected.Value is null &&
+            c.Desired.MatchesNative(0d)),"NULL -> zero lost");
+        planSheet.Cell("F4").FormulaA1="2-2";
+        InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,plan));
     }
     private static void Require(bool ok,string error) { if (!ok) throw new Exception(error); }
 }

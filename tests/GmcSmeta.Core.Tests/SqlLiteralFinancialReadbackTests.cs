@@ -65,13 +65,72 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("t.rules", SqlLinkedFinancialGraph.LiteralTermsSql);
     }
 
-    private static SqlNoteWriteBaseline Leaf(Guid epoch)
+    [Theory]
+    [InlineData("ok", 1)]
+    [InlineData("rules", 1)]
+    [InlineData("partial", 0)]
+    [InlineData("missing", 0)]
+    [InlineData("foreign", 0)]
+    [InlineData("other-session", 0)]
+    [InlineData("same-position", 0)]
+    [InlineData("postimage", 0)]
+    [InlineData("preimage", 0)]
+    [InlineData("map", 0)]
+    public void MixedQtyAndSaleReadEachOwnPostimageBeforeOneTermsReadAndOneProjection(string mode, int termsReads)
+    {
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
+        var floor = new SqlWriteFeedCursor(epoch, 10, 1, 7);
+        var owner = new SqlSectionIdentity(1,2,epoch,"","kp",null,null,null,"",null,null,null,false,true);
+        var target2 = mode == "same-position" ? 4L : 5L;
+        (SqlPurchasePriceOriginal, SqlWriteReceipt) Make(long id, SqlPositionNumericField field, Guid client)
+        {
+            var root = Leaf(epoch, id);
+            var baseline = new SqlScopedNumericCell(root, field, V(8d), V(null));
+            var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, baseline, Guid.NewGuid(), client,
+                "12", requireInEstimate:true, formulaCreationFromEstimateEditor:true);
+            var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(d =>
+                new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+            return (new(root, V(mode == "postimage" && field == SqlPositionNumericField.Quantity ? Math.BitIncrement(12d) : 12d),
+                V(mode == "map" && field == SqlPositionNumericField.Quantity ? null : "{}"), field), receipt);
+        }
+        var a = Make(4, SqlPositionNumericField.SalePrice, session);
+        var b = Make(target2, SqlPositionNumericField.Quantity, mode == "other-session" ? Guid.NewGuid() : session);
+        SqlWriteNotification Notice(SqlWriteReceipt own, int version) => new(
+            mode == "foreign" && version == 12 ? Guid.NewGuid() : own.OperationId, own.ClientSessionId,
+            epoch, own.RequestFingerprint, version, [own.Changes[1].Target]);
+        var notices = new[] { Notice(a.Item2,11), Notice(b.Item2,12) };
+        var page = new SqlWriteFeedPage(new(epoch,12,1,7), mode == "missing" ? notices[..1] : notices, more: mode == "partial");
+        Dictionary<SqlWriteTarget,SqlWriteValue> Cells(bool after)
+        {
+            var c = new Dictionary<SqlWriteTarget,SqlWriteValue> { [new(SqlWriteEntity.System,3,"contract_id")]=V(1L),
+                [new(SqlWriteEntity.Object,2,"archived")]=V(false) };
+            foreach (var id in new[] {4L,5L})
+            {
+                void Add(string f,object? v) => c[new(SqlWriteEntity.Position,id,f)] = V(v);
+                Add("system_id",3L); Add("name","Кран"); Add("unit","шт"); Add("parent_id",null);
+                Add("stage_src",null); Add("out_of_kp",false); Add("formulas","{}");
+                Add("qty",id == 5 && after ? 12d : id == 5 && mode == "preimage" ? Math.BitIncrement(8d) : 8d);
+                Add("price",id == 4 && after ? 12d : 8d);
+            }
+            return c;
+        }
+        var before = new SqlLinkedFinancialGraph.Snapshot(1,Cells(false));
+        int reads = 0;
+        var result = SqlLinkedFinancialGraph.AfterOwnLiterals(before,owner,floor,page,[a,b], () => { reads++; return mode != "rules"; });
+        Assert.Equal(termsReads, reads);
+        if (mode != "ok") { Assert.Null(result); return; }
+        Assert.NotNull(result);
+        Assert.True(SqlLinkedFinancialGraph.Same(new(1,Cells(true)), result));
+        Assert.True(SqlLinkedFinancialGraph.Same(new(1,Cells(false)), before)); // immutable predecessor
+    }
+
+    private static SqlNoteWriteBaseline Leaf(Guid epoch, long id = 4)
     {
         using var t = new DataTable();
         foreach (var type in new[] { typeof(Guid), typeof(long), typeof(long), typeof(string), typeof(string),
             typeof(long), typeof(string), typeof(string), typeof(string), typeof(string) }) t.Columns.Add("c" + t.Columns.Count, type);
         t.Rows.Add(epoch, 3L, 2L, "Кран", "шт", DBNull.Value, "", "КП", "Раздел", "");
         using var r = t.CreateDataReader(); r.Read();
-        return new(r, 1, 4, schema32Fixture: true);
+        return new(r, 1, id, schema32Fixture: true);
     }
 }

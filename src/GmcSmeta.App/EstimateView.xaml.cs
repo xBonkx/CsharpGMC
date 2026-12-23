@@ -721,6 +721,9 @@ public partial class EstimateView : UserControl
     {
         internal bool Navigated { get; set; }
         internal Func<bool>? StandaloneCurrent { get; set; }
+        internal Func<string,bool>? WarmDiscountTarget;
+        internal CancellationTokenSource? DiscountPreparation;
+        internal CostMaterialsData? DiscountMaterials;
         internal string? PreviousMode { get; init; }
         internal Action? SharedPrice;
         internal EstimateDocument? Image;
@@ -769,6 +772,7 @@ public partial class EstimateView : UserControl
     {
         var tab = _acceptedCellTab;
         _acceptedCellTab = null;
+        tab?.DiscountPreparation?.Cancel();
         tab?.RetireSharedPrice();
         if (tab is not { Navigated: true, StandaloneCurrent: null }) return;
         Clear(tab.Mode);
@@ -820,8 +824,8 @@ public partial class EstimateView : UserControl
 
     private bool HasPendingTabWrite(RadioButton target) =>
         HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null) ||
-        _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowAdmittedMaterialGroup(group,
-            target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : "") || _summarySupplierReadPending &&
+        _acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group,
+            target == EstimateModeTab ? "estimate" : target == MaterialsModeTab ? "materials" : target == SummaryModeTab ? "summary" : "") || _summarySupplierReadPending &&
             (_isKp || _visibleEstimateMode == "summary" || target == ContractActsTab);
 
     private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)
@@ -911,7 +915,7 @@ public partial class EstimateView : UserControl
         var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab : null;
         if (mode != _visibleEstimateMode)
         {
-            if (_acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowAdmittedMaterialGroup(group, mode)) return;
+            if (_acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group, mode)) return;
             _acceptedCellTab?.RetireSharedPrice();
             if (accepted?.Mode == "materials" && _visibleEstimateMode == "materials" && _materialsAggregateQueued)
                 RefreshMaterialsAggregate();

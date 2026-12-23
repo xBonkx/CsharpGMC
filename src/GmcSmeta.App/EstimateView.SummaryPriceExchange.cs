@@ -1,6 +1,7 @@
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 using Microsoft.Win32;
@@ -53,13 +54,16 @@ public partial class EstimateView
             void Offer(SqlSummaryPriceExchange.Source? s)
             {
                 if (s is not null && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
-                    SummaryRoundTripUi.AddPriceExchange(menu,() => _ = Exchange(s,false),() => _ = Exchange(s,true),s.Transport is not null);
+                    SummaryRoundTripUi.AddPriceExchange(menu,() => _ = Exchange(s,false),() => _ = Exchange(s,true),s.Transport is not null,s.IsPlan);
             }
             // Small contract-only evidence does not require the material graph or any positions.
             if (TransportAvailable())
                 Offer(SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce));
             if (SaleAvailable())
-                Offer(await Task.Run(() => SqlSummaryPriceExchange.Capture(basis!.Original,data,cursor,settings.DataSource,settings.InitialCatalog)));
+            {
+                var offers=await Task.Run(() => SqlSummaryPriceExchange.CapturePrices(basis!.Original,data,cursor,settings.DataSource,settings.InitialCatalog));
+                Offer(offers.Sale); Offer(offers.Plan);
+            }
 
             async Task Exchange(SqlSummaryPriceExchange.Source source,bool import)
             {
@@ -67,7 +71,7 @@ public partial class EstimateView
                 using var cancel = new CancellationTokenSource();
                 _summaryExcelCancellation = cancel;
                 var ct = cancel.Token;
-                var caption = source.Transport is null ? "Цены материалов КП" : "Транспорт КП";
+                var caption = source.IsPlan ? "План закупки материалов КП" : source.Transport is null ? "Цены материалов КП" : "Транспорт КП";
                 bool Current() => !ct.IsCancellationRequested && Ready();
                 SqlWriteFeedCursor? verified = null;
                 bool Verified() => Current() && (verified is null || verified.IsCompletedContinuationOf(_summaryFeedObserved) &&
@@ -82,7 +86,11 @@ public partial class EstimateView
                         return;
                     }
                     verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
-                        (conn,tx,_) => SqlFinancialGraphOriginal.Capture(conn,tx,source.Contract,nonce),
+                        (conn,tx,ct) =>
+                        {
+                            if (source.IsPlan) SqlFinancialGraphCommand.RequireSummaryPlanExchangeSources(conn,tx,source,ct);
+                            return SqlFinancialGraphOriginal.Capture(conn,tx,source.Contract,nonce);
+                        },
                         fresh => fresh.Identity == basis!.Original.Identity &&
                             SqlLinkedFinancialGraph.Digest(fresh.Graph) == source.Graph,token);
                 }
@@ -108,6 +116,11 @@ public partial class EstimateView
                             var transport = SqlSummaryPriceExchange.TransportCommand(source,changes,nonce,session);
                             return (changes,display,SqlWriteExecutor.Prepare(transport.Intent,transport));
                         }
+                        if (source.IsPlan)
+                        {
+                            var planned=SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,changes,Guid.NewGuid(),session);
+                            return (changes,display,SqlWriteExecutor.Prepare(planned.Intent,planned));
+                        }
                         var command = SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
                         return (changes,display,SqlWriteExecutor.Prepare(command.Intent,command));
                     },ct);
@@ -115,11 +128,41 @@ public partial class EstimateView
                     if (prepared is null) { SetStatus("В книге нет изменений.",false); return; }
                     await RequireFresh(ct);
                     if (!Verified()) throw new SqlWriteDependencyException("Изменились исходные данные КП; обновите Сводную.");
-                    if (!SummaryRoundTripUi.Confirm(window,preview)) return;
+                    IReadOnlyDictionary<long,CostSummaryRow>? money=null;
+                    string? detail=null;
+                    if (source.IsPlan)
+                    {
+                        var id=prices.Keys.Single();
+                        var paint=await Task.Run(() =>
+                        {
+                            var images=SqlServerCostSummary.PreparedMoneyRows(data,[id],prepared.Intent.Changes);
+                            var old=data.Rows.Single(r=>r.Id==id);
+                            if (images.Count!=1 || !images.TryGetValue(id,out var next))
+                                throw new SqlWriteDependencyException("План и сумма строки не совпадают с исходным снимком.");
+                            return (Images:images,Before:old.MCost,After:next.MCost);
+                        },ct);
+                        money=paint.Images;
+                        detail=$"Закуп по строке: {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
+                        if (!Verified()) throw new SqlWriteDependencyException("Изменился исходный снимок плановой цены.");
+                    }
+                    if (!SummaryRoundTripUi.Confirm(window,preview,detail)) return;
                     if (!Current()) throw new SqlWriteDependencyException("КП изменилось после предпросмотра; запись не отправлена.");
+                    Action<PendingCellOutcome>? pending=null;
+                    void ShowPlan()
+                    {
+                        if (money is null || !OwnerCurrent()) return;
+                        var (id,image)=money.Single();
+                        var rows=GridViewportOffsets.VisibleItems(SummaryGrid).OfType<SummaryRow>()
+                            .Where(r=>r.IsPositionRow && r.PositionId==id && r.MemberIds is [var member] && member==id).ToArray();
+                        var label=BeginSummaryDisplay(rows,r=>r.BeginSalePricePreview(Money.Format(image.Plan!.Value),"m_ucost",
+                            money:SummaryMoneyForDisplay(r,money)),OwnerCurrent);
+                        pending=WithSummaryAggregate(label,prepared,money);
+                    }
                     await SubmitScopedCellAsync(prepared,source.Transport is null ? prices.Keys.ToArray() : [],
-                        caption,source.Transport is null ? "price" : "transport_amount",
-                        $"Изменено значений: {prices.Count}",ownerBeforeAdmission:OwnerCurrent);
+                        caption,source.IsPlan ? "purchase_price" : source.Transport is null ? "price" : "transport_amount",
+                        $"Изменено значений: {prices.Count}",ownerBeforeAdmission:OwnerCurrent,
+                        cellOutcome:source.IsPlan ? outcome=>NotifyPendingCellOutcome(pending,outcome) : null,
+                        displayAccepted:source.IsPlan ? ShowPlan : null);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
                 catch (Exception ex) { if (!_detached) SetStatus("Обмен ценами: " + ex.Message,true); }

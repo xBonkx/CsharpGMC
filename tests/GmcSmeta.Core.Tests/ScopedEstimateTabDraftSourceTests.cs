@@ -186,6 +186,22 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void OnlyTheActuallyPaintedAdmittedDiscountCanShareAlreadyWarmMatchingCostSnapshots()
+    {
+        var code=Read("EstimateView.AcceptedMoney.cs");
+        var discount=code.Split("private void CaptureAdmittedDiscount(")[1].Split("private void RetireStandaloneMoney(")[0];
+        foreach(var guard in new[]{"!ReferenceEquals(projection.Money,_paintedDiscountMoney)", "ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original)",
+            "ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen)", "ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen)",
+            "!completion.IsCompleted","ReferenceEquals(tab,NavigableCellTab)","AcceptedMoneyImage.Create(doc,projection.Money,[writer.Intent.Changes],token)"})
+            Assert.Contains(guard,discount);
+        foreach(var forbidden in new[]{"PreviewEstimatePriceDiscount(", "EstimateEditPreview.TryCreate", "EnqueueScoped", "RunOwnedSchema32Async"})
+            Assert.DoesNotContain(forbidden,discount);
+        Assert.Contains("tab.WarmDiscountTarget?.Invoke(mode) != false",code);
+        Assert.Contains("tab?.DiscountPreparation?.Cancel();",Read("EstimateView.xaml.cs"));
+        Assert.Contains("ReferenceEquals(tab.Burst.Document,source) && ReferenceEquals(tab.Image,money)",Read("EstimateView.PriceDiscountPreview.cs"));
+    }
+
+    [Fact]
     public void OnlyAnAlreadyAcceptedSameDocumentFifoMayNavigateWhileSaveOrReadbackIsPending()
     {
         var cells = Read("EstimateView.ScopedCells.cs");

@@ -249,7 +249,17 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             }
         }
     }
-    public string Note { get => _note; set => Change(ref _note, value); }
+    private string? _sectionDiscountNote;
+    public string DisplayNote => _sectionDiscountNote ?? Note;
+    public string Note { get => _note; set { if (Change(ref _note,value)) OnPropertyChanged(nameof(DisplayNote)); } }
+    internal void SetSectionDiscountPreview(decimal? amount,string? note)
+    {
+        if (!IsSystem) return;
+        bool changed=_sectionDiscountNote!=note;
+        _sectionDiscountNote=note;
+        SetEditAmountPreview(false,amount);
+        if (changed) OnPropertyChanged(nameof(DisplayNote));
+    }
     public string Basis { get => _basis; set => Change(ref _basis, value); }
     public string AreaUnitEditText { get => _areaUnitEdit; set => Change(ref _areaUnitEdit, value); }
     public string AreaUnitDisplay => _areaUnitDisplay;

@@ -86,15 +86,15 @@ public partial class ActsEditorView
     private static SqlServerActs.ActSheetRow[] ManualDeleteCandidates(SqlServerActs.ActSheetData sheet,long cents)
     {
         var empty=sheet.Positions.Where(IsSavedEmptyExtra).Take(2).ToArray();
-        if(empty.Length!=0) return empty.Length==1 ? empty : [];
-        if(cents<=0) return [];
+        var legacy=empty.Length==1 ? empty : [];
+        if(cents<=0) return legacy;
         var extras=sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue)
             .Take(SqlActExtraCommand.MaxOriginalRows+1).ToArray();
         if(extras.Length is 0 or >SqlActExtraCommand.MaxOriginalRows ||
             extras.Length>1 && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) ||
-            extras.Any(row=>row is not {LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m,LineFormula.Length:0} ||
+            extras.Any(row=>!IsSavedEmptyExtra(row) && (row is not {LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m,LineFormula.Length:0} ||
                 bits.WorkPrice!=0 || !(BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d) ||
-                !(BitConverter.Int64BitsToDouble(bits.Price)>0d))) return [];
+                !(BitConverter.Int64BitsToDouble(bits.Price)>0d)))) return legacy;
         return extras;
     }
 
@@ -470,28 +470,39 @@ public partial class ActsEditorView
         if(extraAdapter && details is { Signed:false,ContractLocked:false,ManualTotalCents:>=0,SmrBySystem:false,SmrMode:"sum",
                 DiscountOverride:true,DiscountPercent:0m } && details.Id==actId && details.ContractId==contractId &&
             extraGrossAdjustment==0 && string.IsNullOrEmpty(details.SectionAmountsJson) && !hasFormula &&
-            ManualDeleteCandidates(sheet,details.ManualTotalCents) is [var first,..] selected &&
-            (selected.Length>1 || sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp && p.LineId>0 && p.LineQty>0m && p.LinePrice>0m)))
-            try
+            ManualDeleteCandidates(sheet,details.ManualTotalCents) is {Length:>0} selected)
+        {
+            Dictionary<long,SqlActExtraCommand.Original>? Capture(SqlServerActs.ActSheetRow[] rows)
             {
-                var payable=!IsSavedEmptyExtra(first);
-                if(payable && sheet.NativeOwner!=(contractId,actId))
-                    throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
-                var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,first.SystemId,token,
-                    linkedDeletionTarget:first.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true,
-                    capturePayableTag:payable,privatePayableOwners:selected.Length>1 ? selected.ToDictionary(r=>r.PositionId,r=>r.SystemId) : null);
-                if(payable) native=native with {PayableAct=acts.Single(a=>a.Id==actId)};
-                if(native.Header.Identity.Form==sheet.Form && native.Header.Identity.ActNumber==details.Number &&
-                    native.Header.Identity.ManualTotalCents==details.ManualTotalCents)
+                var first=rows[0];
+                if(rows.Length==1 && !sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp &&
+                    p.LineId>0 && p.LineQty>0m && p.LinePrice>0m)) return null;
+                try
                 {
+                    var payable=rows.Length>1 || !IsSavedEmptyExtra(first);
+                    if(payable && sheet.NativeOwner!=(contractId,actId))
+                        throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
+                    var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,first.SystemId,token,
+                        linkedDeletionTarget:first.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true,
+                        capturePayableTag:payable,privatePayableOwners:rows.Length>1 ? rows.ToDictionary(r=>r.PositionId,r=>r.SystemId) : null);
+                    if(payable) native=native with {PayableAct=acts.Single(a=>a.Id==actId)};
+                    if(native.Header.Identity.Form!=sheet.Form || native.Header.Identity.ActNumber!=details.Number ||
+                        native.Header.Identity.ManualTotalCents!=details.ManualTotalCents) return null;
                     SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,native);
-                    manualDeletes=payable ? SqlActExtraCommand.AdmitPrivatePayables(native,selected.Select(row=>row.PositionId),token) :
+                    return payable ? SqlActExtraCommand.AdmitPrivatePayables(native,rows.Select(row=>row.PositionId),token) :
                         SqlActExtraCommand.CanDeleteSavedManualEmpty(native,first.PositionId)
                             ? new Dictionary<long,SqlActExtraCommand.Original>{{first.PositionId,native}} : null;
                 }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
+                { return null; } // an unproven optional deletion never blocks viewing the act
             }
-            catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
-            { /* an unproven optional deletion never blocks viewing the act */ }
+            manualDeletes=Capture(selected);
+            // Preserve the narrower existing unique-empty route when the otherwise independent
+            // paid group cannot be proved (e.g. another extra has a procurement reference).
+            if(selected.Length>1 && manualDeletes is not {Count:>0} &&
+                selected.Where(IsSavedEmptyExtra).Take(2).ToArray() is [var legacyEmpty])
+                manualDeletes=Capture([legacyEmpty]);
+        }
         return new(charges,quantities,quantityAdapter ? graph : null,fullRest,signature,deletion,properties,adjustment,
             extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader,deletionUnavailable,hasFormula,
             !quantityAdapter && extraDeletion ? graph : null,specialEmptyDelete,manualDeletes);
@@ -1527,11 +1538,15 @@ public partial class ActsEditorView
                         (!completion.IsCompleted || completion.IsCompletedSuccessfully && completion.Result.Saved) &&
                         ReferenceEquals(_scopedPending,pending) && ScopedPendingOwnerCurrent(pending) &&
                         ReferenceEquals(ScopedReadCursor,pending.Cursor) && ReferenceEquals(Current,displayedAct) && ReferenceEquals(_sheet,shownSheet) &&
-                        await projection is { } amounts && (amounts.Materials!=displayedAct.Materials ||
-                            amounts.Smr!=displayedAct.Smr || amounts.Gross!=displayedAct.Total || amounts.Vat!=displayedAct.Vat))
+                        await projection is { } amounts)
                     {
-                        previewedTotals=true;
-                        ShowProvisionalTotals(amounts,_isPosSmr);
+                        if(amounts.Materials!=displayedAct.Materials || amounts.Smr!=displayedAct.Smr ||
+                            amounts.Gross!=displayedAct.Total || amounts.Vat!=displayedAct.Vat)
+                        {
+                            previewedTotals=true;
+                            ShowProvisionalTotals(amounts,_isPosSmr);
+                        }
+                        // Zero removes a real row and can renumber a different section, even with no money delta.
                         if(preset is not null && pending.Removal is { } removal && payable?.SpecialEmptyDeletionPositionId==removal.Removed)
                             restorePayable=ShowPayableRemoval(removal);
                     }

@@ -37,10 +37,11 @@ public static class EstimateEditPreview
         return TryCreateCore(source, [], [qty, independentSale], null, token, owners, independentSale.PositionId);
     }
 
-    // Prepared sale prices may affect a fixed, position-based or unchanged percentage SMR article.
+    // Prepared sale prices may affect a fixed, section, position-based or unchanged percentage SMR article.
     // Validate the OLD header first; apply its exact SQL postimage only in the final calculation.
     internal static EstimateDocument? TrySmrPriceDiscount(EstimateDocument source,IReadOnlyList<Edit> edits,decimal? fixedSmr) =>
-        (source.SmrMode=="sum" && fixedSmr is >=0m && edits.All(e=>e.Field=="price") ||
+        ((source.SmrMode=="sum" || source.SmrMode=="systems" && source.RoundRows==true) &&
+         fixedSmr is >=0m && edits.All(e=>e.Field=="price") ||
          source.SmrMode=="pos" && fixedSmr is null && edits.All(e=>e.Field is "price" or "work_price") ||
          source.SmrMode=="percent" && source.RoundRows==true && fixedSmr is null && edits.All(e=>e.Field=="price")) ?
             TryCreateCore(source,[],edits,null,default,null,fixedSmr:fixedSmr,smrDiscount:true) : null;

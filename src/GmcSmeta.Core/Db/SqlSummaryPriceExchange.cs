@@ -13,58 +13,83 @@ internal static class SqlSummaryPriceExchange
     internal sealed record Source(long Contract, long Object, string Form, string Owner, string Graph, Row[] Rows)
     {
         internal SqlTotalsArticleOriginal? Transport { get; init; }
+        internal SqlFinancialGraphOriginal? PlanBasis { get; init; }
+        internal bool IsPlan => PlanBasis is not null;
     }
     internal static string PriceText(decimal n) => n.ToString("0.######", CultureInfo.InvariantCulture);
 
     internal static Source? Capture(SqlFinancialGraphOriginal original, CostSummaryData data,
+        SqlWriteFeedCursor cursor, string server, string database) => CapturePrices(original,data,cursor,server,database).Sale;
+
+    internal static (Source? Sale, Source? Plan) CapturePrices(SqlFinancialGraphOriginal original, CostSummaryData data,
         SqlWriteFeedCursor cursor, string server, string database)
     {
         if (original.Identity is not { Kind: "kp", Locked: false, StageOf: null, CompanyId: null,
                 BaseContractId: null, AgreementId: null, Schema32Fixture: true, Form: "" or "kp" } owner ||
             owner.ContractId <= 0 || owner.ObjectId <= 0 || original.Graph.OwnerId != owner.ContractId ||
             cursor.IsPartial || cursor.ProtocolEpoch != owner.ProtocolEpoch ||
-            data.Rows.Count is 0 or > MaxRows || server.Length == 0 || database.Length == 0) return null;
+            data.Rows.Count is 0 or > MaxRows || server.Length == 0 || database.Length == 0) return default;
         var cells = original.Graph.Cells;
         if (cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
-                k.Entity == SqlWriteEntity.Contract && k.Id != owner.ContractId)) return null;
+                k.Entity == SqlWriteEntity.Contract && k.Id != owner.ContractId)) return default;
         bool Is(SqlWriteEntity entity, long id, string field, object? value) =>
             cells.TryGetValue(new(entity, id, field), out var x) && x.MatchesNative(value);
         if (!Is(SqlWriteEntity.Contract, owner.ContractId, "object_id", owner.ObjectId) ||
             !Is(SqlWriteEntity.Contract, owner.ContractId, "form", owner.Form) ||
-            !Is(SqlWriteEntity.Contract, owner.ContractId, "locked", false)) return null;
+            !Is(SqlWriteEntity.Contract, owner.ContractId, "locked", false)) return default;
         var parents = cells.Where(p => p.Key.Entity == SqlWriteEntity.Position && p.Key.Field == "parent_id" &&
             p.Value.Value is long).Select(p => (long)p.Value.Value!).ToHashSet();
-        var rows = new List<Row>();
+        var linked = cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"stage_src"} && p.Value.Value is long)
+            .Select(p=>(long)p.Value.Value!).ToHashSet();
+        var rows = new List<Row>(); var plans = new List<Row>();
+        var saleCurrent = true;
+        var planCurrent = data.Origin is { } published && published.ContractId==owner.ContractId &&
+            string.Equals(published.Server,server,StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(published.Database,database,StringComparison.OrdinalIgnoreCase);
         var seen = new HashSet<long>();
         foreach (var r in data.Rows)
         {
-            if (r.Id <= 0 || r.SystemId <= 0 || !seen.Add(r.Id) || r.Work != EstimateStatistics.IsWorkName(r.Name)) return null;
+            if (r.Id <= 0 || r.SystemId <= 0 || !seen.Add(r.Id) || r.Work != EstimateStatistics.IsWorkName(r.Name)) return default;
             if (r.Work || r.Kids || parents.Contains(r.Id) || string.IsNullOrWhiteSpace(r.Name)) continue;
             bool P(string field, object? v) => Is(SqlWriteEntity.Position, r.Id, field, v);
             if (!P("system_id", r.SystemId) || !P("name", r.Name) ||
-                !(P("unit", r.Unit) || r.Unit.Length == 0 && P("unit", null))) return null;
+                !(P("unit", r.Unit) || r.Unit.Length == 0 && P("unit", null))) return default;
             if (!P("parent_id", null) || !P("stage_src", null) || !P("out_of_kp", false) ||
                 !cells.TryGetValue(new(SqlWriteEntity.System,r.SystemId,"name"), out var section) ||
-                section.Value is not string label ||
-                !SqlFinancialGraphCommand.TryGetEditorEvidence(original,r.Id,"price",out var native,out var formula) ||
-                formula.Value is not null) continue;
-            decimal? price = null;
-            if (native.Value is not null)
+                section.Value is not string label) continue;
+            bool Add(ICollection<Row> target, string field, decimal? displayed, bool sale)
             {
-                if (native.Value is not double amount || !double.IsFinite(amount) ||
-                    amount < 0 || amount > (double)NumberText.MaxNumber) continue;
-                price = Money.FromDouble(amount);
-                if (BitConverter.DoubleToInt64Bits((double)price.Value) != BitConverter.DoubleToInt64Bits(amount))
-                    continue; // never reconstruct an original from a rounded display
+                if (!SqlFinancialGraphCommand.TryGetEditorEvidence(original,r.Id,field,out var native,out var formula) ||
+                    formula.Value is not null) return true;
+                decimal? price = null;
+                if (native.Value is not null)
+                {
+                    if (native.Value is not double amount || !double.IsFinite(amount) ||
+                        amount < 0 || amount > (double)NumberText.MaxNumber) return true;
+                    price = Money.FromDouble(amount);
+                    if (BitConverter.DoubleToInt64Bits((double)price.Value) != BitConverter.DoubleToInt64Bits(amount))
+                        return true; // never reconstruct an original from a rounded display
+                }
+                if ((sale ? price ?? 0m : price) != displayed) return false;
+                target.Add(new(r.Id,r.SystemId,label,r.Name,r.Unit,price));
+                return true;
             }
-            if ((price ?? 0m) != r.UPrice) return null;
-            rows.Add(new(r.Id,r.SystemId,label,r.Name,r.Unit,price));
+            saleCurrent &= Add(rows,"price",r.UPrice,true);
+            if (r is { ProcurementIdentityKnown:true, NativeProcurementId:null, Fact:false, FactPrice:null, ComponentCost:0m } &&
+                planCurrent && !linked.Contains(r.Id) && r.Plan==r.UCost && P("unit",r.Unit) && owner.AnnexNumber.Length==0 &&
+                cells.TryGetValue(new(SqlWriteEntity.Position,r.Id,"qty"),out var qty) &&
+                (qty.Value is null ? r.Qty==0m : qty.Value is double q && double.IsFinite(q) && q>=0 &&
+                    q<=(double)NumberText.MaxNumber && Money.FromDouble(q)==r.Qty) &&
+                r.Qty>=0m && r.Qty<=NumberText.MaxNumber && r.Plan is null or >=0m && r.Plan is not >NumberText.MaxNumber &&
+                decimal.Round(r.Qty*(r.Plan??0m),2,MidpointRounding.ToEven)==r.MCost)
+                planCurrent &= Add(plans,"purchase_price",r.Plan,false);
         }
-        if (rows.Count == 0) return null;
-        var scope = OwnerStamp("s01-summary-price-1",server,database,original.FixtureNonce,cursor,
-            owner.Dependencies());
-        return new(owner.ContractId,owner.ObjectId,owner.Form,scope,SqlLinkedFinancialGraph.Digest(original.Graph),
-            rows.OrderBy(r => r.Id).ToArray());
+        if ((!saleCurrent || rows.Count==0) && (!planCurrent || plans.Count==0)) return default;
+        var digest=SqlLinkedFinancialGraph.Digest(original.Graph);
+        Source Make(List<Row> list, bool planned) => new(owner.ContractId,owner.ObjectId,owner.Form,
+            OwnerStamp(planned ? "s01-summary-plan-1" : "s01-summary-price-1",server,database,original.FixtureNonce,cursor,
+                owner.Dependencies()),digest,list.OrderBy(r=>r.Id).ToArray()) { PlanBasis=planned ? original : null };
+        return (saleCurrent && rows.Count!=0 ? Make(rows,false) : null, planCurrent && plans.Count!=0 ? Make(plans,true) : null);
     }
 
     private static string OwnerStamp(string family,string server,string database,string nonce,

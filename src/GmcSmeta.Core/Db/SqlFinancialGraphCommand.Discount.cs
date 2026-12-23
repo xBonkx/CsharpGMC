@@ -37,7 +37,8 @@ internal sealed partial class SqlFinancialGraphCommand
         var cells = original.Graph.Cells;
         if (cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
                 k.Entity == SqlWriteEntity.Contract && k.Id != source.ContractId)) return null;
-        decimal? fixedSmr=null;
+        decimal? nextArticleSmr=null;
+        Dictionary<int,(decimal Amount,string Note)>? systemChanges=null;
         if (PriceDiscountSmrMode is {} mode)
         {
             var owner=source.ContractId;
@@ -58,11 +59,44 @@ internal sealed partial class SqlFinancialGraphCommand
                 !expected.Cells.TryGetValue(new(SqlWriteEntity.Contract,owner,"smr_amount"),out var next) ||
                 !TryAmount(next.Value,out var exactSmr) ||
                 source.Rows.Where(r=>r.IsSystem).Any(r=>!Is(SqlWriteEntity.System,r.SystemId,"stage_sys_src",null))) return null;
-            if (mode=="sum") fixedSmr=exactSmr;
+            if (mode=="sum") nextArticleSmr=exactSmr;
         }
         var nativeSystems = cells.Where(p => p.Key.Entity == SqlWriteEntity.System && p.Key.Field == "contract_id" &&
                 p.Value.MatchesNative((long)source.ContractId)).Select(p => p.Key.Id).ToHashSet();
         if (!nativeSystems.SetEquals(source.Rows.Where(r => r.IsSystem).Select(r => (long)r.SystemId))) return null;
+        if (PriceDiscountSmrMode=="systems")
+        {
+            if (source.RoundRows!=true) return null;
+            var sections=source.Rows.Where(r=>r.IsSystem).ToArray();
+            var facts = new Dictionary<int,(decimal Old,decimal Next,int? Parent)>();
+            var children = new Dictionary<int,(decimal Old,decimal Next)>();
+            decimal oldTotal=0m,nextTotal=0m;
+            foreach (var r in sections)
+            {
+                var target=new SqlWriteTarget(SqlWriteEntity.System,r.SystemId,"smr_amount");
+                if (!cells.TryGetValue(target,out var old) || !TryAmount(old.Value,out var own) || r.SystemSmrBasis!=(own,r.ParentSystemId) ||
+                    !expected.Cells.TryGetValue(target,out var after) || !TryAmount(after.Value,out var next) ||
+                    !facts.TryAdd(r.SystemId,(own,next,r.ParentSystemId))) return null;
+                if (r.ParentSystemId is int parent)
+                {
+                    var previous=children.GetValueOrDefault(parent);
+                    children[parent]=(previous.Old+own,previous.Next+next);
+                }
+                oldTotal+=own; nextTotal+=next;
+            }
+            if (Money.Round2(oldTotal)!=source.Totals.Smr) return null;
+            systemChanges=[];
+            foreach (var r in sections)
+            {
+                var f=facts[r.SystemId];
+                if (f.Parent is int parent && (!facts.TryGetValue(parent,out var root) || root.Parent.HasValue)) return null;
+                var hasChildren=children.TryGetValue(r.SystemId,out var group);
+                if (r.Note!=EstimateReader.SystemSmrNote(f.Old,hasChildren ? group.Old : null)) return null;
+                var nextNote=EstimateReader.SystemSmrNote(f.Next,hasChildren ? group.Next : null);
+                if (f.Next!=f.Old || r.Note!=nextNote) systemChanges.Add(r.SystemId,(f.Next,nextNote));
+            }
+            nextArticleSmr=Money.Round2(nextTotal);
+        }
         var ids = cells.Keys.Where(k => k.Entity == SqlWriteEntity.Position && k.Field == "system_id")
             .Select(k => k.Id).ToHashSet();
         var rows = new Dictionary<long, EstimateRow>();
@@ -82,7 +116,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 !TryAmount(qty.Value, out var quantity) || quantity != row.Qty ||
                 !cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, "price"), out var price) ||
                 !TryAmount(price.Value, out var amount) || amount != row.Price ||
-                PriceDiscountSmrMode is ("pos" or "percent") && row.Amount!=Money.Amount(quantity,amount)) return null;
+                PriceDiscountSmrMode is ("pos" or "percent" or "systems") && row.Amount!=Money.Amount(quantity,amount)) return null;
         }
         if (ids.Count != 0) return null;
         var prices = new Dictionary<int, decimal>();
@@ -92,15 +126,20 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if (change.Expected.Equals(change.Desired)) continue;
             if (PriceDiscountSmrMode is ("sum" or "pos") && change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,source.ContractId,"smr_amount")) continue;
+            if (systemChanges is not null && change.Target is { Entity:SqlWriteEntity.System,Field:"smr_amount" } &&
+                nativeSystems.Contains(change.Target.Id)) continue;
             var field=change.Target.Field;
             if (change.Target.Entity!=SqlWriteEntity.Position || (field!="price" && !(field=="work_price" && PriceDiscountSmrMode=="pos")) ||
                 !rows.TryGetValue(change.Target.Id, out var row) ||
                 !TryAmount(change.Desired.Value, out var price) || !(field=="price" ? prices : workPrices).TryAdd(row.Id, price)) return null;
             edits.Add(new(row.Id, field, price.ToString(CultureInfo.InvariantCulture)));
         }
-        if (edits.Count==0 && (fixedSmr is null || fixedSmr==source.Totals.Smr)) return null;
-        var money=PriceDiscountSmrMode is not null ? EstimateEditPreview.TrySmrPriceDiscount(source,edits,fixedSmr) :
+        if (edits.Count==0 && systemChanges is not {Count:>0} && (nextArticleSmr is null || nextArticleSmr==source.Totals.Smr)) return null;
+        var money=PriceDiscountSmrMode is not null ? EstimateEditPreview.TrySmrPriceDiscount(source,edits,nextArticleSmr) :
             EstimateEditPreview.TryCreate(source,edits);
+        if (money is not null && systemChanges is {Count:>0})
+            money=money with {Rows=money.Rows.Select(r=>r.IsSystem && systemChanges.TryGetValue(r.SystemId,out var s)
+                ? r with {SystemSmrBasis=(s.Amount,r.ParentSystemId),Note=s.Note} : r).ToArray()};
         return money is not null && (PriceDiscountSmrMode is null || money.PositionsInOrder.All(r=>
             (!prices.TryGetValue(r.Id,out var planned) || r.Price==planned) &&
             (!workPrices.TryGetValue(r.Id,out var work) || r.WorkPrice==work))) ? new(money,prices,workPrices) : null;
@@ -247,7 +286,7 @@ internal sealed partial class SqlFinancialGraphCommand
         return new(o, expected, operation, session,
             (conn, tx, _) => SqlEstimatePriceDiscount.ApplyCore(conn, tx, owner, objectId, title, smrMode,
                 percent, smr, wholeRubles),
-            externalGuard: Guard, witnesses: witnesses) {PriceDiscountSmrMode=smr && modeValue is ("sum" or "pos" or "percent") &&
+            externalGuard: Guard, witnesses: witnesses) {PriceDiscountSmrMode=smr && modeValue is ("sum" or "pos" or "percent" or "systems") &&
                 o.Identity is { Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null } ? smrMode : null};
     }
 }
