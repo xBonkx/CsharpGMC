@@ -13,6 +13,14 @@ internal static class GridEditingChecks
 {
     public sealed class Row { public string Value { get; set; } = "Исходное значение"; }
 
+    internal static void RunSupplierChecks()
+    {
+        GridEditInteraction.Install();
+        RunSupplierCompletion();
+        RunSupplierPromptAndLateNames();
+        Console.WriteLine("PASS supplier completion checks");
+    }
+
     internal static void Run()
     {
         GridEditInteraction.Install();
@@ -593,6 +601,30 @@ internal static class GridEditingChecks
             editor.Text = "Новый"; editor.CaretIndex = editor.Text.Length;
             stale.SetResult(new[] { "Новый неправильный" }); Pump();
             Require(editor.Text == "Новый", "Recycled editor rejects previous supplier query");
+            var gate = new ManualResetEventSlim(false);
+            try
+            {
+                IEnumerable<string> Deferred()
+                {
+                    yield return "Вента";
+                    yield return "ВентТорг";
+                    gate.Wait();
+                    yield return "Альфа";
+                }
+                SupplierCompletion.AttachDeferredNames(editor, Deferred(), 1, CancellationToken.None);
+                editor.Text = ""; editor.CaretIndex = 0;
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, editor, "В"));
+                Require(editor.Text == "Вента", "Deferred hints expose initial rows immediately");
+                gate.Set();
+                Program.PumpUntil(() =>
+                {
+                    editor.Text = ""; editor.CaretIndex = 0;
+                    TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, editor, "А"));
+                    return editor.Text == "Альфа";
+                }, "deferred full supplier list");
+                Require(editor.SelectedText == "льфа", "Deferred full hints complete only the suffix");
+            }
+            finally { gate.Set(); gate.Dispose(); }
         }
         finally { host.Close(); }
     }

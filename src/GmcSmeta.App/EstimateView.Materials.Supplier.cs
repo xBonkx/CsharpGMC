@@ -746,7 +746,8 @@ public partial class EstimateView
                 ? "Поставщик (можно ввести нового):" :
                 $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
             initial.Length == 1 ? initial[0] : "") { Owner = Window.GetWindow(this) };
-        dialog.EnableSupplierCompletion(basis.Directory?.Select(s => s.Name) ?? Enumerable.Empty<string>());
+        var supplierNames = basis.Directory?.Select(s => s.Name).ToArray() ?? [];
+        dialog.EnableSupplierCompletion(supplierNames, initialRows: 32);
         _materialsBusy = true;
         try
         {

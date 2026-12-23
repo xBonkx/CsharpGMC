@@ -1,0 +1,48 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SupplierHintBackgroundSourceTests
+{
+    private static string Source(string file)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", file)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", file)).ReplaceLineEndings("\n");
+    }
+
+    [Fact]
+    public void BulkSupplierDialogsSnapshotNamesAndUseDeferredHints()
+    {
+        var materials = Source("GmcSmeta.App/EstimateView.Materials.cs");
+        Assert.Contains("var supplierNames = _materialsById.Values.Select(p => p.Supplier).ToArray();", materials);
+        Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _sqlConnectionString);", materials);
+
+        var summary = Source("GmcSmeta.App/EstimateView.CostSummary.cs");
+        Assert.Contains("var supplierNames = SummaryRecs.Select(p => p.Supplier).ToArray();", summary);
+        Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: connection);", summary);
+
+        var summaryBulk = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
+        Assert.Contains("var supplierNames = SummaryRecs.Select(row => row.Supplier).ToArray();", summaryBulk);
+        Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32);", summaryBulk);
+
+        var materialsScoped = Source("GmcSmeta.App/EstimateView.Materials.Supplier.cs");
+        Assert.Contains("var supplierNames = basis.Directory?.Select(s => s.Name).ToArray() ?? [];", materialsScoped);
+        Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32);", materialsScoped);
+
+        var procurement = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
+        Assert.Contains("var supplierNames = _allRows.Select(r => r.Supplier).ToArray();", procurement);
+        Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _connectionString);", procurement);
+    }
+
+    [Fact]
+    public void DeferredCompletionMergesBackgroundDocumentAndSharedDirectory()
+    {
+        var completion = Source("GmcSmeta.App/SupplierCompletion.cs");
+        Assert.Contains("connectionString is null ? null : () => Task.Run(() => SqlServerSuppliers.ReadNames(connectionString)),", completion);
+        Assert.Contains("choices = sorted is null ? Normalize(choices.Concat(shared!)) :", completion);
+        Assert.Contains("shared is null ? sorted : Normalize(sorted.Concat(shared));", completion);
+        var dialog = Source("GmcSmeta.App/PromptDialog.cs");
+        Assert.Contains("SupplierCompletion.AttachDeferredNames(Box,capturedNames,initialRows,cancel.Token,connectionString);", dialog);
+    }
+}

@@ -595,6 +595,13 @@ internal static class Program
                 offline.Shutdown();
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--supplier-completion-check")
+            {
+                var supplierApp = CreateApplication();
+                try { GridEditingChecks.RunSupplierChecks(); }
+                finally { supplierApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--ks-reference-check")
             {
                 var ksApp = CreateApplication();

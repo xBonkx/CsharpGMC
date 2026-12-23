@@ -902,7 +902,8 @@ public partial class ProcurementPane : UserControl
         var dialog = new PromptDialog("Поставщик для выделенных",
             "Поставщик для выделенных строк (пустое значение очищает):",
             initial) { Owner = Window.GetWindow(this) };
-        dialog.EnableSupplierCompletion(_allRows.Select(r => r.Supplier), _connectionString);
+        var supplierNames = _allRows.Select(r => r.Supplier).ToArray();
+        dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _connectionString);
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;

@@ -2400,7 +2400,8 @@ public partial class EstimateView
         var dialog = new PromptDialog("Поставщик",
             $"Поставщик для {ids.Count} строк (можно ввести нового):", current)
         { Owner = Window.GetWindow(this) };
-        dialog.EnableSupplierCompletion(_materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
+        var supplierNames = _materialsById.Values.Select(p => p.Supplier).ToArray();
+        dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _sqlConnectionString);
         var selectedRevision = _materialsRevision;
         var displayedData = _materialsData;
         var displayedRows = _materialsVisibleRows;

@@ -2255,7 +2255,8 @@ public partial class EstimateView
             $"Поставщик для {target} (пусто — убрать поставщика):" +
             (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial)
         { Owner = Window.GetWindow(this) };
-        dialog.EnableSupplierCompletion(SummaryRecs.Select(p => p.Supplier), connection);
+        var supplierNames = SummaryRecs.Select(p => p.Supplier).ToArray();
+        dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: connection);
         string value;
         _summarySupplierDialogOpen = true;
         try

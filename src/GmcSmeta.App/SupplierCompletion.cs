@@ -18,7 +18,9 @@ internal static class SupplierCompletion
 
     // Input must be a captured immutable document, not a live WPF collection.
     internal static void AttachDeferredNames(FrameworkElement element,IEnumerable<string> captured,int initialRows,
-        CancellationToken token) => AttachCore(element,captured.Take(initialRows),null,() => Task.Run(() =>
+        CancellationToken token,string? connectionString = null) => AttachCore(element,captured.Take(initialRows),
+            connectionString is null ? null : () => Task.Run(() => SqlServerSuppliers.ReadNames(connectionString)),
+            () => Task.Run(() =>
             Normalize(captured.Select(name => { token.ThrowIfCancellationRequested(); return name; })),token),token);
 
     private static void AttachCore(FrameworkElement element,IEnumerable<string> names,
@@ -78,7 +80,8 @@ internal static class SupplierCompletion
                 await element.Dispatcher.InvokeAsync(() =>
                 {
                     if (cancel.IsCancellationRequested || editor is not null && !ReferenceEquals(editor.GetValue(TokenProperty), token)) return;
-                    choices = sorted ?? Normalize(choices.Concat(shared!));
+                    choices = sorted is null ? Normalize(choices.Concat(shared!)) :
+                        shared is null ? sorted : Normalize(sorted.Concat(shared));
                     if (editor is not { IsLoaded: true, IsKeyboardFocusWithin: true } || !typedByUser ||
                         editor.SelectionStart + editor.SelectionLength != editor.Text.Length) return;
                     var typed = editor.Text[..editor.SelectionStart];

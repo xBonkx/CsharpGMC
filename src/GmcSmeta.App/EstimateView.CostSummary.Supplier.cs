@@ -284,7 +284,8 @@ public partial class EstimateView
                     allowNewName ? $"Поставщик для {batch.Length} позиций. Можно ввести новое имя; пустое поле — снять назначение." :
                         $"Поставщик для {batch.Length} позиций. Введите существующее имя; пустое поле — снять назначение.",
                 currentNames.Length == 1 ? currentNames[0] : "", allowDefault: false) { Owner = window };
-            dialog.EnableSupplierCompletion(SummaryRecs.Select(row => row.Supplier), initialRows: 32);
+            var supplierNames = SummaryRecs.Select(row => row.Supplier).ToArray();
+            dialog.EnableSupplierCompletion(supplierNames, initialRows: 32);
             if (dialog.ShowDialog() != true) return;
             var input = dialog.Value.Trim();
             if ((firstAssignment || mixedAssignment) && input.Length == 0) return;
