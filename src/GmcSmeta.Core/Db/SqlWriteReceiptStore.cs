@@ -235,12 +235,12 @@ public static class SqlWriteReceiptStore
     // Assertion on an already acknowledged immutable operation, not a lookup
     // of an unknown outcome. Never returns evidence, inserts a fence, or takes
     // a previous operation's lock out of the executor's canonical order.
-    internal static void RequireAcknowledgedSale(SqlConnection connection, SqlTransaction transaction, SqlTotalsArticle article,
+    internal static void RequireAcknowledgedArticle(SqlConnection connection, SqlTransaction transaction, SqlTotalsArticle article,
         SqlTotalsArticleCommand first, SqlWriteReceipt ack)
     {
         var intent = first.Intent;
         if (SqlTotalsArticlePolicy.RepeatLink(article) is null || !first.IsIndependentArticle(SqlTotalsArticlePolicy.Column(article)) ||
-            first.RequiresParentSeriesProof && first.DirectSaleAcknowledgement() is null ||
+            first.RequiresParentSeriesProof && first.DirectArticleAcknowledgement() is null ||
             ack.OperationId != intent.OperationId || ack.ClientSessionId != intent.ClientSessionId ||
             ack.RequestFingerprint != intent.RequestFingerprint || ack.GeneratedIdentity is not null)
             throw new SqlWriteDependencyException("Нет точной квитанции предыдущего ввода статьи.");

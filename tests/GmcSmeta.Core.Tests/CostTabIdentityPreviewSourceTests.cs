@@ -46,6 +46,33 @@ public sealed class CostTabIdentityPreviewSourceTests
     }
 
     [Fact]
+    public void CompanyQuantitySettlesTheAcceptedProjectionInTheSameRowSlot()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.CostCompanyQuantity.cs");
+        AssertOrdered(route,"var settle = preview;", "preview = outcome => settle(outcome);");
+        AssertOrdered(route,"ownerBeforeAdmission:Current,cellOutcome:preview",
+            "settle = BeginPreparedCostTabQuantityPreview(row, ids, prepared) ?? settle");
+        Assert.Contains("WithSummaryAggregate(BeginCostTabIdentityPreview",route);
+        Assert.Contains("return outcome => { quantity(outcome); moneyPreview(outcome); }",route);
+        var slots = AppResourceSource.ReadSource("EstimateView.CostTabIdentity.Preview.cs");
+        Assert.Contains("_costTabPreviews[display] = new(row, property, display, display.Begin(text))",slots);
+        Assert.Contains("!ReferenceEquals(current, pending)) return;",slots);
+
+        var display = new PendingCellDisplay();
+        var input = display.Begin("0,125");
+        var accepted = display.Begin("0,125");
+        foreach (var old in new[]{PendingCellOutcome.Confirmed,PendingCellOutcome.Rejected,PendingCellOutcome.Uncertain})
+            Assert.False(display.Complete(input,old));
+        Assert.Same(accepted,display.Current);
+        Assert.True(display.Complete(accepted,PendingCellOutcome.Uncertain));
+        Assert.True(display.Complete(accepted,PendingCellOutcome.Rejected));
+        Assert.Null(display.Current);
+        var next = display.Begin("2");
+        Assert.False(display.Complete(accepted,PendingCellOutcome.Rejected));
+        Assert.Same(next,display.Current);
+    }
+
+    [Fact]
     public void BothAuthoritativeReadersCaptureTheExactSettledPreviewBeforeRead()
     {
         var summary = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");

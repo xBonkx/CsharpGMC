@@ -90,6 +90,35 @@ public sealed class KsWorkspaceProjectionTests
     }
 
     [Fact]
+    public void ApplyingOneGroupOrderReusesUnchangedActsButClearsStaleRanks()
+    {
+        var acts = Enumerable.Range(0, 10000).Select(i => Sample[0] with
+            { Id = i + 1, ExplicitKs3Group = (i / 100).ToString() }).ToArray();
+        acts[225] = acts[225] with { Ks3OrderGroup = "removed", Ks3OrderIndex = 0 };
+        var order = new Dictionary<string, long[]> { ["1"] = acts.Skip(100).Take(100).Reverse().Select(a => a.Id).ToArray() };
+        var next = KsWorkspaceProjection.ApplyStoredOrder(acts, order);
+        Assert.NotSame(acts, next);
+        Assert.Equal(9899, acts.Zip(next).Count(p => ReferenceEquals(p.First, p.Second)));
+        Assert.Null(next[225].Ks3OrderGroup);
+        Assert.Null(next[225].Ks3OrderIndex);
+        Assert.Equal("removed", acts[225].Ks3OrderGroup);
+        Assert.Equal(order["1"], Assert.Single(KsWorkspaceProjection.Build(next).Where(g => g.Key == "1")).Acts.Select(a => a.Id));
+        Assert.All(next.Zip(KsWorkspaceProjection.ApplyStoredOrder(next, order)), p => Assert.Same(p.First, p.Second));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(null)]
+    public void IncompleteOrDuplicateStoredRankFallsBackToWholeNaturalOrder(int? rank)
+    {
+        var a = Sample[0] with { Number = "8.10", Ks3OrderGroup = "8", Ks3OrderIndex = 0 };
+        var b = Sample[1] with { Number = "8.2", Date = a.Date, Ks3OrderGroup = "8", Ks3OrderIndex = rank };
+        Assert.Equal(new[] { b.Id, a.Id }, Assert.Single(KsWorkspaceProjection.Build([a, b])).Acts.Select(r => r.Id));
+    }
+
+    [Fact]
     public void RequestedActIdWinsOverPreviouslyDisplayedAct()
     {
         Assert.Equal(103L, KsWorkspaceProjection.ResolveActId(Sample, 103L));

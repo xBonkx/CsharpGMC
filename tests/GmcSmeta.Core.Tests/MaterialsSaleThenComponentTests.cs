@@ -63,7 +63,7 @@ public sealed class MaterialsSaleThenComponentTests
     }
 
 
-    private SqlWritePreparedCommand GraphSale(bool child = false, bool act = false)
+    private SqlWritePreparedCommand GraphMoney(bool child = false, bool act = false, bool quantity = false, string input = "=1/8")
     {
         var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         void Set(SqlWriteEntity entity, long id, string field, object? value) =>
@@ -85,18 +85,35 @@ public sealed class MaterialsSaleThenComponentTests
             Set(SqlWriteEntity.ActLine,6,"price",2d);
         }
         var original = new SqlFinancialGraphOriginal(Nonce,
-            new(12,13,_epoch,"","kp",null,null,null,"",null,null,null,false,true),new(12,cells));
-        var graph = SqlFinancialGraphCommand.CreateCells(original,"price",new Dictionary<long,string>{ [1]="=1/8" },Guid.NewGuid(),_session);
+            new(12,13,_epoch,"","kp",quantity ? 7L : null,null,null,"",null,null,null,false,true),new(12,cells))
+            { IndependentCompanyQuantities = quantity ? new HashSet<long>{1} : null };
+        var graph = quantity ? SqlFinancialGraphCommand.CreateDirectCompanyQuantity(original,1,input,Guid.NewGuid(),_session) :
+            SqlFinancialGraphCommand.CreateCells(original,"price",new Dictionary<long,string>{ [1]=input },Guid.NewGuid(),_session);
         return SqlWriteExecutor.Prepare(graph.Intent,graph);
+    }
+
+    [Theory]
+    [InlineData(null, "{}", true)]
+    [InlineData("""{ "price": "2+3" }""", """{"price":"2+3","qty":"1/8"}""", true)]
+    [InlineData("""{"price":null}""", "{}", false)]
+    [InlineData("""{"price":"2+3"}""", """{"price":"2+4","qty":"1/8"}""", false)]
+    [InlineData("""{"qty":"1","qty":"2"}""", """{"qty":"1/8"}""", false)]
+    [InlineData("{}", """{"qty":"1","Qty":"1/8"}""", false)]
+    public void CompanyQuantityMapChangesOnlyItsOwnKey(string? before,string after,bool exact)
+    {
+        var map = new SqlWriteChange(new(SqlWriteEntity.Position,1,"formulas"),SqlWriteValue.From(before),SqlWriteValue.From(after));
+        Assert.Equal(exact,SqlServerCostSummary.ProjectGraphFormula(map,"qty") is not null);
+        Assert.Equal(before,map.Expected.Value); Assert.Equal(after,map.Desired.Value);
     }
 
     [Theory]
     [InlineData(SqlPositionNumericField.SalePrice, true)]
     [InlineData(SqlPositionNumericField.SalePrice, false)]
     [InlineData(SqlPositionNumericField.Quantity, false)]
+    [InlineData(SqlPositionNumericField.Quantity, true)]
     public void StandaloneRootFormulaUsesExactPreparedScalarNotFormulaText(SqlPositionNumericField field, bool graph)
     {
-        var cmd = graph ? GraphSale() : Prepare(1,null,field,2,"=1/8");
+        var cmd = graph ? GraphMoney(quantity: field == SqlPositionNumericField.Quantity) : Prepare(1,null,field,2,"=1/8");
         var native = cmd.Intent.Changes;
         var row = new EstimateRow(RowKind.Position,1,1,1,false,"1","Строка 1","шт",2,2,4,0,false,""){ SystemId=14 };
         var section = new EstimateRow(RowKind.System,0,0,0,false,"","Система","",0,0,0,null,false,""){SystemId=14};
@@ -141,9 +158,22 @@ public sealed class MaterialsSaleThenComponentTests
             Assert.Null(Summary(e,summary with {Rows=[other]},cmd,native));
         Assert.Null(Summary(e with {Locked=true},summary,cmd,native));
         Assert.Null(Summary(e with {Rows=[section,row with {Formulas="{\""+key+"\":null}"}]},summary,cmd,native));
-        if (graph)
+        if (graph && field == SqlPositionNumericField.Quantity)
         {
-            var parent = GraphSale(child:true);
+
+            var literal = GraphMoney(quantity:true,input:"0.125");
+            Assert.Null(literal.Intent.Changes.Single(c => c.Target.Field=="formulas").Expected.Value);
+            Assert.Equal("{}",literal.Intent.Changes.Single(c => c.Target.Field=="formulas").Desired.Value);
+            Assert.Equal(expected,Project(e,m,literal,literal.Intent.Changes));
+            Assert.Equal(expected,Summary(e,summary,literal,literal.Intent.Changes));
+            Assert.Null(Project(e,m with {Positions=[position with {Fact=1}]},cmd,native));
+            Assert.Null(Summary(e,summary with {Rows=[rec with {Fact=true}]},cmd,native));
+            Assert.Throws<SqlWriteDependencyException>(() => GraphMoney(child:true, quantity:true));
+            Assert.Throws<SqlWriteDependencyException>(() => GraphMoney(act:true, quantity:true));
+        }
+        if (graph && field == SqlPositionNumericField.SalePrice)
+        {
+            var parent = GraphMoney(child:true);
             var child = row with {Id=2,SortKey=2,Name="Строка 2",IsSub=true,Level=2,ParentPositionId=1};
             var family = EstimateDeletePreview.Calculate(e,[section,row,child],true);
             var leaf = position with {Id=2,Name=child.Name,ParentId=1};
@@ -154,7 +184,7 @@ public sealed class MaterialsSaleThenComponentTests
             Assert.Null(Project(e,all,parent,parent.Intent.Changes));
             Assert.Null(Project(family,all with {Positions=[position,leaf with {Price=3}]},parent,parent.Intent.Changes));
             Assert.Null(Project(family,all with {Positions=[position,leaf,leaf with {Id=3,ParentId=2}]},parent,parent.Intent.Changes));
-            var withAct = GraphSale(act:true);
+            var withAct = GraphMoney(act:true);
             Assert.Null(Project(e,m,withAct,withAct.Intent.Changes));
             Assert.Null(Summary(e,summary,withAct,withAct.Intent.Changes));
             Assert.Null(Summary(e,summary,parent,parent.Intent.Changes));

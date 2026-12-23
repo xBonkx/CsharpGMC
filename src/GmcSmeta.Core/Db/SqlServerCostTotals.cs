@@ -195,7 +195,7 @@ public static class SqlServerCostTotals
                 if (step.Command.RequiresParentSeriesProof)
                 {
                     if (i == 0 || SqlTotalsArticlePolicy.RepeatLink(a) is null || fields.Count != 1 || result[i-1].Item1 != a ||
-                        !step.Command.FollowsSale(result[i-1].Item2.Command,result[i-1].Item2.Result.Receipt!)) return null;
+                        !step.Command.FollowsArticle(result[i-1].Item2.Command,result[i-1].Item2.Result.Receipt!)) return null;
                 }
                 else if (!fields.Add(a)) return null;
                 result[i] = (a, step);

@@ -105,7 +105,8 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginPreparedCostTabQuantityPreview(object row, IReadOnlyList<long> ids,
         SqlWritePreparedCommand prepared)
     {
-        if (ids is not [var id] || prepared.Adapter is not SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.Quantity } ||
+        if (ids is not [var id] || (prepared.Adapter is not SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.Quantity } &&
+            SqlServerCostSummary.IsolatedGraphMoneyField(prepared, prepared.Intent.Changes, id) != "qty") ||
             (row is MaterialsRow m ? m.PositionId : row is SummaryRow s ? s.PositionId : 0) != id)
             return null;
         var text = MaterialsMerge.PreparedCellText(prepared.Intent.Changes, ids, "qty");
@@ -158,11 +159,12 @@ public partial class EstimateView
             _scopedWritePending=false;
             preparing=false;
             if(!Current()) throw new SqlWriteDependencyException("Исходная строка изменилась. Ввод сохранён для восстановления.");
-            Action<PendingCellOutcome>? money = null;
-            var quantity = preview;
-            preview = outcome => { quantity(outcome); money?.Invoke(outcome); };
+            // Keep the immediate text while preparing. Once accepted, its exact native projection
+            // owns the same cell slot, dependent amounts and terminal outcome.
+            var settle = preview;
+            preview = outcome => settle(outcome);
             await SubmitScopedCellAsync(prepared,ids,name,"qty",input,ownerBeforeAdmission:Current,cellOutcome:preview,
-                displayAccepted: () => { if (row is MaterialsRow m && Current()) money = BeginMaterialQuantityMoney(m, ids, prepared); });
+                displayAccepted: () => { if (Current()) settle = BeginPreparedCostTabQuantityPreview(row, ids, prepared) ?? settle; });
         }
         catch(Exception ex)
         {

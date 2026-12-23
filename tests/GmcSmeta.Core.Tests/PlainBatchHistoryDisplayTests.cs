@@ -85,6 +85,62 @@ public sealed class PlainBatchHistoryDisplayTests
     }
 
     [Fact]
+    public void CrossSectionCtrlDHistoryRemovesOnlyOwnCopiesAndNeverConsumesTheDonors()
+    {
+        var before=Basis(false);
+        var donor=before with {SystemId=20,Members=[new(102,null,0,null,false)]};
+        var c=SqlRootPositionInsertCommand.CreateOwnedClipboardCrossSectionDuplicate(Nonce,before,
+            new Dictionary<long,SqlRootPositionInsertCommand.Original>{[7]=before,[20]=donor},
+            Inputs,[new(102,20),new(10,7)],Catalog,10,Guid.NewGuid(),Session);
+        SqlWriteExecutionResult Receipt(SqlRootPositionInsertCommand step,long[] ids) =>
+            Confirm(step,step.EncodeClipboardBatchIdentity(step.Intent,ids,null));
+        var ack=Receipt(c,Ids);
+        var doc=Document(true);
+        var plan=Assert.IsType<SqlRootPositionInsertCommand.BatchHistoryDisplay>(
+            c.DisplayPlainBatchHistory(doc,Basis(true),Session,ack,501));
+        var removed=Assert.IsType<EstimateDocument>(EstimateDeletePreview.TryCreate(doc,plan.Ids));
+        Assert.Equal(Document(false).Totals,removed.Totals);
+        Assert.Equal(new[]{10,50,102},removed.PositionsInOrder.Select(r=>r.Id));
+        // A catalog ID may equal an external donor position ID; neither is an owned insert.
+        Assert.Null(c.DisplayPlainBatchHistory(doc,Basis(true),Session,Receipt(c,[501,102]),501));
+        Assert.Null(c.DisplayPlainBatchHistory(doc,Basis(true),Session,new(SqlWriteExecutionState.Unconfirmed),501));
+        var changed=doc.Rows.Select(r=>r.Id==45 ? r with {Note="Чужая правка"} : r).ToArray();
+        Assert.Null(c.DisplayPlainBatchHistory(doc with {Rows=changed,PositionsInOrder=changed.Where(r=>!r.IsSystem).ToArray()},
+            Basis(true),Session,ack,501));
+        var undo=c.CreateUndo(Session,ack,Guid.NewGuid(),501);
+        var redo=Assert.IsType<SqlRootPositionInsertCommand.BatchHistoryDisplay>(
+            undo.DisplayPlainBatchHistory(Document(false),before,Session,Receipt(undo,Ids),501));
+        Assert.Equal(Inputs.Select(r=>r.Note),redo.Rows.Select(r=>r.Note));
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(102L)]
+    public void OneExcelPositionRetainsItsOwnReceiptAndNeverDeletesASeparateCatalogIdentity(long originalCatalog)
+    {
+        var before=Basis(false);
+        var c=SqlRootPositionInsertCommand.CreateOwnedExcelClipboardTable(Nonce,before,[Inputs[0]],[originalCatalog],10,Guid.NewGuid(),Session);
+        long[]? catalog=originalCatalog==0 ? [102] : null;
+        SqlWriteExecutionResult Receipt(SqlRootPositionInsertCommand step) =>
+            Confirm(step,step.EncodeClipboardBatchIdentity(step.Intent,[501],catalog));
+        var after=Basis(true) with {Members=[new(10,null,0,null,false),new(50,null,2,null,false),new(501,null,1,null,false)]};
+        var d=Document(true);
+        var rows=d.Rows.Where(r=>r.Id!=45).Select((r,i)=>r with {SortKey=i}).ToArray();
+        var native=d.NativePositionOrders!.Where(k=>k.Key!=45).ToDictionary();
+        native[50]=(7,null,2,null,false);
+        d=EstimateDeletePreview.Calculate(d with {NativePositionOrders=native},rows,true);
+        var ack=Receipt(c);
+        var plan=Assert.IsType<SqlRootPositionInsertCommand.BatchHistoryDisplay>(c.DisplayPlainBatchHistory(d,after,Session,ack,501));
+        Assert.Equal(501,Assert.Single(plan.Ids));
+        Assert.Equal(Document(false).Totals,EstimateDeletePreview.TryCreate(d,plan.Ids)!.Totals);
+        Assert.Null(c.DisplayPlainBatchHistory(d,after,Session,ack,102));
+        var undo=c.CreateUndo(Session,ack,Guid.NewGuid(),501);
+        var redo=Assert.IsType<SqlRootPositionInsertCommand.BatchHistoryDisplay>(
+            undo.DisplayPlainBatchHistory(Document(false),before,Session,Receipt(undo),501));
+        Assert.Equal(Inputs[0],Assert.Single(redo.Rows));
+    }
+
+    [Fact]
     public void MissingOrForeignReceiptDriftedCellOrSecondOrdinalCannotPaintPartialDeletion()
     {
         var d=Document(true); var c=Create(); var receipt=Confirm(c,c.EncodeClipboardBatchIdentity(c.Intent,Ids,Catalog));

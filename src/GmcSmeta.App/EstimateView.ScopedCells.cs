@@ -61,6 +61,7 @@ public partial class EstimateView
         internal Action<PendingCellOutcome>? PricePreview { get; set; }
         internal SqlWriteReceipt? ConfirmedReceipt { get; set; }
         internal SqlScopedNumericCell? ProjectedSale { get; set; }
+        internal ScopedCellInput? SaleSuccessor { get; set; }
     }
 
     private sealed record GroupPriceProjection(decimal Price, decimal Amount, SqlPurchasePriceKeyCommand Command,
@@ -290,13 +291,15 @@ public partial class EstimateView
         return purchase;
     }
 
-    // Exactly one literal replacement over the same ordinary КП root. A stable
-    // projected owner keeps the open editor intact if the first ACK arrives mid-keystroke.
+    // A contiguous chain from the first ordinary sale of this FIFO. Each editor owns
+    // the immediately preceding local value; dispatch still requires its real receipt.
     private ScopedCellInput? RepeatEstimateSale(ScopedCellBurst burst, long id, string? field)
     {
         if (field != "price" || !OrdinaryEstimateMoneyOwner || !ScopedCellBurstCurrent(burst) ||
             burst.PurchasePair is not null || !burst.CanProjectEstimateMoney || _cellMoneyUnknown ||
-            burst.Accepted is not [var prior] || prior.Id != id || prior.Field != field || prior.PricePreview is null ||
+            burst.Accepted is not [..,var prior] ||
+            (burst.Accepted.Count > 1 && !ReferenceEquals(burst.Accepted[^2].SaleSuccessor,prior)) ||
+            prior.Id != id || prior.Field != field || prior.PricePreview is null ||
             !HasPublishedIndependentLeaf(id,burst.Cursor,burst.Nonce) || id is < 1 or > int.MaxValue ||
             !RowViewIndex.ByPositionId.TryGetValue((int)id,out var row) || _scopedCells is not { } cells ||
             !CanProjectIndependentLeaf(row.Source,field,cells) || prior.Command.Adapter is not SqlPurchasePriceKeyCommand price) return null;
@@ -536,6 +539,7 @@ public partial class EstimateView
         if (composed is not null) burst.PurchasePair = composed;
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
+        if (predecessor is not null) predecessor.SaleSuccessor = accepted;
         burst.HasCrossTabSale |= afterMaterialPurchase;
         burst.Accepted.Add(accepted);
         CaptureAcceptedCellTab(burst);
@@ -663,7 +667,7 @@ public partial class EstimateView
                     // Do not leave a rejected/uncertain series displayed as a monetary prediction.
                     if (_serverConflict) InvalidateScopedBurstMoney(burst);
                     // Definite skipped/rejected receipts are not lost COMMITs.
-                    if (!burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))
+                    if (item.SaleSuccessor is null && !burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))
                         burst.Pending.Remove((item.Id, item.Field));
                     NotifyPendingCellOutcome(item.PricePreview, unknown ? PendingCellOutcome.Uncertain :
                         saved ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);

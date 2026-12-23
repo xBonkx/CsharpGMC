@@ -339,6 +339,34 @@ internal static class SummaryRowSequenceChecks
         Require(ReferenceEquals(collapsed.KpGroups![2], cached.KpGroups![2]) &&
             collapsed.Rows.Single(r => r.PositionId == 3).IsOdd != fresh.Rows.Single(r => r.PositionId == 3).IsOdd,
             "An unchanged later group must be reused with its updated stripe parity.");
+        Require(ReferenceEquals(collapsed.KpGroups[1], cached.KpGroups[1]),
+            "Folding an already formatted system must not rebuild its native rows, totals or text.");
+        var reopened = Build(Input(next) with { CachedKpGroups = collapsed.KpGroups });
+        Equal(reopened, fresh);
+        Require(ReferenceEquals(reopened.KpGroups![1], collapsed.KpGroups[1]),
+            "Reopening an unchanged folded system must retain the exact cached templates.");
+        var coldFold = Build(collapse with { CachedKpGroups = null });
+        Require(coldFold.KpGroups![1].TemplateCount == 1,
+            "An initially folded system must not eagerly format hidden children.");
+        Equal(Build(Input(next) with { CachedKpGroups = coldFold.KpGroups }), fresh);
+        var narrowedFold = Build(collapse with { Search = "Б", CachedKpGroups = collapsed.KpGroups });
+        Equal(narrowedFold, Build(collapse with { Search = "Б", CachedKpGroups = null }));
+        Require(!ReferenceEquals(narrowedFold.KpGroups![1], collapsed.KpGroups[1]),
+            "A filtered subset must never reuse the broader group's header or money.");
+        foreach (var refresh in new[] { data, next with { Rows = next.Rows.Select(r => r with { }).ToArray() } })
+        {
+            // Previous price, or same IDs/values fetched in a different owner/snapshot.
+            var changed = Build(Input(refresh) with { CachedKpGroups = collapsed.KpGroups });
+            Equal(changed, Build(Input(refresh)));
+            Require(!ReferenceEquals(changed.KpGroups![1], collapsed.KpGroups[1]),
+                "Reopening after a refresh must not resurrect stale money or foreign member templates.");
+        }
+        try
+        {
+            _ = EstimateView.BuildSummaryProjection(collapse, new System.Threading.CancellationToken(true));
+            throw new Exception("Abandoned fold produced rows.");
+        }
+        catch (OperationCanceledException) { }
         var marked = Input(next) with { MarkKinds = new() { "nowcost" }, CachedKpGroups = cached.KpGroups };
         Equal(Build(marked), Build(marked with { CachedKpGroups = null }));
         var shortened = next with { Rows = next.Rows.Take(3).ToArray() };

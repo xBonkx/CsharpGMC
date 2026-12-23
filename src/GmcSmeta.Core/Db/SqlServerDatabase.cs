@@ -845,7 +845,7 @@ public static partial class SqlServerDatabase
         tx.Commit();
         return new InsertPositionResult(true, id, null, newRev) { WriteReceipt = receipt };
     }
-    private static bool JsonEquivalent(string? oldJson, string normalized)
+    internal static bool JsonEquivalent(string? oldJson, string normalized)
     {
         try
         {

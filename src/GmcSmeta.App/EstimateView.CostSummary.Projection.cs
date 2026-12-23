@@ -374,14 +374,14 @@ public partial class EstimateView
                         }
                     }
                     // Templates remain detached; AppendRows copies each live row and its member IDs.
-                    group = new SummaryKpGroupProjection(memberArray, title, collapsed, markKinds, groupAmounts, templates);
+                    group = new SummaryKpGroupProjection(memberArray, title, markKinds, groupAmounts, templates);
                 }
                 kpGroups[id] = group;
                 // Same system order and exact unrounded group amounts as the
                 // original implementation: no subtraction/addition delta.
                 totMCost += group.Amounts.MaterialCost; totMSell += group.Amounts.MaterialSell;
                 totWCost += group.Amounts.WorkCost; totWSell += group.Amounts.WorkSell;
-                group.AppendRows(built, ref stripe, token);
+                group.AppendRows(built, collapsed, ref stripe, token);
             }
         }
         else

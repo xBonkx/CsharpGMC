@@ -584,7 +584,7 @@ public partial class EstimateView
                 // discount, linked positions etc.) are not evidence for the full Materials total.
                 complete &= c.Expected.Equals(c.Desired) || c.Target.Entity == SqlWriteEntity.Position &&
                     sources.ContainsKey(c.Target.Id) && (key == "formula_" + column || key == "formulas" &&
-                        column == "price" && SqlServerCostSummary.IsolatedGraphSale(writer, changes, c.Target.Id) is not null);
+                        column == SqlServerCostSummary.IsolatedGraphMoneyField(writer, changes, c.Target.Id));
                 continue;
             }
             if (!Decode(c.Expected.Value, out var before) || !Decode(c.Desired.Value, out var value)) return result;

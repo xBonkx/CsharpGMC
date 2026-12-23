@@ -97,6 +97,18 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void RepeatedSaleEditorFollowsOnlyTheAcceptedContiguousChainWithinTheFifoBudget()
+    {
+        var src = Read("EstimateView.ScopedCells.cs");
+        var gate = src.Split("private ScopedCellInput? RepeatEstimateSale(")[1].Split("private bool ScopedCellInputReady(")[0];
+        Assert.Contains("!ScopedCellBurstCurrent(burst)",gate);
+        Assert.Contains("!ReferenceEquals(burst.Accepted[^2].SaleSuccessor,prior)",gate);
+        Assert.Contains("prior.Id != id || prior.Field != field",gate);
+        Assert.Contains("burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands",src);
+        Assert.Contains("if (predecessor is not null) predecessor.SaleSuccessor = accepted;",src.Split("completion = predecessor?.Command.Adapter")[1]);
+    }
+
+    [Fact]
     public void OnlyAnAlreadyAcceptedSameDocumentFifoMayNavigateWhileSaveOrReadbackIsPending()
     {
         var cells = Read("EstimateView.ScopedCells.cs");

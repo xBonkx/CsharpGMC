@@ -346,16 +346,36 @@ public static partial class SqlServerCostSummary
         return seen.Count == family.Count;
     }
 
-    // A real graph command contains every financial effect. Only one root sale and
-    // its physical formula map may accompany this projection; never drop a linked effect.
-    internal static SqlFinancialGraphCommand? IsolatedGraphSale(SqlWritePreparedCommand? writer,
-        IReadOnlyList<SqlWriteChange> changes, long id) =>
-        writer?.Adapter is SqlFinancialGraphCommand graph && ReferenceEquals(writer.Intent, graph.Intent) &&
-        ReferenceEquals(changes, writer.Intent.Changes) && changes.Count == 2 &&
-        changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, id, "price")) &&
-        changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, id, "formulas")) &&
-        graph.Original.Identity is { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null, Schema32Fixture: true }
-            ? graph : null;
+    // A display witness, not write admission: an isolated root sale or the quantity
+    // of an already-proved independent company row, plus that position's formula map.
+    internal static string? IsolatedGraphMoneyField(SqlWritePreparedCommand? writer,
+        IReadOnlyList<SqlWriteChange> changes, long id)
+    {
+        if (writer?.Adapter is not SqlFinancialGraphCommand graph || !ReferenceEquals(writer.Intent, graph.Intent) ||
+            !ReferenceEquals(changes, writer.Intent.Changes) || changes.Count != 2 || graph.Original.Identity is not
+                { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null, Schema32Fixture: true }) return null;
+        var (scalar, map) = (changes[0].Target, changes[1].Target);
+        if (scalar.Field == "formulas") (scalar, map) = (map, scalar);
+        if (scalar.Entity != SqlWriteEntity.Position || scalar.Id != id || map != new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas")) return null;
+        return scalar.Field == "price" || scalar.Field == "qty" && graph.Original.Identity.CompanyId is > 0 &&
+            graph.Original.IndependentCompanyQuantities?.Contains(id) == true ? scalar.Field : null;
+    }
+
+    // Display equivalence only: SQL can normalize an empty/indented formula object when
+    // writing a literal. The writer, comparison at COMMIT and Undo keep the exact native map.
+    internal static SqlWriteChange? ProjectGraphFormula(SqlWriteChange map, string field)
+    {
+        try
+        {
+            var old = SqlFormulaKeyEvidence.Read(map.Expected, field);
+            var next = SqlFormulaKeyEvidence.Read(map.Desired, field);
+            var patched = SqlFormulaKeyEvidence.Patch(map.Expected, field, old, next);
+            if (!patched.Equals(map.Desired) && (map.Desired.Value is not string normalized ||
+                !SqlServerDatabase.JsonEquivalent((string?)patched.Value, normalized))) return null;
+            return new(new(SqlWriteEntity.Position, map.Target.Id, "formula_" + field), old, next);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException) { return null; }
+    }
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null,
@@ -366,7 +386,7 @@ public static partial class SqlServerCostSummary
         var edits = new List<EstimateEditPreview.Edit>();
         var originals = new Dictionary<(int Id, string Field), decimal>();
         SqlWriteChange? formula = null;
-        SqlFinancialGraphCommand? graphSale = null;
+        SqlFinancialGraphCommand? graphMoney = null;
         int operationCount = 0;
         foreach (var operation in operations)
         {
@@ -378,17 +398,13 @@ public static partial class SqlServerCostSummary
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
                 if (c.Target.Field == "formulas")
                 {
-                    if (IsolatedGraphSale(rootWriter, operation, c.Target.Id) is not { } graph ||
-                        graph.Original.Identity.ContractId != estimate.ContractId) return null;
-                    try
-                    {
-                        var old = SqlFormulaKeyEvidence.Read(c.Expected, "price");
-                        var next = SqlFormulaKeyEvidence.Read(c.Desired, "price");
-                        if (!SqlFormulaKeyEvidence.Patch(c.Expected, "price", old, next).Equals(c.Desired)) return null;
-                        formula = new(new(SqlWriteEntity.Position, c.Target.Id, "formula_price"), old, next);
-                    }
-                    catch (InvalidDataException) { return null; }
-                    graphSale = graph; continue;
+                    if (rootWriter?.Adapter is not SqlFinancialGraphCommand graph ||
+                        IsolatedGraphMoneyField(rootWriter, operation, c.Target.Id) is not { } field ||
+                        graph.Original.Identity.ContractId != estimate.ContractId ||
+                        !graph.Original.Graph.Cells.TryGetValue(c.Target,out var map) || !map.Equals(c.Expected)) return null;
+                    formula = ProjectGraphFormula(c, field);
+                    if (formula is null) return null;
+                    graphMoney = graph; continue;
                 }
                 if (c.Target.Field is "formula_qty" or "formula_price")
                 {
@@ -408,6 +424,9 @@ public static partial class SqlServerCostSummary
             }
         }
         if (edits.Count is 0 or > 10_000 || formula is not null && operationCount != 1) return null;
+        // A company quantity writer already proved no children in its immutable native original;
+        // check both view snapshots in their existing row walks instead of rescanning that graph.
+        bool graphFamily = graphMoney is not null && formula?.Target.Field == "formula_price";
         // Never reconstruct the document from filtered/merged Summary rows. Match each
         // edited native input in the complete estimate before reusing its calculator.
         Dictionary<int, CostMaterialsPosition>? materialInputs = null;
@@ -418,7 +437,7 @@ public static partial class SqlServerCostSummary
             foreach (var p in materials.Positions)
             {
                 token.ThrowIfCancellationRequested();
-                if (graphSale is null && formula is not null && p.ParentId == formula.Target.Id) return null;
+                if (!graphFamily && formula is not null && p.ParentId == formula.Target.Id) return null;
                 if (p.Id is > 0 and <= int.MaxValue && ids.Contains((int)p.Id) &&
                     (p.ParentId is not null || p.IsAreaSummary || p.Work || !materialInputs.TryAdd((int)p.Id, p))) return null;
             }
@@ -428,34 +447,35 @@ public static partial class SqlServerCostSummary
         (long System, string Name, string Unit, decimal Qty, decimal Price)? formulaBasis = null;
         if (formula is not null)
         {
-            if (materialInputs?.GetValueOrDefault((int)formula.Target.Id) is { } m)
+            if (materialInputs?.GetValueOrDefault((int)formula.Target.Id) is { } m &&
+                (graphMoney is null || formula.Target.Field != "formula_qty" || m is { Fact:null, NativeProcurementId:null }))
                 formulaBasis = (m.SystemId, m.Name, m.Unit, m.Qty, m.Price);
             else if (summary is not null &&
                 CostRowPreview.TryGetUniqueById(summary.Rows, formula.Target.Id, PreviewRowId, out var s, token) &&
-                s is { Kids: false, Work: false })
+                s is { Kids: false, Work: false } && (graphMoney is null || formula.Target.Field != "formula_qty" || !s.Fact))
                 formulaBasis = (s.SystemId, s.Name, s.Unit, s.Qty, s.UPrice);
             else return null;
         }
-        if (graphSale is not null)
+        if (graphMoney is not null)
         {
-            if (formulaBasis is not {} basis || !SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(graphSale.Original,
-                    new(formula!.Target.Id, basis.System, basis.Name, basis.Unit), out var price, out var oldKey) ||
-                !oldKey.Equals(formula.Expected) || !TryDecode(price.Value, out var native) || native != basis.Price ||
-                !graphSale.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, formula.Target.Id, "qty"), out var qty) ||
+            if (formulaBasis is not {} basis || !SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(graphMoney.Original,
+                    new(formula!.Target.Id, basis.System, basis.Name, basis.Unit), out var price, out _) ||
+                !TryDecode(price.Value, out var native) || native != basis.Price ||
+                !graphMoney.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, formula.Target.Id, "qty"), out var qty) ||
                 !TryDecode(qty.Value, out var nativeQty) || nativeQty != basis.Qty) return null;
-            if (!MatchesGraphSaleChildren(graphSale, formula.Target.Id, estimate, materials, token)) return null;
+            if (graphFamily && !MatchesGraphSaleChildren(graphMoney, formula.Target.Id, estimate, materials, token)) return null;
         }
         foreach (var row in estimate.Rows)
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
-            if (graphSale is null && formula is not null && row.ParentPositionId == formula.Target.Id) return null;
+            if (!graphFamily && formula is not null && row.ParentPositionId == formula.Target.Id) return null;
             if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
                 (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price)) return null;
             if (formula?.Target.Id == row.Id)
             {
                 if (formulaBasis != ((long)row.SystemId, row.Name, row.Unit, row.Qty, row.Price) ||
-                    graphSale is null && !MatchesCostIdentity(rootWriter!, row.Id, null, row.SystemId, row.Name, row.Unit)) return null;
+                    graphMoney is null && !MatchesCostIdentity(rootWriter!, row.Id, null, row.SystemId, row.Name, row.Unit)) return null;
                 try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), edits[0].Field).Equals(formula.Expected)) return null; }
                 catch (InvalidDataException) { return null; }
             }

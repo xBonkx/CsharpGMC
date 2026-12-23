@@ -46,6 +46,8 @@ internal static class SqlTotalsArticlePolicy
         SqlTotalsArticle.PnrAmount => "pnr_fifo_previous",
         SqlTotalsArticle.TransportAmount => "transport_fifo_previous",
         SqlTotalsArticle.SmrAmount => "smr_fifo_previous",
+        SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
+            SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost => Column(article) + "_fifo_previous",
         _ => null
     };
 
@@ -485,9 +487,18 @@ public sealed partial class SqlTotalsArticleOriginal
             stageGroupAllocated: StageGroupAllocated, stageHasTarget: StageHasTarget);
     }
 
+    // Extra forward-only witnesses for the ordinary unsigned sum view. The
+    // normal single-article writer/Undo retains its own domain dependencies.
+    internal IEnumerable<SqlWriteExpectation> RepeatOnlyDependencies(SqlTotalsArticle a)
+    {
+        if (!SqlTotalsArticlePolicy.IsClient(a)) yield return new(new(SqlWriteEntity.Contract,ContractId,"locked"),Locked);
+        if (a != SqlTotalsArticle.PnrAmount && SqlTotalsArticlePolicy.RequiredMode(a) is null)
+            yield return new(SmrModeTarget,SmrMode);
+    }
+
     // A proposed FIFO predecessor is not a receipt. This conditional baseline
     // is usable only by the dependent adapter after its direct ACK and journal check.
-    internal SqlTotalsArticleOriginal AfterPendingSale(SqlTotalsArticle a, SqlWriteChange first)
+    internal SqlTotalsArticleOriginal AfterPendingArticle(SqlTotalsArticle a, SqlWriteChange first)
     {
         if (SqlTotalsArticlePolicy.RepeatLink(a) is null || first.Target != Target(a) || !first.Expected.Equals(Value(a)) || first.Expected.Equals(first.Desired))
             throw new SqlWriteDependencyException("Изменилось исходное значение статьи.");
@@ -542,30 +553,32 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
 
     private (SqlTotalsArticle Article, SqlTotalsArticleCommand First, Task<ContractCellSaveQueue.Receipt> Completion, SqlTotalsArticleOriginal Publication)? Predecessor { get; init; }
     internal bool RequiresParentSeriesProof => Predecessor.HasValue;
-    internal bool CanPrecedeSale(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session) =>
+    internal bool CanPrecedeArticle(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session) =>
         SqlTotalsArticlePolicy.RepeatLink(a) is not null && IsIndependentArticle(SqlTotalsArticlePolicy.Column(a)) &&
         ReferenceEquals(Predecessor?.Publication ?? original, displayed) &&
         (a == SqlTotalsArticle.PnrAmount && Predecessor is null || displayed.SmrMode.Value is "sum") &&
         Intent.ClientSessionId == session && Intent.Changes is [var change] && !change.Expected.Equals(change.Desired);
 
-    internal static SqlTotalsArticleCommand FollowingSale(string nonce, SqlTotalsArticleOriginal displayed, SqlTotalsArticle a,
+    internal static SqlTotalsArticleCommand FollowingArticle(string nonce, SqlTotalsArticleOriginal displayed, SqlTotalsArticle a,
         SqlTotalsArticleCommand first, Task<ContractCellSaveQueue.Receipt> completion, Guid operation, Guid session, decimal? value)
     {
-        if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedeSale(a,displayed,session))
+        if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedeArticle(a,displayed,session))
             throw new SqlWriteDependencyException("Не подтверждён контекст предыдущего ввода статьи.");
-        var next = first.original.AfterPendingSale(a,first.Intent.Changes[0]);
+        var next = first.original.AfterPendingArticle(a,first.Intent.Changes[0]);
         var forward = CreateOwnedSchema32(nonce,next,operation,session,new Dictionary<SqlTotalsArticle,decimal?> { [a]=value });
         var intent = forward.Intent;
         var link = new SqlWriteExpectation(new(SqlWriteEntity.Contract,next.ContractId,SqlTotalsArticlePolicy.RepeatLink(a)!),
             SqlWriteValue.From(first.Intent.OperationId.ToString("N") + ":" + first.Intent.RequestFingerprint));
-        var expectations = intent.Expectations.Append(link);
-        if (a == SqlTotalsArticle.TransportAmount) expectations = expectations.Append(new(next.SmrModeTarget,next.SmrMode));
+        var expectations = intent.Expectations.Concat(next.RepeatOnlyDependencies(a)).Append(link);
         return new(next,new(operation,session,intent.Kind,intent.Changes,expectations,protocolEpoch:intent.ProtocolEpoch),nonce)
             { Predecessor = (a,first,completion,displayed) };
     }
 
-    internal bool FollowsSale(SqlTotalsArticleCommand first, SqlWriteReceipt own) =>
-        Predecessor is { } p && ReferenceEquals(first,p.First) && ReferenceEquals(DirectSaleAcknowledgement(),own);
+    internal bool MatchesRepeatOwner(SqlWriteValue locked, SqlWriteValue mode) => Predecessor is not { } p ||
+        original.Locked.Equals(locked) && (p.Article == SqlTotalsArticle.PnrAmount || original.SmrMode.Equals(mode));
+
+    internal bool FollowsArticle(SqlTotalsArticleCommand first, SqlWriteReceipt own) =>
+        Predecessor is { } p && ReferenceEquals(first,p.First) && ReferenceEquals(DirectArticleAcknowledgement(),own);
 
     // One predicate for the reopened editor, the worker and the document ledger.
     // RequiresScopedReconciliation checks the exact intent instance, receipt/session,
@@ -574,7 +587,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         ack is { Saved:true, ScopedResult:{ AlreadyRecorded:false } result } &&
         !ack.RequiresScopedReconciliation(session,Intent) ? result : null;
 
-    internal SqlWriteReceipt? DirectSaleAcknowledgement()
+    internal SqlWriteReceipt? DirectArticleAcknowledgement()
     {
         if (Predecessor is not { } p || !p.Completion.IsCompletedSuccessfully ||
             p.First.DirectResult(p.Completion.Result,Intent.ClientSessionId)?.Receipt is not { Changes:[var delta] } receipt ||
@@ -769,11 +782,11 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             inverse = new(inverse.OperationId, inverse.ClientSessionId, inverse.Kind, inverse.Changes,
                 inverse.Expectations.Where(e => e.Target != original.TransportSupplierBasisTarget),
                 inverse.AtomicGroupId, inverse.ProtocolEpoch);
-        // Undo is a freshly guarded single sale; the FIFO link/mode proof only served forward admission.
+        // Undo is a freshly guarded individual edit; remove only the extra forward witnesses.
         if (Predecessor is { } p)
             inverse = new(inverse.OperationId,inverse.ClientSessionId,inverse.Kind,inverse.Changes,
-                inverse.Expectations.Where(e => e.Target.Field != SqlTotalsArticlePolicy.RepeatLink(p.Article) &&
-                    (p.Article != SqlTotalsArticle.TransportAmount || e.Target != original.SmrModeTarget)),inverse.AtomicGroupId,inverse.ProtocolEpoch);
+                inverse.Expectations.Except(original.RepeatOnlyDependencies(p.Article)).Where(e =>
+                    e.Target.Field != SqlTotalsArticlePolicy.RepeatLink(p.Article)),inverse.AtomicGroupId,inverse.ProtocolEpoch);
         return new(original.Advance(result.Receipt!), inverse, FixtureNonce);
     }
 
@@ -856,9 +869,9 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         {
             // No wait, retry, or inferred success. The existing ordered worker
             // settles the first completion before physically dispatching this entry.
-            var ack = DirectSaleAcknowledgement();
+            var ack = DirectArticleAcknowledgement();
             if (ack is null) throw new SqlWriteDependencyException("Предыдущий ввод статьи не подтверждён своей квитанцией.");
-            SqlWriteReceiptStore.RequireAcknowledgedSale(conn,tx,p.Article,p.First,ack);
+            SqlWriteReceiptStore.RequireAcknowledgedArticle(conn,tx,p.Article,p.First,ack);
         }
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
         var readNote = note is not null || parentArticlePart;
@@ -897,11 +910,10 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
                 ? articles.Where((article, index) => article != SqlTotalsArticle.TransportAmount ||
                     !articleChanges[index].Expected.Equals(articleChanges[index].Desired))
                 : articles);
-        var repeatedSumSale = Predecessor is { Article: not SqlTotalsArticle.PnrAmount };
-        if (articles.Any(SqlTotalsArticlePolicy.IsClient) &&
+        if (!MatchesRepeatOwner(current.Locked,current.SmrMode) || articles.Any(SqlTotalsArticlePolicy.IsClient) &&
                 (!original.Locked.Equals(current.Locked) || original.LegalHasActs != current.LegalHasActs ||
                  !original.SameStageEditability(current)) ||
-            (repeatedSumSale || articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null)) && !original.SmrMode.Equals(current.SmrMode))
+            articles.Any(a => SqlTotalsArticlePolicy.RequiredMode(a) is not null) && !original.SmrMode.Equals(current.SmrMode))
             throw new SqlWriteDependencyException("Displayed client article editability changed.");
         for (var i = 0; i < articles.Length; i++)
         {
@@ -1070,7 +1082,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         }
         else if (reader.NextResult()) throw new InvalidDataException("Unexpected totals article verification result.");
         if (!current.SameIdentity(final) || !lockedBefore.Equals(final.Locked) || !modeBefore.Equals(final.SmrMode) ||
-            repeatedSumSale && !modeBefore.Equals(original.SmrMode) ||
+            !MatchesRepeatOwner(lockedBefore,modeBefore) ||
             articles.Any(SqlTotalsArticlePolicy.IsClient) && (current.LegalHasActs != final.LegalHasActs ||
                 !current.SameStageEditability(final)))
             throw new SqlWriteDependencyException("Totals document dependencies changed during the write.");

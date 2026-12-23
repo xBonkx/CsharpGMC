@@ -67,7 +67,8 @@ public static class KsWorkspaceProjection
     {
         var v = (number ?? "").Trim().TrimStart('№', ' ').Trim();
         if (v.Length == 0) return "Без номера";
-        return v.Split('.', 2)[0].Trim();
+        var dot = v.IndexOf('.');
+        return dot < 0 ? v : v[..dot].TrimEnd();
     }
 
     public static string GroupKey(SqlServerActs.ActInfo act)
@@ -77,45 +78,73 @@ public static class KsWorkspaceProjection
         var number = (act.Number ?? "").Trim();
         if (act.GrossAdjustmentCents != 0)
         {
-            var parts = number.Split('-', 2);
-            if (parts.Length == 2 &&
-                long.TryParse(parts[0], out _) &&
-                long.TryParse(parts[1], out _))
-                return parts[0];
+            var dash = number.IndexOf('-');
+            if (dash >= 0 && long.TryParse(number.AsSpan(0, dash), out _) &&
+                long.TryParse(number.AsSpan(dash + 1), out _))
+                return number[..dash];
         }
         return GroupKey(number);
     }
 
-    private static readonly IComparer<string> ActNumberComparer =
-        Comparer<string>.Create(EstimateViewProjection.NaturalCompare);
+    private static int CompareActs(SqlServerActs.ActInfo a, SqlServerActs.ActInfo b)
+    {
+        var date = a.Date.CompareTo(b.Date);
+        if (date != 0) return date;
+        var number = EstimateViewProjection.NaturalCompare(a.Number, b.Number);
+        return number != 0 ? number : a.Id.CompareTo(b.Id);
+    }
 
     private static IReadOnlyList<SqlServerActs.ActInfo> OrderedActs(
-        string key, IEnumerable<SqlServerActs.ActInfo> source)
+        string key, IGrouping<string, SqlServerActs.ActInfo> source)
     {
+        // Validate and apply a complete stored permutation together. Never display partial ranks.
+        if (source.First().Ks3OrderGroup == key)
+        {
+            var ranked = new SqlServerActs.ActInfo[source.Count()];
+            var used = 0;
+            foreach (var a in source)
+            {
+                if (a.Ks3OrderGroup != key || a.Ks3OrderIndex is not int i ||
+                    (uint)i >= (uint)ranked.Length || ranked[i] is not null) break;
+                ranked[i] = a;
+                used++;
+            }
+            if (used == ranked.Length) return ranked;
+        }
         var acts = source.ToArray();
-        // A stored permutation only applies to its complete current group.
-        if (acts.All(a => a.Ks3OrderGroup == key && a.Ks3OrderIndex.HasValue) &&
-            acts.Select(a => a.Ks3OrderIndex!.Value).OrderBy(i => i)
-                .SequenceEqual(Enumerable.Range(0, acts.Length)))
-            return acts.OrderBy(a => a.Ks3OrderIndex).ToArray();
-        return acts.OrderBy(a => a.Date).ThenBy(a => a.Number, ActNumberComparer)
-            .ThenBy(a => a.Id).ToArray();
+        // SQL already delivers date/ID order. Skip sorting only when natural number order agrees.
+        for (var i = 1; i < acts.Length; i++)
+            if (CompareActs(acts[i - 1], acts[i]) > 0)
+            {
+                Array.Sort(acts, CompareActs);
+                break;
+            }
+        return acts;
     }
 
     public static IReadOnlyList<SqlServerActs.ActInfo> ApplyStoredOrder(
         IReadOnlyList<SqlServerActs.ActInfo> acts, IReadOnlyDictionary<string, long[]> stored)
     {
         var indexes = new Dictionary<long, (string Key, int Index)>();
-        foreach (var group in acts.GroupBy(GroupKey))
+        if (stored.Count > 0)
         {
-            if (!stored.TryGetValue(group.Key, out var ids) || ids is null ||
-                ids.Length != group.Count() || ids.Distinct().Count() != ids.Length ||
-                !group.Select(a => a.Id).ToHashSet().SetEquals(ids)) continue;
-            for (var i = 0; i < ids.Length; i++) indexes.Add(ids[i], (group.Key, i));
+            // A saved order for one group must not build member lists for all the others.
+            var candidates = acts.Select(a => (Key: GroupKey(a), a.Id)).Where(a => stored.ContainsKey(a.Key));
+            foreach (var group in candidates.GroupBy(a => a.Key, a => a.Id))
+            {
+                var ids = stored[group.Key];
+                if (ids is null || ids.Length != group.Count()) continue;
+                var members = group.ToHashSet();
+                if (ids.Any(id => !members.Remove(id))) continue;
+                for (var i = 0; i < ids.Length; i++) indexes.Add(ids[i], (group.Key, i));
+            }
         }
-        return acts.Select(a => indexes.TryGetValue(a.Id, out var rank)
-            ? a with { Ks3OrderGroup = rank.Key, Ks3OrderIndex = rank.Index }
-            : a with { Ks3OrderGroup = null, Ks3OrderIndex = null }).ToArray();
+        return acts.Select(a =>
+        {
+            int? index = indexes.TryGetValue(a.Id, out var rank) ? rank.Index : null;
+            return a.Ks3OrderGroup == rank.Key && a.Ks3OrderIndex == index ? a :
+                a with { Ks3OrderGroup = rank.Key, Ks3OrderIndex = index };
+        }).ToArray();
     }
 
     public static long[]? ReorderWithinGroup(Ks3Group group, long sourceId, long targetId, bool before)

@@ -11,18 +11,16 @@ internal sealed class SummaryKpGroupProjection
 {
     private readonly CostSummaryRow[] _members;
     private readonly string _title;
-    private readonly bool _collapsed;
     private readonly HashSet<string> _marks;
     private readonly IReadOnlyList<Row> _templates;
     internal SummaryGroupAccumulator Amounts { get; }
     internal int TemplateCount => _templates.Count;
 
-    internal SummaryKpGroupProjection(CostSummaryRow[] members, string title, bool collapsed,
+    internal SummaryKpGroupProjection(CostSummaryRow[] members, string title,
         HashSet<string> marks, SummaryGroupAccumulator amounts, IReadOnlyList<Row> templates)
     {
         _members = members;
         _title = title;
-        _collapsed = collapsed;
         _marks = new HashSet<string>(marks, StringComparer.Ordinal);
         Amounts = amounts;
         _templates = templates;
@@ -31,7 +29,9 @@ internal sealed class SummaryKpGroupProjection
     internal bool Matches(IEnumerable<CostSummaryRow> members, string title, bool collapsed,
         HashSet<string> marks, System.Threading.CancellationToken token)
     {
-        if (_title != title || _collapsed != collapsed || !_marks.SetEquals(marks)) return false;
+        // An expanded template set can serve either view. A cold folded header
+        // has no child templates and must still be expanded from native rows once.
+        if (_title != title || (!collapsed && _templates.Count == 1) || !_marks.SetEquals(marks)) return false;
         if (members.TryGetNonEnumeratedCount(out var count) && count != _members.Length) return false;
         var i = 0;
         foreach (var member in members)
@@ -46,31 +46,33 @@ internal sealed class SummaryKpGroupProjection
     // Unchanged position templates, however, depend only on the exact row
     // and mark choices, not on the other positions or the system total.
     internal bool CanReusePositionTemplates(HashSet<string> marks) =>
-        !_collapsed && _marks.SetEquals(marks);
+        _templates.Count > 1 && _marks.SetEquals(marks);
 
     internal Row? ReusePositionTemplate(int index, CostSummaryRow member) =>
-        !_collapsed && (uint)index < (uint)_members.Length &&
+        (uint)index < (uint)(_templates.Count - 1) &&
         ReferenceEquals(_members[index], member) ? _templates[index + 1] : null;
 
     // Diagnostic for structural tests; never exposes mutable templates.
     internal int SharedPositionTemplateCount(SummaryKpGroupProjection previous)
     {
-        if (_collapsed || previous._collapsed) return 0;
         var count = 0;
         for (var i = 1; i < Math.Min(_templates.Count, previous._templates.Count); i++)
             if (ReferenceEquals(_templates[i], previous._templates[i])) count++;
         return count;
     }
 
-    internal void AppendRows(List<Row> rows, ref int stripe, System.Threading.CancellationToken token)
+    internal void AppendRows(List<Row> rows, bool collapsed, ref int stripe, System.Threading.CancellationToken token)
     {
-        foreach (var template in _templates)
+        var count = collapsed ? 1 : _templates.Count;
+        for (var i = 0; i < count; i++)
         {
+            var template = _templates[i];
             token.ThrowIfCancellationRequested();
             // The first row is the system header; only visible positions
             // participate in the alternating stripes, even after filtering.
             var odd = template.IsPositionRow && stripe++ % 2 == 1;
-            rows.Add(template with { MemberIds = template.MemberIds.ToArray(), IsOdd = odd });
+            rows.Add(template with { MemberIds = template.MemberIds.ToArray(), IsOdd = odd,
+                CollapseMark = i == 0 && collapsed ? "▸" : template.CollapseMark });
         }
     }
 }

@@ -13,11 +13,13 @@ internal sealed partial class SqlRootPositionInsertCommand
     private const int ParameterChunk=96;
 
     // Display only; the transaction continues to prove the whole durable position/catalog payload.
-    internal int? DisplayBatchSection => batch is { Length: > 1 } && clipboardSources is null &&
+    // Cross-section Ctrl+D inserts into one target. Its inverse removes only the target receipt IDs, never the donors.
+    internal int? DisplayBatchSection => batch is { Length: > 0 } &&
         original.RequiresProtectedIdentity && original.SystemId is > 0 and <= int.MaxValue
         ? (int)original.SystemId : null;
 
-    internal static bool PlainDisplayRows(IReadOnlyList<CopiedRow> rows) => rows.Count > 1 &&
+    internal static bool PlainDisplayRows(IReadOnlyList<CopiedRow> rows) => rows.Count > 0 &&
+        (rows.Count != 1 || !EstimateStatistics.IsWorkName(rows[0].Name)) &&
         rows.All(r => r.Children is not { Count: > 0 } && PlainDisplayRoot(r));
 
     // CopiedChild carries only name, unit, quantity and note: the native writer
@@ -60,8 +62,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         IReadOnlyList<CopiedRow> roots,IReadOnlyList<EstimateRow> drafts)
     {
         if (system<=0 || !BatchMoneyBasis(document) || drafts.Count is 0 or > PastedPositions.MaxRows ||
-            !PlainDisplayRows(roots) && !DisplayFamilies(roots) &&
-            !(roots is [{Children: not {Count:>0}} single] && PlainDisplayRoot(single) && !EstimateStatistics.IsWorkName(single.Name))) return null;
+            !PlainDisplayRows(roots) && !DisplayFamilies(roots)) return null;
         try
         {
             int i=0;
@@ -119,7 +120,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             var idSet = ids.ToHashSet();
             // The generic delete projection includes children; incoming edges outside the
             // operation must not disappear. Redo also needs their absence, not just free IDs.
-            if (document.Rows.Any(r => !r.IsSystem && r.ParentPositionId is int parent && idSet.Contains(parent) && !idSet.Contains(r.Id)) ||
+            if (clipboardSources?.Any(s => s.Family.Any(r => idSet.Contains(r.Id))) == true ||
+                document.Rows.Any(r => !r.IsSystem && r.ParentPositionId is int parent && idSet.Contains(parent) && !idSet.Contains(r.Id)) ||
                 document.NativePositionOrders!.Any(n => n.Value.ParentId is int p && idSet.Contains(p) && !idSet.Contains(n.Key) ||
                     n.Value.StageSource is long link && idSet.Contains(link))) return null;
             if (RemovesRoot)
