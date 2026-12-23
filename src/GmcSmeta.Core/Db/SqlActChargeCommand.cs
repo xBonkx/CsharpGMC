@@ -944,22 +944,28 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     internal static SqlWriteTarget Target(SqlActChargeOriginal original) =>
         new(SqlWriteEntity.Act,original.ActId,SqlActChargeOriginal.Column(original.Field));
 
-    // ReadPlainBatches and the formula graph both capture a native PNR header in
-    // the same SQL Snapshot as the published sheet. It proves only this one
-    // scalar, never other charges or the financial/linked opening graph.
-    internal bool ProvesPlainPnrReadback(long contractId,long actId,SqlWriteReceipt receipt,
-        SqlActChargeOriginal? observed) =>
-        originals is [var before] && before.Field==SqlActChargeField.Pnr &&
-        !before.SpecialFinancialCharge && !RequiresTerminalGraph &&
-        before.Identity is {Signed:false,Form:"",DocumentKind:"main",LinkedInitialNet:null,
-            GrossAdjustmentCents:0,ExplicitGroup:null,GroupFingerprint:null} &&
-        before.ActId==actId && before.Identity.ContractId==contractId &&
-        observed is {Field:SqlActChargeField.Pnr,FullRestOnly:false,SpecialFinancialCharge:false,
-            ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} &&
-        observed.ActId==actId && observed.Identity.SameNative(before.Identity) &&
-        receipt.OperationId==Intent.OperationId && receipt.ClientSessionId==Intent.ClientSessionId &&
-        receipt.RequestFingerprint==Intent.RequestFingerprint && receipt.Changes is [var change] &&
-        change.Target==Target(before) && change.Before.Equals(before.Value) && change.After.Equals(observed.Value);
+    // ReadEditable already captured each eligible charge in the publication Snapshot.
+    // The quantity graph's single PNR header remains a fallback when that editor is absent.
+    internal bool ProvesPlainChargeReadback(long contractId,long actId,SqlWriteReceipt receipt,
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges,SqlActChargeOriginal? quantityHeader=null)
+    {
+        if(originals is not [var before] || before.SpecialFinancialCharge || RequiresTerminalGraph ||
+            before.Identity is not {Signed:false,Form:"",DocumentKind:"main",LinkedInitialNet:null,
+                GrossAdjustmentCents:0,ExplicitGroup:null,GroupFingerprint:null} ||
+            before.ActId!=actId || before.Identity.ContractId!=contractId) return false;
+        // Non-PNR reuse is restricted to ordinary independent editor fields, never a section allocation.
+        if(before.Field!=SqlActChargeField.Pnr && (before.Identity is not
+            {SmrBySystem:false,SectionJson:"",ManualTotalCents:-1} ||
+            !SqlActChargeOriginal.SupportsMode(before.Field,before.Identity.SmrMode))) return false;
+        var observed=freshCharges?.FirstOrDefault(x=>x.Field==before.Field) ??
+            (before.Field==SqlActChargeField.Pnr ? quantityHeader : null);
+        return observed is { FullRestOnly:false,SpecialFinancialCharge:false,DisplayedOpeningGraph:null,
+                ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} &&
+            observed.Field==before.Field && observed.ActId==actId && observed.Identity.SameNative(before.Identity) &&
+            receipt.OperationId==Intent.OperationId && receipt.ClientSessionId==Intent.ClientSessionId &&
+            receipt.RequestFingerprint==Intent.RequestFingerprint && receipt.Changes is [var change] &&
+            change.Target==Target(before) && change.Before.Equals(before.Value) && change.After.Equals(observed.Value);
+    }
 
     internal SqlActChargeCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {

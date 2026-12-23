@@ -219,15 +219,26 @@ public static partial class SqlServerCostSummary
         {
             token.ThrowIfCancellationRequested();
             if (_incomplete || header is not { } terms || terms.Id != contract) return null;
+            Func<CostSummaryRow, bool> included = static _ => true;
+            Func<int, List<CostSummaryRow>?>? candidates = null;
+            if (_systems.Count == 1 && roots is List<CostSummaryRow> band)
+            {
+                // One section: the reader's actual list is already the canonical band.
+                // Keep membership in the canonical traversal; never lend it to a different
+                // section or cache it across openings. Other shapes retain normal indexing.
+                var system = _systems.Keys.First();
+                candidates = id => id == system ? band : null;
+                included = row => checked((int)row.SystemId) == system;
+            }
             // Canonical Totals order is system ID, then native position order/ID.
             // Summary groups by display section order, but each section's rows already
             // have exactly the latter ordering. Never use planning UWsell as work_price.
             return Totals.CalculateOneFromRows(rules, terms,
                 _systems.OrderBy(p => p.Key).Select(p => new TotalsSystem(p.Key, p.Value)),
-                roots, static r => checked((int)r.SystemId), static _ => true,
+                roots, static r => checked((int)r.SystemId), included,
                 r => new TotalsPosition(checked((int)r.SystemId), r.Qty, r.UPrice,
                     _workPrices?.GetValueOrDefault(r.Id) ?? 0m, false, false),
-                checked(roots.Count + _componentCount), token);
+                checked(roots.Count + _componentCount), token, ownedCandidates: candidates);
         }
     }
 

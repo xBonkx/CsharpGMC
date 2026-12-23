@@ -55,6 +55,11 @@ internal static class GridEditingChecks
         RunEntryChecks();
         RunSupplierPromptAndLateNames();
         RunSelectionAndSort();
+        RunPasteOwnershipChecks();
+    }
+
+    internal static void RunPasteOwnershipChecks()
+    {
         RunPreviewRangePaste();
         RunPasteAfterOwnershipChange();
     }

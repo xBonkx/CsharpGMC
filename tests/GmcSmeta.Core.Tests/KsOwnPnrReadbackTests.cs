@@ -15,33 +15,50 @@ public sealed class KsOwnPnrReadbackTests
     private static SqlWriteReceipt Receipt(SqlActChargeCommand c)=>
         new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
 
-    [Fact]
-    public void FreshPnrHeaderMustMatchWholeOwnerExactFieldAndOwnReceiptIncludingUndo()
+    [Theory]
+    [InlineData("Pnr")]
+    [InlineData("Transport")]
+    [InlineData("Smr")]
+    public void FreshChargeHeaderMustMatchWholeOwnerExactFieldAndOwnReceiptIncludingUndo(string selected)
     {
         var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",Date,Date,Date,"sum","main",null,"7",null,false);
-        var original=Header(scope,51,SqlActChargeField.Pnr,5);
+        var field=Enum.Parse<SqlActChargeField>(selected);
+        var other=field==SqlActChargeField.Pnr ? SqlActChargeField.Transport : SqlActChargeField.Pnr;
+        var original=Header(scope,51,field,5);
         var session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
         SqlActChargeCommand Prepare()=>SqlActChargeCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,12.25m);
         var cmd=Prepare(); var own=Receipt(cmd);
-        var after=Header(scope,51,SqlActChargeField.Pnr,12.25);
+        var after=Header(scope,51,field,12.25);
         bool Proof(SqlActChargeOriginal? observed,SqlWriteReceipt? evidence=null)=>
-            cmd.ProvesPlainPnrReadback(41,51,evidence??own,observed);
+            cmd.ProvesPlainChargeReadback(41,51,evidence??own,observed is null ? [] : [observed]);
         Assert.True(Proof(after));
         Assert.False(Proof(null));
         Assert.False(Proof(original));
-        Assert.False(Proof(Header(scope,51,SqlActChargeField.Pnr,Math.BitIncrement(12.25))));
-        Assert.False(Proof(Header(scope,51,SqlActChargeField.Transport,12.25)));
-        Assert.False(Proof(Header(scope,52,SqlActChargeField.Pnr,12.25)));
+        Assert.False(Proof(Header(scope,51,field,Math.BitIncrement(12.25))));
+        Assert.False(Proof(Header(scope,51,other,12.25)));
+        Assert.False(Proof(Header(scope,52,field,12.25)));
         Assert.False(Proof(after,Receipt(Prepare())));
         foreach(var changed in new[]{scope with {Signed=true},scope with {ContractId=42},scope with {AgreementId=32},
             scope with {Epoch=Guid.NewGuid()},scope with {GroupFingerprint="different"}})
-            Assert.False(Proof(Header(changed,51,SqlActChargeField.Pnr,12.25)));
+            Assert.False(Proof(Header(changed,51,field,12.25)));
+        Assert.Equal(field==SqlActChargeField.Pnr,cmd.ProvesPlainChargeReadback(41,51,own,null,after));
+        Assert.False(cmd.ProvesPlainChargeReadback(41,51,own,[original],after));
         var undo=cmd.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
-        Assert.True(undo.ProvesPlainPnrReadback(41,51,Receipt(undo),original));
-        Assert.False(undo.ProvesPlainPnrReadback(41,51,Receipt(undo),after));
-        Assert.False(undo.ProvesPlainPnrReadback(41,51,own,original));
+        Assert.True(undo.ProvesPlainChargeReadback(41,51,Receipt(undo),[original]));
+        Assert.False(undo.ProvesPlainChargeReadback(41,51,Receipt(undo),[after]));
+        Assert.False(undo.ProvesPlainChargeReadback(41,51,own,[original]));
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
+        Assert.True(redo.ProvesPlainChargeReadback(41,51,Receipt(redo),[Header(scope,51,other,12.25),after]));
+        Assert.False(redo.ProvesPlainChargeReadback(41,51,own,[after]));
+        if(field!=SqlActChargeField.Pnr)
+            foreach(var ineligible in new[]{scope with {SmrBySystem=true},scope with {ManualTotalCents=12345},
+                scope with {SectionJson="{}"},scope with {ExplicitGroup="КС-3"},scope with {BaseContractId=40,DocumentKind="dop"}})
+            {
+                var guarded=SqlActChargeCommand.CreateOwnedSchema32(nonce,Header(ineligible,51,field,5),Guid.NewGuid(),session,12.25m);
+                Assert.False(guarded.ProvesPlainChargeReadback(41,51,Receipt(guarded),[Header(ineligible,51,field,12.25)]));
+            }
         var grouped=SqlActChargeCommand.CreateGroupOwnedSchema32(nonce,
-            [(original,12.25m),(Header(scope,51,SqlActChargeField.Transport,3),4m)],Guid.NewGuid(),session,Guid.NewGuid());
-        Assert.False(grouped.ProvesPlainPnrReadback(41,51,Receipt(grouped),after));
+            [(original,12.25m),(Header(scope,51,other,3),4m)],Guid.NewGuid(),session,Guid.NewGuid());
+        Assert.False(grouped.ProvesPlainChargeReadback(41,51,Receipt(grouped),[after]));
     }
 }

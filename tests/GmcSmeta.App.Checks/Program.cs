@@ -646,6 +646,18 @@ internal static class Program
                 offline.Shutdown();
                 return 0;
             }
+            if (args is ["--grid-paste-ownership-check"])
+            {
+                var pasteApp = CreateApplication();
+                try
+                {
+                    GridEditInteraction.Install();
+                    GridEditingChecks.RunPasteOwnershipChecks();
+                    Console.WriteLine("Passed: range paste, active editor once and departed owner refused (no SQL).");
+                }
+                finally { pasteApp.Shutdown(); }
+                return 0;
+            }
             if (args is ["--grid-edit-entry-check"])
             {
                 var editApp = CreateApplication();

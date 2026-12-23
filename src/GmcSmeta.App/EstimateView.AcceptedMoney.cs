@@ -395,10 +395,11 @@ public partial class EstimateView
                 var grouped = ReferenceEquals(materials, _materialsKpPublished) ? _materialsKpCounts : null;
                 var ordered = ReferenceEquals(materials, _materialsOrderedPublished?.Data) ? _materialsOrderedPublished?.Counts : null;
                 var baseline = grouped?.Total ?? ordered?.Total;
-                bool Owns() => Current() && _materialsRevision == _serverRevision && !_materialsLoading && !_materialsBusy &&
+                bool MaterialBasis() => _materialsRevision == _serverRevision && !_materialsLoading && !_materialsBusy &&
                     ReferenceEquals(materials, _materialsData) && ReferenceEquals(built, _materialsBuilt) && order == _materialsOrderVersion &&
                     grouping == _materialsMode && ReferenceEquals(_scopedMaterialsCursor, _materialsFeedBasis) &&
                     Same(_scopedMaterialsCursor) && Same(_materialsFeedObserved);
+                bool Owns() => Current() && MaterialBasis();
                 if (!Owns() || baseline is null) return;
                 if (delta.HasArticles)
                 {
@@ -456,10 +457,14 @@ public partial class EstimateView
                 {
                     var visit=_materialsFeedVisit; var items=grid.ItemsSource;
                     var batch=firstBatch with { Inputs=input.Command.Intent.Changes, NativeWriter=input.Command };
-                    tab.InputPrefix=new(mode,input,source,original,money,batch,
-                        ()=>Owns() && visit==_materialsFeedVisit && _materialsSalePreviews.Count==0 &&
-                            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
-                            original.LinkedSaleSource is {} linked && ReferenceEquals(linked,money.Source));
+                    var identity=_scopedEstimateIdentity; var matCells=_scopedMaterialsCells;
+                    bool Basis() => visit==_materialsFeedVisit && stillOwned() && MaterialBasis() && OrdinaryEstimateMoneyOwner &&
+                        ReferenceEquals(kp,_scopedCells) && ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(matCells,_scopedMaterialsCells) &&
+                        ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(tab.Grid.ItemsSource,tab.Rows) &&
+                        ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
+                        _publishedEstimateRevision==_serverRevision && Same(_scopedFeedCursor ?? burst.Cursor);
+                    tab.InputPrefix=new(mode,input,source,original,money,batch,Basis,
+                        ()=>Current() && _materialsSalePreviews.Count==0 && ReferenceEquals(original.LinkedSaleSource,money.Source));
                 }
                 if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab))
                 { offer.Painted=lease; offer.Sales=discountBatch; }

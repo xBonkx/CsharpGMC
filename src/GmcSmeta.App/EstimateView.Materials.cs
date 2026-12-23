@@ -323,6 +323,7 @@ public partial class EstimateView
         bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false,
         bool probeReadback = false)
     {
+        if (_scopedCellBurst is {AdoptedPrefix:not null} && (!inline || field!="price")) return null;
         if (_estimate is not { } estimate ||
             !(ScopedEstimateReady(estimate) || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
@@ -531,8 +532,8 @@ public partial class EstimateView
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
             !held.Accepted.Any(a=>a.Id==source.Id);
         return _scopedCellBurst is { } burst
-            ? (ScopedCellBurstCurrent(burst, "materials") || field=="price" && WarmSiblingInput(burst,"materials") is {} prefix &&
-                    source.Id!=prefix.First.Id && cell.FormulaEvidence.Value is null &&
+            ? (ScopedCellBurstCurrent(burst, "materials") || field=="price" && WarmSiblingInput(burst,"materials") is not null &&
+                    !burst.Accepted.Any(a=>a.Id==source.Id) && cell.FormulaEvidence.Value is null &&
                     HasPublishedIndependentLeaf(source.Id,owner,burst.Nonce) && RowViewIndex.ByPositionId.TryGetValue((int)source.Id,out var other) &&
                     CanProjectIndependentLeaf(other.Source,field,basis) && other.Source.Qty==source.Qty &&
                     other.Source.Price==source.Price && other.Source.SystemId==source.SystemId) &&
@@ -567,24 +568,28 @@ public partial class EstimateView
             (!MaterialsMixedRootPriceSourceReady(active,row) || !SqlServerCostSummary.IndependentMaterialComponentPrice(active.Accepted[0].Command,prepared) ||
              row.Source is not { } native || !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,native))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
-        if (burst.CostTabOwner is null && burst.Accepted.Count!=0)
+        if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
-            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not {} prefix || prefix.First.Id==id ||
+            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not {} prefix || burst.Accepted.Any(a=>a.Id==id) ||
                 !ScopedInputLaneAllows(burst,prepared) || source is null || row.Source is not {} targetNative ||
                 PreparedMaterialMoneyRow(row,editor.Ids,prepared,"price") is not {PreparedMoneyBatch:{} incoming} price ||
                 !incoming.After.TryGetValue(id,out var after) || !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after))
                 return false;
+            var adopt=burst.AdoptedPrefix is null;
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,()=>
             {
                 // CaptureAcceptedCellTab has now retired the borrowed visual prefix.
                 // Adopt its already prepared row on the same display and settle it
                 // with A's actual receipt; both native changes enter one aggregate.
-                var paintOwner=new MaterialPaintOwner(editor.Visit,_contractId,editor.Nonce,editor.Snapshot);
-                prefix.Money.PreparedMoneyBatch=prefix.Batch;
-                var first=PaintMaterialsCell(prefix.Row,prefix.Money.MarkupText,MaterialDisplayCell.Markup,paintOwner,prefix.Money);
-                if(first is null) { InvalidateScopedBurstMoney(burst); return null; }
-                prefix.First.PricePreview+=first;
-                prefix.First.PricePreview+=BeginCostTabIdentityPreview(prefix.Row,"qty",prefix.Money.QtyText);
+                if (adopt)
+                {
+                    var paintOwner=new MaterialPaintOwner(editor.Visit,_contractId,editor.Nonce,editor.Snapshot);
+                    prefix.Money.PreparedMoneyBatch=prefix.Batch;
+                    var first=PaintMaterialsCell(prefix.Row,prefix.Money.MarkupText,MaterialDisplayCell.Markup,paintOwner,prefix.Money);
+                    if(first is null) { InvalidateScopedBurstMoney(burst); return null; }
+                    prefix.First.PricePreview+=first;
+                    prefix.First.PricePreview+=BeginCostTabIdentityPreview(prefix.Row,"qty",prefix.Money.QtyText);
+                }
                 incoming.Scalar=MaterialDisplayCell.Sale; incoming.NativeWriter=prepared;
                 return BeginMaterialsCellDisplay(editor,price.PriceText,MaterialDisplayCell.Sale,price);
             },CaptureCostGridIdleRow(grid,row,Owns),handoff:(prefix,Owns));

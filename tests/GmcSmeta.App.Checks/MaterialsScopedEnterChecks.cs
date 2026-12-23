@@ -16,10 +16,10 @@ internal static class MaterialsScopedEnterChecks
 {
     internal static void Run()
     {
-        Scenario(null); Scenario(false); Scenario(true);
+        Scenario(null); Scenario(false); Scenario(true); Scenario(false,third:true); Scenario(true,third:true); Scenario(true,third:true,rejectMiddle:true);
     }
 
-    private static void Scenario(bool? siblingUnknown)
+    private static void Scenario(bool? siblingUnknown,bool third=false,bool rejectMiddle=false)
     {
         const int contract=41, obj=14, system=7;
         var roots=Enumerable.Range(1,4).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
@@ -95,14 +95,44 @@ internal static class MaterialsScopedEnterChecks
             ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(94),"A+B exact total before either SQL ACK");
             Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
                 rows[0].PendingAmountText==Money.Format(30) && rows[1].PendingAmountText==Money.Format(24),"Both real entered values/amounts must survive the handoff");
+            if(third)
+            {
+                Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Цена клиенту")) is null &&
+                    ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,"C must not overwrite A or B");
+                h.Set("_serverConflict",true);
+                Check(ScopedEnterHarness.Begin(grid,rows[2],Column("Цена клиенту")) is null,"Conflicting page admits C");
+                h.Set("_serverConflict",false);
+                var visit=(int)h.Get("_materialsFeedVisit")!;
+                h.Set("_materialsFeedVisit",visit+1);
+                Check(ScopedEnterHarness.Begin(grid,rows[2],Column("Цена клиенту")) is null,"Another visit borrowed A+B");
+                h.Set("_materialsFeedVisit",visit);
+                Edit(2,"Цена клиенту","13");
+                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(100) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible && panel.MatContractPreview.Text.Contains("100"),
+                    "A+B+C row, tile and contract money before first SQL receipt");
+                Check(h.Submitted.Length==1 && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
+                    rows[0].PendingAmountText==Money.Format(30) && rows[1].PendingAmountText==Money.Format(24) &&
+                    rows[2].PendingAmountText==Money.Format(26) && ReferenceEquals(source,grid.ItemsSource),
+                    "Third ticket repainted/lost its already accepted prefix or synchronously dispatched a writer");
+            }
             h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"native Materials B after КП A");
             Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==rows[1].PositionId && d.Target.Field=="price") &&
                 h.Submitted.All(c=>c.Intent.ClientSessionId==h.Session) && h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId,
                 "Distinct native B ticket and exact session");
+            if(third && !rejectMiddle)
+            {
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"native C behind B");
+                Check(h.Submitted[2].Intent.Changes.Any(d=>d.Target.Id==rows[2].PositionId && d.Target.Field=="price") &&
+                    h.Submitted.Select(c=>c.Intent.OperationId).Distinct().Count()==3 && h.Submitted[2].Intent.ClientSessionId==h.Session,
+                    "C did not get its own native ticket");
+            }
+            int expected=third && !rejectMiddle?3:2;
+            var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
             if(unknown)
             {
-                h.RejectNext(unknown:true); ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"uncertain cross-tab B");
-                Check(h.Submitted.Length==2 && h.Get("_serverConflict") is true,"Unknown B retried or accepted");
+                h.RejectNext(unknown:!rejectMiddle); ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"cross-tab failure collected");
+                Check(h.Submitted.Length==expected && h.Get("_serverConflict") is true && history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(h.Submitted.Take(expected-1).Select(c=>c.Intent.OperationId)),
+                    "Rejected/unknown step gained Undo, was retried, or dispatched its tail");
             }
             else
             {
@@ -115,10 +145,19 @@ internal static class MaterialsScopedEnterChecks
                     else h.Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
                 }
                 h.Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll); Dispatcher.PushFrame(frame);
-                Check(h.Get("_saveAwaitingReadback") is true && h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==2,
-                    "Both native receipts and mandatory reconciliation must remain after A+B");
+                Check(h.Get("_saveAwaitingReadback") is true && h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==expected &&
+                    history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(h.Submitted.Select(c=>c.Intent.OperationId)),
+                    "Exact native receipts, own Undo stack and mandatory reconciliation must all remain in FIFO order");
+                var step=history[^1]; var number=(SqlPurchasePriceKeyCommand)step.Command.Adapter;
+                Check(number.CreateInverse(h.Session,step.Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
+                    step.Result.Receipt!.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
+                    "Own Undo must restore precisely the tail cell native preimage");
+                bool refused=false;
+                try { number.CreateInverse(Guid.NewGuid(),step.Result,Guid.NewGuid()); }
+                catch(InvalidOperationException) { refused=true; }
+                Check(refused,"Foreign session acquired local Undo");
             }
-            Console.WriteLine("PASS warm КП qty → Materials price: existing FIFO, two visible native amounts, combined tile; unknown="+unknown);
+            Console.WriteLine($"PASS warm КП qty → Materials price: exact pending amounts, FIFO and receipt owner; third={third}, failure={unknown}, rejectMiddle={rejectMiddle}");
             return;
         }
         Edit(0,"Пометки","один"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first actual Materials note");

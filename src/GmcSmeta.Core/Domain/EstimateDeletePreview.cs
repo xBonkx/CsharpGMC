@@ -67,21 +67,25 @@ public static class EstimateDeletePreview
         return (originalIds.Count, originalIds.Count(currentIds.Contains));
     }
 
-    // The edit/delete planners have already partitioned and checked these exact rows.
-    // Flat sections only add zero to their own subtotal; no parent header needs deriving.
-    // Nested headers retain the full calculation (including checked decimal overflow).
+    // The planners already own these two ordered partitions of the exact source rows.
+    // Calculate can replace only section amounts; its non-section rows are the original
+    // references. For discount proof, checking every section amount is therefore the
+    // same test as rebuilding the display and comparing its entire row sequence.
     internal static bool MatchesMoneyBasis(EstimateDocument source, IReadOnlyList<EstimateRow> positions,
-        IReadOnlyList<EstimateRow> systems, bool roundRows, CancellationToken token)
+        IReadOnlyList<EstimateRow> systems, bool roundRows, CancellationToken token, bool smrDiscount = false)
     {
-        foreach (var section in systems)
-        {
-            token.ThrowIfCancellationRequested();
-            if (section.ParentSystemId is null) continue;
-            var full = Calculate(source, source.Rows, roundRows, token);
-            return full.Totals == source.Totals && full.Statistics == source.Statistics;
-        }
-        var (_, totals, statistics) = FoldMoney(source, positions, roundRows, token);
-        return totals == source.Totals && statistics == source.Statistics;
+        var (sums, totals, statistics) = FoldMoney(source, positions, roundRows, token);
+        var children = ChildSums(systems, sums, token);
+        if (children is not null || smrDiscount)
+            foreach (var section in systems)
+            {
+                token.ThrowIfCancellationRequested();
+                // Even where the displayed old header is not a guard, preserve overflow
+                // refusal for the combination of own and child amounts.
+                var expected = SectionAmount(section.SystemId, sums, children);
+                if (smrDiscount && section.Amount != expected) return false;
+            }
+        return totals == source.Totals && (smrDiscount ? EstimateReader.Statistics(totals) : statistics) == source.Statistics;
     }
 
     private static (Dictionary<int,decimal> Sections, ContractTotals Totals, EstimateStatistics Statistics) FoldMoney(
@@ -106,6 +110,23 @@ public static class EstimateDeletePreview
         return (sums, totals, statistics);
     }
 
+    private static Dictionary<int,decimal>? ChildSums(IReadOnlyList<EstimateRow> rows,
+        Dictionary<int,decimal> sums, CancellationToken token)
+    {
+        Dictionary<int,decimal>? children = null;
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!row.IsSystem || row.ParentSystemId is not int parent) continue;
+            children ??= new();
+            children[parent] = children.GetValueOrDefault(parent) + sums.GetValueOrDefault(row.SystemId);
+        }
+        return children;
+    }
+
+    private static decimal SectionAmount(int id, Dictionary<int,decimal> sums, Dictionary<int,decimal>? children) =>
+        sums.GetValueOrDefault(id) + (children?.GetValueOrDefault(id) ?? 0m);
+
     internal static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows,
         CancellationToken token = default)
     {
@@ -116,18 +137,12 @@ public static class EstimateDeletePreview
             return !r.IsSystem;
         }).ToArray();
         var (sums, totals, statistics) = FoldMoney(source, positions, roundRows, token);
-        var childSums = new Dictionary<int, decimal>();
-        foreach (var row in rows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (row.IsSystem && row.ParentSystemId is int parent)
-                childSums[parent] = childSums.GetValueOrDefault(parent) + sums.GetValueOrDefault(row.SystemId);
-        }
+        var childSums = ChildSums(rows, sums, token);
         var display = rows.Select(row =>
         {
             token.ThrowIfCancellationRequested();
             if (!row.IsSystem) return row;
-            var amount = sums.GetValueOrDefault(row.SystemId) + childSums.GetValueOrDefault(row.SystemId);
+            var amount = SectionAmount(row.SystemId, sums, childSums);
             return amount == row.Amount ? row : row with { Amount = amount };
         }).ToArray();
         // Keep stable numbering/sort keys until the authoritative SQL readback.

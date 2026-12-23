@@ -12,7 +12,8 @@ internal static class SqlActReceiptReadback
 {
     internal static bool Matches(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         SqlWritePreparedCommand command, SqlWriteReceipt receipt, long createdActId, long createdPositionId,
-        CancellationToken token,IReadOnlyDictionary<long,SqlActQuantityCommand.Original>? freshQuantities=null)
+        CancellationToken token,IReadOnlyDictionary<long,SqlActQuantityCommand.Original>? freshQuantities=null,
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if (receipt.OperationId != command.Intent.OperationId ||
@@ -24,8 +25,8 @@ internal static class SqlActReceiptReadback
         if(createdActId==0 && createdPositionId==0 && freshQuantities is not null &&
             command.Adapter is SqlActQuantityCommand plain && plain.ProvesPlainQuantityReadback(contractId,actId,receipt,freshQuantities))
             return true;
-        if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActChargeCommand pnr &&
-            pnr.ProvesPlainPnrReadback(contractId,actId,receipt,freshQuantities?.Values.FirstOrDefault()?.Header))
+        if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActChargeCommand chargeReadback &&
+            chargeReadback.ProvesPlainChargeReadback(contractId,actId,receipt,freshCharges,freshQuantities?.Values.FirstOrDefault()?.Header))
             return true;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;

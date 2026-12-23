@@ -335,13 +335,27 @@ public partial class EstimateView
     // Bound a sibling handoff to the actual warm display, not just its selected tab.
     // These are display values only. B always uses its target editor's native original.
     private sealed record WarmInputPrefix(string Mode,ScopedCellInput First,EditableEstimateRow Source,
-        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,Func<bool> Owns);
-    private WarmInputPrefix? WarmSiblingInput(ScopedCellBurst burst,string mode) =>
-        !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && burst is
-            { Running:true, CostTabOwner:null, AdoptedPrefix:null, PurchasePair:null, Accepted:[var first] } &&
-        !first.Completion.IsCompleted && NavigableCellTab is { Navigated:true, InputPrefix:{} prefix } tab &&
-        mode==_visibleEstimateMode && mode==prefix.Mode && ReferenceEquals(tab.Burst,burst) &&
-        ReferenceEquals(first,prefix.First) && prefix.Owns() ? prefix : null;
+        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,Func<bool> Basis,Func<bool> Owns);
+    private WarmInputPrefix? WarmSiblingInput(ScopedCellBurst burst,string mode)
+    {
+        if (_refreshing || _reloadCancellation is not null || _saveAwaitingReadback || !burst.Running ||
+            burst.PurchasePair is not null || NavigableCellTab is not { Navigated:true } tab ||
+            mode!=_visibleEstimateMode || !ReferenceEquals(tab.Burst,burst)) return null;
+        if (burst.CostTabOwner is null && burst.AdoptedPrefix is null && burst.Accepted is [var first] &&
+            !first.Completion.IsCompleted && tab.InputPrefix is {} initial && mode==initial.Mode &&
+            ReferenceEquals(first,initial.First) && initial.Basis() && initial.Owns()) return initial;
+        // Exact transferred A+B, while neither native result has arrived. A+B stay
+        // painted by their original tickets. No implied right to admit overlapping edits.
+        if (burst.AdoptedPrefix is not {} pair || mode!=pair.Mode || tab.Mode!=mode ||
+            burst.Accepted is not [var a,{Field:"price",PricePreview:not null} b] || !ReferenceEquals(a,pair.First) ||
+            a.Completion.IsCompleted || b.Completion.IsCompleted || !pair.Basis() || burst.CostTabOwner?.Invoke()!=true ||
+            tab.Row is not MaterialsRow row || b.Id!=row.PositionId || _materialsSalePreviews.Count!=2) return null;
+        bool Held(MaterialsRow target,MaterialDisplayCell? cell,ScopedCellInput entry) =>
+            _materialsSalePreviews.TryGetValue((target,cell),out var paint) && paint.Visit==_materialsFeedVisit &&
+            ReferenceEquals(paint.Snapshot,_materialsData) && paint is { Uncertain:false, SupersededFinancial:false, SettledAfter:long.MaxValue, Batch:{} batch } &&
+            ReferenceEquals(batch.NativeWriter,entry.Command) && ReferenceEquals(batch.Inputs,entry.Command.Intent.Changes);
+        return Held(pair.Row,null,a) && Held(row,MaterialDisplayCell.Sale,b) ? pair : null;
+    }
 
     // Only direct immutable edits enter this widened lane. Use the actual prepared
     // domain scopes (including native dependencies), not the FIFO serialization lock.

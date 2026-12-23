@@ -62,6 +62,10 @@ internal sealed partial class SqlExcelAppendCommand
         IReadOnlyList<ExcelExistingSectionIdentity> native)
     {
         static string Normal(string? value)=>ExcelExistingUpdatePlan.Normalize(value);
+        // The parser keeps the dedicated native "Обоснование" column in Extra too.
+        // Never admit arbitrary metadata or a value the NVARCHAR(64) writer would truncate.
+        static bool PlainOrBasis(ExcelImportPosition p)=>p.Extra.Count==0 ||
+            p.Extra.Count==1 && p.Extra.TryGetValue("basis",out var basis) && basis is { Length: >0 and <=64 };
         static (string,string,string) Key(string section,string name,string unit)=>
             (Normal(section),Normal(name),ExcelExistingUpdatePlan.Normalize(unit,true));
         if (block.Sections.Count is 0 or > MaxSections || block.Warnings.Count != 0 || block.Checks.Any(x=>!x.Passed) ||
@@ -132,14 +136,14 @@ internal sealed partial class SqlExcelAppendCommand
                     !keys.Add(Key(section.Name,p.Name,p.Unit))) return null;
                 if (!exists)
                 {
-                    if (p.Extra.Count!=0 || source.StableId is not null || diff.Existing is not null ||
+                    if (!PlainOrBasis(p) || source.StableId is not null || diff.Existing is not null ||
                         diff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
                     if (p.Children.Count!=0)
                     {
                         var siblingKeys=new HashSet<(string,string,string)>();
                         foreach(var child in p.Children)
                         {
-                            if (child.Children.Count!=0 || child.Extra.Count!=0 || child.SourceRow<=0 ||
+                            if (child.Children.Count!=0 || !PlainOrBasis(child) || child.SourceRow<=0 ||
                                 !sourceRows.Add(child.SourceRow) || !siblingKeys.Add(Key(section.Name,child.Name,child.Unit)) ||
                                 at[index++] is not { Source:{StableId:null} member, Existing:null,Action:ExcelExistingAction.Skip,
                                     Kind:ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added } ||
@@ -158,7 +162,7 @@ internal sealed partial class SqlExcelAppendCommand
                     old.Number!=source.Number || old.Name!=source.Name || old.Unit!=source.Unit ||
                     old.Quantity!=source.Quantity || old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice ||
                     old.WorkPrice!=source.WorkPrice || old.Note!=source.Note ||
-                    (p.Extra.Count!=0 && (p.Extra.Count!=1 || !p.Extra.ContainsKey("position_id") && !p.Extra.ContainsKey("gmc_position_id") ||
+                    (!PlainOrBasis(p) && (p.Extra.Count!=1 || !p.Extra.ContainsKey("position_id") && !p.Extra.ContainsKey("gmc_position_id") ||
                         source.StableId!=old.Id)) ||
                     source.StableId is long stable && stable!=old.Id ||
                     !ExcelSourceIdentity.Valid(old.ExtraJson) || ExcelSourceIdentity.MatchName(old.ExtraJson,old.Name)!=source.Name ||
