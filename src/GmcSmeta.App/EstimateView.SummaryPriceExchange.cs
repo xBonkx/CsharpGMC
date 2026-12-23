@@ -132,17 +132,17 @@ public partial class EstimateView
                     string? detail=null;
                     if (source.IsPlan)
                     {
-                        var id=prices.Keys.Single();
+                        var ids=prices.Keys.ToArray();
                         var paint=await Task.Run(() =>
                         {
-                            var images=SqlServerCostSummary.PreparedMoneyRows(data,[id],prepared.Intent.Changes);
-                            var old=data.Rows.Single(r=>r.Id==id);
-                            if (images.Count!=1 || !images.TryGetValue(id,out var next))
-                                throw new SqlWriteDependencyException("План и сумма строки не совпадают с исходным снимком.");
-                            return (Images:images,Before:old.MCost,After:next.MCost);
+                            var images=SqlServerCostSummary.PreparedMoneyRows(data,ids,prepared.Intent.Changes);
+                            if (images.Count!=ids.Length || ids.Any(id=>!images.TryGetValue(id,out var next) || next.Plan is null))
+                                throw new SqlWriteDependencyException("План и суммы строк не совпадают с исходным снимком.");
+                            return (Images:images,Before:data.Rows.Where(r=>images.ContainsKey(r.Id)).Sum(r=>r.MCost),
+                                After:images.Values.Sum(r=>r.MCost));
                         },ct);
                         money=paint.Images;
-                        detail=$"Закуп по строке: {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
+                        detail=$"Закуп по изменённым строкам ({money.Count}): {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
                         if (!Verified()) throw new SqlWriteDependencyException("Изменился исходный снимок плановой цены.");
                     }
                     if (!SummaryRoundTripUi.Confirm(window,preview,detail)) return;
@@ -151,11 +151,10 @@ public partial class EstimateView
                     void ShowPlan()
                     {
                         if (money is null || !OwnerCurrent()) return;
-                        var (id,image)=money.Single();
                         var rows=GridViewportOffsets.VisibleItems(SummaryGrid).OfType<SummaryRow>()
-                            .Where(r=>r.IsPositionRow && r.PositionId==id && r.MemberIds is [var member] && member==id).ToArray();
-                        var label=BeginSummaryDisplay(rows,r=>r.BeginSalePricePreview(Money.Format(image.Plan!.Value),"m_ucost",
-                            money:SummaryMoneyForDisplay(r,money)),OwnerCurrent);
+                            .Where(r=>r.IsPositionRow && r.MemberIds is [var id] && r.PositionId==id && money.ContainsKey(id)).ToArray();
+                        var label=BeginSummaryDisplay(rows,r=>r.BeginSalePricePreview(Money.Format(money[r.PositionId].Plan!.Value),
+                            "m_ucost",marked:false,money:SummaryMoneyForDisplay(r,money)),OwnerCurrent);
                         pending=WithSummaryAggregate(label,prepared,money);
                     }
                     await SubmitScopedCellAsync(prepared,source.Transport is null ? prices.Keys.ToArray() : [],

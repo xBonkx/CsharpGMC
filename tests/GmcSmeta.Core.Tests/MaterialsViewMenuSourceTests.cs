@@ -155,7 +155,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("Items.Contains(row)", hierarchy);
         Assert.DoesNotContain("SqlServer", hierarchy);
         var view = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.cs"));
-        Assert.Contains("MaterialsMergedRows(members, labels, token, header)", view);
+        Assert.Contains("MaterialsMergedRows(members, labels, token, header, regroupPublished)", view);
         Assert.Contains("MaterialsPositionRow(p, \"\", labels.GetValueOrDefault(p.SystemId), group)", view);
         Assert.Contains("export: true", view);
         Assert.Contains("if (row.IsSystemHeader) { e.Cancel = true; return; }", view);

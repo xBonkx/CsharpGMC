@@ -202,6 +202,26 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void FixedDiscountSharesOnlyItsExactPreparedPairAndVerifiedHistoryBasisAfterAdmission()
+    {
+        var path=Read("EstimateView.AcceptedMoney.cs").Split("private void CaptureAdmittedDiscount(")[1]
+            .Split("private void RetireStandaloneMoney(")[0];
+        foreach(var anchor in new[]{"!ReferenceEquals(graph,projection.Command)", "!ReferenceEquals(doc,projection.Source)",
+            "ReferenceEquals(checkedInverseBasis,_scopedEstimateFinancial?.Original)", "!ReferenceEquals(projection.Money,_paintedDiscountMoney)",
+            "StartStandaloneMoney(doc,owner,nonce", "AcceptedMoneyImage.FromFixedDiscount(doc,graph,projection,token)",
+            "KeepAcceptedMoney(tab,projection.Money,Owns,ready.summary)"}) Assert.Contains(anchor,path);
+        var submit=Read("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("historyDirection==0 && _visibleEstimateMode == \"materials\"",submit);
+        Assert.Contains("discountImage is not null && (historyDirection==0 || checkedInverseBasis is not null)",submit);
+        var dispatch=submit.Split("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(")[1];
+        Assert.True(dispatch.IndexOf("queue.EnqueueScoped(prepared, reservation);",StringComparison.Ordinal)
+            < dispatch.IndexOf("admitted?.Invoke(completion);",StringComparison.Ordinal));
+        Assert.Contains("var receipt = await completion;\n            Withdraw();",dispatch.Replace("\r\n","\n"));
+        Assert.Contains("discount.MatchesReadback(basis.Original) ? inverse.PreviewEstimatePriceDiscount(document) : null",
+            Read("EstimateView.PriceDiscountPreview.cs"));
+    }
+
+    [Fact]
     public void OnlyAnAlreadyAcceptedSameDocumentFifoMayNavigateWhileSaveOrReadbackIsPending()
     {
         var cells = Read("EstimateView.ScopedCells.cs");

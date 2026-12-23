@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>Owned schema32 append-only candidate for an independent draft KP.
 /// Reuses the existing SQL batch and the executor's transaction and journal.</summary>
-internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
+internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_excel_append";
     private const int MaxRows = 100_000;
@@ -28,10 +28,12 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
 
     private SqlExcelAppendCommand(string nonce, Original original, string sourceFile,
-        IReadOnlyList<ExcelImportBlock> submitted, Guid operation, Guid owner)
+        IReadOnlyList<ExcelImportBlock> submitted, Guid operation, Guid owner, SpecStep? step = null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || !Eligible(original.Identity))
             throw new SqlWriteDependencyException("Требуется исходный снимок независимого черновика КП.");
+        this.sourceFile = sourceFile;
+        this.spec = step;
         FixtureNonce = nonce;
         this.original = original;
         if (submitted.Count is < 1 or > MaxSections ||
@@ -53,10 +55,15 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Contract, id, "excel_append_payload"), SqlWriteValue.From(payloadDigest))
             ]).Concat(original.RequiresProtectedGraph
                 ? [new(new(SqlWriteEntity.Contract, id, "excel_append_protected_graph"), SqlWriteValue.From(true))]
-                : Array.Empty<SqlWriteExpectation>()), protocolEpoch: original.Identity.ProtocolEpoch);
+                : Array.Empty<SqlWriteExpectation>()).Concat(step is null ? [] :
+                new SqlWriteExpectation[] {new(new(SqlWriteEntity.Contract,id,"excel_spec_history"),
+                    SqlWriteValue.From(SqlActSignatureCommand.Digest(step)))}), protocolEpoch: original.Identity.ProtocolEpoch);
         scope = new(original.Identity.IdentityScopes().Concat([
             new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive)
-        ]));
+        ]).Concat(step is null ? [] : new SqlWriteScopeRequest[] {
+            new(new(SqlWriteEntity.Contract,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Contract,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
+        }));
     }
 
     private static bool Eligible(SqlSectionIdentity identity) =>
@@ -151,9 +158,9 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     }
 
     private static string ExistingDigest(SqlConnection conn, SqlTransaction tx, long id,
-        bool excludeAdded, CancellationToken token)
+        bool excludeAdded, CancellationToken token, long? retainedSection = null)
     {
-        var exclude = excludeAdded ? " AND NOT EXISTS(SELECT 1 FROM #excel_sections n WHERE n.id=s.id)" : "";
+        var exclude = excludeAdded ? " AND NOT EXISTS(SELECT 1 FROM #excel_sections n WHERE n.id=s.id)" : retainedSection.HasValue ? " AND s.id<>@retained" : "";
         using var cmd = new SqlCommand("""
             SELECT c.* FROM dbo.contracts c WHERE c.id=@id;
             SELECT s.* FROM dbo.systems s WHERE s.contract_id=@id
@@ -162,6 +169,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             WHERE s.contract_id=@id
             """ + exclude + " ORDER BY p.id;", conn, tx) { CommandTimeout = 180 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        if (retainedSection.HasValue) cmd.Parameters.Add("@retained", SqlDbType.BigInt).Value=retainedSection.Value;
         // The same witness checks the originals before DML and after the journal.
         // Do not let JSON replacement hide a change to an existing SQL text value.
         return DigestRows(cmd, token);
@@ -242,6 +250,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var id = original.Identity.ContractId;
+        if (spec is not null) return ApplySpecification(conn,tx,intent);
         if (ReadOriginal(conn, tx, id) != original)
             throw new SqlWriteDependencyException("Исходное КП изменилось; повторите импорт после обновления.");
         SqlServerExcelAppend.ApplyInTransaction(conn, tx, id, blocks, keys, default);
@@ -283,7 +292,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         return ids.ToArray();
     }
 
-    private string MarkerPrefix => "ExcelAppendV2|" + Intent.OperationId.ToString("N") + "|" + payloadDigest + "|";
+    private string MarkerPrefix(Guid? operation = null) => "ExcelAppendV2|" + (operation ?? Intent.OperationId).ToString("N") + "|" + payloadDigest + "|";
 
     private void WriteMarker(SqlConnection conn, SqlTransaction tx, string sectionIds, string digest)
     {
@@ -295,12 +304,12 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             Environment.UserName[..Math.Min(64, Environment.UserName.Length)];
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.Identity.ContractId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
-        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = MarkerPrefix + digest + "|" + sectionIds;
+        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = MarkerPrefix() + digest + "|" + sectionIds;
         if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Не записана квитанция добавления Excel.");
     }
 
     private (string Sections, string Digest) ReadMarker(SqlConnection conn, SqlTransaction tx, CancellationToken token,
-        bool readProtectedProof)
+        bool readProtectedProof, Guid? markerOperation = null)
     {
         using var cmd = new SqlCommand("""
             SELECT TOP(2) details
@@ -315,7 +324,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             """ + (readProtectedProof ? "\n" + SqlWriteGeneratedIds.ReadPayloadSql : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = original.Identity.ContractId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.Identity.ObjectId;
-        cmd.Parameters.Add("@prefix", SqlDbType.NVarChar, 128).Value = MarkerPrefix;
+        cmd.Parameters.Add("@prefix", SqlDbType.NVarChar, 128).Value = MarkerPrefix(markerOperation);
         if (readProtectedProof)
             SqlWriteGeneratedIds.BindPayloadRead(cmd, Intent, ProtectedGraphBytes);
         using var cancellation = SqlReadCancellation.Register(cmd, token);
@@ -328,9 +337,9 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         if (original.RequiresProtectedGraph &&
             (reader.GetString(1) != "contract" || reader.GetString(2) != "excel_append_operation"))
             throw new SqlWriteDependencyException("Изменён тип квитанции добавления Excel.");
-        if (reader.Read() || !reader.NextResult() || !details.StartsWith(MarkerPrefix, StringComparison.Ordinal))
+        if (reader.Read() || !reader.NextResult() || !details.StartsWith(MarkerPrefix(markerOperation), StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Неоднозначная квитанция добавления Excel.");
-        var tail = details[MarkerPrefix.Length..];
+        var tail = details[MarkerPrefix(markerOperation).Length..];
         var separator = tail.IndexOf('|');
         if (separator != 64 || tail[..separator].Any(c => !Uri.IsHexDigit(c)))
             throw new SqlWriteDependencyException("Неверная контрольная сумма добавления Excel.");
@@ -402,6 +411,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
+        if (spec is not null) throw Stale(); // use owner-aware protected artifact readback
         var marker = ReadMarker(conn, tx, token, readProtectedProof: original.RequiresProtectedGraph);
         if (ImportedDigest(conn, tx, original.Identity.ContractId, marker.Sections, token) != marker.Digest)
             throw new SqlWriteDependencyException("Записанные разделы Excel уже изменились.");

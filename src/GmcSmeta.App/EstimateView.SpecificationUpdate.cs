@@ -17,7 +17,7 @@ public partial class EstimateView
             _estimate is { } snapshot && CanCompareScopedSpecification(snapshot));
 
     private string SpecificationUpdateCaption => _scopedReadNonce is null
-        ? "Актуализировать из спецификации…" : "Сравнить и обновить объёмы из Excel…";
+        ? "Актуализировать из спецификации…" : "Сравнить КП со спецификацией Excel…";
 
     private string SpecificationUpdateUnavailableReason() => _scopedReadNonce is null
         ? "Завершите редактирование и обновите КП."
@@ -192,25 +192,31 @@ public partial class EstimateView
             var preview = new ExcelExistingUpdatePreviewWindow(owner, imported, [document],
                 document.ObjectId, connection, path, fingerprint, comparison);
             if (preview.ShowDialog() != true ||
-                preview.ApprovedScopedRows is not { Comparison.ApplyEvidence: { } evidence } approved ||
+                preview.ApprovedScopedRows is not { } approved ||
+                approved.Comparison is { ApplyEvidence:null,NewSection:null } ||
                 !Current(approved.Comparison.Cursor))
                 return;
-            SetStatus("Проверка выбранных объёмов Excel…", false);
+            var section=approved.Comparison.NewSection;
+            var evidence=approved.Comparison.ApplyEvidence;
+            SetStatus(section is not null ? "Проверка нового раздела Excel…" : "Проверка выбранных объёмов Excel…", false);
             // Keep the checked workbook pinned until FIFO dispatch and exact
             // receipt handling return; a changed file can never be reused.
-            using var input = await Task.Run(() => SqlServerExcelExistingUpdate.PrepareScopedSpecificationWriteAsync(
-                connection, path, evidence, approved.SelectedOrdinals, session, CancellationToken.None));
+            using var input = await Task.Run(() => section is not null ?
+                SqlServerExcelExistingUpdate.PrepareScopedSectionWriteAsync(connection,path,approved.Comparison,session,CancellationToken.None) :
+                SqlServerExcelExistingUpdate.PrepareScopedSpecificationWriteAsync(connection, path, evidence!,
+                    approved.SelectedOrdinals, session, CancellationToken.None));
             if (!Current(approved.Comparison.Cursor))
                 throw new SqlWriteDependencyException("КП или сравнение изменились. Запись не отправлена.");
             bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
                 EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
                 !snapshot.Locked && EstimateWriteStateCurrent() && !HasActiveEstimateEdit() &&
                 _publishedEstimateRevision == _serverRevision &&
-                _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true;
+                _scopedFeedKinds?.Contains(input.Command.Adapter.Kind) == true;
             handedToWriter = true;
-            await SubmitScopedEstimateAsync(input.Command, "Объёмы из Excel", "excel_spec_quantity",
+            await SubmitScopedEstimateAsync(input.Command, section is not null ? "Новый раздел Excel" : "Объёмы из Excel",
+                section is not null ? "excel_spec_section" : "excel_spec_quantity",
                 System.IO.Path.GetFileName(path),
-                recoveryPositions: evidence.Edits.Where(edit => approved.SelectedOrdinals.Contains(edit.SourceOrdinal))
+                recoveryPositions: evidence?.Edits.Where(edit => approved.SelectedOrdinals.Contains(edit.SourceOrdinal))
                     .Select(edit => edit.Existing.Id).ToArray(),
                 ownerBeforeAdmission: HandoffCurrent);
         }
@@ -235,8 +241,13 @@ public partial class EstimateView
     private async Task<bool> TryRunScopedExcelQuantityHistoryAsync(bool undo,
         (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
     {
-        if (previous.Command.Adapter is not SqlEstimateIdentityCommand { IsExcelQuantityBatch: true } command)
-            return false;
+        var command=previous.Command.Adapter as SqlEstimateIdentityCommand;
+        var section=previous.Command.Adapter as SqlExcelAppendCommand;
+        if (command is not { IsExcelQuantityBatch: true } && section is not { SupportsOwnHistory:true }) return false;
+        // A subsequent Redo might still carry protected old generated IDs. Do not clear or
+        // rewrite those receipts merely to let the import generate a different physical graph.
+        if (section is not null && (section.RemovesSection==undo || undo && _scopedRedo.Count!=0))
+            throw new SqlWriteDependencyException("Нельзя отменить раздел Excel, пока в истории повтора есть более поздние изменения: они могут ссылаться на его исходные SQL ID.");
         if (_estimate is not { } snapshot || _scopedCursor is not { IsPartial: false } cursor ||
             Window.GetWindow(this) is not MainWindow owner || !CanCompareScopedSpecification(snapshot))
             throw new SqlWriteDependencyException("Вернитесь в исходное КП и дождитесь сверки, чтобы отменить или повторить импорт Excel.");
@@ -248,7 +259,7 @@ public partial class EstimateView
         var nonce = _scopedReadNonce;
         var connection = _sqlConnectionString;
         var steps = undo ? _scopedUndo : _scopedRedo;
-        bool OwnerCurrent() => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
+        bool OwnerCurrent() => (section is null || !undo || _scopedRedo.Count==0) && steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
             ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
             stageVisit == _inlineStagesVersion && session == _scopedSession && nonce == _scopedReadNonce &&
             connection == _sqlConnectionString && ReferenceEquals(document, _doc) && ReferenceEquals(snapshot, _estimate) &&
@@ -257,17 +268,23 @@ public partial class EstimateView
         bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() && !_detached && IsLoaded && IsVisible &&
             IsEnabled && !_inlineStagesOn && EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
             !snapshot.Locked && !document.IsKpArchived && _publishedEstimateRevision == _serverRevision &&
-            !HasActiveEstimateEdit() && !HasNestedCacheActivity && _scopedFeedKinds?.Contains(command.Kind) == true;
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity && _scopedFeedKinds?.Contains(previous.Command.Adapter.Kind) == true;
         var prepared = await Task.Run(() =>
         {
-            var inverse = command.CreateInverse(session, previous.Result, Guid.NewGuid());
+            if (section is not null)
+            {
+                var appendInverse=section.InvertSpecification(session,previous.Result);
+                return SqlWriteExecutor.Prepare(appendInverse.Intent,appendInverse);
+            }
+            var inverse = command!.CreateInverse(session, previous.Result, Guid.NewGuid());
             return SqlWriteExecutor.Prepare(inverse.Intent, inverse);
         });
         if (!OwnerCurrent() || !CanCompareScopedSpecification(snapshot))
             throw new SqlWriteDependencyException("КП или история Excel изменились. Команда не отправлена.");
-        await SubmitScopedEstimateAsync(prepared, undo ? "Отмена объёмов Excel" : "Повтор объёмов Excel",
-            "excel_spec_quantity", "Подтверждённая операция Excel", undo ? -1 : 1,
-            recoveryPositions: prepared.Intent.Changes.Select(change => change.Target.Id).Distinct().ToArray(),
+        await SubmitScopedEstimateAsync(prepared, section is not null ? (undo ? "Отмена раздела Excel" : "Повтор раздела Excel")
+            : undo ? "Отмена объёмов Excel" : "Повтор объёмов Excel",
+            section is not null ? "excel_spec_section" : "excel_spec_quantity", "Подтверждённая операция Excel", undo ? -1 : 1,
+            recoveryPositions: section is not null ? [] : prepared.Intent.Changes.Select(change => change.Target.Id).Distinct().ToArray(),
             ownerBeforeAdmission: HandoffCurrent);
         return true;
     }

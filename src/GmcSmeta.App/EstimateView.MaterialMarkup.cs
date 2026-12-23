@@ -108,6 +108,15 @@ public partial class EstimateView
         return prepared;
     }
 
+    private sealed class MixedLiteralNatives(CellReadback basis) : List<SqlPurchasePriceOriginal>(2 * basis.Writes.Length)
+    {
+        internal CellReadback Basis { get; } = basis;
+    }
+
+    private static MixedLiteralNatives? CaptureMixedLiteralNatives(CellReadback? basis) =>
+        basis is { Journal: null } && SqlPurchasePriceKeyCommand.IsMixedIndependentLiteralSeries(basis.Writes)
+            ? new(basis) : null;
+
     // The #956 native/display route already checked the complete journal window,
     // the terminal row, structural identity and the displayed totals in this Snapshot.
     private static ScopedFinancialBasis? TryReadOwnLiteralFinancial(SqlConnection connection, SqlTransaction transaction,
@@ -115,7 +124,7 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
         ScopedFinancialBasis? displayed, SqlWriteFeedCursor? floor, SqlWriteFeedPage? page,
         SqlSectionIdentity? owner, SqlPurchasePriceOriginal? native, CellReadback? sparse, EstimateDocument document,
-        SqlEstimateIdentityOriginal? readIdentity, List<SqlPurchasePriceOriginal>? pairNative, Guid session)
+        SqlEstimateIdentityOriginal? readIdentity, MixedLiteralNatives? pairNative, Guid session)
     {
         if (floor is null || page is null || displayed is null || !ReferenceEquals(displayed.Cursor, floor) ||
             !ReferenceEquals(page.Cursor, cursor) || sparse is not { Journal: null } ||
@@ -131,17 +140,18 @@ public partial class EstimateView
             sparse.Writes is [(SqlPurchasePriceKeyCommand number, var own)] && number.FixtureNonce == nonce &&
             (pending is null || ReferenceEquals(pending.Value.Command.Adapter, number) && ReferenceEquals(pending.Value.Receipt, own)))
             graph = SqlLinkedFinancialGraph.AfterOwnLiteral(original.Graph, owner, floor, page, native, own, TermsCurrent);
-        else if (pending is null && pairNative is { Count: 4 } && readIdentity is { EstimateCells: true } &&
+        else if (pending is null && pairNative is not null && ReferenceEquals(sparse, pairNative.Basis) &&
+            pairNative.Count == 2 * sparse.Writes.Length && readIdentity is { EstimateCells: true } &&
             readIdentity.Nonce == nonce && readIdentity.Owner == original.Identity && sparse.Document.ContractId == contract &&
             !sparse.Document.Locked && !sparse.Document.MoneyFromStages && sparse.Document.Form == document.Form &&
-            sparse.Document.RoundRows is bool rounding && document.RoundRows == rounding && sparse.Document.SmrMode == document.SmrMode &&
-            sparse.Writes is [(SqlPurchasePriceKeyCommand first, _), (SqlPurchasePriceKeyCommand second, _)] &&
-            first.Field != second.Field && first.AllowsIndependentRepeatOf(second))
+            sparse.Document.RoundRows is bool rounding && document.RoundRows == rounding && sparse.Document.SmrMode == document.SmrMode)
         {
-            // The common projection already read both raw price and qty for both roots,
-            // not just the edited token. The unchanged companion must still match the
-            // displayed graph, and both rows must match the fresh identity capture.
-            var edits = new (SqlPurchasePriceOriginal, SqlWriteReceipt)[2];
+            // The common projection already decoded native price AND quantity for every
+            // confirmed root. A missing, extra or duplicate counterpart means full fallback.
+            var cells = new Dictionary<(long,SqlPositionNumericField), SqlPurchasePriceOriginal>(pairNative.Count);
+            foreach (var cell in pairNative)
+                if (!cells.TryAdd((cell.PositionId,cell.Field),cell)) return null;
+            var edits = new (SqlPurchasePriceOriginal, SqlWriteReceipt)[sparse.Writes.Length];
             for (var i = 0; i < edits.Length; i++)
             {
                 var (adapter, receipt) = sparse.Writes[i];
@@ -152,10 +162,9 @@ public partial class EstimateView
                     receipt.RequestFingerprint != intent.RequestFingerprint || command.ProjectLiteralEstimateNumber() is not { } expected ||
                     !readIdentity.Rows.TryGetValue(expected.PositionId, out var row) || readIdentity.HasChildren(row.Id) ||
                     row is not { Parent: null, StageSource: null, Outside: false } ||
-                    pairNative.Where(n => n.PositionId == row.Id).ToArray() is not [var a, var b] ||
-                    a.Field == b.Field || a.Field != first.Field && a.Field != second.Field ||
-                    b.Field != first.Field && b.Field != second.Field) return null;
-                var (post, other) = a.Field == command.Field ? (a, b) : (b, a);
+                    !cells.TryGetValue((row.Id,command.Field),out var post) ||
+                    !cells.TryGetValue((row.Id,command.Field == SqlPositionNumericField.Quantity ?
+                        SqlPositionNumericField.SalePrice : SqlPositionNumericField.Quantity),out var other)) return null;
                 var quantity = post.Field == SqlPositionNumericField.Quantity ? post : other;
                 if (!post.Price.Equals(expected.Value) || !SqlPlainPositionRead.SameIdentity(expected.Identity, post.Identity) ||
                     !SqlPlainPositionRead.SameIdentity(post.Identity, other.Identity) || !post.Formulas.Equals(other.Formulas) ||

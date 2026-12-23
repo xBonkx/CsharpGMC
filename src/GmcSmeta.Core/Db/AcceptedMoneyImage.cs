@@ -53,6 +53,39 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         }) : next;
     }
 
+    // A fixed-SMR discount is one graph write: material prices AND the contract article.
+    // Only its own ready native projection can split the display. The generic FIFO reducer
+    // remains position-only, and never accepts arbitrary contract changes or recalculates the total.
+    internal static AcceptedMoneyImage? FromFixedDiscount(EstimateDocument basis,
+        SqlFinancialGraphCommand command, SqlFinancialGraphCommand.DiscountPriceDisplay display, CancellationToken token)
+    {
+        if (!ReferenceEquals(command,display.Command) || !ReferenceEquals(basis,display.Source) ||
+            command.PriceDiscountSmrMode != "sum" || basis is not { SmrMode:"sum",RoundRows:true } ||
+            display.WorkPrices.Count != 0 || display.Prices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
+            command.Original.Identity.ContractId != basis.ContractId) return null;
+        var priceChanges = new List<SqlWriteChange>(display.Prices.Count);
+        var header = new SqlWriteTarget(SqlWriteEntity.Contract,basis.ContractId,"smr_amount");
+        bool sawHeader=false;
+        foreach (var c in command.Intent.Changes)
+        {
+            token.ThrowIfCancellationRequested();
+            if (c.Expected.Equals(c.Desired)) continue;
+            if (c.Target == header)
+            {
+                if (sawHeader || c.Expected.Value is not double || c.Desired.Value is not double ||
+                    !Decode(c.Expected,out var old) || old != basis.Totals.Smr ||
+                    !Decode(c.Desired,out var next) || next != display.Money.Totals.Smr) return null;
+                sawHeader=true;
+            }
+            else if (c.Target is { Entity:SqlWriteEntity.Position,Field:"price",Id:>0 and <=int.MaxValue } &&
+                display.Prices.TryGetValue((int)c.Target.Id,out var planned) && Decode(c.Desired,out var price) && price==planned)
+                priceChanges.Add(c);
+            else return null;
+        }
+        return sawHeader && priceChanges.Count==display.Prices.Count
+            ? Create(basis,display.Money,[priceChanges],token) : null;
+    }
+
     internal static AcceptedMoneyImage? Create(EstimateDocument basis, EstimateDocument image,
         IReadOnlyList<SqlWriteChange>[] operations, CancellationToken token)
     {

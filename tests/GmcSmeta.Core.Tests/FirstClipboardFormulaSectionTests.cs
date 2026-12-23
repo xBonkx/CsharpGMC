@@ -121,7 +121,7 @@ public sealed class FirstClipboardFormulaSectionTests
     {
         var root=Position(18,7,row.Formulas);
         var c=Assert.Single(row.Children!);
-        var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,null,false,c.Note){SystemId=7,ParentPositionId=18};
+        var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,null,false,c.Note){SystemId=7,ParentPositionId=18,Formulas=c.Formulas};
         var opening=new EstimateReader.OpeningPositions([root,part],true,new(ReferenceEqualityComparer.Instance){{root,(0,1)}});
         var source=Document(false) with {ContractId=42,Positions=2,Rows=[Header(7),root,part],PositionsInOrder=opening,
             NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[18]=(7,null,0,null,false),[19]=(7,18,1,null,false)}};
@@ -137,6 +137,76 @@ public sealed class FirstClipboardFormulaSectionTests
         var stamped=Assert.IsType<Command.FirstFormulaOriginal>(Capture(row,source,root)).Verify(Nonce,Target);
         Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[stamped with {Children=[c with {Name="другая"}]}]));
         return stamped;
+    }
+
+    [Fact]
+    public void InternalCtrlCPreservesOnlyNonemptyComponentMapAndBulkSqlUsesThatExactStagedValue()
+    {
+        const string map="""{ "qty": "=1+2" }""";
+        var parent=Position(18,7,"");
+        var child=new EstimateRow(RowKind.Position,2,2,19,true,"","Хомут","шт",3,0,0,null,false,"")
+            {ParentPositionId=18,SystemId=7,Formulas=map};
+        var copied=Assert.Single(EstimateClipboardProjection.Build(new[]{parent,child},r=>r,r=>r==parent));
+        Assert.Equal(map,Assert.Single(copied.Children!).Formulas);
+        var sql=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db","SqlServerPaste.cs"));
+        Assert.Contains("child.Note, child.Formulas, DBNull.Value",sql);
+        Assert.Contains("p.qty,0,NULL,p.note,N'',NULL,@at+p.idx,0,p.formulas",sql);
+        Assert.Contains("DATALENGTH(expected.formulas),CONVERT(varbinary(max),expected.formulas)",sql);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(Map)]
+    public void FirstFamilyPreservesChildLocalQuantityThroughCanonicalDraftReceiptAndOwnHistory(string rootMap)
+    {
+        const string childMap="""{ "qty" : "=1+2" }""";
+        var part=new CopiedChild("Хомут","шт",3,"часть"){Formulas=childMap};
+        var raw=Leaf with {Formulas=rootMap,Children=[part]};
+        Assert.NotNull(SqlServerDatabase.ValidateCopiedRows([raw]));
+        var root=FormulaParent(raw);
+        Assert.Null(SqlServerDatabase.ValidateCopiedRows([root]));
+        var cmd=Command.CreateOwnedFirstClipboardFamilies(Nonce,Empty,[root],[71,72],Guid.NewGuid(),Session);
+        var evidence=cmd.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.CatalogItem)
+            .ToDictionary(e=>e.Target.Field,e=>e.Expected.Value);
+        Assert.Equal(rootMap,evidence["clipboard_formulas_0"]);
+        Assert.Equal(childMap,evidence["clipboard_formulas_1"]); Assert.Equal(3d,evidence["clipboard_qty_1"]);
+        Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[root with {Children=[part with {Formulas="""{"qty":"=3"}"""}]}]));
+        var drafts=Command.FlattenClipboardGraph([root]).Select((r,i)=>new EstimateRow(RowKind.Position,i+1,i+1,-2-i,i==1,"",r.Name,r.Unit,
+            r.Qty,r.Price,Money.Amount(r.Qty,r.Price),r.PurchasePrice,false,r.Note)
+            {SystemId=-1,ParentPositionId=i==1 ? -2 : null,Formulas=r.Formulas,WorkPrice=r.WorkPrice}).ToArray();
+        var before=Document(false);
+        var pending=Command.PreviewFirstCatalogMoney(before,Header(-1),[root],drafts,true)!;
+        Assert.Equal(childMap,pending.PositionsInOrder[1].Formulas); Assert.Equal(3m,pending.PositionsInOrder[1].Qty);
+        Assert.Equal(Money.Amount(drafts[0].Qty,drafts[0].Price),pending.Totals.Materials);
+        Assert.Null(Command.PreviewFirstCatalogMoney(before,Header(-1),[root],[drafts[0],drafts[1] with {Formulas=""}],true));
+        var ids=new Command.FirstSectionIds(47,[91,92]);
+        SqlWriteExecutionResult Ack(Command c) => new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(c.Intent,
+            c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(c.Intent,Nonce,[47,91,92],independentParent:true)});
+        var liveRows=drafts.Select((r,i)=>r with {Id=91+i,SystemId=47,ParentPositionId=i==1 ? 91 : null}).ToArray();
+        var live=EstimateDeletePreview.Calculate(before with {Systems=1,Positions=2,
+            NativeSectionOrders=new Dictionary<int,int?>{[47]=0},NativeSectionSources=new Dictionary<int,long?>{[47]=null},
+            NativePositionOrders=liveRows.Select((r,i)=>(r,i)).ToDictionary(x=>x.r.Id,x=>(47,x.r.ParentPositionId,(int?)x.i,(long?)null,(bool?)false))},
+            [Header(47),..liveRows],true);
+        var shown=Empty with {SystemId=47,Name=SqlServerDatabase.FirstSectionName,
+            Members=[new(91,null,0,null,false),new(92,91,1,null,false)]};
+        Assert.Equal(before.Totals,cmd.PreviewFirstSectionHistory(live,shown,Session,Ack(cmd),ids,false)!.Removed!.Totals);
+        var undo=cmd.CreateUndo(Session,Ack(cmd),Guid.NewGuid(),ids);
+        var redo=Assert.Single(undo.PreviewFirstSectionHistory(before,Empty,Session,Ack(undo),ids,true)!.Redo!);
+        Assert.Equal(childMap,Assert.Single(redo.Children!).Formulas);
+        Assert.Equal(pending.Totals,Command.PreviewFirstCatalogMoney(before,Header(-1),[redo],drafts,true)!.Totals);
+    }
+
+    [Theory]
+    [InlineData("""{"qty":"=Q19"}""")]
+    [InlineData("""{"qty":"=1+3"}""")]
+    [InlineData("""{"price":"=0"}""")]
+    [InlineData("""{"unknown":"=1"}""")]
+    [InlineData("""{"qty":"=1+2","qty":"=3"}""")]
+    public void UnsupportedOrStaleChildFormulaNeverGetsFirstFamilyProof(string map)
+    {
+        Assert.Throws<SqlWriteDependencyException>(()=>FormulaParent(Leaf with
+            {Formulas="",Children=[new CopiedChild("Хомут","шт",3,""){Formulas=map}]}));
     }
 
     [Theory]

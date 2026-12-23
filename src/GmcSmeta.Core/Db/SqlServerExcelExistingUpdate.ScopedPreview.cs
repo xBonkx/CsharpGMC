@@ -12,7 +12,7 @@ public static partial class SqlServerExcelExistingUpdate
 
     internal sealed record ScopedSpecificationPreview(IReadOnlyList<ExcelExistingDifference> Differences,
         string Summary, SqlWriteFeedCursor Cursor, ScopedExcelQuantityBatchEvidence? ApplyEvidence,
-        string ApplyUnavailableReason);
+        string ApplyUnavailableReason, SqlExcelAppendCommand? NewSection = null);
 
     internal static bool SupportsScopedSpecificationPreview(SqlSectionIdentity owner) =>
         owner is { Schema32Fixture: true, ContractId: > 0 and <= int.MaxValue, ObjectId: > 0, Kind: "kp",
@@ -72,8 +72,28 @@ public static partial class SqlServerExcelExistingUpdate
                 foreach (var difference in plan.Differences)
                     difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
             }
-            var published = plan.Differences.Select(ScopedExcelQuantityBatchEvidence.ForScopedPreview).ToArray();
-            return new ScopedSpecificationPreview(published, summary, cursor, apply, reason);
+            SqlExcelAppendCommand? section = null;
+            if (apply is null &&
+                SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlExcelAppendCommand.FixtureKind))
+            {
+                try
+                {
+                    section=SqlExcelAppendCommand.SpecificationPreview(conn,tx,nonce,actual,file,fingerprint,block,
+                        plan.Differences,origin.Projection.NativeSections,ct);
+                    if (section is not null)
+                    {
+                        summary=$"Новый раздел «{section.SectionName}»: {section.SectionRows} поз. Существующие разделы и строки КП сохранятся";
+                        reason="";
+                    }
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException ||
+                    ex is SqlException { Number:51007 or 8622 }) { reason=ex.Message; }
+            }
+            var published = plan.Differences.Select(row => section is not null && row.Source is not null ?
+                new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
+                    Explanation="Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
+                ScopedExcelQuantityBatchEvidence.ForScopedPreview(row)).ToArray();
+            return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section);
         }, token);
     }
 
@@ -146,6 +166,30 @@ public static partial class SqlServerExcelExistingUpdate
             workbook.Dispose();
             throw;
         }
+    }
+
+    internal static async Task<ScopedSpecificationWriteInput> PrepareScopedSectionWriteAsync(string connection,
+        string file,ScopedSpecificationPreview result,Guid session,CancellationToken token)
+    {
+        var section=result.NewSection ?? throw new InvalidOperationException("Не подтверждён новый раздел Excel.");
+        var workbook=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read);
+        try
+        {
+            if (!string.Equals(FileFingerprint(workbook,token),section.SpecFileHash,StringComparison.OrdinalIgnoreCase))
+                throw new SqlWriteDependencyException("Изменился файл спецификации; сравните заново.");
+            var prepared=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,section.FixtureNonce,(conn,tx,ct)=>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,result.Cursor);
+                if (cursor.Version!=result.Cursor.Version ||
+                    !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlExcelAppendCommand.FixtureKind))
+                    throw new SqlWriteDependencyException("Изменились состав КП или допуск S-01.");
+                var command=section.PrepareSpecification(session);
+                command.RequireSpecOriginal(conn,tx,ct);
+                return SqlWriteExecutor.Prepare(command.Intent,command);
+            },token).ConfigureAwait(false);
+            return new(workbook,prepared);
+        }
+        catch { workbook.Dispose(); throw; }
     }
 
     private static void GuardScopedSpecificationPreview(SqlConnection conn, SqlTransaction tx, long id, CancellationToken token)

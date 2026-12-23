@@ -81,7 +81,8 @@ public static class EstimateClipboardProjection
             {
                 var child = source(rows[i]);
                 if (child.IsSystem || child.ParentPositionId != top.Id) break;
-                children.Add(new CopiedChild(child.Name, child.Unit, child.Qty, child.Note));
+                children.Add(new CopiedChild(child.Name, child.Unit, child.Qty, child.Note)
+                    {Formulas=string.IsNullOrWhiteSpace(child.Formulas) || child.Formulas.Trim()=="{}" ? "" : child.Formulas});
             }
             result.Add(new CopiedRow(top.Name, top.Unit, top.Qty, top.Price,
                 top.PurchasePrice, top.Note, top.Formulas, children) { WorkPrice = top.WorkPrice });

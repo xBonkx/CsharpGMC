@@ -107,6 +107,37 @@ internal static partial class SqlKpCopyUndoSql
         cmd.ExecuteNonQuery();
     }
 
+    // A created Excel section has no source graph. Never synthesize copy-map source IDs.
+    internal static void ProveAppendedSection(SqlConnection conn, SqlTransaction tx, long contract,
+        long section, int order, long[] positions, bool absent, bool remove, CancellationToken token)
+    {
+        if (section <= 0 || contract <= 0 || order < 0 || positions.Length == 0 ||
+            positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Length ||
+            !IsSystemSchemaEligible(conn, tx, token) ||
+            remove && (absent || tx.IsolationLevel != IsolationLevel.ReadCommitted))
+            throw SqlSystemCopyCommand.Changed();
+        var rows = positions.Select((id,i) => new Position(id,null,i,section)).ToArray();
+        void Run(string sql, bool deleting)
+        {
+            using var cmd = BindTargets(conn,tx,section,[section],positions,sql);
+            cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value = contract;
+            SqlSystemCopyCommand.BindPositionShape(cmd, rows);
+            SqlSystemCopyCommand.BindSectionShape(cmd, [new Section(section,null,order)]);
+            if (deleting)
+            {
+                cmd.Parameters.Add("@childCount",SqlDbType.Int).Value=0;
+                cmd.Parameters.Add("@rootCount",SqlDbType.Int).Value=rows.Length;
+                cmd.Parameters.Add("@systemCount",SqlDbType.Int).Value=1;
+                cmd.Parameters.Add("@lastOrder",SqlDbType.Int).Value=order;
+                cmd.Parameters.Add("@shifted",SqlDbType.Int).Value=0;
+            }
+            using var cancel = SqlReadCancellation.Register(cmd,token);
+            cmd.ExecuteNonQuery();
+        }
+        Run(SystemDependencySql(absent),false);
+        if (remove) Run(SystemRemovalSql,true);
+    }
+
     private static SqlCommand BindSystemCopy(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,
         IReadOnlyList<Position> positions, IReadOnlyList<Section> copiedSections, long contract, string sql)
     {

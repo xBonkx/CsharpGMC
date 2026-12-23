@@ -124,6 +124,75 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.True(SqlLinkedFinancialGraph.Same(new(1,Cells(false)), before)); // immutable predecessor
     }
 
+    [Theory]
+    [InlineData(3, "ok", true, true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands, "ok", true, true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands+1, "over-budget", false, false)]
+    [InlineData(4, "repeat-nonfirst", false, false)]
+    [InlineData(3, "only-price", false, false)]
+    [InlineData(3, "foreign-session", false, false)]
+    [InlineData(3, "wrong-receipt", false, false)]
+    [InlineData(3, "swapped-page", true, false)]
+    [InlineData(3, "missing-page", true, false)]
+    [InlineData(3, "same-commit", true, false)]
+    [InlineData(3, "stale-last", true, false)]
+    public void MixedSeriesNeedsTheWholeBoundedOrderedReadback(int count,string mode,bool admitted,bool applied)
+    {
+        Guid epoch=Guid.NewGuid(),session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
+        var owner = new SqlSectionIdentity(1,2,epoch,"","kp",null,null,null,"",null,null,null,false,true);
+        var floor = new SqlWriteFeedCursor(epoch,10,1,7);
+        var writes = new (ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)[count];
+        var edits = new (SqlPurchasePriceOriginal Native,SqlWriteReceipt Own)[count];
+        var notices = new List<SqlWriteNotification>();
+        var cells = new Dictionary<SqlWriteTarget,SqlWriteValue> { [new(SqlWriteEntity.Object,2,"archived")]=V(false),
+            [new(SqlWriteEntity.System,3,"contract_id")]=V(1L) };
+        for (var i=0;i<count;i++)
+        {
+            var id = 4L+i-(mode=="repeat-nonfirst" && i==count-1 ? 1 : 0);
+            var field = mode!="only-price" && i%2==1 ? SqlPositionNumericField.Quantity : SqlPositionNumericField.SalePrice;
+            var client = mode=="foreign-session" && i==count-1 ? Guid.NewGuid() : session;
+            var leaf = Leaf(epoch,id);
+            var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,new(leaf,field,V(8d),V(null)),Guid.NewGuid(),client,
+                "12",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+            var receipt = new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+            if (mode=="wrong-receipt" && i==count-1) receipt=writes[0].Receipt;
+            writes[i]=(command,receipt);
+            edits[i]=(new(leaf,V(mode=="stale-last"&&i==count-1 ? Math.BitIncrement(12d) : 12d),V("{}"),field),receipt);
+            var version = 11L+i-(mode=="same-commit" && i==count-1 ? 1 : 0);
+            notices.Add(new(receipt.OperationId,receipt.ClientSessionId,epoch,receipt.RequestFingerprint,version,[receipt.Changes[1].Target]));
+            void Add(string f,object? v)=>cells[new(SqlWriteEntity.Position,id,f)]=V(v);
+            Add("system_id",3L); Add("name","Кран"); Add("unit","шт"); Add("parent_id",null); Add("stage_src",null);
+            Add("out_of_kp",false); Add("formulas","{}"); Add("qty",8d); Add("price",8d);
+        }
+        if (mode=="swapped-page") (notices[1],notices[2])=(notices[2],notices[1]);
+        if (mode=="missing-page") notices.RemoveAt(1);
+        Assert.Equal(admitted,SqlPurchasePriceKeyCommand.IsMixedIndependentLiteralSeries(writes));
+        var page=new SqlWriteFeedPage(new(epoch,10+count,1,7),notices);
+        var before=new SqlLinkedFinancialGraph.Snapshot(1,cells); int reads=0;
+        var result=SqlLinkedFinancialGraph.AfterOwnLiterals(before,owner,floor,page,edits,()=>{reads++;return true;});
+        Assert.Equal(applied ? 1 : 0,reads);
+        if (!applied) { Assert.Null(result); return; }
+        foreach (var e in edits) cells[e.Own.Changes[1].Target]=V(12d);
+        Assert.True(SqlLinkedFinancialGraph.Same(new(1,cells),result!));
+        Assert.All(edits,e=>Assert.Equal(8d,before.Cells[e.Own.Changes[1].Target].Value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SeriesRejectsDependencyBetweenLaterMembersEvenWhenFirstIsIndependent(bool reverse)
+    {
+        var roots=new HashSet<SqlWriteTarget>(); var reads=new HashSet<SqlWriteTarget>();
+        SqlWriteTarget P(long n) => new(SqlWriteEntity.Position,n,"price");
+        SqlWriteIntent Step(long n,long? read=null) =>
+            new(Guid.NewGuid(),Guid.NewGuid(),"test",[new(P(n),V(1d),V(2d))],
+                read.HasValue ? [new(P(read.Value),V(5d))] : []);
+        Assert.True(SqlPurchasePriceKeyCommand.IndexIndependentTargets(Step(1),roots,reads));
+        Assert.True(SqlPurchasePriceKeyCommand.IndexIndependentTargets(reverse ? Step(2) : Step(3,2),roots,reads));
+        Assert.False(SqlPurchasePriceKeyCommand.IndexIndependentTargets(reverse ? Step(3,2) : Step(2),roots,reads));
+        Assert.True(SqlPurchasePriceKeyCommand.IndexIndependentTargets(Step(4),roots,reads));
+    }
+
     private static SqlNoteWriteBaseline Leaf(Guid epoch, long id = 4)
     {
         using var t = new DataTable();

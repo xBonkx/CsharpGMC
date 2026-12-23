@@ -201,6 +201,7 @@ public partial class EstimateView
             }) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" };
             if (nativeAmounts) draft.SetEditAmountPreview(false, Money.Amount(qty, price), work is decimal rate && rate != 0m ? qty * rate : null);
             drafts.Add(draft);
+            bool firstChildMaps=SqlRootPositionInsertCommand.VerifiedFirstChildMaps(row);
             foreach (var child in row.Children ?? Array.Empty<CopiedChild>())
                 drafts.Add(new EditableEstimateRow(new EstimateRow(
                     RowKind.Position, section.Level + 2, section.SortKey, checked(id--),
@@ -208,7 +209,7 @@ public partial class EstimateView
                 {
                     SystemId = section.SystemId,
                     ParentSystemId = section.ParentSystemId,
-                    ParentPositionId = rootId
+                    ParentPositionId = rootId, Formulas=firstChildMaps ? child.Formulas : ""
                 }) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" });
         }
         nextId = id;

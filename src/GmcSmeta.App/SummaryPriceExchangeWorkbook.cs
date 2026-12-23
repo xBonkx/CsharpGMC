@@ -100,8 +100,8 @@ internal static class SummaryPriceExchangeWorkbook
                 throw new InvalidDataException($"Строка {i+3}: нужна цена от 0 до триллиона (до 6 знаков), без формул.");
             if (amount != r.Price) changes.Add(r.Id,SqlSummaryPriceExchange.PriceText(amount));
         }
-        if (source.IsPlan && changes.Count > 1) throw new InvalidDataException("Для этого обмена измените одну плановую цену. Ничего не загружено.");
-        if (changes.Count > 256) throw new InvalidDataException("За один импорт можно изменить не более 256 цен.");
+        if (changes.Count > SqlSummaryPriceExchange.MaxChanges)
+            throw new InvalidDataException($"За один импорт можно изменить не более {SqlSummaryPriceExchange.MaxChanges} цен.");
         return changes;
     }
 

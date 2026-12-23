@@ -24,7 +24,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S-01 · Общая proof-инфраструктура №17.1 и сценарий №06 — [№986–987](S1_ACCEPT_662.md#s01-accept-986). №17.1 ещё не активирован для видимых сумм; №03 требует typed append inverse. S-1 остаётся IN PROGRESS.
+S-01 · Шесть сценариев №03/05/13/15/17.3/17.4 — [№988–993](S1_ACCEPT_662.md#s01-accept-988). №17.1 activation OPEN: exact owner/readback/preview and separate row/document semantics. S-1 остаётся IN PROGRESS.
 
 S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
 

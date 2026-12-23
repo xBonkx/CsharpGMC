@@ -40,7 +40,8 @@ public partial class EstimateView
         if (!Owner() || !ScopedHistoryReady(undo)) throw new SqlWriteDependencyException("Контекст истории скидки изменился.");
         var display=ScopedPriceDiscountDisplay(document,projection,ViewCurrent);
         await SubmitScopedEstimateAsync(prepared,undo?"Отмена скидки на расценки":"Повтор скидки на расценки",
-            "price","Скидка на расценки",undo?-1:1,ownerBeforeAdmission:Owner,displayAccepted:display.Begin,cellOutcome:display.Complete);
+            "price","Скидка на расценки",undo?-1:1,ownerBeforeAdmission:Owner,displayAccepted:display.Begin,cellOutcome:display.Complete,
+            discountImage:discount.PriceDiscountSmrMode=="sum" ? projection : null,checkedInverseBasis:basis.Original);
         return true;
     }
 

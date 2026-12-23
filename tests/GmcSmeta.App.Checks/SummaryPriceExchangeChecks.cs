@@ -81,7 +81,7 @@ internal static class SummaryPriceExchangeChecks
                 c.Target.Field is "price" or "formulas") &&
             SqlLinkedFinancialGraph.Same(original.Graph,cmd.CreateInverse(session,confirmed,Guid.NewGuid()).ExpectedGraph),
             "Native readback / one own receipt / exact Undo");
-        // A separate physical workbook, one editable PLAN (including a native NULL -> 0),
+        // A separate physical workbook, one atomic PLAN batch (including a native NULL -> 0),
         // preserved neighboring formulas, exact procurement absence, one receipt and guarded Undo.
         var planCells=new Dictionary<SqlWriteTarget,SqlWriteValue>(cells);
         void PlanCell(long id,string field,object? v)=>planCells[new(SqlWriteEntity.Position,id,field)]=SqlWriteValue.From(v);
@@ -110,12 +110,68 @@ internal static class SummaryPriceExchangeChecks
         InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(opened,plan));
         planSheet.Cell("F3").Value="3.50";
         planSheet.Cell("F4").Value="0";
+        var temp=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".xlsx");
+        IReadOnlyDictionary<long,string> RoundTripPlan()
+        {
+            purchase.SaveAs(temp);
+            return SummaryPriceExchangeWorkbook.Read(temp,plan);
+        }
+        try
+        {
+        var batch=RoundTripPlan();
+        var batchPreview=SummaryPriceExchangeWorkbook.Preview(plan,batch);
+        Require(batchPreview.ApplicableCount==2 && batchPreview.Changes.All(c=>c.Edit.Field=="purchase_price") &&
+            batch[10]=="3.5" && batch[11]=="0","Partial or noncanonical batch preview");
+        var packed=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,
+            batch.Reverse().ToDictionary(p=>p.Key,p=>p.Value),Guid.NewGuid(),session);
+        var packedImages=SqlServerCostSummary.PreparedMoneyRows(planData,[10,11],packed.Intent.Changes);
+        Require(packedImages.Count==2 && packedImages[10].MCost==7m && packedImages[11].Plan==0m &&
+            packedImages[11].MCost==0m && packedImages[11].NoCost==false && planData.Rows[1].Plan is null &&
+            packed.Intent.Expectations.Where(e=>e.Target.Field=="material_plan_procurement_id")
+                .All(e=>e.Expected.Value is null) &&
+            packed.Intent.Expectations.Where(e=>e.Target.Field=="material_plan_procurement_id")
+                .Select(e=>e.Target.Id).Order().SequenceEqual(new long[]{10,11}) &&
+            packed.Intent.Changes.Where(c=>c.Target.Field=="purchase_price").Select(c=>c.Target.Id)
+                .Order().SequenceEqual(new long[]{10,11}) &&
+            packed.Intent.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id is 10 or 11 &&
+                c.Target.Field is "purchase_price" or "formulas") &&
+            packed.MatchesSummaryPlanClearProjection(planData) &&
+            !packed.MatchesSummaryPlanClearProjection(planData with { Rows=[planData.Rows[0],planData.Rows[1] with {NativeProcurementId=9}] }),
+            "The order, protected range, native null, exact line amount, or absence scope is wrong");
+        var applied=packed.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)).ToArray();
+        NoHistory(()=>new SqlWriteReceipt(packed.Intent,applied.Where(c=>c.Target.Id!=11)));
+        var packedAck=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(packed.Intent,applied));
+        var back=packed.CreateInverse(session,packedAck,Guid.NewGuid());
+        Require(back.RequiresSummaryClearFactProof && SqlLinkedFinancialGraph.Same(back.ExpectedGraph,planOriginal.Graph) &&
+            packed.MatchesReadback(planOriginal with {Graph=packed.ExpectedGraph}) && !packed.MatchesReadback(planOriginal),
+            "Partial batch or unguarded inverse");
+        var backAck=new SqlWriteReceipt(back.Intent,back.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var again=back.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,backAck),Guid.NewGuid());
+        Require(again.RequiresSummaryClearFactProof && SqlLinkedFinancialGraph.Same(again.ExpectedGraph,packed.ExpectedGraph),"Wrong batch Redo");
+        NoHistory(()=>packed.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        NoHistory(()=>packed.CreateInverse(Guid.NewGuid(),packedAck,Guid.NewGuid()));
+        void BadMember(SqlSummaryPriceExchange.Source incoming,IReadOnlyDictionary<long,string> inputs)
+        {
+            try { SqlFinancialGraphCommand.CreateSummaryPlanExchange(incoming,inputs,Guid.NewGuid(),session); }
+            catch (SqlWriteDependencyException) { return; }
+            throw new Exception("Stale, unknown or incomplete batch member admitted");
+        }
+        BadMember(plan with {Rows=[plan.Rows[0],plan.Rows[1] with {Price=0m}]},batch);
+        BadMember(plan with {Rows=[plan.Rows[0],plan.Rows[1] with {Name="Чужая"}]},batch);
+        BadMember(plan with {Rows=[plan.Rows[0],plan.Rows[0]]},batch);
+        BadMember(plan,new Dictionary<long,string>{{10,"3.5"},{12,"0"}});
+        var oversized=plan with {Rows=Enumerable.Range(1,SqlSummaryPriceExchange.MaxChanges+1)
+            .Select(i=>plan.Rows[0] with {Id=i,Price=null}).ToArray()};
+        using (var limit=SummaryPriceExchangeWorkbook.Create(oversized))
+        {
+            foreach(var r in oversized.Rows) limit.Worksheet(1).Cell((int)r.Id+2,6).Value="1";
+            InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(limit,oversized));
+        }
+        // One bad suggestion on a second row rejects the whole workbook.
+        planSheet.Cell("F4").FormulaA1="2-2";
         InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,plan));
         planSheet.Cell("F4").Clear();
-        var planPath=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".xlsx");
-        IReadOnlyDictionary<long,string> planned;
-        try {purchase.SaveAs(planPath);planned=SummaryPriceExchangeWorkbook.Read(planPath,plan);}
-        finally {File.Delete(planPath);}
+        var planned=RoundTripPlan();
         var change=SummaryPriceExchangeWorkbook.Preview(plan,planned).Changes.Single();
         Require(change.Edit.Field=="purchase_price" && (decimal?)change.Edit.Old==1.25m && planned.Single().Value=="3.5",
             "Wrong plan workbook field or original");
@@ -134,6 +190,8 @@ internal static class SummaryPriceExchangeChecks
             c.Desired.MatchesNative(0d)),"NULL -> zero lost");
         planSheet.Cell("F4").FormulaA1="2-2";
         InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,plan));
+        }
+        finally { File.Delete(temp); }
     }
     private static void Require(bool ok,string error) { if (!ok) throw new Exception(error); }
 }

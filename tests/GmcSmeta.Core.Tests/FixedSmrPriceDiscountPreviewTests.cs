@@ -72,6 +72,49 @@ public sealed class FixedSmrPriceDiscountPreviewTests
         Assert.Equal(displayed.Money.Totals,redo.PreviewEstimatePriceDiscount(restored.Money)!.Money.Totals);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WarmCostTabsUseBothEffectsOfTheExactFixedDiscountAndItsConfirmedInverse(bool vatTop)
+    {
+        var (native,doc)=Basis(vatTop:vatTop,smr:34.575123d);
+        var writer=Discount(native);
+        var preview=writer.PreviewEstimatePriceDiscount(doc)!;
+        // Generic cell bursts may not smuggle a contract write in among position edits.
+        Assert.Null(AcceptedMoneyImage.Create(doc,preview.Money,[writer.Intent.Changes],default));
+        var delta=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromFixedDiscount(doc,writer,preview,default));
+        Assert.Same(preview.Money,delta.Document);
+        var old=doc.PositionsInOrder.Single();
+        var material=new CostMaterialsPosition(old.Id,old.SystemId,null,old.Name,old.Unit,old.Qty,old.Price,
+            old.PurchasePrice,null,"","","",false);
+        var mat=new CostMaterialsData([], [material],doc.Totals.Transport,null,false);
+        var sr=new CostSummaryRow(old.Id,old.SystemId,old.Name,old.Unit,old.Qty,"",0,old.Amount,0,0,
+            true,false,true,true,null,old.Price,null,null,false,null,false,false);
+        var sum=new CostSummaryData([], [sr],[],[],doc.Totals.Smr) {DocumentTotals=doc.Totals,RoundClientRows=true};
+        var nextMat=Assert.IsType<CostMaterialsData>(delta.Materials(mat,default));
+        var nextSum=Assert.IsType<CostSummaryData>(delta.Summary(sum,default));
+        Assert.Equal(111m,nextMat.Positions.Single().Price);Assert.Equal(333m,nextSum.Rows.Single().MSell);
+        Assert.Equal(31.12m,nextSum.SmrContract);Assert.Same(preview.Money.Totals,nextSum.DocumentTotals);
+        Assert.Equal(preview.Money.Totals.Smr,CostSummaryAmounts.PrepareSnapshot(nextSum).Amounts.DocumentWorkSell);
+        Assert.Equal(vatTop ? 441.14m : 367.62m,nextSum.DocumentTotals!.Total);
+        Assert.Null(AcceptedMoneyImage.FromFixedDiscount(doc,Discount(native),preview,default));
+        Assert.Null(AcceptedMoneyImage.FromFixedDiscount(doc with {},writer,preview,default));
+        Assert.Null(delta.Materials(mat with {Positions=[material with {Price=1m}]},default));
+        Assert.Null(delta.Summary(sum with {SmrContract=34.57m},default));
+
+        var reverse=writer.CreateInverse(Session,Confirm(writer),Guid.NewGuid());
+        var back=reverse.PreviewEstimatePriceDiscount(preview.Money)!;
+        var undo=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromFixedDiscount(preview.Money,reverse,back,default));
+        Assert.Equal(old.Price,undo.Materials(nextMat,default)!.Positions.Single().Price);
+        var restored=undo.Summary(nextSum,default)!;
+        Assert.Equal(doc.Totals,restored.DocumentTotals);Assert.Equal(34.575123m,restored.SmrContract);
+        Assert.Equal(old.Amount,restored.Rows.Single().MSell);
+        var redo=reverse.CreateInverse(Session,Confirm(reverse),Guid.NewGuid());
+        var again=redo.PreviewEstimatePriceDiscount(back.Money)!;
+        Assert.Equal(nextSum.DocumentTotals,AcceptedMoneyImage.FromFixedDiscount(back.Money,redo,again,default)!
+            .Summary(restored,default)!.DocumentTotals);
+    }
+
     [Fact]
     public void TinyUnitPriceMayStayUnchangedWhileTheOnlyRealDeltaIsTheHeader()
     {
@@ -80,6 +123,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
         Assert.Equal("smr_amount",Assert.Single(command.Intent.Changes).Target.Field);
         var display=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(command.PreviewEstimatePriceDiscount(source));
         Assert.Empty(display.Prices);Assert.Equal(34.22m,display.Money.Totals.Smr);
+        Assert.Null(AcceptedMoneyImage.FromFixedDiscount(source,command,display,default));
         Assert.Equal(source.Totals.Materials,display.Money.Totals.Materials);
     }
 

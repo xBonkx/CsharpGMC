@@ -49,6 +49,7 @@ internal static class MaterialsVisibleRowsChecks
         CheckSparseIndex();
         CheckPredicateRefresh();
         CheckOrderedPatch();
+        MaterialsWarmRegroupChecks.Run();
         CheckSparsePredicateRefresh();
         CheckAcceptedSearchMemo();
         CheckDetachedInitialVisibility();

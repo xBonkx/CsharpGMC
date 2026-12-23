@@ -22,7 +22,15 @@ internal sealed partial class SqlFinancialGraphCommand
 
     internal string? PriceDiscountSmrMode { get; private init; }
 
-    internal sealed record DiscountPriceDisplay(EstimateDocument Money, IReadOnlyDictionary<int,decimal> Prices, IReadOnlyDictionary<int,decimal> WorkPrices);
+    internal sealed class DiscountPriceDisplay(SqlFinancialGraphCommand command, EstimateDocument source, EstimateDocument money,
+        IReadOnlyDictionary<int,decimal> prices, IReadOnlyDictionary<int,decimal> workPrices)
+    {
+        internal SqlFinancialGraphCommand Command { get; } = command;
+        internal EstimateDocument Source { get; } = source;
+        internal EstimateDocument Money { get; } = money;
+        internal IReadOnlyDictionary<int,decimal> Prices { get; } = prices;
+        internal IReadOnlyDictionary<int,decimal> WorkPrices { get; } = workPrices;
+    }
 
     // Only the ordinary, entirely represented KP: no formulas, linked financial
     // graph or area. In pos mode the hidden fixed article is NOT the displayed SMR. Project prepared FLOATs, never reapply
@@ -142,7 +150,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 ? r with {SystemSmrBasis=(s.Amount,r.ParentSystemId),Note=s.Note} : r).ToArray()};
         return money is not null && (PriceDiscountSmrMode is null || money.PositionsInOrder.All(r=>
             (!prices.TryGetValue(r.Id,out var planned) || r.Price==planned) &&
-            (!workPrices.TryGetValue(r.Id,out var work) || r.WorkPrice==work))) ? new(money,prices,workPrices) : null;
+            (!workPrices.TryGetValue(r.Id,out var work) || r.WorkPrice==work))) ? new(this,source,money,prices,workPrices) : null;
 
         static bool EmptyFormula(string? value) => string.IsNullOrWhiteSpace(value) || value.Trim() == "{}";
         static bool TryAmount(object? value, out decimal amount)

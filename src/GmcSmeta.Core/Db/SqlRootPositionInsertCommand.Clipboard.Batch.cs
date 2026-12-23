@@ -22,7 +22,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         (rows.Count != 1 || !EstimateStatistics.IsWorkName(rows[0].Name)) &&
         rows.All(r => r.Children is not { Count: > 0 } && PlainDisplayRoot(r));
 
-    // CopiedChild carries only name, unit, quantity and note: the native writer
+    // On this ordinary path children carry only name, unit, quantity and note: the native writer
     // stores zero sale price and no work/purchase price for each direct child.
     internal static bool DisplayFamilies(IReadOnlyList<CopiedRow> rows) =>
         rows.Count is > 0 and <= PastedPositions.MaxRows && rows.Any(r => r.Children is { Count: > 0 }) &&
@@ -30,7 +30,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         rows.All(r => PlainDisplayRoot(r) && !EstimateStatistics.IsWorkName(r.Name));
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
-        (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}");
+        (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}") &&
+        r.Children?.Any(c=>c.Formulas.Length!=0)!=true;
 
     internal static bool BatchMoneyBasis(EstimateDocument d) => BatchMoneyBasis(d,null);
 
@@ -172,7 +173,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         SupportsClipboardFamiliesTarget(section,[row],anchor);
 
     internal static bool SupportsClipboardFamiliesTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
-        rows.Any(r=>r.Children is {Count:>0}) && SqlServerDatabase.ValidateCopiedRows(rows) is null &&
+        rows.Any(r=>r.Children is {Count:>0}) && rows.All(r=>r.Children?.Any(c=>c.Formulas.Length!=0)!=true) &&
+        SqlServerDatabase.ValidateCopiedRows(rows) is null &&
         rows.Sum(r=>1+(r.Children?.Count??0))<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
         SupportsClipboardRoot(section,rows[0] with {Children=null},anchor);
 
@@ -215,7 +217,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             foreach(var child in root.Children??[])
             {
                 next++;
-                yield return (new CopiedRow(child.Name,child.Unit,child.Qty,0m,null,child.Note,"",null),parent);
+                yield return (root is FirstFormulaCopy && child.Formulas.Length!=0 ? new FirstChildFormulaCopy(child) :
+                    new CopiedRow(child.Name,child.Unit,child.Qty,0m,null,child.Note,"",null),parent);
             }
         }
     }

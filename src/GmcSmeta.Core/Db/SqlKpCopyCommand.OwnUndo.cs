@@ -278,11 +278,15 @@ internal static partial class SqlKpCopyUndoSql
         """;
 
     private static SqlCommand Bind(SqlConnection conn,SqlTransaction tx,SqlKpCopyReceiptMap map,string sql)
+        => BindTargets(conn,tx,map.TargetId,map.Sections.Select(x=>x.Target),map.Positions.Select(x=>x.Target),sql);
+
+    private static SqlCommand BindTargets(SqlConnection conn,SqlTransaction tx,long target,
+        IEnumerable<long> systems,IEnumerable<long> positions,string sql)
     {
         var cmd=new SqlCommand(sql,conn,tx) { CommandTimeout=30 };
-        cmd.Parameters.Add("@target",SqlDbType.BigInt).Value=map.TargetId;
-        cmd.Parameters.Add("@systemsJson",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(map.Sections.Select(x=>x.Target));
-        cmd.Parameters.Add("@positionsJson",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(map.Positions.Select(x=>x.Target));
+        cmd.Parameters.Add("@target",SqlDbType.BigInt).Value=target;
+        cmd.Parameters.Add("@systemsJson",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(systems);
+        cmd.Parameters.Add("@positionsJson",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(positions);
         return cmd;
     }
 }

@@ -9,6 +9,7 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlSummaryPriceExchange
 {
     internal const int MaxRows = 2048;
+    internal const int MaxChanges = SqlNoteWriteBaseline.MaxRefreshPositions;
     internal sealed record Row(long Id, long System, string Section, string Name, string Unit, decimal? Price);
     internal sealed record Source(long Contract, long Object, string Form, string Owner, string Graph, Row[] Rows)
     {

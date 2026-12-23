@@ -286,13 +286,7 @@ public static partial class EstimateReader
         var positions = new List<PositionRow>();
         while (await r.ReadAsync(token).ConfigureAwait(false))
         {
-            var p=ReadPositionCurrent(r, saleRead is not null);
-            if(withMetadata && captureNativeSectionOrders && head.Kind=="kp" && !p.OutOfKp && !p.StageSource.HasValue &&
-                !p.AreaManual.HasValue && (p.ParentId.HasValue
-                    ? p.Price==0 && p.WorkPrice is null && p.PurchasePrice is null && (string.IsNullOrWhiteSpace(p.Formulas) || p.Formulas.Trim()=="{}")
-                    : !string.IsNullOrWhiteSpace(p.Formulas) && p.Formulas.Trim()!="{}"))
-                p.ClipboardExact=ExactClipboardFloat(r,6,p.Qty) && ExactClipboardFloat(r,7,p.Price) &&
-                    ExactClipboardFloat(r,8,p.PurchasePrice) && ExactClipboardFloat(r,12,p.WorkPrice);
+            var p=ReadPositionCurrent(r, saleRead is not null, withMetadata && captureNativeSectionOrders && head.Kind=="kp");
             positions.Add(p);
         }
         DocRow? metadata = null;
@@ -476,6 +470,7 @@ public static partial class EstimateReader
                 hasRootPurchase |= row.PurchasePrice.HasValue;
                 if (!siblings.TryGetValue((system.Id, p.Id), out var children)) continue;
                 var exactFamily=openingBounds && p.ClipboardExact && !row.IsAreaSummary;
+                bool formulaFamily=!string.IsNullOrWhiteSpace(p.Formulas) && p.Formulas.Trim()!="{}";
                 foreach (var s in children)
                 {
                     token.ThrowIfCancellationRequested();
@@ -483,8 +478,9 @@ public static partial class EstimateReader
                     rows.Add(child);
                     inOrder.Add(child);
                     exactFamily &= s.ClipboardExact && !child.IsAreaSummary;
+                    formulaFamily |= !string.IsNullOrWhiteSpace(s.Formulas) && s.Formulas.Trim()!="{}";
                 }
-                if(exactFamily) (exactFamilies??=new(ReferenceEqualityComparer.Instance)).Add(row,(inOrder.Count-children.Count-1,children.Count));
+                if(exactFamily && formulaFamily) (exactFamilies??=new(ReferenceEqualityComparer.Instance)).Add(row,(inOrder.Count-children.Count-1,children.Count));
                 bounds?.FinishBranch(row.SortKey);
             }
         }
@@ -654,27 +650,33 @@ public static partial class EstimateReader
     private readonly record struct PositionColumns(int Id, int System, int Parent, int Number, int Name, int Unit, int Qty,
         int Price, int Purchase, int Outside, int Note, int Order, int Work, int Manual, int Basis, int Extra, int Formulas, int Color);
     private static readonly PositionColumns DocumentColumns = new(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17);
-    private static PositionRow ReadPositionCurrent(DbDataReader r, bool rawSale = false) =>
-        ReadPositionCurrent(r,DocumentColumns, r.FieldCount > 18 ? 18 : -1, rawSale);
+    private static PositionRow ReadPositionCurrent(DbDataReader r, bool rawSale = false, bool clipboard=false) =>
+        ReadPositionCurrent(r,DocumentColumns, r.FieldCount > 18 ? 18 : -1, rawSale, clipboard);
 
-    private static PositionRow ReadPositionCurrent(DbDataReader r, in PositionColumns c, int stage, bool rawSale = false)
+    private static PositionRow ReadPositionCurrent(DbDataReader r, in PositionColumns c, int stage, bool rawSale = false, bool clipboard=false)
     {
         // Read each native scalar once: both the legacy decimal and the optional proof use this very value.
         var qty = r.GetValue(c.Qty); var price = r.GetValue(c.Price);
-        return new PositionRow
+        var purchase=r.GetValue(c.Purchase); var work=r.GetValue(c.Work);
+        var row=new PositionRow
         {
             Id = SqlInteger.ReadInt32(r,c.Id), SystemId = SqlInteger.ReadInt32(r,c.System),
             ParentId = r.IsDBNull(c.Parent) ? null : SqlInteger.ReadInt32(r,c.Parent),
             Num = Str(r,c.Number), Name = Str(r,c.Name), Unit = Str(r,c.Unit),
             Sale = rawSale && r.IsDBNull(c.Parent) && qty is double q && price is double p ? new(q,p) : null,
-            Qty = Dec(qty), Price = Dec(price), PurchasePrice = r.IsDBNull(c.Purchase) ? null : Dec(r,c.Purchase),
+            Qty = Dec(qty), Price = Dec(price), PurchasePrice = purchase is null or DBNull ? null : Dec(purchase),
             OutOfKp = !r.IsDBNull(c.Outside) && Convert.ToBoolean(r.GetValue(c.Outside)), OutOfKpWasNull = r.IsDBNull(c.Outside),
             Note = Str(r,c.Note), Order = r.IsDBNull(c.Order) ? 0 : SqlInteger.ReadInt32(r,c.Order), OrderWasNull = r.IsDBNull(c.Order),
-            WorkPrice = r.IsDBNull(c.Work) ? null : Dec(r,c.Work),
+            WorkPrice = work is null or DBNull ? null : Dec(work),
             AreaManual = r.IsDBNull(c.Manual) ? null : Convert.ToDouble(r.GetValue(c.Manual), CultureInfo.InvariantCulture),
             Basis = Str(r,c.Basis), ExtraJson = Str(r,c.Extra), Formulas = Str(r,c.Formulas), CostColor = Str(r,c.Color),
             StageSource = stage >= 0 && !r.IsDBNull(stage) ? SqlInteger.ReadInt64(r,stage) : null,
         };
+        if (clipboard && !row.OutOfKp && !row.StageSource.HasValue && !row.AreaManual.HasValue &&
+            (!row.ParentId.HasValue || row.Price==0 && row.WorkPrice is null && row.PurchasePrice is null))
+            row.ClipboardExact=ExactClipboardFloat(qty,row.Qty) && ExactClipboardFloat(price,row.Price) &&
+                ExactClipboardFloat(purchase,row.PurchasePrice) && ExactClipboardFloat(work,row.WorkPrice);
+        return row;
     }
 
     private static string Str(DbDataReader r, int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i)) ?? "";
@@ -682,7 +684,9 @@ public static partial class EstimateReader
     // A clipboard witness, not a write capability. Keep only the reference/count for
     // exact formula families; never retain four parallel native scalar arrays.
     internal static bool ExactClipboardFloat(DbDataReader reader,int ordinal,decimal? value) =>
-        reader.IsDBNull(ordinal) ? !value.HasValue : value.HasValue && reader.GetValue(ordinal) is double native &&
+        ExactClipboardFloat(reader.GetValue(ordinal),value);
+    private static bool ExactClipboardFloat(object? raw,decimal? value) =>
+        raw is null or DBNull ? !value.HasValue : value.HasValue && raw is double native &&
             BitConverter.DoubleToInt64Bits(native)==BitConverter.DoubleToInt64Bits((double)value.Value);
 
     private static decimal Dec(DbDataReader r, int i) =>

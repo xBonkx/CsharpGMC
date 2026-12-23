@@ -167,7 +167,19 @@ public partial class EstimateView
             var candidate = next[i];
             if (candidate.Parent is { } parent && replacedParents.TryGetValue(parent, out var replacement))
                 candidate.Parent = replacement;
-            if (matches[i] is not { } existing) continue;
+            var existing = matches[i];
+            if (candidate.RegroupMember)
+            {
+                // A placement request is private to the detached regroup. It is never mounted.
+                // All source-derived values are unchanged; only the hierarchy and number move.
+                if (existing is not null && existing.ReuseMemberPlacement(candidate))
+                {
+                    next[i] = existing;
+                    continue; // a merged member is a leaf, never a parent
+                }
+                candidate = next[i] = MaterialsPositionRow(candidate.Source!, candidate.Num, candidate.SystemLabel, candidate.Parent);
+            }
+            if (existing is null) continue;
             existing.ApplyPresentation(candidate);
             replacedParents.Add(candidate, existing);
             next[i] = existing;
@@ -178,6 +190,21 @@ public partial class EstimateView
     public sealed partial class MaterialsRow
     {
         internal CostMaterialsPosition? Source { get; set; }
+        internal bool RegroupMember { get; init; }
+
+        internal bool ReuseMemberPlacement(MaterialsRow placement)
+        {
+            if (RegroupMember || IsGroup || IsSystemHeader || Source is null ||
+                !ReferenceEquals(Source, placement.Source) || PositionId != Source.Id ||
+                SystemId != Source.SystemId || SystemLabel != placement.SystemLabel) return false;
+            var moved = !ReferenceEquals(Parent, placement.Parent);
+            var renumbered = Num != placement.Num;
+            Parent = placement.Parent;
+            Num = placement.Num;
+            if (moved) PropertyChanged?.Invoke(this, new(nameof(NameIndent)));
+            if (renumbered) NotifyOrderNumber();
+            return true;
+        }
 
         private static readonly PropertyInfo[] PresentationProperties = typeof(MaterialsRow).GetProperties()
             .Where(p => p.Name != nameof(IsExpanded) && p.Name != nameof(IsDisplayedExpanded)).ToArray();

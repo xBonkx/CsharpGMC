@@ -61,17 +61,11 @@ public static class SqlServerExcelAppend
         return Array.AsReadOnly(keys);
     }
 
-    // Both the legacy revision wrapper and the scoped adapter verify the staged
-    // graph once after their last write (revision or scoped journal), before COMMIT.
-    internal static long ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken)
+    internal static void RequireAudit(SqlConnection conn,SqlTransaction tx,long contractId,long objectId,
+        IReadOnlyList<string> keys,long? retainedAuditId,CancellationToken cancellationToken)
     {
-        if (!ReferenceEquals(tx.Connection, conn) || blocks.Count != keys.Count || blocks.Count == 0)
-            throw new InvalidOperationException("Exact append payload and active caller transaction required.");
-        cancellationToken.ThrowIfCancellationRequested();
-        var objectId = ReadAppendOwner(conn, tx, contractId);
         using (var already = new SqlCommand(
-            @"SELECT details FROM dbo.change_log WITH (UPDLOCK,HOLDLOCK)
+            @"SELECT details,id,entity_id,object_id,entity,action FROM dbo.change_log " + (tx.IsolationLevel==IsolationLevel.Snapshot ? "" : "WITH (UPDLOCK,HOLDLOCK)") + @"
               WHERE contract_id=@contract AND entity=N'contract' AND action=N'excel_append'", conn, tx))
         {
             already.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
@@ -81,6 +75,7 @@ public static class SqlServerExcelAppend
             var maxLength = signatures.Max(s => s.Length);
             using var cancellation = SqlReadCancellation.Register(already, cancellationToken);
             using var reader = SqlReadCancellation.ExecuteReader(already, cancellationToken);
+            var retained = false;
             while (reader.Read())
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -88,9 +83,32 @@ public static class SqlServerExcelAppend
                 // Avoid materializing unrelated oversized audit details.
                 if (reader.IsDBNull(0) ? signatures.Contains("") :
                     reader.GetChars(0, 0, null, 0, 0) <= maxLength && signatures.Contains(reader.GetString(0)))
-                    throw new InvalidOperationException("Этот Excel-блок уже был добавлен в данное КП.");
+                {
+                    if (retainedAuditId is not > 0 || keys.Count != 1 || retained ||
+                        reader.IsDBNull(0) || reader.GetString(0) != keys[0] ||
+                        SqlInteger.ReadInt64(reader,1) != retainedAuditId || SqlInteger.ReadInt64(reader,2) != contractId ||
+                        SqlInteger.ReadInt64(reader,3) != objectId || reader.GetString(4) != "contract" ||
+                        reader.GetString(5) != "excel_append")
+                        throw new InvalidOperationException("Этот Excel-блок уже был добавлен в данное КП.");
+                    retained = true;
+                }
             }
+            if (retainedAuditId.HasValue && !retained)
+                throw new DBConcurrencyException("Не подтверждена прежняя запись истории блока Excel.");
         }
+
+    }
+
+    // Both the legacy revision wrapper and the scoped adapter verify the staged
+    // graph once after their last write (revision or scoped journal), before COMMIT.
+    internal static long ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
+        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken, long? retainedAuditId = null, bool captureAudit = false)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || blocks.Count != keys.Count || blocks.Count == 0)
+            throw new InvalidOperationException("Exact append payload and active caller transaction required.");
+        cancellationToken.ThrowIfCancellationRequested();
+        var objectId = ReadAppendOwner(conn, tx, contractId);
+        RequireAudit(conn,tx,contractId,objectId,keys,retainedAuditId,cancellationToken);
 
         SqlServerExcelPositionBatch.CreateStaging(conn, tx);
         using var table = SqlServerExcelPositionBatch.NewTable();
@@ -110,8 +128,18 @@ public static class SqlServerExcelAppend
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
                 conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken));
         SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken);
-        foreach (var batch in BuildAuditBatches(keys, contractId, objectId,
-            Environment.UserName, cancellationToken))
+        if (captureAudit)
+        {
+            if (keys.Count != 1 || retainedAuditId.HasValue) throw new InvalidOperationException("Expected one new audit witness.");
+            using var staging = new SqlCommand("""
+                SELECT TOP(0) l.id,l.ts,l.[user],l.entity,l.entity_id,l.action,l.details,l.contract_id,l.object_id
+                INTO #excel_append_audit FROM dbo.change_log l CROSS JOIN (SELECT 1 AS n) no_identity;
+                """,conn,tx);
+            staging.ExecuteNonQuery();
+        }
+        var auditBatches = retainedAuditId.HasValue ? Enumerable.Empty<IReadOnlyList<SqlBatchCommand>>() :
+            BuildAuditBatches(keys, contractId, objectId, Environment.UserName, cancellationToken,captureAudit);
+        foreach (var batch in auditBatches)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // The provider batches the transport only. Each marker keeps its
@@ -126,7 +154,7 @@ public static class SqlServerExcelAppend
 
     private const int AuditBatchLimit = 128; // SqlDmlCount.ExecuteBatch provider bound
     internal static IEnumerable<IReadOnlyList<SqlBatchCommand>> BuildAuditBatches(
-        IReadOnlyList<string> keys, long contractId, long objectId, string user, CancellationToken token)
+        IReadOnlyList<string> keys, long contractId, long objectId, string user, CancellationToken token,bool captureAudit = false)
     {
         user = user[..Math.Min(64, user.Length)];
         for (var i = 0; i < keys.Count;)
@@ -144,7 +172,8 @@ public static class SqlServerExcelAppend
                     break;
                 var log = new SqlBatchCommand(
                     @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-                      VALUES (SYSDATETIME(),@user,N'contract',@contract,N'excel_append',@details,@contract,@obj)");
+                      " + (captureAudit ? "OUTPUT INSERTED.id,INSERTED.ts,INSERTED.[user],INSERTED.entity,INSERTED.entity_id,INSERTED.action,INSERTED.details,INSERTED.contract_id,INSERTED.object_id INTO #excel_append_audit " : "") +
+                    "VALUES (SYSDATETIME(),@user,N'contract',@contract,N'excel_append',@details,@contract,@obj)");
                 log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = user;
                 log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
                 log.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;

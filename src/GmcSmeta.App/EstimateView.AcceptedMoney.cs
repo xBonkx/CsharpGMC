@@ -55,16 +55,21 @@ public partial class EstimateView
         return tab;
     }
 
-    // Only the canonical percent-SMR graph projection already painted by this exact standalone writer.
+    // Only a canonical graph projection already painted by this exact standalone writer.
     // Validate the warm cost snapshots off-dispatcher after admission; no SQL or second contract calculation.
     private void CaptureAdmittedDiscount(SqlWritePreparedCommand writer,Task<ContractCellSaveQueue.Receipt> completion,
-        CellEditRecoveryLedger.Attempt recovery,Action<PendingCellOutcome> settled,SqlFinancialGraphCommand.DiscountPriceDisplay projection)
+        CellEditRecoveryLedger.Attempt recovery,Action<PendingCellOutcome> settled,SqlFinancialGraphCommand.DiscountPriceDisplay projection,
+        SqlFinancialGraphOriginal? checkedInverseBasis)
     {
+        bool NativeOwner(SqlFinancialGraphCommand graph) => checkedInverseBasis is null
+            ? ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original) : graph.PriceDiscountSmrMode=="sum" &&
+              ReferenceEquals(checkedInverseBasis,_scopedEstimateFinancial?.Original);
         if (completion.IsCompleted || !OrdinaryEstimateMoneyOwner || _visibleEstimateMode != "estimate" ||
-            !EstimateTablePanel.IsVisible || _estimate is not {SmrMode:"percent",RoundRows:true} doc ||
+            !EstimateTablePanel.IsVisible || _estimate is not {SmrMode:"sum" or "percent",RoundRows:true} doc ||
             _scopedCursor is not { IsPartial:false } owner || _scopedReadNonce is not {} nonce ||
-            writer.Adapter is not SqlFinancialGraphCommand {PriceDiscountSmrMode:"percent"} graph ||
-            !ReferenceEquals(writer.Intent,graph.Intent) || !ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original) ||
+            writer.Adapter is not SqlFinancialGraphCommand graph || doc.SmrMode!=graph.PriceDiscountSmrMode ||
+            !ReferenceEquals(graph,projection.Command) || !ReferenceEquals(doc,projection.Source) ||
+            !ReferenceEquals(writer.Intent,graph.Intent) || !NativeOwner(graph) ||
             !ReferenceEquals(projection.Money,_paintedDiscountMoney) || projection.WorkPrices.Count != 0 ||
             projection.Prices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
             projection.Money.ContractId != doc.ContractId) return;
@@ -87,7 +92,7 @@ public partial class EstimateView
             ReferenceEquals(sumGrid,SummaryGrid?.ItemsSource) && !HasGridEdit(SummaryGrid) && ReferenceEquals(owner,_scopedSummaryOwner) &&
             ReferenceEquals(sumBasis,_scopedSummaryCursor) && Same(sumBasis) && ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen);
         bool Owns() => !completion.IsCompleted && !_detached && OrdinaryEstimateMoneyOwner && session==_scopedSession &&
-            visit==_scopedEstimateVisit && ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original) &&
+            visit==_scopedEstimateVisit && NativeOwner(graph) &&
             ReferenceEquals(projection.Money,_paintedDiscountMoney) && Same(_scopedFeedCursor ?? owner);
         var warmMat=Mat(); var warmSum=Sum();
         if (!warmMat && !warmSum || StartStandaloneMoney(doc,owner,nonce,projection.Prices.Keys.First(),writer,completion,recovery,settled,Owns) is not {} tab) return;
@@ -100,7 +105,8 @@ public partial class EstimateView
             {
                 var ready=await Task.Run(() =>
                 {
-                    var delta=AcceptedMoneyImage.Create(doc,projection.Money,[writer.Intent.Changes],token);
+                    var delta=doc.SmrMode=="sum" ? AcceptedMoneyImage.FromFixedDiscount(doc,graph,projection,token)
+                        : AcceptedMoneyImage.Create(doc,projection.Money,[writer.Intent.Changes],token);
                     var material=warmMat ? delta?.Materials(mat!,token) : null;
                     var summary=warmSum && delta?.Summary(sum!.Data,token) is {} next
                         ? CostSummaryAmounts.TryUpdateSnapshot(sum!,next,token) ?? CostSummaryAmounts.PrepareSnapshot(next,token) : null;

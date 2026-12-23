@@ -32,7 +32,7 @@ public partial class EstimateView
         MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null,
         MaterialsPreparationCounts? previousCounts = null,
         int openingRows = 0,
-        Action<MaterialsRow[]>? gridOpening = null)
+        Action<MaterialsRow[]>? gridOpening = null, bool regroupPublished = false)
     {
         token.ThrowIfCancellationRequested();
         var bands = options.Mode == "kp" && options.Sort == "kp" ? new MaterialsProjection.KpBands() : null;
@@ -55,7 +55,8 @@ public partial class EstimateView
         var counts = MaterialsTileTotals.TryReuseTotal(data.Positions, previousCounts?.Total, previousCounts?.Grouped, token) ??
             MaterialsTileTotals.CountSnapshot(data.Positions, token);
         var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors, token);
-        var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token);
+        var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token,
+            regroupPublished: regroupPublished && initialFilter is null && gridOpening is null);
         token.ThrowIfCancellationRequested();
         return new(data, top, byId, topIndices, labels, counts.Total, built, options, OrderedCounts: counts,
             InitialVisibility: PrepareVisibility(built));
@@ -87,6 +88,16 @@ public partial class EstimateView
         var options = new MaterialsProjectionOptions(contract, mode, sort,
             orderVersion + 1, new MaterialsOrder());
         var previousCounts = CaptureMaterialsPreparationCounts();
+        // Only a settled regroup of this exact published table may reuse formatted leaves.
+        // Cold opens, SQL refreshes, pending overlays and exports always format complete rows.
+        var published = _materialsBuilt;
+        var filter = CaptureMaterialsFilter();
+        bool SettledRows() => ReferenceEquals(published, _materialsBuilt) && MaterialsRowsPublished(data) &&
+            _materialsSalePreviews.Count == 0 && _materialsPendingOrder is null && _materialsSupplierPublication is null &&
+            !_materialsSearchDirty && !_materialsFilterDeferred && !_scopedWritePending && _scopedCellBurst is null &&
+            !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending && !_materialsAggregatePainted &&
+            filter == CaptureMaterialsFilter();
+        var regroup = mode is ("same" or "sup_same") && SettledRows();
         using var request = _materialsViewProjection.Begin();
         var token = request.Token;
         try
@@ -95,12 +106,19 @@ public partial class EstimateView
             SetStatus("Материалы: подготовка вида…", false);
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_view_projection");
             var prepared = await Task.Run(() => PrepareMaterialsProjection(data, options, token,
-                previousCounts: previousCounts), token);
-            if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
+                previousCounts: previousCounts, regroupPublished: regroup), token);
+            bool Obsolete() => !CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 orderVersion != _materialsOrderVersion ||
                 revision != _materialsRevision || serverRevision != _serverRevision ||
                 options.Contract != _contractId || !ReferenceEquals(data, _materialsData) ||
-                !CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid))) return;
+                !CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid));
+            if (Obsolete()) return;
+            if (regroup && !SettledRows())
+            {
+                prepared = await Task.Run(() => PrepareMaterialsProjection(data, options, token,
+                    previousCounts: previousCounts), token);
+                if (Obsolete()) return;
+            }
 
             _materialsMode = options.Mode;
             _materialsSort = options.Sort;

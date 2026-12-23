@@ -368,7 +368,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         IsDirectMaterialsPurchasePrice && IsIndependentLiteralPrice && originals.Length == 1 &&
         Intent.AtomicGroupId is null && IsEstimatePriceAfterMaterialPurchase(SqlPositionNumericPolicy.Column(next.Field)) && HasIndependentEstimateIntent(next);
 
-    private bool HasIndependentEstimateIntent(SqlPurchasePriceKeyCommand next, bool bulk = false)
+    private bool HasIndependentEstimateIntent(SqlPurchasePriceKeyCommand next, bool bulk = false) =>
+        IndependentEstimateOwners(next) &&
+        (bulk ? NoBulkDependency(next.Intent) : !WritesDependency(Intent, next.Intent) && !WritesDependency(next.Intent, Intent));
+
+    private bool IndependentEstimateOwners(SqlPurchasePriceKeyCommand next)
     {
         if (next.FixtureNonce != FixtureNonce || Intent.ProtocolEpoch != next.Intent.ProtocolEpoch ||
             Intent.ClientSessionId != next.Intent.ClientSessionId || Intent.OperationId == next.Intent.OperationId ||
@@ -378,8 +382,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             cell.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
             cell.Identity.ContractId != originals[0].Identity.ContractId || cell.Identity.ObjectId != originals[0].Identity.ObjectId ||
             FindMember(cell.Identity.PositionId)) return false;
-        return next.Changes(0) is { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: double } &&
-            (bulk ? NoBulkDependency(next.Intent) : !WritesDependency(Intent, next.Intent) && !WritesDependency(next.Intent, Intent));
+        return next.Changes(0) is { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: double };
     }
 
     // A provisional editor value only. Dispatch of the successor must still match the
@@ -401,6 +404,38 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     internal bool AllowsIndependentRepeatOf(SqlPurchasePriceKeyCommand next) =>
         LiteralEstimatePostimage() is not null && next.LiteralEstimatePostimage() is not null && HasIndependentEstimateIntent(next);
+
+    // Same literal/owner and bidirectional read-write conflict proof as the pair above,
+    // but index each exact target once across the entire bounded readback FIFO.
+    internal static bool IsMixedIndependentLiteralSeries((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] writes)
+    {
+        if (writes.Length is < 2 or > SqlWriteQueueMode.MaxPendingCommands ||
+            writes[0].Adapter is not SqlPurchasePriceKeyCommand first) return false;
+        var roots = new HashSet<long>(); var operations = new HashSet<Guid>();
+        var written = new HashSet<SqlWriteTarget>(); var reads = new HashSet<SqlWriteTarget>();
+        bool mixed = false;
+        for (var i = 0; i < writes.Length; i++)
+        {
+            var (adapter, receipt) = writes[i];
+            if (adapter is not SqlPurchasePriceKeyCommand c || c.LiteralEstimatePostimage() is null ||
+                i != 0 && !first.IndependentEstimateOwners(c) || !roots.Add(c.originals[0].Identity.PositionId) ||
+                !operations.Add(c.Intent.OperationId) || receipt.OperationId != c.Intent.OperationId ||
+                receipt.ClientSessionId != c.Intent.ClientSessionId || receipt.RequestFingerprint != c.Intent.RequestFingerprint ||
+                !IndexIndependentTargets(c.Intent,written,reads)) return false;
+            mixed |= c.Field != first.Field;
+        }
+        return mixed;
+    }
+
+    internal static bool IndexIndependentTargets(SqlWriteIntent intent, HashSet<SqlWriteTarget> written, HashSet<SqlWriteTarget> reads)
+    {
+        // Check before inserting: dependencies on one's own target are not a cross-command conflict.
+        if (intent.Changes.Any(d => written.Contains(d.Target) || reads.Contains(d.Target)) ||
+            intent.Expectations.Any(d => written.Contains(d.Target))) return false;
+        foreach (var d in intent.Changes) written.Add(d.Target);
+        foreach (var d in intent.Expectations) reads.Add(d.Target);
+        return true;
+    }
 
     internal bool FollowsConfirmedEstimateNumber(SqlPurchasePriceKeyCommand prior, ContractCellSaveQueue.Receipt acknowledgement)
     {

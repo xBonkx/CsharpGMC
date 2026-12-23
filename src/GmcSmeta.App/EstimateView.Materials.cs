@@ -1488,7 +1488,7 @@ public partial class EstimateView
     }
 
     internal static List<MaterialsRow> MaterialsBuildOrderedRows(List<CostMaterialsPosition> top,
-        Dictionary<long, string> labels, string mode, CancellationToken token)
+        Dictionary<long, string> labels, string mode, CancellationToken token, bool regroupPublished = false)
     {
         token.ThrowIfCancellationRequested();
         var rows = new List<MaterialsRow>();
@@ -1520,18 +1520,18 @@ public partial class EstimateView
                 }
                 else
                 {
-                    rows.AddRange(MaterialsMergedRows(members, labels, token, header));
+                    rows.AddRange(MaterialsMergedRows(members, labels, token, header, regroupPublished));
                 }
             }
             return rows;
         }
         // «Одинаковые вместе» (same): имя+ед. на одной строке, сумма количеств.
-        rows.AddRange(MaterialsMergedRows(top, labels, token));
+        rows.AddRange(MaterialsMergedRows(top, labels, token, regroupPublished: regroupPublished));
         return rows;
     }
 
     private static IEnumerable<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top,
-        Dictionary<long, string> labels, CancellationToken token, MaterialsRow? parent = null)
+        Dictionary<long, string> labels, CancellationToken token, MaterialsRow? parent = null, bool regroupPublished = false)
     {
         foreach (var ps in GmcSmeta.Core.Domain.MaterialsMerge.Groups(top))
         {
@@ -1546,7 +1546,10 @@ public partial class EstimateView
             foreach (var p in ps)
             {
                 token.ThrowIfCancellationRequested();
-                yield return MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group);
+                yield return regroupPublished
+                    ? new MaterialsRow { RegroupMember = true, Source = p, PositionId = p.Id, SystemId = p.SystemId,
+                        SystemLabel = labels.GetValueOrDefault(p.SystemId, ""), Parent = group }
+                    : MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group);
             }
         }
     }

@@ -17,7 +17,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         batch!.Where(p=>p.ParentOrdinal is null).Select(p=>p.Row).ToArray();
 
     private static bool MatchesFirstCopy(EstimateRow row,int system,CopiedRow input,long? parent) =>
-        (input is FirstFormulaCopy f ? parent is null && f.Unchanged : input.GetType()==typeof(CopiedRow) && PlainDisplayRoot(input)) &&
+        (input is FirstFormulaCopy f ? parent is null && f.Unchanged : input is FirstChildFormulaCopy ?
+            parent.HasValue : input.GetType()==typeof(CopiedRow) && PlainDisplayRoot(input)) &&
         // FlattenClipboardFamilies gives a component zero sale and no purchase/SMR; its name never contributes root money.
         (parent.HasValue || !EstimateStatistics.IsWorkName(input.Name)) && MatchesDisplayRow(row,input,system,parent);
 
@@ -102,7 +103,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             Dictionary<long,string>? ownFormulas=null;
             if (batch is not null)
                 for (int i=0;i<batch.Length;i++)
-                    if (batch[i].Row is FirstFormulaCopy f) (ownFormulas??=new()).Add(ids.PositionIds[i],f.Formulas);
+                    if (batch[i].Row is FirstFormulaCopy or FirstChildFormulaCopy)
+                        (ownFormulas??=new()).Add(ids.PositionIds[i],batch[i].Row.Formulas);
             if (!FirstDisplayBasis(document,ownFormulas)) return null;
             if (!Members(shown).SequenceEqual(InsertedMembers(ids.PositionIds)))
                 return null;

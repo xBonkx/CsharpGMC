@@ -170,7 +170,7 @@ public partial class EstimateView
             EstimateDocument? document = null;
             ScopedCells? sparseCells = null;
             SqlPurchasePriceOriginal? literalNative = null;
-            List<SqlPurchasePriceOriginal>? pairNative = pending is null && sparse is { Journal: null, Writes: [(SqlPurchasePriceKeyCommand first, _), (SqlPurchasePriceKeyCommand second, _)] } && first.AllowsIndependentRepeatOf(second) && first.Field != second.Field ? new(4) : null;
+            MixedLiteralNatives? pairNative = null;
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
             ParentTotalsRead? expenseReadback = null;
@@ -216,6 +216,7 @@ public partial class EstimateView
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
             {
+                pairNative = pending is null ? CaptureMixedLiteralNatives(sparse) : null;
                 EstimateReader.LiteralDisplayRow? display = null;
                 sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Projection,
                     sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? (native,line) => { literalNative = native; display = line; } : null, pairNative);
@@ -968,6 +969,7 @@ public partial class EstimateView
         if (!(prepared.Adapter is SqlEstimateIdentityCommand or SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
                 ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlPositionToSectionCommand or SqlRootPositionInsertCommand or SqlAreaBySystemCommand or SqlSystemCopyCommand or SqlStageRenameCommand ||
                 prepared.Adapter is SqlContractDiscountCommand { IsStandaloneKp: true } ||
+                prepared.Adapter is SqlExcelAppendCommand { SupportsOwnHistory: true } ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
             ClearScopedEstimateHistory();
@@ -1124,7 +1126,7 @@ public partial class EstimateView
         string field, string input, int historyDirection = 0, long? recoveryPosition = null,
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
         Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null,
-        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null)
+        SqlFinancialGraphCommand.DiscountPriceDisplay? discountImage = null, SqlFinancialGraphOriginal? checkedInverseBasis = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
@@ -1177,9 +1179,10 @@ public partial class EstimateView
         try
         {
             var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,
-                field != "price" || historyDirection != 0 || cellOutcome is null ? null :
-                _visibleEstimateMode == "materials" ? completion => CaptureAdmittedMaterialGroup(prepared, completion, recovery, cellOutcome) :
-                discountImage is not null ? completion => CaptureAdmittedDiscount(prepared, completion, recovery, cellOutcome, discountImage) : null);
+                field != "price" || cellOutcome is null ? null :
+                historyDirection==0 && _visibleEstimateMode == "materials" ? completion => CaptureAdmittedMaterialGroup(prepared, completion, recovery, cellOutcome) :
+                discountImage is not null && (historyDirection==0 || checkedInverseBasis is not null) ?
+                    completion => CaptureAdmittedDiscount(prepared, completion, recovery, cellOutcome, discountImage,checkedInverseBasis) : null);
             confirmed = outcome.Confirmed;
             unknown = outcome.Unknown;
             failure = outcome.Failure;
