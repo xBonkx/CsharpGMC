@@ -138,16 +138,32 @@ internal static class SummaryFilterChecks
         var changes = 0;
         b.TextChanged += (_, _) => changes++;
         button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-        Require(a.Text == "Клапан" && b.Text == "" && changes == 1,
-            "Shared clear must affect only its current target and raise TextChanged exactly once.");
-        b.Text = "Решетка";
-        GridSearchChrome.SetEnabled(b, false);
-        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-        Require(b.Text == "Решетка", "Non-opted-in fields must not be cleared by shared chrome.");
-        GridSearchChrome.SetClearTarget(button, null);
-        GridSearchChrome.SetEnabled(b, true);
-        button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-        Require(b.Text == "Решетка", "Detached clear target must not retain an event handler.");
+        Require(a.Text == "Клапан" && b.Text == "Труба" && changes == 0,
+            "A detached search must not be cleared by a late command.");
+        var panel = new StackPanel();
+        panel.Children.Add(a);
+        panel.Children.Add(b);
+        panel.Children.Add(button);
+        var host = new Window { Width = 260, Height = 160, Content = panel, ShowInTaskbar = false };
+        try
+        {
+            host.Show();
+            host.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            host.UpdateLayout();
+            Require(b.IsLoaded && b.IsVisible, "The positive clear case requires a mounted, visible field.");
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(a.Text == "Клапан" && b.Text == "" && changes == 1,
+                "Shared clear must affect only its current target and raise TextChanged exactly once.");
+            b.Text = "Решетка";
+            GridSearchChrome.SetEnabled(b, false);
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(b.Text == "Решетка", "Non-opted-in fields must not be cleared by shared chrome.");
+            GridSearchChrome.SetClearTarget(button, null);
+            GridSearchChrome.SetEnabled(b, true);
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(b.Text == "Решетка", "Detached clear target must not retain an event handler.");
+        }
+        finally { host.Close(); }
     }
 
     private static void CheckSharedSearchScheduling()

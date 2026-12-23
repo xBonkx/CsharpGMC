@@ -166,7 +166,7 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("CommandSelectionCurrent(selection, allowAreaSummary)", eligibility);
         Assert.Contains("if (!CanStartScopedPositionTransfer(selection, allowAreaSummary)", eligibility);
         var worker = transfer[transfer.IndexOf("private async Task MoveScopedPositionBlockAsync(", StringComparison.Ordinal)..];
-        var capture = worker.IndexOf("using var selectionWatch = new ScopedTransferSelectionWatch(EstimateGrid);", StringComparison.Ordinal);
+        var capture = worker.IndexOf("using var selectionWatch = new ScopedTransferSelectionWatch(EstimateGrid, watchItems: true);", StringComparison.Ordinal);
         var prepare = worker.IndexOf("await Task.Run", StringComparison.Ordinal);
         var admission = worker.IndexOf("ownerBeforeAdmission: OwnerCurrent", StringComparison.Ordinal);
         Assert.True(capture >= 0 && prepare > capture && admission > prepare);

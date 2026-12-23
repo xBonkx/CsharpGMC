@@ -23,38 +23,60 @@ public static class EstimateMovePreview
             var order = positions.Select(r => new EstimateDragPlan.Position(r.Id,
                 r.SystemId, r.ParentPositionId, r.SortKey)).ToArray();
             var plan = EstimateDragPlan.PlacePositions(order, sections, selected, targetSystem, after);
-            var changesSystems = EstimateDragPlan.ChangesPositionSystems(order, plan);
-            if (changesSystems && (!allowCrossSystem || source.MoneyFromStages)) return null;
-            // Do not infer the destination depth from the old root/component.
-            // Match EstimateReader: root system level 0, subsection level 1,
-            // then positions and their components one/two levels below.
-            if (headers.Any(h => h.Level != (h.ParentSystemId is null ? 0 : 1)))
-                return null;
-            var byId = positions.ToDictionary(r => (long)r.Id);
-            var assignments = plan.Assignments.ToLookup(r => r.SystemId);
-            var next = new List<EstimateRow>(source.Rows.Count);
-            foreach (var header in headers)
-            {
-                next.Add(header);
-                foreach (var assignment in assignments[header.SystemId])
-                {
-                    var row = byId[assignment.Id];
-                    if (row.SystemId != header.SystemId)
-                        row = row with
-                        {
-                            SystemId = header.SystemId,
-                            Level = header.Level + (row.IsSub ? 2 : 1),
-                            ParentSystemId = null
-                        };
-                    next.Add(row);
-                }
-            }
-            var result = Renumber(source, next);
-            moneyPending = result is not null && changesSystems;
-            return result;
+            return RenderPlacement(source,headers,positions,plan,allowCrossSystem,out moneyPending);
         }
         catch (ArgumentException) { return null; }
         catch (InvalidOperationException) { return null; }
+    }
+
+    // Display-only; never supplies membership/order evidence to a writer.
+    internal static EstimateDocument? FromTransferAssignments(EstimateDocument source,EstimateDragPlan.PositionsResult plan,
+        out bool moneyPending)
+    {
+        moneyPending = false;
+        var headers = source.Rows.Where(r => r.IsSystem).ToArray();
+        var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
+        if (!CompleteSnapshot(source,headers,positions)) return null;
+        return RenderPlacement(source,headers,positions,plan,true,out moneyPending);
+    }
+
+    private static EstimateDocument? RenderPlacement(EstimateDocument source,EstimateRow[] headers,EstimateRow[] positions,
+        EstimateDragPlan.PositionsResult plan,bool allowCrossSystem,out bool moneyPending)
+    {
+        moneyPending = false;
+        // Do not infer the destination depth from the old root/component.
+        // Match EstimateReader: root system level 0, subsection level 1,
+        // then positions and their components one/two levels below.
+        if (headers.Any(h => h.Level != (h.ParentSystemId is null ? 0 : 1)))
+            return null;
+        bool changesSystems = false;
+        var byId = positions.ToDictionary(r => (long)r.Id);
+        var assignments = plan.Assignments.ToLookup(r => r.SystemId);
+        var next = new List<EstimateRow>(source.Rows.Count);
+        foreach (var header in headers)
+        {
+            next.Add(header);
+            foreach (var assignment in assignments[header.SystemId])
+            {
+                if (!byId.Remove(assignment.Id,out var row)) return null;
+                if (row.SystemId != header.SystemId)
+                {
+                    if (!allowCrossSystem || source.MoneyFromStages) return null;
+                    changesSystems = true;
+                    row = row with
+                    {
+                        SystemId = header.SystemId,
+                        Level = header.Level + (row.IsSub ? 2 : 1),
+                        ParentSystemId = null
+                    };
+                }
+                next.Add(row);
+            }
+        }
+        if (byId.Count != 0) return null;
+        var result = Renumber(source, next);
+        moneyPending = result is not null && changesSystems;
+        return result;
     }
 
     /// <summary>Reorder a whole system (including its subsections) or move a

@@ -90,7 +90,7 @@ public partial class EstimateView
         var visit = _scopedEstimateVisit;
         var selectionBasis = selection.Select(row => (Id: (long)(row.Source.ParentPositionId ?? row.Id), row.Name)).ToArray();
         roots = roots.ToArray();
-        using var selectionWatch = new ScopedTransferSelectionWatch(EstimateGrid);
+        using var selectionWatch = new ScopedTransferSelectionWatch(EstimateGrid, watchItems: true);
         bool OwnerCurrent() => !selectionWatch.Changed && ownerCurrent();
         _scopedPositionTransferPreparing = true;
         try
@@ -101,14 +101,14 @@ public partial class EstimateView
             {
                 if (!selectionBasis.Select(row => row.Id).ToHashSet().SetEquals(roots))
                     throw new SqlWriteDependencyException("Выделение изменилось. Повторите перенос.");
-                var original = SqlPositionTransferOriginal.FromDisplayed(identity, snapshot);
-                var command = SqlPositionTransferCommand.CreateOwnedSchema32(nonce, original,
-                    Guid.NewGuid(), session, Guid.NewGuid(), roots, target, after);
+                var command = SqlPositionTransferCommand.FromDisplayedPlacement(nonce, identity, snapshot,
+                    Guid.NewGuid(), session, Guid.NewGuid(), roots, target, after, out var model, out var pending);
                 var draft = SqlWriteExecutor.Prepare(command.Intent, command);
-                var model = EstimateMovePreview.TryCreate(snapshot, roots, target, after, allowCrossSystem: true, out var pending);
                 return (draft, model, pending, string.Join(", ", selectionBasis.Select(row => row.Name)));
             });
-            if (!OwnerCurrent() || !CanStartScopedPositionTransfer(selection, allowAreaSummary))
+            // Both captured owners already recheck the same real selection. Keep the
+            // independent transfer-kind/identity guard without walking the grid again.
+            if (!OwnerCurrent() || !ScopedPositionTransferContextReady(snapshot))
             {
                 if (ScopedPositionTransferVisitCurrent(visit))
                     SetStatus("Перенос не отправлен: смета или выделение изменились.", true);

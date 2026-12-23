@@ -80,9 +80,17 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var app=File.ReadAllText(Path.Combine(root.FullName,appPath));
         var alternate=app.IndexOf("captureSignatureLinkedFinancial:true",StringComparison.Ordinal);
         var deletion=app.IndexOf("deletion=captured;",alternate,StringComparison.Ordinal);
-        var fallback=app.IndexOf("signature=ReadSignature(null);",deletion,StringComparison.Ordinal);
-        Assert.True(alternate>=0 && deletion>alternate && fallback>deletion);
+        var refusal=app.IndexOf("catch(SqlWriteDependencyException)",deletion,StringComparison.Ordinal);
+        var fallback=app.IndexOf("deletion=SqlActLifecycleCommand.CaptureLinkedDeletionEvidence",refusal,StringComparison.Ordinal);
+        Assert.True(alternate>=0 && deletion>alternate && refusal>deletion && fallback>refusal);
         Assert.Contains("token,captureDeletion:false,",app[..alternate]);
+        var end=app.IndexOf("if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))",fallback,StringComparison.Ordinal);
+        var capture=app[app.IndexOf("private static ScopedActInputs ReadScopedActInputs",StringComparison.Ordinal)..end];
+        // The same SQL owner, period bounds and legal/native graph already refused. The
+        // deletion-only fallback has different admission flags and must stay independent.
+        Assert.Equal(1,capture.Split("SqlActSignatureCommand.FromProjection(",StringSplitOptions.None).Length-1);
+        Assert.DoesNotContain("signature=",app[refusal..end]);
+        Assert.Contains("a.period_from IS NOT NULL AND a.period_to IS NOT NULL",charge);
         Assert.Contains("if(trimmed==number.Trim(' ')) return false;",signature);
         Assert.Contains("SqlServerKsContractScope.OpeningKey(header.ObjectId,trimmed)",signature);
     }
@@ -102,9 +110,10 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         while(root is not null && !File.Exists(Path.Combine(root.FullName,appPath))) root=root.Parent;
         Assert.NotNull(root);
         var app=File.ReadAllText(Path.Combine(root!.FullName,appPath));
-        Assert.Contains("strict is { SignatureLegalScope:not null, LegalNativeGraph:not null }",app);
-        Assert.Contains("signature=ReadSignature(original)",app);
-        Assert.Contains("!SqlActSignatureCommand.NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,token)",app);
+        Assert.Contains("original is { SignatureLegalScope:not null, LegalNativeGraph:not null }",app);
+        Assert.Contains("signature=original;",app);
+        Assert.Contains("signatureLegal=ReadLinkedSignatureLegal(conn,tx,header,token);",signature);
+        Assert.Contains("SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,signatureLegal,actId,token,signature:true)",signature);
     }
 
     [Fact]

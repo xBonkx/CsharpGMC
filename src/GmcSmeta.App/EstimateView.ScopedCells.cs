@@ -1178,7 +1178,7 @@ public partial class EstimateView
         IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null,
         bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null,
         IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null,
-        List<SqlPurchasePriceOriginal>? pairNative = null)
+        List<SqlPurchasePriceOriginal>? pairNative = null, SqlPlainPositionRead.MaterialRootReview? materialRootReview = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -1237,7 +1237,7 @@ public partial class EstimateView
             // the complete eligible set instead of leaving a tail per chunk.
             var eligible = primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
                 ids.Select(id => ((long)contractId, id)).ToArray(), token,
-                allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields).ToArray()
+                allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields, materialRootReview: materialRootReview).ToArray()
                 : Array.Empty<long>();
             foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
             {

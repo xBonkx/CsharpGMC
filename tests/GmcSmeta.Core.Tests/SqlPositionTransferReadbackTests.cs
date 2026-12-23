@@ -189,6 +189,50 @@ public sealed class SqlPositionTransferReadbackTests
         Assert.Equal(data.Positions.ToArray(), MaterialsProjection.PreviewTransfer(draft, undo.Intent.Changes).Positions.ToArray());
     }
 
+    private sealed class CountedRoots(params long[] ids) : IReadOnlyList<long>
+    {
+        internal int Walks { get; private set; }
+        public int Count => ids.Length;
+        public long this[int index] => ids[index];
+        public IEnumerator<long> GetEnumerator() { Walks++; return ((IEnumerable<long>)ids).GetEnumerator(); }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void TransferOfFamilyIn2500RowsUsesExactlyTheWriterPlacementForTheVisiblePreview()
+    {
+        const int contract=41;
+        var identity=new SqlSectionIdentity(contract,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var positions=Enumerable.Range(0,2500).Select(i=>new Position(100+i,i<2000?10:20,i==1?100:null,5+2*i,false)).ToArray();
+        var doc=Project(contract,positions);
+        var rows=doc.Rows.Select((r,i)=>r with { SortKey=i, Level=r.IsSystem?0:r.IsSub?2:1 }).ToArray();
+        doc=doc with { Rows=rows, PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray(), PrintManualNumbering=true };
+        var nonce=Guid.NewGuid().ToString("N"); var owner=Guid.NewGuid();var op=Guid.NewGuid();var group=Guid.NewGuid();
+        var splitRoots=new CountedRoots(100);
+        var basis=SqlPositionTransferOriginal.FromDisplayed(identity,doc);
+        var old=SqlPositionTransferCommand.CreateOwnedSchema32(nonce,basis,op,owner,group,splitRoots,20,2100);
+        var expected=EstimateMovePreview.TryCreate(doc,splitRoots,20,2100,true,out var oldPending)!;
+        var once=new CountedRoots(100);
+        var command=SqlPositionTransferCommand.FromDisplayedPlacement(nonce,identity,doc,op,owner,group,once,20,2100,
+            out var projected,out var pending);
+        Assert.True(pending && oldPending);
+        Assert.Equal(expected.Rows.ToArray(),projected!.Rows.ToArray());
+        Assert.Same(doc.Totals,projected.Totals);
+        Assert.Equal(20,projected.PositionsInOrder.Single(r=>r.Id==101).SystemId);
+        Assert.Equal(100,projected.PositionsInOrder.Single(r=>r.Id==101).ParentPositionId);
+        Assert.Equal(old.Intent.RequestFingerprint,command.Intent.RequestFingerprint);
+        Assert.True(once.Walks>0);
+        Assert.Equal(once.Walks*2,splitRoots.Walks); // old UI supplied its gesture to two planners
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var inverse=command.CreateInverse(owner,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        var native=inverse.CaptureReadbackValues(basis);
+        Assert.All(inverse.Intent.Changes,c=>Assert.Equal(c.Desired,native[c.Target]));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(owner,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        var missing=doc.NativePositionOrders!.Where(kv=>kv.Key!=101).ToDictionary(kv=>kv.Key,kv=>kv.Value);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlPositionTransferCommand.FromDisplayedPlacement(nonce,identity,
+            doc with {NativePositionOrders=missing},op,owner,group,once,20,2100,out _,out _));
+    }
+
     private sealed record Position(int Id,int Section,int? Parent,int Order,bool? Outside);
 
     private static EstimateDocument Project(int contract,Position[] positions,int targetOrder=1,bool peerEdit=false)

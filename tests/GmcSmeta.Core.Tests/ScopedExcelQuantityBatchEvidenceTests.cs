@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -300,6 +301,53 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Null(Plan([old,twin],[source,source with {Ordinal=2,SourceRow=17},source with {Ordinal=3,SourceRow=18}]).ScopedQuantityMapping(Owner));
         Assert.Null(Plan([old,twin],[source with {StableId=old.Id}]).ScopedQuantityMapping(Owner));
         Assert.Null(Plan([old,twin],[source],objectId:900).ScopedQuantityMapping(Owner));
+    }
+
+    [Fact]
+    public void ExplicitWorkbookPairsLeaveAnExactManualRowAndItsPrivateMetadataOutsideWriteAndUndo()
+    {
+        const string note="Проверено вручную";
+        var first=Existing(45) with {PurchasePrice=null,WorkPrice=null,Note=""};
+        var second=first with {Id=73,SourceRow=17};
+        var manual=Existing(90) with {Number="М-7",Name="Комплект прокладок",Unit="компл",Quantity=3.5m,
+            Price=120.5m,PurchasePrice=null,WorkPrice=null,Note=note,SourceRow=null,IsImported=false,
+            ExtraJson="{\"operator\":\"Вручную\"}"};
+        IReadOnlyList<IReadOnlyList<object?>> cells=[
+            ["№","Наименование","Ед.","Количество","Цена","Всего","Примечание"],
+            [null,"Раздел",null,null,null,null,null],
+            [1,"Труба","м",5,100,500,null],
+            [2,"Труба","м",7,100,700,null],
+            ["М-7","Комплект прокладок","компл",3.5m,120.5m,421.75m,note],
+            [null,"Итого",null,null,null,1621.75m,null]];
+        var block=Assert.Single(ExcelImportParser.ParseWorkbook("повтор.xlsx",[("КП",cells)]).Blocks);
+        var source=ExcelExistingUpdatePlan.Flatten([block]).ToArray();
+        var plan=Plan([first,second,manual],source);
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+        Assert.Null(offer.For(source[2]));
+        Assert.All(offer.Rows,row=>Assert.DoesNotContain(row.Candidates,c=>c.Id==manual.Id));
+        var pairs=offer.Choose(offer.Choose([],1,second.Id),2,first.Id);
+        var mapped=plan.ResolveScopedQuantityMapping(Owner,pairs);
+        var kept=Assert.Single(mapped.Differences,d=>d.Existing?.Id==manual.Id);
+        Assert.Equal(ExcelExistingChangeKind.Unchanged,kept.Kind);
+        Assert.False(kept.CanMap);
+        kept.Apply=true;
+        Assert.False(kept.Apply);
+        Assert.Equal(manual.ExtraJson,kept.Existing!.ExtraJson);
+        Assert.Null(ExcelSourceIdentity.FirstName(kept.Existing.ExtraJson));
+        var native=new[]{Raw(first),Raw(second),Raw(manual)};
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mapped,native,[1,2,3]));
+        var batch=Prepare(mapped,native,[1,2]);
+        Assert.Equal(new[]{(1,73L,5d),(2,45L,7d)},batch.Edits.OrderBy(e=>e.SourceOrdinal)
+            .Select(e=>(e.SourceOrdinal,e.Existing.Id,(double)e.NextQuantity.Value!)));
+        var session=Guid.NewGuid();
+        var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(batch,Guid.NewGuid(),session);
+        Assert.Equal(4,writer.Intent.Changes.Count);
+        Assert.All(writer.Intent.Changes,c=>Assert.True((c.Target.Id==first.Id || c.Target.Id==second.Id) &&
+            (c.Target.Field is "qty" or "extra_json")));
+        var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
+        Assert.Equal(writer.Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)),undo.Intent.Changes);
+        Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
+        Assert.Null(Plan([first,second,manual with {Quantity=4m}],source).ScopedQuantityMapping(Owner));
     }
 
     [Fact]

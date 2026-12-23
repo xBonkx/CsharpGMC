@@ -22,13 +22,30 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
         scope = new(original.Identity.IdentityScopes(exclusiveContract: true));
     }
 
+    // The writer obtains its plan only from the bounded native tree. The preview
+    // consumes those very assignments, never the other way around.
+    internal static SqlPositionTransferCommand FromDisplayedPlacement(string nonce,SqlSectionIdentity identity,
+        EstimateDocument snapshot,Guid operation,Guid session,Guid group,IReadOnlyList<long> ids,long target,long? after,
+        out EstimateDocument? preview,out bool moneyPending)
+    {
+        var original=SqlPositionTransferOriginal.FromDisplayed(identity,snapshot,(ids,target,after),out var plan);
+        var command=FromNativePlan(nonce,original,operation,session,group,plan);
+        preview=EstimateMovePreview.FromTransferAssignments(snapshot,plan,out moneyPending);
+        return command;
+    }
+
     internal static SqlPositionTransferCommand CreateOwnedSchema32(string nonce, SqlPositionTransferOriginal original,
         Guid operation, Guid session, Guid group, IReadOnlyList<long> ids, long target, long? after)
     {
         ArgumentNullException.ThrowIfNull(original);
+        return FromNativePlan(nonce,original,operation,session,group,original.Plan(ids,target,after));
+    }
+
+    private static SqlPositionTransferCommand FromNativePlan(string nonce,SqlPositionTransferOriginal original,
+        Guid operation,Guid session,Guid group,EstimateDragPlan.PositionsResult plan)
+    {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new SqlWriteDependencyException("Exact owned transfer and atomic group required.");
-        var plan = original.Plan(ids, target, after);
         var next = plan.Assignments.ToDictionary(e => e.Id);
         if (!original.Rows.Any(e => e.SystemId != next[e.Id].SystemId))
             throw new SqlWriteDependencyException("Use the existing same-system order command.");

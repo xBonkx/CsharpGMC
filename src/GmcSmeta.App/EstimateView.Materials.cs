@@ -1123,8 +1123,10 @@ public partial class EstimateView
         foreach (var p in data.Positions)
             if (p.ParentId is null && !p.Work && !p.IsAreaSummary && parents.Contains(p.Id)) roots[p.Id] = p;
         var materialParentIds = roots.Keys;
+        var rootReview = new SqlPlainPositionRead.MaterialRootReview(tx, contract, cursor);
         var cells = ReadScopedCellsForIds(conn, tx, nonce, contract,
-            data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id),
+            data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary)
+                .Select(p => rootReview.Observe(p, roots.ContainsKey(p.Id))),
             data.Locked ? SqlPositionFeedFields.PurchasePrice :
                 SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
             token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch,
@@ -1132,7 +1134,7 @@ public partial class EstimateView
                 .Select(p => p.Id).Concat(materialParentIds),
             componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id),
-            materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null);
+            materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null, materialRootReview: rootReview);
         planLeaf = !cursor.IsPartial && !data.Locked && cells is not null && roots.Count > 0
             ? SqlServerCostSummary.FindMaterialPlanLeaf(data, roots, parents, cells.Numbers, contract, cursor.ProtocolEpoch, token) : null;
         return cells;

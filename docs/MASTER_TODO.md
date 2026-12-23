@@ -24,7 +24,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S-01 · Exact price input и интерактивные сценарии — [№A1108–A1111](S1_ACCEPT_A1000.md#s01-accept-a1108). Release 0 ошибок, 52/54 xUnit (2 прежних source checks), WPF 3/3 (exact native entry). Row amounts 17.1 и mixed Итоги→КП ещё требуют общего proof; 8622 actual DEMO target pending. №01–17 открыты. S-1 остаётся IN PROGRESS.
+S-01 · Общий native план переноса и точечные чтения — [№A1112–A1116](S1_ACCEPT_A1000.md#s01-accept-a1112). Материалы 2500 nonplain roots 10→0 eligibility chunks, cross-section transfer 3→1 план, КС refusal 2→1 и viewport restore один pass. Excel manual row regression. Windows Release 0 ошибок, xUnit 115/115, WPF 4/4. №17.1 row amounts и mixed Итоги→КП ещё требуют общего proof; 8622 actual DEMO target pending, №01–17 открыты; live WPF/maintenance/release отдельно.
 
 S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
 

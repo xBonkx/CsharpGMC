@@ -266,8 +266,58 @@ internal static class GridSelectionScopeChecks
         Require(!GridSelectionScope.SelectSingleRow(grid, b) &&
             ReferenceEquals(grid.ItemsSource, replacementDuringRetarget) && ReferenceEquals(grid.SelectedItem, c),
             "A grid rebound during row retargeting must keep its own selection.");
+        CheckLargeViewport(grid, first);
         host.Close();
         Console.WriteLine("Grid selection scope checks passed (no SQL).");
+    }
+
+    private sealed class CountedView(System.Collections.IList rows) : ListCollectionView(rows)
+    {
+        internal int Passes;
+        protected override System.Collections.IEnumerator GetEnumerator()
+        {
+            Passes++;
+            return base.GetEnumerator();
+        }
+    }
+
+    private static void CheckLargeViewport(DataGrid grid, DataGridColumn column)
+    {
+        grid.SelectionUnit = DataGridSelectionUnit.Cell;
+        var rows = Enumerable.Range(1, 2601).Select(i => new Row($"R{i}")).ToArray();
+        var view = new CountedView(rows);
+        grid.ItemsSource = view;
+        var targets = rows.TakeLast(48).Select(row => (row.Name, column)).ToArray();
+        var anchor = rows[^1];
+        Row? Restore() => GridSelectionScope.RestoreKeyedCellsAndCurrent(grid, targets,
+            (Row row) => row.Name, (anchor.Name, column), currentFirst: true);
+        Require(ReferenceEquals(Restore(), anchor), "A late viewport anchor must be restored.");
+        int before = view.Passes;
+        Require(ReferenceEquals(Restore(), anchor) && view.Passes - before == 1 &&
+            grid.SelectedCells.Count == targets.Length && grid.SelectedCells.All(cell =>
+                rows.TakeLast(48).Any(row => ReferenceEquals(cell.Item, row))) &&
+            ReferenceEquals(grid.CurrentCell.Item, anchor),
+            "48 selected rows of 2601 must be resolved from the current view in one pass.");
+
+        // CurrentCellChanged may synchronously install an equal-looking row from
+        // another visit. Never select any of the retired 48 cells after that.
+        grid.CurrentCell = new DataGridCellInfo(rows[0], column);
+        var replacement = new[] { new Row(anchor.Name) };
+        bool moved = false;
+        void Rebind(object? _, EventArgs __)
+        {
+            grid.CurrentCellChanged -= Rebind;
+            moved = true;
+            grid.ItemsSource = replacement;
+            var cell = new DataGridCellInfo(replacement[0], column);
+            if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+        }
+        grid.CurrentCellChanged += Rebind;
+        var abandoned = Restore();
+        grid.CurrentCellChanged -= Rebind;
+        Require(moved && abandoned is null && ReferenceEquals(grid.ItemsSource, replacement) &&
+            grid.SelectedCells.Count == 1 && ReferenceEquals(grid.SelectedCells[0].Item, replacement[0]),
+            "A rebound viewport must keep the new exact selection.");
     }
 
     private sealed record Row(string Name);

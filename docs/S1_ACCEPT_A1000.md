@@ -495,3 +495,25 @@ Windows-проверка общего пакета A1104–A1107 на изоли
 - [ ] **№A1111 КС-2: исторический тариф физически равен текущему (№14) - CODE READY, live two-client acceptance NOT RUN.** Ordinary private existing row, физические price/work bits совпали с актуальным тарифом КП. ReadRows обнуляет view override только после exact SqlWriteValue.Equals; common own receipt proof сверяет raw native value вместо display-null. Повторный packet/3 SELECT→0; отсутствие физической строки, 1 ULP, иной owner/peer/linked/allocated fallback. Direct/own Undo; SQL and permissions unchanged.
 
 Windows-проверка общего пакета A1108–A1111 на изолированной копии main `018bdc1e655deee4586cc330050fc4de09de03fc`: Release 0 ошибок/486 предупреждений (20.01 s); xUnit 52/54 PASS (209 ms, 0 skipped); два source assertions `EstimateDocumentActionsSourceTests.ScopedContractDiscountUsesOneOwnedSnapshotFifoAndReadback` (:350) и `.DocumentActionsDoNotDuplicateRefreshOrContractCardTools` (:204) проверяют unchanged base файлы MainWindow.xaml.cs/EstimateView.xaml.cs, новый diff test в другом методе. WPF 3/3 без БД: MaterialsGrid и SummaryGrid exact native price, unchanged Enter, retired owner, deliberate precision change and own inverse; прежние FIFO и KS 2500 PASS. Нет отдельного существующего KP drag WPF switch; 2500-row drag proof проверен адресным xUnit, не выдаём за live WPF move acceptance. +139/−30 source lines без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты. Сквозная смена row amounts 17.1 ещё требует общего raw frame до first displayReady и same proof A/B через ACK/Undo.
+
+<a id="s01-accept-a1112"></a>
+
+- [ ] **№A1112 Excel 1:1: ручная строка вне записи (№03/R45) - REGRESSION ONLY, existing CODE READY.** Parser и explicit mappings 1→73, 2→45; только qty/extra_json выбранных импортированных строк. Независимая точная manual 90 с пользовательскими ценой, примечанием и JSON отсутствует в mapping, native write и own Undo/Redo. Изменение manual qty в сравнении блокирует путь; код +0.
+
+<a id="s01-accept-a1113"></a>
+
+- [ ] **№A1113 Материалы: отрицательное native evidence в общем Snapshot (№17.2) - CODE READY, live two-client acceptance NOT RUN.** Observed parent_id / physical pr.id>0 исключают только очевидно невалидные plain roots из ReviewSchema32NoteTargets. При 2500 таких roots 10→0 keyed eligibility chunks; неизвестное/чужой owner/другая tx/partial cursor сохраняют прежний запрос, order и complete budget. Fixture/manifest/ID validation до фильтра, note/component/native originals и CAS/receipt/Undo отдельно.
+
+<a id="s01-accept-a1114"></a>
+
+- [ ] **№A1114 Межсекционный перенос: один native план для команды и display (№15/11) - CODE READY, live two-client acceptance NOT RUN.** Bounded native original строит PlacePositions один раз вместо пробного graph + writer + display (3→1); общая projection проверяет exact membership/ownership и показывает то же placement до SQL. Frozen owner/cursors/selection reset + fresh CAS/receipt/Undo сохранены (2→1 selection check). Тест 2500 строк: прежний и новый fingerprint/порядок/child-parent, отказ missing native member/unknown receipt. Суммы помечены pending до сверки.
+
+<a id="s01-accept-a1115"></a>
+
+- [ ] **№A1115 КС-2: без повторной отказавшей signature-проверки (№13/14) - CODE READY, live two-client acceptance NOT RUN.** FromProjection с полным legal/native scope вызывается единожды. При SqlWriteDependencyException нет повторного идентичного чтения в том же Snapshot (2→1). Separate CaptureLinkedDeletionEvidence по другим флагам сохранён; нет новых допусков подписи/удаления. Source regression, не live SQL trace.
+
+<a id="s01-accept-a1116"></a>
+
+- [ ] **№A1116 Возврат на КС: общий keyed viewport restore (№13) - CODE READY, live two-client acceptance NOT RUN.** RestoreKeyedCellsAndCurrent из собственной grid.Items не повторяет проверку принадлежности найденных row references. Один CellRestoreFence по source/items/columns/current; внешний IEnumerable прежний guarded path. Адресная WPF 48 выбранных хвостовых строк из 2601 и synchronous replacement ItemsSource.
+
+Windows-проверка общего пакета A1112–A1116 на exact base `5c3af49f16aff5aca949a93ade8906b100922c5b`: Release 20.71 с, 486 предупреждений/0 ошибок; после уточнения устаревших source assertions (captured owner/worker/receipt preserved) и detached search fixture (положительный case mounted, отрицательный late command retained), инкрементальные test-only сборки. Адресные xUnit 115/115 PASS, 321 ms, 0 skipped; WPF 4/4: grid-unification (48/2601, exact selection/rebind и shared clear), KS opening, Materials Enter, KS Enter. Код +141/−66 без тестов/docs, git diff --check PASS. Без БД в этом проходе. Mixed PNR→qty ещё закрыт: OpeningClientInputs не отдаёт ClientBasis, ReadNextCore повторяет WPF window, native B+formula не входит в financial root readback; existing SqlOwnedFinancialCells читает оригиналы отдельно. Нужна единая полная связка, не открыт частичный допуск. №17.1 native row amount всё ещё открыта; рабочая БД, версия и релиз не изменены.

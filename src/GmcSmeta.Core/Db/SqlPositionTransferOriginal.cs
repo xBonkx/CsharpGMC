@@ -30,6 +30,11 @@ internal sealed class SqlPositionTransferOriginal
 
     private SqlPositionTransferOriginal(SqlSectionIdentity identity,
         IEnumerable<SqlSectionOrderOriginal.Entry> sections, IEnumerable<Row> rows)
+        : this(identity,sections,rows,null,out _) { }
+
+    private SqlPositionTransferOriginal(SqlSectionIdentity identity,
+        IEnumerable<SqlSectionOrderOriginal.Entry> sections, IEnumerable<Row> rows,
+        (IReadOnlyList<long> Ids,long Target,long? After)? placement,out EstimateDragPlan.PositionsResult plan)
     {
         Identity = identity;
         // Keep the first excess entry as a rejection witness, never truncate
@@ -41,15 +46,23 @@ internal sealed class SqlPositionTransferOriginal
             Rows.Count is < 1 or > EstimateDragPlan.MaxPositions || Rows.Select(e => e.Id).Distinct().Count() != Rows.Count)
             throw new SqlWriteDependencyException("Exact supported document transfer snapshot required.");
         // The shared planner validates system membership and complete root/component topology.
-        var root = Rows.First(e => e.ParentId is null);
-        _ = Plan([root.Id], root.SystemId, null);
+        if (placement is { } requested) plan = Plan(requested.Ids, requested.Target, requested.After);
+        else
+        {
+            var root = Rows.First(e => e.ParentId is null);
+            plan = Plan([root.Id], root.SystemId, null);
+        }
     }
 
     internal EstimateDragPlan.PositionsResult Plan(IReadOnlyList<long> ids, long target, long? after) =>
         EstimateDragPlan.PlacePositions(Rows.Select(e => new EstimateDragPlan.Position(e.Id, e.SystemId, e.ParentId, e.Order)).ToArray(),
             Sections.Select(e => new EstimateDragPlan.Section(e.Id, e.ParentId, e.Order, "")).ToArray(), ids, target, after);
 
-    internal static SqlPositionTransferOriginal FromDisplayed(SqlSectionIdentity identity, EstimateDocument document)
+    internal static SqlPositionTransferOriginal FromDisplayed(SqlSectionIdentity identity, EstimateDocument document) =>
+        FromDisplayed(identity, document, null, out _);
+
+    internal static SqlPositionTransferOriginal FromDisplayed(SqlSectionIdentity identity, EstimateDocument document,
+        (IReadOnlyList<long> Ids,long Target,long? After)? placement, out EstimateDragPlan.PositionsResult plan)
     {
         var sections = SqlSectionOrderOriginal.FromDisplayed(identity, document);
         if (document.NativePositionOrders is not { } native || native.Count is < 1 or > EstimateDragPlan.MaxPositions ||
@@ -58,7 +71,7 @@ internal sealed class SqlPositionTransferOriginal
             throw new SqlWriteDependencyException("Complete displayed native position membership required.");
         var result = new SqlPositionTransferOriginal(identity, sections.Entries, native.Select(p =>
             p.Value.Order is int order ? new Row(p.Key, p.Value.SystemId, p.Value.ParentId, order, p.Value.StageSource, p.Value.Outside)
-                : throw new SqlWriteDependencyException("Native position order is missing.")));
+                : throw new SqlWriteDependencyException("Native position order is missing.")), placement, out plan);
         var displayed = document.Rows.Where(e => !e.IsSystem).Take(EstimateDragPlan.MaxPositions + 1).ToArray();
         if (displayed.Length != result.Rows.Count) throw new SqlWriteDependencyException("Displayed membership is incomplete.");
         var byId = result.Rows.ToDictionary(e => e.Id);

@@ -375,12 +375,32 @@ internal static class SqlPlainPositionRead
             SqlServerDatabase.BasisRule(reader.IsDBNull(rulesOrdinal) ? null : reader.GetString(rulesOrdinal)));
     }
 
+    // Negative evidence only, from the Materials rows decoded inside this call's Snapshot.
+    // A missing child or missing/unknown procurement identity never proves eligibility.
+    internal sealed class MaterialRootReview(System.Data.Common.DbTransaction source, long owner, SqlWriteFeedCursor cursor)
+    {
+        private HashSet<long>? excluded;
+
+        internal long Observe(CostMaterialsPosition row, bool hasChild)
+        {
+            if (row.ParentId is null && row.Id > 0 && (hasChild || row.NativeProcurementId is > 0))
+                (excluded ??= []).Add(row.Id);
+            return row.Id;
+        }
+
+        internal IReadOnlyList<(long ContractId, long PositionId)> Remaining(System.Data.Common.DbConnection conn,
+            System.Data.Common.DbTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets) =>
+            !cursor.IsPartial && ReferenceEquals(source, tx) && ReferenceEquals(tx.Connection, conn) &&
+            tx.IsolationLevel == IsolationLevel.Snapshot && excluded is { Count: > 0 } ids
+                ? targets.Where(t => t.ContractId != owner || !ids.Contains(t.PositionId)).ToArray() : targets;
+    }
+
     // Review-only query: never returns writable baseline objects or uses
     // a synthetic protocol epoch. Schema32 introduces agreement ownership.
     // Keep linked/mapped contracts outside the first narrow note candidate.
     internal static IReadOnlyList<long> ReviewSchema32NoteTargets(SqlConnection conn, SqlTransaction tx, string nonce,
         IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
-        bool allowSignedPurchase = false)
+        bool allowSignedPurchase = false, MaterialRootReview? materialRootReview = null)
     {
         if (targets.Count is < 1 or > GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions ||
             targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
@@ -391,6 +411,8 @@ internal static class SqlPlainPositionRead
         if (targets.Count > SqlNoteWriteBaseline.MaxRefreshPositions && tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Large eligibility review requires one Snapshot.");
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+        // Check the budget, all IDs and fixture provenance before omitting any keyed SELECT.
+        targets = materialRootReview?.Remaining(conn, tx, targets) ?? targets;
         var eligible = new List<long>();
         foreach (var chunk in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {

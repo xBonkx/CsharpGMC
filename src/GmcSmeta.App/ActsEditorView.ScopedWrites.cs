@@ -276,22 +276,6 @@ public partial class ActsEditorView
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
         SqlActSignatureCommand.Original? signature=null,deletion=null;
         string? deletionUnavailable=null;
-        SqlActSignatureCommand.Original? ReadSignature(SqlActSignatureCommand.Original? strict)
-        {
-            try
-            {
-                // Only this call's same-document Snapshot original is passed here. When it
-                // already carries both legal witnesses, do not read and hash them all again.
-                if(strict is { SignatureLegalScope:not null, LegalNativeGraph:not null } ||
-                    strict is not null && !SqlActSignatureCommand.NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,token))
-                    return strict;
-                return SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
-                    acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false,
-                    captureSignatureLinkedFinancial:true);
-            }
-            catch(Exception ex) when(ex is InvalidOperationException or System.IO.InvalidDataException or FormatException or OverflowException or System.Text.Json.JsonException)
-            { return null; }
-        }
         if(enabled.Contains(SqlActSignatureCommand.FixtureKind) ||
             !details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
             try
@@ -299,9 +283,10 @@ public partial class ActsEditorView
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
                     acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false,captureSignatureLinkedFinancial:true);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind) &&
+                    original is { SignatureLegalScope:not null, LegalNativeGraph:not null } &&
                     (!original.RequiresEditableSpecialDraft ||
                         enabled.Contains(SqlActAdjustmentCommand.FixtureKind)))
-                    signature=ReadSignature(original);
+                    signature=original;
                 if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
                     try
                     {
@@ -315,7 +300,8 @@ public partial class ActsEditorView
             }
             catch(SqlWriteDependencyException)
             {
-                if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=ReadSignature(null);
+                // The exact signature projection already refused this Snapshot. Do not retry
+                // the same reader or treat the separate deletion projection as permission to sign.
                 if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
                     try
                     {

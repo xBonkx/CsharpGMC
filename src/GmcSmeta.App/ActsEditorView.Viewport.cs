@@ -177,9 +177,8 @@ public partial class ActsEditorView
         // Composite section/position IDs must remain separate even when equal
         // numerically. Share the guarded restoration used by other tables.
         GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,
-            ActGrid.Items.OfType<KsRowVm>().Where(item => ViewRowKey(item).HasValue),
             saved.Selected.Select(cell => (cell.Row, cell.Column)).ToArray(),
-            item => ViewRowKey(item)!.Value,
+            (KsRowVm row) => ViewRowKey(row) ?? default, // captured keys always have a positive ID
             saved.Current is { } active ? (active.Row, active.Column) : null,
             currentFirst: true, isCurrent: IsCurrent);
 

@@ -14,15 +14,14 @@ public sealed class SqlPositionTransferPreservationSourceTests
         var end = run >= 0 ? route.IndexOf("});", run, StringComparison.Ordinal) : -1;
         Assert.True(capture >= 0 && freeze > capture && run > freeze && end > run);
         var worker = route[run..end];
-        Assert.Contains("SqlPositionTransferOriginal.FromDisplayed(identity, snapshot)", worker);
-        Assert.Contains("SqlPositionTransferCommand.CreateOwnedSchema32(nonce, original", worker);
+        Assert.Contains("SqlPositionTransferCommand.FromDisplayedPlacement(nonce, identity, snapshot", worker);
+        Assert.DoesNotContain("EstimateMovePreview.TryCreate", worker);
         Assert.Contains("SqlWriteExecutor.Prepare(command.Intent, command)", worker);
-        Assert.Contains("EstimateMovePreview.TryCreate(snapshot, roots, target, after", worker);
         Assert.DoesNotContain("_scoped", worker);
         Assert.DoesNotContain("EstimateGrid", worker);
         Assert.DoesNotContain("row.Source", worker);
         var afterWorker = route[end..];
-        var guard = afterWorker.IndexOf("if (!OwnerCurrent() || !CanStartScopedPositionTransfer", StringComparison.Ordinal);
+        var guard = afterWorker.IndexOf("if (!OwnerCurrent() || !ScopedPositionTransferContextReady(snapshot)", StringComparison.Ordinal);
         var preview = afterWorker.IndexOf("ScopedMoveDisplay(snapshot, preview, moneyPending, target)", StringComparison.Ordinal);
         var submit = afterWorker.IndexOf("await SubmitScopedEstimateAsync(prepared,", StringComparison.Ordinal);
         Assert.True(guard >= 0 && preview > guard && submit > preview);
@@ -74,7 +73,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("connection == _sqlConnectionString && identity == _scopedStructureIdentity", source);
         Assert.Contains("ReferenceEquals(snapshot, _estimate) && CommandSelectionCurrent(selection, allowAreaSummary)", source);
         var prepared = source.IndexOf("var draft = SqlWriteExecutor.Prepare(command.Intent, command);", StringComparison.Ordinal);
-        var finalGuard = source.IndexOf("if (!OwnerCurrent() || !CanStartScopedPositionTransfer(selection, allowAreaSummary))", prepared, StringComparison.Ordinal);
+        var finalGuard = source.IndexOf("if (!OwnerCurrent() || !ScopedPositionTransferContextReady(snapshot))", prepared, StringComparison.Ordinal);
         var fifo = source.IndexOf("await SubmitScopedEstimateAsync(prepared,", finalGuard, StringComparison.Ordinal);
         Assert.True(prepared >= 0 && finalGuard > prepared && fifo > finalGuard);
         Assert.Contains("recoveryPositions: roots", source[fifo..]);
@@ -121,7 +120,9 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("ownerBeforeAdmission: OwnerCurrent", transfer);
         var submit = shared[shared.IndexOf("private async Task SubmitScopedEstimateAsync(", StringComparison.Ordinal)..];
         var callbacks = submit.IndexOf("SyncTotalsEditAvailability();", StringComparison.Ordinal);
-        var dispatch = submit.IndexOf("DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted)", StringComparison.Ordinal);
+        // A later argument handles optional admission notification; the transfer still
+        // forwards this exact owner guard and display callback in their original slots.
+        var dispatch = submit.IndexOf("await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted,", StringComparison.Ordinal);
         Assert.True(callbacks >= 0 && dispatch > callbacks);
         var boundary = submit[submit.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringComparison.Ordinal)..];
         var guard = boundary.IndexOf("ownerBeforeAdmission?.Invoke() == false", StringComparison.Ordinal);
