@@ -116,10 +116,10 @@ public sealed class ProcurementOrderDialog : Window
         _supplier = new ComboBox { IsEditable = true, IsTextSearchEnabled = true };
         if (readSupplierPage is null)
         {
-            foreach (var name in supplierNames.Where(x => !string.IsNullOrWhiteSpace(x))
-                         .Distinct(StringComparer.OrdinalIgnoreCase)
-                         .Order(StringComparer.CurrentCultureIgnoreCase))
-                _supplier.Items.Add(name);
+            var suppliers = supplierNames.Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
+            _supplier.ItemsSource = suppliers;
             _supplier.Text = current?.Supplier ?? "";
             Place(form, "Поставщик", _supplier, 1);
         }

@@ -18,7 +18,21 @@ internal static class GridEditingChecks
         GridEditInteraction.Install();
         RunSupplierCompletion();
         RunSupplierPromptAndLateNames();
+        RunProcurementOrderSupplierList();
         Console.WriteLine("PASS supplier completion checks");
+    }
+
+    private static void RunProcurementOrderSupplierList()
+    {
+        var row = new ProcurementPreviewRow { PositionId = 1, Name = "Позиция", Unit = "шт", Qty = "1", Supplier = "Бета" };
+        var dialog = new ProcurementOrderDialog(new[] { row }, new[] { " Бета ", "Альфа", "альфа", "", "Beta" });
+        var box = (ComboBox)typeof(ProcurementOrderDialog)
+            .GetField("_supplier", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(dialog)!;
+        var items = box.Items.Cast<string>().ToArray();
+        Require(box.ItemsSource is string[] && items.Length == 3 &&
+            items.Contains(" Бета ") && items.Contains("Альфа") && items.Contains("Beta") &&
+            box.Text == "Бета", "Order dialog assigns distinct sorted suppliers as one ItemsSource and keeps text");
     }
 
     internal static void Run()

@@ -47,6 +47,15 @@ public sealed class SupplierHintBackgroundSourceTests
     }
 
     [Fact]
+    public void OrderDialogAssignsSupplierItemsOnce()
+    {
+        var dialog = Source("GmcSmeta.App/ProcurementOrderDialog.cs");
+        Assert.Contains("_supplier.ItemsSource = suppliers;", dialog);
+        Assert.DoesNotContain("_supplier.Items.Add", dialog);
+        Assert.Contains("var suppliers = supplierNames.Where(x => !string.IsNullOrWhiteSpace(x))", dialog);
+    }
+
+    [Fact]
     public void DeferredCompletionMergesBackgroundDocumentAndSharedDirectory()
     {
         var completion = Source("GmcSmeta.App/SupplierCompletion.cs");
