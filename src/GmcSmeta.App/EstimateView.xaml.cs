@@ -1647,7 +1647,12 @@ public partial class EstimateView : UserControl
                     _scopedSystemCreateOriginal = loaded.SystemCreateOriginal;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
-                    _scopedEstimateFinancial = loaded.Financial;
+                    // A private Summary identity can include a numbered stage parent outside
+                    // the regular estimate-cell admission. Keep it confined to readback.
+                    _scopedEstimateFinancial = loaded.Financial is { Original.SummaryLink: not null } proof
+                        ? proof.Original.Identity.StageOf.HasValue && proof.Original.SummaryLink.ParentAnnex is { Length: > 0 }
+                            ? null : proof with { Original = proof.Original with { SummaryLink = null } }
+                        : loaded.Financial;
                     _scopedEstimateIdentity = loaded.IdentityCells;
                     _scopedIdentityCursor = loaded.ScopedCursor;
                     ResetScopedQueue();

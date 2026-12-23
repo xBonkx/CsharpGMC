@@ -36,18 +36,18 @@ public partial class EstimateView
         if (cleared.Count == 0) return null;
         // FinalizeRows marks missing cost from unrounded retail, not the displayed rounded sum.
         var marks = data.Rows.Where(r => cleared.Contains(r.Id) && r.ProcurementIdentityKnown &&
-                !r.Fact && r.FactPrice is null && !r.Kids)
+                !r.Fact && r.FactPrice is null && (!r.Kids || money.TryGetValue(r.Id, out var updated) && !updated.Kids))
             .ToDictionary(r => r.Id, r => r.Qty != 0m && r.UPrice != 0m);
         var labels = new Dictionary<SummaryRow, SummaryMoneyDisplay.UnitCell>(ReferenceEqualityComparer.Instance);
         foreach (var row in candidates)
-            if (PreparedSummaryPlanClearLabel(row, marks) is { } label) labels[row] = label;
+            if (PreparedSummaryPlanClearLabel(row, marks, allowClearedChildren: true) is { } label) labels[row] = label;
         return BeginSummaryDisplay(labels.Keys.ToArray(), row =>
             row.BeginSalePricePreview(labels[row].Text, "m_ucost", marked: labels[row].Marked, money: SummaryMoneyForDisplay(row, money)), current);
     }
 
-    internal static SummaryMoneyDisplay.UnitCell? PreparedSummaryPlanClearLabel(SummaryRow row, IReadOnlyDictionary<long, bool> marks)
+    internal static SummaryMoneyDisplay.UnitCell? PreparedSummaryPlanClearLabel(SummaryRow row, IReadOnlyDictionary<long, bool> marks, bool allowClearedChildren = false)
     {
-        if (row.IsTransport || row.IsFact || row.HasKids || row.Kind is not ("pos" or "system") ||
+        if (row.IsTransport || row.IsFact || row.HasKids && !allowClearedChildren || row.Kind is not ("pos" or "system") ||
             row.MemberIds.Length == 0 || row.Kind == "pos" && row.MemberIds is [var sole] && row.PositionId != sole ||
             !row.MemberIds.All(marks.ContainsKey)) return null;
         return SummaryMoneyDisplay.Unit(null, false, false, forceMissing: row.Kind == "pos" && row.MemberIds.Any(id => marks[id]));
@@ -91,13 +91,13 @@ public partial class EstimateView
 
     private bool IsScopedSummaryLinkedPlanSystemHeading(SummaryRow row) =>
         _summaryMode == "kp" &&
-        _doc is { IsStage: false, StageRest: false, IsKpArchived: false } &&
-        _estimate is { Locked: false, MoneyFromStages: false } &&
+        _doc is { StageRest: false, IsKpArchived: false } &&
+        _estimate is { Locked: false } &&
         row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null } &&
-        (_doc.Kind == "main" && FinancialBasisCurrent(_scopedSummaryNumberedPlan, _scopedSummaryCursor) ||
-         _doc.Kind == "dop" &&
-            _scopedSummaryFinancial is { LegalAddendumSummaryPlanProven: true } addendum &&
-            FinancialBasisCurrent(addendum, _scopedSummaryCursor));
+        FinancialBasisCurrent(_scopedSummaryNumberedPlan, _scopedSummaryCursor) &&
+        (_doc.IsStage || _estimate.MoneyFromStages || _doc.Kind == "dop" ||
+            _scopedSummaryNumberedPlan!.Original.IsNumberedMain ||
+            _doc.Kind == "main" && !ScopedSummaryLegalMainPrice);
 
     internal static SqlFinancialGraphCommand.SummaryPlanClearTarget[]? LinkedSummaryPlanMembers(
         SqlFinancialGraphOriginal original, long system, IReadOnlyList<CostSummaryRow> rows,
@@ -205,18 +205,19 @@ public partial class EstimateView
         var sameGroup = IsScopedSummarySamePriceGroup(hit, allowMain: true);
         var linkedSystem = IsScopedSummaryLinkedPlanSystemHeading(hit);
         var groupedPlan = legalMainSystem || kpSystem || sameGroup || linkedSystem;
-        if ((!groupedPlan && (_summaryMode != "kp" || hit.Kind != "pos")) ||
-            (groupedPlan && (selection.Length != 1 ||
-                hit.MemberIds.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)) ||
-            _doc is not { Kind: "kp" or "main" or "dop", IsStage: false, StageRest: false, IsKpArchived: false } document ||
+        var linkedGroup = _summaryMode is "same" or "sup" && hit.MemberIds.Length > 0 &&
+            hit.Kind is "pos" or "system" && !hit.IsTransport && FinancialBasisCurrent(_scopedSummaryNumberedPlan, _scopedSummaryCursor);
+        if ((!groupedPlan && !linkedGroup && (_summaryMode != "kp" || hit.Kind != "pos")) ||
+            (groupedPlan && (selection.Length != 1 || hit.MemberIds.Length < 1)) ||
+            _doc is not { Kind: "kp" or "main" or "dop", StageRest: false, IsKpArchived: false } document ||
             _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             _summaryFeedObserved is not { IsPartial: false } observed ||
             _costSummaryData is not { } data ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             Window.GetWindow(this) is not { } window ||
-            selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            !selection.Any(row => ReferenceEquals(row, hit)) || hit.SystemId <= 0) return;
+            selection.Length < 1 ||
+            !selection.Any(row => ReferenceEquals(row, hit)) || !linkedGroup && hit.SystemId <= 0) return;
 
         var system = hit.SystemId;
         var acrossSystems = selection.Any(row => row.SystemId != system);
@@ -230,7 +231,21 @@ public partial class EstimateView
         const string purchase = "Очистить закупочную цену материала";
         var main = document.Kind == "main";
         var addendum = document.Kind == "dop";
-        var numbered = main && FinancialBasisCurrent(_scopedSummaryNumberedPlan, cursor) ? _scopedSummaryNumberedPlan : null;
+        var planBasis = FinancialBasisCurrent(_scopedSummaryNumberedPlan, cursor) ? _scopedSummaryNumberedPlan : null;
+        var numbered = main && planBasis?.Original.IsNumberedMain == true ? planBasis : null;
+        var large = selection.Length > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            hit.MemberIds.Length > SqlPurchasePriceKeyCommand.MaxOwnedPositions;
+        var extendedOnly = document.IsStage || estimate.MoneyFromStages || linkedGroup && !sameGroup || large ||
+            linkedSystem && document.Kind == "kp";
+        var familyClear = planBasis is not null && (extendedOnly ||
+            addendum && _scopedSummaryFinancial?.LegalAddendumSummaryPlanProven != true ||
+            main && numbered is null && _scopedSummaryFinancial?.LegalMainSummaryPriceProven != true ||
+            acrossSystems && (main || addendum) || data.Rows.Count > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            data.PlanComponents.Count > 0 && (groupedPlan || selection.Length > 1 || hit.HasKids ||
+                data.PlanComponents.Any(c => c.Parent == hit.PositionId)));
+        if (familyClear) AddFamilyClear(planBasis!);
+        if (extendedOnly || familyClear && (groupedPlan || addendum || numbered is not null) ||
+            main && numbered is null && !ScopedSummaryLegalMainPrice) return;
         var linkedSelection = (addendum || numbered is not null) && !groupedPlan && selection.Length > 1 &&
             !acrossSystems && !estimate.MoneyFromStages;
         if (addendum || numbered is not null)
@@ -253,7 +268,7 @@ public partial class EstimateView
         }
         else if (selection.Length > 1)
         {
-            if (!Add("purchase_price", purchase, purchase)) AddFinancialPlanClear(purchase);
+            if (!familyClear && !Add("purchase_price", purchase, purchase)) AddFinancialPlanClear(purchase);
             const string sale = "Очистить цену материала для клиента";
             if (!Add("price", sale, sale)) AddFinancialSaleClear(sale);
         }
@@ -383,8 +398,41 @@ public partial class EstimateView
             return true;
         }
 
+        void AddFamilyClear(ScopedFinancialBasis basis)
+        {
+            if (selection.Any(r => r.IsTransport || r.IsFact || r.MemberIds.Length == 0 ||
+                r.Kind is not ("pos" or "system"))) return;
+            var frozen = selection.Select(r => r.MemberIds.ToArray()).ToArray();
+            var roots = frozen.SelectMany(ids => ids).ToArray();
+            var chosen = roots.ToHashSet();
+            if (chosen.Count != roots.Length) return;
+            var components = data.PlanComponents.Where(c => chosen.Contains(c.Parent)).ToArray();
+            var visible = data.Rows.Where(r => chosen.Contains(r.Id)).ToArray();
+            if (visible.Length != roots.Length || visible.Any(r => !r.ProcurementIdentityKnown || r.Fact || r.FactPrice.HasValue) ||
+                components.Any(c => c.Fact) || linkedSystem && visible.Any(r => r.SystemId != system)) return;
+            if (components.Length == 0 && selection.Length == 1 && !groupedPlan && !linkedGroup &&
+                SummaryCellAllowed(hit, "m_ucost") && !string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost"))) return;
+            var description = components.Length == 0 ? purchase :
+                $"{purchase} вместе с комплектующими ({components.Length})";
+            var item = new MenuItem { Header = $"{description} ({roots.Length})" };
+            long? complete = (linkedSystem || legalMainSystem || kpSystem) && ScopedSummaryUnfiltered ? system : null;
+            bool Current() => ReferenceEquals(basis, _scopedSummaryNumberedPlan) &&
+                ReferenceEquals(data, _costSummaryData) && FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
+                !selection.Where((r, i) => r.IsFact || !frozen[i].AsSpan().SequenceEqual(r.MemberIds)).Any();
+            SqlWritePreparedCommand Prepare()
+            {
+                var command = SqlFinancialGraphCommand.CreateSummaryFamilyClear(basis.Original, data, roots, complete,
+                    Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+            item.Click += async (_, _) => await ClearAsync(roots, "purchase_price", purchase, description,
+                Prepare, Current, clearFamilies: true);
+            menu.Items.Add(item);
+        }
+
         void AddFinancialPlanClear(string caption, ScopedFinancialBasis? numberedBasis = null)
         {
+            if (familyClear) return;
             var basis = numberedBasis ?? _scopedSummaryFinancial;
             if (basis is null || !FinancialBasisCurrent(basis, cursor) ||
                 document.Kind != basis.Original.Identity.Kind ||
@@ -501,7 +549,7 @@ public partial class EstimateView
             row.SystemId == target.System && row.Name == target.Name && row.Unit == target.Unit;
 
         async Task ClearAsync(long[] targets, string field, string caption, string prompt,
-            Func<SqlWritePreparedCommand> prepare, Func<bool> rowsCurrent, bool linked = false)
+            Func<SqlWritePreparedCommand> prepare, Func<bool> rowsCurrent, bool linked = false, bool clearFamilies = false)
         {
             // Revalidate after the modal, after worker preparation and at FIFO
             // admission. Current must not test the common writer's own busy flag.
@@ -536,7 +584,7 @@ public partial class EstimateView
                     (prepared, money) = await Task.Run(() =>
                     {
                         var command = prepare();
-                        return (command, SqlServerCostSummary.PreparedMoneyRows(data, targets, command.Intent.Changes));
+                        return (command, SqlServerCostSummary.PreparedMoneyRows(data, targets, command.Intent.Changes, clearFamilies));
                     });
                 }
                 finally
@@ -557,7 +605,7 @@ public partial class EstimateView
                         // missing counts and editor originals remain owned by the confirmed projection.
                         if (field == "purchase_price")
                         {
-                            preview = BeginSummaryPlanClear(groupedPlan ? SummaryGrid.Items.OfType<SummaryRow>() : selection,
+                            preview = BeginSummaryPlanClear(groupedPlan || linkedGroup ? SummaryGrid.Items.OfType<SummaryRow>() : selection,
                                 targets, prepared, data, money, Current);
                             preview = WithSummaryAggregate(preview, prepared, money);
                             return;

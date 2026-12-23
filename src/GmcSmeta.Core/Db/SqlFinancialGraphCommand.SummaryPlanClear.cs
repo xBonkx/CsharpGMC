@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
-    internal sealed record SummaryPlanClearTarget(SummarySaleTarget Row, long? ProcurementId);
+    internal sealed record SummaryPlanClearTarget(SummarySaleTarget Row, long? ProcurementId, long? Parent = null);
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
     internal bool IsSummaryAddendumPlanClear => IsSummaryPlanClear && original.Identity.Kind == "dop";
     internal bool RequiresSummaryClearFactProof => summaryPlanClear is not null;
@@ -30,6 +30,100 @@ internal sealed partial class SqlFinancialGraphCommand
             BaseContractId: > 0, BaseNumber.Length: > 0, AgreementId: > 0, AgreementVersion.Length: 16,
             Number.Length: > 0, Schema32Fixture: true } owner && original.Graph.OwnerId == owner.ContractId &&
         owner.BaseContractId != owner.ContractId;
+
+    private SqlSectionIdentity RequirePlanIdentity(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        var current = SqlFinancialGraphOriginal.ReadSummaryPlanIdentity(conn, tx, original.Identity.ContractId, token);
+        if (current.Identity != original.Identity || current.Link != original.SummaryLink)
+            throw new SqlWriteDependencyException("Изменились реквизиты основания Сводной.");
+        return current.Identity;
+    }
+
+    // Only the Summary menu receives this stronger identity. Never promote it to a
+    // general financial editor. Reuse an already captured graph in this transaction.
+    internal static SqlFinancialGraphOriginal ReadSummaryPlanBasis(SqlConnection conn, SqlTransaction tx,
+        string nonce, long contract, Guid epoch, SqlFinancialGraphOriginal? captured, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var (identity, link) = SqlFinancialGraphOriginal.ReadSummaryPlanIdentity(conn, tx, contract, token);
+        if (identity.ProtocolEpoch != epoch || captured is not null &&
+            (captured.Identity != identity || captured.FixtureNonce != nonce || captured.Graph.OwnerId != contract))
+            throw new SqlWriteDependencyException("Сменился владелец закупочных цен.");
+        return new(nonce, identity, captured?.Graph ?? SqlLinkedFinancialGraph.Read(conn, tx, contract))
+            { EstimateCells = true, SummaryLink = link };
+    }
+
+    internal static SqlFinancialGraphCommand CreateSummaryFamilyClear(SqlFinancialGraphOriginal basis,
+        CostSummaryData data, IReadOnlyList<long> selected, long? completeSystem, Guid operation, Guid session)
+    {
+        var owner = basis.Identity;
+        var ids = selected.ToHashSet();
+        if (ids.Count == 0 || ids.Count != selected.Count || ids.Any(id => id <= 0) ||
+            !basis.EstimateCells || basis.SummaryLink is null || basis.Graph.OwnerId != owner.ContractId ||
+            owner is not { Locked: false, Schema32Fixture: true } ||
+            !(owner.Kind is "main" or "dop" && owner.StageOf is null ||
+              owner.Kind == "kp" && (owner.StageOf is null || owner.StageOf > 0 && owner.ParentKind is "kp" or "main" or "dop")))
+            throw Invalid();
+
+        var systems = data.Rows.Where(r => ids.Contains(r.Id)).Select(r => r.SystemId).ToHashSet();
+        var roots = data.Rows.Where(r => systems.Contains(r.SystemId)).ToArray();
+        if (systems.Count == 0 || !ids.IsSubsetOf(roots.Select(r => r.Id)) ||
+            completeSystem is long full && (!systems.SetEquals([full]) || !ids.SetEquals(roots.Select(r => r.Id))))
+            throw Invalid();
+        var members = new Dictionary<long, SummaryPlanClearTarget>();
+        var writes = new Dictionary<long, string>();
+        var purchases = new HashSet<long>();
+        var hasValue = false;
+        var cells = basis.Graph.Cells;
+        foreach (var root in roots)
+        {
+            if (!root.ProcurementIdentityKnown || root.Fact || root.FactPrice.HasValue) throw Invalid();
+            Add(new(new(root.Id, root.SystemId, root.Name, root.Unit), root.NativeProcurementId));
+        }
+        foreach (var child in data.PlanComponents)
+        {
+            if (!systems.Contains(child.System) && !members.ContainsKey(child.Parent)) continue;
+            if (child.Fact || !members.TryGetValue(child.Parent, out var parent) ||
+                parent.Parent.HasValue || parent.Row.System != child.System) throw Invalid();
+            Add(new(new(child.Id, child.System, Text(child.Id, "name"), Text(child.Id, "unit")),
+                child.Procurement, child.Parent));
+        }
+        foreach (var (key, value) in cells)
+        {
+            if (key.Entity != SqlWriteEntity.Position || members.ContainsKey(key.Id)) continue;
+            if (key.Field == "parent_id" && value.Value is long p && members.ContainsKey(p) &&
+                !Exact(key.Id, "out_of_kp", true) ||
+                key.Field == "system_id" && value.Value is long system && systems.Contains(system) &&
+                !Exact(key.Id, "out_of_kp", true)) throw Invalid();
+        }
+        if (!hasValue)
+            throw new SqlWriteDependencyException("В выбранных позициях уже нет плановых закупочных цен.");
+        var proof = members.Values.OrderBy(r => r.Row.Position).ToArray();
+        return CreateCellsCore(basis, "purchase_price", writes, operation, session, true, summaryPlan: proof);
+
+        void Add(SummaryPlanClearTarget target)
+        {
+            var row = target.Row;
+            if (row.Position <= 0 || row.System <= 0 || !members.TryAdd(row.Position, target) ||
+                target.ProcurementId is long pr && (pr <= 0 || !purchases.Add(pr)) ||
+                !Exact(row.Position, "system_id", row.System) || !Exact(row.Position, "parent_id", target.Parent) ||
+                !Exact(row.Position, "out_of_kp", false) || !Exact(row.Position, "name", row.Name) ||
+                !Exact(row.Position, "unit", row.Unit) ||
+                !cells.TryGetValue(new(SqlWriteEntity.Position, row.Position, "stage_src"), out var source) ||
+                source.Value is not null && (owner.StageOf is null || source.Value is not long sourceId || sourceId <= 0) ||
+                !TryGetEditorEvidence(basis, row.Position, "purchase_price", out var price, out var formula)) throw Invalid();
+            if (!ids.Contains(target.Parent ?? row.Position)) return;
+            writes.Add(row.Position, string.Empty);
+            hasValue |= price.Value is not null || formula.Value is not null;
+        }
+        bool Exact(long id, string field, object? value) =>
+            cells.TryGetValue(new(SqlWriteEntity.Position, id, field), out var cell) && cell.MatchesNative(value);
+        string Text(long id, string field) =>
+            cells.TryGetValue(new(SqlWriteEntity.Position, id, field), out var cell) && cell.Value is string text
+                ? text : throw Invalid();
+        static SqlWriteDependencyException Invalid() =>
+            new("Не подтверждён состав выбранных систем или есть факт по счёту. Закупочные цены не изменены.");
+    }
 
     private static bool ValidSummaryPlanTargets(SqlFinancialGraphOriginal original, IReadOnlyList<SummaryPlanClearTarget> rows) =>
         rows.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
@@ -93,8 +187,18 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static IEnumerable<SqlWriteExpectation> SummaryPlanClearDependencies(IEnumerable<SummaryPlanClearTarget> targets,
-        string idExpectation = "material_plan_procurement_id", long? unnumberedBase = null)
+        string idExpectation = "material_plan_procurement_id", long? unnumberedBase = null, SqlFinancialGraphOriginal? linked = null)
     {
+        if (linked?.SummaryLink is { } link)
+        {
+            if (linked.Identity.StageOf is long full)
+            {
+                yield return new(new(SqlWriteEntity.Contract, full, "number"), SqlWriteValue.From(link.ParentNumber));
+                yield return new(new(SqlWriteEntity.Contract, full, "annex_number"), SqlWriteValue.From(link.ParentAnnex));
+            }
+            if ((linked.Identity.BaseContractId ?? linked.Identity.ParentBaseId) is long parent)
+                yield return new(new(SqlWriteEntity.Contract, parent, "annex_number"), SqlWriteValue.From(link.BaseAnnex));
+        }
         if (unnumberedBase is long baseId)
             yield return new(new(SqlWriteEntity.Contract, baseId, "annex_number"), SqlWriteValue.From(""));
         foreach (var target in targets)
@@ -145,11 +249,21 @@ internal sealed partial class SqlFinancialGraphCommand
             throw new SqlWriteDependencyException("Появился факт по счёту или изменилась строка закупки. Цены не сохранены.");
     }
 
-    internal bool MatchesSummaryPlanClearReadback(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    internal bool MatchesSummaryPlanClearReadback(SqlConnection conn, SqlTransaction tx, CancellationToken token, SqlFinancialGraphOriginal? captured = null)
     {
         if (summaryPlanClear is null) return true;
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (IsSummaryAddendumPlanClear)
+        if (original.SummaryLink is not null)
+        {
+            try
+            {
+                if (captured is null) RequirePlanIdentity(conn, tx, token);
+                else if (captured.Identity != original.Identity || captured.SummaryLink != original.SummaryLink ||
+                    captured.FixtureNonce != FixtureNonce) return false;
+            }
+            catch (SqlWriteDependencyException) { return false; }
+        }
+        else if (IsSummaryAddendumPlanClear)
             try
             {
                 if (SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, original.Identity.ContractId, token,
@@ -163,7 +277,11 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         if (summaryPlanClear is null) return false;
         var rows = data.Rows.ToLookup(row => row.Id);
-        return summaryPlanClear.All(target => rows[target.Row.Position].Take(2).ToArray() is
+        var children = data.PlanComponents.ToLookup(c => c.Id);
+        return summaryPlanClear.All(target => target.Parent is long parent
+            ? children[target.Row.Position].Take(2).ToArray() is [{ Fact: false } child] &&
+                child.Parent == parent && child.System == target.Row.System && child.Procurement == target.ProcurementId
+            : rows[target.Row.Position].Take(2).ToArray() is
             [{ ProcurementIdentityKnown: true, Fact: false } row] && row.NativeProcurementId == target.ProcurementId);
     }
 }

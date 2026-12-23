@@ -131,27 +131,31 @@ public partial class EstimateView
             planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null)
             ? new SqlMaterialMarkupOriginal.SummarySelection(tx, contract, planCandidates.Select(row => row.Id).ToArray()) : null;
         var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
-        // Only clear-price menus consume this stronger same-Snapshot proof.
-        if (financial is { } candidate)
+        // A private menu basis can extend the legal proof without broadening
+        // admission for other financial commands or rereading the same graph.
+        ScopedFinancialBasis? numberedPlan = null;
+        if (!locked && !cursor.IsPartial && !checkpoint.HistoryLost &&
+            enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            (document.Kind is "main" or "dop" || financial?.Original.Identity.StageOf is not null ||
+             financial is null || summary.PlanComponents.Count > 0 ||
+             summary.Rows.Count > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+             financial.Original.Graph.Cells.Keys.Any(k => k.Entity == SqlWriteEntity.Contract && k.Id != contract)))
         {
-            var legalMain = SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(candidate.Original);
-            var legalAddendum = SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(
-                candidate.Original with { EstimateCells = true });
-            if (legalMain || legalAddendum)
-                try
-                {
-                    if (SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, contract, token,
-                        ordinaryAddendumBase: legalAddendum) == candidate.Original.Identity)
-                        financial = candidate with { LegalMainSummaryPriceProven = legalMain, LegalAddendumSummaryPlanProven = legalAddendum };
-                }
-                catch (SqlWriteDependencyException) { /* legal document without full proof remains unavailable */ }
+            try
+            {
+                var plan = SqlFinancialGraphCommand.ReadSummaryPlanBasis(conn, tx, nonce, contract, cursor.ProtocolEpoch,
+                    financial?.Original, token);
+                numberedPlan = new(cursor, plan);
+                if (financial is { } candidate)
+                    financial = candidate with
+                    {
+                        LegalMainSummaryPriceProven = SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(candidate.Original),
+                        LegalAddendumSummaryPlanProven = plan.SummaryLink?.BaseAnnex == "" &&
+                            SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(plan)
+                    };
+            }
+            catch (SqlWriteDependencyException) { /* retain only independent admissions */ }
         }
-        // Numbered MAIN has private evidence for one plan clear. Do not publish
-        // it as the general financial basis used by all other Summary commands.
-        var numberedPlan = financial is null && !locked && document.Kind == "main" &&
-            ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token,
-                estimateCells: true) is { } plan &&
-            SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(plan.Original) ? plan : null;
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
             Financial = financial,
@@ -386,9 +390,10 @@ public partial class EstimateView
         {
             if (previous.Command.Adapter is SqlFinancialGraphCommand { RequiresSummaryClearFactProof: true } group)
             {
-                if (group.IsSummaryPlanClear && group.Original.IsNumberedMain)
+                if (group.IsSummaryPlanClear && (group.Original.IsNumberedMain || group.Original.SummaryLink is not null))
                     return numbered is not null && ReferenceEquals(numbered, _scopedSummaryNumberedPlan) &&
                         FinancialBasisCurrent(numbered, displayed) && numbered.Original.Identity == group.Original.Identity &&
+                        numbered.Original.SummaryLink == group.Original.SummaryLink &&
                         data is not null && group.MatchesSummaryPlanClearProjection(data);
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
                     (group.Original.Identity.Kind != "main" ||

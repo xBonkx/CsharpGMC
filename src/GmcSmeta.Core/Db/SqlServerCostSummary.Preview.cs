@@ -86,7 +86,7 @@ public static partial class SqlServerCostSummary
     // Display only: project all monetary native targets of each admitted visible position.
     // The SQL reader's finalizer owns rounding, component costs, and invoice-over-plan priority.
     internal static IReadOnlyDictionary<long, CostSummaryRow> PreparedMoneyRows(CostSummaryData data,
-        IReadOnlyCollection<long> ids, IReadOnlyList<SqlWriteChange> changes)
+        IReadOnlyCollection<long> ids, IReadOnlyList<SqlWriteChange> changes, bool clearFamilies = false)
     {
         var selected = ids.ToHashSet();
         var numeric = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && selected.Contains(c.Target.Id) &&
@@ -96,6 +96,7 @@ public static partial class SqlServerCostSummary
         var touched = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position).Select(c => c.Target.Id).Distinct().Take(2).Count();
         void Project(CostSummaryRow original)
         {
+            if (clearFamilies) original = original with { Kids = false, ComponentCost = 0m };
             if (original.Kids && touched != 1) return; // Cannot infer whether a folded child's cost changed.
             var row = original with { MCost = original.ComponentCost };
             try

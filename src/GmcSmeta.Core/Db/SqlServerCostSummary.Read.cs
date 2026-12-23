@@ -75,7 +75,9 @@ public static partial class SqlServerCostSummary
         SummaryPositionPrefix + "p.work_price" + SummaryPositionTail +
         (suppliers ? SupplierEvidenceColumns : procurement ? ", pr.id" : "") +
         SummaryPositionFromSql + SummaryPositionsOrderSql + ";" +
-        SummaryComponentPrefix + "p.id" + SummaryComponentTail + SummaryComponentsOrderSql + ";" +
+        SummaryComponentPrefix + "p.id" + (procurement || suppliers
+            ? SummaryComponentTail.Replace("pr.cost_price ", "pr.cost_price, pr.id ", StringComparison.Ordinal)
+            : SummaryComponentTail) + SummaryComponentsOrderSql + ";" +
         SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.TotalsMetadataReadSql : SummaryTransportSql) + ";" + Totals.OwnedContractTermsSql;
 
     // Display and original share native FLOAT values, not the rounded/conflated display.
@@ -431,6 +433,7 @@ public static partial class SqlServerCostSummary
         // The root lookup avoids a second full pass and O(positions × components) scans.
         decimal outCost = 0m;
         var components = new SummaryComponentCosts();
+        var planComponents = new List<CostSummaryData.Component>();
         Next();
         {
             while (r.Read())
@@ -438,6 +441,9 @@ public static partial class SqlServerCostSummary
                 token.ThrowIfCancellationRequested();
                 client?.Component(r.IsDBNull(3) ? null : SqlInteger.ReadInt64(r, 3));
                 var isOutOfKp = !r.IsDBNull(5) && Convert.ToBoolean(r.GetValue(5), CultureInfo.InvariantCulture);
+                if (openingSummary && r.FieldCount > 7 && !isOutOfKp && !r.IsDBNull(0))
+                    planComponents.Add(new(SqlInteger.ReadInt64(r, 3), SqlInteger.ReadInt64(r, 0),
+                        SqlInteger.ReadInt64(r, 1), r.IsDBNull(7) ? null : SqlInteger.ReadInt64(r, 7), !r.IsDBNull(6)));
                 // Even a component without money (or one marked outside KP)
                 // keeps its root out of the first independent supplier route.
                 if (supplierWitnesses is not null && !r.IsDBNull(0))
@@ -557,6 +563,7 @@ public static partial class SqlServerCostSummary
         var data = new CostSummaryData(openingBounds is null ? systems : systems.AsReadOnly(),
             rows, extra, notes, documentTotals?.Smr ?? 0m)
         {
+            PlanComponents = planComponents.AsReadOnly(),
             SystemParents = openingBounds is null ? systemParents :
                 new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(systemParents),
             Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals, RoundClientRows = roundClientRows

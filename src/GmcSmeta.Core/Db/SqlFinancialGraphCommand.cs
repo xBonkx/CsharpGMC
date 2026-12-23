@@ -11,6 +11,25 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     internal static readonly string NumberedMainPriceIdentitySql="SELECT "+SqlSectionOrderOriginal.OwnedIdentityColumns+" "+
         SqlSectionOrderOriginal.NumberedMainPriceIdentityFrom+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
 
+    internal sealed record PlanLink(string? ParentNumber, string? ParentAnnex, string? BaseAnnex);
+    internal PlanLink? SummaryLink { get; init; }
+
+    internal static (SqlSectionIdentity Identity, PlanLink Link) ReadSummaryPlanIdentity(
+        SqlConnection conn, SqlTransaction tx, long owner, CancellationToken token)
+    {
+        using var cmd = new SqlCommand(SqlSectionOrderOriginal.SummaryPlanIdentitySql, conn, tx);
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.BigInt).Value = owner;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read()) throw new SqlWriteDependencyException("Недоступен документ Сводной.");
+        var identity = SqlSectionIdentity.ReadOwnedRow(reader, owner, 0);
+        string? Value(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+        var link = new PlanLink(Value(15), Value(16), Value(17));
+        if (identity.Locked || reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Изменилось основание Сводной.");
+        return (identity, link);
+    }
+
     internal bool EstimateCells { get; init; }
     internal static SqlSectionIdentity ReadEstimateCellIdentity(SqlConnection conn, SqlTransaction tx, long owner,
         CancellationToken token = default, bool ordinaryAddendumBase = false)
@@ -289,7 +308,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
         var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,nullActPriceIsZero,refresh,[],linkedIds);
-        var expected=SqlLinkedFinancialGraph.Project(o.Graph,direct,nullActPriceIsZero,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[],linkedIds);
+        var expected=refresh ? SqlLinkedFinancialGraph.Project(o.Graph,direct,nullActPriceIsZero,true,SqlLinkedFinancialGraph.PlanMoney(projected),linkedIds) : projected;
         return new(o,expected,operation,session,(conn,tx,money)=>
         {
             SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,o.Identity.ContractId,o.Identity.ObjectId,field,direct,o.Graph,expected,
@@ -300,7 +319,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         },externalGuard:summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan) :
                 materialsPlan is null ? null : (conn,tx) => RequireMaterialsPlannedPurchaseFact(conn,tx,materialsPlan),
             extraDependencies:summaryPlan is not null ? SummaryPlanClearDependencies(summaryPlan,
-                unnumberedBase:o.Identity.Kind == "dop" ? o.Identity.BaseContractId : null) :
+                unnumberedBase:o.SummaryLink is null && o.Identity.Kind == "dop" ? o.Identity.BaseContractId : null, linked:o) :
                 materialsPlan is null ? null : MaterialsPlannedPurchaseDependencies(materialsPlan),
             witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan,
             summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear);
@@ -388,6 +407,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>Require(intent);
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>throw new InvalidOperationException("Financial graph requires terminal journal proof.");
     private SqlSectionIdentity ReadCurrentIdentity(SqlConnection conn, SqlTransaction tx) =>
+        original.SummaryLink is not null ? RequirePlanIdentity(conn, tx, default) :
         original.EstimateCells
             ? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, original.Identity.ContractId,
                 ordinaryAddendumBase: IsSummaryAddendumPlanClear)

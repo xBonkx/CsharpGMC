@@ -102,8 +102,15 @@ public sealed class SummarySystemPriceJournalProofTests
         var scoped = clear[clear.IndexOf("private void AddScopedSummaryWorkClearItems", StringComparison.Ordinal)..];
         Assert.Contains("""Add("price",""", scoped);
         Assert.Contains("if (selection.Length > 1)", scoped);
-        Assert.Contains("""if (!Add("purchase_price", purchase, purchase)) AddFinancialPlanClear(purchase);""", scoped);
-        Assert.Contains("selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions", scoped);
+        Assert.Contains("""if (!familyClear && !Add("purchase_price", purchase, purchase)) AddFinancialPlanClear(purchase);""", scoped);
+        Assert.Contains("selection.Length < 1 ||", scoped);
+        Assert.Contains("var large = selection.Length > SqlPurchasePriceKeyCommand.MaxOwnedPositions", scoped);
+        Assert.Contains("linkedGroup && !sameGroup || large", scoped);
+        Assert.Contains("SqlFinancialGraphCommand.CreateSummaryFamilyClear(basis.Original, data, roots, complete", scoped);
+        var family = scoped.IndexOf("if (familyClear) AddFamilyClear", StringComparison.Ordinal);
+        var stop = scoped.IndexOf("if (extendedOnly ||", StringComparison.Ordinal);
+        var ordinaryPurchase = scoped.IndexOf("""!Add("purchase_price", purchase, purchase)""", StringComparison.Ordinal);
+        Assert.True(family >= 0 && family < stop && stop < ordinaryPurchase);
         Assert.Contains("row.PositionId <= 0 || !ids.Add(row.PositionId)", scoped);
         Assert.Contains("IsOrdinarySummaryWorkRow(row) &&", scoped);
         Assert.Contains("!originals.Numbers.TryGetValue((row.PositionId, field), out var number)", scoped);

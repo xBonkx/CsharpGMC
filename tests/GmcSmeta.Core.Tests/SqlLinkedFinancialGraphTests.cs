@@ -6,6 +6,68 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlLinkedFinancialGraphTests
 {
     [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 3)]
+    [InlineData(false, 10002)]
+    public void SummaryFamilyClearGuardsHiddenMembersAndRestoresExactPostimage(bool stage, int count)
+    {
+        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        var rows = new List<CostSummaryRow>();
+        void Row(long id, long system, long? parent)
+        {
+            cells[new(SqlWriteEntity.System, system, "contract_id")] = SqlWriteValue.From(10L);
+            void Put(string field, object? value) => cells[new(SqlWriteEntity.Position, id, field)] = SqlWriteValue.From(value);
+            Put("name", "Кран"); Put("unit", "шт"); Put("system_id", system);
+            Put("purchase_price", 5d); Put("price", 99d);
+            Put("formulas", id == 1 ? """{"purchase_price":"=5","price":"=99"}""" : null);
+            Put("parent_id", parent); Put("out_of_kp", false); Put("stage_src", stage ? id + 30000L : null);
+            if (parent is null)
+                rows.Add(new CostSummaryRow(id, system, "Кран", "шт", 2m, "", 10m, 198m, 4m, 6m,
+                    false, false, false, false, 5m, 99m, 2m, 3m, false, 5m, id == 1, false)
+                    { ProcurementIdentityKnown = true, ComponentCost = id == 1 ? 5m : 0m });
+        }
+        for (int i = 1; i <= count; i++) Row(i, i <= 2 ? 11 : 12, null);
+        Row(20000, 11, 1);
+        var child = new CostSummaryData.Component(20000, 1, 11, 88, false);
+        var data = new CostSummaryData([], rows, [], [], 0m) { PlanComponents = [child] };
+        var identity = new SqlSectionIdentity(10, 19, Guid.NewGuid(), "", "dop",
+            8L, 24L, 20L, "", "00000000000000AA", "ДС-1", "Д-20", false, true);
+        if (stage) identity = identity with { Kind = "kp", BaseContractId = null, StageOf = 21,
+            ParentKind = "dop", ParentBaseId = 20 };
+        var basis = new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"), identity, new(10, cells))
+            { EstimateCells = true, SummaryLink = new("ДС-1", "", "П-2") };
+        var session = Guid.NewGuid();
+        var ids = rows.Where(r => r.Id != 2).Select(r => r.Id).ToArray();
+        SqlFinancialGraphCommand Clear(CostSummaryData snapshot, long? complete = null) =>
+            SqlFinancialGraphCommand.CreateSummaryFamilyClear(basis, snapshot, ids, complete, Guid.NewGuid(), session);
+        var command = Clear(data);
+        var intent = SqlWriteExecutor.Prepare(command.Intent, command).Intent;
+        Assert.Equal(count * 2, intent.Changes.Count);
+        Assert.DoesNotContain(intent.Changes, c => c.Target.Id == 2);
+        Assert.Contains(intent.Expectations, e => e.Target == new SqlWriteTarget(SqlWriteEntity.Contract, 20, "annex_number")
+            && e.Expected.MatchesNative("П-2"));
+        Assert.Null(command.ExpectedGraph.Cells[new(SqlWriteEntity.Position, 20000, "purchase_price")].Value);
+        Assert.Equal("""{"price":"=99"}""", command.ExpectedGraph.Cells[new(SqlWriteEntity.Position, 1, "formulas")].Value);
+        Assert.True(command.MatchesSummaryPlanClearProjection(data));
+        var preview = SqlServerCostSummary.PreparedMoneyRows(data, ids, intent.Changes, clearFamilies: true);
+        Assert.Equal(0m, preview[1].MCost);
+        Assert.False(preview[1].Kids);
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var ack = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        var undo = command.CreateInverse(session, ack, Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph, undo.ExpectedGraph));
+        if (count > 3) return;
+        Assert.Throws<SqlWriteDependencyException>(() => Clear(data, 11));
+        Assert.Throws<SqlWriteDependencyException>(() => Clear(data with { PlanComponents = [] }));
+        Assert.Throws<SqlWriteDependencyException>(() => Clear(data with { Rows = [rows[0], rows[2]] }));
+        var fact = data with { PlanComponents = [child with { Fact = true }] };
+        Assert.False(undo.MatchesSummaryPlanClearProjection(fact));
+        Assert.Throws<SqlWriteDependencyException>(() => Clear(fact));
+        Assert.False(undo.MatchesSummaryPlanClearProjection(data with { PlanComponents = [child with { Procurement = 89 }] }));
+        Assert.Contains("r.number,r.annex_number,b.annex_number", SqlSectionOrderOriginal.SummaryPlanIdentitySql);
+    }
+
+    [Theory]
     [InlineData("main", "", "qty")]
     [InlineData("main", "1", "qty")]
     [InlineData("main", "1", "purchase_price")]

@@ -56,6 +56,8 @@ public sealed record CostSummaryData(
 {
     // Read-only provenance prevents costs from a different estimate being reused
     // under the same global SQL revision. Synthetic projections have no origin.
+    internal sealed record Component(long Id, long Parent, long System, long? Procurement, bool Fact);
+    internal IReadOnlyList<Component> PlanComponents { get; init; } = [];
     internal CostSummaryOrigin? Origin { get; init; }
     // Already read from systems.parent_id; metadata only, no additional SQL or writes.
     public IReadOnlyDictionary<long, long> SystemParents { get; init; } = new Dictionary<long, long>();

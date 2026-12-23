@@ -223,6 +223,12 @@ internal sealed class SqlSectionOrderOriginal
             " AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)", StringComparison.Ordinal), StringComparison.Ordinal)
         .Replace("DATALENGTH(b.annex_number)=0", "DATALENGTH(b.annex_number) BETWEEN 0 AND 400", StringComparison.Ordinal);
 
+    // A physical stage can belong to a numbered MAIN. Only the plan-clear
+    // reader also captures the exact parent and base numbers for its CAS.
+    internal static readonly string SummaryPlanIdentitySql = EstimateCellIdentitySql
+        .Replace(OwnedIdentityColumns, OwnedIdentityColumns + ",r.number,r.annex_number,b.annex_number ", StringComparison.Ordinal)
+        .Replace("r.id=c.id AND r.base_contract_id IS NULL", "r.base_contract_id IS NULL", StringComparison.Ordinal);
+
     // Independent extra deletion also opts into local signed acts and exact
     // cross-owner KS lines of a linked parent/physical stage. R39 above reuses
     // only this exact graph eligibility for labels/order, never its DML.

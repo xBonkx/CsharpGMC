@@ -113,6 +113,18 @@ public partial class EstimateView
         IReadOnlySet<string> enabledKinds, CancellationToken token,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending)
     {
+        if (pending is { Command.Adapter: SqlFinancialGraphCommand { Original.SummaryLink: not null } family })
+        {
+            if (cursor.IsPartial || !enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
+            try
+            {
+                var original = SqlFinancialGraphCommand.ReadSummaryPlanBasis(connection, transaction, nonce, contract,
+                    cursor.ProtocolEpoch, null, token);
+                return family.MatchesSummaryPlanClearReadback(connection, transaction, token, original)
+                    ? new(cursor, original) : null;
+            }
+            catch (SqlWriteDependencyException) { return null; }
+        }
         var basis = ReadScopedFinancialBasis(connection, transaction, nonce, contract, cursor, enabledKinds, token,
             allowNumberedMainPrice: true, estimateCells: true);
         if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand { IsMaterialMarkupHistory: true } markup } confirmed)
