@@ -23,6 +23,7 @@ public sealed class SummaryHeaderBands : FrameworkElement
 
     private DataGrid? _subscribed;
     private DataGridColumnHeadersPresenter? _presenter;
+    private DataGridColumnHeader? _anchorHeader;
     private SummaryHeaderLayout.Run[] _runs = [];
     private Rect _viewport = Rect.Empty;
     private double _dpi = 1;
@@ -63,6 +64,7 @@ public sealed class SummaryHeaderBands : FrameworkElement
         if (_subscribed is not null) _subscribed.LayoutUpdated -= LayoutChanged;
         _subscribed = null;
         _presenter = null;
+        _anchorHeader = null;
         _lastColumns = [];
         _visibleColumns.Clear();
         _bandText.Clear();
@@ -92,7 +94,10 @@ public sealed class SummaryHeaderBands : FrameworkElement
             return;
         }
         if (_presenter is null || !_presenter.IsLoaded)
+        {
             _presenter = Descendants<DataGridColumnHeadersPresenter>(grid).FirstOrDefault();
+            _anchorHeader = null;
+        }
         if (_presenter is not { IsVisible: true } presenter ||
             presenter.ActualWidth <= 0 || presenter.ActualHeight < 28 ||
             PresentationSource.FromVisual(this) is null ||
@@ -109,8 +114,11 @@ public sealed class SummaryHeaderBands : FrameworkElement
         foreach (var column in grid.Columns)
             if (column.Visibility == Visibility.Visible) visible.Add(column);
         visible.Sort(static (left, right) => left.DisplayIndex.CompareTo(right.DisplayIndex));
-        var anchor = Descendants<DataGridColumnHeader>(presenter)
-            .FirstOrDefault(h => h.Column is not null && visible.Contains(h.Column) && h.ActualWidth > 0);
+        if (_anchorHeader is null || !_anchorHeader.IsLoaded || _anchorHeader.Column is null ||
+            !visible.Contains(_anchorHeader.Column) || _anchorHeader.ActualWidth <= 0)
+            _anchorHeader = Descendants<DataGridColumnHeader>(presenter)
+                .FirstOrDefault(h => h.Column is not null && visible.Contains(h.Column) && h.ActualWidth > 0);
+        var anchor = _anchorHeader;
         if (anchor is null)
         {
             SetGeometry(Rect.Empty, []);
