@@ -100,7 +100,48 @@ internal static class S01OrderIssueDocumentChecks
             ScopedOrderIssueService.DeleteOwnedFiles(generated.Files);
             Check(generated.Files.All(path => !File.Exists(path)) && File.ReadAllText(foreign) == "foreign",
                 "owned_cleanup_leaves_foreign_file");
-            Console.WriteLine("PASS order_issue_document_checks");
+
+            // Use the actual embedded Word templates without extracting them into
+            // the user's profile or overwriting a user-edited template.
+            var assembly = typeof(ScopedOrderIssueService).Assembly;
+            var resources = assembly.GetManifestResourceNames()
+                .Where(name => name.StartsWith("GmcSmeta.App.OrderTemplates.", StringComparison.Ordinal) &&
+                    name.EndsWith(".docx", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            Check(resources.Length >= 3, "embedded_templates_present");
+            var realFolder = Path.Combine(root.FullName, "real-templates");
+            var realOutput = Path.Combine(root.FullName, "real-output");
+            Directory.CreateDirectory(realFolder);
+            Directory.CreateDirectory(realOutput);
+            var realTemplates = resources.Select(name =>
+            {
+                var path = Path.Combine(realFolder, name["GmcSmeta.App.OrderTemplates.".Length..]);
+                using var input = assembly.GetManifestResourceStream(name)!;
+                using var output = File.Create(path);
+                input.CopyTo(output);
+                return path;
+            }).ToArray();
+            var realGenerated = ScopedOrderIssueService.Generate(request with
+            {
+                Folder = realOutput,
+                Templates = realTemplates.Select(path =>
+                    new OrderIssueService.Template(path, PeopleDocuments.TemplateTitle(path))).ToArray()
+            });
+            Check(realGenerated.Files.Count == resources.Length &&
+                realGenerated.Files.All(File.Exists) &&
+                realGenerated.Files.All(path => Path.GetFileName(path).StartsWith("Приказ №", StringComparison.Ordinal)),
+                "real_templates_publish_every_order");
+            foreach (var path in realGenerated.Files)
+            {
+                var xml = ReadDocumentXml(path);
+                Check(!xml.Contains('{') &&
+                    (xml.Contains("Иванов Иван Иванович", StringComparison.Ordinal) ||
+                     xml.Contains("Иванова Ивана Ивановича", StringComparison.Ordinal)) &&
+                    xml.Contains("01/01-", StringComparison.Ordinal) &&
+                    xml.Contains(PeopleRules.DateLong(new DateTime(2026, 12, 23)), StringComparison.Ordinal),
+                    "real_template_fields_replaced_" + Path.GetFileNameWithoutExtension(path));
+            }
+            Console.WriteLine("PASS all_order_issue_document_checks");
             return 0;
         }
         catch (Exception ex)
