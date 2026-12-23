@@ -332,6 +332,7 @@ public partial class EstimateView
             var combined = _summaryCombinedPrices.Values.ToArray();
             var stableDocument = drafts.All(d => d.FixedDocument);
             var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null);
+            var series = PendingRootMoneySeries("summary",drafts.Length,out var seriesCurrent);
             var held = options.Mode == "kp" && options.CollapsedSystems.Count != 0
                 ? _scopedCellBurst?.Accepted.Select(c => c.Id).ToHashSet() : null;
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
@@ -349,7 +350,7 @@ public partial class EstimateView
                     out var sameMembers, token);
                 if (next is null) return default;
                 var contract = projectContract ? SqlServerCostSummary.PreviewContract(estimate!, data,
-                    drafts.Select(d => d.Inputs!), token, CurrentMoneyWriter(drafts is [var one] ? one.RootWriter : null, summaryCursor)) : null;
+                    drafts.Select(d => d.Inputs!), token, CurrentMoneyWriter(drafts is [var one] ? one.RootWriter : null, summaryCursor), fifo: series) : null;
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
                 var projected = PrepareSummaryProjection(next, options, token, cache);
@@ -368,7 +369,7 @@ public partial class EstimateView
             void Apply(bool afterIdle)
             {
                 if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
-                if (computed.View is null || computed.Contract is not null && !SameContractBasis())
+                if (computed.View is null || computed.Contract is not null && (!SameContractBasis() || !seriesCurrent()))
                 {
                     RestoreFrame(retryOnIdle: true, afterIdle);
                     return;

@@ -113,7 +113,7 @@ public sealed class ContractCellSaveQueue
         return EnqueueCore(null, reservation, command);
     }
 
-    internal Task<Receipt> EnqueueAfterOwnEstimateSale(SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation,
+    internal Task<Receipt> EnqueueAfterOwnEstimateNumber(SqlWritePreparedCommand command, OrderedWriteGate.Ticket reservation,
         SqlPurchasePriceKeyCommand prior, Task<Receipt> predecessor)
     {
         if (_scoped is null || command.Adapter is not SqlPurchasePriceKeyCommand next)
@@ -124,7 +124,7 @@ public sealed class ContractCellSaveQueue
         // Never block the sole consumer waiting for a future ticket. In a genuine FIFO
         // the earlier completion has already been published, even if WPF hasn't seen it.
         return EnqueueCore(null, reservation, command, () => predecessor.IsCompletedSuccessfully &&
-            next.FollowsConfirmedEstimateSale(prior, predecessor.Result));
+            next.FollowsConfirmedEstimateNumber(prior, predecessor.Result));
     }
 
     // A wrong-protocol caller may discard only an unused ticket it successfully

@@ -140,7 +140,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("MaterialsProjection.TryRefreshLookup(previous, data.Positions, _materialsTop, _materialsById,", main);
         Assert.Contains("topIndices: _materialsTopIndices", main);
         Assert.Contains("_materialsTopIndices = prepared.TopIndices;", main);
-        Assert.Contains("MaterialsProjection.BuildLookup(data.Positions, token)", Source("EstimateView.Materials.Projection.cs"));
+        Assert.Contains("MaterialsProjection.BuildLookup(data.Positions, token, bands)", Source("EstimateView.Materials.Projection.cs"));
         Assert.Contains("_materialsCachedPositions = data.Positions;", main);
         Assert.Contains("MaterialsProjection.PreviewRows(data, selected, project)", Source("EstimateView.Materials.Queue.cs"));
         var index = Source("MaterialsVisibleRows.cs");
@@ -190,7 +190,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         Assert.Contains("input.Mode == \"kp\" && input.Sort == \"kp\" && data.Rows.Count <= 10000", projection);
         Assert.Contains("group.Matches(members, title, collapsed, markKinds, token)", projection);
         Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token)", projection);
-        Assert.Contains("group!.ReusePositionTemplate(i, memberArray[i])", projection);
+        Assert.Contains("group!.ReusePositionTemplate(memberArray[i], records.Count - i, ref prior, token)", projection);
         Assert.Contains("group?.CanReusePositionTemplates(markKinds) == true", projection);
         var cache = Source("SummaryKpGroupProjection.cs");
         Assert.Contains("!ReferenceEquals(_members[i++], member)", cache);

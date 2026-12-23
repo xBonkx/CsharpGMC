@@ -31,6 +31,21 @@ public partial class EstimateView
         cursor is not null && single is not null && single.Intent.ClientSessionId == _scopedSession &&
         single.Intent.ProtocolEpoch == cursor.ProtocolEpoch ? single : null;
 
+    // Capture dispatcher-owned tickets before starting the worker. A newly admitted edit,
+    // a receipt (including unknown/rejected), another visit or another burst retires the projection.
+    private SqlWritePreparedCommand[]? PendingRootMoneySeries(string mode, int count, out Func<bool> current)
+    {
+        current = static () => true;
+        if (count < 2 || _scopedCellBurst is not { } burst || burst.Accepted.Count != count ||
+            !burst.Accepted.Any(a => a.Command.Intent.Changes.Any(c => c.Target.Field is ("formula_price" or "formula_qty") &&
+                !c.Expected.Equals(c.Desired)))) return null;
+        bool StillPending() => ScopedCellBurstCurrent(burst,mode) && burst.Accepted.Count == count &&
+            burst.Accepted.All(a => !a.Completion.IsCompleted && a.Command.Intent.ClientSessionId == _scopedSession);
+        if (!StillPending()) return null;
+        current = StillPending;
+        return burst.Accepted.Select(a => a.Command).ToArray();
+    }
+
     public sealed partial class MaterialsRow
     {
         internal MaterialMoneyBatch? PreparedMoneyBatch { get; set; }
@@ -191,6 +206,7 @@ public partial class EstimateView
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
             var projectContract = AllPending() && SameContractBasis() && batches.All(b => b.Inputs is not null);
+            var series = PendingRootMoneySeries("materials",batches.Length,out var seriesCurrent);
             var (projected, contract) = await Task.Run(() =>
             {
                 var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token);
@@ -213,13 +229,13 @@ public partial class EstimateView
                         SqlServerCostSummary.MatchesRootPriceSnapshot(writer,original,next))
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer);
                     else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token,
-                        rootWriter: CurrentMoneyWriter(batches is [var one] ? one.NativeWriter : null, cursor));
+                        rootWriter: CurrentMoneyWriter(batches is [var one] ? one.NativeWriter : null, cursor), fifo: series);
                 }
                 return (aggregate, total);
             }, request.Token);
             if (!Current()) return;
             Paint(projected);
-            if (Current() && contract is not null && AllPending() && SameContractBasis() && MaterialsView is { } view)
+            if (Current() && contract is not null && AllPending() && SameContractBasis() && seriesCurrent() && MaterialsView is { } view)
             {
                 var label = view.MatContractPreview;
                 label.Text = componentFamily || componentPlan && contract == estimate!.Totals

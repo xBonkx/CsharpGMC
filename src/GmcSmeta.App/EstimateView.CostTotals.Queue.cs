@@ -102,15 +102,18 @@ public partial class EstimateView
         }
     }
 
-    // A changed field, visit or row breaks the chain. Retain every FIFO receipt;
+    // Repeat only the last cell, never a target separated from its predecessor. Retain every FIFO receipt;
     // only the previous input text is used to seed the next editor.
     private ScopedCellInput? PendingArticlePredecessor(TotalsRow row, string column)
     {
         if (PlainTotalsArticle(row,column) is not { } article || SqlTotalsArticlePolicy.RepeatLink(article) is null ||
             _scopedTotalsGridOriginal is not { } original ||
             _scopedCellBurst?.Accepted is not { Count: > 0 } inputs ||
-            _totalsPendingDisplay?.Batch is not { } visible || visible.Count != inputs.Count ||
-            !visible.All(i => ReferenceEquals(i.Row,row) && i.Column == column) ||
+            _totalsPendingDisplay is not { Batch:{ } visible } pending || visible.Count != inputs.Count ||
+            !ReferenceEquals(visible[^1].Row,row) || visible[^1].Column != column ||
+            !visible.All(i => ReferenceEquals(i.Row,row) && i.Column == column) &&
+                (!CanRetainTotalsDisplay(pending) || !visible.Zip(inputs).All(p => p.Second.Id == original.ContractId &&
+                    p.Second.Command.Adapter is SqlTotalsArticleCommand && p.Second.Field == TotalsField(p.First.Row.Key,p.First.Column))) ||
             (inputs.Count > 1 || article != SqlTotalsArticle.PnrAmount) && (!OrdinaryEstimateMoneyOwner || _estimate?.SmrMode != "sum" ||
                 original.SmrMode.Value is not "sum" || _doc.CompanyId is not null)) return null;
         var last = inputs[^1];
@@ -143,7 +146,8 @@ public partial class EstimateView
             (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsArticleBurstOpen)) return false;
         var previous = PendingArticlePredecessor(transport.Row,column);
         var command = previous?.Command.Adapter is SqlTotalsArticleCommand first
-            ? SqlTotalsArticleCommand.FollowingArticle(nonce,transport.Original,transport.Article,first,previous.Completion,Guid.NewGuid(),_scopedSession,value)
+            ? SqlTotalsArticleCommand.FollowingArticle(nonce,transport.Original,transport.Article,first,previous.Completion,Guid.NewGuid(),_scopedSession,value,
+                mixedPrefix: _scopedCellBurst!.Accepted.Any(i => i.Field != field))
             : SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, transport.Original, Guid.NewGuid(), _scopedSession,
                 new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
         if (previous is not null && command.Intent.Changes[0].Expected.Equals(command.Intent.Changes[0].Desired)) return true;

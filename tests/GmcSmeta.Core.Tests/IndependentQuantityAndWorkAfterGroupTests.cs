@@ -68,6 +68,12 @@ public sealed class IndependentQuantityAndWorkAfterGroupTests
         var doc = new EstimateDocument(5,"","","","","",0m,false,false,"",1,4,[section,..rows],rows,
             new ContractTotals(5,"kp","",0m,0m,0m,0m,0m,0m,4)) { RoundRows = roundRows, SmrMode = "pos" };
         var source = EstimateDeletePreview.Calculate(doc,doc.Rows,roundRows);
+        var repeated = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,[
+            new(10,"price","100000"),new(10,"qty","4.000000499"),new(10,"qty","4.000000501")]));
+        var final = repeated.PositionsInOrder.Single(p => p.Id == 10);
+        Assert.Equal(4.000001m,final.Qty);  // same six decimals as EstimateReader and Totals
+        Assert.Equal(400000.10m, final.Amount);
+        Assert.Equal(0.5m,source.PositionsInOrder.Single(p => p.Id == 10).Qty);
         string Text(decimal v) => v.ToString(CultureInfo.InvariantCulture);
         var edits = group.PositionIds.Select(id => new EstimateEditPreview.Edit((int)id,"price",Text(price)))
             .Append(new(10,"qty",Text(qtyValue))).Append(new(20,"work_price",Text(workValue))).ToArray();

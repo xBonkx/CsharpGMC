@@ -57,7 +57,7 @@ public partial class EstimateView
             if (VacantSummarySupplier(witness) && witness.Source.Length == 0)
                 name = create.PreviewFirstSpelling(origin.ContractId, position, witness);
         }
-        return string.IsNullOrEmpty(name) ? null : SqlServerCostSummary.ProjectSummarySupplierRows(data, selected, (row, witness) =>
+        return string.IsNullOrEmpty(name) ? null : SqlServerCostSummary.SelectSummaryPreviewRows(data, selected, (row, witness) =>
             row is { ProcurementIdentityKnown: true, NativeProcurementId: null, Supplier.Length: 0,
                 Work: false, Kids: false, Fact: false, FactPrice: null } && row.UCost == row.Plan && (!groupedSelection || row.ComponentCost == 0m) &&
             row.SystemId == witness.SystemId && row.Name == witness.PositionName && row.Unit == witness.Unit

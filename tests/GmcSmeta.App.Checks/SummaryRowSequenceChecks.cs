@@ -331,7 +331,20 @@ internal static class SummaryRowSequenceChecks
         Equal(Build(Input(next) with { CachedKpGroups = cached.KpGroups }), fresh);
 
         var filtered = Input(next) with { Search = "Б", CachedKpGroups = cached.KpGroups };
-        Equal(Build(filtered), Build(filtered with { CachedKpGroups = null }));
+        var narrow = Build(filtered);
+        Equal(narrow, Build(filtered with { CachedKpGroups = null }));
+        Require(narrow.KpGroups![1].SharedPositionTemplateCount(cached.KpGroups[1]) == 1,
+            "The remaining position moved to the first display slot; retain its exact detached template.");
+        var wide = Build(Input(next) with { CachedKpGroups = narrow.KpGroups });
+        Equal(wide, fresh);
+        Require(wide.KpGroups![1].SharedPositionTemplateCount(narrow.KpGroups[1]) == 1,
+            "Clearing a filter reuses the known position even after earlier hidden positions return.");
+        var peerEdit = SqlServerCostSummary.PreviewCell(next, new long[] { 2 }, "m_uprice", "8");
+        var peerFiltered = Input(peerEdit) with { Search = "Б", CachedKpGroups = wide.KpGroups };
+        var peerChanged = Build(peerFiltered);
+        Equal(peerChanged, Build(peerFiltered with { CachedKpGroups = null }));
+        Require(peerChanged.KpGroups![1].SharedPositionTemplateCount(wide.KpGroups[1]) == 0,
+            "Same ID with another native value cannot inherit its old formatted price.");
         // Collapse of an earlier group changes stripe parity in later groups.
         var collapse = Input(next) with { CollapsedSystems = new() { 1 }, CachedKpGroups = cached.KpGroups };
         var collapsed = Build(collapse);

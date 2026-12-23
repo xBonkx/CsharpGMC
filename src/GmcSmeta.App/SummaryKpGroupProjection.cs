@@ -48,17 +48,28 @@ internal sealed class SummaryKpGroupProjection
     internal bool CanReusePositionTemplates(HashSet<string> marks) =>
         _templates.Count > 1 && _marks.SetEquals(marks);
 
-    internal Row? ReusePositionTemplate(int index, CostSummaryRow member) =>
-        (uint)index < (uint)(_templates.Count - 1) &&
-        ReferenceEquals(_members[index], member) ? _templates[index + 1] : null;
+    // KP order is stable when a text/missing filter hides or reveals rows. Walk
+    // both sequences once, reusing only exact native references, never position IDs.
+    // On unrelated replacement/reorder a miss simply formats the actual next row.
+    internal Row? ReusePositionTemplate(CostSummaryRow member, int remaining, ref int prior, CancellationToken token)
+    {
+        while (prior + 1 < _templates.Count)
+        {
+            token.ThrowIfCancellationRequested();
+            if (ReferenceEquals(_members[prior], member)) return _templates[++prior]; // first template is the header
+            var oldRemaining = _members.Length - prior;
+            if (oldRemaining < remaining) return null; // a row may have entered the filter
+            prior++;
+            if (oldRemaining == remaining) return null; // same slot, new native row
+        }
+        return null;
+    }
 
     // Diagnostic for structural tests; never exposes mutable templates.
     internal int SharedPositionTemplateCount(SummaryKpGroupProjection previous)
     {
-        var count = 0;
-        for (var i = 1; i < Math.Min(_templates.Count, previous._templates.Count); i++)
-            if (ReferenceEquals(_templates[i], previous._templates[i])) count++;
-        return count;
+        var before = previous._templates.Skip(1).ToHashSet(ReferenceEqualityComparer.Instance);
+        return _templates.Skip(1).Count(before.Contains);
     }
 
     internal void AppendRows(List<Row> rows, bool collapsed, ref int stripe, System.Threading.CancellationToken token)

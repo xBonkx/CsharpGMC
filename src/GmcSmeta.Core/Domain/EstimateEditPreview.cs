@@ -135,7 +135,10 @@ public static class EstimateEditPreview
                 {
                     if (edit.Field is not ("qty" or "price" or "work_price")) return null;
                     if (row.IsSub && edit.Field != "qty") return null;
-                    var number = (decimal)(double)(value ?? 0m);
+                    var native = (double)(value ?? 0m);
+                    // The КП reader and totals decode a persisted root quantity to six decimals.
+                    var number = row.Id > 0 && componentParents is null && edit.Field == "qty"
+                        ? Money.FromDouble(native) : (decimal)native;
                     row = edit.Field switch
                     {
                         "qty" => row with { Qty = number },

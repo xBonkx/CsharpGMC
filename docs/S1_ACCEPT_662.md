@@ -1147,3 +1147,29 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
 - [ ] **№934 · Материалы/Сводная, независимое количество КП с компанией.** Один PreviewContractInputs для graph qty/price и общий текущий quantity slot. Эквивалентность пустого JSON только для отображения, native CAS/Undo не меняются. Проверить literal и формулу, точный итог до SQL, старый token/отказ/unknown, связанный состав, факт/закупку и актуального владельца.
 
 Общие проверки №929–934: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 418/421 PASS, 0 пропусков. Три прежних source-сбоя воспроизведены с тем же бинарником на src исходного da94a9d, те же assertions: EmbeddedCostReadbackProjectionSourceTests.SummaryReadbackPreparesDetachedRowsAndRejectsSupersededOptions, SummaryIndicesFollowTheCurrentQueuedSnapshot; SqlMaterialsPlannedPurchaseTests.SummaryIndentForARegularSystemPositionDoesNotBlockIdentityInput. CODE DONE только для описанных сценариев; живая WPF/SQL и фактическая задержка NOT RUN.
+
+<a id="s01-accept-935"></a>
+
+- [ ] **№935 · КП, повтор количества.** Общий RepeatEstimateNumber/ProjectLiteralEstimateNumber/точный predecessor FIFO для qty и price обычной строки, без зависимой м², формул и факта. Проверить 2–128 вводов в штатном бюджете, поздний ACK, native числовые значения, суммы, отказ середины/чужая квитанция/unknown, раздельные Undo/Redo. СМР literal и смешанные поля отдельно.
+
+<a id="s01-accept-936"></a>
+
+- [ ] **№936 · Сводная, фильтр и неизменённые позиции.** SummaryKpGroupProjection сопоставляет точные ссылки в прежнем и новом порядке одним проходом, без отдельного индекса ID. Проверить поиск через одну строку и обратно, 10 000 строк, замену native row/порядка/метки, актуальные суммы и cancellation. После скрытия первой повторно используются остальные 9 999 шаблонов; не живой замер.
+
+<a id="s01-accept-937"></a>
+
+- [ ] **№937 · Материалы, первый экран «как в КП».** BuildLookup одновременно группирует корни и детей из точного снимка; общий индекс переиспользуется запасным путём и drag/drop. Синтетический подсчёт 10 000 строк/7 500 корней устраняет 17 500 повторных посещений. Проверить смешанный порядок, совпавшие ID систем и строк, отсутствующего родителя, перенос, отмену и первый экран. SQL snapshot/финансовая модель отдельно.
+
+<a id="s01-accept-938"></a>
+
+- [ ] **№938 · Итоги, повтор последней статьи после смешанного префикса.** Общая FollowingArticle, денежный PreviewLine и полный ledger OwnExpense. Проверить расход → транспорт → транспорт, ПНР с явным native sum guard при смешанной серии, отдельный Undo, чужой feed, отказ и unknown. Возврат A→B→A и процентная СМР отдельно.
+
+<a id="s01-accept-939"></a>
+
+- [ ] **№939 · КП, пакетный Undo/Redo.** Подготовка DisplayPlainBatchHistory/ScopedPasteDisplay/EstimateDeletePreview перекрывается с обязательным ResolveConfirmedNativeIdAsync. JoinBatchHistoryAsync требует совпадение ID; до разрешения владельца и readback ничего не публикуется. Проверить обычный непустой документ, пакет, выбор пользователя, отказ чужой истории, unknown и точную сумму.
+
+<a id="s01-accept-940"></a>
+
+- [ ] **№940 · Материалы/Сводная, формулы независимых корней.** PreviewContractInputs принимает реальные immutable Intent команд одной допущенной очереди, disjoint scopes и SelectSummaryPreviewRows (тот же отбор, что поставщики). Проверить 2/3/128 строк, обратный порядок, формула qty одного корня и price другого, настоящий итог/НДС/скидки до SQL, дубли/чужой writer/неполный снимок. Qty+price одного семейства и связи отдельно.
+
+Общие проверки №935–940: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 351/354 PASS, 0 пропусков. Три прежних source-сбоя воспроизведены с тем же бинарником на src исходного 6047206, те же assertions: EmbeddedCostReadbackProjectionSourceTests.SummaryReadbackPreparesDetachedRowsAndRejectsSupersededOptions, SummaryIndicesFollowTheCurrentQueuedSnapshot; ScopedSummarySupplierMarkupRoutingTests.SupplierMarkupNeverFallsThroughToAFinancialWriterWithoutSupplierMembership. CODE DONE только для описанных сценариев; живая WPF/SQL и фактическая задержка NOT RUN.

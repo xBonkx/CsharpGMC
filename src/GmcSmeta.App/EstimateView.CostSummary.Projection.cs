@@ -364,10 +364,11 @@ public partial class EstimateView
                     if (!collapsed)
                     {
                         var reusePositions = group?.CanReusePositionTemplates(markKinds) == true;
+                        var prior = 0;
                         for (var i = 0; i < records.Count; i++)
                         {
                             token.ThrowIfCancellationRequested();
-                            var template = reusePositions ? group!.ReusePositionTemplate(i, memberArray[i]) : null;
+                            var template = reusePositions ? group!.ReusePositionTemplate(memberArray[i], records.Count - i, ref prior, token) : null;
                             template ??= SummaryRowFromRec(records[i], markKinds, odd: false, indented: true);
                             templates.Add(template);
                             if (prefix is not null) CollectFirstRow(template);

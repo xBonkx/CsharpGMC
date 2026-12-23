@@ -193,6 +193,49 @@ public sealed class MaterialsSaleThenComponentTests
 
     }
 
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(3, true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands, true)]
+    public void IndependentRootFormulasUseOneDocumentCalculationAndKeepEachNativeOwner(int count, bool allFormulas)
+    {
+        var section = new EstimateRow(RowKind.System,0,0,0,false,"","Система","",0,0,0,null,false,""){ SystemId=14 };
+        var rows = Enumerable.Range(1,count).Select(id =>
+            new EstimateRow(RowKind.Position,1,id,id,false,id.ToString(),"Строка "+id,"шт",2,3,6,0,false,""){ SystemId=14 }).ToArray();
+        var basis = new EstimateDocument(12,"","","","","test",22,true,false,"",1,count,[section,..rows],rows,
+            new(12,"kp","test",22,0,0,0,0,0,4,0,0,3)) { RoundRows=true,SmrMode="percent",SmrPercent=4 };
+        var estimate = EstimateDeletePreview.Calculate(basis,basis.Rows,true);
+        var all = rows.Select(r => new CostMaterialsPosition(r.Id,14,null,r.Name,r.Unit,2,3,0,null,"","","",false)).ToArray();
+        var mat = new CostMaterialsData([],all,0,null,false);
+        var records = rows.Select(r => new CostSummaryRow(r.Id,14,r.Name,r.Unit,2,"",0,6,0,0,false,false,true,true,
+            0,3,null,null,false,0,false,false)).ToArray();
+        var summary = new CostSummaryData([],records,[],[],estimate.Totals.Smr) { DocumentTotals=estimate.Totals };
+        bool IsQty(int id) => id % 2 == 1;
+        var writers = rows.Select(r => IsQty(r.Id) ? Prepare(r.Id,null,SqlPositionNumericField.Quantity,2,"=1/8") :
+            Prepare(r.Id,null,SqlPositionNumericField.SalePrice,3,allFormulas ? "=2/3" : "4.125")).ToArray();
+        var inputs = writers.Select(w => w.Intent.Changes).Reverse().ToArray(); // independent of visible/draft enumeration
+        var next = rows.Select(r => IsQty(r.Id) ? r with {Qty=.125m} :
+            r with {Price=allFormulas ? Money.FromDouble((double)writers[r.Id-1].Intent.Changes.Single(c=>c.Target.Field=="price").Desired.Value!) : 4.125m});
+        var expected = EstimateDeletePreview.Calculate(estimate,[section,..next],true).Totals;
+        Assert.NotEqual(estimate.Totals,expected);
+        Assert.Equal(expected,SqlServerCostSummary.PreviewMaterialsContract(estimate,mat,inputs,default,fifo:writers));
+        Assert.Equal(expected,SqlServerCostSummary.PreviewContract(estimate,summary,inputs,default,fifo:writers));
+        if (count != 2) return;
+        ContractTotals? Result(SqlWritePreparedCommand[] fifo,IReadOnlyList<SqlWriteChange>[] ops,EstimateDocument? doc=null) =>
+            SqlServerCostSummary.PreviewContract(doc??estimate,summary,ops,default,fifo:fifo);
+        Assert.Null(Result([],inputs)); Assert.Null(Result(writers,[inputs[0]]));
+        Assert.Null(Result(writers,[inputs[0],inputs[0]])); Assert.Null(Result(writers,[inputs[0],inputs[1].ToArray()]));
+        var impostor = Prepare(1,null,SqlPositionNumericField.Quantity,2,"=1/8");
+        Assert.Null(Result([impostor,writers[1]],inputs));
+        var same = Prepare(1,null,SqlPositionNumericField.SalePrice,3,"=2/3");
+        Assert.Null(Result([writers[0],same],[writers[0].Intent.Changes,same.Intent.Changes]));
+        var foreign = new MaterialsSaleThenComponentTests().Prepare(2,null,SqlPositionNumericField.SalePrice,3,"4.125");
+        Assert.Null(Result([writers[0],foreign],[writers[0].Intent.Changes,foreign.Intent.Changes]));
+        Assert.Null(Result(writers,inputs,estimate with {Rows=[section,rows[0] with {Formulas="""{"qty":null}"""},rows[1]]}));
+        Assert.Null(SqlServerCostSummary.PreviewContract(estimate,summary with {Rows=[..records,records[0]]},inputs,default,fifo:writers));
+        Assert.Null(SqlServerCostSummary.PreviewMaterialsContract(estimate,mat with {Positions=[all[0]]},inputs,default,fifo:writers));
+    }
+
     [Fact]
     public void SecondPaintKeepsTheWholeFirstSaleAndAddsOnlyTheIndependentChildCost()
     {

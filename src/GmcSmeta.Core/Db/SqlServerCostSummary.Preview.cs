@@ -253,13 +253,12 @@ public static partial class SqlServerCostSummary
                 !change.Desired.MatchesNative(supplier) || !positions.TryAdd(t.Position, t.Before)) return null;
         }
         if (positions.Count == 0 || positions.Count != targets.Count) return null;
-        return ProjectSummarySupplierRows(data, positions, (row, before) =>
+        return SelectSummaryPreviewRows(data, positions, (row, before) =>
             !row.Work && row.Supplier == (before ?? "") ? row with { Supplier = name } : null, token);
     }
 
-    // Display evidence only. Both supplier routes require every selected ID exactly once,
-    // but first assignment and reassignment validate different native before-images.
-    internal static IReadOnlyDictionary<long, CostSummaryRow>? ProjectSummarySupplierRows<T>(CostSummaryData data,
+    // Shared display evidence: each selected ID must resolve exactly once. The caller validates its native before-image.
+    internal static IReadOnlyDictionary<long, CostSummaryRow>? SelectSummaryPreviewRows<T>(CostSummaryData data,
         IReadOnlyDictionary<long, T> selected, Func<CostSummaryRow, T, CostSummaryRow?> project, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

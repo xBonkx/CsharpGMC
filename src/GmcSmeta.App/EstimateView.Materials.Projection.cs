@@ -34,16 +34,17 @@ public partial class EstimateView
         Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0)
     {
         token.ThrowIfCancellationRequested();
-        var (top, byId, topIndices) = MaterialsProjection.BuildLookup(data.Positions, token);
+        var bands = options.Mode == "kp" && options.Sort == "kp" ? new MaterialsProjection.KpBands() : null;
+        var (top, byId, topIndices) = MaterialsProjection.BuildLookup(data.Positions, token, bands);
         var labels = MaterialsProjection.SystemLabels(data.Systems);
         MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows) => initialFilter is { } filter
             ? MaterialsVisibleRows.PrepareDetached(rows, filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, token)
             : null;
-        if (options.Mode == "kp" && options.Sort == "kp")
+        if (bands is not null)
         {
             var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token) ??
                 MaterialsTileTotals.CountBySystem(data.Positions, token);
-            var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token, openingViewport, openingRows);
+            var rows = MaterialsBuildKp(data, labels, grouped.BySystem, token, openingViewport, openingRows, bands);
             return new(data, top, byId, topIndices, labels, grouped.Total, rows, options, grouped,
                 InitialVisibility: PrepareVisibility(rows));
         }

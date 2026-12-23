@@ -180,7 +180,9 @@ public sealed class RepeatedTotalsPnrReadbackTests
             first.Before,article,other.Command,pending[0],Guid.NewGuid(),f.Session,60m));
         Assert.Null(SqlTotalsArticleCommand.FollowingArticle(first.Command.FixtureNonce!,first.Before,article,first.Command,
             pending[1],Guid.NewGuid(),f.Session,60m).DirectArticleAcknowledgement()); // genuine receipt of a different write
-        Assert.Null(Assert.IsType<SqlServerCostTotals.OwnExpense>(other.PairWith(steps[0])).PairWith(steps[1])); // no mixed prefix
+        var mixed = Assert.IsType<SqlServerCostTotals.OwnExpense>(other.PairWith(steps[0]));
+        Assert.Equal(article!=SqlTotalsArticle.PnrAmount,mixed.PairWith(steps[1]) is not null); // original basic PNR has no mode witness
+        Assert.Null(mixed.PairWith(steps[2])); // missing immediate predecessor
         var events = steps.Select((s,i) => f.Event(s,11+i)).ToArray();
         var final = f.Before.ToArray(); final[(int)article] = commands[^1].Intent.Changes[0].Desired;
         var parent = new EstimateDocument(10,"КП","КП","","",first.Document!.Form,first.Document.VatRate,true,false,"",
@@ -215,6 +217,82 @@ public sealed class RepeatedTotalsPnrReadbackTests
         Assert.Equal(f.Before[(int)article],final[(int)article]);
     }
 
+    [Theory]
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.SmrAmount,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.TransportCost,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.ReserveCost,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlTotalsArticle.OtherCost,SqlWriteExecutionState.Unconfirmed)]
+    public async Task MixedPrefixRetainsItsOwnReceiptAndOnlyTheLastCellMayRepeat(SqlTotalsArticle a, SqlWriteExecutionState middle)
+    {
+        const SqlTotalsArticle prefixField = SqlTotalsArticle.ConsumablesCost;
+        var f = OwnTotalsBothClientReadbackTests.Publish(true,"sum",3);
+        var prefix=f.Write(prefixField,19.255285m); var first=f.Write(a,51.354255m);
+        var gate=new OrderedWriteGate(); using var hold=gate.Reserve(); await hold.WaitAsync();
+        var hits=0;
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(f.Session,f.End.ProtocolEpoch,entry =>
+            Task.FromResult(++hits==2 && middle!=SqlWriteExecutionState.ConfirmedApplied ? new SqlWriteExecutionResult(middle) : Confirm(entry))));
+        Task<ContractCellSaveQueue.Receipt> Put(SqlTotalsArticleCommand c) => queue.EnqueueScoped(SqlWriteExecutor.Prepare(c.Intent,c),gate.Reserve());
+        var one=Put(prefix.Command); var two=Put(first.Command);
+        var cmd=SqlTotalsArticleCommand.FollowingArticle(first.Command.FixtureNonce!,first.Before,a,first.Command,two,
+            Guid.NewGuid(),f.Session,73.125485m,mixedPrefix:true);
+        var three=Put(cmd);
+        Assert.False(one.IsCompleted); Assert.False(two.IsCompleted); Assert.False(three.IsCompleted);
+        Assert.True(cmd.BindsRepeatToSum);
+        Assert.Contains(cmd.Intent.Expectations,x=>x.Target==first.Before.SmrModeTarget && x.Expected.MatchesNative("sum"));
+        Assert.False(cmd.MatchesRepeatOwner(SqlWriteValue.From(true),first.Before.SmrMode));
+        Assert.False(cmd.MatchesRepeatOwner(first.Before.Locked,SqlWriteValue.From("percent")));
+        var value=cmd.Intent.Changes[0].Desired; var after=f.Before.ToArray();
+        after[(int)prefixField]=prefix.Command.Intent.Changes[0].Desired; after[(int)a]=value;
+        var key=a switch { SqlTotalsArticle.PnrAmount => "pnr", SqlTotalsArticle.SmrAmount => "smr",
+            SqlTotalsArticle.ReserveCost => "reserve", SqlTotalsArticle.OtherCost => "other", _ => "trans" };
+        var preview=f.Grid.PreviewLine("consumables","cost",Money.FromDouble((double)after[(int)prefixField].Value!))
+            .PreviewLine(key,SqlTotalsArticlePolicy.IsClient(a) ? "sell" : "cost",Money.FromDouble((double)value.Value!));
+        Assert.True(f.Full(after).Grid.SameTotals(preview)); Assert.Equal(0,hits);
+        hold.Dispose(); var acks=await Task.WhenAll(one,two,three).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(acks[0].Saved);
+        if (middle!=SqlWriteExecutionState.ConfirmedApplied)
+        {
+            Assert.Equal(2,hits); Assert.False(acks[1].Saved); Assert.False(acks[2].Saved);
+            Assert.Null(cmd.DirectArticleAcknowledgement()); return;
+        }
+        Assert.Equal(3,hits); Assert.All(acks,x=>Assert.True(x.Saved));
+        var steps=new[]{prefix with { Result=acks[0].ScopedResult! },first with { Result=acks[1].ScopedResult! },
+            first with { Command=cmd,Result=acks[2].ScopedResult! }};
+        var src=new SqlServerCostTotals.OwnedTotals(f.Grid,first.Before,first.Published,first.Kinds,false) { Document=first.Document };
+        SqlServerCostTotals.OwnExpense? ledger=null;
+        for(var i=0;i<steps.Length;i++)
+            ledger=SqlServerCostTotals.OwnExpense.AppendDirectFifo(src,ledger,i,f.Session,steps[i].Command,acks[i],steps[i].Result.Receipt!);
+        var batch=Assert.IsType<SqlServerCostTotals.OwnExpense>(ledger);
+        Assert.Null(steps[0].PairWith(steps[2])); // skipping the actual first edit of the repeated cell
+        var returnedToPrefix=SqlTotalsArticleCommand.FollowingArticle(prefix.Command.FixtureNonce!,prefix.Before,prefixField,prefix.Command,one,
+            Guid.NewGuid(),f.Session,75m,mixedPrefix:true);
+        var crossed=prefix with { Command=returnedToPrefix,Result=Confirm(SqlWriteExecutor.Prepare(returnedToPrefix.Intent,returnedToPrefix)) };
+        Assert.Null(Assert.IsType<SqlServerCostTotals.OwnExpense>(steps[0].PairWith(steps[1])).PairWith(crossed)); // A,B,A
+        var parent=new EstimateDocument(10,"КП","КП","","",first.Document!.Form,first.Document.VatRate,true,false,"",0,
+            first.Document.Positions,[],[],first.Document) { SmrMode="sum",RoundRows=true,Statistics=new(first.Document.Materials,first.Document.Smr,0m) };
+        var basis=new SqlServerCostTotals.ParentBasis(parent,first.Published,first.Command.FixtureNonce!,
+            steps.Select(x=>((ISqlWriteAdapter)x.Command,x.Result.Receipt!)).ToArray());
+        var events=steps.Select((s,i)=>f.Event(s,11+i)).ToArray(); var reads=0;
+        SqlTotalsArticleOriginal Fresh(){reads++;return f.Capture(after);}
+        var saved=Assert.IsType<SqlServerCostTotals.OwnedTotals>(batch.ProjectPublication(f.Window(events),Fresh,basis));
+        Assert.True(saved.Totals.SameTotals(preview)); Assert.Equal(f.Full(after).Document,saved.Parent!.Totals); Assert.Same(parent.Rows,saved.Parent.Rows);
+        Assert.Null(batch.ProjectPublication(f.Window(f.Event(f.Write(prefixField,0m),11),events[1],events[2]),Fresh,basis));
+        Assert.Null(batch.ProjectPublication(f.Window(events[1],events[2]),Fresh,basis));
+        Assert.Null(batch.ProjectPublication(f.Window(events),Fresh,basis with { Writes=basis.Writes.Skip(1).ToArray() }));
+        Assert.Equal(1,reads);
+        var peer=after.ToArray(); peer[(int)prefixField]=f.Before[(int)prefixField];
+        Assert.Null(batch.ProjectPublication(f.Window(events),()=>f.Capture(peer),basis));
+        for(var i=2;i>=0;i--)
+        {
+            var c=Assert.Single(steps[i].Command.CreateInverse(f.Session,steps[i].Result,Guid.NewGuid()).Intent.Changes);
+            var col=i==0 ? prefixField : a; Assert.Equal(after[(int)col],c.Expected); after[(int)col]=c.Desired;
+        }
+        Assert.Equal(f.Before,after);
+    }
+
     [Fact]
     public void PercentModeDoesNotAdmitExtendedRepeat()
     {
@@ -224,6 +302,8 @@ public sealed class RepeatedTotalsPnrReadbackTests
         var pending=new TaskCompletionSource<ContractCellSaveQueue.Receipt>();
         var second=SqlTotalsArticleCommand.FollowingArticle(first.Command.FixtureNonce!,first.Before,article,first.Command,pending.Task,
             Guid.NewGuid(),f.Session,56m);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlTotalsArticleCommand.FollowingArticle(first.Command.FixtureNonce!,
+            first.Before,article,first.Command,pending.Task,Guid.NewGuid(),f.Session,63m,mixedPrefix:true));
         var transport=f.Write(SqlTotalsArticle.TransportAmount,45m);
         Assert.False(transport.Command.CanPrecedeArticle(SqlTotalsArticle.TransportAmount,transport.Before,f.Session));
         Assert.False(first.Command.CanPrecedeArticle(SqlTotalsArticle.TransportAmount,first.Before,f.Session));

@@ -1236,7 +1236,7 @@ public partial class EstimateView
         else if (isKp)
         {
             _materialsLabels = MaterialsProjection.SystemLabels(data.Systems);
-            built = MaterialsBuildKp(data, _materialsTop, _materialsLabels,
+            built = MaterialsBuildKp(data, _materialsLabels,
                 groupedCounts!.BySystem, CancellationToken.None);
         }
         else built = MaterialsBuildView(data);
@@ -1359,9 +1359,10 @@ public partial class EstimateView
     }
 
     private static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
-        List<CostMaterialsPosition> top, Dictionary<long, string> labels,
+        Dictionary<long, string> labels,
         IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> countsBySystem,
-        CancellationToken token, Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0)
+        CancellationToken token, Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0,
+        MaterialsProjection.KpBands? bands = null)
     {
         var rows = new List<MaterialsRow>();
         List<MaterialsOpeningRow>? opening = openingViewport is not null && openingRows > 0 ? new(openingRows) : null;
@@ -1377,32 +1378,30 @@ public partial class EstimateView
             }
         }
         token.ThrowIfCancellationRequested();
-        var children = data.Positions.Where(p => p.ParentId is not null)
-            .ToLookup(p => p.ParentId!.Value);
+        bands ??= MaterialsProjection.KpBands.From(data.Positions, token);
         // Keep the canonical order but do not format hidden children in front of the first screen.
         // Slots are private to this builder; the passive callback receives copied opening values only.
         List<(int Start, MaterialsRow Parent)>? deferred = null;
         MaterialsRow Child(CostMaterialsPosition kid, MaterialsRow parent) =>
             MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), parent);
-        var topBySystem = top.ToLookup(p => p.SystemId);
         var num = 1;
         foreach (var (id, name, isSub, _) in data.Systems)
         {
             token.ThrowIfCancellationRequested();
-            var members = topBySystem[id];
+            var members = bands.Get(false, id);
             var header = MaterialsKpHeader(id, name != "Без системы" ? num.ToString(Ru) : "",
                 labels.GetValueOrDefault(id, name), isSub, countsBySystem.GetValueOrDefault(id));
-            Add(header, visible: opening is not null && members.Any());
+            Add(header, visible: opening is not null && members.Count != 0);
             if (name != "Без системы") num++;
             foreach (var p in members)
             {
                 token.ThrowIfCancellationRequested();
                 var position = MaterialsPositionRow(p, num.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
                 Add(position);
-                var kids = children[p.Id];
+                var kids = bands.Get(true, p.Id);
                 if (opening is not null && !position.IsExpanded)
                 {
-                    var count = kids.Count();
+                    var count = kids.Count;
                     if (count != 0)
                     {
                         (deferred ??= []).Add((rows.Count, position));
@@ -1430,7 +1429,7 @@ public partial class EstimateView
             foreach (var (start, parent) in deferred)
             {
                 var i = start;
-                foreach (var kid in children[parent.PositionId])
+                foreach (var kid in bands.Get(true, parent.PositionId))
                 {
                     token.ThrowIfCancellationRequested();
                     rows[i++] = Child(kid, parent);

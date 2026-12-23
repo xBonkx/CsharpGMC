@@ -70,11 +70,37 @@ public static class MaterialsProjection
             ? data
             : data with { TransportCost = cost, TransportAmount = amount, TransportNoteJson = note };
 
+    // Per-projection display index. Section and position IDs can coincide, so roots and
+    // children are separate key spaces. Append in native order, even for interleaved rows.
+    internal sealed class KpBands
+    {
+        private readonly Dictionary<(bool Child, long Owner), List<CostMaterialsPosition>> _rows = [];
+        internal void Add(CostMaterialsPosition row)
+        {
+            var key = row.ParentId is long parent ? (true, parent) : (false, row.SystemId);
+            if (!_rows.TryGetValue(key, out var band)) _rows.Add(key, band = []);
+            band.Add(row);
+        }
+        internal IReadOnlyList<CostMaterialsPosition> Get(bool child, long owner) =>
+            _rows.TryGetValue((child, owner), out var band) ? band : Array.Empty<CostMaterialsPosition>();
+
+        internal static KpBands From(IReadOnlyList<CostMaterialsPosition> rows, CancellationToken token)
+        {
+            var bands = new KpBands();
+            foreach (var row in rows) { token.ThrowIfCancellationRequested(); bands.Add(row); }
+            return bands;
+        }
+    }
+
     /// <summary>One lookup preparation for detached workers and UI fallback.
     /// TopIndices remain valid across verified non-structural refreshes.</summary>
     public static (List<CostMaterialsPosition> Top, Dictionary<long, CostMaterialsPosition> ById,
         Dictionary<long, int> TopIndices) BuildLookup(IReadOnlyList<CostMaterialsPosition> rows,
-        CancellationToken token = default)
+        CancellationToken token = default) => BuildLookup(rows, token, null);
+
+    internal static (List<CostMaterialsPosition> Top, Dictionary<long, CostMaterialsPosition> ById,
+        Dictionary<long, int> TopIndices) BuildLookup(IReadOnlyList<CostMaterialsPosition> rows,
+        CancellationToken token, KpBands? bands)
     {
         token.ThrowIfCancellationRequested();
         var top = new List<CostMaterialsPosition>();
@@ -89,6 +115,7 @@ public static class MaterialsProjection
                 top.Add(row);
             }
             byId[row.Id] = row;
+            bands?.Add(row);
         }
         return (top, byId, topIndices);
     }

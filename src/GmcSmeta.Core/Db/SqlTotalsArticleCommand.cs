@@ -489,10 +489,10 @@ public sealed partial class SqlTotalsArticleOriginal
 
     // Extra forward-only witnesses for the ordinary unsigned sum view. The
     // normal single-article writer/Undo retains its own domain dependencies.
-    internal IEnumerable<SqlWriteExpectation> RepeatOnlyDependencies(SqlTotalsArticle a)
+    internal IEnumerable<SqlWriteExpectation> RepeatOnlyDependencies(SqlTotalsArticle a, bool mixedPrefix)
     {
         if (!SqlTotalsArticlePolicy.IsClient(a)) yield return new(new(SqlWriteEntity.Contract,ContractId,"locked"),Locked);
-        if (a != SqlTotalsArticle.PnrAmount && SqlTotalsArticlePolicy.RequiredMode(a) is null)
+        if ((a != SqlTotalsArticle.PnrAmount || mixedPrefix) && SqlTotalsArticlePolicy.RequiredMode(a) is null)
             yield return new(SmrModeTarget,SmrMode);
     }
 
@@ -551,8 +551,9 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
-    private (SqlTotalsArticle Article, SqlTotalsArticleCommand First, Task<ContractCellSaveQueue.Receipt> Completion, SqlTotalsArticleOriginal Publication)? Predecessor { get; init; }
+    private (SqlTotalsArticle Article, SqlTotalsArticleCommand First, Task<ContractCellSaveQueue.Receipt> Completion, SqlTotalsArticleOriginal Publication, bool MixedPrefix)? Predecessor { get; init; }
     internal bool RequiresParentSeriesProof => Predecessor.HasValue;
+    internal bool BindsRepeatToSum => Predecessor is { } p && (p.Article != SqlTotalsArticle.PnrAmount || p.MixedPrefix);
     internal bool CanPrecedeArticle(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session) =>
         SqlTotalsArticlePolicy.RepeatLink(a) is not null && IsIndependentArticle(SqlTotalsArticlePolicy.Column(a)) &&
         ReferenceEquals(Predecessor?.Publication ?? original, displayed) &&
@@ -560,22 +561,23 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         Intent.ClientSessionId == session && Intent.Changes is [var change] && !change.Expected.Equals(change.Desired);
 
     internal static SqlTotalsArticleCommand FollowingArticle(string nonce, SqlTotalsArticleOriginal displayed, SqlTotalsArticle a,
-        SqlTotalsArticleCommand first, Task<ContractCellSaveQueue.Receipt> completion, Guid operation, Guid session, decimal? value)
+        SqlTotalsArticleCommand first, Task<ContractCellSaveQueue.Receipt> completion, Guid operation, Guid session, decimal? value, bool mixedPrefix = false)
     {
-        if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedeArticle(a,displayed,session))
+        if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedeArticle(a,displayed,session) ||
+            mixedPrefix && displayed.SmrMode.Value is not "sum")
             throw new SqlWriteDependencyException("Не подтверждён контекст предыдущего ввода статьи.");
         var next = first.original.AfterPendingArticle(a,first.Intent.Changes[0]);
         var forward = CreateOwnedSchema32(nonce,next,operation,session,new Dictionary<SqlTotalsArticle,decimal?> { [a]=value });
         var intent = forward.Intent;
         var link = new SqlWriteExpectation(new(SqlWriteEntity.Contract,next.ContractId,SqlTotalsArticlePolicy.RepeatLink(a)!),
             SqlWriteValue.From(first.Intent.OperationId.ToString("N") + ":" + first.Intent.RequestFingerprint));
-        var expectations = intent.Expectations.Concat(next.RepeatOnlyDependencies(a)).Append(link);
+        var expectations = intent.Expectations.Concat(next.RepeatOnlyDependencies(a,mixedPrefix)).Append(link);
         return new(next,new(operation,session,intent.Kind,intent.Changes,expectations,protocolEpoch:intent.ProtocolEpoch),nonce)
-            { Predecessor = (a,first,completion,displayed) };
+            { Predecessor = (a,first,completion,displayed,mixedPrefix) };
     }
 
-    internal bool MatchesRepeatOwner(SqlWriteValue locked, SqlWriteValue mode) => Predecessor is not { } p ||
-        original.Locked.Equals(locked) && (p.Article == SqlTotalsArticle.PnrAmount || original.SmrMode.Equals(mode));
+    internal bool MatchesRepeatOwner(SqlWriteValue locked, SqlWriteValue mode) => Predecessor is null ||
+        original.Locked.Equals(locked) && (!BindsRepeatToSum || original.SmrMode.Equals(mode));
 
     internal bool FollowsArticle(SqlTotalsArticleCommand first, SqlWriteReceipt own) =>
         Predecessor is { } p && ReferenceEquals(first,p.First) && ReferenceEquals(DirectArticleAcknowledgement(),own);
@@ -785,7 +787,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         // Undo is a freshly guarded individual edit; remove only the extra forward witnesses.
         if (Predecessor is { } p)
             inverse = new(inverse.OperationId,inverse.ClientSessionId,inverse.Kind,inverse.Changes,
-                inverse.Expectations.Except(original.RepeatOnlyDependencies(p.Article)).Where(e =>
+                inverse.Expectations.Except(original.RepeatOnlyDependencies(p.Article,p.MixedPrefix)).Where(e =>
                     e.Target.Field != SqlTotalsArticlePolicy.RepeatLink(p.Article)),inverse.AtomicGroupId,inverse.ProtocolEpoch);
         return new(original.Advance(result.Receipt!), inverse, FixtureNonce);
     }

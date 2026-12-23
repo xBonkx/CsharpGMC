@@ -140,6 +140,43 @@ public sealed class PlainBatchHistoryDisplayTests
         Assert.Equal(Inputs[0],Assert.Single(redo.Rows));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DetachedHistoryNeverReleasesBeforeBothNativeAndDisplayComplete(bool sqlFirst)
+    {
+        var journal=new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var display=new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var join=SqlRootPositionInsertCommand.JoinBatchHistoryAsync(journal.Task,display.Task);
+        if(sqlFirst) journal.SetResult(501); else display.SetResult(501);
+        Assert.False(join.IsCompleted);
+        if(sqlFirst) display.SetResult(501); else journal.SetResult(501);
+        Assert.Equal(501L,await join);
+        await Assert.ThrowsAsync<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.JoinBatchHistoryAsync(
+            Task.FromResult(45L),display.Task));
+        await Assert.ThrowsAsync<IOException>(()=>SqlRootPositionInsertCommand.JoinBatchHistoryAsync(
+            Task.FromException<long>(new IOException("journal unavailable")),display.Task));
+    }
+
+    [Fact]
+    public void EarlyBatchProofReadsOnlyExactOwnedReceiptAndStillRefusesMismatchingProjection()
+    {
+        var c=Create(); var doc=Document(true); var basis=Basis(true);
+        var ack=Confirm(c,c.EncodeClipboardBatchIdentity(c.Intent,Ids,Catalog));
+        var detached=Assert.IsType<SqlRootPositionInsertCommand.BatchHistoryDisplay>(
+            c.DisplayPlainBatchHistory(doc,basis,Session,ack,null));
+        Assert.Equal(Ids,detached.Ids);
+        Assert.Null(c.DisplayPlainBatchHistory(doc,basis,Guid.NewGuid(),ack,null));
+        Assert.Null(c.DisplayPlainBatchHistory(doc,basis,Session,new(SqlWriteExecutionState.Unconfirmed),null));
+        var changed=doc.Rows.Select(r=>r.Id==45 ? r with {Note="Чужая правка"} : r).ToArray();
+        Assert.Null(c.DisplayPlainBatchHistory(doc with {Rows=changed,PositionsInOrder=changed.Where(r=>!r.IsSystem).ToArray()},
+            basis,Session,ack,null));
+        var undo=c.CreateUndo(Session,ack,Guid.NewGuid(),501);
+        var removed=Confirm(undo,undo.EncodeClipboardBatchIdentity(undo.Intent,Ids,Catalog));
+        Assert.Null(undo.DisplayPlainBatchHistory(doc,basis,Session,removed,null));
+        Assert.NotNull(undo.DisplayPlainBatchHistory(Document(false),Basis(false),Session,removed,null));
+    }
+
     [Fact]
     public void MissingOrForeignReceiptDriftedCellOrSecondOrdinalCannotPaintPartialDeletion()
     {

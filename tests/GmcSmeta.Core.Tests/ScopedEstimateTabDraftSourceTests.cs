@@ -97,15 +97,24 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
-    public void RepeatedSaleEditorFollowsOnlyTheAcceptedContiguousChainWithinTheFifoBudget()
+    public void RepeatedNumberEditorFollowsOnlyTheAcceptedContiguousChainWithinTheFifoBudget()
     {
         var src = Read("EstimateView.ScopedCells.cs");
-        var gate = src.Split("private ScopedCellInput? RepeatEstimateSale(")[1].Split("private bool ScopedCellInputReady(")[0];
+        var gate = src.Split("private ScopedCellInput? RepeatEstimateNumber(")[1].Split("private bool ScopedCellInputReady(")[0];
+        Assert.Contains("field is not (\"price\" or \"qty\")",gate);
+        Assert.Contains("!CanProjectIndependentLeaf(row.Source,field,cells)",gate);
+        Assert.Contains("!HasPublishedIndependentLeaf(id,burst.Cursor,burst.Nonce)",gate);
+        var leaf = src.Split("private bool CanProjectIndependentLeaf(")[1].Split("private bool HasPublishedIndependentLeaf(")[0];
+        Assert.Contains("row.Amount != GmcSmeta.Core.Money.Amount(row.Qty,row.Price)",leaf);
+        Assert.Contains("n.FormulaEvidence.Value is null",leaf);
+        Assert.Contains("field == \"qty\" && Published(\"work_price\",row.WorkPrice)",leaf);
+        Assert.Contains("Published(\"area_manual\",null)",leaf);
+        Assert.Contains("Area.AutoArea(row.Name,row.Unit).Value is null",leaf);
         Assert.Contains("!ScopedCellBurstCurrent(burst)",gate);
-        Assert.Contains("!ReferenceEquals(burst.Accepted[^2].SaleSuccessor,prior)",gate);
+        Assert.Contains("!ReferenceEquals(burst.Accepted[^2].NumericSuccessor,prior)",gate);
         Assert.Contains("prior.Id != id || prior.Field != field",gate);
         Assert.Contains("burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands",src);
-        Assert.Contains("if (predecessor is not null) predecessor.SaleSuccessor = accepted;",src.Split("completion = predecessor?.Command.Adapter")[1]);
+        Assert.Contains("if (predecessor is not null) predecessor.NumericSuccessor = accepted;",src.Split("completion = predecessor?.Command.Adapter")[1]);
     }
 
     [Fact]
@@ -113,7 +122,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
     {
         var cells = Read("EstimateView.ScopedCells.cs");
         var enqueue = cells.Split("queue.EnqueueScoped(prepared, reservation);")[1];
-        Assert.Contains("queue.EnqueueAfterOwnEstimateSale(prepared, reservation, prior, predecessor.Completion)", cells[..cells.IndexOf("burst.Accepted.Add(accepted);")]);
+        Assert.Contains("queue.EnqueueAfterOwnEstimateNumber(prepared, reservation, prior, predecessor.Completion)", cells[..cells.IndexOf("burst.Accepted.Add(accepted);")]);
         Assert.Contains("burst.Accepted.Add(accepted);\n        CaptureAcceptedCellTab(burst);", enqueue.Replace("\r\n", "\n"));
         var src = Read("EstimateView.xaml.cs");
         var proof = src.Split("private AcceptedCellTab? NavigableCellTab =>")[1].Split("private void RetireAcceptedCellTab")[0];

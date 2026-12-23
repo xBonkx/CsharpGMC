@@ -90,8 +90,17 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     internal sealed record BatchHistoryDisplay(long[] Ids, CopiedRow[] Rows);
 
+    internal static async Task<long> JoinBatchHistoryAsync(Task<long> native,Task<long?> projection)
+    {
+        await Task.WhenAll(native,projection).ConfigureAwait(false);
+        var id=await native.ConfigureAwait(false);
+        if (await projection.ConfigureAwait(false) is long first && first!=id)
+            throw new SqlWriteDependencyException("Квитанция вставки не соответствует журналу. Обновите смету.");
+        return id;
+    }
+
     internal BatchHistoryDisplay? DisplayPlainBatchHistory(EstimateDocument document, Original shown, Guid session,
-        SqlWriteExecutionResult result, long resolvedFirstId)
+        SqlWriteExecutionResult result, long? resolvedFirstId)
     {
         if (DisplayBatchSection is not int system || !SameOwner(shown, original) || document.Locked ||
             document.ContractId != original.Identity.ContractId ||
@@ -112,7 +121,9 @@ internal sealed partial class SqlRootPositionInsertCommand
         try
         {
             var ids = DecodeClipboardBatchIdentity(payload, new(Intent)).Ids;
-            if (ids[0] != resolvedFirstId) return null;
+            // A null native result permits preparation only. The caller must join the SQL journal
+            // and compare this protected first ID before publishing or admitting the inverse.
+            if (resolvedFirstId.HasValue && ids[0] != resolvedFirstId.Value) return null;
             var live = SqlPositionOrderOriginal.FromDisplayed(shown.Identity, document, system, minEntries: 0);
             if (live.SystemStageSource is not null || live.SystemParent != shown.ParentSystemId ||
                 !live.Entries.SequenceEqual(Members(shown)) ||

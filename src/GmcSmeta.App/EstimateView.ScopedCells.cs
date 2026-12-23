@@ -60,8 +60,8 @@ public partial class EstimateView
     {
         internal Action<PendingCellOutcome>? PricePreview { get; set; }
         internal SqlWriteReceipt? ConfirmedReceipt { get; set; }
-        internal SqlScopedNumericCell? ProjectedSale { get; set; }
-        internal ScopedCellInput? SaleSuccessor { get; set; }
+        internal SqlScopedNumericCell? ProjectedNumber { get; set; }
+        internal ScopedCellInput? NumericSuccessor { get; set; }
     }
 
     private sealed record GroupPriceProjection(decimal Price, decimal Amount, SqlPurchasePriceKeyCommand Command,
@@ -291,20 +291,20 @@ public partial class EstimateView
         return purchase;
     }
 
-    // A contiguous chain from the first ordinary sale of this FIFO. Each editor owns
+    // A contiguous chain of literal edits to one ordinary КП field. Each editor owns
     // the immediately preceding local value; dispatch still requires its real receipt.
-    private ScopedCellInput? RepeatEstimateSale(ScopedCellBurst burst, long id, string? field)
+    private ScopedCellInput? RepeatEstimateNumber(ScopedCellBurst burst, long id, string? field)
     {
-        if (field != "price" || !OrdinaryEstimateMoneyOwner || !ScopedCellBurstCurrent(burst) ||
+        if (field is not ("price" or "qty") || !OrdinaryEstimateMoneyOwner || !ScopedCellBurstCurrent(burst) ||
             burst.PurchasePair is not null || !burst.CanProjectEstimateMoney || _cellMoneyUnknown ||
             burst.Accepted is not [..,var prior] ||
-            (burst.Accepted.Count > 1 && !ReferenceEquals(burst.Accepted[^2].SaleSuccessor,prior)) ||
+            (burst.Accepted.Count > 1 && !ReferenceEquals(burst.Accepted[^2].NumericSuccessor,prior)) ||
             prior.Id != id || prior.Field != field || prior.PricePreview is null ||
             !HasPublishedIndependentLeaf(id,burst.Cursor,burst.Nonce) || id is < 1 or > int.MaxValue ||
             !RowViewIndex.ByPositionId.TryGetValue((int)id,out var row) || _scopedCells is not { } cells ||
             !CanProjectIndependentLeaf(row.Source,field,cells) || prior.Command.Adapter is not SqlPurchasePriceKeyCommand price) return null;
-        prior.ProjectedSale ??= price.ProjectLiteralEstimateSale();
-        return prior.ProjectedSale is not null ? prior : null;
+        prior.ProjectedNumber ??= price.ProjectLiteralEstimateNumber();
+        return prior.ProjectedNumber is not null ? prior : null;
     }
 
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
@@ -313,7 +313,7 @@ public partial class EstimateView
             ? (ScopedCellBurstCurrent(burst) || PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not null) &&
                 !row.IsGroup && IsScopedBurstField(field) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                field is not null && (!burst.Pending.Contains((row.Id, field)) || RepeatEstimateSale(burst,row.Id,field) is not null) &&
+                field is not null && (!burst.Pending.Contains((row.Id, field)) || RepeatEstimateNumber(burst,row.Id,field) is not null) &&
                 !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlEstimateIdentityCommand)
             : ScopedEstimateReady(estimate));
 
@@ -339,7 +339,7 @@ public partial class EstimateView
             return false;
         return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, prepared,
             () => BeginScopedPricePreview(row, field, input), estimateRow: row, afterMaterialPurchase: afterPurchase,
-            predecessor: RepeatEstimateSale(burst,row.Id,field));
+            predecessor: RepeatEstimateNumber(burst,row.Id,field));
     }
 
     private bool HasIndependentPairNumberSource(ScopedCellBurst burst, EstimatePurchasePair pair,
@@ -481,7 +481,7 @@ public partial class EstimateView
             return false;
         }
         if (predecessor is not null && (prepared.Adapter is not SqlPurchasePriceKeyCommand replacement ||
-            replacement.ProjectLiteralEstimateSale() is null)) return false;
+            replacement.ProjectLiteralEstimateNumber() is null)) return false;
         var pair = burst.PurchasePair;
         var groupPrice = pair?.Operation == prepared.Intent.OperationId;
         EstimatePurchasePair? composed = null;
@@ -523,7 +523,7 @@ public partial class EstimateView
         {
             reservation = _scopedOrder.Reserve();
             completion = predecessor?.Command.Adapter is SqlPurchasePriceKeyCommand prior
-                ? queue.EnqueueAfterOwnEstimateSale(prepared, reservation, prior, predecessor.Completion)
+                ? queue.EnqueueAfterOwnEstimateNumber(prepared, reservation, prior, predecessor.Completion)
                 : queue.EnqueueScoped(prepared, reservation);
         }
         catch (Exception ex)
@@ -539,7 +539,7 @@ public partial class EstimateView
         if (composed is not null) burst.PurchasePair = composed;
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
-        if (predecessor is not null) predecessor.SaleSuccessor = accepted;
+        if (predecessor is not null) predecessor.NumericSuccessor = accepted;
         burst.HasCrossTabSale |= afterMaterialPurchase;
         burst.Accepted.Add(accepted);
         CaptureAcceptedCellTab(burst);
@@ -667,7 +667,7 @@ public partial class EstimateView
                     // Do not leave a rejected/uncertain series displayed as a monetary prediction.
                     if (_serverConflict) InvalidateScopedBurstMoney(burst);
                     // Definite skipped/rejected receipts are not lost COMMITs.
-                    if (item.SaleSuccessor is null && !burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))
+                    if (item.NumericSuccessor is null && !burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))
                         burst.Pending.Remove((item.Id, item.Field));
                     NotifyPendingCellOutcome(item.PricePreview, unknown ? PendingCellOutcome.Uncertain :
                         saved ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
@@ -1324,7 +1324,7 @@ public partial class EstimateView
                 var command = SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
-            else if (!row.IsGroup && (_scopedCellBurst is { } fifo && RepeatEstimateSale(fifo,row.Id,field)?.ProjectedSale is { } latest ||
+            else if (!row.IsGroup && (_scopedCellBurst is { } fifo && RepeatEstimateNumber(fifo,row.Id,field)?.ProjectedNumber is { } latest ||
                 TryGetConfirmedBurstNumber(row.Id, field, out latest)))
             {
                 var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, latest, Guid.NewGuid(), _scopedSession, input,

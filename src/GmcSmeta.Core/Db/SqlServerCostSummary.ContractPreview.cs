@@ -8,25 +8,27 @@ public static partial class SqlServerCostSummary
     // Called only for complete, admitted Summary postimages over the same completed
     // checkpoint as the estimate. A display-only calculation, never receipt evidence.
     internal static ContractTotals? PreviewContract(EstimateDocument estimate, CostSummaryData source,
-        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, SqlWritePreparedCommand? rootWriter = null)
+        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, SqlWritePreparedCommand? rootWriter = null,
+        IReadOnlyList<SqlWritePreparedCommand>? fifo = null)
     {
         token.ThrowIfCancellationRequested();
         if (source.DocumentTotals != estimate.Totals || source.SmrContract != estimate.Totals.Smr) return null;
-        return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source);
+        return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source, fifo: fifo);
     }
 
     // Materials has no independent document-total field. Its caller has matched the
     // complete batch postimages to the original rows and both feed checkpoints.
     internal static ContractTotals? PreviewMaterialsContract(EstimateDocument estimate, CostMaterialsData materials,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token,
-        (int Child, int Parent)? directComponent = null, SqlWritePreparedCommand? rootWriter = null)
+        (int Child, int Parent)? directComponent = null, SqlWritePreparedCommand? rootWriter = null,
+        IReadOnlyList<SqlWritePreparedCommand>? fifo = null)
     {
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport) return null;
         return directComponent is { } pair
             ? PreviewMaterialsComponentFamily(estimate, materials,
                 operations.Select(op => new MaterialsComponentInput(pair.Child, pair.Parent, op)), token)
-            : PreviewContractInputs(estimate, operations, token, materials, rootWriter);
+            : PreviewContractInputs(estimate, operations, token, materials, rootWriter, fifo: fifo);
     }
 
     internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes,
@@ -379,43 +381,53 @@ public static partial class SqlServerCostSummary
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null,
-        SqlWritePreparedCommand? rootWriter = null, CostSummaryData? summary = null)
+        SqlWritePreparedCommand? rootWriter = null, CostSummaryData? summary = null, IReadOnlyList<SqlWritePreparedCommand>? fifo = null)
     {
         if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId ||
             estimate.Locked || estimate.MoneyFromStages) return null;
         var edits = new List<EstimateEditPreview.Edit>();
         var originals = new Dictionary<(int Id, string Field), decimal>();
-        SqlWriteChange? formula = null;
+        // The FIFO is already admitted. Use its actual immutable commands, not WPF ordering or guessed inputs.
+        // Literal-only operations retain their existing path; a formula cohort must prove every member.
+        var series = fifo is { Count: >= 2 and <= SqlWriteQueueMode.MaxPendingCommands } && fifo.All(w =>
+            w.Adapter is SqlPurchasePriceKeyCommand n && ReferenceEquals(w.Intent,n.Intent) && n.ComponentPositionIds.Length == 0 &&
+            !n.HasMaterialFactMarkupDependency && (n.Field == SqlPositionNumericField.Quantity || n.IsDirectMaterialsSalePrice)) &&
+            fifo.Any(w => w.Intent.Changes.Any(c => c.Target.Field is ("formula_price" or "formula_qty") && !c.Expected.Equals(c.Desired))) &&
+            DisjointMaterialScopes(fifo) ? fifo.ToDictionary<SqlWritePreparedCommand, IReadOnlyList<SqlWriteChange>, SqlWritePreparedCommand>(
+                w => w.Intent.Changes, w => w, ReferenceEqualityComparer.Instance) : null;
+        var formulas = new Dictionary<long,(SqlWritePreparedCommand Writer, SqlWriteChange Key, string Field)>();
         SqlFinancialGraphCommand? graphMoney = null;
         int operationCount = 0;
         foreach (var operation in operations)
         {
             operationCount++;
+            var writer = rootWriter;
+            if (series is not null && !series.TryGetValue(operation,out writer)) return null;
             foreach (var c in operation)
             {
                 token.ThrowIfCancellationRequested();
-                if (c.Expected.Equals(c.Desired)) continue;
+                if (c.Expected.Equals(c.Desired) && (series is null || c.Target.Field is not ("formula_qty" or "formula_price"))) continue;
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
                 if (c.Target.Field == "formulas")
                 {
-                    if (rootWriter?.Adapter is not SqlFinancialGraphCommand graph ||
-                        IsolatedGraphMoneyField(rootWriter, operation, c.Target.Id) is not { } field ||
+                    if (series is not null || writer?.Adapter is not SqlFinancialGraphCommand graph ||
+                        IsolatedGraphMoneyField(writer, operation, c.Target.Id) is not { } field ||
                         graph.Original.Identity.ContractId != estimate.ContractId ||
                         !graph.Original.Graph.Cells.TryGetValue(c.Target,out var map) || !map.Equals(c.Expected)) return null;
-                    formula = ProjectGraphFormula(c, field);
-                    if (formula is null) return null;
+                    if (ProjectGraphFormula(c, field) is not {} formula || !formulas.TryAdd(c.Target.Id,(writer,formula,field))) return null;
                     graphMoney = graph; continue;
                 }
                 if (c.Target.Field is "formula_qty" or "formula_price")
                 {
-                    if (rootWriter?.Adapter is not SqlPurchasePriceKeyCommand number ||
+                    if (writer?.Adapter is not SqlPurchasePriceKeyCommand number ||
                         number.FixtureNonce is null || number.HasDisplayedGroup || number.Intent.AtomicGroupId is not null ||
-                        !ReferenceEquals(number.Intent, rootWriter.Intent) || !ReferenceEquals(operation, number.Intent.Changes) ||
+                        !ReferenceEquals(number.Intent, writer.Intent) || !ReferenceEquals(operation, number.Intent.Changes) ||
                         number.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
                         c.Target.Field != SqlPositionNumericPolicy.FormulaTarget(number.Field) || operation.Count != 2 ||
                         !operation.Any(v => v.Target == new SqlWriteTarget(SqlWriteEntity.Position,c.Target.Id,
-                            SqlPositionNumericPolicy.Column(number.Field))) || !UnsignedMaterialOwner(rootWriter, estimate.ContractId)) return null;
-                    formula = c; continue; // use its writer's native scalar, never re-evaluate the formula text
+                            SqlPositionNumericPolicy.Column(number.Field))) || !UnsignedMaterialOwner(writer, estimate.ContractId) ||
+                        !formulas.TryAdd(c.Target.Id,(writer,c,SqlPositionNumericPolicy.Column(number.Field)))) return null;
+                    continue; // use its writer's native scalar, never re-evaluate the formula text
                 }
                 if (c.Target.Field is "work_cost" or "work_sell" or "purchase_price") continue; // not contract work_price
                 if (c.Target.Field is not ("qty" or "price") || NativeMoneyEdit(c, out var before) is not { } edit ||
@@ -423,10 +435,11 @@ public static partial class SqlServerCostSummary
                 edits.Add(edit);
             }
         }
-        if (edits.Count is 0 or > 10_000 || formula is not null && operationCount != 1) return null;
+        if (edits.Count is 0 or > 10_000 || formulas.Count > 0 && (series is null ? operationCount != 1 :
+            operationCount != series.Count || formulas.Count != series.Count || edits.Count != series.Count)) return null;
         // A company quantity writer already proved no children in its immutable native original;
         // check both view snapshots in their existing row walks instead of rescanning that graph.
-        bool graphFamily = graphMoney is not null && formula?.Target.Field == "formula_price";
+        bool graphFamily = graphMoney is not null && formulas.Values.Single().Field == "price";
         // Never reconstruct the document from filtered/merged Summary rows. Match each
         // edited native input in the complete estimate before reusing its calculator.
         Dictionary<int, CostMaterialsPosition>? materialInputs = null;
@@ -437,46 +450,42 @@ public static partial class SqlServerCostSummary
             foreach (var p in materials.Positions)
             {
                 token.ThrowIfCancellationRequested();
-                if (!graphFamily && formula is not null && p.ParentId == formula.Target.Id) return null;
+                if (!graphFamily && p.ParentId is long parent && formulas.ContainsKey(parent)) return null;
                 if (p.Id is > 0 and <= int.MaxValue && ids.Contains((int)p.Id) &&
                     (p.ParentId is not null || p.IsAreaSummary || p.Work || !materialInputs.TryAdd((int)p.Id, p))) return null;
             }
             if (materialInputs.Count != ids.Count) return null;
         }
         // Both views supply the same immutable ordinary-root inputs; only the source lookup differs.
-        (long System, string Name, string Unit, decimal Qty, decimal Price)? formulaBasis = null;
-        if (formula is not null)
-        {
-            if (materialInputs?.GetValueOrDefault((int)formula.Target.Id) is { } m &&
-                (graphMoney is null || formula.Target.Field != "formula_qty" || m is { Fact:null, NativeProcurementId:null }))
-                formulaBasis = (m.SystemId, m.Name, m.Unit, m.Qty, m.Price);
-            else if (summary is not null &&
-                CostRowPreview.TryGetUniqueById(summary.Rows, formula.Target.Id, PreviewRowId, out var s, token) &&
-                s is { Kids: false, Work: false } && (graphMoney is null || formula.Target.Field != "formula_qty" || !s.Fact))
-                formulaBasis = (s.SystemId, s.Name, s.Unit, s.Qty, s.UPrice);
-            else return null;
-        }
+        var summaryInputs = summary is not null && formulas.Count > 0 ? SelectSummaryPreviewRows(summary,formulas,
+            (r,f) => !r.Kids && !r.Work && (graphMoney is null || f.Field != "qty" || !r.Fact) ? r : null,token) : null;
+        (long System,string Name,string Unit,decimal Qty,decimal Price)? Basis(long id, string field) =>
+            materialInputs?.GetValueOrDefault((int)id) is {} m &&
+                (graphMoney is null || field != "qty" || m is { Fact:null,NativeProcurementId:null }) ?
+                (m.SystemId,m.Name,m.Unit,m.Qty,m.Price) : summaryInputs?.GetValueOrDefault(id) is {} r ?
+                (r.SystemId,r.Name,r.Unit,r.Qty,r.UPrice) : null;
         if (graphMoney is not null)
         {
-            if (formulaBasis is not {} basis || !SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(graphMoney.Original,
-                    new(formula!.Target.Id, basis.System, basis.Name, basis.Unit), out var price, out _) ||
+            var (id, nativeKey) = formulas.Single();
+            if (Basis(id,nativeKey.Field) is not {} basis || !SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(graphMoney.Original,
+                    new(id, basis.System, basis.Name, basis.Unit), out var price, out _) ||
                 !TryDecode(price.Value, out var native) || native != basis.Price ||
-                !graphMoney.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, formula.Target.Id, "qty"), out var qty) ||
+                !graphMoney.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, id, "qty"), out var qty) ||
                 !TryDecode(qty.Value, out var nativeQty) || nativeQty != basis.Qty) return null;
-            if (graphFamily && !MatchesGraphSaleChildren(graphMoney, formula.Target.Id, estimate, materials, token)) return null;
+            if (graphFamily && !MatchesGraphSaleChildren(graphMoney, id, estimate, materials, token)) return null;
         }
         foreach (var row in estimate.Rows)
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
-            if (!graphFamily && formula is not null && row.ParentPositionId == formula.Target.Id) return null;
+            if (!graphFamily && row.ParentPositionId is int parent && formulas.ContainsKey(parent)) return null;
             if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
                 (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price)) return null;
-            if (formula?.Target.Id == row.Id)
+            if (formulas.TryGetValue(row.Id,out var formula))
             {
-                if (formulaBasis != ((long)row.SystemId, row.Name, row.Unit, row.Qty, row.Price) ||
-                    graphMoney is null && !MatchesCostIdentity(rootWriter!, row.Id, null, row.SystemId, row.Name, row.Unit)) return null;
-                try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), edits[0].Field).Equals(formula.Expected)) return null; }
+                if (Basis(row.Id,formula.Field) != ((long)row.SystemId, row.Name, row.Unit, row.Qty, row.Price) ||
+                    graphMoney is null && !MatchesCostIdentity(formula.Writer, row.Id, null, row.SystemId, row.Name, row.Unit)) return null;
+                try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), formula.Field).Equals(formula.Key.Expected)) return null; }
                 catch (InvalidDataException) { return null; }
             }
             if (originals.Remove((row.Id, "qty"), out var qty) && (row.Qty != qty || !Ordinary(row)) ||

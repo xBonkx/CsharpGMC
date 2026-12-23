@@ -91,7 +91,7 @@ public sealed record SqlWriteFeedPage
             for (var i = 0; i < articles.Count; i++)
             {
                 var a = articles[i]; var r = receipts[i];
-                var repeatedArticle = i > 0 && distinct.Count == 1 && SqlTotalsArticlePolicy.RepeatLink(a) is not null && articles[i-1] == a &&
+                var repeatedArticle = i > 0 && SqlTotalsArticlePolicy.RepeatLink(a) is not null && articles[i-1] == a &&
                     receipts[i-1].Changes is [var earlier] && r.Changes is [var following] &&
                     earlier.Target == following.Target && earlier.After.Equals(following.Before);
                 if (i > 0 && Notifications[i].CommitVersion <= Notifications[i-1].CommitVersion ||

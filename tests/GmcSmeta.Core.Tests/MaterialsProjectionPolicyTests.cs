@@ -10,6 +10,46 @@ public sealed class MaterialsProjectionPolicyTests
         string supplier = "", bool work = false) =>
         new(id, system, parent, "A", "шт", qty, price, plan, fact, supplier, "", "", work);
 
+    private sealed class SinglePass(CostMaterialsPosition[] source) : IReadOnlyList<CostMaterialsPosition>
+    {
+        public int Count => source.Length;
+        public CostMaterialsPosition this[int index] => throw new InvalidOperationException("Unexpected rescan");
+        private bool _used;
+        public IEnumerator<CostMaterialsPosition> GetEnumerator()
+        {
+            if (_used) throw new InvalidOperationException("Unexpected rescan");
+            _used = true;
+            return ((IEnumerable<CostMaterialsPosition>)source).GetEnumerator();
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void OpeningKpBandsKeepNativeOrderAndOwnerInOnePassIncludingInterleavedChildren()
+    {
+        // Child owner 2 collides with section 2. A child may precede its parent or name
+        // a missing parent; grouping is display only and never repairs the native tree.
+        var rows = Enumerable.Range(1, 10000).Select(i =>
+            i % 4 == 1 ? P(i, system: 99, parent: i < 10 ? 2 : 32145) :
+                P(i, system: i % 4 == 2 ? 2 : 99)).ToArray();
+        var bands = new MaterialsProjection.KpBands();
+        var (top, byId, indices) = MaterialsProjection.BuildLookup(new SinglePass(rows), default, bands);
+        var fallback = MaterialsProjection.KpBands.From(new SinglePass(rows), default);
+        Assert.Equal(rows.Where(p => p.ParentId is null), top);
+        for (int i = 0; i < top.Count; i++) Assert.Equal(i, indices[top[i].Id]);
+        Assert.Equal(rows.Length, byId.Count);
+        foreach (var owner in new long[] { 2, 99, 32145, 37 })
+            foreach (var child in new[] { false, true })
+            {
+                var old = rows.Where(p => child ? p.ParentId == owner : p.ParentId is null && p.SystemId == owner).ToArray();
+                Assert.Equal(old, bands.Get(child, owner).ToArray());
+                Assert.Equal(old, fallback.Get(child, owner).ToArray());
+                for (int i = 0; i < old.Length; i++) Assert.Same(old[i], bands.Get(child, owner)[i]);
+            }
+        Assert.Throws<OperationCanceledException>(() =>
+            MaterialsProjection.BuildLookup(new SinglePass(rows), new(true), new MaterialsProjection.KpBands()));
+    }
+
     [Fact]
     public void EqualReadbackSharesOnlyExactImmutableDisplayCollections()
     {
