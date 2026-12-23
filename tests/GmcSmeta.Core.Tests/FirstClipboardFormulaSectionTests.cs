@@ -337,7 +337,14 @@ public sealed class FirstClipboardFormulaSectionTests
     [InlineData(false,false)]
     [InlineData(true,true)]
     [InlineData(false,true)]
-    public void OnePasteFromTwoCompleteFormulaFamiliesKeepsOriginAndReceiptOrdinalsSeparate(bool sameDocument,bool splitSections)
+    public void OnePasteFromTwoCompleteFormulaFamiliesKeepsOriginAndReceiptOrdinalsSeparate(bool sameDocument,bool splitSections) =>
+        CheckTwoFormulaFamilies(sameDocument,splitSections,duplicate:false);
+
+    [Fact]
+    public void LiveDuplicateOfAdjacentCompleteFormulaFamiliesAfterLastDonorIsOneReceiptAndInverse() =>
+        CheckTwoFormulaFamilies(sameDocument:true,splitSections:false,duplicate:true);
+
+    private static void CheckTwoFormulaFamilies(bool sameDocument,bool splitSections,bool duplicate)
     {
         // Identical catalog names, distinct values, nonmonotone generated IDs. Inserting before
         // the second original changes its index in the new display, never its family identity.
@@ -346,7 +353,7 @@ public sealed class FirstClipboardFormulaSectionTests
             Leaf with {Qty=4,Price=2m,Formulas="",Children=[new CopiedChild("Хомут","шт",7,"Б"){Formulas=ChildPlan,FormulaPurchasePrice=0.3m}]}];
         long[] ids=[97,54,91,62];
         EstimateDocument Snapshot(bool donors,bool pasted,int contract,bool alteredMap=false,bool swappedParents=false,
-            bool swapDonors=false,bool staleImage=false)
+            bool swapDonors=false,bool staleImage=false,bool gap=false)
         {
             List<EstimateRow> rows=[Header(7)];
             int headings=1;
@@ -362,10 +369,14 @@ public sealed class FirstClipboardFormulaSectionTests
                     {SystemId=sys,ParentPositionId=own && swappedParents && which==1?(int)ids[0]:rootId,
                      Formulas=alteredMap && !own && which==1 ? c.Formulas+" ":c.Formulas});
             }
+            void Anchor() => rows.Add(Position(50,7,"") with {SortKey=rows.Count,Name="Якорь"});
+            void NextDonor() {if(swapDonors) Family(0,18,19,false); else Family(1,22,23,false);}
+            if(duplicate && !gap) Anchor();
             if(donors) { if(swapDonors) Family(1,22,23,false); else Family(0,18,19,false); }
-            rows.Add(Position(50,7,"") with {SortKey=rows.Count,Name="Якорь"});
+            if(!duplicate || gap) Anchor();
+            if(duplicate) NextDonor();
             if(pasted) {Family(0,(int)ids[0],(int)ids[1],true);Family(1,(int)ids[2],(int)ids[3],true);}
-            if(donors && !splitSections) {if(swapDonors) Family(0,18,19,false); else Family(1,22,23,false);}
+            if(!duplicate && donors && !splitSections) NextDonor();
             rows.Add(Position(70,7,"") with {SortKey=rows.Count,Name="Хвост"});
             if(donors && splitSections)
             {
@@ -394,7 +405,7 @@ public sealed class FirstClipboardFormulaSectionTests
         Command.Original Basis(EstimateDocument d) => new(owner,7,SqlServerDatabase.FirstSectionName,"КП",Zero,Zero,Zero,
             Members:d.NativePositionOrders!.Where(p=>p.Value.SystemId==7).OrderBy(p=>p.Key).Select(p=>new SqlSectionOrderOriginal.Entry(p.Key,p.Value.ParentId,p.Value.Order!.Value,null,false)).ToArray(),RequiresProtectedIdentity:true);
         var roots=FreezeBoth(src);
-        var before=Snapshot(sameDocument,false,(int)owner.ContractId); var after=Snapshot(sameDocument,true,(int)owner.ContractId);
+        var before=duplicate?src:Snapshot(sameDocument,false,(int)owner.ContractId); var after=Snapshot(sameDocument,true,(int)owner.ContractId);
         var original=Basis(before);var shown=Basis(after);
         Assert.True(Command.SupportsPastedClipboardFamilies(Nonce,original,roots,50));
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[1],roots[0]],50)); // reversed source order
@@ -402,7 +413,31 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0],raw[1]],50));
         var other=FreezeBoth(Snapshot(true,false,42)); // same IDs, maps and epoch; independent native image
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0],other[1]],50));
-        var cmd=Command.CreateOwnedPastedClipboardFamilies(Nonce,original,roots,[71,90,71,90],50,Guid.NewGuid(),Session);
+        var displayed=new[]{(18,19),(22,23)}.ToLookup(p=>p.Item1,p=>p.Item2);
+        Assert.Equal(duplicate,Command.SupportsClipboardDuplicateFamilies(original,roots,[18,22],22,displayed));
+        var cmd=duplicate ?
+            Command.CreateOwnedClipboardDuplicateFamilies(Nonce,original,roots,[18,22],[71,90,71,90],22,Guid.NewGuid(),Session) :
+            Command.CreateOwnedPastedClipboardFamilies(Nonce,original,roots,[71,90,71,90],50,Guid.NewGuid(),Session);
+        if(duplicate)
+        {
+            Assert.True(Command.PastedFamilyMoneyBasis(before,roots,liveDuplicate:true));
+            Assert.False(Command.PastedFamilyMoneyBasis(Snapshot(true,false,42),roots,liveDuplicate:true)); // stale but equal
+            Assert.False(Command.SupportsClipboardDuplicateFamilies(original,[other[0],roots[1]],[18,22],22));
+            Assert.False(Command.SupportsClipboardDuplicateFamilies(original,roots,[22,18],18));
+            Assert.False(Command.SupportsClipboardDuplicateFamilies(original,roots,[18,22],18));
+            Assert.False(Command.SupportsClipboardDuplicateFamilies(original,[roots[0],roots[0]],[18,22],22));
+            Assert.False(Command.SupportsClipboardDuplicateFamilies(original,roots,[18,22],22,new[]{(18,19)}.ToLookup(p=>p.Item1,p=>p.Item2)));
+            var gapped=Snapshot(true,false,42,gap:true);
+            Assert.False(Command.SupportsClipboardDuplicateFamilies(Basis(gapped),roots,[18,22],22));
+            Assert.False(Command.SupportsClipboardDuplicateFamilies(original,FreezeBoth(gapped),[18,22],22));
+            Assert.Throws<SqlWriteDependencyException>(()=>Command.CreateOwnedClipboardDuplicateFamilies(Guid.NewGuid().ToString("N"),
+                original,roots,[18,22],[71,90,71,90],22,Guid.NewGuid(),Session));
+            Assert.Equal(22L,cmd.RootBeforeInsertion);
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==22 && e.Target.Field=="clipboard_source_ordinal" && e.Expected.MatchesNative(1));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==23 && e.Target.Field=="clipboard_source_parent" && e.Expected.MatchesNative(22L));
+            var moved=Assert.Single(cmd.Intent.Changes,ch=>ch.Target.Field=="order");
+            Assert.Equal(70L,moved.Target.Id); Assert.True(moved.Expected.MatchesNative(5)); Assert.True(moved.Desired.MatchesNative(9));
+        }
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1" && e.Expected.MatchesNative(0));
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_3" && e.Expected.MatchesNative(2));
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_origin_position_1" && e.Expected.MatchesNative(19));

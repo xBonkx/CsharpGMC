@@ -187,8 +187,8 @@ public partial class EstimateView
             if (imported.Blocks.Count == 0)
                 throw new InvalidOperationException("В файле не найдено спецификаций. " + string.Join("; ", imported.Notes));
             var comparison = new ExcelExistingUpdatePreviewWindow.ScopedComparison(
-                (block, token) => SqlServerExcelExistingUpdate.CompareOwnedSpecificationAsync(
-                    connection, nonce, displayed, identity, path, fingerprint, block, token), Current);
+                (block, token, match) => SqlServerExcelExistingUpdate.CompareOwnedSpecificationAsync(
+                    connection, nonce, displayed, identity, path, fingerprint, block, token, match), Current);
             var preview = new ExcelExistingUpdatePreviewWindow(owner, imported, [document],
                 document.ObjectId, connection, path, fingerprint, comparison);
             if (preview.ShowDialog() != true ||

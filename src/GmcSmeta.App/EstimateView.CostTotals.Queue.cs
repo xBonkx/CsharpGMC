@@ -455,7 +455,8 @@ public partial class EstimateView
             inverse.Adapter is not SqlTotalsArticleCommand article || step.Result.AlreadyRecorded ||
             !SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result) ||
             step.Result.Receipt!.Changes is not [var prior] || inverse.Intent.Changes is not [var next] ||
-            prior.Target.Field is not ("pnr_amount" or "transport_amount") || prior.Target!=next.Target ||
+            // The published-history gate above admits only directly editable cells of the sum-mode grid.
+            prior.Target!=next.Target ||
             !prior.After.Equals(next.Expected) || !prior.Before.Equals(next.Desired) || next.Expected.Equals(next.Desired) ||
             !article.IsIndependentArticle(next.Target.Field) || !article.MatchesReadbackOwner(native) || native.ObjectId!=_doc.ObjectId) return null;
         return new(_totalsFeedVisit,_totalsLoadVersion,parent,cells,floor,read,inverse);

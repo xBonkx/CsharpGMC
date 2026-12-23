@@ -29,6 +29,18 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal bool HasArticles => ArticleValues is not null;
 
     private SqlFinancialGraphCommand? DiscountWriter { get; init; }
+    // A cold display is not a new edit basis. Even an unrelated commit at the same
+    // site invalidates this exact version; a different server/database may have the same number.
+    internal bool OwnsColdCheckpoint(SqlWritePreparedCommand writer,EstimateDocument source,string nonce,Guid session,
+        SqlWriteFeedCursor floor,IReadOnlySet<string>? kinds,SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint) =>
+        DiscountWriter is {PriceDiscountSmrMode:"sum"} graph && ReferenceEquals(writer.Adapter,graph) &&
+        ReferenceEquals(writer.Intent,graph.Intent) && ReferenceEquals(Basis,source) && !source.Locked &&
+        graph.Original.Identity.ContractId==source.ContractId && graph.FixtureNonce==nonce && writer.Intent.ClientSessionId==session &&
+        graph.Original.Identity.ProtocolEpoch==floor.ProtocolEpoch && writer.Intent.ProtocolEpoch==floor.ProtocolEpoch &&
+        !floor.IsPartial && !checkpoint.HistoryLost && checkpoint.Cursor.Version==floor.Version &&
+        checkpoint.Cursor.IsCompletedContinuationOf(floor) && kinds?.Contains(writer.Intent.Kind)==true &&
+        checkpoint.EnabledKinds.SetEquals(kinds);
+
     // The Materials row actually linked by the accepted fixed-discount frame. A cost_note
     // is not a price dependency; this does not authorize an edit to either monetary field.
     internal bool IsDiscountedMaterialSale(CostMaterialsPosition source,CostMaterialsPosition? shown)

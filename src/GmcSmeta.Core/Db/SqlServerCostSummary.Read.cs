@@ -81,7 +81,8 @@ public static partial class SqlServerCostSummary
         SummaryComponentPrefix + "p.id" + (procurement || suppliers
             ? SummaryComponentTail.Replace("pr.cost_price ", "pr.cost_price, pr.id ", StringComparison.Ordinal)
             : SummaryComponentTail) + SummaryComponentsOrderSql + ";" +
-        SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.TotalsMetadataReadSql : SummaryTransportSql) + ";" + Totals.OwnedContractTermsSql;
+        SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.OpeningMetadataAndTermsSql + ";" + Totals.OwnedTagsSql :
+            SummaryTransportSql + ";" + Totals.OwnedContractTermsSql);
 
     // Display and original share native FLOAT values, not the rounded/conflated display.
     // No eligibility is implied: a separate query must confirm every original in the same Snapshot.
@@ -533,6 +534,7 @@ public static partial class SqlServerCostSummary
         smrTiming?.Dispose();
         using var transportTiming = StartupTrace.Measure("cost_transport_projection");
         var notes = new List<string>();
+        TotalsContract? header = null;
         Next();
         decimal? pnrCost = null, transportCost = null, consumables = null, otherCost = null, reserve = null;
         decimal pnrSell = 0m, transportSell = 0m;
@@ -552,11 +554,11 @@ public static partial class SqlServerCostSummary
             }
             else
             {
-                var metadata = SqlServerCostTotals.ReadDisplayMetadata(r, token);
+                var (metadata, terms) = SqlServerCostTotals.ReadOpeningHeader(r, contractId, token);
+                header = terms;
                 (transportSell, transportCost, pnrCost, pnrSell, consumables, otherCost, reserve) =
                     (metadata.TransportAmount ?? 0m, metadata.TransportCost, metadata.PnrCost,
                     metadata.PnrAmount ?? 0m, metadata.Consumables, metadata.Other, metadata.Reserve);
-                if (r.Read()) throw new SqlWriteDependencyException("Неоднозначные реквизиты итогов.");
                 totalsMetadata.Value = metadata;
             }
         }
@@ -567,13 +569,15 @@ public static partial class SqlServerCostSummary
         // СМР документа — из проверенного Totals (Contract.stats()["smr"] эталона).
         // The owned Totals batch already has the contract inputs on this reader.
         // Consume them before Close; no second command and no MARS required.
-        TotalsContract? header = null;
         if (client is not null)
         {
             Next();
             rules = TagRules.Read(r);
-            Next();
-            header = Totals.ReadOwnedContractTerms(r);
+            if (totalsMetadata is null)
+            {
+                Next();
+                header = Totals.ReadOwnedContractTerms(r);
+            }
             documentTotals = null;
         }
         else { documentTotals = null; rules = new TagRules(); }

@@ -106,7 +106,7 @@ public partial class EstimateView
         selected.All(r=>!r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.IsVirtual && !r.IsGroup && !r.IsTypeHeader) &&
         EstimateClipboardProjection.IsOrdinaryRootBundle(selected.Select(r=>r.Id).ToArray(),copiedCount,source.Positions,source.NativePositionOrders);
 
-    private (EditableEstimateRow Anchor,CopiedRow[] Rows,int[]? FamilyRoots,SqlRootPositionInsertCommand.ClipboardDuplicateRoot[]? CrossRoots,SqlRootPositionInsertCommand.FirstFormulaOriginal? Formula)?
+    private (EditableEstimateRow Anchor,CopiedRow[] Rows,int[]? FamilyRoots,SqlRootPositionInsertCommand.ClipboardDuplicateRoot[]? CrossRoots,SqlRootPositionInsertCommand.FirstFormulaOriginal[]? Formula)?
         TryPlanScopedDuplicate(EditableEstimateRow[] selected)
     {
         if (_estimate is not {Locked:false} source || !CommandSelectionCurrent(selected) ||
@@ -136,7 +136,7 @@ public partial class EstimateView
                     source.NativePositionOrders,displayedChildren,picked[0].Children!.Count);
                 var proof=shape==EstimateClipboardProjection.FamilyShape.Complete ? CaptureFormulaSource(source,shape)?.Invoke(root,picked[0]) : null;
                 return proof is not null && SqlRootPositionInsertCommand.SupportsClipboardRoot(familySection,picked[0] with {Children=null},root.Id)
-                    ? (root,picked,null,null,proof) : null;
+                    ? (root,picked,null,null,[proof]) : null;
             }
             return SqlRootPositionInsertCommand.SupportsClipboardFamily(familySection,picked[0],root.Id,displayedChildren)
                 ? (root,picked,null,null,null) : null;
@@ -159,6 +159,27 @@ public partial class EstimateView
         var ids=roots.ToHashSet();
         var displayedChildrenByRoot=_rows.Where(r=>!r.IsSystem && r.Source.ParentPositionId is int parent && ids.Contains(parent))
             .ToLookup(r=>r.Source.ParentPositionId!.Value,r=>r.Id);
+        // Duplicate binds a live donor, unlike Ctrl+V. Admit only complete adjacent
+        // families in this one section; never manufacture a block from filtered rows.
+        if(picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)==true))
+        {
+            if(cross || ordered.Length!=picked.Length || !selected.All(r=>r.Source.ParentPositionId is null) ||
+                picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)!=true || EstimateStatistics.IsWorkName(r.Name)) ||
+                picked.Sum(r=>1L+r.Children!.Count)>Math.Min(PastedPositions.MaxRows,SqlPositionOrderOriginal.MaxPositions-(section.Members?.Count??0)) ||
+                !SqlRootPositionInsertCommand.SupportsClipboardRoot(section,picked[0] with {Children=null},last.Id)) return null;
+            var shape=EstimateClipboardProjection.ClassifyFamilies(ordered.Select((r,i)=>
+                new EstimateClipboardProjection.FamilySource(r.Id,r.Source.SystemId,picked[i].Children!.Count,displayedChildrenByRoot[r.Id].ToArray())).ToArray(),
+                source.Positions,source.NativePositionOrders);
+            if(shape!=EstimateClipboardProjection.FamilyShape.Complete || CaptureFormulaSource(source,shape) is not { } capture) return null;
+            var proofs=new SqlRootPositionInsertCommand.FirstFormulaOriginal[picked.Length];
+            for(int i=0;i<proofs.Length;i++)
+            {
+                if(i!=0 && ordered[i].Source.SortKey!=ordered[i-1].Source.SortKey+1+picked[i-1].Children!.Count ||
+                    capture(ordered[i],picked[i]) is not { } original) return null;
+                proofs[i]=original;
+            }
+            return (last,picked,roots,null,proofs);
+        }
         if(cross)
         {
             var crossRoots=ordered.Select(r=>new SqlRootPositionInsertCommand.ClipboardDuplicateRoot(r.Id,r.Source.SystemId)).ToArray();
@@ -207,7 +228,7 @@ public partial class EstimateView
 
     private async Task InsertScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row, string caption, CopiedRow[]? bundle=null,uint? sequence=null,
         Func<bool>? duplicateSelectionCurrent=null,ClipboardFamilyStamp? pastedFamily=null,int[]? duplicateFamilyRoots=null,
-        SqlRootPositionInsertCommand.ClipboardDuplicateRoot[]? duplicateCrossRoots=null,SqlRootPositionInsertCommand.FirstFormulaOriginal? duplicateFormula=null)
+        SqlRootPositionInsertCommand.ClipboardDuplicateRoot[]? duplicateCrossRoots=null,SqlRootPositionInsertCommand.FirstFormulaOriginal[]? duplicateFormula=null)
     {
         if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { IsPartial:false } cursor || _scopedPositionInsertOriginals is not { } originals ||
@@ -255,10 +276,11 @@ public partial class EstimateView
                 }
                 else if(proof is not null)
                 {
-                    row=proof.Verify(nonce,section.Identity);
-                    roots=[row];
+                    var verified=proof.Select(p=>p.Verify(nonce,section.Identity)).ToArray();
+                    row=verified[0]; roots=verified;
+                    if(bundle is not null) bundle=verified;
                 }
-                if((proof is not null || pastedFamily is {HasComponentMaps:true}) && !SqlRootPositionInsertCommand.PastedFamilyMoneyBasis(snapshot,roots))
+                if((proof is not null || pastedFamily is {HasComponentMaps:true}) && !SqlRootPositionInsertCommand.PastedFamilyMoneyBasis(snapshot,roots,liveDuplicate:proof is not null))
                     throw new SqlWriteDependencyException("Не подтверждены исходные семьи или суммы целевой сметы. Обновите КП и выберите позиции заново.");
                 var supported = duplicateCrossRoots is not null && bundle is not null
                 ? SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(section,originals,bundle,duplicateCrossRoots,anchorId)

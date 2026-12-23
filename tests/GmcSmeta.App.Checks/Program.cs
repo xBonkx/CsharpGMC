@@ -178,6 +178,13 @@ internal static class Program
                 rateApp.Shutdown();
                 return 0;
             }
+            if (args is ["--summary-opening-input-check"])
+            {
+                var inputApp = CreateApplication();
+                try { SummaryOpeningInputChecks.Run(); }
+                finally { inputApp.Shutdown(); }
+                return 0;
+            }
             if (args is ["--summary-opening-stability-check"])
             {
                 var fitApp = CreateApplication();

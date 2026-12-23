@@ -43,6 +43,14 @@ public sealed class ExcelExistingComposition
     internal bool BelongsToOrdinaryOwner(SqlSectionIdentity owner) =>
         ContractId == owner.ContractId && ObjectId == owner.ObjectId && AreaMode.Length == 0;
 
+    internal long? SingleScopedRoot(string path)
+    {
+        var key=ExcelExistingUpdatePlan.Normalize(path);
+        var matches=_sections.Values.Where(s=>ExcelExistingUpdatePlan.Normalize(
+            s.ParentId.HasValue ? s.ParentName+" / "+s.Name : s.Name)==key).Take(2).ToArray();
+        return matches is [{Id:>0,ParentId:null} root] && root.Name==path ? root.Id : null;
+    }
+
     internal bool Matches(ExcelExistingComposition? current, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -138,6 +146,7 @@ public sealed class ExcelExistingUpdatePlan
     private IReadOnlyCollection<string> _availableSystems = Array.Empty<string>();
     private ExcelExistingComposition? _composition;
     private IReadOnlyDictionary<int, long> _manualMappings = new Dictionary<int, long>();
+    private (ScopedMappingChoice Choice,SqlSectionIdentity Owner)? _reviewedQuantityMatch;
     private bool _contractLocked;
     private string _originalScope = "";
     private Func<ExcelExistingSourceRow, string?>? _additionBlocker;
@@ -154,8 +163,48 @@ public sealed class ExcelExistingUpdatePlan
     }
 
     internal bool HasScopedOrdinaryQuantitySource(SqlSectionIdentity owner) =>
-        !_contractLocked && _manualMappings.Count == 0 && DocumentBaseline is null &&
-        _composition?.BelongsToOrdinaryOwner(owner) == true;
+        !_contractLocked && DocumentBaseline is null && _composition?.BelongsToOrdinaryOwner(owner)==true &&
+        (_manualMappings.Count==0 || _reviewedQuantityMatch is { } reviewed && reviewed.Owner==owner && _manualMappings.Count==1 &&
+            _manualMappings.TryGetValue(reviewed.Choice.Ordinal,out var id) && id==reviewed.Choice.ExistingId);
+
+    internal sealed record ScopedMappingChoice(string PlanId,int Ordinal,long ExistingId);
+    internal sealed record ScopedMappingOffer(string PlanId,ExcelExistingSourceRow Source,IReadOnlyList<ExcelExistingDbRow> Candidates);
+
+    // Reuse the ordinary matcher's candidate list, never a fuzzy rename or a raw legacy
+    // mapping. No candidate is automatically selected, even if only one remains writable.
+    internal ScopedMappingOffer? ScopedQuantityMapping(SqlSectionIdentity owner,CancellationToken ct=default)
+    {
+        if(!HasScopedOrdinaryQuantitySource(owner) || _manualMappings.Count!=0 ||
+            !SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(owner))return null;
+        var unresolved=Differences.Where(d=>d.Kind==ExcelExistingChangeKind.Ambiguous).Take(2).ToArray();
+        if(unresolved is not [{Existing:null,Source:{StableId:null,ParentOrdinal:null,ParentName:""} source}] ||
+            _composition!.SingleScopedRoot(source.SectionPath) is not long system ||
+            Differences.Any(d=>d.Kind!=ExcelExistingChangeKind.Ambiguous &&
+                (d.Source is not null && d.Existing is null || !ScopedExcelQuantityBatchEvidence.SupportsDifference(d))))return null;
+        var candidates=MappingCandidates(source.Ordinal,ct);
+        if(candidates.Count<2)return null; // not a genuine choice between multiple existing physical targets
+        var safe=candidates.Where(row=>row is {Id:>0,IsImported:true,SourceRow:>0,ParentId:null,ParentName:"",
+                HasDependencies:false,HasSignedAct:false,HasChildren:false,AreaMember:false,Formulas:"" or "{}"} &&
+            row.SystemId==system && row.SectionPath==source.SectionPath && row.Unit==source.Unit &&
+            ExcelSourceIdentity.MatchName(row.ExtraJson,row.Name)==source.Name && ExcelSourceIdentity.Valid(row.ExtraJson) &&
+            ExcelSourceIdentity.FirstName(row.ExtraJson) is not null && HasUnchangedImportQuantity(row) &&
+            row.Quantity!=source.Quantity).ToArray();
+        return safe.Length==0 ? null : new(PlanId,source,Array.AsReadOnly(safe));
+    }
+
+    internal ExcelExistingUpdatePlan ResolveScopedQuantityMapping(SqlSectionIdentity owner,ScopedMappingChoice choice,CancellationToken ct=default)
+    {
+        var offer=ScopedQuantityMapping(owner,ct);
+        if(offer is null || choice.PlanId!=PlanId || choice.Ordinal!=offer.Source.Ordinal ||
+            !offer.Candidates.Any(row=>row.Id==choice.ExistingId))
+            throw new SqlWriteDependencyException("Изменились состав КП или выбранная пара Excel → SQL. Сравните заново.");
+        var mapped=WithExplicitMapping(choice.Ordinal,choice.ExistingId,ct);
+        if(!mapped.Differences.Any(d=>d.Source==offer.Source && d.Existing?.Id==choice.ExistingId &&
+            d is {Kind:ExcelExistingChangeKind.Changed,SafeToApply:true,SafeForBulk:true,CanConfirmLegacySource:false}))
+            throw new SqlWriteDependencyException("Выбранная строка не подтверждает безопасное изменение исходного объёма.");
+        mapped._reviewedQuantityMatch=(choice,owner);
+        return mapped;
+    }
 
     internal bool MatchesSourceComposition(IReadOnlyList<ExcelExistingDbRow> rows,
         IReadOnlyCollection<string> insertionSystems, CancellationToken token,

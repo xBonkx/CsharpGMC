@@ -100,11 +100,14 @@ internal sealed partial class SqlRootPositionInsertCommand
             // target/donor tree. Recheck and pin the selected native cells before shifting or inserting.
             if(source.Section.SystemId==original.SystemId)
             {
-                if(batch?[0].Row is not FirstFormulaCopy {Origin:{ } origin} || origin.Ids.Length!=batch.Length ||
-                    source.Roots is not [(var root,0)] || root!=origin.Ids[0])
+                var members=source.Family;
+                var ids=members.Select(e=>e.Id).ToArray();
+                if(batch is null || members.Length==0 || members.Length!=batch.Length || source.Roots.Length==0 ||
+                    members[0].Order!=insertionOrder-members.Length ||
+                    !batch.Where(r=>r.ParentOrdinal is null).SelectMany(r=>(r.Row as FirstFormulaCopy)?.Origin?.Ids??[]).Select(id=>(long)id).SequenceEqual(ids) ||
+                    members.Where((e,i)=>e.Order!=members[0].Order+i || e.ParentId!=ExpectedClipboardParent(ids,i)).Any())
                     throw new SqlWriteDependencyException("Изменился исходный состав дублирования.");
-                RequireBatchRowValues(conn,tx,Intent.OperationId,Array.ConvertAll(origin.Ids,id=>(long)id),null,true,default,
-                    donorOrder:source.Family.Single(e=>e.Id==root).Order);
+                RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true,default,donorOrder:members[0].Order);
                 continue;
             }
             // Read() rejects foreign or deeper parent edges. Only selected

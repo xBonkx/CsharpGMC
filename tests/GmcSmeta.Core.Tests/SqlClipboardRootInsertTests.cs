@@ -368,9 +368,14 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("CaptureFormulaSource(source,shape)?.Invoke(root,picked[0])",route);
         Assert.Contains("duplicateFormula:formula",route);
         Assert.Contains("var proof=duplicateFormula",route);
-        Assert.Contains("row=proof.Verify(nonce,section.Identity)",route);
+        Assert.Contains("proof.Select(p=>p.Verify(nonce,section.Identity))",route);
         var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.CrossSection.cs");
-        Assert.Contains("RequireBatchRowValues(conn,tx,Intent.OperationId,Array.ConvertAll(origin.Ids,id=>(long)id),null,true",source);
+        Assert.Contains("RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true",source);
+        Assert.Contains("ExpectedClipboardParent(ids,i)",source);
+        Assert.Contains("members[0].Order!=insertionOrder-members.Length",source);
+        Assert.Contains("capture(ordered[i],picked[i])",route);
+        Assert.Contains("return (last,picked,roots,null,proofs)",route);
+        Assert.Contains("liveDuplicate:proof is not null",route);
         var bulk=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
         var gate=bulk.IndexOf("RequireClipboardSourceFamilies(conn,tx);",StringComparison.Ordinal);
         var write=bulk.IndexOf("ids=SqlServerDatabase.InsertCopiedRootsInScopedTransaction",StringComparison.Ordinal);

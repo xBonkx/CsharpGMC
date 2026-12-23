@@ -115,6 +115,20 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void ExplicitTwinUsesTheDisplayedSqlIdWithNoAutoSelectionOrLegacyWritePlan()
+    {
+        var ui=Source("GmcSmeta.App","ExcelExistingUpdatePreviewWindow.cs");
+        Assert.Contains("choices.SelectedIndex = -1;",ui);
+        Assert.Contains("choices.SelectedItem is not MappingChoice chosen",ui);
+        var scoped=ui.Split("if(shown?.Mapping",2)[1].Split("if(plan is null)return;",2)[0];
+        Assert.Contains("scope.Read(block.Block,token,new(offer.PlanId,source.Ordinal,old.Id))",scoped);
+        Assert.Contains("!ReferenceEquals(_scopedResult,shown)",scoped);
+        Assert.Contains("!scope.Current(reviewed.Cursor)",scoped);
+        Assert.DoesNotContain("PublishPlan(",scoped);
+        Assert.DoesNotContain("ApprovedScopedRows",scoped);
+    }
+
+    [Fact]
     public void ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback()
     {
         var entry = Source("GmcSmeta.App", "EstimateView.SpecificationUpdate.cs");

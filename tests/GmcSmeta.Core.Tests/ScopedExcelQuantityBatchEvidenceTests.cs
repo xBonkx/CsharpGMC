@@ -254,10 +254,59 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
-    public void TypedWriterBindsBothColumnsInOneScopeAndInverseRestoresBothForSameSession()
+    public void OnlyTheExplicitPhysicalTwinCanBeUpdatedAndLegacyOrStalePairCannotOpenScopedWrite()
     {
-        var old = Existing();
-        var prepared = Prepare(Plan([old], [Incoming(old)]), [Raw(old)], [1]);
+        var first=Existing(45);var second=Existing(73) with {Name="Ручная вторая марка",Note="Не заменять",SourceRow=7};
+        var source=Incoming(first) with {StableId=null};var plan=Plan([first,second],[source]);
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+        Assert.Equal(new[]{45L,73L},offer.Candidates.Select(c=>c.Id));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(plan,[Raw(first),Raw(second)],[1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(plan.WithExplicitMapping(1,73),[Raw(first),Raw(second)],[1]));
+        var choice=new ExcelExistingUpdatePlan.ScopedMappingChoice(offer.PlanId,1,73);
+        var mapped=plan.ResolveScopedQuantityMapping(Owner,choice);
+        Assert.False(mapped.HasScopedOrdinaryQuantitySource(Owner with {CompanyId=999}));
+        var edits=Prepare(mapped,[Raw(first),Raw(second)],[1]);
+        var edit=Assert.Single(edits.Edits);
+        Assert.Equal(second,edit.Existing);
+        Assert.Equal(new[]{"qty","extra_json"},edit.Changes.Select(c=>c.Target.Field));
+        Assert.All(edit.Changes,c=>Assert.Equal(73L,c.Target.Id));
+        Assert.Throws<SqlWriteDependencyException>(()=>mapped.ResolveScopedQuantityMapping(Owner,choice));
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,choice with {Ordinal=2}));
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,choice with {ExistingId=999}));
+        var stale=Plan([first with {Note=first.Note+" "},second],[source]);
+        Assert.Throws<SqlWriteDependencyException>(()=>stale.ResolveScopedQuantityMapping(Owner,choice));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mapped,[Raw(first),Raw(second) with {System=8}],[1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mapped,[Raw(first),Raw(second) with {Quantity=SqlWriteValue.From(Math.BitIncrement(2d))}],[1]));
+    }
+
+    [Fact]
+    public void ManualQuantitySignedFormulaLinksUnitAndSecondAmbiguityStayProtected()
+    {
+        var old=Existing();var source=Incoming(old) with {StableId=null};var twin=Existing(71);
+        foreach(var unavailable in new[]{twin with {Quantity=1m},twin with {IsImported=false},twin with {HasSignedAct=true},
+            twin with {HasDependencies=true},twin with {HasChildren=true},twin with {Formulas="{\"qty\":\"1+1\"}"},
+            twin with {SystemId=91},twin with {Unit="М"},twin with {AreaMember=true},twin with {SourceRow=null}})
+        {
+            var plan=Plan([old,unavailable],[source]);
+            var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+            Assert.Equal(1L,Assert.Single(offer.Candidates).Id); // still requires a click
+            Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,new(offer.PlanId,1,71)));
+        }
+        Assert.Null(Plan([old,twin],[source with {Quantity=old.Quantity}]).ScopedQuantityMapping(Owner));
+        Assert.Null(Plan([old,twin],[source,source with {Ordinal=2,SourceRow=17}]).ScopedQuantityMapping(Owner));
+        Assert.Null(Plan([old,twin],[source with {StableId=old.Id}]).ScopedQuantityMapping(Owner));
+        Assert.Null(Plan([old,twin],[source],objectId:900).ScopedQuantityMapping(Owner));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TypedWriterBindsBothColumnsInOneScopeAndInverseRestoresBothForSameSession(bool explicitTwin)
+    {
+        var old=Existing();var twin=Existing(87);
+        var plan=explicitTwin ? Plan([old,twin],[Incoming(old) with {StableId=null}]) : Plan([old],[Incoming(old)]);
+        if(explicitTwin)plan=plan.ResolveScopedQuantityMapping(Owner,new(plan.PlanId,1,old.Id));
+        var prepared = Prepare(plan,explicitTwin ? [Raw(old),Raw(twin)] : [Raw(old)], [1]);
         var session = Guid.NewGuid();
         var writer = SqlEstimateIdentityCommand.CreateExcelQuantityBatch(prepared, Guid.NewGuid(), session);
         Assert.Equal(SqlPurchasePriceKeyCommand.FixtureKind, writer.Kind);

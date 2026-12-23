@@ -94,10 +94,11 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     // A copy in the same document may itself still be visible. Admit its maps only when the
     // current SQL publication proves the same complete ordered family and bit-exact cells.
-    internal static bool PastedFamilyMoneyBasis(EstimateDocument document,IReadOnlyList<CopiedRow> roots) => PastedFamilyMoneyBasis(document,roots,null);
-    private static bool PastedFamilyMoneyBasis(EstimateDocument document,IReadOnlyList<CopiedRow> roots,long[]? created)
+    internal static bool PastedFamilyMoneyBasis(EstimateDocument document,IReadOnlyList<CopiedRow> roots,bool liveDuplicate=false) =>
+        PastedFamilyMoneyBasis(document,roots,null,liveDuplicate);
+    private static bool PastedFamilyMoneyBasis(EstimateDocument document,IReadOnlyList<CopiedRow> roots,long[]? created,bool liveDuplicate=false)
     {
-        if(!roots.Any(r=>r is FirstFormulaCopy)) return BatchMoneyBasis(document);
+        if(!roots.Any(r=>r is FirstFormulaCopy)) return !liveDuplicate && BatchMoneyBasis(document);
         var donors=new HashSet<long>();
         if(!ProvenComponentFormulaFamilies(roots,donors:donors) || created is not null &&
             (created.Length!=donors.Count || created.Any(donors.Contains))) return false;
@@ -107,7 +108,10 @@ internal sealed partial class SqlRootPositionInsertCommand
         var copies=roots.Cast<FirstFormulaCopy>();
         var pub=document.PositionsInOrder as EstimateReader.OpeningPositions;
         Dictionary<int,int>? starts=null;
-        if(((FirstFormulaCopy)roots[0]).Origin!.Contract==document.ContractId)
+        var first=((FirstFormulaCopy)roots[0]).Origin!;
+        if(liveDuplicate && (first.Contract!=document.ContractId || pub is null ||
+            !ClipboardImages.TryGetValue(pub,out var image) || !ReferenceEquals(image,first.Image))) return false;
+        if(first.Contract==document.ContractId)
         {
             if(pub is null) return false;
             starts=copies.ToDictionary(f=>f.Origin!.Ids[0],_=>-1);

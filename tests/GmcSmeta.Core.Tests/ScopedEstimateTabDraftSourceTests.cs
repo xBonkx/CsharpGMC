@@ -202,6 +202,26 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void ColdDiscountLoadsReadOnlySiblingsButNeverPaintsAGraphOnlyOverAnIndependentInvoice()
+    {
+        var money=Read("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("coldMat=cold && ColdMat() && MaterialsGrid?.ItemsSource is null",money);
+        Assert.Contains("coldSum=cold && ColdSum() && SummaryGrid?.ItemsSource is null",money);
+        var paint=money.Split("private async Task ShowAcceptedMoneyAsync")[1];
+        Assert.True(paint.IndexOf("ReferenceEquals(invoice.Tab,tab)",StringComparison.Ordinal) <
+            paint.IndexOf("var lease = tab.Display",StringComparison.Ordinal));
+        var material=paint.Split("CaptureMaterialsRecoveryCheckpoint(")[1].Split("tab.ColdMaterials = data")[0];
+        Assert.Contains("Checked(checkpoint)",material);
+        Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, image.ContractId, ct, true, false).Data",material);
+        var summary=paint.Split("CaptureSummaryRecoveryCheckpoint(")[1].Split("tab.ColdSummary = source")[0];
+        Assert.Contains("if (!Checked(checkpoint)) return null",summary);
+        Assert.Contains("retained?.BorrowSummary(conn,burst.Nonce,image.ContractId,burst.Document.Locked,checkpoint)",summary);
+        Assert.Contains("CostSummaryOrigin.Matches(baseline,conn,image.ContractId)",summary);
+        Assert.DoesNotContain("EnqueueScoped",paint);
+        Assert.DoesNotContain("ApplyScoped",paint);
+    }
+
+    [Fact]
     public void ARealOpenNoteEditorUsesItsCapturedWarmSourceAndSecondTicketNotTheDisplayLease()
     {
         var money=Read("EstimateView.AcceptedMoney.cs");

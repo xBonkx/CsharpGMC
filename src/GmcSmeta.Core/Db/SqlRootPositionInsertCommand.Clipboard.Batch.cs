@@ -208,11 +208,13 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static bool SupportsClipboardDuplicateFamilies(Original section,IReadOnlyList<CopiedRow> rows,
         IReadOnlyList<int> sourceRoots,long anchor,ILookup<int,int>? displayedChildren=null)
     {
+        bool formula=rows.Any(r=>r is FirstFormulaCopy);
         if(sourceRoots.Count<2 || sourceRoots.Count!=rows.Count || anchor!=sourceRoots[^1] ||
-            !SupportsClipboardFamiliesTarget(section,rows,anchor)) return false;
+            !(formula ? rows[0] is FirstFormulaCopy f && SupportsPastedClipboardFamilies(f.Nonce,section,rows,anchor) :
+                SupportsClipboardFamiliesTarget(section,rows,anchor))) return false;
         var native=Members(section).ToDictionary(m=>m.Id);
         var children=Members(section).ToLookup(m=>m.ParentId);
-        int previous=-1;
+        int previous=-1,end=-1,imageEnd=-1;
         for(var i=0;i<sourceRoots.Count;i++)
         {
             var id=sourceRoots[i];
@@ -220,6 +222,14 @@ internal sealed partial class SqlRootPositionInsertCommand
                 return false;
             previous=root.Order;
             var exact=children[id].OrderBy(m=>m.Order).ToArray();
+            if(formula)
+            {
+                var origin=((FirstFormulaCopy)rows[i]).Origin!;
+                if(origin.Contract!=section.Identity.ContractId || origin.System!=section.SystemId || origin.Ids[0]!=id ||
+                    i>0 && (root.Order!=end || origin.At!=imageEnd) || !exact.Select(m=>m.Id).SequenceEqual(origin.Ids.Skip(1).Select(x=>(long)x)) ||
+                    exact.Where((m,j)=>m.Order!=root.Order+j+1).Any()) return false;
+                end=root.Order+1+exact.Length; imageEnd=origin.At+origin.Ids.Length;
+            }
             if(exact.Length!=(rows[i].Children?.Count??0) || exact.Any(m=>m.Outside!=false || m.StageSource is not null) ||
                 displayedChildren is not null && !exact.Select(m=>m.Id).SequenceEqual(displayedChildren[id].Select(x=>(long)x))) return false;
         }
@@ -271,9 +281,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             // Ctrl+D binds the live source, unlike immutable Ctrl+V. Target membership
             // already protects the section; use the established native donor declarations.
-            var members=Members(section).Where(m=>m.Id==anchor || m.ParentId==anchor).OrderBy(m=>m.Id).ToArray();
-            return CreateOwnedClipboardGraph(nonce,section,[row],catalog,anchor,operation,owner,
-                [new(section with {Members=null},[(anchor,0)],members)],pasted:true);
+            return CreateLiveFormulaFamilies(nonce,section,[row],[(int)anchor],catalog,anchor,operation,owner);
         }
         return CreateOwnedPastedClipboardFamily(nonce,section,row,catalog,anchor,operation,owner);
     }
@@ -283,7 +291,18 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         if(!SupportsClipboardDuplicateFamilies(section,rows,sourceRoots,anchor))
             throw new SqlWriteDependencyException("Не подтверждён полный состав выбранных позиций. Копирование отменено.");
-        return CreateOwnedClipboardGraph(nonce,section,rows,catalog,anchor,operation,owner);
+        return rows[0] is FirstFormulaCopy ? CreateLiveFormulaFamilies(nonce,section,rows,sourceRoots,catalog,anchor,operation,owner) :
+            CreateOwnedClipboardGraph(nonce,section,rows,catalog,anchor,operation,owner);
+    }
+
+    private static SqlRootPositionInsertCommand CreateLiveFormulaFamilies(string nonce,Original section,IReadOnlyList<CopiedRow> rows,
+        IReadOnlyList<int> sourceRoots,IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)
+    {
+        var roots=sourceRoots.Select((id,i)=>((long)id,i)).ToArray();
+        var ids=sourceRoots.Select(id=>(long)id).ToHashSet();
+        var members=Members(section).Where(m=>ids.Contains(m.Id) || m.ParentId is long p && ids.Contains(p)).OrderBy(m=>m.Order).ToArray();
+        return CreateOwnedClipboardGraph(nonce,section,rows,catalog,anchor,operation,owner,
+            [new(section with {Members=null},roots,members)],pasted:true);
     }
 
     // Paste checks the completed Ctrl+C snapshot at the app's clipboard

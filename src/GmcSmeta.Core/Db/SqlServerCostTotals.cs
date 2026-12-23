@@ -546,12 +546,28 @@ public static class SqlServerCostTotals
 
     // Read the contract metadata and the existence of a real allocated stage
     // in the same statement. The write-side locked check is intentionally independent.
-    internal const string TotalsMetadataReadSql =
-        "SELECT c.locked, c.stage_of, c.smr_mode, c.form, c.pnr_cost, c.pnr_amount, c.transport_cost, " +
+    private const string TotalsMetadataColumns =
+        "c.locked, c.stage_of, c.smr_mode, c.form, c.pnr_cost, c.pnr_amount, c.transport_cost, " +
         "c.transport_amount, c.consumables_cost, c.other_cost, c.reserve_cost, " +
         "CONVERT(bigint, CASE WHEN EXISTS (SELECT 1 FROM dbo.contracts stage " +
         "WHERE stage.stage_of=c.id AND stage.stage_sum IS NOT NULL AND ISNULL(stage.stage_rest,0)=0) " +
-        "THEN 1 ELSE 0 END) FROM dbo.contracts c WHERE c.id=@id";
+        "THEN 1 ELSE 0 END)";
+    private const string TotalsMetadataFrom = " FROM dbo.contracts c WHERE c.id=@id";
+    internal const string TotalsMetadataReadSql = "SELECT " + TotalsMetadataColumns + TotalsMetadataFrom;
+    // Legacy terms use unqualified contracts. Never assume that our dbo row supplies
+    // them when another default schema (or an unresolved object) prevents exact identity.
+    internal const string OpeningMetadataAndTermsSql = "SELECT " + TotalsMetadataColumns + ", " + GmcSmeta.Core.Domain.Totals.OwnedContractTermsColumns +
+        ", CONVERT(bit,CASE WHEN OBJECT_ID(N'contracts')=OBJECT_ID(N'dbo.contracts') THEN 1 ELSE 0 END)" + TotalsMetadataFrom;
+
+    internal static (DisplayMetadata Metadata, TotalsContract? Terms) ReadOpeningHeader(
+        System.Data.Common.DbDataReader r, int contract, CancellationToken token)
+    {
+        if (r.FieldCount != 23) throw new InvalidDataException("Неверный состав реквизитов итогов.");
+        var metadata = ReadDisplayMetadata(r, token);
+        var terms = SqlFlag.Read(r,22) ? GmcSmeta.Core.Domain.Totals.ReadOwnedTermsRow(r,12) : (TotalsContract?)null;
+        if (r.Read()) throw new SqlWriteDependencyException("Неоднозначные реквизиты итогов.");
+        return (metadata, terms is { } own && own.Id == contract ? own : null);
+    }
 
     // Display projection: preserve SQL NULL here because Summary distinguishes
     // a missing article from explicit zero. Totals converts to its prior UI

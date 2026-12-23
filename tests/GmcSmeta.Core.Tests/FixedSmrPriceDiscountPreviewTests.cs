@@ -274,6 +274,54 @@ public sealed class FixedSmrPriceDiscountPreviewTests
             .Summary(restored,default)!.DocumentTotals);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FirstColdCostTabUsesOnlyItsAdmittedGraphAtAnExactFullCheckpoint(bool materials)
+    {
+        var (native,doc)=Basis();
+        var graph=Discount(native);
+        var write=SqlWriteExecutor.Prepare(graph.Intent,graph);
+        var display=graph.PreviewEstimatePriceDiscount(doc)!;
+        var image=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromSmrDiscount(doc,graph,display,default));
+        var cursor=new SqlWriteFeedCursor(native.Identity.ProtocolEpoch,80,7,48);
+        HashSet<string> kinds=[write.Intent.Kind];
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(new(cursor.ProtocolEpoch,80,7,48),kinds,false,false);
+        bool Exact(SqlFeedSnapshot.OwnedProjectionCheckpoint ck) =>
+            image.OwnsColdCheckpoint(write,doc,native.FixtureNonce,Session,cursor,kinds,ck);
+        Assert.True(Exact(checkpoint));
+        Assert.False(Exact(checkpoint with {HistoryLost=true}));
+        Assert.False(Exact(checkpoint with {EnabledKinds=new HashSet<string>()}));
+        foreach (var foreign in new SqlWriteFeedCursor[] {new(cursor.ProtocolEpoch,81,7,48),new(cursor.ProtocolEpoch,79,7,48),
+            new(Guid.NewGuid(),80,7,48),new(cursor.ProtocolEpoch,80,8,48),new(cursor.ProtocolEpoch,80,7,49),
+            new(cursor.ProtocolEpoch,80,7,48,81,81,Guid.NewGuid())})
+            Assert.False(Exact(checkpoint with {Cursor=foreign}));
+        Assert.False(image.OwnsColdCheckpoint(write,doc with {},native.FixtureNonce,Session,cursor,kinds,checkpoint));
+        Assert.False(image.OwnsColdCheckpoint(write,doc,"other",Session,cursor,kinds,checkpoint));
+        Assert.False(image.OwnsColdCheckpoint(write,doc,native.FixtureNonce,Guid.NewGuid(),cursor,kinds,checkpoint));
+        var different=Discount(native);
+        Assert.False(image.OwnsColdCheckpoint(SqlWriteExecutor.Prepare(different.Intent,different),doc,native.FixtureNonce,Session,cursor,kinds,checkpoint));
+        var row=doc.PositionsInOrder.Single();
+        if (materials)
+        {
+            var position=new CostMaterialsPosition(row.Id,row.SystemId,null,row.Name,row.Unit,row.Qty,row.Price,row.PurchasePrice,null,"","","",false);
+            var baseline=new CostMaterialsData([], [position],doc.Totals.Transport,null,false);
+            var projected=Assert.IsType<CostMaterialsData>(image.Materials(baseline,default));
+            Assert.Equal(111m,projected.Positions.Single().Price);
+            Assert.Equal(123.45m,baseline.Positions.Single().Price);
+        }
+        else
+        {
+            var position=new CostSummaryRow(row.Id,row.SystemId,row.Name,row.Unit,row.Qty,"",0,row.Amount,0,0,
+                true,false,true,true,null,row.Price,null,null,false,null,false,false);
+            var baseline=new CostSummaryData([], [position],[],[],doc.Totals.Smr) {DocumentTotals=doc.Totals,RoundClientRows=true};
+            var projected=Assert.IsType<CostSummaryData>(image.Summary(baseline,default));
+            Assert.Same(display.Money.Totals,projected.DocumentTotals);
+            Assert.Equal(333m,projected.Rows.Single().MSell);
+            Assert.Equal(row.Amount,baseline.Rows.Single().MSell);
+        }
+    }
+
     [Fact]
     public void TinyUnitPriceMayStayUnchangedWhileTheOnlyRealDeltaIsTheHeader()
     {

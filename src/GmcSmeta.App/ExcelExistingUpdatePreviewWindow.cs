@@ -12,7 +12,7 @@ namespace GmcSmeta.App;
 internal sealed class ExcelExistingUpdatePreviewWindow : Window
 {
     internal sealed record ScopedComparison(
-        Func<ExcelImportBlock, CancellationToken, Task<SqlServerExcelExistingUpdate.ScopedSpecificationPreview>> Read,
+        Func<ExcelImportBlock, CancellationToken,ExcelExistingUpdatePlan.ScopedMappingChoice?, Task<SqlServerExcelExistingUpdate.ScopedSpecificationPreview>> Read,
         Func<SqlWriteFeedCursor?, bool> Current);
 
     internal sealed record ScopedApproval(SqlServerExcelExistingUpdate.ScopedSpecificationPreview Comparison,
@@ -246,6 +246,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             _confirm.Content = "Применить объёмы";
             ToolTipService.SetShowOnDisabled(_confirm, true);
             _grid.AddHandler(CheckBox.ClickEvent, new RoutedEventHandler((_, _) => UpdateScopedConfirm()), true);
+            _grid.SelectionChanged += (_,_) => UpdateScopedConfirm();
             UpdateScopedConfirm();
         }
         _resolve.TabIndex = 6;
@@ -273,7 +274,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                         _summary.Text = "Исходное КП изменилось. Закройте окно и откройте сравнение заново.";
                         return;
                     }
-                    var comparison = await preview.Read(block.Block, token);
+                    var comparison = await preview.Read(block.Block, token,null);
                     if (_closed || token.IsCancellationRequested ||
                         !ReferenceEquals(_contracts.SelectedItem, contract) ||
                         !ReferenceEquals(_blocks.SelectedItem, block)) return;
@@ -378,6 +379,10 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     {
         if (_scopedComparison is null) return;
         var result = _scopedResult;
+        var mapping=result?.Mapping;
+        _resolve.Visibility=mapping is null ? Visibility.Collapsed : Visibility.Visible;
+        _resolve.IsEnabled=!_busy && !_hasMissingFormulaCache && mapping is not null && _scopedComparison.Current(result!.Cursor) &&
+            _grid.SelectedItem is ExcelExistingDifference row && row.Source==mapping.Source;
         var reason = _hasMissingFormulaCache ? "В файле формулы без сохранённых результатов." :
             result is null ? "Сначала выполните сравнение." :
             result.ApplyEvidence is null && result.NewSection is null ? result.ApplyUnavailableReason :
@@ -447,6 +452,15 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     private async void ResolveAmbiguous(object sender, RoutedEventArgs e)
     {
         if (_closed || _busy) return;
+        if (_scopedComparison is { } scope)
+        {
+            if (_scopedResult is not { Mapping:{ } offer } shown || !scope.Current(shown.Cursor) || _hasMissingFormulaCache ||
+                _grid.SelectedItem is not ExcelExistingDifference row || row.Source!=offer.Source) return;
+            SetBusy(true);
+            try { ShowMappingDialog(null,offer.Source,offer.Candidates,shown); }
+            finally { if(!_closed)SetBusy(false); }
+            return;
+        }
         if (Plan is not { } plan || _grid.SelectedItem is not ExcelExistingDifference target ||
             !target.CanMap || target.Source is null)
         {
@@ -480,8 +494,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         }
     }
 
-    private void ShowMappingDialog(ExcelExistingUpdatePlan plan, ExcelExistingSourceRow source,
-        IReadOnlyList<ExcelExistingDbRow> candidates)
+    private void ShowMappingDialog(ExcelExistingUpdatePlan? plan, ExcelExistingSourceRow source,
+        IReadOnlyList<ExcelExistingDbRow> candidates,SqlServerExcelExistingUpdate.ScopedSpecificationPreview? shown=null)
     {
         if (candidates.Count == 0)
         {
@@ -561,7 +575,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                     "Excel: " + source.Name + " / " + source.Unit + " / " + source.Quantity +
                     "\nSQL ID " + old.Id + ": " + old.Name + " / " + old.Unit + " / " + old.Quantity +
                     "\n\nЗафиксировать исключительно это соответствие 1:1? " +
-                    "После применения отмеченной строки новое имя источника запомнится. До применения изменений в БД нет.",
+                    (shown is null ? "После применения отмеченной строки новое имя источника запомнится. До применения изменений в БД нет." :
+                     "Будет отмечено соответствие только для этого сравнения. Объём запишется лишь после отдельного выбора и подтверждения."),
                     "Ручное соответствие", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
                 MessageBoxResult.Yes) return;
             mapping = true;
@@ -571,6 +586,20 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             accept.IsEnabled = choices.IsEnabled = false;
             try
             {
+                if(shown?.Mapping is { } offer && _scopedComparison is { } scope && _blocks.SelectedItem is BlockChoice block)
+                {
+                    if(!ReferenceEquals(_scopedResult,shown) || !scope.Current(shown.Cursor))return;
+                    var reviewed=await scope.Read(block.Block,token,new(offer.PlanId,source.Ordinal,old.Id));
+                    if(dialogClosed || _closed || token.IsCancellationRequested || !ReferenceEquals(_scopedResult,shown) ||
+                        !ReferenceEquals(_blocks.SelectedItem,block) || !scope.Current(reviewed.Cursor))return;
+                    _scopedResult=reviewed;
+                    _grid.ItemsSource=reviewed.Differences;
+                    _summary.Text=reviewed.ApplyEvidence is null ? reviewed.ApplyUnavailableReason :
+                        $"Выбран SQL ID {old.Id}. Изменения не записаны. Отметьте нужные объёмы и подтвердите применение.";
+                    dialog.DialogResult=true;
+                    return;
+                }
+                if(plan is null)return;
                 var result = await Task.Run(() =>
                 {
                     var mapped = plan.WithExplicitMapping(source.Ordinal, old.Id, token);

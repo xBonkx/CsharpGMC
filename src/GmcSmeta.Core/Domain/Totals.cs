@@ -110,20 +110,26 @@ public static partial class Totals
     // batch to its cost read. Both execute in one validated Snapshot.
     internal static readonly string OwnedContractBatchSql = SqlBatchText(column => column + "=@id", true, false);
 
-    private static string TagsSql(TagRules? knownSnapshotRules) =>
-        knownSnapshotRules is null ? "SELECT [key], rules FROM tags;" : "";
+    internal const string OwnedTagsSql = "SELECT [key], rules FROM tags;";
+    private static string TagsSql(TagRules? knownSnapshotRules) => knownSnapshotRules is null ? OwnedTagsSql : "";
+    private const string ContractTermsColumns = "id, kind, form, vat_rate, smr_mode, smr_amount, smr_percent, transport_amount, pnr_amount";
+    internal const string OwnedContractTermsColumns = ContractTermsColumns + ", discount_percent";
     private static string ContractTermsSql(string where, bool schema31) =>
-        "SELECT id, kind, form, vat_rate, smr_mode, smr_amount, smr_percent, transport_amount, pnr_amount" +
-        (schema31 ? ", discount_percent " : " ") + "FROM contracts" + where + " ORDER BY id;";
+        "SELECT " + (schema31 ? OwnedContractTermsColumns : ContractTermsColumns) + " FROM contracts" + where + " ORDER BY id;";
 
     internal static readonly string OwnedContractTermsSql = TagsSql(null) + ContractTermsSql(" WHERE id=@id", true);
 
     internal static TotalsContract? ReadOwnedContractTerms(DbDataReader reader, Action<int,object?,object?>? observedTerms = null)
     {
         if (ReadContractRows(reader, schema31: true,observedTerms:observedTerms) is not [var h]) return null;
-        return new(h.Id, h.Kind, h.Form, h.VatRate, h.SmrMode, h.SmrAmount, h.SmrPercent,
-            h.Transport, h.Pnr, h.DiscountPercent);
+        return OwnedTerms(h);
     }
+
+    private static TotalsContract OwnedTerms(ContractRow h) => new(h.Id, h.Kind, h.Form, h.VatRate, h.SmrMode,
+        h.SmrAmount, h.SmrPercent, h.Transport, h.Pnr, h.DiscountPercent);
+
+    internal static TotalsContract ReadOwnedTermsRow(DbDataReader reader, int start) =>
+        OwnedTerms(ReadContractRow(reader, true, start));
 
     internal static decimal ReadClientAmount(DbDataReader reader, int ordinal) => Dec(reader, ordinal);
 
@@ -414,23 +420,19 @@ public static partial class Totals
         var list = new List<ContractRow>();
         while (r.Read())
         {
-            list.Add(new ContractRow
-            {
-                Id = SqlInteger.ReadInt32(r, 0),
-                Kind = Str(r, 1),
-                Form = Str(r, 2),
-                VatRate = Dec(r, 3),
-                SmrMode = Str(r, 4),
-                SmrAmount = Dec(r, 5),
-                SmrPercent = Dec(r, 6),
-                Transport = Dec(r, 7),
-                Pnr = Dec(r, 8),
-                DiscountPercent = schema31 ? DiscountPolicy.ReadPercent(r, 9) : 0m,
-            });
+            list.Add(ReadContractRow(r, schema31, 0));
             observedTerms?.Invoke(list[^1].Id,r.GetValue(3),schema31 ? r.GetValue(9) : null);
         }
         return list;
     }
+
+    private static ContractRow ReadContractRow(DbDataReader r, bool schema31, int start) => new()
+    {
+        Id = SqlInteger.ReadInt32(r,start), Kind = Str(r,start+1), Form = Str(r,start+2),
+        VatRate = Dec(r,start+3), SmrMode = Str(r,start+4), SmrAmount = Dec(r,start+5),
+        SmrPercent = Dec(r,start+6), Transport = Dec(r,start+7), Pnr = Dec(r,start+8),
+        DiscountPercent = schema31 ? DiscountPolicy.ReadPercent(r,start+9) : 0m
+    };
 
     private static Dictionary<int, List<SystemRow>> ReadSystems(DbConnection conn, int? contractId = null)
     {

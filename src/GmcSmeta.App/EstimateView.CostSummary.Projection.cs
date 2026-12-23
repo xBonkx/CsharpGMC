@@ -158,6 +158,31 @@ public partial class EstimateView
         return new(options, input, opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows), indices.Missing);
     }
 
+    // Called on Dispatcher only after the native read. Rapid input supersedes just the view
+    // worker. The original verified projection/indices remain reusable (including A→B→A).
+    private async Task<PreparedSummaryProjection?> PrepareLatestOpeningSummaryAsync(
+        PreparedSummaryProjection original, Func<bool> ownsView)
+    {
+        var data = original.Input.Data;
+        var cache = new SummaryPreparationCache(new(data, original.Input.Index, original.Input.Labels, original.Missing),
+            original.Result.AmountSnapshot, original.Result.KpGroups);
+        while (ownsView())
+        {
+            var options = CaptureSummaryProjectionOptions();
+            if (SameSummaryProjectionOptions(options, original.Options)) return original;
+            using var request = _summarySearchProjection.Begin();
+            try
+            {
+                var token = request.Token;
+                var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache), token);
+                if (request.IsCurrent && ownsView() && SameSummaryProjectionOptions(options, CaptureSummaryProjectionOptions()))
+                    return prepared;
+            }
+            catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
+        }
+        return null;
+    }
+
     private static bool SameSummaryProjectionOptions(SummaryProjectionOptions options, SummaryProjectionOptions old) =>
         !(options.Search != old.Search || options.Mode != old.Mode || options.Sort != old.Sort ||
             options.MissingOnly != old.MissingOnly || options.MissingMask != old.MissingMask ||

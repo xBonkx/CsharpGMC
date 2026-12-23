@@ -12,7 +12,7 @@ public static partial class SqlServerExcelExistingUpdate
 
     internal sealed record ScopedSpecificationPreview(IReadOnlyList<ExcelExistingDifference> Differences,
         string Summary, SqlWriteFeedCursor Cursor, ScopedExcelQuantityBatchEvidence? ApplyEvidence,
-        string ApplyUnavailableReason, SqlExcelAppendCommand? NewSection = null);
+        string ApplyUnavailableReason, SqlExcelAppendCommand? NewSection = null, ExcelExistingUpdatePlan.ScopedMappingOffer? Mapping = null);
 
     internal static bool SupportsScopedSpecificationPreview(SqlSectionIdentity owner) =>
         owner is { Schema32Fixture: true, ContractId: > 0 and <= int.MaxValue, ObjectId: > 0, Kind: "kp",
@@ -23,7 +23,7 @@ public static partial class SqlServerExcelExistingUpdate
 
     internal static Task<ScopedSpecificationPreview> CompareOwnedSpecificationAsync(string connection, string nonce,
         SqlWriteFeedCursor displayed, SqlSectionIdentity expected, string file, string fingerprint,
-        ExcelImportBlock block, CancellationToken token)
+        ExcelImportBlock block, CancellationToken token,ExcelExistingUpdatePlan.ScopedMappingChoice? choice=null)
     {
         if (!SupportsScopedSpecificationPreview(expected) || expected.ProtocolEpoch != displayed.ProtocolEpoch ||
             displayed.IsPartial)
@@ -57,6 +57,9 @@ public static partial class SqlServerExcelExistingUpdate
                 token: ct, additionBlocker: origin.Projection.AdditionIssue,
                 composition: new ExcelExistingComposition(expected.ContractId, origin.ObjectId, origin.AreaMode,
                     origin.Projection.NativeSections));
+            // The original PlanId binds the checked file, cursor, every unchanged candidate
+            // and its physical owner. Recompute it in this snapshot before using the single choice.
+            if(choice is not null)plan=plan.ResolveScopedQuantityMapping(actual,choice,ct);
             var summary = string.Join("  |  ", plan.Differences.GroupBy(row => row switch
                 {
                     { ReferenceOnlyPriceNoteDifference: true } => "Цены и примечания останутся из КП",
@@ -73,7 +76,7 @@ public static partial class SqlServerExcelExistingUpdate
                     difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
             }
             SqlExcelAppendCommand? section = null;
-            if (apply is null &&
+            if (apply is null && choice is null &&
                 SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlExcelAppendCommand.FixtureKind))
             {
                 try
@@ -100,7 +103,12 @@ public static partial class SqlServerExcelExistingUpdate
                 new ExcelExistingDifference { Kind=row.Kind,Source=row.Source,Existing=row.Existing,
                     Explanation="Точное совпадение. Строка КП останется без записи." } :
                 ScopedExcelQuantityBatchEvidence.ForScopedPreview(row)).ToArray();
-            return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section);
+            var mapping=choice is null && section is null && apply is null &&
+                origin.Projection.NativeSections.Count+origin.Projection.Rows.Count+1<=SqlEstimateIdentityCommand.MaxExcelPreservedRows
+                ? plan.ScopedQuantityMapping(actual,ct) : null;
+            if(mapping is not null && !CanApplySpecificationRows(conn,tx,ct))mapping=null;
+            if(mapping is not null)reason="Выберите неоднозначную строку и нажмите «Сопоставить 1:1…». До выбора SQL ID запись недоступна.";
+            return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section,mapping);
         }, token);
     }
 

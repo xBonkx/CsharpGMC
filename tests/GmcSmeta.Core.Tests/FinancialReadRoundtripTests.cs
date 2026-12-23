@@ -54,9 +54,9 @@ public sealed class FinancialReadRoundtripTests
         Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct)", owned);
         Assert.DoesNotContain("BuildTotals(conn, contractId", owned);
         Assert.Contains("stageGroupHint: metadata.StageOf is not null || metadata.FromStages", owned);
-        Assert.Contains("SqlServerCostTotals.TotalsMetadataReadSql", summary);
+        Assert.Contains("SqlServerCostTotals.OpeningMetadataAndTermsSql", summary);
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, transaction!)", summary);
-        Assert.Contains("SqlServerCostTotals.ReadDisplayMetadata(r, token)", summary);
+        Assert.Contains("SqlServerCostTotals.ReadOpeningHeader(r, contractId, token)", summary);
         Assert.Contains("CostArticleProjection.Append", summary);
     }
 
@@ -65,14 +65,18 @@ public sealed class FinancialReadRoundtripTests
     {
         var sql = SqlServerCostSummary.OpeningSummaryBatch(true, true, totalsMetadata: true);
         var sets = sql.Split(';', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(7, sets.Length);
+        Assert.Equal(6, sets.Length);
         Assert.Contains("id,name,parent_id,smr_amount", sets[0]);
         Assert.Contains("p.work_price", sets[1]);
         Assert.Contains("pr.supplier_id, pr.source", sets[1]);
         Assert.Contains("p.parent_id IS NULL", sets[1]);
         Assert.Contains("p.parent_id IS NOT NULL", sets[2]);
-        Assert.Equal(SqlServerCostTotals.TotalsMetadataReadSql, sets[4]);
-        Assert.EndsWith(Totals.OwnedContractTermsSql, sql);
+        Assert.Equal(SqlServerCostTotals.OpeningMetadataAndTermsSql, sets[4]);
+        Assert.Contains(Totals.OwnedContractTermsColumns,sets[4]);
+        Assert.Contains("stage.stage_of=c.id",sets[4]);
+        Assert.Contains("OBJECT_ID(N'contracts')=OBJECT_ID(N'dbo.contracts')",sets[4]);
+        Assert.EndsWith(Totals.OwnedTagsSql,sql);
+        Assert.Single(sets.Where(s => s.Contains("WHERE c.id=@id") || s.Contains("FROM contracts WHERE id=@id")));
         Assert.Equal(2, sets.Count(q => q.Contains("FROM dbo.positions")));
         var read = Source("Db/SqlServerCostSummary.Read.cs");
         Assert.Contains("if ((!openingSummary || documentTotals is null) && contractId > 0)", read);
