@@ -65,10 +65,10 @@ public partial class EstimateView
     private sealed record GroupPriceProjection(decimal Price, decimal Amount, SqlPurchasePriceKeyCommand Command,
         SqlScopedNumericCell[] Quantities, string SmrMode, bool? RoundRows, SqlPurchasePriceKeyCommand.PreparedEstimateGroup? Prepared = null)
     {
-        internal ImmutableStack<SqlPurchasePriceKeyCommand.EstimateLeafProof> Following { get; init; } =
-            ImmutableStack<SqlPurchasePriceKeyCommand.EstimateLeafProof>.Empty;
+        internal ImmutableDictionary<(long,SqlPositionNumericField),SqlPurchasePriceKeyCommand.EstimateLeafProof> Following { get; init; } =
+            ImmutableDictionary<(long,SqlPositionNumericField),SqlPurchasePriceKeyCommand.EstimateLeafProof>.Empty;
         internal bool Matches(ScopedCells? cells) => cells is not null && (Prepared?.Matches(cells.Numbers) ?? Command.MatchesSaleGroupQuantities(Quantities,cells.Numbers)) &&
-            Following.All(leaf => leaf.Matches(cells.Numbers));
+            Following.Values.All(leaf => leaf.Matches(cells.Numbers,Following));
         internal bool MatchesDisplay(EstimateDocument document) => Following.IsEmpty && Prepared?.MoneyPreview is null ||
             document.SmrMode == SmrMode && document.RoundRows == RoundRows && !document.Locked && !document.MoneyFromStages;
     }
@@ -192,7 +192,7 @@ public partial class EstimateView
         var fields = sale is null || sale.Command.Field == SqlPositionNumericField.PurchasePrice && sale.Following.IsEmpty
             ? (SqlPositionFeedFields)0 : SqlPositionFeedFields.Quantity;
         if (sale?.Prepared?.Command.Field == SqlPositionNumericField.WorkPrice) fields |= SqlPositionFeedFields.SalePrice;
-        var plainAreaIds = sale?.Following.Where(leaf => leaf.Field == SqlPositionNumericField.Quantity).Select(leaf => leaf.Id).ToHashSet();
+        var plainAreaIds = sale?.Following.Values.Where(leaf => leaf.Field == SqlPositionNumericField.Quantity).Select(leaf => leaf.Id).ToHashSet();
         if (plainAreaIds is { Count: > 0 }) fields |= SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkPrice;
         else plainAreaIds = null;
         // The estimate does not normally project Summary planning prices. Only
@@ -302,7 +302,8 @@ public partial class EstimateView
         !pair.Contains(row.Id) && _scopedCells is { } cells &&
         cells.Numbers.TryGetValue((row.Id, field), out var number) && number.FormulaEvidence.Value is null &&
         HasPublishedIndependentLeaf(row.Id, burst.Cursor, burst.Nonce) &&
-        !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlPurchasePriceKeyCommand) &&
+        !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlPurchasePriceKeyCommand &&
+            (pair.Projection is null || a.Field == field)) &&
         (pair.Projection is null || burst.CanProjectEstimateMoney &&
             !_cellMoneyUnknown && _temporaryGroupMode == EstimateGroups.Same &&
             EstimateGrid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow &&
@@ -450,10 +451,11 @@ public partial class EstimateView
                 if (pair.Projection is null) independent = first.AllowsIndependentEstimateNumber(next);
                 else if (pair.Projection is { } sale && ReferenceEquals(sale.Command,first) &&
                     _scopedGroupPricePreview is { } held && (pair.IsBulk ? pair.Holds(held) : EstimateGrid.Items.Contains(held)) && _scopedCells is { } cells &&
-                    first.TryComposeIndependentEstimateNumber(next,sale.Quantities,cells.Numbers,out var proof,out var value,sale.Prepared))
+                    first.TryComposeIndependentEstimateNumber(next,sale.Quantities,cells.Numbers,out var proof,out var value,sale.Prepared) &&
+                    sale.Following.Values.All(prior => prior.Id != id || proof.CanShareRowWith(prior)))
                 {
                     independent = true;
-                    composed = pair with { Projection = sale with { Following = sale.Following.Push(proof) } };
+                    composed = pair with { Projection = sale with { Following = sale.Following.Add((id,proof.Field),proof) } };
                     composedValue = value;
                 }
             }

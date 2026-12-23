@@ -411,7 +411,7 @@ public partial class EstimateView
             _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             _materialsFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true) return false;
         if (_scopedCellBurst is not { } burst) return ScopedEstimateReady(_estimate!);
-        if (!ScopedCellBurstCurrent(burst, "materials") || burst.Accepted.Count is < 1 or > 2) return false;
+        if (!ScopedCellBurstCurrent(burst, "materials") || burst.Accepted.Count is < 1 or >= SqlWriteQueueMode.MaxPendingCommands) return false;
         if (burst.Accepted is [var first] && first.Field is ("price" or "purchase_price"))
             return first.Id != leaf.Id && first.Id != parent && first.ConfirmedReceipt is null &&
                 first.PricePreview is not null && burst.Pending.Contains((first.Id,first.Field)) &&
@@ -422,8 +422,8 @@ public partial class EstimateView
                 prior.Command.Adapter is not SqlPurchasePriceKeyCommand number || SqlServerCostSummary.LiteralMaterialComponent(number) is not { } key ||
                 key.Child == leaf.Id || key.Parent == parent || key.Parent == leaf.Id || key.Child == parent) return false;
         }
-        // Keep the established pair path. A third edit additionally needs the actual unretired
-        // before/after of BOTH predecessors, not merely two numeric IDs in the pending FIFO.
+        // Keep the established pair path. Further edits need every predecessor’s actual unretired
+        // before/after, not merely its numeric ID in the pending FIFO.
         if (burst.Accepted.Count == 1) return true;
         return MaterialsComponentPaintsCurrent(burst);
     }
@@ -465,11 +465,11 @@ public partial class EstimateView
     private bool MaterialsComponentPaintsCurrent(ScopedCellBurst burst)
     {
         if (_materialsSalePreviews.Count != burst.Accepted.Count) return false;
-        var seen = new HashSet<long>();
+        var sources = new Dictionary<long, ScopedCellInput>(burst.Accepted.Count);
+        foreach (var prior in burst.Accepted) if (!sources.TryAdd(prior.Id, prior)) return false;
         foreach (var (display, paint) in _materialsSalePreviews)
         {
-            var prior = burst.Accepted.Find(a => a.Id == display.Row.PositionId);
-            if (display.Scalar is not null || prior is null || !seen.Add(prior.Id) || paint.SettledAfter != long.MaxValue || paint.Uncertain ||
+            if (display.Scalar is not null || !sources.Remove(display.Row.PositionId, out var prior) || paint.SettledAfter != long.MaxValue || paint.Uncertain ||
                 !paint.Financial || paint.SupersededFinancial || paint.Visit != _materialsFeedVisit || !ReferenceEquals(paint.Snapshot, _materialsData) ||
                 paint.Batch is not { NativeWriter: { } writer, DirectComponent: { } pair } batch || !ReferenceEquals(writer, prior.Command) ||
                 !ReferenceEquals(batch.Inputs, writer.Intent.Changes) || batch.Before.Count != 1 || batch.After.Count != 1 ||
@@ -497,20 +497,18 @@ public partial class EstimateView
             [var first] => SqlServerCostSummary.IndependentMaterialComponents(first.Command, prepared) ||
                 first.Field is ("price" or "purchase_price") && row.Source is { } child && SqlServerCostSummary.MatchesComponentSnapshot(prepared,child) &&
                 SqlServerCostSummary.IndependentMaterialComponentPrice(prepared,first.Command),
-            [var a, var b] => row.Source is { } source && SqlServerCostSummary.MatchesComponentSnapshot(prepared, source) &&
-                SqlServerCostSummary.IndependentMaterialTrio(a.Command, b.Command, prepared),
+            var earlier when earlier.Count is >= 2 and < SqlWriteQueueMode.MaxPendingCommands =>
+                row.Source is { } source && SqlServerCostSummary.MatchesComponentSnapshot(prepared, source) &&
+                SqlServerCostSummary.IndependentMaterialFamilies([..earlier.Select(a => a.Command), prepared]),
             _ => false
         }));
 
     // The full estimate Snapshot normally has no component quantity originals. Request only
     // these exact confirmed children; VerifyScopedFinancialReadback still checks each receipt.
     private long[]? MaterialsComponentReadbackIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts) =>
-        SqlServerCostSummary.MaterialComponentReceiptIds(receipts, _scopedCellBurst?.Accepted switch
-        {
-            [var qty,var sale] => [qty.Command,sale.Command],
-            [var a,var b,var c] => [a.Command,b.Command,c.Command],
-            _ => null
-        });
+        SqlServerCostSummary.MaterialComponentReceiptIds(receipts,
+            _scopedCellBurst is { Accepted.Count: >= 2 and <= SqlWriteQueueMode.MaxPendingCommands } burst &&
+            ContainsMaterialComponent(burst) ? burst.Accepted.Select(a => a.Command).ToArray() : null);
 
     private Action<PendingCellOutcome>? BeginMaterialQuantityMoney(MaterialsRow row, IReadOnlyList<long> ids, SqlWritePreparedCommand prepared)
     {

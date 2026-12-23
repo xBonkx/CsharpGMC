@@ -70,6 +70,16 @@ public sealed class SqlServerCostSummaryProjectionTests
         (long, long, long?, string?)[] expected = [(1, 7, 9L, "Старый")];
         var supplied = SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier, source], expected, 10L, "Иванов ООО");
         Assert.Equal("Иванов ООО", Assert.Single(supplied!).Value.Supplier);
+        var indexed = data with { Rows = SqlServerCostSummary.OwnFinancialRows(data.Rows, default) };
+        Assert.Equal(supplied![1], SqlServerCostSummary.PreparedSummarySupplierRows(indexed, [supplier], expected, 10L, "Иванов ООО")![1]);
+        var repeat = data with { Rows = [row, row, row with { Id = 2 }] };
+        Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(repeat, [supplier], expected, 10L, "Новый"));
+        var supplier2 = Change(SqlWriteEntity.Procurement, 8, "supplier_id", 9L, 10L);
+        (long, long, long?, string?)[] batch = [expected[0], (2, 8, 9L, "Старый")];
+        Assert.Equal(2, SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier, supplier2], batch, 10L, "Новый")!.Count);
+        Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(repeat, [supplier, supplier2], batch, 10L, "Новый"));
+        Assert.Throws<OperationCanceledException>(() => SqlServerCostSummary.PreparedSummarySupplierRows(indexed,
+            [supplier], expected, 10L, "Иванов ООО", new CancellationToken(canceled: true)));
         Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier], expected, 11L, "Чужой"));
         Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier], [(1, 7, 9L, "Чужой")], 10L, "Новый"));
         Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier], [(1, 7, 9L, "Старый"), (2, 8, 9L, "Старый")], 10L, "Новый"));

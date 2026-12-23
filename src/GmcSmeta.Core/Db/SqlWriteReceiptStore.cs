@@ -239,7 +239,7 @@ public static class SqlWriteReceiptStore
         SqlTotalsArticleCommand first, SqlWriteReceipt ack)
     {
         var intent = first.Intent;
-        if (!first.IsIndependentArticle("pnr_amount") || first.RequiresParentSeriesProof ||
+        if (!first.IsIndependentArticle("pnr_amount") || first.RequiresParentSeriesProof && first.DirectPnrAcknowledgement() is null ||
             ack.OperationId != intent.OperationId || ack.ClientSessionId != intent.ClientSessionId ||
             ack.RequestFingerprint != intent.RequestFingerprint || ack.GeneratedIdentity is not null)
             throw new SqlWriteDependencyException("Нет точной первой квитанции ПНР.");

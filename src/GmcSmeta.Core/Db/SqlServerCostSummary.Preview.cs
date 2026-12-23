@@ -232,15 +232,20 @@ public static partial class SqlServerCostSummary
     internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummarySupplierRows(CostSummaryData data,
         IReadOnlyList<SqlWriteChange> changes,
         IEnumerable<(long Position, long Procurement, long? Supplier, string? Before)> selected,
-        long? supplier, string name)
+        long? supplier, string name, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (supplier is null ? name.Length != 0 : name.Length == 0) return null;
         var targets = new Dictionary<long, (long Position, long? Supplier, string? Before)>();
         foreach (var t in selected)
+        {
+            token.ThrowIfCancellationRequested();
             if (t.Procurement <= 0 || !targets.TryAdd(t.Procurement, (t.Position, t.Supplier, t.Before))) return null;
+        }
         var positions = new Dictionary<long, string?>();
         foreach (var change in changes)
         {
+            token.ThrowIfCancellationRequested();
             if (change.Target.Entity != SqlWriteEntity.Procurement || !targets.TryGetValue(change.Target.Id, out var t))
                 return null;
             if (change.Target.Field == "source") continue; // not selected by the financial row reader
@@ -249,10 +254,22 @@ public static partial class SqlServerCostSummary
         }
         if (positions.Count == 0 || positions.Count != targets.Count) return null;
         var result = new Dictionary<long, CostSummaryRow>();
+        if (positions.Count == 1)
+        {
+            var (id, before) = positions.First();
+            if (CostRowPreview.TryGetUniqueById(data.Rows, id, PreviewRowId, out var row, token) &&
+                row is not null && Add(row, before)) return result;
+            return null;
+        }
         foreach (var row in data.Rows)
-            if (positions.TryGetValue(row.Id, out var before) &&
-                (row.Work || row.Supplier != (before ?? "") || !result.TryAdd(row.Id, row with { Supplier = name }))) return null;
+        {
+            token.ThrowIfCancellationRequested();
+            if (positions.TryGetValue(row.Id, out var before) && !Add(row, before)) return null;
+        }
         return result.Count == positions.Count ? result : null;
+
+        bool Add(CostSummaryRow row, string? before) => !row.Work && row.Supplier == (before ?? "") &&
+            result.TryAdd(row.Id, row with { Supplier = name });
     }
 
     // Aggregate display needs every changed financial input, not just the clicked row.

@@ -107,6 +107,57 @@ public sealed class IndependentQuantityAndWorkAfterGroupTests
         Assert.Throws<InvalidOperationException>(() => work.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SameOutsideRootUsesAllAndOnlyItsDistinctLiteralPostimages(bool quantityFirst)
+    {
+        var group = Group();
+        var cells = Inputs();
+        var amounts = group.PositionIds.Select(id => cells[(id,"qty")]).ToArray();
+        var qty = Edit(cells[(10,"qty")],"4.00000049");
+        var sale = Edit(cells[(10,"price")],"2.00999951");
+        var work = Edit(cells[(10,"work_price")],"7.00999951");
+        var ordered = quantityFirst ? new[] { qty,sale,work } : new[] { work,sale,qty };
+        var series = new Dictionary<(long,SqlPositionNumericField),SqlPurchasePriceKeyCommand.EstimateLeafProof>();
+        foreach (var next in ordered)
+        {
+            Assert.True(group.TryComposeIndependentEstimateNumber(next,amounts,cells,out var proof,out _));
+            Assert.All(series.Values,prior => Assert.True(proof.CanShareRowWith(prior)));
+            Assert.False(proof.CanShareRowWith(proof));
+            series.Add((proof.Id,proof.Field),proof);
+        }
+        var repeat = Edit(cells[(10,"qty")],"5");
+        Assert.True(group.TryComposeIndependentEstimateNumber(repeat,amounts,cells,out var repeatProof,out _));
+        Assert.False(repeatProof.CanShareRowWith(series[(10,Qty)])); // distinct request, same CAS field
+        var otherBasis = Inputs();
+        otherBasis[(10,"price")] = Cell(10,Sale,3.00200001);
+        var otherQty = Edit(otherBasis[(10,"qty")],"4");
+        Assert.True(group.TryComposeIndependentEstimateNumber(otherQty,amounts,otherBasis,out var otherProof,out _));
+        Assert.False(otherProof.CanShareRowWith(series[(10,Sale)])); // same rounded price, different preimage
+        var receipts = new[] {group}.Concat(ordered).Select(x => Confirm(x.Intent).Receipt!).ToArray();
+        var page = new SqlWriteFeedPage(new(epoch,24,1,7),receipts.Select((r,i) =>
+            SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(r,epoch),r.OperationId,session,epoch,r.RequestFingerprint,21+i)));
+        Assert.True(page.ProvesCellWrites(new(epoch,20,1,7),receipts));
+        Assert.False(page.ProvesCellWrites(new(epoch,20,1,7),receipts[..^1]));
+        foreach (var (cmd,r) in ordered.Zip(receipts.Skip(1)))
+        {
+            var c = Assert.Single(r.Changes.Where(x => !x.Target.Field.StartsWith("formula_")));
+            cells[(10,c.Target.Field)] = Cell(10,cmd.Field,(double)c.After.Value!);
+            var inverse = cmd.CreateInverse(session,Confirm(cmd.Intent),Guid.NewGuid());
+            Assert.Equal(c.Before,inverse.Intent.Changes.Single(x => x.Target == c.Target).Desired);
+            Assert.Throws<InvalidOperationException>(() => cmd.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        }
+        Assert.All(series.Values,p => Assert.True(p.Matches(cells,series)));
+        Assert.All(ordered.Zip(receipts.Skip(1)),pair => Assert.True(pair.First.MatchesOwnedReadback(pair.Second,cells)));
+        var ownPrice = cells[(10,"price")];
+        cells[(10,"price")] = Cell(10,Sale,2.01); // rounds the same, but not the exact SQL FLOAT
+        Assert.False(series[(10,Qty)].Matches(cells,series));
+        cells[(10,"price")] = ownPrice;
+        cells[(10,"area_manual")] = Cell(10,Manual,1);
+        Assert.False(series[(10,Qty)].Matches(cells,series));
+    }
+
     [Fact]
     public void RejectsAutomaticManualOrMissingAreaFormulaAndStaleUnchangedWork()
     {

@@ -130,21 +130,23 @@ public partial class EstimateView
             var prepared = result.Absence is { } absence
                 ? PrepareFirstSupplier(absence)
                 : result.CreateByName ? PrepareNewSupplier() : PrepareKnownSupplier();
-            IReadOnlyDictionary<long, CostSummaryRow>? labels = null;
+            IReadOnlyDictionary<long, CostSummaryRow>? firstLabels = null;
+            SummaryMoneyDraft? draft = null;
             if (edit.Data is { } data)
             {
                 if (result.Absence is not null && (result.Choice is not null || edit.Mode == "sup"))
                 {
-                    labels = await Task.Run(() => SummaryFirstSupplierPreview(data, prepared,
+                    firstLabels = await Task.Run(() => SummaryFirstSupplierPreview(data, prepared,
                         new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness> { [position] = frozen }));
                     if (!Current()) return;
+                    if (firstLabels is not null) draft = new(firstLabels, true, true, Text: true);
                 }
                 else if (result.Original is not null && !result.CreateByName)
-                    labels = SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes,
+                    draft = KnownSummarySupplierDraft(data, prepared,
                         [(position, frozen.ProcurementId, frozen.SupplierId, frozen.SupplierName)],
                         result.Choice?.Id, result.Choice?.Name ?? "");
             }
-            if (edit.Mode == "sup" && labels is null)
+            if (edit.Mode == "sup" && firstLabels is null)
                 throw new SqlWriteDependencyException("Не подтверждён исходный состав закупок. Обновите Сводную.");
             var cellOutcome = pending;
             pending = null; // From handoff on, only the FIFO/readback may settle this display.
@@ -157,8 +159,8 @@ public partial class EstimateView
                 cellOutcome: outcome => NotifyPendingCellOutcome(cellOutcome, outcome),
                 displayAccepted: () =>
                 {
-                    if (labels is not null && ReferenceEquals(edit.Data, _costSummaryData))
-                        cellOutcome = WithSummaryDraft(cellOutcome, prepared, new(labels, true, true, Text: true));
+                    if (draft is not null && ReferenceEquals(edit.Data, _costSummaryData))
+                        cellOutcome = WithSummaryDraft(cellOutcome, prepared, draft);
                 });
 
             SqlWritePreparedCommand PrepareFirstSupplier(SqlMaterialSupplierAbsence absence)
@@ -196,6 +198,13 @@ public partial class EstimateView
             _summarySupplierReadPending = false;
         }
     }
+
+    // The accepted write already owns its native inputs. Only the detached filter/group
+    // frame needs to resolve their displayed rows; cancelling it never cancels the write.
+    private static SummaryMoneyDraft KnownSummarySupplierDraft(CostSummaryData data, SqlWritePreparedCommand prepared,
+        IEnumerable<(long Position, long Procurement, long? Supplier, string? Before)> selected, long? supplier, string name) =>
+        new(new Dictionary<long, CostSummaryRow>(), true, true, Text: true, TextRows: token =>
+            SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes, selected, supplier, name, token));
 
     private sealed record SummarySupplierTarget(long Id, SummaryRow Row,
         SqlServerCostSummary.SummarySupplierWitness SelectedOriginal);
@@ -384,18 +393,19 @@ public partial class EstimateView
                 }
                 return;
             }
-            if (resolvedName is not null && capturedData is not null)
-                labels = SqlServerCostSummary.PreparedSummarySupplierRows(capturedData, prepared.Intent.Changes,
-                    batch.Select(t => (t.Id, t.SelectedOriginal.ProcurementId, t.SelectedOriginal.SupplierId,
-                        t.SelectedOriginal.SupplierName)), resolvedId, resolvedName);
+            SummaryMoneyDraft? draft = labels is not null ? new(labels, true, true, Text: true) :
+                resolvedName is not null && capturedData is not null
+                    ? KnownSummarySupplierDraft(capturedData, prepared,
+                        witnesses.Select(t => (t.Id, t.SelectedOriginal.ProcurementId, t.SelectedOriginal.SupplierId,
+                            t.SelectedOriginal.SupplierName)), resolvedId, resolvedName) : null;
             var cellOutcome = pending;
             pending = null;
             await SubmitScopedCellAsync(prepared, ids, "Поставщик выбранных позиций", "supplier", input,
                 ownerBeforeAdmission: OwnerCurrent, cellOutcome: outcome => NotifyPendingCellOutcome(cellOutcome, outcome),
                 displayAccepted: () =>
                 {
-                    if (labels is not null && ReferenceEquals(capturedData, _costSummaryData))
-                        cellOutcome = WithSummaryDraft(cellOutcome, prepared, new(labels, true, true, Text: true));
+                    if (draft is not null && ReferenceEquals(capturedData, _costSummaryData))
+                        cellOutcome = WithSummaryDraft(cellOutcome, prepared, draft);
                 });
         }
         catch (Exception ex)

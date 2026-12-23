@@ -57,23 +57,36 @@ public static partial class SqlServerActs
         return result;
     }
 
+    private const string ActRulesQuery = "SELECT [key],rules FROM dbo.tags";
+
     private static Dictionary<string, string> ReadActRules(SqlConnection conn, SqlTransaction? transaction,
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var ruleJson = new Dictionary<string, string>(StringComparer.Ordinal);
-        using (var rules = new SqlCommand("SELECT [key],rules FROM dbo.tags", conn, transaction))
-        {
-            using var cancellation = SqlReadCancellation.Register(rules, token);
-            using var reader = SqlReadCancellation.ExecuteReader(rules, token);
-            while (reader.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                if (!reader.IsDBNull(0))
-                    ruleJson[reader.GetString(0)] = reader.IsDBNull(1) ? "" : reader.GetString(1);
-            }
-        }
+        using var rules = new SqlCommand(ActRulesQuery, conn, transaction);
+        using var cancellation = SqlReadCancellation.Register(rules, token);
+        using var reader = SqlReadCancellation.ExecuteReader(rules, token);
+        return ReadActRules(reader, token);
+    }
 
+    internal static Dictionary<string, string> ReadActRules(DbDataReader reader, CancellationToken token,
+        bool followedByHeaders = false)
+    {
+        token.ThrowIfCancellationRequested();
+        var ruleJson = new Dictionary<string, string>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (!reader.IsDBNull(0))
+                ruleJson[reader.GetString(0)] = reader.IsDBNull(1) ? "" : reader.GetString(1);
+        }
+        token.ThrowIfCancellationRequested();
+        if (followedByHeaders)
+        {
+            var hasHeaders = reader.NextResult();
+            token.ThrowIfCancellationRequested();
+            if (!hasHeaders) throw new InvalidOperationException("Не получены заголовки актов КС.");
+        }
         return ruleJson;
     }
 
@@ -92,7 +105,8 @@ public static partial class SqlServerActs
             for (var i = 0; i < names.Length; i++)
                 command.Parameters.Add(names[i], SqlDbType.BigInt).Value = contractIds[i];
         }
-        ruleJson ??= ReadActRules(conn, transaction, token);
+        var batched = transaction?.IsolationLevel == IsolationLevel.Snapshot;
+        if (!batched) ruleJson ??= ReadActRules(conn, transaction, token);
 
         _ = SqlMigrationPlan.Script(schemaVersion,schemaVersion);
         var raw = new List<(long Id, string Number, DateTime Date, DateTime? Start, DateTime? End,
@@ -118,16 +132,16 @@ public static partial class SqlServerActs
 
         var materials = new Dictionary<long, KsFinancialPolicy.MaterialAccumulator>();
         var formRules = new Dictionary<string, (bool RoundRows, bool VatTop)>(StringComparer.Ordinal);
-        // Both result sets belong to the same Snapshot. Keep the existing
-        // statement SQL and separate legacy executions, but remove a network
-        // round trip per bounded batch in the new read route.
-        var batched = transaction?.IsolationLevel == IsolationLevel.Snapshot;
-        using (var cmd = new SqlCommand(batched ? headerQuery + "; " + materialQuery : headerQuery,
-            conn, transaction))
+        // A single-document Snapshot needs rules, headers and material lines. Multi-document
+        // batches already share rules, while legacy readers retain their separate SELECTs.
+        var query = batched ? headerQuery + "; " + materialQuery : headerQuery;
+        if (ruleJson is null) query = ActRulesQuery + "; " + query;
+        using (var cmd = new SqlCommand(query, conn, transaction))
         {
             Bind(cmd);
             using var cancellation = SqlReadCancellation.Register(cmd, token);
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+            ruleJson ??= ReadActRules(r, token, followedByHeaders: true);
             decimal D(int k) => r.IsDBNull(k) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(k), CultureInfo.InvariantCulture));
             while (r.Read())

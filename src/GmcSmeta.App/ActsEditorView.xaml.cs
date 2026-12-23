@@ -674,7 +674,14 @@ public partial class ActsEditorView : UserControl
         if (view is null) return;
         _actSearchDebounce?.Stop();
         _actSearchPending = false;
-        view.Filter = BuildActRowFilter();
+        // The source is already typed and ActGrid cannot add placeholder rows. On a
+        // cold unfiltered bind, even assigning a pass-through filter forces a full refresh.
+        if (OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
+            string.IsNullOrWhiteSpace(SearchBox.Text))
+        {
+            if (view.Filter is not null) view.Filter = null;
+        }
+        else view.Filter = BuildActRowFilter();
         if (isCurrent?.Invoke() == false) return;
         UpdateSelectionQty();
     }

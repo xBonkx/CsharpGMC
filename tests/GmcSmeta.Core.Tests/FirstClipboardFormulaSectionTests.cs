@@ -106,6 +106,48 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Null(evidence["clipboard_purchase_0"]);
     }
 
+    [Fact]
+    public void MixedSelectionKeepsLocalSmrFormulaAndComponentParentInOneReceipt()
+    {
+        const string work="""{"work_price":"=1+3"}""";
+        var proved=Freeze(Leaf with {Formulas=work},Cells(map:work)).Verify(Nonce,Target);
+        var parent=Leaf with {Formulas="",Children=[new("Хомут","шт",2,"")]};
+        CopiedRow[] rows=[parent,proved];
+        var cmd=Command.CreateOwnedFirstClipboardFamilies(Nonce,Empty,rows,[71,90,71],Guid.NewGuid(),Session);
+        var evidence=cmd.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.CatalogItem)
+            .ToDictionary(e=>e.Target.Field,e=>e.Expected.Value);
+        Assert.Equal(0L,Convert.ToInt64(evidence["clipboard_parent_ordinal_1"]));
+        Assert.Equal(work,evidence["clipboard_formulas_2"]);
+        Assert.Equal(4d,evidence["clipboard_work_price_2"]);
+        var drafts=Command.FlattenClipboardGraph(rows).Select((r,i)=>new EstimateRow(RowKind.Position,1,i+1,-2-i,i==1,"",
+            r.Name,r.Unit,r.Qty,r.Price,Money.Amount(r.Qty,r.Price),r.PurchasePrice,false,r.Note)
+            {SystemId=-1,ParentPositionId=i==1?-2:null,Formulas=r.Formulas,WorkPrice=r.WorkPrice}).ToArray();
+        var before=Document(false);
+        var money=Assert.IsType<EstimateDocument>(Command.PreviewFirstCatalogMoney(before,Header(-1),rows,drafts,true));
+        Assert.Equal(48m,money.Totals.Smr);
+        Assert.Null(Command.PreviewFirstCatalogMoney(before,Header(-1),rows,[drafts[0],drafts[1] with {ParentPositionId=-4},drafts[2]],true));
+        var ids=new Command.FirstSectionIds(47,[91,92,93]);
+        SqlWriteExecutionResult Ack(Command c) => new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(c.Intent,
+            c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(c.Intent,Nonce,[47,91,92,93],independentParent:true)});
+        var liveRows=drafts.Select((r,i)=>r with {Id=91+i,SystemId=47,ParentPositionId=i==1?91:null}).ToArray();
+        var live=EstimateDeletePreview.Calculate(before with {Systems=1,Positions=3,
+            NativeSectionOrders=new Dictionary<int,int?>{[47]=0},NativeSectionSources=new Dictionary<int,long?>{[47]=null},
+            NativePositionOrders=liveRows.Select((r,i)=>(r,i)).ToDictionary(x=>x.r.Id,x=>(47,x.r.ParentPositionId,(int?)x.i,(long?)null,(bool?)false))},
+            [Header(47),..liveRows],true);
+        var shown=Empty with {SystemId=47,Name=SqlServerDatabase.FirstSectionName,
+            Members=[new(91,null,0,null,false),new(92,91,1,null,false),new(93,null,2,null,false)]};
+        Assert.Equal(before.Totals,cmd.PreviewFirstSectionHistory(live,shown,Session,Ack(cmd),ids,false)!.Removed!.Totals);
+        Assert.Null(cmd.PreviewFirstSectionHistory(live,shown,Guid.NewGuid(),Ack(cmd),ids,false));
+        var undo=cmd.CreateUndo(Session,Ack(cmd),Guid.NewGuid(),ids);
+        var restored=undo.PreviewFirstSectionHistory(before,Empty,Session,Ack(undo),ids,true)!.Redo!;
+        Assert.Equal("Хомут",Assert.Single(restored[0].Children!).Name);
+        Assert.Equal(work,restored[1].Formulas);
+        Assert.Equal(money.Totals,Command.PreviewFirstCatalogMoney(before,Header(-1),restored,drafts,true)!.Totals);
+        Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        Assert.True(undo.CreateRedo(Session,Ack(undo),Guid.NewGuid()).CreatesFirstSection);
+    }
+
     [Theory]
     [InlineData("""{"qty":"=A1+1"}""")]
     [InlineData("""{"price":"=0.1+0.1"}""")]
@@ -134,7 +176,8 @@ public sealed class FirstClipboardFormulaSectionTests
         var proof=Freeze().Verify(Nonce,Target);
         Assert.False(Command.SupportsFirstClipboard(Empty,[proof with {Price=0.4m}]));
         Assert.False(Command.SupportsFirstClipboard(Empty,[proof with {Formulas=Map+" "}]));
-        Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[proof,child with {Formulas=""}]));
+        Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[proof with {Children=child.Children},child]));
+        Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[proof,child]));
         Assert.False(Command.SupportsFirstClipboard(Empty,[proof,Leaf with {Name="Монтаж насоса",Formulas=""}]));
         Assert.Throws<SqlWriteDependencyException>(()=>Command.CreateOwnedFirstClipboard(Guid.NewGuid().ToString("N"),
             Empty,[proof],[71],Guid.NewGuid(),Session));
@@ -144,12 +187,12 @@ public sealed class FirstClipboardFormulaSectionTests
     public void RealClipboardFreezesOnlyCompleteFlatRootsAndValidatesArithmeticOnThePasteWorker()
     {
         var copy=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
-        Assert.Contains("familyShape==EstimateClipboardProjection.FamilyShape.None && _scopedStructureIdentity",copy);
+        Assert.Contains("familyShape!=EstimateClipboardProjection.FamilyShape.Unproven && _scopedStructureIdentity",copy);
         Assert.Contains("FirstFormulaOriginal.Capture(_scopedReadNonce",copy);
         Assert.True(copy.IndexOf("Clipboard.SetDataObject(data, true)",StringComparison.Ordinal) <
             copy.IndexOf("ClipboardFirstFormulas=formulas",StringComparison.Ordinal));
         var paste=AppResourceSource.ReadSource("EstimateView.ExcelClipboard.cs");
-        Assert.Contains("internalCopy && family is null ? ClipboardFirstFormulas : null",paste);
+        Assert.Contains("internalCopy ? ClipboardFirstFormulas : null",paste);
         Assert.Contains("ReferenceEquals(formulaOriginals,ClipboardFirstFormulas)",paste);
         Assert.Contains("frozen[i]=original.Verify(nonce,empty.Identity)",paste);
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission,displayAccepted:display.Begin,cellOutcome:display.Settle",paste);

@@ -34,11 +34,11 @@ public sealed class MaterialsThreeFamilyContractTests
     {
         var a = Quantity(2, 1, "9"); var b = Quantity(4, 3, "5"); var c = Quantity(6, 5, "8");
         var first = Prepare(a); var second = Prepare(b); var third = Prepare(c);
-        Assert.True(SqlServerCostSummary.IndependentMaterialTrio(first, second, third));
+        Assert.True(SqlServerCostSummary.IndependentMaterialFamilies([first, second, third]));
         // Independent of the first command alone is not enough.
-        Assert.False(SqlServerCostSummary.IndependentMaterialTrio(first, second, Prepare(Quantity(6, 3, "8"))));
-        Assert.False(SqlServerCostSummary.IndependentMaterialTrio(first, second, Prepare(Quantity(6, 4, "8"))));
-        Assert.False(SqlServerCostSummary.IndependentMaterialTrio(first, second, Prepare(Quantity(6, 5, "2+6"))));
+        Assert.False(SqlServerCostSummary.IndependentMaterialFamilies([first, second, Prepare(Quantity(6, 3, "8"))]));
+        Assert.False(SqlServerCostSummary.IndependentMaterialFamilies([first, second, Prepare(Quantity(6, 4, "8"))]));
+        Assert.False(SqlServerCostSummary.IndependentMaterialFamilies([first, second, Prepare(Quantity(6, 5, "2+6"))]));
         var aa = Confirm(a); var bb = Confirm(b); var cc = Confirm(c);
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] receipts = [(c,cc.Receipt!), (a,aa.Receipt!), (b,bb.Receipt!)];
         Assert.Equal(new long[]{6,2,4}, SqlServerCostSummary.MaterialComponentReceiptIds(receipts,[first,second,third]));
@@ -56,8 +56,10 @@ public sealed class MaterialsThreeFamilyContractTests
         Assert.Throws<InvalidOperationException>(() => c.CreateInverse(_session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
     }
 
-    [Fact]
-    public void FullTriplePreviewMatchesNativeInputsAllFamiliesAndTotalsWithoutWritingOriginals()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FullPreviewMatchesNativeInputsAllFamiliesAndTotalsWithoutWritingOriginals(bool fourth)
     {
         var a = Prepare(Quantity(2,1,"9")); var b = Prepare(Quantity(4,3,"5")); var c = Prepare(Quantity(6,5,"8"));
         using var settings = new DataTable(); settings.Columns.Add("key"); settings.Columns.Add("rules");
@@ -69,6 +71,7 @@ public sealed class MaterialsThreeFamilyContractTests
                 "шт",qty,price,Money.Round2(qty*price),plan,false,"") { ParentPositionId = parent, SystemId = 14, WorkPrice = 1m };
         EstimateRow[] rows = [Row(1,null,1m,14.555m,8m),Row(2,1,6m,99m,1.25m),Row(3,null,3m,11.115m,2m),
             Row(4,3,6m,90m,4.75m),Row(5,null,2m,20.515m,9m),Row(6,5,6m,80m,2.75m),Row(7,5,7m,12m,4m)];
+        if (fourth) rows = [..rows,Row(8,null,1m,14m,8m),Row(9,8,6m,50m,2.50m)];
         var section = new EstimateRow(RowKind.System,0,0,0,false,"","П1","",0,0,0,null,false,"") { SystemId = 14 };
         ContractTotals Total(IEnumerable<EstimateRow> r) => Totals.CalculateOne(rules,terms,[new(14,0m)],r.Select(p =>
             new TotalsPosition(p.SystemId,p.Qty,p.Price,p.WorkPrice!.Value,false,p.IsSub)).ToArray(),rows.Length);
@@ -79,7 +82,22 @@ public sealed class MaterialsThreeFamilyContractTests
             r.Qty,r.Price,r.PurchasePrice,r.Id == 4 ? 1.5m : null,"","","",false)).ToArray(),terms.Transport,null,false);
         SqlServerCostSummary.MaterialsComponentInput[] series =
             [new(2,1,a.Intent.Changes,a),new(4,3,b.Intent.Changes,b),new(6,5,c.Intent.Changes,c)];
-        var projected = rows.Select(r => r.Id switch {2 => r with { Qty=9m },4 => r with { Qty=5m },6 => r with { Qty=8m },_ => r}).ToArray();
+        if (fourth)
+        {
+            var d = Prepare(Quantity(9,8,"8"));
+            series = [..series,new(9,8,d.Intent.Changes,d)];
+            var prefix = new[] {a,b,c};
+            var cmds = new[] {a,b,c,d};
+            var receipts = cmds.Select(cmd => (cmd.Adapter, Confirm((SqlPurchasePriceKeyCommand)cmd.Adapter).Receipt!)).ToArray();
+            Assert.Equal(new long[]{9,6,4,2},SqlServerCostSummary.MaterialComponentReceiptIds(receipts.Reverse(),cmds));
+            Assert.Equal(new long[]{2,4,6},SqlServerCostSummary.MaterialComponentReceiptIds(receipts.Take(3),cmds));
+            Assert.Null(SqlServerCostSummary.MaterialComponentReceiptIds(receipts.Skip(1),cmds));
+            Assert.Null(SqlServerCostSummary.MaterialComponentReceiptIds(receipts, prefix));
+            Assert.False(SqlServerCostSummary.IndependentMaterialFamilies([..prefix,Prepare(Quantity(9,3,"8"))]));
+            Assert.False(SqlServerCostSummary.IndependentMaterialFamilies([..prefix,Prepare(Quantity(9,8,"8",Guid.NewGuid()))]));
+            Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[..series[..3],series[3] with { Writer=null }],default));
+        }
+        var projected = rows.Select(r => r.Id switch {2 => r with { Qty=9m },4 => r with { Qty=5m },6 or 9 => r with { Qty=8m },_ => r}).ToArray();
         var expected = Total(projected);
         var total = SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,series,default);
         var tab = SqlServerCostTotals.ProjectTotals(new(0,0,0,0,0,0,expected.Materials,expected.Smr),expected,0,true,false,false,
@@ -87,16 +105,16 @@ public sealed class MaterialsThreeFamilyContractTests
         Assert.Equal(before,expected); Assert.Equal(expected,total);
         Assert.Equal(tab.Total,total!.Total); Assert.Equal(tab.Vat,total.Vat); Assert.Equal(tab.DiscountPercent,total.DiscountPercent);
 
-        var familyProjection = EstimateEditPreview.TryComponentQuantities(e,[new(2,"qty","9"),new(4,"qty","5"),new(6,"qty","8")],
-            new Dictionary<int,int> { [2]=1,[4]=3,[6]=5 },default);
+        var familyProjection = EstimateEditPreview.TryComponentQuantities(e,series.Select(s => new EstimateEditPreview.Edit(s.Child,"qty",
+            s.Child switch {2 => "9", 4 => "5", _ => "8"})).ToArray(),series.ToDictionary(s => s.Child,s => s.Parent),default);
         Assert.Equal(expected,familyProjection!.Totals);
         foreach (var original in rows.Where(r => !r.IsSub || r.Id == 7))
             Assert.Equal(original,familyProjection.PositionsInOrder.Single(r => r.Id == original.Id));
         var after = m with { Positions = m.Positions.Select((p,i) => p with { Qty = projected[i].Qty }).ToArray() };
         var old = MaterialsTileTotals.CountSnapshot(m.Positions);
-        var patch = MaterialsKpPatchPlan.TryCreate(m,after,3,"kp")!;
+        var patch = MaterialsKpPatchPlan.TryCreate(m,after,series.Length,"kp")!;
         var delta = MaterialsTileTotals.TryApplyExactTotalDelta(old,patch);
-        Assert.Equal(MaterialsTileTotals.Count(after.Positions),delta!.Total); Assert.Equal(old.Total.Cost+7.75m,delta.Total.Cost);
+        Assert.Equal(MaterialsTileTotals.Count(after.Positions),delta!.Total); Assert.Equal(old.Total.Cost+7.75m+(fourth ? 5m : 0m),delta.Total.Cost);
         Assert.Equal(old.Total.Cov,delta.Total.Cov); Assert.Equal(old.Total.Rev,delta.Total.Rev);
         Assert.True(SqlServerCostSummary.MatchesComponentSnapshot(c,m.Positions[5],after.Positions[5]));
         Assert.False(SqlServerCostSummary.MatchesComponentSnapshot(c,m.Positions[5],after.Positions[5] with { Price=70m }));

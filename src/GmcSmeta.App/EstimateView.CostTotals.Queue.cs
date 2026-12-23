@@ -87,17 +87,24 @@ public partial class EstimateView
         }
     }
 
-    // Only the second consecutive ordinary client PNR may consume a conditional
-    // baseline. All other repeated/group fields still wait for publication.
-    private ScopedCellInput? FirstPnr(TotalsRow row, string column) =>
-        row.Key == "pnr" && column == "sell" && _scopedTotalsGridOriginal is { } original &&
-        _scopedCellBurst is { Accepted: [var first] } && first.Field == "pnr_amount" &&
-        _totalsPendingDisplay?.Batch is [var visible] && ReferenceEquals(visible.Row,row) && visible.Column == column &&
-        first.Command.Adapter is SqlTotalsArticleCommand command && command.CanPrecedePnr(original,_scopedSession) &&
-        (!first.Completion.IsCompleted || first.Completion.IsCompletedSuccessfully &&
-            first.Completion.Result is { Saved:true,UnknownCommit:false,ScopedResult:{ AlreadyRecorded:false } result } ack &&
-            !ack.RequiresScopedReconciliation(_scopedSession,command.Intent) && SqlWriteReceipt.IsConfirmed(_scopedSession,command.Intent,result))
-            ? first : null;
+    // A changed field, visit or row breaks the chain. Retain every FIFO receipt;
+    // only the previous input text is used to seed the next editor.
+    private ScopedCellInput? PendingPnrPredecessor(TotalsRow row, string column)
+    {
+        if (row.Key != "pnr" || column != "sell" || _scopedTotalsGridOriginal is not { } original ||
+            _scopedCellBurst?.Accepted is not { Count: > 0 } inputs ||
+            _totalsPendingDisplay?.Batch is not { } visible || visible.Count != inputs.Count ||
+            !visible.All(i => ReferenceEquals(i.Row,row) && i.Column == column) ||
+            inputs.Count > 1 && (!OrdinaryEstimateMoneyOwner || _estimate?.SmrMode != "sum" ||
+                original.SmrMode.Value is not "sum" || _doc.CompanyId is not null)) return null;
+        var last = inputs[^1];
+        return last.Field == "pnr_amount" && last.Command.Adapter is SqlTotalsArticleCommand command &&
+            command.CanPrecedePnr(original,_scopedSession) &&
+            (!last.Completion.IsCompleted || last.Completion.IsCompletedSuccessfully &&
+                last.Completion.Result is { Saved:true,UnknownCommit:false,ScopedResult:{ AlreadyRecorded:false } result } ack &&
+                !ack.RequiresScopedReconciliation(_scopedSession,command.Intent) && SqlWriteReceipt.IsConfirmed(_scopedSession,command.Intent,result))
+                ? last : null;
+    }
 
     private bool TotalsArticleBurstField(TotalsRow row, string column) => (column is "cost" or "sell") &&
         _doc is { Kind: "kp", IsStage: false } && !_inlineStagesOn &&
@@ -106,7 +113,7 @@ public partial class EstimateView
         PlainTotalsArticle(row, column) is { } article && ScopedArticleAvailable(original, article) &&
         _costTotalsData?.MatchesShownArticle(row.Key, column, original.Value(article)) == true &&
         _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
-        (_scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true || FirstPnr(row,column) is not null);
+        (_scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true || PendingPnrPredecessor(row,column) is not null);
 
     private bool TotalsArticleBurstOpen => _totalsPendingDisplay?.Batch is not null &&
         _scopedCellBurst is { } burst && (burst.Running || _saveAwaitingReadback) &&
@@ -119,7 +126,7 @@ public partial class EstimateView
             _scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
             _estimate is not { } document || TotalsGrid is not { } grid ||
             (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsArticleBurstOpen)) return false;
-        var previous = FirstPnr(transport.Row,column);
+        var previous = PendingPnrPredecessor(transport.Row,column);
         var command = previous?.Command.Adapter is SqlTotalsArticleCommand first
             ? SqlTotalsArticleCommand.FollowingPnr(nonce,transport.Original,first,previous.Completion,Guid.NewGuid(),_scopedSession,value)
             : SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, transport.Original, Guid.NewGuid(), _scopedSession,
@@ -220,8 +227,12 @@ public partial class EstimateView
             var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
             var preview = data;
             if (pending.Batch is { } batch)
-                foreach (var item in batch)
+                for (var i = 0; i < batch.Count; i++)
+                {
+                    var item = batch[i];
+                    if (i + 1 < batch.Count && ReferenceEquals(batch[i+1].Row, item.Row) && batch[i+1].Column == item.Column) continue;
                     preview = preview.PreviewLine(item.Row.Key, item.Column, item.NativeDisplay);
+                }
             else preview = data.PreviewLine(transport.Row.Key, column, value);
             var (cost, sell) = preview.ArticleSubtotals();
             var (oldCost, oldSell) = data.ArticleSubtotals();

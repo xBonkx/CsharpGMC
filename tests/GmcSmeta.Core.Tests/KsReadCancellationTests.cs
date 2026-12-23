@@ -5,6 +5,35 @@ namespace GmcSmeta.Core.Tests;
 public sealed class KsReadCancellationTests
 {
     [Fact]
+    public void ActRulePrefixConsumesOnlyTagsAndLeavesTheHeaderReaderReady()
+    {
+        var tags = new System.Data.DataTable();
+        tags.Columns.Add("key", typeof(string));
+        tags.Columns.Add("rules", typeof(string));
+        tags.Rows.Add(DBNull.Value, "ignored");
+        tags.Rows.Add("test", "old");
+        tags.Rows.Add("test", DBNull.Value);
+        tags.Rows.Add("TEST", """{"vat_top":true,"vat_top":false}""");
+        var headers = new System.Data.DataTable();
+        headers.Columns.Add("id", typeof(long));
+        headers.Rows.Add(42L);
+
+        using var r = new System.Data.DataTableReader([tags, headers]);
+        var read = SqlServerActs.ReadActRules(r, default, followedByHeaders: true);
+        Assert.Equal(2, read.Count);
+        Assert.Equal("", read["test"]);
+        Assert.Equal("""{"vat_top":true,"vat_top":false}""", read["TEST"]);
+        Assert.True(r.Read());
+        Assert.Equal(42L, r.GetInt64(0));
+        Assert.False(r.NextResult());
+        using var missing = tags.CreateDataReader();
+        Assert.Throws<InvalidOperationException>(() => SqlServerActs.ReadActRules(missing, default, true));
+        using var cancelled = tags.CreateDataReader();
+        Assert.ThrowsAny<OperationCanceledException>(() => SqlServerActs.ReadActRules(cancelled, new(true), true));
+        Assert.True(cancelled.Read()); // cancellation did not consume the first tag
+    }
+
+    [Fact]
     public void CancelledReportsAndExportDoNotOpenSql()
     {
         using var cancellation = new CancellationTokenSource();

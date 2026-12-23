@@ -120,9 +120,13 @@ public partial class EstimateView
                 familyShape=EstimateClipboardProjection.ClassifyFamilies(ordered.Select((root,i)=>
                     new EstimateClipboardProjection.FamilySource(root.Id,root.Source.SystemId,picked[i].Children?.Count??0,
                         displayed[root.Id].ToArray())).ToArray(),document.Positions,document.NativePositionOrders);
+            if(familyShape==EstimateClipboardProjection.FamilyShape.Complete)
+                for(var i=0;i<picked.Count;i++)
+                    if(picked[i].Children is { } children)
+                        picked[i]=picked[i] with {Children=Array.AsReadOnly(children.ToArray())};
             // Capture the exact native cells at Ctrl+C, not at paste time. Parse/evaluate on
             // the paste worker. A partial selection or child projected as a root cannot opt in.
-            if (familyShape==EstimateClipboardProjection.FamilyShape.None && _scopedStructureIdentity is { } sourceOwner &&
+            if (familyShape!=EstimateClipboardProjection.FamilyShape.Unproven && _scopedStructureIdentity is { } sourceOwner &&
                 _scopedCells is { } cells && ScopedStructureContextReady(document) && ScopedOrderViewReady &&
                 _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages &&
                 _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
@@ -134,10 +138,6 @@ public partial class EstimateView
                     (formulas??=new(ReferenceEqualityComparer.Instance)).Add(picked[i],native);
                 }
             }
-            if(familyShape==EstimateClipboardProjection.FamilyShape.Complete)
-                for(var i=0;i<picked.Count;i++)
-                    if(picked[i].Children is { } children)
-                        picked[i]=picked[i] with {Children=Array.AsReadOnly(children.ToArray())};
         }
         // Prepare the Windows payload without disturbing the current token/rows.
         string exported;

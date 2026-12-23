@@ -195,8 +195,8 @@ public static class SqlServerCostTotals
                     !operations.Add(step.Command.Intent.OperationId)) return null;
                 if (step.Command.RequiresParentSeriesProof)
                 {
-                    if (i != 1 || a != SqlTotalsArticle.PnrAmount || result[0].Item1 != a ||
-                        !step.Command.FollowsPnr(Command,Result.Receipt!)) return null;
+                    if (i == 0 || a != SqlTotalsArticle.PnrAmount || fields.Count != 1 || result[i-1].Item1 != a ||
+                        !step.Command.FollowsPnr(result[i-1].Item2.Command,result[i-1].Item2.Result.Receipt!)) return null;
                 }
                 else if (!fields.Add(a)) return null;
                 result[i] = (a, step);

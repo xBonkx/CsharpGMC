@@ -125,7 +125,7 @@ public partial class EstimateView
         var cs=_sqlConnectionString;
         var doc=_doc;
         var family=internalCopy ? ClipboardFamilyAtCopy : null;
-        var formulaOriginals=internalCopy && family is null ? ClipboardFirstFormulas : null;
+        var formulaOriginals=internalCopy ? ClipboardFirstFormulas : null;
         bool ClipboardCurrent() => sequence==ClipboardMenuMetadata.Sequence && (!internalCopy ||
             (ClipboardIsOurs && sequence==ClipboardSequenceAtCopy && token==ClipboardTokenAtCopy &&
                 (formulaOriginals is null || ReferenceEquals(formulaOriginals,ClipboardFirstFormulas)) &&
@@ -169,7 +169,7 @@ public partial class EstimateView
                 if (family is not null && SqlRootPositionInsertCommand.SupportsFirstClipboardFamilies(empty,rows))
                     return SqlRootPositionInsertCommand.FlattenClipboardGraph(rows);
                 if (family is null && SqlRootPositionInsertCommand.SupportsFirstClipboard(empty,rows)) return rows;
-                throw new SqlWriteDependencyException("Для первого раздела нужен подтверждённый состав. Локальные формулы доступны только в целиком скопированных строках без комплектующих.");
+                throw new SqlWriteDependencyException("Для первого раздела скопируйте строки со всеми комплектующими. Формулы поддерживаются у отдельных строк без комплектующих.");
             });
             var ids=await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor);
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;

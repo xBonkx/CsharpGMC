@@ -274,11 +274,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         MatchesAmountDependency(index,qty,current);
 
     private bool MatchesAmountDependency(int index, SqlScopedNumericCell original,
-        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current) =>
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current, SqlWriteValue? expected = null) =>
         original.FormulaEvidence.Value is null && SqlPlainPositionRead.SameIdentity(originals[index].Identity,original.Identity) &&
         current.TryGetValue((original.PositionId,SqlPositionNumericPolicy.Column(original.Field)),out var observed) &&
         observed.Field == original.Field && SqlPlainPositionRead.SameIdentity(original.Identity,observed.Identity) &&
-        original.Value.Equals(observed.Value) && original.FormulaEvidence.Equals(observed.FormulaEvidence);
+        (expected ?? original.Value).Equals(observed.Value) && original.FormulaEvidence.Equals(observed.FormulaEvidence);
 
     internal bool MatchesDirectSaleQuantity(SqlScopedNumericCell qty,
         IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current) =>
@@ -289,8 +289,23 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         internal long Id => command.originals[0].Identity.PositionId;
         internal SqlPositionNumericField Field => command.Field;
-        internal bool Matches(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current) =>
-            unchanged.All(original => command.MatchesAmountDependency(0,original,current));
+        private SqlPurchasePriceKeyCommand Owner => command;
+        private bool SharesOriginal(EstimateLeafProof other) => unchanged.All(d =>
+            d.Field != other.Field || d.Value.Equals(other.Owner.Changes(0).Price.Expected));
+        internal bool CanShareRowWith(EstimateLeafProof other) =>
+            Field != other.Field && command.Intent.OperationId != other.Owner.Intent.OperationId &&
+            command.Intent.ClientSessionId == other.Owner.Intent.ClientSessionId && command.FixtureNonce == other.Owner.FixtureNonce &&
+            SqlPlainPositionRead.SameIdentity(command.originals[0].Identity,other.Owner.originals[0].Identity) &&
+            SharesOriginal(other) && other.SharesOriginal(this) &&
+            !WritesDependency(command.Intent,other.Owner.Intent) && !WritesDependency(other.Owner.Intent,command.Intent);
+
+        internal bool Matches(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current,
+            IReadOnlyDictionary<(long,SqlPositionNumericField),EstimateLeafProof>? series = null) =>
+            unchanged.All(d => command.MatchesAmountDependency(0,d,current,
+                // Display dependency only. Its writer still has to match its own receipt
+                // and exact native row in this same readback, independently of this proof.
+                series is not null && series.TryGetValue((Id,d.Field),out var sibling)
+                    ? sibling.Owner.Changes(0).Price.Desired : null));
     }
 
     internal bool TryComposeIndependentEstimateSale(SqlPurchasePriceKeyCommand next, IReadOnlyList<SqlScopedNumericCell> groupQty,

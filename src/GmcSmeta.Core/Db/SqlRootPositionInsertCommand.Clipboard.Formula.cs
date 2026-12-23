@@ -19,7 +19,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             if (nonce!=Nonce || Source.ProtocolEpoch!=target.ProtocolEpoch || !Admitted(Source) || !Admitted(target) ||
                 !Qty.Value.MatchesNative((double)Copy.Qty) || !Sale.Value.MatchesNative((double)Copy.Price) ||
                 !Purchase.Value.MatchesNative((double?)Copy.PurchasePrice) || !Work.Value.MatchesNative((double?)Copy.WorkPrice) ||
-                !SqlSystemCopyCommand.CopyFormulaValuesMatch(Copy.Formulas,true,(double)Copy.Qty,(double)Copy.Price,(double?)Copy.PurchasePrice))
+                !SqlSystemCopyCommand.CopyFormulaValuesMatch(Copy.Formulas,true,(double)Copy.Qty,(double)Copy.Price,(double?)Copy.PurchasePrice,(double?)Copy.WorkPrice))
                 throw new SqlWriteDependencyException("Исходные значения формул не совпадают со скопированными строками.");
             var keys=SqlFormulaKeyEvidence.ReadSelected(SqlWriteValue.From(Copy.Formulas),["qty","price","purchase_price","work_price"]);
             if (keys.Values.All(e=>e.Value is null) || !Qty.FormulaEvidence.Equals(keys["qty"]) ||

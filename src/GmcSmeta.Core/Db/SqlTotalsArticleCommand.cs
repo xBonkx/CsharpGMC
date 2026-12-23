@@ -531,11 +531,12 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
-    private (SqlTotalsArticleCommand First, Task<ContractCellSaveQueue.Receipt> Completion)? Predecessor { get; init; }
+    private (SqlTotalsArticleCommand First, Task<ContractCellSaveQueue.Receipt> Completion, SqlTotalsArticleOriginal Publication)? Predecessor { get; init; }
     internal bool RequiresParentSeriesProof => Predecessor.HasValue;
     private const string PnrPredecessorField = "pnr_fifo_previous";
     internal bool CanPrecedePnr(SqlTotalsArticleOriginal displayed, Guid session) =>
-        !RequiresParentSeriesProof && ReferenceEquals(original, displayed) && IsIndependentArticle("pnr_amount") &&
+        ReferenceEquals(Predecessor?.Publication ?? original, displayed) && (Predecessor is null || displayed.SmrMode.Value is "sum") &&
+        IsIndependentArticle("pnr_amount") &&
         Intent.ClientSessionId == session && Intent.Changes is [var change] && !change.Expected.Equals(change.Desired);
 
     internal static SqlTotalsArticleCommand FollowingPnr(string nonce, SqlTotalsArticleOriginal displayed,
@@ -543,13 +544,13 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     {
         if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedePnr(displayed,session))
             throw new SqlWriteDependencyException("Не подтверждён контекст первого ввода ПНР.");
-        var next = displayed.AfterPendingPnr(first.Intent.Changes[0]);
+        var next = first.original.AfterPendingPnr(first.Intent.Changes[0]);
         var forward = CreateOwnedSchema32(nonce,next,operation,session,new Dictionary<SqlTotalsArticle,decimal?> { [SqlTotalsArticle.PnrAmount]=value });
         var intent = forward.Intent;
         var link = new SqlWriteExpectation(new(SqlWriteEntity.Contract,next.ContractId,PnrPredecessorField),
             SqlWriteValue.From(first.Intent.OperationId.ToString("N") + ":" + first.Intent.RequestFingerprint));
         return new(next,new(operation,session,intent.Kind,intent.Changes,intent.Expectations.Append(link),protocolEpoch:intent.ProtocolEpoch),nonce)
-            { Predecessor = (first,completion) };
+            { Predecessor = (first,completion,displayed) };
     }
 
     internal bool FollowsPnr(SqlTotalsArticleCommand first, SqlWriteReceipt own) =>

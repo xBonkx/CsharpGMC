@@ -54,7 +54,8 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("if (isCurrent is not null && (!isCurrent() || GridEditInteraction.HasLayoutBlockingEdit(ActGrid)))", editor);
         Assert.Contains("ActGrid.ItemsSource = items;\n        if (!CurrentGrid()) return false;", editor);
         Assert.Contains("FilterRows(isCurrent is null ? null : CurrentGrid);\n        return CurrentGrid();", editor);
-        Assert.Contains("view.Filter = BuildActRowFilter();\n        if (isCurrent?.Invoke() == false) return;", editor);
+        Assert.Contains("if (view.Filter is not null) view.Filter = null;", editor);
+        Assert.Contains("else view.Filter = BuildActRowFilter();\n        if (isCurrent?.Invoke() == false) return;", editor);
     }
 
     [Fact]
