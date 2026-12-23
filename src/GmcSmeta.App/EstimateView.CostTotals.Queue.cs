@@ -25,7 +25,8 @@ public partial class EstimateView
         internal Action? ClearFigures { get; set; }
         internal Action? RestoreTiles { get; set; }
         internal List<TotalsBatchCell>? Batch { get; init; }
-        internal (string Connection, int Visit, SqlServerCostTotals.OwnExpense Evidence)? Expense { get; set; }
+        internal ScopedCellBurst? Writer { get; init; }
+        internal int Visit { get; set; }
     }
     private sealed record TotalsBatchCell(TotalsRow Row, string Column, decimal? Input)
     {
@@ -40,6 +41,14 @@ public partial class EstimateView
     private bool QuietTotalsPreview => !_serverConflict && _saveError is null && _scopedUnresolved is null &&
         !_totalsBindingIncomplete && _totalsPendingDisplay is
             { Outcome: null or PendingCellOutcome.Confirmed, ExactFiguresCurrent: { } current } && current();
+
+    private bool CanRetainTotalsDisplay(TotalsPendingDisplay pending) =>
+        pending is { Writer: { TotalsBasis: { } read } burst, Batch: { } batch } && !_detached &&
+        !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+        ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
+        ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
+        ReferenceEquals(read,_totalsPublishedRead) && read.Totals.SameTotals(_totalsShownData) &&
+        batch.Count == burst.Accepted.Count && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
 
     private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
     {
@@ -141,12 +150,18 @@ public partial class EstimateView
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             return false;
+        // Capture the exact native pre-edit publication, not the visual overlay. The document
+        // still needs every own receipt if its Totals grid is hidden before SQL acknowledges.
+        var basis = _totalsPublishedRead is { } read && ReferenceEquals(read.Cursor,_totalsPublishedCursor) &&
+            ReferenceEquals(read.Original,transport.Original) && ReferenceEquals(read.Totals,_costTotalsData) &&
+            _totalsFeedKinds is { } kinds && read.EnabledKinds.SetEquals(kinds) ? read : null;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
-            { CostTabOwner = transport.OwnerCurrent, ParentTotalsCells = _scopedCells };
+            { CostTabOwner = transport.OwnerCurrent, ParentTotalsCells = _scopedCells, TotalsBasis = basis };
+        if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
         return EnqueueScopedBurstInput(burst, transport.Original.ContractId, field, input, "Итоги", prepared,
-            () => BeginTotalsArticlePreview(transport, column, value, burst, command),
+            () => BeginTotalsArticlePreview(transport, column, value, burst),
             CaptureCostGridIdleRow(grid, transport.Row, () => !_detached && IsLoaded && _visibleEstimateMode == "totals" &&
                 grid.IsVisible && ReferenceEquals(grid, TotalsGrid) && _sqlConnectionString == connection &&
                 _scopedReadNonce == nonce && _scopedSession == session && visit == _totalsFeedVisit && load == _totalsLoadVersion &&
@@ -154,23 +169,10 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome> BeginTotalsArticlePreview(TotalsTransportInput transport, string column, decimal? amount,
-        ScopedCellBurst burst, SqlTotalsArticleCommand command)
+        ScopedCellBurst burst)
     {
-        var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [] };
+        var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [], Writer = burst, Visit = _totalsFeedVisit };
         var batch = pending.Batch!;
-        // A prefix never settles the batch. Append only the next directly
-        // acknowledged FIFO element; all seven independent fields share one owner.
-        var index = batch.Count;
-        var read = _totalsPublishedRead;
-        var basis = SqlTotalsArticlePolicy.IsOwnReadbackArticle(transport.Article) && read is not null &&
-            ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
-            ReferenceEquals(read.Original, transport.Original) ? read.Totals : null;
-        var published = _totalsPublishedCursor;
-        var kinds = _totalsFeedKinds;
-        var connection = _sqlConnectionString;
-        var visit = _totalsFeedVisit;
-        var session = _scopedSession;
-        var accepted = burst.Accepted[^1];
         var item = new TotalsBatchCell(transport.Row, column, amount);
         batch.Add(item);
         pending.Outcome = null;
@@ -183,26 +185,7 @@ public partial class EstimateView
             if (!Owned()) return;
             item.Outcome = outcome;
             pending.Outcome = batch.All(c => c.Outcome.HasValue) ? outcome : null;
-            if (outcome == PendingCellOutcome.Confirmed)
-            {
-                // A recovered unknown COMMIT may be historically confirmed, but never
-                // use it for this shortcut. Accept only the directly acknowledged FIFO item.
-                if (basis is not null && published is not null && kinds is not null &&
-                    !_serverConflict && visit == _totalsFeedVisit && connection == _sqlConnectionString &&
-                    ReferenceEquals(accepted.Command.Adapter,command) && accepted.Completion.IsCompletedSuccessfully &&
-                    accepted.Completion.Result is {Saved:true,UnknownCommit:false,ScopedResult:{ } result} direct &&
-                    !direct.RequiresScopedReconciliation(session,command.Intent) && SqlWriteReceipt.IsConfirmed(session,command.Intent,result) &&
-                    ReferenceEquals(result.Receipt,accepted.ConfirmedReceipt))
-                {
-                    var evidence = new SqlServerCostTotals.OwnExpense(basis, transport.Original, published, kinds, command, result, session)
-                        { Document = read!.Document };
-                    if (index == 0) pending.Expense = (connection, visit, evidence);
-                    else if (pending.Expense is { } first && first.Connection == connection && first.Visit == visit &&
-                        first.Evidence.ReceiptCount == index && first.Evidence.PairWith(evidence) is { } series)
-                        pending.Expense = (connection, visit, series);
-                }
-                return;
-            }
+            if (outcome == PendingCellOutcome.Confirmed || TotalsGrid?.IsVisible != true) return;
             item.Row.SetPendingDisplay(column, outcome == PendingCellOutcome.Uncertain ? display + " ?" : null);
             // On refusal/unknown show only the confirmed totals until publication.
             if (Owned()) pending.ClearFigures?.Invoke();
@@ -270,7 +253,7 @@ public partial class EstimateView
                 data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))
             {
                 var visit = _totalsFeedVisit; var owner = _scopedCursor; var nonce = _scopedReadNonce;
-                pending.ExactFiguresCurrent = () => isOwned() && SameDisplay() && visit == _totalsFeedVisit &&
+                pending.ExactFiguresCurrent = () => isOwned() && SameDisplay() && (pending.Writer is null ? visit : pending.Visit) == _totalsFeedVisit &&
                     ReferenceEquals(owner,_scopedCursor) && nonce == _scopedReadNonce && !_detached;
             }
         }

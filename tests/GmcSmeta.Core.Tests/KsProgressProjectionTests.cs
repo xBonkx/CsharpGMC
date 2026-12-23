@@ -40,6 +40,35 @@ public sealed class KsProgressProjectionTests
     }
 
     [Fact]
+    public void MissingAggregatesShareImmutableZeroColumnsButExplicitZeroKeepsItsScale()
+    {
+        var acts = new[] { Act(5, true), Act(7, false) };
+        var systems = new[] { (1L, "Система", "", 0L) };
+        var positions = Enumerable.Range(1, 1000)
+            .Select(i => ((long)i, 1L, "", "Позиция", "шт", 3m, 7m)).ToArray();
+        var qty = new Dictionary<(long, long), decimal> { [(2, 5)] = 0.000m, [(2, 7)] = -1.25m };
+        var sum = new Dictionary<(long, long), decimal> { [(2, 5)] = 4.500m, [(2, 7)] = -0.003m };
+        var issued = new Dictionary<long, decimal> { [1] = 2m };
+        var expected = KsProgressProjection.Summary(acts, systems, positions, qty, sum, issued, false);
+        var calls = 0;
+        var actual = KsProgressProjection.Summary(acts, systems, positions,
+            (p, a) => { ++calls; return (qty.GetValueOrDefault((p, a)), sum.GetValueOrDefault((p, a))); },
+            issued, false, default, new HashSet<long> { 2 });
+        Assert.Equal(2, calls);
+        var shared = actual.Positions[0].PerAct;
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<long, decimal>)shared)[5] = 1m);
+        Assert.Equal(decimal.GetBits(0.000m), decimal.GetBits(actual.Positions[1].PerAct[5]));
+        for (var i = 0; i < expected.Positions.Count; ++i)
+        {
+            var a = actual.Positions[i];
+            var e = expected.Positions[i];
+            if (i != 1) Assert.Same(shared, a.PerAct);
+            Assert.Equal(e.PerAct.ToArray(), a.PerAct.ToArray());
+            Assert.Equal(e, a with { PerAct = e.PerAct });
+        }
+    }
+
+    [Fact]
     public void ExtrasKeepSignedDraftUnknownAndMixedPricesSeparate()
     {
         var acts = new[] { Act(11, true), Act(12, false) }.ToDictionary(a => a.Id);

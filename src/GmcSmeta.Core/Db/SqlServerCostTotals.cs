@@ -204,6 +204,20 @@ public static class SqlServerCostTotals
             return result;
         }
 
+        // A worker's direct acknowledgement belongs to the submitted document, not its
+        // visible tab. An unknown/recovered COMMIT or skipped prefix is never evidence.
+        internal static OwnExpense? AppendDirectFifo(OwnedTotals publication, OwnExpense? prefix, int index, Guid session,
+            SqlTotalsArticleCommand command, ContractCellSaveQueue.Receipt ack, SqlWriteReceipt own)
+        {
+            if (publication.Original is not { } native || (prefix?.ReceiptCount ?? 0) != index ||
+                ack is not { Saved:true,UnknownCommit:false,ScopedResult:{ AlreadyRecorded:false } result } ||
+                !ReferenceEquals(result.Receipt,own) || ack.RequiresScopedReconciliation(session,command.Intent))
+                return null;
+            var step = new OwnExpense(publication.Totals,native,publication.Cursor,publication.EnabledKinds,command,result,session)
+                { Document = publication.Document };
+            return prefix is null ? (!command.RequiresParentSeriesProof && step.Article is not null ? step : null) : prefix.PairWith(step);
+        }
+
         internal OwnExpense? PairWith(OwnExpense next)
         {
             if (next.Tail.Length != 0) return null;

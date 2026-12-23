@@ -38,6 +38,36 @@ public sealed class ScopedLeafCopyMoneyTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WholeSectionUsesTheSameLocalGraphForRowsAndMoneyWithoutNativeIds(bool hideParts)
+    {
+        var doc=Document(false);
+        var shape=SqlSystemCopyCommand.CaptureDisplayed(doc,5);
+        var block=SqlSystemCopyCommand.LocalCopyRows(doc.Rows,shape,"Копия",-11,hideParts)!.Value;
+        Assert.Equal(8,block.LastSystem);
+        var headers=block.Rows.Where(r=>r.IsSystem).ToArray();
+        Assert.Equal(new[]{"Копия","Раздел","Раздел"},headers.Select(r=>r.Name));
+        Assert.Null(headers[0].ParentSystemId);
+        Assert.All(headers.Skip(1),r=>Assert.Equal(headers[0].SystemId,r.ParentSystemId));
+        Assert.All(block.Rows,r=>Assert.True(r.Id<0 && r.SystemId<0));
+        Assert.Equal(block.Rows.Count,block.Rows.Select(r=>r.Id).Distinct().Count());
+        if (!hideParts)
+        {
+            var part=Assert.Single(block.Rows.Where(r=>r.IsSub));
+            Assert.Contains(block.Rows,r=>!r.IsSub && r.Id==part.ParentPositionId && r.SystemId==part.SystemId);
+        }
+        else Assert.DoesNotContain(block.Rows,r=>r.IsSub);
+        Assert.Null(SqlSystemCopyCommand.LocalCopyRows(doc.Rows.Where(r=>r.SystemId!=6).ToArray(),shape,"Копия",-9,hideParts));
+        var calc=Assert.IsType<SqlSystemCopyCommand.CopyMoney>(SqlSystemCopyCommand.PreviewCopyMoney(doc,5,false,shape));
+        Assert.Equal(2*doc.Systems,calc.Money.Systems);
+        Assert.Equal(2*doc.Positions,calc.Money.Positions);
+        Assert.Equal(2*doc.Totals.Materials,calc.Money.Totals.Materials);
+        Assert.Equal(2*doc.Totals.Smr,calc.Money.Totals.Smr);
+        Assert.Equal(doc.Rows[0].Amount,calc.RootAmount);
+    }
+
+    [Theory]
     [InlineData("pos")]
     [InlineData("percent")]
     [InlineData("sum")]
@@ -45,16 +75,16 @@ public sealed class ScopedLeafCopyMoneyTests
     {
         var before = Document(false,mode);
         var copied = Document(true,mode);
-        var added = Assert.IsType<SqlSystemCopyCommand.LeafMoney>(SqlSystemCopyCommand.PreviewLeafMoney(before,6,false));
+        var added = Assert.IsType<SqlSystemCopyCommand.CopyMoney>(SqlSystemCopyCommand.PreviewCopyMoney(before,6,false));
         Assert.Equal(copied.Totals,added.Money.Totals);
         Assert.Equal(copied.Statistics,added.Money.Statistics);
         Assert.Equal(5,added.Parent);
         Assert.Equal(copied.Rows.Single(r=>r.IsSystem && r.SystemId==5).Amount,added.ParentAmount);
-        Assert.Equal(copied.Rows.Single(r=>r.IsSystem && r.SystemId==77).Amount,added.LeafAmount);
+        Assert.Equal(copied.Rows.Single(r=>r.IsSystem && r.SystemId==77).Amount,added.RootAmount);
         Assert.Equal(copied.Positions,added.Money.Positions);
         Assert.Contains(added.Money.PositionsInOrder,r=>r.Id<0 && r.ParentPositionId<0);
         Assert.All(before.PositionsInOrder,r=>Assert.True(r.Id>0));
-        var removed = Assert.IsType<SqlSystemCopyCommand.LeafMoney>(SqlSystemCopyCommand.PreviewLeafMoney(copied,77,true));
+        var removed = Assert.IsType<SqlSystemCopyCommand.CopyMoney>(SqlSystemCopyCommand.PreviewCopyMoney(copied,77,true));
         Assert.Equal(before.Totals,removed.Money.Totals);
         Assert.Equal(before.Statistics,removed.Money.Statistics);
         Assert.Equal(before.Rows.Select(r=>r.SystemId),removed.Money.Rows.Select(r=>r.SystemId));
@@ -69,9 +99,9 @@ public sealed class ScopedLeafCopyMoneyTests
         foreach (var unproved in new[] { d with { Locked=true },d with { MoneyFromStages=true },
             d with { RoundRows=null },d with { SmrMode="systems" },d with { NativePositionOrders=null },
             d with { Totals=d.Totals with { Total=d.Totals.Total+1 } }, d with { PositionsInOrder=[] } })
-            Assert.Null(SqlSystemCopyCommand.PreviewLeafMoney(unproved,6,false));
-        Assert.Null(SqlSystemCopyCommand.PreviewLeafMoney(d,5,false)); // still not a writer for an entire group
+            Assert.Null(SqlSystemCopyCommand.PreviewCopyMoney(unproved,6,false));
+        Assert.Null(SqlSystemCopyCommand.PreviewCopyMoney(d,5,true)); // a whole-branch Undo needs its own proved removal map
         var rows=d.Rows.Select(r=>r.Id==200 ? r with { Formulas="qty=1" } : r).ToArray();
-        Assert.Null(SqlSystemCopyCommand.PreviewLeafMoney(d with { Rows=rows, PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray() },6,false));
+        Assert.Null(SqlSystemCopyCommand.PreviewCopyMoney(d with { Rows=rows, PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray() },6,false));
     }
 }

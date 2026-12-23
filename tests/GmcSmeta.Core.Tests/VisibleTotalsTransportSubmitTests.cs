@@ -51,7 +51,8 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.True(publication.IndexOf("_totalsRevision = revision", StringComparison.Ordinal) <
             publication.IndexOf("ClearTotalsPendingDisplay(pendingDisplay)", StringComparison.Ordinal));
         Assert.Contains("if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;", helper);
-        Assert.Contains("if (!view.TotalsGrid.IsVisible) ClearTotalsPendingDisplay", pane);
+        Assert.Contains("!RetainingAcceptedCellTab || !CanRetainTotalsDisplay(pending)",pane);
+        Assert.Contains("view.TotalsGrid.Unloaded += (_, _) => ClearTotalsPendingDisplay",pane);
         Assert.Contains("if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);", pane);
         Assert.Contains("""CostDisplay => _pendingCost ?? (_pendingFigures ?? this).CostText""", helper);
         Assert.Contains("""SellDisplay => _pendingSell ?? (_pendingFigures ?? this).SellText""", helper);
@@ -95,6 +96,28 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("pending?.RestoreTiles?.Invoke();", helper);
         var paint = helper.IndexOf("PreviewDirectTotalsTiles(transport, column, value, pending, IsOwned)", StringComparison.Ordinal);
         Assert.True(paint >= 0 && paint < helper.IndexOf("await save(IsOwned, Complete);", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void HiddenTotalsKeepDocumentReceiptsButCannotPaintAnotherVisit()
+    {
+        var scoped=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        var pane=AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
+        var visual=AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
+        var collect=scoped[scoped.IndexOf("private async Task CollectScopedCellReceiptsAsync(",StringComparison.Ordinal)..];
+        Assert.True(collect.IndexOf("item.ConfirmedReceipt = confirmed.Receipt",StringComparison.Ordinal) <
+            collect.IndexOf("OwnExpense.AppendDirectFifo(",StringComparison.Ordinal));
+        var parent=scoped[scoped.IndexOf("private CellReadback? CaptureCellReadback()",StringComparison.Ordinal)..
+            scoped.IndexOf("private ScopedCells? ReadCellOriginals(",StringComparison.Ordinal)];
+        Assert.Contains("TotalsFifoReadback(burst)",parent);
+        Assert.DoesNotContain("_visibleEstimateMode",parent);
+        Assert.Contains("ReferenceEquals(burst.Document, document)",parent);
+        Assert.Contains("!ReferenceEquals(burst.Cursor, cursor)",parent);
+        Assert.Contains("pending.Visit == _totalsFeedVisit",pane);
+        Assert.Contains("!RetainingAcceptedCellTab || !CanRetainTotalsDisplay(pending)",pane);
+        Assert.Contains("ReferenceEquals(read,_totalsPublishedRead)",visual);
+        Assert.Contains("outcome == PendingCellOutcome.Confirmed || TotalsGrid?.IsVisible != true",visual);
+        Assert.DoesNotContain("AppendDirectFifo",visual);
     }
 
     [Fact]

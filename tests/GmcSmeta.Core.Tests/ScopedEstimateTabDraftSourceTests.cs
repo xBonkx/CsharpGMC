@@ -48,8 +48,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("!kpTab && !toActs && !(mainCosts && (target == ContractMaterialsModeTab ||", h);
         Assert.Contains("target == ContractSummaryModeTab || target == ContractTotalsModeTab)", h);
         Assert.Contains("\"estimate\" when kpTab => (EstimateGrid, EstimateModeTab)", h);
-        Assert.Contains("grid is null || target == source ||", h);
-        Assert.Contains("!HasPendingTabWrite(target) && GridEditInteraction.EditingCellContent(grid) is null", h);
+        Assert.Contains("if (source is null || target == source) return null;", h);
+        Assert.Contains("!HasPendingTabWrite(target) && (grid is null || GridEditInteraction.EditingCellContent(grid) is null)", h);
         Assert.DoesNotContain("HasGridEdit(", h); // idle row transactions do not pin tabs
     }
 
@@ -94,5 +94,44 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("return;", contract.Split("_contractTabs.SelectCostSection(")[1].Split("ApplyEstimateMode(")[0]);
         Assert.DoesNotContain("CommitEdit", h);
         Assert.DoesNotContain("BeginInvoke", h);
+    }
+
+    [Fact]
+    public void OnlyAnAlreadyAcceptedSameDocumentFifoMayNavigateWhileSaveOrReadbackIsPending()
+    {
+        var cells = Read("EstimateView.ScopedCells.cs");
+        var enqueue = cells.Split("completion = queue.EnqueueScoped(prepared, reservation);")[1];
+        Assert.Contains("burst.Accepted.Add(accepted);\n        CaptureAcceptedCellTab(burst);", enqueue.Replace("\r\n", "\n"));
+        var src = Read("EstimateView.xaml.cs");
+        var proof = src.Split("private AcceptedCellTab? NavigableCellTab =>")[1].Split("private void RetireAcceptedCellTab")[0];
+        foreach (var fence in new[] { "ReferenceEquals(burst, _scopedCellBurst)", "ReferenceEquals(burst.Document, _estimate)",
+            "ReferenceEquals(burst.Cursor, _scopedCursor)", "burst.Nonce == _scopedReadNonce", "burst.Connection == _sqlConnectionString",
+            "_scopedStageReadbacks.Count == 0", "_scopedConfirmedReadback is null", "_scopedUnresolved is null", "!_serverConflict",
+            "_saveError is null", "_scopedQueue is { Blocked: false }", "(burst.Running || _saveAwaitingReadback)" })
+            Assert.Contains(fence, proof);
+        Assert.Contains("HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null)", src);
+        var pin = src.Split("bool SameAcceptedRow()")[1].Split("return toActs ?")[0];
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, accepted.Rows)", pin);
+        Assert.Contains("ReferenceEquals(items.CurrentEditItem, accepted.Row)", pin);
+        Assert.Contains("GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)", pin);
+        Assert.DoesNotContain("TryCommitEditor", pin);
+    }
+
+    [Fact]
+    public void SiblingClickPaintsShellWithoutReplacingSourceWhileAuthoritativeReadbackStillRefreshesVisiblePage()
+    {
+        var src = Read("EstimateView.xaml.cs");
+        var apply = src.Replace("\r\n","\n").Split("private void ApplyEstimateMode(string mode)")[1];
+        var retained = apply.Split("if (accepted is not null)\n        {", 2)[1].Split("if (_visibleEstimateMode", 2)[0];
+        Assert.Contains("EnsureSummaryView(SummaryPanel, this)", retained);
+        Assert.Contains("EnsureMaterialsView()", retained);
+        Assert.Contains("EnsureTotalsView()", retained);
+        Assert.Contains("return;", retained);
+        Assert.DoesNotContain("LoadCost", retained);
+        var publish = src.Split("private bool SetDocument(")[1].Split("private void ToggleSection_Click")[0];
+        foreach (var load in new[] { "LoadMaterialsAsync()", "LoadCostSummaryAsync()", "LoadCostTotalsAsync()" })
+            Assert.Contains(load, publish);
+        Assert.Contains("if (_serverConflict || _scopedUnresolved is not null || _saveError is not null) RetireAcceptedCellTab();", src);
+        Assert.Contains("++_scopedEstimateVisit;", Read("EstimateView.ScopedFeed.cs"));
     }
 }

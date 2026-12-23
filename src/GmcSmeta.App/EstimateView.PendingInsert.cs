@@ -129,18 +129,22 @@ public partial class EstimateView
         {
             // The native receipt/readback replaces confirmed drafts. Unknown is never replayed.
             // Remove by exact local object reference; a later projection may reuse the collection.
-            if (outcome == PendingCellOutcome.Confirmed || drafts is null ||
-                EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible) return;
-            if (drafts.Count == 1) { visible.Remove(drafts[0]); return; }
-            var owned = drafts.ToHashSet(ReferenceEqualityComparer.Instance);
-            var kept = visible.Where(row => !owned.Contains(row)).ToList();
-            if (kept.Count == visible.Count || EstimateGridRowUpdates.PublishFull(EstimateGrid, kept,
-                reuseSource: true, preserveViewport: true, preserveAllSelection: true)) return;
-            // Do not reset a newly opened editor just to clear a rejected visual overlay.
-            for (int i=visible.Count-1; i>=0 && ReferenceEquals(EstimateGrid.ItemsSource, visible); i--)
-                if (i<visible.Count && owned.Contains(visible[i])) visible.RemoveAt(i);
+            if (outcome != PendingCellOutcome.Confirmed && drafts is not null) RemoveOwnedInsertDrafts(drafts);
         }
         return (Begin, Settle);
+    }
+
+    private void RemoveOwnedInsertDrafts(IReadOnlyList<EditableEstimateRow> drafts)
+    {
+        if (EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible || drafts.Count==0) return;
+        if (drafts.Count == 1) { visible.Remove(drafts[0]); return; }
+        var owned = drafts.ToHashSet(ReferenceEqualityComparer.Instance);
+        var kept = visible.Where(row => !owned.Contains(row)).ToList();
+        if (kept.Count == visible.Count || EstimateGridRowUpdates.PublishFull(EstimateGrid, kept,
+            reuseSource: true, preserveViewport: true, preserveAllSelection: true)) return;
+        // Never reset a newly opened editor; a reentrant projection owns its own rows.
+        for (int i=visible.Count-1; i>=0 && ReferenceEquals(EstimateGrid.ItemsSource, visible); i--)
+            if (i<visible.Count && owned.Contains(visible[i])) visible.RemoveAt(i);
     }
 
     internal static int PendingInsertIndex(IEnumerable<EditableEstimateRow> visible,

@@ -92,6 +92,8 @@ public partial class EstimateView
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? CostTabOwner { get; init; }
         internal ScopedCells? ParentTotalsCells { get; init; }
+        internal SqlServerCostTotals.OwnedTotals? TotalsBasis { get; set; }
+        internal SqlServerCostTotals.OwnExpense? TotalsEvidence { get; set; }
         internal EstimatePurchasePair? PurchasePair { get; set; }
         internal Action? FinishCostRow { get; set; }
         internal SummarySalePreviewOwner? SummaryPrices { get; set; }
@@ -140,10 +142,8 @@ public partial class EstimateView
         // The parent collector indexes terminal targets, not FIFO positions.
         // Match every accepted adapter/receipt by its target, then freeze them
         // in submission order alongside the unchanged displayed parent cells.
-        if (OrdinaryEstimateMoneyOwner && _visibleEstimateMode == "totals" && _doc.ObjectId > 0 &&
-            burst.CostTabOwner is not null && ReferenceEquals(burst.ParentTotalsCells, cells) &&
-            OwnExpenseReadback(CaptureTotalsPendingReadback()) is { } expense &&
-            expense.Before.ObjectId == _doc.ObjectId && expense.ReceiptCount == burst.Accepted.Count)
+        if (OrdinaryEstimateMoneyOwner && _doc.ObjectId > 0 && ReferenceEquals(burst.ParentTotalsCells,cells) &&
+            TotalsFifoReadback(burst) is { } expense && expense.Before.ObjectId == _doc.ObjectId)
         {
             var fifo = new (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[burst.Accepted.Count];
             var terminal = new Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>();
@@ -489,6 +489,7 @@ public partial class EstimateView
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
         burst.Accepted.Add(accepted);
+        CaptureAcceptedCellTab(burst);
         burst.FinishCostRow = finishIdleRow;
         burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
@@ -586,6 +587,9 @@ public partial class EstimateView
                     {
                         RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true);
                         item.ConfirmedReceipt = confirmed.Receipt;
+                        if (burst.TotalsBasis is { } totals && item.Command.Adapter is SqlTotalsArticleCommand article)
+                            burst.TotalsEvidence = SqlServerCostTotals.OwnExpense.AppendDirectFifo(totals,burst.TotalsEvidence,
+                                burst.Next-1,_scopedSession,article,receipt,item.ConfirmedReceipt!);
                         // Only own exact receipt advances this single logical
                         // original. A later same-cell input never rebases from SQL.
                         try

@@ -97,6 +97,28 @@ public sealed class MaterialsThreeFamilyContractTests
             Assert.False(SqlServerCostSummary.IndependentMaterialFamilies([..prefix,Prepare(Quantity(9,8,"8",Guid.NewGuid()))]));
             Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[..series[..3],series[3] with { Writer=null }],default));
         }
+        if (!fourth)
+        {
+            // The SQL writer already evaluated the formula. Its exact scalar postimage
+            // drives procurement; the normal contract calculator still excludes children.
+            var formula = Quantity(2,1,"=1/8");
+            var native = Prepare(formula);
+            var pair = new SqlServerCostSummary.MaterialsComponentInput(2,1,native.Intent.Changes,native);
+            Assert.Equal((2,1), SqlServerCostSummary.MaterialComponentOwner(formula));
+            Assert.Null(SqlServerCostSummary.LiteralMaterialComponent(formula));
+            Assert.Equal(before, SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[pair],default));
+            var changed = m.Positions[1] with { Qty = .125m };
+            var tiles = MaterialsTileTotals.Count(m.Positions.Select(p => p.Id == 2 ? changed : p).ToArray());
+            Assert.Equal(MaterialsTileTotals.Count(m.Positions).Cost + (.125m-6m)*1.25m,tiles.Cost);
+            Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[pair with { Writer=null }],default));
+            Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[pair with { Writer=a }],default));
+            Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[pair,series[1]],default));
+            Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[series[1],pair],default));
+            Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m with { Locked=true },[pair],default));
+            Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m with { Positions=m.Positions.Select(p =>
+                p.Id == 2 ? p with { Name="Другая строка" } : p).ToArray() },[pair],default));
+            Assert.False(SqlServerCostSummary.IndependentMaterialComponents(native,b));
+        }
         var projected = rows.Select(r => r.Id switch {2 => r with { Qty=9m },4 => r with { Qty=5m },6 or 9 => r with { Qty=8m },_ => r}).ToArray();
         var expected = Total(projected);
         var total = SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,series,default);

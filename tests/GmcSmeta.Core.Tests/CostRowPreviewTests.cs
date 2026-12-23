@@ -163,6 +163,9 @@ public sealed class CostRowPreviewTests
         Func<Row, long> identity = r => { visits++; return r.Id; };
         var first = CostRowPreview.MapSelectedById(source, new HashSet<long> { 2 }, identity, r => r with { Value = 0 });
         visits = 0;
+        Assert.False(CostRowPreview.HasMatchingIndex(source, identity));
+        Assert.False(CostRowPreview.HasMatchingIndex(first, r => r.Value));
+        Assert.True(CostRowPreview.HasMatchingIndex(first, identity));
         Assert.True(CostRowPreview.TryGetUniqueById(first, 4000, identity, out var unique));
         Assert.Same(first[3999], unique);
         Assert.False(CostRowPreview.TryGetUniqueById(first, 1, identity, out var duplicate));

@@ -38,7 +38,7 @@ public partial class EstimateView
         {
             view.IsVisibleChanged += (_, _) =>
             {
-                if (!view.IsVisible) owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);
+                if (!owner.RetainingAcceptedCellTab && !view.IsVisible) owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);
             };
             view.Unloaded += (_, _) => owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);
         }

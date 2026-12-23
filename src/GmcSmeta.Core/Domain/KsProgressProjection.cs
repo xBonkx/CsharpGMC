@@ -13,7 +13,16 @@ public static class KsProgressProjection
         IReadOnlyList<(long Id, long SystemId, string Num, string Name, string Unit, decimal Qty, decimal Price)> positions,
         IReadOnlyDictionary<(long Pid, long ActId), decimal> qtyByAct,
         IReadOnlyDictionary<(long Pid, long ActId), decimal> sumByAct,
-        IReadOnlyDictionary<long, decimal> issued, bool numManual, CancellationToken token = default)
+        IReadOnlyDictionary<long, decimal> issued, bool numManual, CancellationToken token = default) =>
+        Summary(acts, systemRows, positions,
+            (p, a) => (qtyByAct.GetValueOrDefault((p, a)), sumByAct.GetValueOrDefault((p, a))),
+            issued, numManual, token, null);
+
+    internal static SummaryData Summary(IReadOnlyList<ActInfo> acts,
+        IReadOnlyList<(long Id, string Name, string Heading, long Parent)> systemRows,
+        IReadOnlyList<(long Id, long SystemId, string Num, string Name, string Unit, decimal Qty, decimal Price)> positions,
+        Func<long, long, (decimal Qty, decimal Sum)> amount, IReadOnlyDictionary<long, decimal> issued,
+        bool numManual, CancellationToken token, IReadOnlySet<long>? withLines)
     {
         token.ThrowIfCancellationRequested();
         var systemById = systemRows.ToDictionary(s => s.Id, s => s);
@@ -27,6 +36,7 @@ public static class KsProgressProjection
         var rows = new List<SummaryRow>(positions.Count);
         var systemsOut = new List<(SummarySystem, bool)>();
         var shown = new HashSet<long>();
+        IReadOnlyDictionary<long, decimal>? zeroColumns = null;
         foreach (var sy in systemRows)
         {
             token.ThrowIfCancellationRequested();
@@ -50,15 +60,21 @@ public static class KsProgressProjection
                 token.ThrowIfCancellationRequested();
                 var number = numManual ? p.Num : n.ToString(CultureInfo.InvariantCulture);
                 n += 1;
-                var per = new Dictionary<long, decimal>(acts.Count);
+                var empty = withLines is not null && !withLines.Contains(p.Id);
                 decimal done = 0m, doneSum = 0m;
-                foreach (var act in acts)
+                IReadOnlyDictionary<long, decimal>? per = empty ? zeroColumns : null;
+                if (per is null)
                 {
-                    token.ThrowIfCancellationRequested();
-                    var q = qtyByAct.GetValueOrDefault((p.Id, act.Id));
-                    per[act.Id] = q;
-                    done += q;
-                    doneSum += sumByAct.GetValueOrDefault((p.Id, act.Id));
+                    var columns = new Dictionary<long, decimal>(acts.Count);
+                    foreach (var act in acts)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var (q, sum) = empty ? default : amount(p.Id, act.Id);
+                        columns[act.Id] = q;
+                        done += q;
+                        doneSum += sum;
+                    }
+                    per = empty ? zeroColumns = columns.AsReadOnly() : columns;
                 }
                 var left = p.Qty - done;
                 rows.Add(new SummaryRow(p.Id, p.SystemId, number,

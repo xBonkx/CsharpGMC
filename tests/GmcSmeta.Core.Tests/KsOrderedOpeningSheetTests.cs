@@ -28,6 +28,12 @@ public sealed class KsOrderedOpeningSheetTests
         for (var i = 0; i < 8192; ++i) source.Add(Row(1000+i,11,"",i % 7 == 0));
         var canonical = KsActSheetProjection.NumberRows(Systems, source, manual);
         var actual = KsActSheetProjection.NumberLoadedRows(Systems, source, manual, default);
+        if (!manual)
+        {
+            Assert.Same(actual.RefNumbers, actual.RefDisplay);
+            Assert.Throws<NotSupportedException>(() => ((IDictionary<long,string>)actual.RefDisplay).Add(-1, "1"));
+        }
+        else Assert.NotSame(actual.RefNumbers, actual.RefDisplay);
         Assert.Same(source, actual.Rows);
         Assert.Equal(canonical.Rows.ToArray(), actual.Rows.ToArray());
         Assert.Equal(canonical.RefNumbers.ToArray(), actual.RefNumbers.ToArray());

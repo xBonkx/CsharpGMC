@@ -253,26 +253,33 @@ public static partial class SqlServerCostSummary
                 !change.Desired.MatchesNative(supplier) || !positions.TryAdd(t.Position, t.Before)) return null;
         }
         if (positions.Count == 0 || positions.Count != targets.Count) return null;
-        var result = new Dictionary<long, CostSummaryRow>();
-        if (positions.Count == 1)
-        {
-            var (id, before) = positions.First();
-            var row = UniqueSummaryPreviewRow(data, id, token);
-            return row is not null && Add(row, before) ? result : null;
-        }
-        foreach (var row in data.Rows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (positions.TryGetValue(row.Id, out var before) && !Add(row, before)) return null;
-        }
-        return result.Count == positions.Count ? result : null;
-
-        bool Add(CostSummaryRow row, string? before) => !row.Work && row.Supplier == (before ?? "") &&
-            result.TryAdd(row.Id, row with { Supplier = name });
+        return ProjectSummarySupplierRows(data, positions, (row, before) =>
+            !row.Work && row.Supplier == (before ?? "") ? row with { Supplier = name } : null, token);
     }
 
-    internal static CostSummaryRow? UniqueSummaryPreviewRow(CostSummaryData data, long id, CancellationToken token) =>
-        CostRowPreview.TryGetUniqueById(data.Rows, id, PreviewRowId, out var row, token) ? row : null;
+    // Display evidence only. Both supplier routes require every selected ID exactly once,
+    // but first assignment and reassignment validate different native before-images.
+    internal static IReadOnlyDictionary<long, CostSummaryRow>? ProjectSummarySupplierRows<T>(CostSummaryData data,
+        IReadOnlyDictionary<long, T> selected, Func<CostSummaryRow, T, CostSummaryRow?> project, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var result = new Dictionary<long, CostSummaryRow>(selected.Count);
+        if (selected.Count == 1 || selected is Dictionary<long, T> map &&
+            ReferenceEquals(map.Comparer, EqualityComparer<long>.Default) && CostRowPreview.HasMatchingIndex(data.Rows, PreviewRowId))
+        {
+            foreach (var (id, before) in selected)
+                if (!CostRowPreview.TryGetUniqueById(data.Rows, id, PreviewRowId, out var row, token) ||
+                    row is null || !Add(row, before)) return null;
+        }
+        else foreach (var row in data.Rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (selected.TryGetValue(row.Id, out var before) && !Add(row, before)) return null;
+        }
+        return result.Count == selected.Count ? result : null;
+
+        bool Add(CostSummaryRow row, T before) => project(row, before) is { } image && result.TryAdd(row.Id, image);
+    }
 
     // Aggregate display needs every changed financial input, not just the clicked row.
     // Unknown document/expense/structural changes must not be presented as a complete picture.

@@ -21,12 +21,14 @@ public sealed class ScopedSummarySalePreviewSourceTests
         Assert.Contains("ReferenceEquals(_summarySalePreviewOwner, token)", preview);
         Assert.Contains("visit == _summaryFeedVisit", preview);
         Assert.Contains("ReferenceEquals(pending, _summarySalePreviewOwner)", preview);
-        Assert.Contains("ConditionalWeakTable<SummaryRow, PendingCellDisplay>", preview);
+        Assert.Contains("ConditionalWeakTable<SummaryRow, PriceSlots>", preview);
+        Assert.Contains("PriceSlots : Dictionary<string, PreviewField>", preview);
+        Assert.Contains("PreviewField(PendingCellDisplay Display", preview);
         var load = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("var salePreview = _summarySalePreviewOwner;", load);
         Assert.Contains("if (ContinuePublication()) ClearSummarySalePreview(salePreview);", load);
         var host = AppResourceSource.ReadSource("EstimateView.SummaryPanel.cs");
-        Assert.Contains("if (!view.IsVisible) owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);", host);
+        Assert.Contains("if (!owner.RetainingAcceptedCellTab && !view.IsVisible) owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);", host);
         Assert.Contains("view.Unloaded +=", host);
     }
 }

@@ -78,6 +78,13 @@ public sealed class SqlServerCostSummaryProjectionTests
         (long, long, long?, string?)[] batch = [expected[0], (2, 8, 9L, "Старый")];
         Assert.Equal(2, SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier, supplier2], batch, 10L, "Новый")!.Count);
         Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(repeat, [supplier, supplier2], batch, 10L, "Новый"));
+        var reordered = SqlServerCostSummary.PreparedSummarySupplierRows(indexed, [supplier2, supplier],
+            Enumerable.Reverse(batch), 10L, "Новый")!;
+        Assert.All(batch, t => Assert.Equal("Новый", reordered[t.Item1].Supplier));
+        var ambiguous = repeat with { Rows = SqlServerCostSummary.OwnFinancialRows(repeat.Rows, default) };
+        Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(ambiguous, [supplier2, supplier], batch, 10L, "Новый"));
+        Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(indexed, [supplier, supplier2],
+            [batch[0], (3, 8, 9L, "Старый")], 10L, "Новый"));
         Assert.Throws<OperationCanceledException>(() => SqlServerCostSummary.PreparedSummarySupplierRows(indexed,
             [supplier], expected, 10L, "Иванов ООО", new CancellationToken(canceled: true)));
         Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier], expected, 11L, "Чужой"));

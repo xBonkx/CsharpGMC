@@ -446,6 +446,21 @@ public partial class EstimateView
         _materialsFeedObserved is { } observed && observed.IsCompletedContinuationOf(cursor) && observed.Version == cursor.Version &&
         MaterialsComponentPaintsCurrent(burst);
 
+    // Scalar price and component quantity require the same unretired local paint,
+    // command, native preimage and displayed snapshot before amounts may compose.
+    private bool CurrentMaterialMoneyPair(MaterialsSalePreview paint, MaterialsRow row, ScopedCellInput prior,
+        out CostMaterialsPosition shown, out CostMaterialsPosition after)
+    {
+        shown = after = null!;
+        return row.PositionId == prior.Id && paint.SettledAfter == long.MaxValue && !paint.Uncertain &&
+            paint.Financial && !paint.SupersededFinancial && paint.Visit == _materialsFeedVisit &&
+            ReferenceEquals(paint.Snapshot, _materialsData) && paint.Batch is { NativeWriter: { } writer } batch &&
+            ReferenceEquals(writer, prior.Command) && ReferenceEquals(batch.Inputs, writer.Intent.Changes) &&
+            batch.Before.Count == 1 && batch.After.Count == 1 && batch.Before.TryGetValue(prior.Id, out var original) &&
+            batch.After.TryGetValue(prior.Id, out after!) && _materialsById.TryGetValue(prior.Id, out shown!) &&
+            ReferenceEquals(original, shown) && ReferenceEquals(row.Source, shown);
+    }
+
     // A native root price can already own the FIFO before the user opens a component.
     // The slot alone doesn't prove the monetary predecessor: require the actual mounted,
     // unretired price postimage of exactly that unsigned writer and that snapshot.
@@ -456,15 +471,9 @@ public partial class EstimateView
                 e.Target == new SqlWriteTarget(SqlWriteEntity.Contract,_contractId,"locked") && e.Expected.Value is false)) return false;
         var scalar = prior.Field == "price" ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
         var (display, paint) = _materialsSalePreviews.Single();
-        return display.Scalar == scalar && display.Row.PositionId == prior.Id && !display.Row.HasChildren &&
-            paint.SettledAfter == long.MaxValue && !paint.Uncertain && paint.Financial && !paint.SupersededFinancial &&
-            paint.Visit == _materialsFeedVisit && ReferenceEquals(paint.Snapshot,_materialsData) &&
-            paint.Batch is { NativeWriter: { } writer } batch && batch.Scalar == scalar &&
-            ReferenceEquals(writer,prior.Command) && ReferenceEquals(batch.Inputs,writer.Intent.Changes) &&
-            batch.Before.Count == 1 && batch.After.Count == 1 && batch.Before.TryGetValue(prior.Id,out var original) &&
-            batch.After.TryGetValue(prior.Id,out var after) && _materialsById.TryGetValue(prior.Id,out var shown) &&
-            ReferenceEquals(original,shown) && ReferenceEquals(display.Row.Source,shown) &&
-            SqlServerCostSummary.MatchesRootPriceSnapshot(writer,shown,after);
+        return display.Scalar == scalar && !display.Row.HasChildren && paint.Batch?.Scalar == scalar &&
+            CurrentMaterialMoneyPair(paint, display.Row, prior, out var shown, out var after) &&
+            SqlServerCostSummary.MatchesRootPriceSnapshot(prior.Command,shown,after);
     }
 
     private bool MaterialsComponentPaintsCurrent(ScopedCellBurst burst)
@@ -474,14 +483,11 @@ public partial class EstimateView
         foreach (var prior in burst.Accepted) if (!sources.TryAdd(prior.Id, prior)) return false;
         foreach (var (display, paint) in _materialsSalePreviews)
         {
-            if (display.Scalar is not null || !sources.Remove(display.Row.PositionId, out var prior) || paint.SettledAfter != long.MaxValue || paint.Uncertain ||
-                !paint.Financial || paint.SupersededFinancial || paint.Visit != _materialsFeedVisit || !ReferenceEquals(paint.Snapshot, _materialsData) ||
-                paint.Batch is not { NativeWriter: { } writer, DirectComponent: { } pair } batch || !ReferenceEquals(writer, prior.Command) ||
-                !ReferenceEquals(batch.Inputs, writer.Intent.Changes) || batch.Before.Count != 1 || batch.After.Count != 1 ||
-                !batch.Before.TryGetValue(pair.Child, out var original) || !batch.After.TryGetValue(pair.Child, out var after) ||
-                !_materialsById.TryGetValue(pair.Child, out var current) || !ReferenceEquals(original, current) ||
-                !ReferenceEquals(display.Row.Source, current) || !_materialsById.TryGetValue(pair.Parent, out var shownParent) ||
-                !ReferenceEquals(display.Row.Parent?.Source, shownParent) || !SqlServerCostSummary.MatchesComponentSnapshot(writer, current, after))
+            if (display.Scalar is not null || !sources.Remove(display.Row.PositionId, out var prior) ||
+                paint.Batch?.DirectComponent is not { } pair || pair.Child != prior.Id ||
+                !CurrentMaterialMoneyPair(paint, display.Row, prior, out var current, out var after) ||
+                !_materialsById.TryGetValue(pair.Parent, out var shownParent) || !ReferenceEquals(display.Row.Parent?.Source, shownParent) ||
+                !SqlServerCostSummary.MatchesComponentSnapshot(prior.Command, current, after))
                 return false;
         }
         return true;
@@ -521,14 +527,11 @@ public partial class EstimateView
         if (display.PreparedMoneyBatch is { } batch && row.IsSub && !row.HasChildren &&
             row.Source is { ParentId: long parent, IsAreaSummary: false, Work: false } child &&
             row.Parent?.Source is { ParentId: null, IsAreaSummary: false, Work: false } root &&
-            root.Id == parent && root.SystemId == child.SystemId && parent is > 0 and <= int.MaxValue &&
-            child.Id is > 0 and <= int.MaxValue && ids is [var id] && id == child.Id &&
-            prepared.Adapter is SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.Quantity,
-                RequiresOwnedFormulaCreationJournalProof: true, ComponentPositionIds: [var nativeChild] } &&
-            nativeChild == child.Id && prepared.Intent.Expectations.Any(e =>
-                e.Target == new SqlWriteTarget(SqlWriteEntity.Position, child.Id, "parent_id") && e.Expected.MatchesNative(parent)))
+            root.Id == parent && root.SystemId == child.SystemId && ids is [var id] && id == child.Id &&
+            prepared.Adapter is SqlPurchasePriceKeyCommand number && ReferenceEquals(prepared.Intent, number.Intent) &&
+            SqlServerCostSummary.MaterialComponentOwner(number) is { } pair && pair.Child == child.Id && pair.Parent == parent)
         {
-            batch.DirectComponent = ((int)child.Id, (int)parent);
+            batch.DirectComponent = pair;
             batch.NativeWriter = prepared;
         }
         var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);

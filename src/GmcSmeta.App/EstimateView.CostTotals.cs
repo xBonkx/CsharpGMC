@@ -99,7 +99,11 @@ public partial class EstimateView
         };
         view.TotalsGrid.IsVisibleChanged += (_, _) =>
         {
-            if (!view.TotalsGrid.IsVisible) ClearTotalsPendingDisplay(_totalsPendingDisplay);
+            if (_totalsPendingDisplay is { } pending)
+            {
+                if (!RetainingAcceptedCellTab || !CanRetainTotalsDisplay(pending))
+                    ClearTotalsPendingDisplay(pending);
+            }
             SyncTotalsEditAvailability();
         };
         view.TotalsGrid.Unloaded += (_, _) => ClearTotalsPendingDisplay(_totalsPendingDisplay);
@@ -189,18 +193,30 @@ public partial class EstimateView
         !_scopedWritePending && _scopedUnresolved is null && Volatile.Read(ref _pendingWrites) == 0 &&
         _totalsPendingDisplay is { Outcome: not null } settled ? settled : null;
 
+    private SqlServerCostTotals.OwnExpense? TotalsFifoReadback(ScopedCellBurst burst) =>
+        burst is { Running:false, TotalsBasis:not null, TotalsEvidence:{ } saved } &&
+        saved.ReceiptCount == burst.Accepted.Count && burst.Connection == _sqlConnectionString &&
+        saved.Session == _scopedSession && saved.Command.FixtureNonce == _scopedReadNonce &&
+        saved.Before.ContractId == _contractId && ReferenceEquals(saved.Published,_totalsPublishedCursor) &&
+        !_scopedWritePending && Volatile.Read(ref _pendingWrites) == 0 && !_detached && !_serverConflict &&
+        _saveError is null && _scopedUnresolved is null ? saved : null;
+
+    // Only the original visible visit may consume or clear its preview. The parent can
+    // verify the same immutable ledger after navigation without painting the hidden source.
     private SqlServerCostTotals.OwnExpense? OwnExpenseReadback(TotalsPendingDisplay? pending) =>
-        pending is { Outcome: PendingCellOutcome.Confirmed, Batch: { } batch, Expense: { } saved } &&
-        batch.Count == saved.Evidence.ReceiptCount && batch.All(c => c.Outcome == PendingCellOutcome.Confirmed) &&
-        ReferenceEquals(pending,_totalsPendingDisplay) && saved.Visit==_totalsFeedVisit && saved.Connection==_sqlConnectionString &&
-        saved.Evidence.Session==_scopedSession && saved.Evidence.Command.FixtureNonce==_scopedReadNonce &&
-        saved.Evidence.Before.ContractId==_contractId && ReferenceEquals(saved.Evidence.Published,_totalsPublishedCursor) &&
-        !_detached && !_serverConflict && _saveError is null && _scopedUnresolved is null ? saved.Evidence : null;
+        pending is { Outcome: PendingCellOutcome.Confirmed, Batch: { } batch, Writer: { } burst } &&
+        ReferenceEquals(pending,_totalsPendingDisplay) && pending.Visit == _totalsFeedVisit &&
+        batch.Count == burst.Accepted.Count && batch.All(c => c.Outcome == PendingCellOutcome.Confirmed)
+            ? TotalsFifoReadback(burst) : null;
 
     private async Task LoadCostTotalsAsync()
     {
         if (_estimate is null || TotalsPanel is null || _detached) return;
         if (_totalsLoading || _costTabSavingMode == "totals") return;
+        // A return before the parent settles must not replace the source receipt window.
+        // SetDocument requests the authoritative tab read again after resetting this FIFO.
+        if (_totalsPendingDisplay is null && _scopedCellBurst?.TotalsBasis is not null &&
+            (_scopedWritePending || _saveAwaitingReadback)) return;
         // Refreshes and cache checks must not instantiate an unopened tab.
         if (TotalsView is null && _visibleEstimateMode != "totals") return;
         if (HasGridEdit(TotalsGrid) || _totalsPendingDisplay is { Outcome: null }) return;

@@ -41,25 +41,30 @@ public partial class EstimateView
         EstimateTablePanel.IsVisibleChanged += (_, _) =>
         {
             ++_scopedEstimateVisit;
-            ClearScopedEstimatePricePreviews();
+            if (!RetainingAcceptedCellTab) ClearScopedEstimatePricePreviews();
             UpdateScopedEstimatePolling();
         };
         SummaryPanel.IsVisibleChanged += (_, _) =>
         {
             ++_summaryFeedVisit;
-            if (!SummaryPanel.IsVisible) ClearCostTabIdentityPreviewForTab(materials: false);
+            if (!RetainingAcceptedCellTab && !SummaryPanel.IsVisible) ClearCostTabIdentityPreviewForTab(materials: false);
             UpdateScopedEstimatePolling();
         };
         MaterialsPanel.IsVisibleChanged += (_, _) =>
         {
             ++_materialsFeedVisit;
-            ClearMaterialsSalePreviews();
-            if (!MaterialsPanel.IsVisible) ClearCostTabIdentityPreviewForTab(materials: true);
+            if (!RetainingAcceptedCellTab)
+            {
+                ClearMaterialsSalePreviews();
+                if (!MaterialsPanel.IsVisible) ClearCostTabIdentityPreviewForTab(materials: true);
+            }
             UpdateScopedEstimatePolling();
         };
         TotalsPanel.IsVisibleChanged += (_, _) =>
         {
             ++_totalsFeedVisit;
+            if (TotalsPanel.IsVisible && RetainingAcceptedCellTab && _totalsPendingDisplay is { } held && CanRetainTotalsDisplay(held))
+                held.Visit = _totalsFeedVisit; // carry the display only; never carry editor admission across visits
             UpdateScopedEstimatePolling();
         };
     }

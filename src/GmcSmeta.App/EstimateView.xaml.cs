@@ -287,6 +287,7 @@ public partial class EstimateView : UserControl
         long request, long visit, CancellationToken token, List<EditableEstimateRow>? initialRows = null,
         EstimateLoad? scopedInsert = null, EstimateRowViewIndex.InitialProjection? initialProjection = null)
     {
+        RetireAcceptedCellTab();
         var focusCursor = _scopedCursor;
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
         ResetCellMoneyPreview();
@@ -710,6 +711,48 @@ public partial class EstimateView : UserControl
 
     private bool _restoringEditorTab;
 
+    // Visual navigation is not a document transfer or a writer. Remember the actual
+    // row only AFTER EnqueueScoped accepted this editor's input. Never commit a later draft.
+    private sealed record AcceptedCellTab(ScopedCellBurst Burst, string Mode, DataGrid Grid, object? Rows, object? Row)
+    {
+        internal bool Navigated { get; set; }
+    }
+    private AcceptedCellTab? _acceptedCellTab;
+    private bool RetainingAcceptedCellTab { get; set; }
+
+    private void CaptureAcceptedCellTab(ScopedCellBurst burst)
+    {
+        var grid = _visibleEstimateMode switch
+        { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };
+        if (grid is not null)
+            _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource, grid.CurrentCell.Item)
+                { Navigated = _acceptedCellTab is { Navigated: true } previous && ReferenceEquals(previous.Burst, burst) };
+    }
+
+    private AcceptedCellTab? NavigableCellTab => _acceptedCellTab is { Burst: var burst } tab &&
+        ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
+        ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
+        !_detached && IsLoaded && IsVisible && IsEnabled && !_inlineStagesOn && !_stageReadbackRequired &&
+        _scopedStageReadbacks.Count == 0 && _scopedConfirmedReadback is null && _scopedUnresolved is null &&
+        !_estimateReadbackPublicationPending && !_serverConflict && _saveError is null && _scopedQueue is { Blocked: false } &&
+        _costTabSavingMode is null && (burst.Running || _saveAwaitingReadback) && _scopedWritePending == burst.Running &&
+        Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0) ? tab : null;
+
+    // Release retained overlays only at a real publication or failure, never on a sibling click.
+    private void RetireAcceptedCellTab()
+    {
+        var tab = _acceptedCellTab;
+        _acceptedCellTab = null;
+        if (tab is not { Navigated: true }) return;
+        switch (tab.Mode)
+        {
+            case "estimate": ClearScopedEstimatePricePreviews(); break;
+            case "materials": ClearMaterialsSalePreviews(); ClearCostTabIdentityPreviewForTab(true); break;
+            case "summary": ClearSummarySalePreview(_summarySalePreviewOwner); ClearCostTabIdentityPreviewForTab(false); break;
+            // Totals keeps its typed receipt/expense witness for its own guarded publication.
+        }
+    }
+
     private RadioButton? PinnedEditorTab(RadioButton target)
     {
         if (_scopedReadNonce is null || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived) return null;
@@ -730,13 +773,21 @@ public partial class EstimateView : UserControl
             _ => (null, null)
         };
         // A cell editor can survive loss of focus; an idle row alone must not pin the tab.
-        if (grid is null || target == source ||
-            !HasPendingTabWrite(target) && GridEditInteraction.EditingCellContent(grid) is null) return null;
+        if (source is null || target == source) return null;
+        if (!HasPendingTabWrite(target) && (grid is null || GridEditInteraction.EditingCellContent(grid) is null))
+        {
+            if (grid is null || !GridEditInteraction.HasPendingEdit(grid) || NavigableCellTab is not { } accepted) return null;
+            bool SameAcceptedRow() => ReferenceEquals(accepted, NavigableCellTab) && ReferenceEquals(grid, accepted.Grid) &&
+                ReferenceEquals(grid.ItemsSource, accepted.Rows) && grid.Items is System.ComponentModel.IEditableCollectionView items &&
+                (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem, accepted.Row));
+            try { if (SameAcceptedRow() && GridEditInteraction.FinishIdleRowEdit(grid, SameAcceptedRow)) return null; }
+            catch (InvalidOperationException) { /* validation/reentrant layout: keep the current radio */ }
+        }
         return toActs ? ContractCostsTab : source;
     }
 
     private bool HasPendingTabWrite(RadioButton target) =>
-        HasScopedCloseBarrier || _summarySupplierReadPending &&
+        HasScopedCloseBarrier && (target == ContractActsTab || NavigableCellTab is null) || _summarySupplierReadPending &&
             (_isKp || _visibleEstimateMode == "summary" || target == ContractActsTab);
 
     private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)
@@ -823,12 +874,19 @@ public partial class EstimateView : UserControl
         if (EstimateTablePanel is null || MaterialsPanel is null ||
             SummaryPanel is null || TotalsPanel is null)
             return;
+        var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab : null;
         CancelInactiveCostReads(mode);
         _visibleEstimateMode = mode;
-        EstimateTablePanel.Visibility = _visibleEstimateMode == "estimate" ? Visibility.Visible : Visibility.Collapsed;
-        MaterialsPanel.Visibility = _visibleEstimateMode == "materials" ? Visibility.Visible : Visibility.Collapsed;
-        SummaryPanel.Visibility = _visibleEstimateMode == "summary" ? Visibility.Visible : Visibility.Collapsed;
-        TotalsPanel.Visibility = _visibleEstimateMode == "totals" ? Visibility.Visible : Visibility.Collapsed;
+        RetainingAcceptedCellTab = accepted is not null;
+        try
+        {
+            if (accepted is not null) accepted.Navigated = true;
+            EstimateTablePanel.Visibility = mode == "estimate" ? Visibility.Visible : Visibility.Collapsed;
+            MaterialsPanel.Visibility = mode == "materials" ? Visibility.Visible : Visibility.Collapsed;
+            SummaryPanel.Visibility = mode == "summary" ? Visibility.Visible : Visibility.Collapsed;
+            TotalsPanel.Visibility = mode == "totals" ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { RetainingAcceptedCellTab = false; }
         // Python cost_view: вкладка «Материалы» заменяет и панель инструментов, и итоговые
         // плитки сметы своими (cost_view mat_page: bar + hint + tiles).
         var estimateChrome = _visibleEstimateMode == "estimate";
@@ -842,6 +900,15 @@ public partial class EstimateView : UserControl
         {
             LockedBar.Visibility = _estimate is { Locked: true } ? Visibility.Visible : Visibility.Collapsed;
             TotalsFooterPanel.Visibility = _isContract ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (accepted is not null)
+        {
+            // Keep the accepted source and cached pages intact while their SQL baseline is owned.
+            // A cold pane opens its real shell now; SetDocument loads whichever pane is then visible.
+            if (mode == "summary") EnsureSummaryView(SummaryPanel, this);
+            if (mode == "materials") EnsureMaterialsView();
+            if (mode == "totals") EnsureTotalsView();
+            return;
         }
         if (_visibleEstimateMode == "summary" && _estimate is not null) _ = LoadCostSummaryAsync();
         if (_visibleEstimateMode == "totals" && _estimate is not null) _ = LoadCostTotalsAsync();
@@ -1124,6 +1191,7 @@ public partial class EstimateView : UserControl
 
     private void SetStatus(string message, bool error)
     {
+        if (_serverConflict || _scopedUnresolved is not null || _saveError is not null) RetireAcceptedCellTab();
         SyncTotalsEditAvailability();
         // Python: status.emit → нижняя строка главного окна (QStatusBar).
         if (!_detached && Window.GetWindow(this) is MainWindow main)

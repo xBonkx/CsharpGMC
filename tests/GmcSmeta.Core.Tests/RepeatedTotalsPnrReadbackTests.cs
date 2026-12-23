@@ -104,8 +104,15 @@ public sealed class RepeatedTotalsPnrReadbackTests
         Assert.All(pending,p => Assert.False(p.IsCompleted));
         hold.Dispose();
         var acks = await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5));
+        var source = new SqlServerCostTotals.OwnedTotals(f.Grid,first.Before,first.Published,first.Kinds,false)
+            { Document=first.Document };
+        SqlServerCostTotals.OwnExpense? ledger=null;
+        for(var i=0;i<acks.Length;i++)
+            ledger=acks[i].ScopedResult?.Receipt is { } own
+                ? SqlServerCostTotals.OwnExpense.AppendDirectFifo(source,ledger,i,f.Session,commands[i],acks[i],own) : null;
         if (secondState != SqlWriteExecutionState.ConfirmedApplied)
         {
+            Assert.Null(ledger);
             Assert.Equal(2,calls);
             Assert.All(acks.Skip(1),a => Assert.False(a.Saved));
             Assert.Null(commands[2].DirectPnrAcknowledgement());
@@ -113,7 +120,10 @@ public sealed class RepeatedTotalsPnrReadbackTests
         }
         Assert.Equal(4,calls);
         var steps = commands.Select((c,i) => first with {Command=c,Result=acks[i].ScopedResult!}).ToArray();
-        var batch = steps.Aggregate((a,b) => Assert.IsType<SqlServerCostTotals.OwnExpense>(a.PairWith(b)));
+        var batch = Assert.IsType<SqlServerCostTotals.OwnExpense>(ledger);
+        Assert.Null(SqlServerCostTotals.OwnExpense.AppendDirectFifo(source,null,1,f.Session,commands[1],acks[1],steps[1].Result.Receipt!));
+        Assert.Null(SqlServerCostTotals.OwnExpense.AppendDirectFifo(source,null,0,f.Session,commands[0],acks[0] with {UnknownCommit=true},steps[0].Result.Receipt!));
+        Assert.Null(SqlServerCostTotals.OwnExpense.AppendDirectFifo(source,null,0,f.Session,commands[0],acks[0],steps[1].Result.Receipt!));
         Assert.False(commands[1].CanPrecedePnr(f.Capture(f.Before),f.Session)); // identical values, different publication
         Assert.False(commands[1].CanPrecedePnr(first.Before,Guid.NewGuid()));
         var events = steps.Select((s,i) => f.Event(s,11+i)).ToArray();

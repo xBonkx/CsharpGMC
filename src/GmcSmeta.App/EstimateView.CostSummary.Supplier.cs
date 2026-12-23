@@ -57,26 +57,11 @@ public partial class EstimateView
             if (VacantSummarySupplier(witness) && witness.Source.Length == 0)
                 name = create.PreviewFirstSpelling(origin.ContractId, position, witness);
         }
-        if (string.IsNullOrEmpty(name)) return null;
-        var rows = new Dictionary<long, CostSummaryRow>(selected.Count);
-        if (selected.Count == 1)
-        {
-            var (position, witness) = selected.Single();
-            var row = SqlServerCostSummary.UniqueSummaryPreviewRow(data, position, token);
-            return row is not null && Add(row, witness) ? rows : null;
-        }
-        foreach (var row in data.Rows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (selected.TryGetValue(row.Id, out var witness) && !Add(row, witness)) return null;
-        }
-        return rows.Count == selected.Count ? rows : null;
-
-        bool Add(CostSummaryRow row, SqlServerCostSummary.SummarySupplierWitness witness) =>
+        return string.IsNullOrEmpty(name) ? null : SqlServerCostSummary.ProjectSummarySupplierRows(data, selected, (row, witness) =>
             row is { ProcurementIdentityKnown: true, NativeProcurementId: null, Supplier.Length: 0,
                 Work: false, Kids: false, Fact: false, FactPrice: null } && row.UCost == row.Plan && (!groupedSelection || row.ComponentCost == 0m) &&
-            row.SystemId == witness.SystemId && row.Name == witness.PositionName && row.Unit == witness.Unit &&
-            rows.TryAdd(row.Id, row with { Supplier = name, ProcurementIdentityKnown = false });
+            row.SystemId == witness.SystemId && row.Name == witness.PositionName && row.Unit == witness.Unit
+                ? row with { Supplier = name, ProcurementIdentityKnown = false } : null, token);
     }
 
     private async Task SubmitScopedSummarySupplierAsync(ScopedSummaryInlineEdit edit, string input,
@@ -219,12 +204,12 @@ public partial class EstimateView
     // frame needs to resolve their displayed rows; cancelling it never cancels the write.
     private static SummaryMoneyDraft KnownSummarySupplierDraft(CostSummaryData data, SqlWritePreparedCommand prepared,
         IEnumerable<(long Position, long Procurement, long? Supplier, string? Before)> selected, long? supplier, string name) =>
-        new(new Dictionary<long, CostSummaryRow>(), true, true, Text: true, TextRows: token =>
+        DeferredSummaryText(token =>
             SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes, selected, supplier, name, token));
 
     private static SummaryMoneyDraft FirstSummarySupplierDraft(CostSummaryData data, SqlWritePreparedCommand prepared,
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> selected) =>
-        new(new Dictionary<long, CostSummaryRow>(), true, true, Text: true, TextRows: token =>
+        DeferredSummaryText(token =>
             SummaryFirstSupplierPreview(data, prepared, selected, token: token));
 
     private sealed record SummarySupplierTarget(long Id, SummaryRow Row,

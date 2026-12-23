@@ -32,8 +32,9 @@ public static partial class SqlServerCostSummary
     internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes,
         SqlWritePreparedCommand? Writer = null);
 
-    // Display/FIFO eligibility only. The native writer, scope and receipt remain unchanged.
-    internal static (int Child, int Parent)? LiteralMaterialComponent(SqlPurchasePriceKeyCommand number)
+    // Display is allowed to use the exact numeric result of a prepared formula;
+    // composing FIFO commands still requires two absent formula keys.
+    internal static (int Child, int Parent)? MaterialComponentOwner(SqlPurchasePriceKeyCommand number)
     {
         if (number is not { Field: SqlPositionNumericField.Quantity, HasDisplayedGroup: false,
                 RequiresOwnedFormulaCreationJournalProof: true, ComponentPositionIds: [var child] } ||
@@ -41,13 +42,17 @@ public static partial class SqlServerCostSummary
             number.Intent.Changes.Count != 2 || number.FixtureNonce is null) return null;
         var parent = number.Intent.Expectations.SingleOrDefault(e =>
             e.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "parent_id"))?.Expected.Value;
-        if (parent is not long owner || owner is <= 0 or > int.MaxValue || owner == child ||
-            !number.Intent.Changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty") &&
-                c.Expected.Value is null or double && c.Desired.Value is double && !c.Expected.Equals(c.Desired)) ||
-            !number.Intent.Changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty") &&
-                c.Expected.Value is null && c.Desired.Value is null)) return null;
-        return ((int)child, (int)owner);
+        return parent is long owner && owner is > 0 and <= int.MaxValue && owner != child &&
+            number.Intent.Changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty")) &&
+            number.Intent.Changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty"))
+            ? ((int)child, (int)owner) : null;
     }
+
+    internal static (int Child, int Parent)? LiteralMaterialComponent(SqlPurchasePriceKeyCommand number) =>
+        MaterialComponentOwner(number) is { } pair &&
+        number.Intent.Changes.Any(c => c.Target.Field == "qty" && c.Expected.Value is null or double &&
+            c.Desired.Value is double && !c.Expected.Equals(c.Desired)) && number.Intent.Changes.Any(c =>
+            c.Target.Field == "formula_qty" && c.Expected.Value is null && c.Desired.Value is null) ? pair : null;
 
     internal static bool IndependentMaterialComponents(SqlWritePreparedCommand a, SqlWritePreparedCommand b) =>
         IndependentMaterialFamilies([a,b]);
@@ -167,10 +172,10 @@ public static partial class SqlServerCostSummary
     }
 
     internal static bool MatchesComponentSnapshot(SqlWritePreparedCommand cmd, CostMaterialsPosition source,
-        CostMaterialsPosition? painted = null)
+        CostMaterialsPosition? painted = null, bool standaloneFormula = false)
     {
         if (cmd.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(cmd.Intent, number.Intent) ||
-            LiteralMaterialComponent(number) is not { } pair || source.Id != pair.Child || source.ParentId != pair.Parent ||
+            (standaloneFormula ? MaterialComponentOwner(number) : LiteralMaterialComponent(number)) is not { } pair || source.Id != pair.Child || source.ParentId != pair.Parent ||
             source.IsAreaSummary || source.Work) return false;
         var qty = cmd.Intent.Changes.Single(c => c.Target.Field == "qty");
         if (!TryDecode(qty.Expected.Value, out var before) || before != source.Qty || !TryDecode(qty.Desired.Value, out var after) ||
@@ -245,6 +250,7 @@ public static partial class SqlServerCostSummary
         var beforeQty = new Dictionary<int, decimal>();
         var edits = new List<EstimateEditPreview.Edit>();
         var witnesses = new List<SqlWritePreparedCommand>(3);
+        bool standaloneFormula = false;
         foreach (var (child, owner, changes, writer) in inputs)
         {
             token.ThrowIfCancellationRequested();
@@ -252,13 +258,19 @@ public static partial class SqlServerCostSummary
             if (parents.Count > SqlWriteQueueMode.MaxPendingCommands || owner <= 0 || child <= 0 || child == owner || changes.Count != 2 ||
                 edits.Count >= 10_000 || !owners.TryAdd(child, owner)) return null;
             var qty = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty"));
-            if (qty is null || !changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty") &&
-                c.Expected.Equals(c.Desired)) || qty.Expected.Equals(qty.Desired) ||
+            var formula = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty"));
+            if (formula is null || qty is null || qty.Expected.Equals(qty.Desired) ||
                 !TryDecode(qty.Expected.Value, out var before) || !TryDecode(qty.Desired.Value, out var after) ||
                 !beforeQty.TryAdd(child, before)) return null;
-            if (witnesses.Count < SqlWriteQueueMode.MaxPendingCommands && writer?.Adapter is SqlPurchasePriceKeyCommand number &&
-                ReferenceEquals(writer.Intent.Changes, changes) && LiteralMaterialComponent(number) == (child, owner))
-                witnesses.Add(writer);
+            // A changed formula key is display-only for one command. Never parse its text
+            // or compose it with a pending predecessor; use the frozen native quantity.
+            bool changedFormula = !formula.Expected.Equals(formula.Desired);
+            bool exactWriter = writer?.Adapter is SqlPurchasePriceKeyCommand number && ReferenceEquals(writer.Intent, number.Intent) &&
+                ReferenceEquals(writer.Intent.Changes, changes) && (changedFormula ? MaterialComponentOwner(number) :
+                    LiteralMaterialComponent(number)) == (child, owner);
+            if (standaloneFormula || changedFormula && (edits.Count != 0 || rootPrice is not null || !exactWriter)) return null;
+            standaloneFormula = changedFormula;
+            if (exactWriter && witnesses.Count < SqlWriteQueueMode.MaxPendingCommands) witnesses.Add(writer!);
             edits.Add(new(child, "qty", after.ToString(CultureInfo.InvariantCulture)));
         }
         if (parents.Count == 0 || parents.Count >= 3 && (edits.Count != parents.Count || witnesses.Count != edits.Count ||
@@ -285,10 +297,10 @@ public static partial class SqlServerCostSummary
         }
         if (parents.Any(parent => !family.ContainsKey(parent))) return null;
         if (priceId is int priceRow && !MatchesRootPriceSnapshot(rootPrice!,family[priceRow])) return null;
-        if (parents.Count >= 3 || rootPrice is not null)
+        if (standaloneFormula || parents.Count >= 3 || rootPrice is not null)
             foreach (var writer in witnesses)
                 if (!family.TryGetValue(writer.Intent.Changes[0].Target.Id, out var source) ||
-                    !MatchesComponentSnapshot(writer, source) || !writer.Intent.Expectations.Any(e => e.Target ==
+                    !MatchesComponentSnapshot(writer, source, standaloneFormula: standaloneFormula) || !writer.Intent.Expectations.Any(e => e.Target ==
                         new SqlWriteTarget(SqlWriteEntity.Contract, estimate.ContractId, "locked") && e.Expected.Value is false)) return null;
         foreach (var (child, before) in beforeQty)
             if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != owners[child] || leaf.Qty != before) return null;

@@ -122,6 +122,9 @@ public static class CostRowPreview
         return new OwnedRows<T>(buffer, null, null, index);
     }
 
+    internal static bool HasMatchingIndex<T>(IReadOnlyList<T> rows, Func<T, long> identity) where T : class =>
+        rows is OwnedRows<T> { Index: { } index } && index.Matches(identity);
+
     // A SQL readback must reject ambiguous identities, unlike a preview that
     // deliberately maps every duplicate. Reuse an existing stable index only
     // when the selector is the exact one used to build it.

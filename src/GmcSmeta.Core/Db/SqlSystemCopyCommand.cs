@@ -62,27 +62,25 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
     // Display only, after our own confirmed removal. Use today's displayed source
     // values, never the removed destination or its SQL IDs. CreateHistory and
     // ApplyAndRecord still prove the removal, native digest and current order.
-    internal (int Source, string Name)? DisplayedRedo(EstimateDocument snapshot, Guid session,
+    internal (int Source, string Name, DisplayedShape Shape)? DisplayedRedo(EstimateDocument snapshot, Guid session,
         SqlWriteExecutionResult result)
     {
         if (OtherContract is not null || !IsUndo || snapshot.ContractId != original.Owner.ContractId || original.Source is <= 0 or > int.MaxValue ||
-            !SupportsLeafPreview(snapshot, original.Source) ||
+            !SupportsPlainSystem(snapshot, original.Source) ||
             !SqlWriteReceipt.IsConfirmed(session, Intent, result)) return null;
         try
         {
-            return CaptureDisplayed(snapshot, original.Source).Matches(original)
-                ? ((int)original.Source, name) : null;
+            var shape=CaptureDisplayed(snapshot,original.Source);
+            return shape.Matches(original) ? ((int)original.Source,name,shape) : null;
         }
         catch (SqlWriteDependencyException) { return null; }
     }
 
-    internal sealed record LeafMoney(EstimateDocument Money, int? Parent, decimal? ParentAmount, decimal LeafAmount);
+    internal sealed record CopyMoney(EstimateDocument Money, int? Parent, decimal? ParentAmount, decimal RootAmount);
 
-    // Display only. The caller has already proved which leaf the copy/inverse owns.
-    // The full confirmed document must reproduce the native totals. A copy duplicates
-    // exactly the leaf's positions, not other children under its parent. In systems
-    // SMR mode a copied native system rate is needed too: leave that to SQL.
-    internal static LeafMoney? PreviewLeafMoney(EstimateDocument source, int system, bool remove)
+    // Preview only the exact copied branch (or the proved inverse leaf). A systems-mode
+    // rate is not present in the displayed roots; leave that total to authoritative readback.
+    internal static CopyMoney? PreviewCopyMoney(EstimateDocument source, int system, bool remove, DisplayedShape? shown=null)
     {
         if (source.RoundRows is not bool round || source.Locked || source.MoneyFromStages ||
             source.Totals.Id != source.ContractId || source.Totals.Kind != "kp" ||
@@ -90,7 +88,7 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
             source.NativePositionOrders is not { } native || native.Count != source.Positions ||
             source.Totals.Positions != source.Positions ||
             source.NativeSectionOrders is not { } sections || sections.Count != source.Systems ||
-            system <= 0 || !SupportsLeafPreview(source, system)) return null;
+            system <= 0 || !(remove ? SupportsLeafPreview(source,system) : SupportsPlainSystem(source,system))) return null;
         var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
         var headers = source.Rows.Where(r => r.IsSystem).ToArray();
         if (positions.Length != native.Count || !positions.SequenceEqual(source.PositionsInOrder) ||
@@ -111,20 +109,16 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
                 !headers.Select(r => r.Amount).SequenceEqual(before.Rows.Where(r => r.IsSystem).Select(r => r.Amount)))
                 return null;
             var header = headers.Single(r => r.SystemId == system);
+            int systemDelta=-1;
             IReadOnlyList<EstimateRow> after;
             if (remove)
                 after = source.Rows.Where(r => r.SystemId != system).ToArray();
             else
             {
-                // SQL copies native money unchanged. Local identities are private to
-                // this calculation, including the component -> copied root linkage.
-                var local = members.Select((r,i) => (r.Id, draft: -2-i)).ToDictionary(x => x.Id, x => x.draft);
-                var rows = new List<EstimateRow>(source.Rows.Count + members.Length + 1);
-                rows.AddRange(source.Rows);
-                rows.Add(header with { Id = -1, SystemId = -1 });
-                rows.AddRange(members.Select(r => r with { Id = local[r.Id], SystemId = -1,
-                    ParentPositionId = r.ParentPositionId is int parent ? local[parent] : null }));
-                after = rows;
+                var shape=shown??CaptureDisplayed(source,system);
+                if(shape.Source!=system || LocalCopyRows(source.Rows,shape,header.Name,-1,false) is not { } block) return null;
+                after=[..source.Rows,..block.Rows];
+                systemDelta=block.Rows.Count(r=>r.IsSystem);
             }
             var projected = EstimateDeletePreview.Calculate(source, after, round);
             var parentId = header.ParentSystemId;
@@ -132,10 +126,11 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
                 ? projected.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == id)?.Amount : null;
             if (parentId is not null && parentAmount is null) return null;
             // Never hand the display model a native layout belonging to its preimage.
-            return new(projected with { Systems = source.Systems + (remove ? -1 : 1),
+            return new(projected with { Systems = source.Systems + systemDelta,
                 NativeSectionOrders = null, NativeSectionSources = null, NativePositionOrders = null },
                 parentId, parentAmount, header.Amount);
         }
+        catch (SqlWriteDependencyException) { return null; }
         catch (OverflowException) { return null; }
     }
 
@@ -205,6 +200,46 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
         var positions = rows.Select(p => new Position(p.Key, p.Value.ParentId, p.Value.Order!.Value, p.Value.SystemId, p.Value.StageSource)).ToArray();
         if (!IsDirectPositionGraph(positions)) throw Changed();
         return new(source, Array.AsReadOnly(order), Array.AsReadOnly(positions));
+    }
+
+    // Display only. The same dense two-level source shape is used for subsequent SQL proof.
+    // Preserve native names of subsections and keep both kinds of local parent IDs private.
+    internal static (List<EstimateRow> Rows,int Next,int LastSystem)? LocalCopyRows(
+        IReadOnlyList<EstimateRow> rows,DisplayedShape shape,string name,int next,bool hideParts)
+    {
+        if(next>=0 || name.Length is <1 or >255) return null;
+        var tree=Subtree(shape.Order,shape.Source);
+        if(tree.Length==0 || tree[0].Id!=shape.Source) return null;
+        var ids=tree.Select(e=>e.Id).ToHashSet();
+        var roots=new Dictionary<(int Section,int Id),int>();
+        var draft=new List<EstimateRow>();
+        var rootId=next;
+        var seen=0;
+        var active=0;
+        var section=0;
+        foreach(var row in rows)
+        {
+            if(!ids.Contains(row.SystemId)) continue;
+            if(next==int.MinValue || row.OutOfKp || row.IsAreaSummary) return null;
+            int? parent=null;
+            if(row.IsSystem)
+            {
+                if(seen>=tree.Length || tree[seen].Id!=row.SystemId || tree[seen].ParentId!=row.ParentSystemId) return null;
+                seen++; active=row.SystemId; section=next;
+            }
+            else if(row.SystemId!=active || row.Id<=0) return null;
+            else if(row.ParentPositionId is int oldParent)
+            {
+                if(!row.IsSub || !roots.TryGetValue((active,oldParent),out var mapped)) return null;
+                if(hideParts) continue;
+                parent=mapped;
+            }
+            else if(row.IsSub || !roots.TryAdd((active,row.Id),next)) return null;
+            draft.Add(row with {Id=next--,SystemId=section,ParentPositionId=parent,
+                ParentSystemId=row.IsSystem && active!=shape.Source ? rootId : row.ParentSystemId,
+                Name=row.IsSystem && active==shape.Source ? name : row.Name,Num=""});
+        }
+        return seen==tree.Length ? (draft,next,active) : null;
     }
 
     internal static Task<Basis> CaptureAsync(string connection, string nonce, SqlSectionIdentity owner,

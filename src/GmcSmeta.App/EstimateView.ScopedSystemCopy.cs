@@ -104,8 +104,8 @@ public partial class EstimateView
             var (shape, drafts) = await Task.Run(() =>
             {
                 var layout = SqlSystemCopyCommand.CaptureDisplayed(snapshot, sourceId);
-                var rows = paint && !layout.Order.Any(e => e.ParentId == sourceId)
-                    ? SystemCopyDraftRows(snapshot.Rows, sourceId, name, seed, hideParts) : null;
+                var rows = paint
+                    ? SystemCopyDraftRows(snapshot.Rows, layout, name, seed, hideParts) : null;
                 return (layout, rows);
             });
             if (!OwnerCurrent() || !ScopedStructureContextReady(snapshot)) return;
@@ -120,8 +120,8 @@ public partial class EstimateView
             // it does not hold a writer, mutate a draft ID, or block the dispatcher.
             var projectMoney = drafts.HasValue && CanShowScopedPriceDiscount;
             var calculating = projectMoney
-                ? Task.Run(() => SqlSystemCopyCommand.PreviewLeafMoney(snapshot, sourceId, remove: false))
-                : Task.FromResult<SqlSystemCopyCommand.LeafMoney?>(null);
+                ? Task.Run(() => SqlSystemCopyCommand.PreviewCopyMoney(snapshot, sourceId, remove:false, shown:shape))
+                : Task.FromResult<SqlSystemCopyCommand.CopyMoney?>(null);
             var basis = await SqlSystemCopyCommand.CaptureAsync(connection, nonce, owner, shape, cursor);
             if (!OwnerCurrent() || !ScopedStructureContextReady(snapshot)) return;
             var prepared = await Task.Run(() =>
@@ -154,7 +154,7 @@ public partial class EstimateView
     }
 
     private (Action Begin, Action<PendingCellOutcome> Complete) ScopedCopyMoneyDisplay(EstimateDocument source,
-        SqlWriteFeedCursor cursor, SqlSystemCopyCommand.LeafMoney? money, EditableEstimateRow? draft)
+        SqlWriteFeedCursor cursor, SqlSystemCopyCommand.CopyMoney? money, EditableEstimateRow? draft)
     {
         var visit = _scopedEstimateVisit;
         var session = _scopedSession;
@@ -174,53 +174,31 @@ public partial class EstimateView
             if (money is null || !DisplayOwner() || !CanShowScopedPriceDiscount) return;
             display.Begin();
             if (draft is { IsSystem: true, IsPendingInsert: true } && DisplayOwner())
-                draft.SetEditAmountPreview(false, money.LeafAmount);
+                draft.SetEditAmountPreview(false, money.RootAmount);
         }
     }
 
     private (Action Begin, Action<PendingCellOutcome> Settle) ScopedSystemCopyDisplay(
-        Func<bool> owner, EditableEstimateRow source, int seed, bool hideParts, (List<EditableEstimateRow> Rows, int Next) block) =>
+        Func<bool> owner, EditableEstimateRow source, int seed, bool hideParts, (List<EditableEstimateRow> Rows, int Next, int LastSystem) block) =>
         ScopedInsertBlockDisplay(owner, visible =>
         {
-            // The native copy is immediately after its source leaf, including a leaf subsection.
+            // Native order puts the copy after the entire original branch, not just its root.
             if (_nextPendingInsertId != seed || hideParts != _ordinaryComponentsCollapsed ||
                 !EstimateTablePanel.IsVisible || !visible.Contains(source)) return null;
-            var at = PendingInsertIndex(visible, source.Source.SystemId, null);
+            var at = PendingInsertIndex(visible, source.IsCollapsed ? source.Source.SystemId : block.LastSystem, null);
             if (at < 0) return null;
             _nextPendingInsertId = block.Next;
             return (at, block.Rows);
         });
 
-    // Only the already-admitted leaf graph is mirrored. Generated headings and numbering are
-    // deliberately not guessed. All draft IDs, including component-parent links, stay local.
-    internal static (List<EditableEstimateRow> Rows, int Next)? SystemCopyDraftRows(
-        IReadOnlyList<EstimateRow> source, int system, string name, int next, bool hideParts)
+    internal static (List<EditableEstimateRow> Rows, int Next, int LastSystem)? SystemCopyDraftRows(
+        IReadOnlyList<EstimateRow> source, SqlSystemCopyCommand.DisplayedShape shape,string name,int next,bool hideParts)
     {
-        if (next >= 0 || name.Length is < 1 or > 255) return null;
-        var rows = new List<EditableEstimateRow>();
-        var section = next;
-        var roots = new Dictionary<int, int>();
-        var headerSeen = false;
-        foreach (var row in source)
+        if(SqlSystemCopyCommand.LocalCopyRows(source,shape,name,next,hideParts) is not { } block) return null;
+        var rows=new List<EditableEstimateRow>(block.Rows.Count);
+        foreach(var row in block.Rows)
         {
-            if (row.SystemId != system || hideParts && row.IsSub) continue;
-            if (next == int.MinValue) return null;
-            var id = next--;
-            int? parent = null;
-            if (row.IsSystem)
-            {
-                if (headerSeen) return null;
-                headerSeen = true;
-            }
-            else if (!headerSeen || row.OutOfKp || row.IsAreaSummary) return null;
-            else if (row.ParentPositionId is int oldParent)
-            {
-                if (!row.IsSub || !roots.TryGetValue(oldParent, out var mapped)) return null;
-                parent = mapped;
-            }
-            else if (row.IsSub || !roots.TryAdd(row.Id, id)) return null;
-            var draft = new EditableEstimateRow(row with { Id = id, SystemId = section, ParentPositionId = parent,
-                Name = row.IsSystem ? name : row.Name, Num = "", Amount = 0m })
+            var draft = new EditableEstimateRow(row with { Amount=0m })
                 { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" };
             if (!row.IsSystem && !row.IsSub)
             {
@@ -230,7 +208,7 @@ public partial class EstimateView
             }
             rows.Add(draft);
         }
-        return headerSeen ? (rows, next) : null;
+        return (rows,block.Next,block.LastSystem);
     }
 
     private bool CanDeleteOwnScopedSystemCopy(EditableEstimateRow? row) =>
@@ -305,9 +283,9 @@ public partial class EstimateView
             {
                 var seed = _nextPendingInsertId;
                 var hideParts = _ordinaryComponentsCollapsed;
-                var draft = await Task.Run<(int Source, (List<EditableEstimateRow> Rows, int Next) Block)?>(() =>
+                var draft = await Task.Run<(int Source, (List<EditableEstimateRow> Rows, int Next, int LastSystem) Block)?>(() =>
                     command.DisplayedRedo(snapshot, session, previous.Result) is { } source &&
-                    SystemCopyDraftRows(snapshot.Rows, source.Source, source.Name, seed, hideParts) is { } block
+                    SystemCopyDraftRows(snapshot.Rows, source.Shape, source.Name, seed, hideParts) is { } block
                         ? (source.Source, block) : null);
                 if (!Current() || !ScopedStructureContextReady(snapshot)) return true;
                 if (draft is { } copy && _rows.FirstOrDefault(r => r.IsSystem &&
@@ -346,7 +324,7 @@ public partial class EstimateView
             {
                 var removal = undo ? next.DisplayedRemoval(snapshot) : null;
                 return (removal, projectMoney && (removal ?? redoSource) is int leaf
-                    ? SqlSystemCopyCommand.PreviewLeafMoney(snapshot, leaf, remove: undo) : null, SqlWriteExecutor.Prepare(next.Intent, next));
+                    ? SqlSystemCopyCommand.PreviewCopyMoney(snapshot, leaf, remove: undo) : null, SqlWriteExecutor.Prepare(next.Intent, next));
             });
             if (!Current() || !ScopedStructureContextReady(snapshot)) return;
             var displayMoney = ScopedCopyMoneyDisplay(snapshot, cursor, money, redoHeading);

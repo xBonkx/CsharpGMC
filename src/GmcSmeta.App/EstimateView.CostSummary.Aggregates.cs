@@ -20,6 +20,10 @@ public partial class EstimateView
     }
     private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null, SummaryRow? PriceOwner = null, IReadOnlyList<SqlWriteChange>? Inputs = null,
         Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null);
+    private static SummaryMoneyDraft DeferredSummaryText(Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?> resolve,
+        IReadOnlyList<SqlWriteChange>? inputs = null) =>
+        new(System.Collections.Frozen.FrozenDictionary<long, CostSummaryRow>.Empty, true, true, Text: true, Inputs: inputs, TextRows: resolve);
+
     // Each admitted burst member owns its own entry; a rejected/late reply may only remove that entry.
     private readonly Dictionary<Guid, SummaryMoneyDraft> _summaryMoneyDrafts = new();
     private readonly GridSearchRequestSlot _summaryMoneyRequest = new();
@@ -195,9 +199,8 @@ public partial class EstimateView
         }
         // The label is already painted. Resolve even an unindexed snapshot on the projection
         // worker; the next independent editor need not wait for a scan or for the SQL receipt.
-        return WithSummaryDraft(cell, prepared, new(new Dictionary<long, CostSummaryRow>(), true, true, Text: true,
-            Inputs: [], TextRows: token => SqlServerCostSummary.PreparedSummaryTextRows(data,
-                prepared.Intent.Changes, identity, vacant, token, workQuantity)));
+        return WithSummaryDraft(cell, prepared, DeferredSummaryText(token => SqlServerCostSummary.PreparedSummaryTextRows(
+            data, prepared.Intent.Changes, identity, vacant, token, workQuantity), inputs: []));
     }
 
     private Action<PendingCellOutcome>? WithSummaryDraft(Action<PendingCellOutcome>? cell,

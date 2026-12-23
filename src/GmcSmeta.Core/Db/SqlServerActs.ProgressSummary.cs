@@ -129,13 +129,16 @@ public static partial class SqlServerActs
             ReadSingle(positionsQuery, "@cid", ReadPositions);
         }
 
-        var qtyByAct = new Dictionary<(long Pid, long ActId), decimal>();
-        var sumByAct = new Dictionary<(long Pid, long ActId), decimal>();
+        // The two native aggregates come from the same SQL row; keep one lookup for both.
+        var byAct = new Dictionary<(long Pid, long ActId), (decimal Qty, decimal Sum)>();
+        var withLines = new HashSet<long>();
+        Dictionary<long, decimal> issued = new();
+        SummaryData Project() => KsProgressProjection.Summary(acts, systemRows, positions,
+            (pid, act) => byAct.GetValueOrDefault((pid, act)), issued, numManual, token, withLines);
         // Under Snapshot, root/non-extra membership is authoritative.
         // Skip aggregate and movement reads entirely for an empty projection.
         if (batched && positions.Count == 0)
-            return KsProgressProjection.Summary(acts, systemRows, positions, qtyByAct, sumByAct,
-                new Dictionary<long, decimal>(), numManual, token);
+            return Project();
 
         // Preserve the existing SQL SUM(float) and conversion semantics.
         var visibleIds = positions.Select(p => p.Id).ToHashSet();
@@ -151,12 +154,11 @@ public static partial class SqlServerActs
                     Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture));
                 if (!visibleIds.Contains(key.Item1))
                     continue;
-                qtyByAct[key] = D(2);
-                sumByAct[key] = D(3);
+                byAct[key] = (D(2), D(3));
+                withLines.Add(key.Item1);
             }
         }
 
-        Dictionary<long, decimal> issued = new();
         if (batched)
             ReadPair(aggregatesQuery, IssuedQuery, ReadAggregates,
                 r => issued = ReadIssuedQuantities(r, token, visibleIds));
@@ -165,7 +167,7 @@ public static partial class SqlServerActs
             ReadSingle(aggregatesQuery, "@cid", ReadAggregates);
             issued = ReadIssued(conn, contractId, transaction, token);
         }
-        return KsProgressProjection.Summary(acts, systemRows, positions, qtyByAct, sumByAct, issued, numManual, token);
+        return Project();
     }
 
     public sealed record ExtraRow(

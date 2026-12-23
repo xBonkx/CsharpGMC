@@ -101,6 +101,15 @@ public static class KsActSheetProjection
             else if (!ReferenceEquals(p, row)) rows[i] = row;
         }
 
+        // A completely matched owned stream has a distinct positive automatic number per
+        // position ID (repeated IDs retain the same final number). Thus every such reference
+        // is displayable; share one read-only index rather than counting and copying it.
+        if (owned is not null && !numManual && (long)positions.Count + systemRows.Count < int.MaxValue)
+        {
+            token.ThrowIfCancellationRequested();
+            var shared = refNumbers.AsReadOnly();
+            return (rows, shared, shared);
+        }
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var v in refNumbers.Values)
             counts[v] = counts.GetValueOrDefault(v) + 1;

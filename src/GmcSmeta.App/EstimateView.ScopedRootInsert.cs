@@ -161,12 +161,7 @@ public partial class EstimateView
                 _blankBurst = null;
                 if (burst.Entries.Count > 1)
                 {
-                    if (EstimateGrid.ItemsSource is System.Collections.ObjectModel.ObservableCollection<EditableEstimateRow> shown)
-                    {
-                        var own = burst.Entries.Select(e=>e.Draft).ToHashSet(ReferenceEqualityComparer.Instance);
-                        for (var i=shown.Count-1;i>=0;i--)
-                            if (i<shown.Count && own.Contains(shown[i])) shown.RemoveAt(i);
-                    }
+                    RemoveOwnedInsertDrafts(burst.Entries.Select(e=>e.Draft).ToArray());
                     if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
                     UpdateUndoButtons();
                 }

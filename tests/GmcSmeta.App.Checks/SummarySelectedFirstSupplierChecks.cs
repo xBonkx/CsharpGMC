@@ -28,6 +28,10 @@ internal static class SummarySelectedFirstSupplierChecks
         var cmd = Create(supplier);
         var prepared = SqlWriteExecutor.Prepare(cmd.Intent, cmd);
         var image = EstimateView.SummaryFirstSupplierPreview(doc, prepared, selected, groupedSelection: true)!;
+        var indexed = doc with { Rows = SqlServerCostSummary.OwnFinancialRows(doc.Rows, default) };
+        var sparse = EstimateView.SummaryFirstSupplierPreview(indexed, prepared, selected, groupedSelection: true)!;
+        if (image.Count != sparse.Count || image.Any(pair => sparse[pair.Key] != pair.Value))
+            throw new Exception("Indexed first assignment changed the group preview.");
         var draft = SqlServerCostSummary.OverlaySummaryMoney(doc, [image], CostMissingPrice.None, out _, default)!;
         EstimateView.SummaryProjection View(CostSummaryData data, string search = "")
         {
