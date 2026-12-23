@@ -4,6 +4,22 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class OwnPnrQuantityWindowTests
 {
+    [Fact]
+    public void ReturnToTotalsReusesOnlyTheCurrentAcceptedPair()
+    {
+        var app = AppResourceSource.ReadSource("EstimateView.AcceptedMoney.cs");
+        var start = app.IndexOf("if (burst.PnrPrefix is {} mixed", StringComparison.Ordinal);
+        var branch = app[start..app.IndexOf("if (mode==\"totals\" && TotalsCurrent()", start, StringComparison.Ordinal)];
+        var guard = branch.IndexOf("!TotalsCurrent() || !OwnsPnrPublication(burst,mixed.Read)", StringComparison.Ordinal);
+        var reuse = branch.IndexOf("tab.SummaryAmounts ?? await", StringComparison.Ordinal);
+        var calculate = branch.IndexOf("delta.ProjectSummary(", StringComparison.Ordinal);
+        var check = branch.IndexOf("!Current() || !TotalsCurrent() || !OwnsPnrPublication", StringComparison.Ordinal);
+        var match = branch.IndexOf("sums.Data.DocumentTotals != image.Totals", StringComparison.Ordinal);
+        var retain = branch.IndexOf("tab.SummaryAmounts = sums", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && reuse > guard && calculate > reuse && check > calculate && match > check &&
+            retain > match && branch.IndexOf("PaintWarmTotals(", StringComparison.Ordinal) > retain);
+    }
+
     private readonly Guid session=Guid.NewGuid(),epoch=Guid.NewGuid();
     private SqlWriteFeedCursor Basis => new(epoch,10,1,7);
 

@@ -24,7 +24,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S-01 · Mixed PNR→qty между Итогами и КП + exact KS quantity editor — [№A1117–A1118](S1_ACCEPT_A1000.md#s01-accept-a1117). Private SQL/WPF 2500 ordinary rows, 87500→87513→87548 до ACK, возврат, две own Undo + real peer conflict (2/2); 56/56 xUnit, offline WPF 3/3, final build 0 ошибок. Окно журнала 2→1, shared opening ClientBasis. Повтор mixed и №17.1 native row amount ещё открыты; 8622 actual DEMO target pending, №01–17 открыты; полная live acceptance/maintenance/release отдельно.
+S-01 · 24.12.2026 · [№A1119](S1_ACCEPT_A1000.md#s01-accept-a1119) · №17.3 CODE READY для повторного показа Итогов по той же паре ПНР→количество. Сборка без ошибок, 122/123, прежний сбой проверки пробела. Новая пара и живая приёмка отдельно.
 
 S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
 

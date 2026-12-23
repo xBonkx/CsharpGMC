@@ -372,6 +372,14 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         return WorkUnitsOnly ? source : source with { Positions = rows };
     }
 
+    internal CostSummaryAmounts.Snapshot? ProjectSummary(CostSummaryData source, CostSummaryAmounts.Snapshot? prior,
+        CancellationToken token, CostMaterialsData? materials = null)
+    {
+        if (Summary(source, token, materials) is not { } projected) return null;
+        return (prior is not null && ReferenceEquals(prior.Data, source) ? CostSummaryAmounts.TryUpdateSnapshot(prior, projected, token) : null)
+            ?? CostSummaryAmounts.PrepareSnapshot(projected, token);
+    }
+
     internal CostSummaryData? Summary(CostSummaryData source, CancellationToken token, CostMaterialsData? materials = null)
     {
         if (Prefix is {} prefix)

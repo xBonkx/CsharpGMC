@@ -170,8 +170,7 @@ public partial class EstimateView
                     var delta=doc.SmrMode!="percent" ? AcceptedMoneyImage.FromSmrDiscount(doc,graph,projection,token)
                         : AcceptedMoneyImage.Create(doc,projection.Money,[writer.Intent.Changes],token);
                     var material=warmMat ? delta?.Materials(mat!,token) : null;
-                    var summary=warmSum && delta?.Summary(sum!.Data,token) is {} next
-                        ? CostSummaryAmounts.TryUpdateSnapshot(sum!,next,token) ?? CostSummaryAmounts.PrepareSnapshot(next,token) : null;
+                    var summary=warmSum ? delta?.ProjectSummary(sum!.Data,sum,token) : null;
                     return (delta, material, summary);
                 },token);
                 if (ready.delta is null || !ReferenceEquals(tab,NavigableCellTab) || !Owns()) return;
@@ -527,10 +526,12 @@ public partial class EstimateView
                     // Same frozen financial rows, same native PNR publication. Neither another
                     // SQL opening nor A's old seven-line forecast can represent B's costs.
                     if (!TotalsCurrent() || !OwnsPnrPublication(burst,mixed.Read) || mixed.Read.MixedFinancial is not {} financial) return;
-                    var sums=await Task.Run(()=>delta.Summary(financial.Summary,token) is {} summary ?
-                        CostSummaryAmounts.TryUpdateSnapshot(financial.Amounts,summary,token) ?? CostSummaryAmounts.PrepareSnapshot(summary,token) : null,token);
-                    if (sums is not null && Current() && sums.Data.DocumentTotals==image.Totals)
-                        painted=PaintWarmTotals(mixed.Read.Totals,delta.TotalsView(mixed.Read.Totals,sums),()=>OwnsPnrPublication(burst,mixed.Read));
+                    var sums = tab.SummaryAmounts ?? await Task.Run(() =>
+                        delta.ProjectSummary(financial.Summary, financial.Amounts, token), token);
+                    if (sums is null || !Current() || !TotalsCurrent() || !OwnsPnrPublication(burst,mixed.Read) ||
+                        sums.Data.DocumentTotals != image.Totals) return;
+                    tab.SummaryAmounts = sums;
+                    painted=PaintWarmTotals(mixed.Read.Totals,delta.TotalsView(mixed.Read.Totals,sums),()=>OwnsPnrPublication(burst,mixed.Read));
                     return;
                 }
                 if (mode=="totals" && TotalsCurrent() && _doc.CompanyId is null && tab.Mode=="estimate" && burst.HeaderOriginal is {} header &&
@@ -584,9 +585,7 @@ public partial class EstimateView
                 {
                     if (source is null) return;
                     var components = tab.Mode == "materials" ? _materialsData : null;
-                    var amounts = await Task.Run(() => delta.Summary(source, token, components) is { } projected
-                        ? (prior is null ? null : CostSummaryAmounts.TryUpdateSnapshot(prior, projected, token)) ??
-                            CostSummaryAmounts.PrepareSnapshot(projected, token) : null, token);
+                    var amounts = await Task.Run(() => delta.ProjectSummary(source, prior, token, components), token);
                     if (amounts is null || !Current() || !(SummaryCurrent() && ReferenceEquals(source, _costSummaryData) ||
                         TotalsCurrent() && ReferenceEquals(source, _totalsPublishedRead?.Opening?.Data) ||
                         ReferenceEquals(source, tab.ColdSummary))) return;

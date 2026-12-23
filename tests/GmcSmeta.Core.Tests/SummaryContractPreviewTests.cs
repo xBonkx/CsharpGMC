@@ -46,6 +46,15 @@ public sealed class SummaryContractPreviewTests
         Assert.Equal(5.555m, projected.Rows[0].Qty);
         Assert.Equal(42.025m, projected.Rows[0].UPrice);
         Assert.Equal(actual, projected.DocumentTotals);
+        var prior = CostSummaryAmounts.PrepareSnapshot(summary);
+        var expected = CostSummaryAmounts.PrepareSnapshot(projected);
+        foreach (var basis in new CostSummaryAmounts.Snapshot?[] { null, prior })
+        {
+            var prepared = Assert.IsType<CostSummaryAmounts.Snapshot>(delta.ProjectSummary(summary, basis, default));
+            Assert.Equal(actual, prepared.Data.DocumentTotals);
+            Assert.Equal(expected.Amounts, prepared.Amounts);
+            Assert.Equal(expected.NoCost, prepared.NoCost);
+        }
         Assert.Equal(3m, summary.Rows[0].Qty);
         var editor = new GmcSmeta.App.EditableEstimateRow(row);
         var owns = true;
