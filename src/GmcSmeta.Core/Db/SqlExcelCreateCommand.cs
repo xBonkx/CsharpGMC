@@ -130,7 +130,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         firstMain = NewObject && original.CanCreateFirstMain && !string.IsNullOrWhiteSpace(original.CompanyName) &&
             IsFirstMain(choices, original.CompanyId);
         if (!firstMain) RequireCreateShape(choices, SelectLegal(original, choices, out _));
-        SqlServerExcelImport.ValidateInput(NewObject ? null : original.ObjectId, this.newObjectName ?? "", fileName, choices, default);
+        SqlServerExcelImport.ValidateInput(NewObject ? null : original.ObjectId, this.newObjectName ?? "", fileName, choices, default, firstMain);
         if (this.newObjectName is { } objectName) _ = new UTF8Encoding(false, true).GetByteCount(objectName);
         FixtureNonce = nonce;
         this.original = original with { Members = Array.AsReadOnly(original.Members.ToArray()) };
@@ -138,7 +138,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         // Detach the preview graph before enqueuing. Both fingerprint and DML
         // consume the same frozen values, not the live preview controls.
         (this.choices, var payload) = Freeze(choices);
-        SqlServerExcelImport.ValidateInput(NewObject ? null : original.ObjectId, this.newObjectName ?? "", this.fileName, this.choices, default);
+        SqlServerExcelImport.ValidateInput(NewObject ? null : original.ObjectId, this.newObjectName ?? "", this.fileName, this.choices, default, firstMain);
         legal = SelectLegal(original, this.choices, out dsBase);
         if (firstMain)
         {
@@ -310,7 +310,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         if (firstMain != (applied.NewAgreement is not null))
             throw new SqlWriteDependencyException("Не подтверждён состав нового договора Excel.");
         var generated = firstMain ? EncodeNewObjectIds(intent, FixtureNonce, applied.ObjectId,
-                [applied.NewAgreement!.Id, applied.ContractIds.Single()], withAgreement: true)
+                [applied.NewAgreement!.Id, .. applied.ContractIds], withAgreement: true)
             : NewObject ? EncodeNewObjectIds(intent, FixtureNonce, applied.ObjectId, applied.ContractIds)
             : SqlWriteGeneratedIds.Encode(intent, FixtureNonce, applied.ContractIds);
         var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
@@ -339,20 +339,28 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, original.Cursor);
             if (cursor.IsPartial) throw new SqlWriteDependencyException("Не подтверждён снимок объекта Excel.");
             var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent,
-                SqlWriteGeneratedIds.PayloadBytes(firstMain ? 2 : choices.Length) + (NewObject ? ObjectIdentityPrefix : 0), token);
+                SqlWriteGeneratedIds.PayloadBytes(firstMain ? choices.Length + 1 : choices.Length) + (NewObject ? ObjectIdentityPrefix : 0), token);
             var (objectId, ids) = NewObject
-                ? ReadNewObjectIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, firstMain ? 2 : choices.Length, withAgreement: firstMain)
+                ? ReadNewObjectIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, firstMain ? choices.Length + 1 : choices.Length, withAgreement: firstMain)
                 : (original.ObjectId, ReadContractIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, choices.Length));
             if (firstMain)
             {
                 var draft = FirstMainDraft(objectId, newObjectName!, choices[0]);
                 var (agreement, main) = (ids[0], ids[1]);
-                try { SqlEmptyObjectAgreementCreate.VerifyCreated(conn, tx, objectId, agreement, draft, linkedMain: main); }
-                catch (DBConcurrencyException) { return new(objectId, 1, Superseded: true); }
-                if (!ReadDsBases(conn, tx, objectId, main, null, token, lockExactParent: false, requireUnlocked: true).ContainsKey(main))
-                    return new(objectId, 1, Superseded: true);
-                return new(objectId, 1, Superseded: !SqlServerExcelImport.MatchesFirstMainHeader(conn, tx, main,
-                    objectId, agreement, fileName, choices[0], original.VatForCreate));
+                try { SqlEmptyObjectAgreementCreate.VerifyCreated(conn, tx, objectId, agreement, draft, linkedMain: main, documents: ids[1..]); }
+                catch (DBConcurrencyException) { return new(objectId, choices.Length, Superseded: true); }
+                if (choices.Length == 1 && !ReadDsBases(conn, tx, objectId, main, null, token, lockExactParent: false, requireUnlocked: true).ContainsKey(main))
+                    return new(objectId, choices.Length, Superseded: true);
+                for (int i = 0; i < choices.Length; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var choice = choices[i].UseFirstImportedMain
+                        ? SqlServerExcelImport.BindNewMain(choices[i], main, choices[0].CompanyId) : choices[i];
+                    if (!SqlServerExcelImport.MatchesFirstMainHeader(conn, tx, ids[i + 1],
+                            objectId, agreement, fileName, choice, original.VatForCreate, i + 1, choices[0]))
+                        return new(objectId, choices.Length, Superseded: true);
+                }
+                return new(objectId, choices.Length, Superseded: false);
             }
             // The protected generated IDs are already confirmed. A later legal
             // rebind/archive may suppress publication, never submit new DML.
@@ -424,7 +432,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
     internal static byte[] EncodeNewObjectIds(SqlWriteIntent intent, string nonce, long objectId, IReadOnlyList<long> ids, bool withAgreement = false)
     {
         if (objectId is <= 0 or > int.MaxValue) throw InvalidNewObjectIds();
-        if (withAgreement && ids.Count != 2) throw InvalidNewObjectIds();
+        if (withAgreement && ids.Count < 2) throw InvalidNewObjectIds();
         var contracts = SqlWriteGeneratedIds.Encode(intent, nonce, ids, independentParent: withAgreement);
         var payload = new byte[ObjectIdentityPrefix + contracts.Length];
         payload[0] = withAgreement ? (byte)2 : ObjectIdentityTag;
@@ -436,7 +444,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
     internal static (long ObjectId, long[] ContractIds) ReadNewObjectIds(SqlWriteIntent intent, string nonce,
         byte[]? stored, byte[]? ack, int count, bool withAgreement = false)
     {
-        if (withAgreement && count != 2 || stored is null || stored.Length != ObjectIdentityPrefix + SqlWriteGeneratedIds.PayloadBytes(count) ||
+        if (withAgreement && count < 2 || stored is null || stored.Length != ObjectIdentityPrefix + SqlWriteGeneratedIds.PayloadBytes(count) ||
             stored[0] != (withAgreement ? (byte)2 : ObjectIdentityTag) || (ack is not null && !stored.AsSpan().SequenceEqual(ack)))
             throw InvalidNewObjectIds();
         var objectId = BinaryPrimitives.ReadInt64LittleEndian(stored.AsSpan(1));

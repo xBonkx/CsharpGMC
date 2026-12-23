@@ -9,11 +9,15 @@ public sealed record ExcelImportLegalTarget(long Id, long ObjectId, string Numbe
 /// <summary>New imports only. Never infer legal identity or change an existing document.</summary>
 public static class ExcelImportAgreementPolicy
 {
-    public static void Validate(ExcelImportChoice choice)
+    public static void Validate(ExcelImportChoice choice) => Validate(choice, false);
+
+    internal static void Validate(ExcelImportChoice choice, bool pendingMain)
     {
         if (choice.Kind is "main" or "dop" && choice.CompanyId is not > 0)
             throw new ArgumentException("Для приложения или ДС необходимо указать организацию.");
-        if (choice.Kind == "dop" && choice.BaseContractId is not > 0)
+        if (pendingMain != choice.UseFirstImportedMain)
+            throw new ArgumentException("Неверная ссылка на приложение из файла.");
+        if (!pendingMain && choice.Kind == "dop" && choice.BaseContractId is not > 0)
             throw new ArgumentException("Для ДС необходимо выбрать документ-основание.");
         if (choice.Kind != "dop" && choice.BaseContractId is not null)
             throw new ArgumentException("Основание допустимо только для ДС.");
@@ -37,9 +41,12 @@ public static class ExcelImportAgreementPolicy
     {
         // New object with no cards retains creation of one draft legal card.
         // Do not collapse different source legal contexts into that first card.
-        if (annexes.Select(a => (a.Number.Trim(), a.Date.Trim(), a.CompanyId)).Distinct().Skip(1).Any())
+        if (!SameDraft(annexes))
             throw new InvalidOperationException("Приложения относятся к разным реквизитам. Импортируйте отдельными пакетами после создания договоров.");
     }
+
+    internal static bool SameDraft(IEnumerable<ExcelImportChoice> annexes) =>
+        !annexes.Select(a => (a.Number.Trim(), a.Date.Trim(), a.CompanyId)).Distinct().Skip(1).Any();
 
     public static void ValidateBaseCompany(ExcelImportChoice choice, long? parentCompany)
     {

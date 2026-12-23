@@ -185,8 +185,12 @@ internal sealed partial class SqlExcelCreateCommand
     }
 
     internal static bool IsFirstMain(IReadOnlyList<ExcelImportChoice> choices, long? company) =>
-        company is > 0 && choices is [{ Kind: "main", AgreementId: null, BaseContractId: null, M2Mode: "" } choice] &&
-        choice.CompanyId == company && !string.IsNullOrWhiteSpace(choice.Number) && choice.Number.Trim().Length <= 64 &&
+        company is > 0 && choices is [{ Kind: "main" } choice, ..] &&
+        choices.All(c => c is { Kind: "main" or "dop", AgreementId: null, BaseContractId: null, M2Mode: "" } &&
+            c.CompanyId == company && c.UseFirstImportedMain == (c.Kind == "dop")) &&
+        ExcelImportAgreementPolicy.SameDraft(choices.Where(c => c.Kind == "main")) &&
+        choices.DistinctBy(c => (c.Block.Sheet, c.Block.FirstRow, c.Block.LastRow)).Count() == choices.Count &&
+        !string.IsNullOrWhiteSpace(choice.Number) && choice.Number.Trim().Length <= 64 &&
         !string.IsNullOrWhiteSpace(choice.Date) && AgreementPresentation.TryDate(choice.Date, out _);
 
     // Explicitly confirmed blank draft; no inferred signatories, legal parent or existing card.

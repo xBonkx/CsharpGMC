@@ -10,6 +10,8 @@ namespace GmcSmeta.Core.Db;
 public sealed record ExcelImportChoice(ExcelImportBlock Block, string Kind, string Number,
     string Date, string Name, long? BaseContractId = null, long? CompanyId = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UseFirstImportedMain { get; init; }
     public long? AgreementId { get; init; }
     public string M2Mode { get; init; } = "";
 }
@@ -68,7 +70,7 @@ public static partial class SqlServerExcelImport
     }
 
     internal static void ValidateInput(long? existingObjectId, string newObjectName, string fileName,
-        IReadOnlyList<ExcelImportChoice> choices, CancellationToken cancellationToken)
+        IReadOnlyList<ExcelImportChoice> choices, CancellationToken cancellationToken, bool firstMain = false)
     {
         if (choices is null || choices.Count == 0) throw new ArgumentException("Не выбраны КП.");
         if (existingObjectId is null && string.IsNullOrWhiteSpace(newObjectName))
@@ -79,14 +81,24 @@ public static partial class SqlServerExcelImport
         {
             if (!Area.IsCollapseMode(c.M2Mode)) throw new ArgumentException("Неизвестный режим м².");
             if (c.Block.PositionCount == 0) throw new ArgumentException("Пустой блок нельзя импортировать.");
-            SqlServerWorkspace.ValidateContract(
-                new SqlServerWorkspace.NewContractData(c.Kind, c.Number, c.Date, c.Name, c.CompanyId, c.BaseContractId));
-            ExcelImportAgreementPolicy.Validate(c);
+            var pendingMain = firstMain && existingObjectId is null && c.Kind == "dop" && c.BaseContractId is null;
+            WorkspaceInputPolicy.ValidateContract(
+                new SqlServerWorkspace.NewContractData(c.Kind, c.Number, c.Date, c.Name, c.CompanyId, c.BaseContractId), pendingMain);
+            ExcelImportAgreementPolicy.Validate(c, pendingMain);
             if (c.Name.Length > 255 || c.Block.Sheet.Length > 255 || c.Block.Form.Length > 32)
                 throw new ArgumentException("Название документа или листа слишком длинное.");
             SqlServerExcelPositionBatch.ValidateBlock(c.Block, cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    internal static ExcelImportChoice BindNewMain(ExcelImportChoice choice, long main, long? company)
+    {
+        if (!choice.UseFirstImportedMain || choice.BaseContractId.HasValue) throw new InvalidOperationException("Основание ДС уже задано.");
+        var bound = choice with { BaseContractId = main, UseFirstImportedMain = false };
+        ExcelImportAgreementPolicy.Validate(bound);
+        ExcelImportAgreementPolicy.ValidateBaseCompany(bound, company);
+        return bound;
     }
 
     internal sealed record OwnedNewObjectCompany(long? CompanyId, decimal Vat, bool CreateFirstMain = false);
@@ -175,7 +187,7 @@ public static partial class SqlServerExcelImport
         {
             if (targetCards is null || !SqlExcelCreateCommand.NewMainAvailable(conn, tx, cancellationToken))
                 throw new SqlWriteDependencyException("Недоступна проверка нового договора Excel.");
-            var draft = SqlExcelCreateCommand.FirstMainDraft(objectId, newObjectName, choices.Single());
+            var draft = SqlExcelCreateCommand.FirstMainDraft(objectId, newObjectName, choices[0]);
             var made = SqlEmptyObjectAgreementCreate.Apply(conn, tx, objectId, draft);
             SqlEmptyObjectAgreementCreate.VerifyCreated(conn, tx, objectId, made, draft, requireEmptyObject: true);
             newAgreement = draft with { Id = made };
@@ -186,7 +198,7 @@ public static partial class SqlServerExcelImport
         var legalTargetsById = targetCards?.ToDictionary(target => target.Id);
         // Validate every parent and every duplicate before inserting any document.
         var baseAgreementIds = new Dictionary<long, long>();
-        foreach (var choice in choices.Where(c => c.Kind == "dop"))
+        foreach (var choice in choices.Where(c => newAgreement is null && c.Kind == "dop"))
         {
             using var check = new SqlCommand(
                 "SELECT company_id FROM dbo.contracts WITH (HOLDLOCK) " +
@@ -230,6 +242,11 @@ public static partial class SqlServerExcelImport
         {
             cancellationToken.ThrowIfCancellationRequested();
             var choice = choices[choiceIndex];
+            if (newAgreement is not null && choice.Kind == "dop")
+            {
+                choice = BindNewMain(choice, created[0], choices[0].CompanyId);
+                baseAgreementIds[created[0]] = newAgreement.Id;
+            }
             var (companyId, companyVat) = resolvedCompanies[choiceIndex];
             var b = choice.Block;
             var header = ImportHeader(choice, objectId, fileName, companyId, companyVat, nextOrder);
@@ -238,7 +255,8 @@ public static partial class SqlServerExcelImport
                 ? baseAgreement
                 : choice.AgreementId ?? (choice.Kind == "main" ? createdDraftAgreementId : null);
             // Capture expected legal metadata before the first document DML can change it.
-            var legalBasis = targetCards is null || choice.Kind == "kp" ? null :
+            var legalBasis = newAgreement is not null && choice.Kind == "dop" ? expectedHeaders[0].LegalBasis :
+                targetCards is null || choice.Kind == "kp" ? null :
                 preferredAgreement is long selected && legalTargetsById!.TryGetValue(selected, out var target)
                     ? new ImportedLegalBasis(target.Number, SqlServerAgreements.Date(target.Date), target.CompanyId)
                     : new ImportedLegalBasis(choice.Number.Trim(), SqlServerAgreements.Date(choice.Date.Trim()), companyId);

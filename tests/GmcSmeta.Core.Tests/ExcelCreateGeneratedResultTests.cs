@@ -375,6 +375,49 @@ public sealed class ExcelCreateGeneratedResultTests
     }
 
     [Fact]
+    public void NewAgreementBatchRequiresExplicitLocalBaseAndPreservesOrderedReceipt()
+    {
+        ExcelImportChoice Sheet(string name, bool dop = false)
+        {
+            var block = new ExcelImportBlock { Sheet = name };
+            var section = new ExcelImportSection { Name = "Монтаж" };
+            section.Positions.Add(new ExcelImportPosition { Name = "Крепёж", Unit = "шт", Quantity = 5m });
+            block.Sections.Add(section);
+            return new(block, dop ? "dop" : "main", dop ? name : "Д-1", "01.03.2026", name, CompanyId: 12)
+                { UseFirstImportedMain = dop };
+        }
+        var a = Sheet("А"); var b = Sheet("Б"); var ds = Sheet("ДС1", true); var next = Sheet("ДС2", true);
+        var basis = new SqlExcelCreateCommand.Basis(0, "", "", 12, "nativeVat", [], new(Guid.NewGuid(), 3, 1, 2))
+            { CanCreateFirstMain = true, CompanyName = "Монтаж" };
+        var nonce = Guid.NewGuid().ToString("N"); var op = Guid.NewGuid(); var session = Guid.NewGuid();
+        SqlExcelCreateCommand Create(params ExcelImportChoice[] c) =>
+            new(nonce, basis, "book.xlsx", c, op, session, "Новый объект", new string('A', 64));
+        var cmd = Create(a, b, ds, next);
+        Assert.NotEqual(cmd.Intent.RequestFingerprint, Create(b, a, ds, next).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(ds, a));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(a, ds with { UseFirstImportedMain = false }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(a, ds with { BaseContractId = 99 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(a, ds with { CompanyId = 13 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(a, b with { Number = "Другой" }));
+        Assert.Throws<ArgumentException>(() => ExcelImportAgreementPolicy.Validate(ds));
+        var bound = SqlServerExcelImport.BindNewMain(ds, 51, 12);
+        Assert.Equal(51L, bound.BaseContractId);
+        Assert.False(bound.UseFirstImportedMain);
+        Assert.Null(ds.BaseContractId);
+        Assert.Throws<InvalidOperationException>(() => SqlServerExcelImport.BindNewMain(ds, 51, 13));
+        long[] ids = [51, 51, 52, 54, 57];
+        var bytes = SqlExcelCreateCommand.EncodeNewObjectIds(cmd.Intent, nonce, 51, ids, true);
+        Assert.Equal(ids, SqlExcelCreateCommand.ReadNewObjectIds(cmd.Intent, nonce, bytes, bytes, 5, true).ContractIds);
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadNewObjectIds(cmd.Intent, nonce, bytes, bytes, 4, true));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.EncodeNewObjectIds(cmd.Intent, nonce, 51, [51, 52, 52], true));
+        var proof = SqlEmptyObjectAgreementCreate.CreatedProofSql(false, true, true, true);
+        Assert.Contains("agreement_id=a.id AND id NOT IN (SELECT id FROM @docs)", proof);
+        Assert.Contains("IX_s1_subject_base(base_contract_id)),HOLDLOCK", proof);
+        Assert.Contains("IX_s1_subject_stage(stage_of)),HOLDLOCK", proof);
+        Assert.Contains("IX_s1_subject_acts(contract_id)),HOLDLOCK", proof);
+    }
+
+    [Fact]
     public void NewObjectFirstMainReceiptSeparatesAllThreeIdsAndChecksItsKindAndOwner()
     {
         var intent = Intent(); var nonce = Guid.NewGuid().ToString("N");

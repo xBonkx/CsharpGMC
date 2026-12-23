@@ -25,13 +25,13 @@ public static partial class SqlServerExcelImport
     }
 
     internal static bool MatchesFirstMainHeader(SqlConnection conn, SqlTransaction tx, long main, long objectId,
-        long agreement, string file, ExcelImportChoice choice, decimal vat)
+        long agreement, string file, ExcelImportChoice choice, decimal vat, int order = 1, ExcelImportChoice? basis = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        var header = ImportHeader(choice, objectId, file, choice.CompanyId, vat, 1) with
+        var header = ImportHeader(choice, objectId, file, choice.CompanyId, vat, order) with
         {
             Id = main, AgreementId = agreement,
-            LegalBasis = new(choice.Number.Trim(), SqlServerAgreements.Date(choice.Date), choice.CompanyId)
+            LegalBasis = new((basis ?? choice).Number.Trim(), SqlServerAgreements.Date((basis ?? choice).Date), choice.CompanyId)
         };
         try { VerifyContract(conn, tx, header, legalSchema: true); return true; }
         catch (SqlException error) when (error.Number == 51007) { return false; }
@@ -51,13 +51,13 @@ public static partial class SqlServerExcelImport
             applied.NewObjectName is null ? null : applied.ContractIds.Count, applied.OwnedObject, applied.LegalSchema, applied.NewAgreement?.Id);
         if (applied.NewAgreement is { } draft)
         {
-            var main = applied.Headers.Single();
+            var main = applied.Headers[0];
             if (main.AgreementId != draft.Id || main.Choice.Kind != "main" ||
                 SqlExcelCreateCommand.ReadLegal(conn, tx, applied.ObjectId, draft.Id, locked: true, cancellationToken) is not [var current] ||
                 current.Native != applied.NewAgreementNative)
                 throw new DBConcurrencyException("Приложение Excel не ссылается на созданный договор.");
-            SqlEmptyObjectAgreementCreate.VerifyCreated(conn, tx, applied.ObjectId, draft.Id, draft, linkedMain: main.Id);
-            if (!SqlExcelCreateCommand.ReadDsBases(conn, tx, applied.ObjectId, main.Id, null, cancellationToken,
+            SqlEmptyObjectAgreementCreate.VerifyCreated(conn, tx, applied.ObjectId, draft.Id, draft, linkedMain: main.Id, documents: applied.ContractIds);
+            if (applied.Headers.Count == 1 && !SqlExcelCreateCommand.ReadDsBases(conn, tx, applied.ObjectId, main.Id, null, cancellationToken,
                     requireUnlocked: true).ContainsKey(main.Id))
                 throw new DBConcurrencyException("В созданном приложении Excel обнаружена посторонняя связь.");
         }

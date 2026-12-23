@@ -43,18 +43,29 @@ internal static class SqlEmptyObjectAgreementCreate
         "a.customer_address,a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full," +
         "a.cust_org,a.cust_post,a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title";
 
-    internal static string CreatedProofSql(bool requireEmptyObject, bool withMain = false, bool lockMain = false)
+    internal static string CreatedProofSql(bool requireEmptyObject, bool withMain = false, bool lockMain = false, bool batch = false)
     {
         string Seek(string index, string key) => !withMain ? "" : " WITH(FORCESEEK(" + index + "(" + key + "))" +
             (lockMain ? ",HOLDLOCK)" : ")");
-        return $$"""
+        var outside = batch ? " AND id NOT IN (SELECT id FROM @docs)" : withMain ? " AND id<>@main" : "";
+        var setup = batch ? """
+            DECLARE @docs TABLE(id bigint PRIMARY KEY);
+            INSERT @docs SELECT d.value('(@id)[1]','bigint') FROM @members.nodes('/d') x(d);
+
+            """ : "";
+        return setup + $$"""
             SELECT a.id,a.object_id,a.archived,{{NativeColumns}},
-              CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts{{Seek("IX_s1_subject_member","agreement_id")}} WHERE agreement_id=a.id{{(withMain?" AND id<>@main":"")}})
+              CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts{{Seek("IX_s1_subject_member","agreement_id")}} WHERE agreement_id=a.id{{outside}})
                   {{(withMain?"OR NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE id=@main AND object_id=@object AND agreement_id=a.id) " +
-                      "OR EXISTS(SELECT 1 FROM dbo.contracts"+Seek("IX_s1_subject_object_docs","object_id")+" WHERE object_id=@object AND id<>@main) ":"")}}
+                      "OR EXISTS(SELECT 1 FROM dbo.contracts"+Seek("IX_s1_subject_object_docs","object_id")+" WHERE object_id=@object"+outside+") ":"")}}
                   {{(requireEmptyObject?"OR EXISTS(SELECT 1 FROM dbo.contracts WHERE object_id=@object) ":"")}}OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links{{Seek("IX_s1_subject_migration","agreement_id")}} WHERE agreement_id=a.id)
                   OR EXISTS(SELECT 1 FROM dbo.agreement_files{{Seek("IX_s1_agreement_files_history","agreement_id")}} WHERE agreement_id=a.id)
-                  {{(withMain?"OR EXISTS(SELECT 1 FROM dbo.attachments"+Seek("IX_s1_attachments_owner","contract_id")+" WHERE contract_id=@main) ":"")}}THEN 1 ELSE 0 END
+                  {{(batch ? "OR EXISTS(SELECT 1 FROM @docs d LEFT JOIN dbo.contracts c ON c.id=d.id WHERE c.id IS NULL OR c.object_id<>@object OR c.agreement_id IS NULL OR c.agreement_id<>a.id OR c.stage_no IS NOT NULL) " +
+                      "OR EXISTS(SELECT 1 FROM dbo.attachments"+Seek("IX_s1_attachments_owner","contract_id")+" WHERE contract_id IN (SELECT id FROM @docs)) " +
+                      "OR EXISTS(SELECT 1 FROM dbo.contracts"+Seek("IX_s1_subject_base","base_contract_id")+" WHERE base_contract_id IN (SELECT id FROM @docs) AND id NOT IN (SELECT id FROM @docs)) " +
+                      "OR EXISTS(SELECT 1 FROM dbo.contracts"+Seek("IX_s1_subject_stage","stage_of")+" WHERE stage_of IN (SELECT id FROM @docs)) " +
+                      "OR EXISTS(SELECT 1 FROM dbo.acts"+Seek("IX_s1_subject_acts","contract_id")+" WHERE contract_id IN (SELECT id FROM @docs)) " :
+                      withMain?"OR EXISTS(SELECT 1 FROM dbo.attachments"+Seek("IX_s1_attachments_owner","contract_id")+" WHERE contract_id=@main) ":"")}}THEN 1 ELSE 0 END
             FROM dbo.agreements a{{Seek("IX_s1_subject_agreement_owner","object_id")}}
             WHERE a.object_id=@object {{(withMain?"AND EXISTS(SELECT 1 FROM dbo.objects o WHERE o.id=@object AND o.archived=0 " +
                 "AND DATALENGTH(CONVERT(nvarchar(max),o.name))=DATALENGTH(@objectName) AND CONVERT(varbinary(max),CONVERT(nvarchar(max),o.name))=CONVERT(varbinary(max),@objectName)) ":"")}}ORDER BY a.id;
@@ -62,9 +73,16 @@ internal static class SqlEmptyObjectAgreementCreate
     }
 
     internal static Created VerifyCreated(SqlConnection conn,SqlTransaction tx,long objectId,long id,
-        SqlServerAgreements.Values v,bool requireEmptyObject=false,long? linkedMain=null)
+        SqlServerAgreements.Values v,bool requireEmptyObject=false,long? linkedMain=null,IReadOnlyList<long>? documents=null)
     {
-        using var proof=new SqlCommand(CreatedProofSql(requireEmptyObject,linkedMain.HasValue,tx.IsolationLevel!=IsolationLevel.Snapshot),conn,tx);
+        bool batch = documents is { Count: > 1 };
+        using var proof=new SqlCommand(CreatedProofSql(requireEmptyObject,linkedMain.HasValue,tx.IsolationLevel!=IsolationLevel.Snapshot,batch),conn,tx);
+        if (batch)
+        {
+            if (linkedMain != documents![0]) throw new DBConcurrencyException("Не совпало основание пакета Excel.");
+            proof.Parameters.Add("@members",SqlDbType.Xml).Value = string.Concat(documents.Select(documentId =>
+                FormattableString.Invariant($"<d id='{documentId}'/>")));
+        }
         if(linkedMain is long main)
         {
             proof.Parameters.Add("@main",SqlDbType.BigInt).Value=main;

@@ -21,6 +21,11 @@ internal sealed class ExcelImportPreviewWindow : Window
     {
         public override string ToString() => Title;
     }
+    private sealed record ImportedBase(PreviewRow Row)
+    {
+        public override string ToString() => $"{Row.Sheet} · {Row.Span} · {Row.Name}";
+    }
+
     private sealed record BaseDocument(long Id, string Title)
     {
         public override string ToString() => Title;
@@ -85,12 +90,15 @@ internal sealed class ExcelImportPreviewWindow : Window
         {
             var baseId = (_baseDocs.SelectedItem as BaseDocument)?.Id;
             var annexCompany = (_annexCompany.SelectedItem as CompanyInfo)?.Id;
-            var baseCompany = SelectedBaseCompany();
-            return _rows.Where(r => r.Selected)
+            var local = ObjectId is null && _baseDocs.SelectedItem is ImportedBase { Row: { Selected: true, Kind: "main" } row }
+                && _rows.Any(r => r.Selected && r.Kind == "dop") ? row : null;
+            var baseCompany = local is null ? SelectedBaseCompany() : annexCompany;
+            return _rows.Where(r => r.Selected).OrderByDescending(r => r == local)
                 .Select(r => new ExcelImportChoice(r.Block, r.Kind, r.Number.Trim(),
                     r.Date.Trim(), r.Name.Trim(), r.Kind == "dop" ? baseId : null,
                     r.Kind == "main" ? annexCompany : r.Kind == "dop" ? baseCompany : null)
-                    { AgreementId = r.Kind == "main" ? (_legalAgreement.SelectedItem as ExcelImportLegalTarget)?.Id : null,
+                    { UseFirstImportedMain = r.Kind == "dop" && local is not null,
+                      AgreementId = r.Kind == "main" ? (_legalAgreement.SelectedItem as ExcelImportLegalTarget)?.Id : null,
                       M2Mode = (_m2Mode.SelectedItem as AreaMode)?.Key ?? "" })
                 .ToList();
         }
@@ -258,6 +266,7 @@ internal sealed class ExcelImportPreviewWindow : Window
         if (_rows.Count > 0) _table.SelectedIndex = 0;
         else _report.Text = "В файле не найдены таблицы смет.\n" + string.Join("\n", result.Notes);
         _confirm.IsEnabled = _rows.Count > 0;
+        _baseDocs.SelectionChanged += (_, _) => { if (!_changingBase) UpdateImportOptions(); };
         _annexCompany.SelectionChanged += (_, _) => UpdateImportOptions();
         _m2Mode.SelectionChanged += (_, _) => UpdateImportOptions();
         _table.AddHandler(CheckBox.ClickEvent, new RoutedEventHandler((_, _) =>
@@ -282,24 +291,47 @@ internal sealed class ExcelImportPreviewWindow : Window
             IsReadOnly = readOnly, Width = width
         });
 
+    private bool _changingBase;
+
     private void UpdateImportOptions()
     {
         _documentOptions.Visibility = _rows.Any(r => r.Selected && r.Kind is "main" or "dop")
             ? Visibility.Visible : Visibility.Collapsed;
         if (_ownedBasis is not { } basis) return;
+        if (ObjectId is null && basis.CanCreateFirstMain)
+        {
+            var mains = _rows.Where(r => r.Selected && r.Kind == "main").Select(r => new ImportedBase(r)).ToArray();
+            if (_baseDocs.ItemsSource is not ImportedBase[] previous || !previous.SequenceEqual(mains))
+            {
+                var selected = _baseDocs.SelectedItem;
+                _changingBase = true;
+                try
+                {
+                    _baseDocs.ItemsSource = mains;
+                    if (selected is ImportedBase item && mains.Contains(item)) _baseDocs.SelectedItem = item;
+                }
+                finally { _changingBase = false; }
+            }
+        }
         var choices = Choices;
         var newLegal = ObjectId is null && choices.Any(c => c.Kind != "kp");
         _confirm.IsEnabled = choices.Count != 0 && (!newLegal ||
             basis.CanCreateFirstMain && SqlExcelCreateCommand.IsFirstMain(choices, basis.CompanyId));
         _confirm.ToolTip = !newLegal || _confirm.IsEnabled ? null :
-            "В новый объект можно загрузить одно приложение без свёртки м²: укажите номер, дату и организацию. Для ДС нужно существующее основание.";
+            "Выберите приложения одного договора без свёртки м², укажите организацию, номер и дату. Для ДС выберите приложение из файла.";
         ToolTipService.SetShowOnDisabled(_confirm, true);
     }
 
     private void UpdateTarget()
     {
         _newName.IsEnabled = ObjectId is null;
-        _baseDocs.Items.Clear();
+        _changingBase = true;
+        try
+        {
+            _baseDocs.ItemsSource = null;
+            _baseDocs.Items.Clear();
+        }
+        finally { _changingBase = false; }
         foreach (var d in _docs.Where(d => d.ObjectId == ObjectId && d.Kind is "main" or "kp" && !d.IsStage))
             _baseDocs.Items.Add(new BaseDocument(d.Id, d.Kind == "main"
                 ? AgreementPresentation.FullAnnexTitle(d) + CompanySuffix(d) : d.Title + CompanySuffix(d)));
@@ -463,7 +495,7 @@ internal sealed class ExcelImportPreviewWindow : Window
             MessageBox.Show(this, "Укажите название нового объекта.", "Импорт", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (selections.Any(c => c.Kind == "dop" && c.BaseContractId is null))
+        if (selections.Any(c => c.Kind == "dop" && c.BaseContractId is null && !c.UseFirstImportedMain))
         {
             MessageBox.Show(this, "Для допсоглашений явно выбери документ-основание. Все выбранные ДС получат это основание.", "Импорт",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -487,7 +519,7 @@ internal sealed class ExcelImportPreviewWindow : Window
         var verifyNewMain = _ownedBasis is not null && ObjectId is null && selections.Any(c => c.Kind != "kp");
         if (verifyNewMain && (!_ownedBasis!.CanCreateFirstMain || !SqlExcelCreateCommand.IsFirstMain(selections, _ownedBasis.CompanyId)))
         {
-            MessageBox.Show(this, "В новый объект можно загрузить только одно приложение с проверенной организацией.", "Импорт");
+            MessageBox.Show(this, "В новый объект можно загрузить приложения и ДС одного договора с проверенной организацией.", "Импорт");
             return;
         }
         if (!verifyNewMain && selections.Any(c => (c.Kind is "main" or "dop") && (c.CompanyId is not > 0 || !_companies.Any(company => company.Id == c.CompanyId))))
@@ -513,14 +545,16 @@ internal sealed class ExcelImportPreviewWindow : Window
         }
         if (verifyNewMain)
         {
-            var choice = selections.Single();
+            var choice = selections[0];
+            var supplements = selections.Count(c => c.Kind == "dop");
+            var summary = $"Приложений — {selections.Count - supplements}, ДС — {supplements}. " +
+                (supplements == 0 ? "" : $"Основание всех ДС — «{choice.Name}» (лист «{choice.Block.Sheet}», строки {choice.Block.FirstRow}–{choice.Block.LastRow}). ");
             var targetName = NewObjectName;
             try { _ = SqlExcelCreateCommand.FirstMainDraft(1, NewObjectName, choice); }
             catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, "Реквизиты договора"); return; }
             if (MessageBox.Show(this,
                     $"Создать объект «{NewObjectName}», договор № {choice.Number} от {choice.Date} " +
-                    $"для организации «{_ownedBasis!.CompanyName}» и приложение «{choice.Name}» " +
-                    $"из листа «{choice.Block.Sheet}»? Подписанты нового договора не заполнены.",
+                    $"для организации «{_ownedBasis!.CompanyName}»? {summary}Подписанты нового договора не заполнены.",
                     "Создание объекта и договора", MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) != MessageBoxResult.Yes || ObjectId is not null || NewObjectName != targetName ||
                 !selections.SequenceEqual(Choices)) return;

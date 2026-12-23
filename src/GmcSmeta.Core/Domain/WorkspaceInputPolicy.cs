@@ -19,7 +19,10 @@ public static class WorkspaceInputPolicy
         return clean;
     }
 
-    public static SqlServerWorkspace.NewContractData ValidateContract(SqlServerWorkspace.NewContractData input)
+    public static SqlServerWorkspace.NewContractData ValidateContract(SqlServerWorkspace.NewContractData input) =>
+        ValidateContract(input, false);
+
+    internal static SqlServerWorkspace.NewContractData ValidateContract(SqlServerWorkspace.NewContractData input, bool pendingMain)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         var v = input with
@@ -33,7 +36,7 @@ public static class WorkspaceInputPolicy
             throw new ArgumentException("Слишком длинные реквизиты документа.");
         if (!Documents.IsValidDocumentDate(v.Date))
             throw new ArgumentException("Дата должна быть в формате дд.мм.гггг.");
-        if (v.Kind == "dop" && v.BaseContractId is not > 0)
+        if (!pendingMain && v.Kind == "dop" && v.BaseContractId is not > 0)
             throw new ArgumentException("Для допсоглашения выбери исходный договор.");
         if (v.AgreementId is <= 0 || v.Kind != "main" && v.AgreementId.HasValue)
             throw new ArgumentException("Юридический договор выбирается только для приложения.");
