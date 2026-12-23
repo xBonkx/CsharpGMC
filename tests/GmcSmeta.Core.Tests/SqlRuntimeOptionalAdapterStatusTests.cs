@@ -37,7 +37,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains("protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" + parameter + ")", predicate);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter + ")", predicate);
         Assert.Contains("(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=", predicate);
-        Assert.Equal(63, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
+        Assert.Equal(64, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
         Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
         var optional = "CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 " +
             "AND DATALENGTH(kind)=DATALENGTH(" + parameter + ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," +

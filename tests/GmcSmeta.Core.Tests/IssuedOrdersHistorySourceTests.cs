@@ -8,10 +8,16 @@ public sealed class IssuedOrdersHistorySourceTests
         var card = AppResourceSource.ReadSource("MainWindow.Passports.cs");
         var handler = card[card.IndexOf("private void ObjectOrders_Click", StringComparison.Ordinal)..];
         Assert.Contains("_displayedObjectId == selected.Id", handler);
-        Assert.Contains("Equals(_selectedObject, selected), showOrders: true);", handler);
+        Assert.Contains("OpenScopedOrders(selected", handler);
+        Assert.DoesNotContain("showOrders: true", handler);
         Assert.True(handler.IndexOf("return;", StringComparison.Ordinal) < handler.IndexOf("new OrdersWindow", StringComparison.Ordinal));
+        var scoped = AppResourceSource.ReadSource("MainWindow.ScopedOrders.cs");
+        Assert.Contains("new OrdersWindow(connection, obj.Id, null, nonce, displayed", scoped);
+        Assert.DoesNotContain("SqlServerPeopleAccess(", scoped);
+        Assert.DoesNotContain("RegisterExport", scoped);
         var tree = AppResourceSource.ReadSource("MainWindow.xaml.cs");
         Assert.Contains("AddObjectCommand(\"Выданные приказы…\", obj => OpenAccessListHistory(obj, HistoryTargetCurrent, showOrders: true)", tree);
+        Assert.Contains("AddObjectCommand(\"Приказы об ответственных…\", obj => OpenScopedOrders(obj, HistoryTargetCurrent)", tree);
         var history = AppResourceSource.ReadSource("MainWindow.AccessListHistory.cs");
         Assert.Contains("visit == _estimateOpenGeneration && ReferenceEquals(page, PageHost.Content)", history);
         Assert.Contains("nonce == ScopedShellNonce", history);

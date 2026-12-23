@@ -253,6 +253,13 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(legalCreate.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlAgreementPdfRegisterCommand agreementPdf)
                 return (SqlWriteJournalResult.Recorded(agreementPdf.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlOrderIssueCommand orderIssue)
+            {
+                if (orderIssue.Intent.RequestFingerprint != intent.RequestFingerprint ||
+                    orderIssue.FixtureNonce != prepared.FixtureNonce)
+                    throw new InvalidOperationException("The exact order issue execution is required.");
+                return (SqlWriteJournalResult.Recorded(orderIssue.ApplyAndRecord(conn, tx, intent)), false);
+            }
             if (adapter is SqlStageAllocationCommand allocation)
                 return (SqlWriteJournalResult.Recorded(allocation.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlSectionRenameCommand { RequiresOwnedJournalProof: true } sectionRename)

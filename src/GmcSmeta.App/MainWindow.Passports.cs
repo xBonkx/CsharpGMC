@@ -46,8 +46,8 @@ public partial class MainWindow
         if (ScopedShellNonce is not null)
         {
             if (_selectedObject is { } selected)
-                OpenAccessListHistory(selected, () => ReferenceEquals(PageHost.Content, ObjectPage) &&
-                    _displayedObjectId == selected.Id && Equals(_selectedObject, selected), showOrders: true);
+                OpenScopedOrders(selected, () => ReferenceEquals(PageHost.Content, ObjectPage) &&
+                    _displayedObjectId == selected.Id && Equals(_selectedObject, selected));
             return;
         }
         OpenObjectTool("Приказы", (connection, obj) => new OrdersWindow(connection, obj.Id));

@@ -301,7 +301,7 @@ public partial class MainWindow
         ObjectDocumentsCaption.Text = mode == NavigationMode.Kp ? "КОММЕРЧЕСКИЕ ПРЕДЛОЖЕНИЯ" :
             mode == NavigationMode.Archive ? "ДОКУМЕНТЫ" : "ПРИЛОЖЕНИЯ И ДС";
         ObjectToolsCaption.Text = singleAgreement ? "Документы договора" : "Документы группы";
-        ObjectOrdersButton.Content = ScopedShellNonce is null ? "Приказы" : "Выданные приказы…";
+        ObjectOrdersButton.Content = "Приказы";
         ObjectNewKpButton.Content = mode == NavigationMode.Kp ? "Новое КП" : "Добавить документ";
         ObjectNewKpButton.ToolTip = mode == NavigationMode.Kp ? "Создать КП: пустое или копию существующего" :
             "Создать приложение, ДС или КП";

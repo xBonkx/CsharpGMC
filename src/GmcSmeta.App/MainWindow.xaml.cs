@@ -1457,6 +1457,8 @@ public partial class MainWindow : Window
                         "Users", historyAvailable, ownedHeader:true);
                     AddObjectCommand("Выданные приказы…", obj => OpenAccessListHistory(obj, HistoryTargetCurrent, showOrders: true),
                         "File", historyAvailable, ownedHeader:true);
+                    AddObjectCommand("Приказы об ответственных…", obj => OpenScopedOrders(obj, HistoryTargetCurrent),
+                        "FilePlus", historyAvailable && !selected.Archived, ownedHeader:true);
                 }
                 else
                 {

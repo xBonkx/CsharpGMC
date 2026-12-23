@@ -243,9 +243,11 @@ internal static class SqlWriteProtocolAdmission
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
-        kind is StandardRateTransferKind or SqlCatalogRenameCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.AddressKind;
+        kind is StandardRateTransferKind or SqlCatalogRenameCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.AddressKind or SqlOrderIssueCommand.FixtureKind;
     // Ordinary administrative deployment uses this same closed adapter registry.
-    internal static string[] RuntimeInstallKinds => Fixture32.Keys.Append(SqlSystemCopyCommand.FixtureKind).Append(SqlPositionToSectionCommand.FixtureKind).Order(StringComparer.Ordinal).ToArray();
+    internal static string[] RuntimeInstallKinds => Fixture32.Keys.Append(SqlSystemCopyCommand.FixtureKind)
+        .Append(SqlPositionToSectionCommand.FixtureKind).Append(SqlOrderIssueCommand.FixtureKind)
+        .Order(StringComparer.Ordinal).ToArray();
 
     // Row equality alone accepts converted protocol values or a nullable /
     // computed policy column. Prove the physical registry shape first.
@@ -332,6 +334,7 @@ internal static class SqlWriteProtocolAdmission
             var shipmentCreate = BindExtension("@manifestShipmentCreateKind", SqlServerShipments.OwnedShipmentCreate.FixtureKind);
             var shipmentDelete = BindExtension("@manifestShipmentDeleteKind", SqlServerShipments.OwnedShipmentDelete.FixtureKind);
             var shipmentHeader = BindExtension("@manifestShipmentHeaderKind", SqlServerShipments.OwnedShipmentHeader.FixtureKind);
+            var orderIssue = BindExtension("@manifestOrderIssueKind", SqlOrderIssueCommand.FixtureKind);
             exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
@@ -348,7 +351,8 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + emptyDopTrash + " AND " + emptyDopRestore + " THEN 2 ELSE 0 END" +
                 " + CASE WHEN " + shipmentCreate + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + shipmentDelete + " THEN 1 ELSE 0 END" +
-                " + CASE WHEN " + shipmentHeader + " THEN 1 ELSE 0 END)";
+                " + CASE WHEN " + shipmentHeader + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + orderIssue + " THEN 1 ELSE 0 END)";
         }
         return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=" + exactCount + " AND " +
             "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +
@@ -363,6 +367,8 @@ internal static class SqlWriteProtocolAdmission
         else if (kind == SqlCatalogRenameCommand.FixtureKind) nonce = (adapter as SqlCatalogRenameCommand)?.FixtureNonce;
         else if (string.Equals(kind, StandardRateTransferKind, StringComparison.Ordinal))
             nonce = (adapter as SqlServerRateTransfer.OwnedCommand)?.FixtureNonce;
+        else if (kind == SqlOrderIssueCommand.FixtureKind)
+            nonce = (adapter as SqlOrderIssueCommand)?.FixtureNonce;
         else if (IsStandardGeneratedIdentityKind(kind))
             nonce = kind switch
             {

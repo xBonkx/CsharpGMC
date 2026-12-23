@@ -44,10 +44,13 @@ internal static class SqlWriteProtocolFixtureInstaller
     internal static Guid InstallOwnedSchema32FirstReceiptFixture(string connectionString, string nonce) =>
         InstallCore(connectionString, nonce, schema32: true, includeFirstReceipt: true);
 
+    internal static Guid InstallOwnedSchema32OrderIssueFixture(string connectionString, string nonce) =>
+        InstallCore(connectionString, nonce, schema32: true, includeOrderIssue: true);
+
     private static Guid InstallCore(string connectionString, string nonce, bool schema32,
         bool includeContractHeader = false, bool includeSystemCreate = false, bool includeSupplierCreate = false, bool includeExcelCreate = false,
         bool includeKpArchive = false, bool includeObjectArchive = false, bool includeMaterialUnit = false,
-        bool includeFirstReceipt = false)
+        bool includeFirstReceipt = false, bool includeOrderIssue = false)
     {
         if (SqlRuntimeAdmission.Active)
             throw new InvalidOperationException("Fixture installation is unavailable in the runtime process.");
@@ -118,6 +121,7 @@ internal static class SqlWriteProtocolFixtureInstaller
         if (includeKpArchive) kinds = kinds.Append(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind).ToArray();
         if (includeObjectArchive) kinds = kinds.Append(SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind).ToArray();
         if (includeFirstReceipt) kinds = kinds.Append(SqlServerProcurement.OwnedFirstReceipt.FixtureKind).ToArray();
+        if (includeOrderIssue) kinds = kinds.Append(SqlOrderIssueCommand.FixtureKind).ToArray();
         using (var marker = new SqlCommand("""
             INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version
                 FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations');

@@ -57,6 +57,21 @@ public partial class OrdersWindow : Window
         _legacyAdmission = legacyAdmission ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, null));
     }
 
+    internal OrdersWindow(string connectionString, long objectId, long? documentId, string ownedSchema32Nonce,
+        SqlWriteFeedCursor displayed, Func<SqlWriteFeedCursor?> liveScopedCursor, Func<bool> scopedAdmission)
+        : this(token => new SqlServerPeopleAccess(connectionString, token), objectId, documentId)
+    {
+        SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
+        if (displayed.IsPartial)
+            throw new SqlWriteDependencyException("Нет полного исходного снимка приказов S-01.");
+        _scopedNonce = ownedSchema32Nonce;
+        _scopedConnectionString = connectionString;
+        _displayedScopedCursor = displayed;
+        _liveScopedCursor = liveScopedCursor;
+        _scopedAdmission = scopedAdmission;
+        _legacyAdmission = () => false;
+    }
+
     private OrdersWindow(Func<CancellationToken, SqlServerPeopleAccess> createDatabase, long objectId, long? documentId)
     {
         _objectId = objectId;
@@ -65,7 +80,11 @@ public partial class OrdersWindow : Window
         OrderContent.IsEnabled = false;
         MakeButton.IsEnabled = false;
         ObjectName.Text = "Загрузка данных объекта и приказов…";
-        Loaded += async (_, _) => await InitializeAsync(createDatabase);
+        Loaded += async (_, _) =>
+        {
+            if (IsScoped) await InitializeScopedAsync();
+            else await InitializeAsync(createDatabase);
+        };
         Closing += (_, e) => { if (_issuing) e.Cancel = true; };
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _issuing);
         Closed += (_, _) =>
@@ -247,7 +266,11 @@ public partial class OrdersWindow : Window
         finally
         {
             _folderActionBusy = false;
-            if (!_closed) MakeButton.IsEnabled = wasMakeEnabled && !_registrationUncertain;
+            if (!_closed)
+            {
+                if (IsScoped) UpdateScopedControls();
+                else MakeButton.IsEnabled = wasMakeEnabled && !_registrationUncertain;
+            }
         }
     }
 
@@ -322,6 +345,7 @@ public partial class OrdersWindow : Window
     private async void Make_Click(object sender, RoutedEventArgs e)
     {
         if (_closed || _initializing || string.IsNullOrWhiteSpace(_revision)) return;
+        if (IsScoped) { await MakeScopedAsync(); return; }
         if (!LegacyAdmissionCurrent) { Error("Допуск к записи приказов изменился. Откройте окно заново."); return; }
         if (_historyOpenCancellation is not null) return;
         if (_issuing) return;
