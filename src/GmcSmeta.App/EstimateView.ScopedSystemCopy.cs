@@ -323,8 +323,8 @@ public partial class EstimateView
             var (removed, money, prepared) = await Task.Run(() =>
             {
                 var removal = undo ? next.DisplayedRemoval(snapshot) : null;
-                return (removal, projectMoney && (removal ?? redoSource) is int leaf
-                    ? SqlSystemCopyCommand.PreviewCopyMoney(snapshot, leaf, remove: undo) : null, SqlWriteExecutor.Prepare(next.Intent, next));
+                return (removal, projectMoney && (removal?.Root ?? redoSource) is int system
+                    ? SqlSystemCopyCommand.PreviewCopyMoney(snapshot, system, remove: undo, removal: removal) : null, SqlWriteExecutor.Prepare(next.Intent, next));
             });
             if (!Current() || !ScopedStructureContextReady(snapshot)) return;
             var displayMoney = ScopedCopyMoneyDisplay(snapshot, cursor, money, redoHeading);
@@ -342,10 +342,11 @@ public partial class EstimateView
                 // Admission has pinned the confirmed selected copy; only now may the view
                 // remove its selected row. The DB checks/undo still use the receipt, not the grid.
                 if (!undo) { displayMoney.Begin(); return; }
-                if (removed is not int id || visible is null || !DisplayCurrent() ||
-                    !ReferenceEquals(visible, grid.ItemsSource) || !visible.Any(r => r.IsSystem && r.Source.SystemId == id))
+                if (removed is null || visible is null || !DisplayCurrent() ||
+                    !ReferenceEquals(visible, grid.ItemsSource) || !visible.Any(r => r.IsSystem && r.Source.SystemId == removed.Root) ||
+                    visible.Any(r => r.IsPendingInsert && removed.Sections.Contains(r.Source.SystemId)))
                     return;
-                kept = visible.Where(r => r.Source.SystemId != id).ToList();
+                kept = visible.Where(r => !removed.Sections.Contains(r.Source.SystemId)).ToList();
                 if (EstimateGridRowUpdates.PublishFull(grid, kept, reuseSource: true, preserveViewport: true,
                     preserveAllSelection: true))
                 {

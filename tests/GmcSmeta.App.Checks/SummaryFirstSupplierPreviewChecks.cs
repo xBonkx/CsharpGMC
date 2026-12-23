@@ -43,11 +43,11 @@ internal static class SummaryFirstSupplierPreviewChecks
         }
         catch (OperationCanceledException) { }
         var next = SqlServerCostSummary.OverlaySummaryMoney(data, [images], CostMissingPrice.None, out _, default)!;
-        EstimateView.SummaryProjection View(CostSummaryData snapshot, string search = "")
+        EstimateView.SummaryProjection View(CostSummaryData snapshot, string search = "", string mode = "sup")
         {
             var labels = new Dictionary<long, string> { [8] = "Раздел" };
             return EstimateView.BuildSummaryProjection(new(snapshot, new CostSummarySearchIndex(snapshot.Rows, labels), labels,
-                null, search, "sup", "kp", false, CostMissingPrice.None, new(), new(), new()), default);
+                null, search, mode, "kp", false, CostMissingPrice.None, new(), new(), new()), default);
         }
         var original = View(data);
         var position = original.Rows.Single(r => r.IsPositionRow && r.PositionId == 1);
@@ -60,6 +60,18 @@ internal static class SummaryFirstSupplierPreviewChecks
             original.Amounts != preview.Amounts || data.Rows[0] != row || position.SupplierRaw != "" ||
             images[1].ProcurementIdentityKnown || images[1].NativeProcurementId is not null)
             throw new Exception("First assignment lost membership, money, identity or the confirmed supplier.");
+
+        // The two native rows have the same material/unit. Assigning the first to
+        // the second's supplier turns the mixed group into one exact label, without double counting.
+        var mixed = View(data, mode: "same").Rows.Single(r => r.IsPositionRow);
+        var equal = View(next, mode: "same");
+        var uniform = equal.Rows.Single(r => r.IsPositionRow);
+        var only = View(data, chosen.Name, "same").Rows.Single(r => r.IsPositionRow);
+        if (!mixed.SupplierMixed || mixed.SupplierRaw != "" || uniform.SupplierMixed || uniform.SupplierRaw != chosen.Name ||
+            only.SupplierMixed || only.SupplierRaw != chosen.Name || only.PositionId != 2 || uniform.PositionId != 0 ||
+            !uniform.MemberIds.SequenceEqual(new long[] {1, 2}) || uniform.MCostText != GmcSmeta.Core.Money.Format(2 * row.MCost) ||
+            uniform.MSellText != GmcSmeta.Core.Money.Format(2 * row.MSell) || uniform.QtyText != GmcSmeta.Core.NumberText.QtyText(2 * row.Qty))
+            throw new Exception("Merged/filtered supplier preview lost its first member, exact name or amounts.");
 
         if (!EstimateView.SummarySupplierLeafMode("sup", true, position, witness) ||
             EstimateView.SummarySupplierLeafMode("sup", false, position, witness) ||

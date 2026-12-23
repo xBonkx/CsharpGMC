@@ -95,6 +95,45 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
         return native;
     }
 
+    [Fact]
+    public void LiteralMaterialsPurchaseCanPrecedeIndependentEstimateSaleOnlyAcrossDifferentRoots()
+    {
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
+        SqlPurchasePriceKeyCommand Price(long id, bool materials, string input = "27", string? realm = null,
+            Guid? owner = null, Guid? generation = null, SqlPositionNumericField? field = null)
+        {
+            var f = field ?? (materials ? SqlPositionNumericField.PurchasePrice : SqlPositionNumericField.SalePrice);
+            var cell = new SqlScopedNumericCell(OrdinaryRoot(generation ?? epoch, id), f, SqlWriteValue.From(12d), SqlWriteValue.From(null));
+            return materials ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(realm ?? nonce, cell, Guid.NewGuid(), owner ?? session, input)
+                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(realm ?? nonce, cell, Guid.NewGuid(), owner ?? session, input,
+                    requireInEstimate:true, formulaCreationFromEstimateEditor:true);
+        }
+        var buy = Price(10,true); var sell = Price(11,false);
+        Assert.True(buy.AllowsEstimateSaleAfterMaterialPurchase(sell));
+        Assert.False(buy.AllowsEstimateSaleAfterMaterialPurchase(Price(10,false)));
+        Assert.False(buy.AllowsEstimateSaleAfterMaterialPurchase(Price(11,false,"=3*9")));
+        Assert.False(buy.AllowsEstimateSaleAfterMaterialPurchase(Price(11,false,field:SqlPositionNumericField.PurchasePrice)));
+        Assert.False(buy.AllowsEstimateSaleAfterMaterialPurchase(Price(11,false,owner:Guid.NewGuid())));
+        Assert.False(buy.AllowsEstimateSaleAfterMaterialPurchase(Price(11,false,generation:Guid.NewGuid())));
+        Assert.False(buy.AllowsEstimateSaleAfterMaterialPurchase(Price(11,false,realm:Guid.NewGuid().ToString("N"))));
+        Assert.False(Price(10,true,"=2*6").AllowsEstimateSaleAfterMaterialPurchase(sell));
+        Assert.False(Price(10,true,field:SqlPositionNumericField.SalePrice).AllowsEstimateSaleAfterMaterialPurchase(sell));
+        Assert.False(Price(10,false,field:SqlPositionNumericField.PurchasePrice).AllowsEstimateSaleAfterMaterialPurchase(sell));
+        static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand cmd) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent, cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var images = new Dictionary<(long,string), SqlScopedNumericCell>();
+        foreach (var (cmd,id) in new[] { (buy,10L), (sell,11L) })
+            images[(id,SqlPositionNumericPolicy.Column(cmd.Field))] = new(OrdinaryRoot(epoch,id),cmd.Field,SqlWriteValue.From(27d),SqlWriteValue.From(null));
+        Assert.True(buy.MatchesOwnedReadback(Confirm(buy).Receipt!, images));
+        Assert.True(sell.MatchesOwnedReadback(Confirm(sell).Receipt!, images));
+        var inverse = sell.CreateInverse(session,Confirm(sell),Guid.NewGuid());
+        images[(11,"price")] = new(OrdinaryRoot(epoch,11),sell.Field,SqlWriteValue.From(12d),SqlWriteValue.From(null));
+        Assert.True(inverse.MatchesOwnedReadback(Confirm(inverse).Receipt!, images));
+        Assert.True(buy.MatchesOwnedReadback(Confirm(buy).Receipt!, images));
+        Assert.False(sell.MatchesOwnedReadback(Confirm(sell).Receipt!, images));
+        Assert.Throws<InvalidOperationException>(() => sell.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+    }
+
     [Theory]
     [InlineData(SqlPositionNumericField.PurchasePrice, SqlPositionNumericField.SalePrice)]
     [InlineData(SqlPositionNumericField.WorkCost, SqlPositionNumericField.WorkSell)]

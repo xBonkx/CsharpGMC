@@ -20,7 +20,7 @@ public sealed class MaterialsSaleThenComponentTests
         using var reader = native.CreateDataReader(); Assert.True(reader.Read());
         var basis = new SqlNoteWriteBaseline(reader,12,id,true,parentOrdinal:10,componentNumeric:parent.HasValue);
         var cell = new SqlScopedNumericCell(basis,field,SqlWriteValue.From(previous),SqlWriteValue.From(null));
-        var n = parent.HasValue
+        var n = parent.HasValue || field == SqlPositionNumericField.Quantity
             ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(Nonce,cell,Guid.NewGuid(),_session,input,requireInEstimate:true)
             : SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(Nonce,cell,Guid.NewGuid(),_session,input);
         return SqlWriteExecutor.Prepare(n.Intent,n);
@@ -60,6 +60,41 @@ public sealed class MaterialsSaleThenComponentTests
         foreach (var rejected in new[] { parent,formula,plan })
             Assert.Null(SqlServerCostSummary.MaterialComponentReceiptIds(
                 [(rejected.Adapter,Confirm(rejected).Receipt!),(q,qs.Receipt!)],[rejected,qty]));
+    }
+
+
+    [Theory]
+    [InlineData(SqlPositionNumericField.SalePrice)]
+    [InlineData(SqlPositionNumericField.Quantity)]
+    public void StandaloneRootFormulaUsesExactPreparedScalarNotFormulaText(SqlPositionNumericField field)
+    {
+        var cmd = Prepare(1,null,field,2,"=1/8");
+        var native = cmd.Intent.Changes;
+        var row = new EstimateRow(RowKind.Position,1,1,1,false,"1","Строка 1","шт",2,2,4,0,false,""){ SystemId=14 };
+        var section = new EstimateRow(RowKind.System,0,0,0,false,"","Система","",0,0,0,null,false,""){SystemId=14};
+        var confirmed = new ContractTotals(12,"kp","test",22,0,0,0,0,0,4,0,0,3);
+        var basis = new EstimateDocument(12,"","","","","test",22,true,false,"",1,1,[section,row],[row],confirmed) {
+            RoundRows=true,SmrMode="percent",SmrPercent=4 };
+        var e = EstimateDeletePreview.Calculate(basis,basis.Rows,true);
+        var position = new CostMaterialsPosition(1,14,null,row.Name,row.Unit,2,2,0,null,"","","",false);
+        var m = new CostMaterialsData([], [position],0,null,false);
+        ContractTotals? Project(EstimateDocument doc, CostMaterialsData mat, SqlWritePreparedCommand? writer,
+            params IReadOnlyList<SqlWriteChange>[] changes) =>
+            SqlServerCostSummary.PreviewMaterialsContract(doc,mat,changes,default,rootWriter:writer);
+        var after = field == SqlPositionNumericField.Quantity ? row with {Qty=.125m} : row with {Price=.125m};
+        var expected = EstimateDeletePreview.Calculate(e,[section, after],true).Totals;
+        Assert.NotEqual(e.Totals,expected);
+        Assert.Equal(expected, Project(e,m,cmd,native));
+        Assert.Null(Project(e,m,null,native));
+        Assert.Null(Project(e,m,Prepare(1,null,field,2,"=1/8"),native));
+        Assert.Null(Project(e,m,cmd,native.ToArray()));
+        Assert.Null(Project(e,m,cmd,native,[]));
+        Assert.Null(Project(e,m with { Locked=true },cmd,native));
+        Assert.Null(Project(e,m with { Positions=[position with {Name="другое"}] },cmd,native));
+        Assert.Null(Project(e,m with { Positions=[position,position with {Id=2,ParentId=1}] },cmd,native));
+        string key = SqlPositionNumericPolicy.Column(field);
+        Assert.Null(Project(e with {Rows=[section,row with {Formulas="{\""+key+"\":null}"}]},m,cmd,native));
+        Assert.Null(Project(e with {Rows=[section,row with {Formulas="{"}]},m,cmd,native));
     }
 
     [Fact]

@@ -19,14 +19,14 @@ public static partial class SqlServerCostSummary
     // complete batch postimages to the original rows and both feed checkpoints.
     internal static ContractTotals? PreviewMaterialsContract(EstimateDocument estimate, CostMaterialsData materials,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token,
-        (int Child, int Parent)? directComponent = null)
+        (int Child, int Parent)? directComponent = null, SqlWritePreparedCommand? rootWriter = null)
     {
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport) return null;
         return directComponent is { } pair
             ? PreviewMaterialsComponentFamily(estimate, materials,
                 operations.Select(op => new MaterialsComponentInput(pair.Child, pair.Parent, op)), token)
-            : PreviewContractInputs(estimate, operations, token, materials);
+            : PreviewContractInputs(estimate, operations, token, materials, rootWriter);
     }
 
     internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes,
@@ -183,6 +183,9 @@ public static partial class SqlServerCostSummary
         return MatchesMaterialIdentity(cmd, source);
     }
 
+    internal static bool UnsignedMaterialOwner(SqlWritePreparedCommand cmd, int contractId) =>
+        cmd.Intent.Expectations.Any(e => e.Target == new SqlWriteTarget(SqlWriteEntity.Contract, contractId, "locked") && e.Expected.Value is false);
+
     private static bool MatchesMaterialIdentity(SqlWritePreparedCommand cmd, CostMaterialsPosition source)
     {
         SqlWriteValue? Field(string field) => cmd.Intent.Expectations.SingleOrDefault(e =>
@@ -260,8 +263,7 @@ public static partial class SqlServerCostSummary
             var qty = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty"));
             var formula = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty"));
             if (formula is null || qty is null || qty.Expected.Equals(qty.Desired) ||
-                !TryDecode(qty.Expected.Value, out var before) || !TryDecode(qty.Desired.Value, out var after) ||
-                !beforeQty.TryAdd(child, before)) return null;
+                NativeMoneyEdit(qty, out var before) is not { } edit || !beforeQty.TryAdd(child, before)) return null;
             // A changed formula key is display-only for one command. Never parse its text
             // or compose it with a pending predecessor; use the frozen native quantity.
             bool changedFormula = !formula.Expected.Equals(formula.Desired);
@@ -271,7 +273,7 @@ public static partial class SqlServerCostSummary
             if (standaloneFormula || changedFormula && (edits.Count != 0 || rootPrice is not null || !exactWriter)) return null;
             standaloneFormula = changedFormula;
             if (exactWriter && witnesses.Count < SqlWriteQueueMode.MaxPendingCommands) witnesses.Add(writer!);
-            edits.Add(new(child, "qty", after.ToString(CultureInfo.InvariantCulture)));
+            edits.Add(edit);
         }
         if (parents.Count == 0 || parents.Count >= 3 && (edits.Count != parents.Count || witnesses.Count != edits.Count ||
             !IndependentMaterialFamilies(witnesses))) return null;
@@ -300,8 +302,7 @@ public static partial class SqlServerCostSummary
         if (standaloneFormula || parents.Count >= 3 || rootPrice is not null)
             foreach (var writer in witnesses)
                 if (!family.TryGetValue(writer.Intent.Changes[0].Target.Id, out var source) ||
-                    !MatchesComponentSnapshot(writer, source, standaloneFormula: standaloneFormula) || !writer.Intent.Expectations.Any(e => e.Target ==
-                        new SqlWriteTarget(SqlWriteEntity.Contract, estimate.ContractId, "locked") && e.Expected.Value is false)) return null;
+                    !MatchesComponentSnapshot(writer, source, standaloneFormula: standaloneFormula) || !UnsignedMaterialOwner(writer, estimate.ContractId)) return null;
         foreach (var (child, before) in beforeQty)
             if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != owners[child] || leaf.Qty != before) return null;
         foreach (var p in materials.Positions)
@@ -337,28 +338,41 @@ public static partial class SqlServerCostSummary
     }
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
-        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null)
+        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null,
+        SqlWritePreparedCommand? rootWriter = null)
     {
         if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId ||
             estimate.Locked || estimate.MoneyFromStages) return null;
         var edits = new List<EstimateEditPreview.Edit>();
         var originals = new Dictionary<(int Id, string Field), decimal>();
+        SqlWriteChange? formula = null;
+        int operationCount = 0;
         foreach (var operation in operations)
+        {
+            operationCount++;
             foreach (var c in operation)
             {
                 token.ThrowIfCancellationRequested();
                 if (c.Expected.Equals(c.Desired)) continue;
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
+                if (c.Target.Field is "formula_qty" or "formula_price")
+                {
+                    if (materials is null || rootWriter?.Adapter is not SqlPurchasePriceKeyCommand number ||
+                        number.FixtureNonce is null || number.HasDisplayedGroup || number.Intent.AtomicGroupId is not null ||
+                        !ReferenceEquals(number.Intent, rootWriter.Intent) || !ReferenceEquals(operation, number.Intent.Changes) ||
+                        number.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+                        c.Target.Field != SqlPositionNumericPolicy.FormulaTarget(number.Field) || operation.Count != 2 ||
+                        !operation.Any(v => v.Target == new SqlWriteTarget(SqlWriteEntity.Position,c.Target.Id,
+                            SqlPositionNumericPolicy.Column(number.Field))) || !UnsignedMaterialOwner(rootWriter, estimate.ContractId)) return null;
+                    formula = c; continue; // use its writer's native scalar, never re-evaluate the formula text
+                }
                 if (c.Target.Field is "work_cost" or "work_sell" or "purchase_price") continue; // not contract work_price
-                if (c.Target.Field is not ("qty" or "price") || c.Expected.Value is not (null or double) ||
-                    c.Desired.Value is not (null or double)) return null;
-                var id = (int)c.Target.Id;
-                // Both the estimate and canonical SQL totals readers decode FLOAT to six places.
-                if (!TryDecode(c.Expected.Value, out var before) || !TryDecode(c.Desired.Value, out var after) ||
-                    !originals.TryAdd((id, c.Target.Field), before)) return null;
-                edits.Add(new(id, c.Target.Field, after.ToString(CultureInfo.InvariantCulture)));
+                if (c.Target.Field is not ("qty" or "price") || NativeMoneyEdit(c, out var before) is not { } edit ||
+                    !originals.TryAdd((edit.PositionId, edit.Field), before)) return null;
+                edits.Add(edit);
             }
-        if (edits.Count is 0 or > 10_000) return null;
+        }
+        if (edits.Count is 0 or > 10_000 || formula is not null && operationCount != 1) return null;
         // Never reconstruct the document from filtered/merged Summary rows. Match each
         // edited native input in the complete estimate before reusing its calculator.
         Dictionary<int, CostMaterialsPosition>? materialInputs = null;
@@ -369,6 +383,7 @@ public static partial class SqlServerCostSummary
             foreach (var p in materials.Positions)
             {
                 token.ThrowIfCancellationRequested();
+                if (formula is not null && p.ParentId == formula.Target.Id) return null;
                 if (p.Id is > 0 and <= int.MaxValue && ids.Contains((int)p.Id) &&
                     (p.ParentId is not null || p.IsAreaSummary || p.Work || !materialInputs.TryAdd((int)p.Id, p))) return null;
             }
@@ -378,8 +393,17 @@ public static partial class SqlServerCostSummary
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
-            if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
-                (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price)) return null;
+            if (formula is not null && row.ParentPositionId == formula.Target.Id) return null;
+            if (materialInputs?.TryGetValue(row.Id, out var item) == true)
+            {
+                if (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price) return null;
+                if (formula?.Target.Id == row.Id)
+                {
+                    if (!MatchesMaterialIdentity(rootWriter!, item) || item.Name != row.Name || item.Unit != row.Unit) return null;
+                    try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), edits[0].Field).Equals(formula.Expected)) return null; }
+                    catch (InvalidDataException) { return null; }
+                }
+            }
             if (originals.Remove((row.Id, "qty"), out var qty) && (row.Qty != qty || !Ordinary(row)) ||
                 originals.Remove((row.Id, "price"), out var price) && (row.Price != price || !Ordinary(row))) return null;
         }
@@ -387,6 +411,12 @@ public static partial class SqlServerCostSummary
 
         static bool Ordinary(EstimateRow row) => !row.IsSub && row.ParentPositionId is null && !row.IsAreaSummary && !row.OutOfKp;
     }
+
+    // Shared by Summary and both Materials projections: use the estimator's six-place native FLOAT,
+    // not the editor text or the formatted unit price, for exact contract money.
+    private static EstimateEditPreview.Edit? NativeMoneyEdit(SqlWriteChange c, out decimal before) =>
+        TryDecode(c.Expected.Value, out before) && TryDecode(c.Desired.Value, out var after)
+            ? new((int)c.Target.Id, c.Target.Field, after.ToString(CultureInfo.InvariantCulture)) : null;
 
     private static bool TryDecode(object? raw, out decimal value)
     {

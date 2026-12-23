@@ -61,8 +61,9 @@ public sealed class ParentTotalsSmrSumReadbackTests
         drift = after.ToArray(); drift[(int)SqlTotalsArticle.SmrPercent] = SqlWriteValue.From(19d);
         Assert.Null(e.ProjectPublication(window,() => f.Capture(drift),basis));
         var other = f.Write(SqlTotalsArticle.PnrAmount,56m);
-        Assert.Null(e.PairWith(other));
-        Assert.Null(other.PairWith(e));
+        Assert.NotNull(e.PairWith(other));
+        Assert.NotNull(other.PairWith(e));
+        Assert.Null(e.PairWith(f.Write(a,56m))); // no same-field predecessor
         Assert.False(f.Window(notice,f.Event(other,11)).Window!.ProvesCellWrites(e.Published,[receipt,other.Result.Receipt!],
             articles:[a, SqlTotalsArticle.PnrAmount]));
         foreach (var mode in new[] { "percent", "systems", "pos" })

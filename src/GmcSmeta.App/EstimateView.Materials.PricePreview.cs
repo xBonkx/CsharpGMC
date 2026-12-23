@@ -379,7 +379,10 @@ public partial class EstimateView
         foreach (var id in ids)
             if (!_materialsById.TryGetValue(id, out var source) || !sources.TryAdd(id, source) ||
                 !row.IsGroup && !ReferenceEquals(row.Source, source)) return null;
-        return ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row]).GetValueOrDefault(row);
+        var result = ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row]).GetValueOrDefault(row);
+        if (!row.IsGroup && !row.IsSub && !row.HasChildren && result?.PreparedMoneyBatch is { } batch &&
+            field is "qty" or "price") batch.NativeWriter = prepared;
+        return result;
     }
 
     private SqlServerCostSummary.MaterialPlanLeaf? _materialsPlanLeaf;
@@ -467,8 +470,7 @@ public partial class EstimateView
     private bool MaterialsRootPricePaintCurrent(ScopedCellInput prior)
     {
         if (_materialsSalePreviews.Count != 1 || prior.Command.Adapter is not SqlPurchasePriceKeyCommand number ||
-            SqlPositionNumericPolicy.Column(number.Field) != prior.Field || !prior.Command.Intent.Expectations.Any(e =>
-                e.Target == new SqlWriteTarget(SqlWriteEntity.Contract,_contractId,"locked") && e.Expected.Value is false)) return false;
+            SqlPositionNumericPolicy.Column(number.Field) != prior.Field || !SqlServerCostSummary.UnsignedMaterialOwner(prior.Command, _contractId)) return false;
         var scalar = prior.Field == "price" ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
         var (display, paint) = _materialsSalePreviews.Single();
         return display.Scalar == scalar && !display.Row.HasChildren && paint.Batch?.Scalar == scalar &&

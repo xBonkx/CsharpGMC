@@ -369,7 +369,6 @@ public static partial class EstimateReader
         foreach (var p in positions)
         {
             token.ThrowIfCancellationRequested();
-            if (workCodes) p.Basis = AreaCellPresentation.WorkCode(p.Basis, p.ExtraJson);
             var key = (p.SystemId, p.ParentId);
             if (!siblings.TryGetValue(key, out var list))
                 siblings.Add(key, list = new List<PositionRow>());
@@ -455,7 +454,7 @@ public static partial class EstimateReader
             {
                 token.ThrowIfCancellationRequested();
                 var rowNum = numManual ? p.Num : p.OutOfKp ? "" : (num++).ToString();
-                var row = MakeRow(p, level, roundRows, sort++, rowNum);
+                var row = MakeRow(p, level, roundRows, sort++, rowNum, workCodes);
                 rows.Add(row);
                 inOrder.Add(row);
                 hasRootPurchase |= row.PurchasePrice.HasValue;
@@ -463,7 +462,7 @@ public static partial class EstimateReader
                 foreach (var s in children)
                 {
                     token.ThrowIfCancellationRequested();
-                    var child = MakeRow(s, level + 1, roundRows, sort++, numManual ? s.Num : "");
+                    var child = MakeRow(s, level + 1, roundRows, sort++, numManual ? s.Num : "", workCodes);
                     rows.Add(child);
                     inOrder.Add(child);
                 }
@@ -522,16 +521,20 @@ public static partial class EstimateReader
         };
     }
 
-    private static EstimateRow MakeRow(PositionRow p, int level, bool roundRows, int sortKey, string num)
+    private static EstimateRow MakeRow(PositionRow p, int level, bool roundRows, int sortKey, string num, bool workCodes = false)
     {
         // Показ всегда до копеек (как колонка «Сумма» в Python); итоги считает Totals — там точная сумма.
         var amount = Money.Round2(p.Qty * p.Price);
+        var basis = p.Basis;
+        bool summary;
+        if (workCodes) basis = AreaCellPresentation.ReadWorkCode(basis, p.ExtraJson, true, out summary);
+        else summary = Area.IsSummary(p.ExtraJson);
         return new EstimateRow(RowKind.Position, level, sortKey, p.Id, p.ParentId is not null,
             num, p.Name, p.Unit, p.Qty, p.Price, amount, p.PurchasePrice, p.OutOfKp, p.Note)
         {
             SystemId = p.SystemId, ParentPositionId = p.ParentId, WorkPrice = p.WorkPrice,
-            AreaManual = p.AreaManual, IsAreaSummary = Area.IsSummary(p.ExtraJson),
-            Basis = p.Basis, Formulas = p.Formulas, CostColor = p.CostColor
+            AreaManual = p.AreaManual, IsAreaSummary = summary,
+            Basis = basis, Formulas = p.Formulas, CostColor = p.CostColor
         };
     }
 

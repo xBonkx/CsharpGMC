@@ -70,7 +70,8 @@ public sealed class OwnTotalsExpensePairReadbackTests
         Assert.Null(first.PairWith(second with { Before = Capture(before) })); // equal but independently published native owner
         Assert.Null(first.PairWith(second with { Data = Full(before) }));
         Assert.Null(first.PairWith(Write(left, 7m)));
-        Assert.Null(first.PairWith(Write(SqlTotalsArticle.SmrAmount, 10m)));
+        var mixed = Assert.IsType<SqlServerCostTotals.OwnExpense>(first.PairWith(Write(SqlTotalsArticle.SmrAmount, 10m)));
+        Assert.Null(mixed.Project(field, Capture(before))); // no native SMR postimage
         Assert.Null(pair.PairWith(second));
         var after = (SqlWriteValue[])before.Clone();
         after[(int)left] = first.Command.Intent.Changes[0].Desired;

@@ -721,7 +721,7 @@ public partial class EstimateView
 
     private static SummaryRec ToRec(CostSummaryRow r) => new()
     {
-        Ids = new List<long> { r.Id },
+        Ids = { r.Id },
         SystemId = r.SystemId,
         Name = r.Name,
         Unit = r.Unit,

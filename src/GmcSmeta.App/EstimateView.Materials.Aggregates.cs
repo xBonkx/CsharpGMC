@@ -208,7 +208,9 @@ public partial class EstimateView
                         price.Before.Values.Single() is { } original && price.After.TryGetValue(original.Id,out var next) &&
                         SqlServerCostSummary.MatchesRootPriceSnapshot(writer,original,next))
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer);
-                    else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token);
+                    else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token,
+                        rootWriter: batches is [{ NativeWriter: { } single }] && single.Intent.ClientSessionId == _scopedSession &&
+                            single.Intent.ProtocolEpoch == cursor!.ProtocolEpoch ? single : null);
                 }
                 return (aggregate, total);
             }, request.Token);

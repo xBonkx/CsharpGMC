@@ -22,6 +22,23 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void CrossTabPricesKeepBothReceiptsAndInvalidateHiddenSaleProjectionOnRefusal()
+    {
+        var cells = Source("EstimateView.ScopedCells.cs");
+        AssertOrdered(cells, "var latest = _scopedCellReadbacks.Values.ToArray();",
+            "if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);",
+            "if (burst.CostTabOwner is not null");
+        AssertOrdered(cells, "burst.HasCrossTabSale |= afterMaterialPurchase;",
+            "TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input);",
+            "else accepted.PricePreview = beginPreview();",
+            "private void InvalidateScopedBurstMoney", "(burst.CostTabOwner is null || burst.HasCrossTabSale)",
+            "(_visibleEstimateMode == \"estimate\" || burst.HasCrossTabSale)", "InvalidateCellMoneyPreview();",
+            "if (unknown)", "InvalidateScopedBurstMoney(burst);", "await queue.SealScopedAndDrainAsync();",
+            "SqlWriteExecutor.ReconcileOwnedSchema32(", "RecordScopedFinancialHistory(item.Command, confirmed",
+            "if (_serverConflict) InvalidateScopedBurstMoney(burst);");
+    }
+
+    [Fact]
     public void SummaryParallelScalarsShareFifoOnlyForIndependentPublishedRootRows()
     {
         var summary = Source("EstimateView.CostSummary.cs");
@@ -519,7 +536,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce",
             "burst.Connection == _sqlConnectionString",
             "Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0)",
-            "? ScopedCellBurstCurrent(burst) && !row.IsGroup && IsScopedBurstField(field)",
+            "? (ScopedCellBurstCurrent(burst) || PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not null)",
+            "!row.IsGroup && IsScopedBurstField(field)",
             "!burst.Pending.Contains((row.Id, field))");
         var accept = scopedCells[scopedCells.IndexOf("private bool AcceptScopedCellBurst(", StringComparison.Ordinal)..
             scopedCells.IndexOf("private async Task CollectScopedCellReceiptsAsync(", StringComparison.Ordinal)];

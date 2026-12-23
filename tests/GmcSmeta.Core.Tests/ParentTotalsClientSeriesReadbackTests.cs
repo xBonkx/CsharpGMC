@@ -13,10 +13,12 @@ public sealed class ParentTotalsClientSeriesReadbackTests
     [InlineData(3, true)]
     [InlineData(7, false)]
     [InlineData(7, true)]
+    [InlineData(8, false)]
+    [InlineData(8, true)]
     public void RebuildsParentClientHeaderFromOneProvenRowAndNeverReplacesPositionOriginals(int count, bool vatTop)
     {
         SqlTotalsArticle[] order = [SqlTotalsArticle.PnrAmount,SqlTotalsArticle.OtherCost,SqlTotalsArticle.TransportAmount,
-            SqlTotalsArticle.ReserveCost,SqlTotalsArticle.PnrCost,SqlTotalsArticle.TransportCost,SqlTotalsArticle.ConsumablesCost];
+            SqlTotalsArticle.ReserveCost,SqlTotalsArticle.PnrCost,SqlTotalsArticle.TransportCost,SqlTotalsArticle.ConsumablesCost,SqlTotalsArticle.SmrAmount];
         if (vatTop) (order[0],order[2]) = (order[2],order[0]);
         var articles = order[..count];
         if (vatTop && count == 2) articles[1] = SqlTotalsArticle.PnrAmount;
@@ -52,8 +54,11 @@ public sealed class ParentTotalsClientSeriesReadbackTests
         Assert.Same(parent.Rows,projected.Rows);
         Assert.Same(parent.PositionsInOrder,projected.PositionsInOrder);
         Assert.Same(parent.NativeSectionOrders,projected.NativeSectionOrders);
-        Assert.Same(parent.Statistics,projected.Statistics);
-        Assert.Equal(parent with { Totals = expected.Document },projected);
+        if (count < 8) Assert.Same(parent.Statistics,projected.Statistics);
+        Assert.Equal(parent with { Totals = expected.Document, Statistics = parent.Statistics with { Smr = expected.Document.Smr } },projected);
+        Assert.Equal(expected.Grid.ArticleSubtotals(),result.Totals.ArticleSubtotals());
+        foreach (var w in steps) Assert.Equal(w.Command.Intent.Changes[0].Desired,
+            Assert.Single(w.Command.CreateInverse(f.Session,w.Result,Guid.NewGuid()).Intent.Changes).Expected);
         Assert.True(parent.SourceCheck.Matches);
         Assert.Equal(EstimateSourceCheck.Compare(null,parent.DeclaredTotal,expected.Document),projected.SourceCheck);
         Assert.False(projected.SourceCheck.Matches);

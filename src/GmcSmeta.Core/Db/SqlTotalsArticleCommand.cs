@@ -32,12 +32,12 @@ internal static class SqlTotalsArticlePolicy
         return article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent;
     }
 
-    // Distinct direct expenses and PNR/transport share the common window.
-    // Only the singleton sum-mode SMR route proves its additional operands.
+    // The sum-mode SMR is a direct sale like PNR/transport; its native
+    // mode and full header are checked by OwnExpense. Percent stays single.
     internal static bool IsOwnReadbackArticle(SqlTotalsArticle a, int receiptCount = 1) => a is
         SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
-        SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount ||
-        a == SqlTotalsArticle.SmrAmount && receiptCount == 1 ||
+        SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount or
+        SqlTotalsArticle.SmrAmount ||
         a == SqlTotalsArticle.SmrPercent && receiptCount == 1;
 
     internal static string? RequiredMode(SqlTotalsArticle article) => article switch

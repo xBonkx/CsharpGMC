@@ -361,6 +361,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool AllowsIndependentEstimateNumber(SqlPurchasePriceKeyCommand next) =>
         TryGetInteractiveEstimatePurchase(out _) && HasIndependentEstimateIntent(next);
 
+    // A literal procurement-only change cannot change the КП selling amount.
+    // Reuse the native dependency/target proof used by the group → independent КП cell route.
+    internal bool AllowsEstimateSaleAfterMaterialPurchase(SqlPurchasePriceKeyCommand next) =>
+        IsDirectMaterialsPurchasePrice && IsIndependentLiteralPrice && originals.Length == 1 &&
+        Intent.AtomicGroupId is null && next.Field == SqlPositionNumericField.SalePrice && HasIndependentEstimateIntent(next);
+
     private bool HasIndependentEstimateIntent(SqlPurchasePriceKeyCommand next, bool bulk = false)
     {
         if (next.FixtureNonce != FixtureNonce || Intent.ProtocolEpoch != next.Intent.ProtocolEpoch ||

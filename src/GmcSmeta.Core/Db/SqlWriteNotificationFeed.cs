@@ -92,10 +92,10 @@ public sealed record SqlWriteFeedPage
             {
                 var a = articles[i]; var r = receipts[i];
                 var repeatedPnr = i > 0 && distinct.Count == 1 && a == SqlTotalsArticle.PnrAmount && articles[i-1] == a &&
-                    Notifications[i].CommitVersion > Notifications[i-1].CommitVersion &&
                     receipts[i-1].Changes is [var earlier] && r.Changes is [var following] &&
                     earlier.Target == following.Target && earlier.After.Equals(following.Before);
-                if (!SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, receipts.Count) || !distinct.Add(a) && !repeatedPnr ||
+                if (i > 0 && Notifications[i].CommitVersion <= Notifications[i-1].CommitVersion ||
+                    !SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, receipts.Count) || !distinct.Add(a) && !repeatedPnr ||
                     r.Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } target }] ||
                     target.Field != SqlTotalsArticlePolicy.Column(a) || (contract ??= target.Id) != target.Id ||
                     r.ClientSessionId != receipts[0].ClientSessionId || Notifications[i].OperationId != r.OperationId)

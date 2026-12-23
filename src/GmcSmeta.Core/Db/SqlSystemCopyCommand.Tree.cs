@@ -57,20 +57,21 @@ internal sealed partial class SqlSystemCopyCommand
         if (SourceDigest(conn, tx, token) != original.NativeDigest) throw Changed();
     }
 
+    // Used by both the authoritative writer and its display-only inverse.
+    internal static IReadOnlyList<Entry> OrderWithCopy(IReadOnlyList<Entry> original, IReadOnlyList<Entry> added)
+    {
+        if (added.Count == 0) return original;
+        var start = added[0].Order;
+        return [..original.Take(start), ..added, ..original.Skip(start).Select(e => e with { Order = e.Order + added.Count })];
+    }
+
     private void RequireDestinationState(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap? created,
         CancellationToken token)
     {
         var added = created is null ? [] : MappedSections(created);
         if (original.Destination is not { } target)
         {
-            IReadOnlyList<Entry> expected = original.Order;
-            if (added.Length != 0)
-            {
-                var start = added[0].Order;
-                expected = original.Order.Take(start).Concat(added).Concat(original.Order.Skip(start)
-                    .Select(e => e with { Order = e.Order + added.Length })).ToArray();
-            }
-            RequireOrder(conn, tx, original.Owner.ContractId, expected, token);
+            RequireOrder(conn, tx, original.Owner.ContractId, OrderWithCopy(original.Order,added), token);
             return;
         }
         var snapshotOwner = tx.IsolationLevel == IsolationLevel.Snapshot

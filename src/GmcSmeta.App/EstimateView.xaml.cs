@@ -716,6 +716,7 @@ public partial class EstimateView : UserControl
     private sealed record AcceptedCellTab(ScopedCellBurst Burst, string Mode, DataGrid Grid, object? Rows, object? Row)
     {
         internal bool Navigated { get; set; }
+        internal string? PreviousMode { get; init; }
     }
     private AcceptedCellTab? _acceptedCellTab;
     private bool RetainingAcceptedCellTab { get; set; }
@@ -724,9 +725,10 @@ public partial class EstimateView : UserControl
     {
         var grid = _visibleEstimateMode switch
         { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };
-        if (grid is not null)
-            _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource, grid.CurrentCell.Item)
-                { Navigated = _acceptedCellTab is { Navigated: true } previous && ReferenceEquals(previous.Burst, burst) };
+        if (grid is null) return;
+        var previous = _acceptedCellTab is { Navigated: true } old && ReferenceEquals(old.Burst,burst) ? old : null;
+        _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource, grid.CurrentCell.Item)
+            { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode };
     }
 
     private AcceptedCellTab? NavigableCellTab => _acceptedCellTab is { Burst: var burst } tab &&
@@ -744,12 +746,17 @@ public partial class EstimateView : UserControl
         var tab = _acceptedCellTab;
         _acceptedCellTab = null;
         if (tab is not { Navigated: true }) return;
-        switch (tab.Mode)
+        Clear(tab.Mode);
+        if (tab.PreviousMode is { } previous) Clear(previous);
+        void Clear(string mode)
         {
-            case "estimate": ClearScopedEstimatePricePreviews(); break;
-            case "materials": ClearMaterialsSalePreviews(); ClearCostTabIdentityPreviewForTab(true); break;
-            case "summary": ClearSummarySalePreview(_summarySalePreviewOwner); ClearCostTabIdentityPreviewForTab(false); break;
-            // Totals keeps its typed receipt/expense witness for its own guarded publication.
+            switch (mode)
+            {
+                case "estimate": ClearScopedEstimatePricePreviews(); break;
+                case "materials": ClearMaterialsSalePreviews(); ClearCostTabIdentityPreviewForTab(true); break;
+                case "summary": ClearSummarySalePreview(_summarySalePreviewOwner); ClearCostTabIdentityPreviewForTab(false); break;
+                // Totals keeps its typed receipt/expense witness for its own guarded publication.
+            }
         }
     }
 

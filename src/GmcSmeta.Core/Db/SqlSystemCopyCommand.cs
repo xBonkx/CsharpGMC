@@ -45,16 +45,22 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
 
     internal bool RemovesCopyWithId(long id) => inverse?.Map.TargetId == id;
 
-    // DisplayOnly: hide exactly the destination rows identified by this checked inverse.
-    internal int? DisplayedRemoval(EstimateDocument snapshot)
+    internal sealed record Removal(EstimateDocument Snapshot, int Root, IReadOnlySet<int> Sections);
+
+    // Display only the native destinations from our checked inverse. No provisional IDs.
+    internal Removal? DisplayedRemoval(EstimateDocument snapshot)
     {
-        if (OtherContract is not null || inverse is not { Map: var map } || map.TargetId is <= 0 or > int.MaxValue ||
-            !SupportsLeafPreview(snapshot, map.TargetId)) return null;
+        if (OtherContract is not null || inverse is not { Map: var map } ||
+            snapshot.ContractId != original.Owner.ContractId || !SupportsPlainSystem(snapshot, map.TargetId)) return null;
         try
         {
             var shown = CaptureDisplayed(snapshot, map.TargetId);
-            return shown.Order.SequenceEqual(CopiedOrder(original.Order, original.Source, map.TargetId)) &&
-                shown.Positions.SequenceEqual(RemapPositions(original.Positions, map)) ? (int)map.TargetId : null;
+            var added = MappedSections(map);
+            if (!shown.Order.SequenceEqual(OrderWithCopy(original.Order,added)) ||
+                !shown.Positions.SequenceEqual(RemapPositions(original.Positions,map))) return null;
+            var ids = added.Select(e => checked((int)e.Id)).ToHashSet();
+            return snapshot.Rows.Any(r => ids.Contains(r.SystemId) && r.IsAreaSummary)
+                ? null : new(snapshot,(int)map.TargetId,ids);
         }
         catch (SqlWriteDependencyException) { return null; }
     }
@@ -78,9 +84,9 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
 
     internal sealed record CopyMoney(EstimateDocument Money, int? Parent, decimal? ParentAmount, decimal RootAmount);
 
-    // Preview only the exact copied branch (or the proved inverse leaf). A systems-mode
+    // Preview the exact copied branch or its receipt-bound inverse. A systems-mode
     // rate is not present in the displayed roots; leave that total to authoritative readback.
-    internal static CopyMoney? PreviewCopyMoney(EstimateDocument source, int system, bool remove, DisplayedShape? shown=null)
+    internal static CopyMoney? PreviewCopyMoney(EstimateDocument source, int system, bool remove, DisplayedShape? shown=null, Removal? removal=null)
     {
         if (source.RoundRows is not bool round || source.Locked || source.MoneyFromStages ||
             source.Totals.Id != source.ContractId || source.Totals.Kind != "kp" ||
@@ -88,7 +94,8 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
             source.NativePositionOrders is not { } native || native.Count != source.Positions ||
             source.Totals.Positions != source.Positions ||
             source.NativeSectionOrders is not { } sections || sections.Count != source.Systems ||
-            system <= 0 || !(remove ? SupportsLeafPreview(source,system) : SupportsPlainSystem(source,system))) return null;
+            system <= 0 || !SupportsPlainSystem(source,system) || remove && (removal is null
+                ? !SupportsLeafPreview(source,system) : removal.Root!=system || !ReferenceEquals(removal.Snapshot,source))) return null;
         var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
         var headers = source.Rows.Where(r => r.IsSystem).ToArray();
         if (positions.Length != native.Count || !positions.SequenceEqual(source.PositionsInOrder) ||
@@ -112,7 +119,10 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
             int systemDelta=-1;
             IReadOnlyList<EstimateRow> after;
             if (remove)
-                after = source.Rows.Where(r => r.SystemId != system).ToArray();
+            {
+                after = source.Rows.Where(r => !(removal?.Sections.Contains(r.SystemId) ?? (r.SystemId == system))).ToArray();
+                systemDelta = -(removal?.Sections.Count ?? 1);
+            }
             else
             {
                 var shape=shown??CaptureDisplayed(source,system);
@@ -569,14 +579,7 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
     internal static void BindPositionShape(SqlCommand cmd, IReadOnlyList<Position> positions) =>
         cmd.Parameters.Add("@positionShape", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(positions);
 
-    internal static Entry[] CopiedOrder(IReadOnlyList<Entry> basis, long source, long copy)
-    {
-        var byId = basis.ToDictionary(e => e.Id);
-        var parent = byId[source].ParentId;
-        return SystemCopySource.InsertCopyOrder(basis.Select(e => new SystemCopySource.Section(e.Id, e.ParentId)).ToArray(),
-                source, copy, [], subsection: parent is not null)
-            .Select((id, rank) => id == copy ? new Entry(id, parent, rank) : byId[id] with { Order = rank }).ToArray();
-    }
+
 
     internal static void RequireOriginalOrder(IReadOnlyList<Entry> basis, long source, bool stage = false)
     {

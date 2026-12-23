@@ -73,7 +73,7 @@ public sealed class SqlScopedSystemCopyTests
         Assert.Equal(new[]
         {
             original[0], new Entry(9, null, 1), original[1] with { Order = 2 }, original[2] with { Order = 3 }
-        }, SqlSystemCopyCommand.CopiedOrder(original, 1, 9));
+        }, SqlSystemCopyCommand.OrderWithCopy(original,[new Entry(9,null,1)]));
         SqlSystemCopyCommand.RequireOriginalOrder(original, 6);
         Assert.Throws<SqlWriteDependencyException>(() =>
             SqlSystemCopyCommand.RequireOriginalOrder([original[0], original[1] with { Order = 10 }], 1));
@@ -87,7 +87,7 @@ public sealed class SqlScopedSystemCopyTests
         Assert.Equal(new[]
         {
             shown[0], shown[1], new Entry(9, 1, 2), shown[2] with { Order = 3 }, shown[3] with { Order = 4 }
-        }, SqlSystemCopyCommand.CopiedOrder(shown, 6, 9));
+        }, SqlSystemCopyCommand.OrderWithCopy(shown,[new Entry(9,1,2)]));
         SqlSystemCopyCommand.RequireOriginalOrder(shown, 1);
         Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RequireOriginalOrder(
             [shown[0], shown[1], shown[2] with { ParentId = 6 }, shown[3]], 6));

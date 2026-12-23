@@ -56,9 +56,9 @@ internal static class SqlMaterialsSnapshotRead
         }
 
         // Stable fallback, including SQL NULL first and the original source order on exact ties.
-        internal List<CostMaterialsPosition> Finish() => _ordered ? _rows :
+        internal IEnumerable<CostMaterialsPosition> InOrder() => _ordered ? _rows :
             Enumerable.Range(0, _rows.Count).OrderBy(i => _orders[i]).ThenBy(i => _rows[i].Id)
-                .Select(i => _rows[i]).ToList();
+                .Select(i => _rows[i]);
     }
 
     // Строка документа: транспорт и блокировка таблицы, затем предикаты владельца наценки —
@@ -215,14 +215,18 @@ internal static class SqlMaterialsSnapshotRead
             // The first two position sort keys are exactly the section order above. Empty
             // sections stay in the display metadata; no foreign system enters the bands.
             List<CostMaterialsPosition> ordered;
-            if (bands.Count == 1) ordered = bands.Values.First().Finish();
+            if (bands.Count == 1)
+            {
+                var band = bands.Values.First().InOrder();
+                ordered = band as List<CostMaterialsPosition> ?? band.ToList();
+            }
             else
             {
                 ordered = new(positionCount);
                 foreach (var section in sections)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (bands.TryGetValue(section.Id, out var band)) ordered.AddRange(band.Finish());
+                    if (bands.TryGetValue(section.Id, out var band)) ordered.AddRange(band.InOrder());
                 }
             }
             token.ThrowIfCancellationRequested();

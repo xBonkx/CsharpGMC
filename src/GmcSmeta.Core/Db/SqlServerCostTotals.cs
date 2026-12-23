@@ -46,16 +46,15 @@ public sealed record CostTotalsData(
             ? line with { Cost = CostArticleProjection.DisplayCost(value) } : line).ToArray()
     };
 
-    internal CostTotalsData WithClientLine(string key, decimal? value, (string Key, decimal Value)? second = null) => this with
+    internal CostTotalsData WithClientLines(Func<string, decimal?> changedSale) => this with
     {
-        Lines = Lines.Select(line => line.Key == key ? line with { Sell = value ?? 0m }
-            : second is { } next && line.Key == next.Key ? line with { Sell = next.Value } : line).ToArray()
+        Lines = Lines.Select(line => changedSale(line.Key) is decimal sale ? line with { Sell = sale } : line).ToArray()
     };
 
     public CostTotalsData PreviewLine(string key, string column, decimal? value)
     {
         if (column == "cost") return WithExpense(key, value);
-        var next = WithClientLine(key, value);
+        var next = WithClientLines(k => k == key ? value ?? 0m : null);
         var net = next.ArticleSubtotals().Sell;
         var vat = VatTop ? Money.Round2(net * VatRate / 100m) : 0m;
         var gross = VatTop ? Money.Round2(net + vat) : net;
@@ -160,8 +159,8 @@ public static class SqlServerCostTotals
             Command.FixtureNonce == next.Command.FixtureNonce && Command.Intent.ProtocolEpoch == next.Command.Intent.ProtocolEpoch;
 
         // Both views must start at the same complete floor with the same FIFO.
-        // These scalars never change a position. Any client money, including the
-        // singleton sum-mode SMR, needs the exact verified native header.
+        // These scalars never change a position. Any client money, including direct
+        // sum-mode SMR, needs the exact verified native header.
         internal bool CanRetainParent(EstimateDocument parent, SqlWriteFeedCursor floor, string nonce,
             IReadOnlyList<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> submitted)
         {
@@ -296,8 +295,7 @@ public static class SqlServerCostTotals
                 pnrChanged && fresh.Value(SqlTotalsArticle.PnrAmount).Value is not (null or double)) return null;
 
             // Both the stored scalar and the client subtotal have an exact native
-            // witness. A singleton editable sum is the only allowed SMR change:
-            // neither system allocation nor positional work participates in it.
+            // witness. Direct SMR affects neither allocations nor position prices.
             decimal NativeBefore(SqlTotalsArticle a) => Before.Value(a).Value is double d ? Money.FromDouble(d) : 0m;
             if (document is not { Kind: "kp" } basis || basis.Id != Before.ContractId ||
                 Before.Form.Value is not string form || basis.Form != form || basis.DiscountPercent != Data.DiscountPercent ||
@@ -316,15 +314,18 @@ public static class SqlServerCostTotals
                 basis.Smr != Money.Round2(basis.Materials * NativeBefore(SqlTotalsArticle.SmrPercent) / 100m))) return null;
             var clientBasis = smrChanged ? basis with { Smr = Native(SqlTotalsArticle.SmrAmount) ?? 0m } :
                 percentChanged ? basis with { Smr = Money.Round2(basis.Materials * (Native(SqlTotalsArticle.SmrPercent) ?? 0m) / 100m) } : basis;
-            document = GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
+            var header = document = GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
                 transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
                 pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);
-            // Both native inputs must enter the SAME calculation. Never accumulate
-            // VAT/discount from a partial client postimage between two receipts.
-            var lines = smrChanged || percentChanged ? projected.WithClientLine("smr", document.Smr) :
-                transportChanged ? projected.WithClientLine("trans", document.Transport,
-                pnrChanged ? ("pnr", document.Pnr) : null) : projected.WithClientLine("pnr", document.Pnr);
-            return lines with { Vat = DisplayVat(document, Data.VatTop), Total = document.Total };
+            // All verified native sales enter the same VAT/discount calculation.
+            var lines = projected.WithClientLines(k => k switch
+            {
+                "smr" when smrChanged || percentChanged => header.Smr,
+                "trans" when transportChanged => header.Transport,
+                "pnr" when pnrChanged => header.Pnr,
+                _ => null
+            });
+            return lines with { Vat = DisplayVat(header, Data.VatTop), Total = header.Total };
         }
     }
 

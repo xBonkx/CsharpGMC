@@ -328,18 +328,8 @@ public partial class EstimateView
             {
                 token.ThrowIfCancellationRequested();
                 var key = GmcSmeta.Core.Domain.MaterialsMerge.IdentityKey(r.Name, r.Unit);
-                if (!map.TryGetValue(key, out var m))
-                {
-                    m = new SummaryRec
-                    {
-                        SystemId = r.SystemId, Name = r.Name, Unit = r.Unit, Qty = 0m,
-                        UCost = r.UCost, UPrice = r.UPrice, UWcost = r.UWcost, UWsell = r.UWsell,
-                        Work = r.Work,
-                    };
-                    map[key] = m;
-                    merged.Add(m);
-                }
-                MergeInto(m, r);
+                if (map.TryGetValue(key, out var m)) MergeInto(m, r);
+                else merged.Add(map[key] = ToRec(r));
             }
             var list = SortRecs(merged, input.Sort);
             foreach (var item in list)

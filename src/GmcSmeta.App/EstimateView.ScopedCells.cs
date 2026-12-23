@@ -110,6 +110,7 @@ public partial class EstimateView
         internal int Bytes { get; set; }
         internal bool Running { get; set; }
         internal bool CanProjectEstimateMoney { get; set; } = true;
+        internal bool HasCrossTabSale { get; set; }
     }
 
     private ScopedCellBurst? _scopedCellBurst;
@@ -266,10 +267,33 @@ public partial class EstimateView
         _publishedEstimateRevision == _serverRevision &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
 
+    // Only the accepted, still-owned Materials → КП pair; a click on a cached tab alone is not write admission.
+    private SqlPurchasePriceKeyCommand? PendingMaterialPurchaseForEstimatePrice(ScopedCellBurst burst, EditableEstimateRow row, string? field)
+    {
+        if (field != "price" || !OrdinaryEstimateMoneyOwner || _visibleEstimateMode != "estimate" || !EstimateTablePanel.IsVisible ||
+            _refreshing || _reloadCancellation is not null || _estimateProjectionPublishing || !PreparedGroupMoneyReady ||
+            _publishedEstimateRevision != _serverRevision || !burst.CanProjectEstimateMoney || burst.CostTabOwner is null ||
+            NavigableCellTab is not { Navigated: true, Mode: "materials", Row: MaterialsRow source } tab ||
+            !ReferenceEquals(tab.Burst, burst) || !ReferenceEquals(tab.Grid, MaterialsGrid) || !ReferenceEquals(tab.Rows, tab.Grid.ItemsSource) ||
+            _materialsRevision != _serverRevision || _scopedMaterialsCursor?.IsCompletedContinuationOf(burst.Cursor) != true ||
+            burst.Accepted is not [var prior] || prior.Id != source.PositionId || prior.Id == row.Id || prior.PricePreview is null ||
+            prior.Command.Adapter is not SqlPurchasePriceKeyCommand { IsDirectMaterialsPurchasePrice: true, IsIndependentLiteralPrice: true } purchase ||
+            source.IsSub || source.IsGroup || source.HasChildren || source.HasFact ||
+            source.Source is not { ParentId: null, NativeProcurementId: null, Fact: null } from ||
+            !_materialsById.TryGetValue(source.PositionId, out var shown) || !ReferenceEquals(from, shown) ||
+            !_materialsById.TryGetValue(row.Id, out var to) || to is not { ParentId: null, NativeProcurementId: null, Fact: null, Work: false, IsAreaSummary: false } ||
+            row.IsVirtual || row.IsSub || row.IsSystem || row.IsGroup || row.IsAreaSummary || row.OutOfKp ||
+            !RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) || !ReferenceEquals(displayed,row) ||
+            !HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) ||
+            _scopedCells is not { } cells || !CanProjectIndependentLeaf(row.Source, field, cells)) return null;
+        return purchase;
+    }
+
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
         (!_inlineStagesOn || field is ("note" or "basis") && ScopedInlineNoteReady) &&
         (_scopedCellBurst is { } burst
-            ? ScopedCellBurstCurrent(burst) && !row.IsGroup && IsScopedBurstField(field) &&
+            ? (ScopedCellBurstCurrent(burst) || PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not null) &&
+                !row.IsGroup && IsScopedBurstField(field) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 field is not null && !burst.Pending.Contains((row.Id, field)) &&
                 !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlEstimateIdentityCommand)
@@ -291,8 +315,12 @@ public partial class EstimateView
             return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
             _inlineStagesOn ? _inlineStagesData : null);
+        var afterPurchase = burst.CostTabOwner is not null;
+        if (afterPurchase && (PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not { } purchase ||
+            prepared.Adapter is not SqlPurchasePriceKeyCommand sale || !purchase.AllowsEstimateSaleAfterMaterialPurchase(sale)))
+            return false;
         return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, prepared,
-            () => BeginScopedPricePreview(row, field, input), estimateRow: row);
+            () => BeginScopedPricePreview(row, field, input), estimateRow: row, afterMaterialPurchase: afterPurchase);
     }
 
     private bool HasIndependentPairNumberSource(ScopedCellBurst burst, EstimatePurchasePair pair,
@@ -426,7 +454,7 @@ public partial class EstimateView
 
     private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,
         SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null,
-        EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null)
+        EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false)
     {
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
@@ -488,6 +516,7 @@ public partial class EstimateView
         if (composed is not null) burst.PurchasePair = composed;
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
+        burst.HasCrossTabSale |= afterMaterialPurchase;
         burst.Accepted.Add(accepted);
         CaptureAcceptedCellTab(burst);
         burst.FinishCostRow = finishIdleRow;
@@ -508,9 +537,9 @@ public partial class EstimateView
         }
         try
         {
-            if (burst.CostTabOwner is null && EstimateEditPreview.AffectsMoney(field))
+            if ((burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
             {
-                burst.CanProjectEstimateMoney &= ScopedCellBurstCurrent(burst) && OrdinaryEstimateMoneyOwner &&
+                burst.CanProjectEstimateMoney &= (ScopedCellBurstCurrent(burst) || afterMaterialPurchase) && OrdinaryEstimateMoneyOwner &&
                     (groupPrice && pair!.Projection is not null || estimateRow is
                         { IsGroup: false, IsVirtual: false, IsSub: false, IsAreaSummary: false, OutOfKp: false } &&
                      prepared.Adapter is SqlPurchasePriceKeyCommand && field is ("qty" or "price" or "work_price"));
@@ -545,8 +574,8 @@ public partial class EstimateView
     {
         InvalidateMaterialsComponentBurstMoney(burst);
         if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedGroupPricePreview?.Invoke();
-        if (burst.CostTabOwner is null && ReferenceEquals(burst.Document, _estimate) && !_detached &&
-            _visibleEstimateMode == "estimate" && _cellMoneyPreviewActive && !_cellMoneyUnknown)
+        if ((burst.CostTabOwner is null || burst.HasCrossTabSale) && ReferenceEquals(burst.Document, _estimate) && !_detached &&
+            (_visibleEstimateMode == "estimate" || burst.HasCrossTabSale) && _cellMoneyPreviewActive && !_cellMoneyUnknown)
             InvalidateCellMoneyPreview();
     }
 

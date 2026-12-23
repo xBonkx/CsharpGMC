@@ -103,6 +103,34 @@ public sealed class AreaCellPresentationTests
         Assert.Equal(0.758m, AreaCellPresentation.SummaryQuantity(rows));
     }
 
+    [Theory]
+    [InlineData(null, null, "", false)]
+    [InlineData("  ", "  ", "  ", false)]
+    [InlineData("  ", "  {}  ", "", false)]
+    [InlineData("", "[null]", "", false)]
+    [InlineData("", "{bad}", "", false)]
+    [InlineData("native", "{\"B\":\"ignored\",\"m2\":false}", "native", true)]
+    [InlineData("", "{\"B\": { \"a\":1 },\"m2\":null}", "{ \"a\":1 }", false)]
+    [InlineData("", "{\"B\":false,\"m2\":[]}", "False", true)]
+    [InlineData("", "{\"\\u0042\":\"import\",\"\\u006d2\":0}", "import", true)]
+    public void OpeningSharesR4MetadataWithoutChangingEitherProjection(string? basis, string? json,
+        string expectedBasis, bool expectedSummary)
+    {
+        Assert.Equal(expectedBasis, AreaCellPresentation.ReadWorkCode(basis!, json, true, out var summary));
+        Assert.Equal(expectedSummary, summary);
+        Assert.Equal(expectedBasis, AreaCellPresentation.WorkCode(basis!, json));
+        Assert.Equal(expectedSummary, Area.IsSummary(json));
+    }
+
+    [Fact]
+    public void DuplicateKeysKeepExistingDistinctRulesForEachReader()
+    {
+        const string json = """{"B":"first","B":"last","m2":1}""";
+        Assert.Equal("last", AreaCellPresentation.WorkCode("", json));
+        Assert.Throws<ArgumentException>(() => Area.IsSummary(json));
+        Assert.Throws<ArgumentException>(() => AreaCellPresentation.ReadWorkCode("", json, true, out _));
+    }
+
     [Fact]
     public void WorkCodeFromR4PrefersBasisOverImportColumnB()
     {

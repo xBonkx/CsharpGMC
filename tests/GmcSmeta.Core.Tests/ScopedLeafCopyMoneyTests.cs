@@ -67,6 +67,50 @@ public sealed class ScopedLeafCopyMoneyTests
         Assert.Equal(doc.Rows[0].Amount,calc.RootAmount);
     }
 
+    [Fact]
+    public void OwnBranchUndoRequiresExactReceiptOrderAndMembersAndSubtractsOnlyThatBranch()
+    {
+        const string nonce="112345678901234567890123456789ab";
+        var before=Document(false);
+        var source=SqlSystemCopyCommand.CaptureDisplayed(before,5);
+        var session=Guid.NewGuid();
+        var copy=SqlSystemCopyCommand.Create(nonce,new(new(before.ContractId,21,Guid.NewGuid(),"","kp",
+            null,null,null,"",null,null,null,false,true),5,source.Order,source.Positions,new string('A',64)),
+            "Копия",Guid.NewGuid(),session);
+        var map=new SqlKpCopyReceiptMap(5,55,source.Order.Select(e=>new SqlKpCopyReceiptMap.Edge(e.Id,e.Id+50)),
+            source.Positions.Select(p=>new SqlKpCopyReceiptMap.Edge(p.Id,p.Id+900)),new string('B',64));
+        var payload=map.Encode(copy.Intent,nonce);
+        var receipt=new SqlWriteReceipt(copy.Intent,copy.Intent.Changes.Select(c=>
+            new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) { GeneratedIdentity=payload };
+        var undo=copy.InvertStoredCopy(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid(),payload);
+        var rows=before.Rows.Concat(before.Rows.Select(r=>r with {
+            Id=r.IsSystem ? 0 : r.Id+900, SystemId=r.SystemId+50,
+            ParentSystemId=r.ParentSystemId+50, ParentPositionId=r.ParentPositionId+900
+        })).ToArray();
+        var positions=rows.Where(r=>!r.IsSystem).ToArray();
+        var sections=rows.Where(r=>r.IsSystem).ToArray();
+        var copied=EstimateDeletePreview.Calculate(before with { Systems=sections.Length, Positions=positions.Length,
+            Rows=rows, PositionsInOrder=positions,
+            NativeSectionOrders=sections.Select((r,i)=>(r.SystemId,i)).ToDictionary(x=>x.SystemId,x=>(int?)x.i),
+            NativeSectionSources=sections.ToDictionary(r=>r.SystemId,r=>(long?)null),
+            NativePositionOrders=positions.ToDictionary(r=>r.Id,r=>(r.SystemId,r.ParentPositionId,(int?)r.SortKey,(long?)null,(bool?)false))
+        },rows,true);
+        var target=Assert.IsType<SqlSystemCopyCommand.Removal>(undo.DisplayedRemoval(copied));
+        Assert.Equal(55,target.Root);
+        Assert.True(target.Sections.SetEquals([55,56,58]));
+        var money=Assert.IsType<SqlSystemCopyCommand.CopyMoney>(SqlSystemCopyCommand.PreviewCopyMoney(copied,55,true,removal:target)).Money;
+        Assert.Equal(before.Totals,money.Totals);
+        Assert.Equal(before.Statistics,money.Statistics);
+        Assert.Equal(before.Rows,money.Rows);
+        Assert.Equal(before.Systems,money.Systems);
+        Assert.Null(SqlSystemCopyCommand.PreviewCopyMoney(copied with {},55,true,removal:target));
+        Assert.Null(copy.DisplayedRemoval(copied));
+        Assert.Null(undo.DisplayedRemoval(copied with { ContractId=before.ContractId+1 }));
+        Assert.Null(undo.DisplayedRemoval(copied with { Rows=copied.Rows.Where(r=>r.Id!=1101).ToArray() }));
+        Assert.Null(undo.DisplayedRemoval(copied with { Rows=copied.Rows.Select(r=>r.IsSystem && r.SystemId==56
+            ? r with { ParentSystemId=5 } : r).ToArray() }));
+    }
+
     [Theory]
     [InlineData("pos")]
     [InlineData("percent")]

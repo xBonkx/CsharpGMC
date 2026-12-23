@@ -48,17 +48,30 @@ public static class AreaCellPresentation
             false, manual is not null);
     }
 
-    public static string WorkCode(string basis, string? extraJson)
+    public static string WorkCode(string basis, string? extraJson) =>
+        ReadWorkCode(basis, extraJson, false, out _);
+
+    // R4 opening needs both values from this position's exact payload. Read "B" as a
+    // JsonElement (preserving raw composite text), and "m2" with the usual JsonObject semantics.
+    internal static string ReadWorkCode(string basis, string? extraJson, bool readSummary, out bool isSummary)
     {
+        isSummary = false;
         if (!string.IsNullOrWhiteSpace(basis) || string.IsNullOrWhiteSpace(extraJson))
+        {
+            if (readSummary) isSummary = Area.IsSummary(extraJson);
             return basis ?? "";
+        }
+        if (Area.EmptyExtra(extraJson)) return "";
         try
         {
             using var json = JsonDocument.Parse(extraJson);
-            if (json.RootElement.ValueKind == JsonValueKind.Object &&
-                json.RootElement.TryGetProperty("B", out var value))
-                return value.ValueKind == JsonValueKind.String
-                    ? value.GetString() ?? "" : value.ToString();
+            var root = json.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (readSummary) isSummary = Area.HasSummaryKey(System.Text.Json.Nodes.JsonObject.Create(root));
+                if (root.TryGetProperty("B", out var value))
+                    return value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.ToString();
+            }
         }
         catch (JsonException) { /* bad import metadata; don't hide the estimate */ }
         return "";

@@ -28,7 +28,7 @@ public sealed class EstimateOpeningSiblingOrderTests
         var foreign = LegacyDocuments.AddPosition(conn, sub, "Cross-section child");
         // Shadow only this connection's synthetic rows. Native NULL precedes -1 in SQL;
         // the reader normalizes NULL to zero and sorts each actual sibling group.
-        const string imported = """{"B":"R4"}""";
+        const string imported = """{"B":"R4","m2":false}""";
         Database.Exec(conn, $"""
             CREATE TEMP TABLE positions AS SELECT * FROM main.positions;
             UPDATE temp.positions SET num='N'||id, basis='', extra_json='{imported}',
@@ -51,6 +51,7 @@ public sealed class EstimateOpeningSiblingOrderTests
         Assert.All(document.PositionsInOrder, r =>
         {
             Assert.Same(r, document.Rows[r.SortKey]);
+            Assert.True(r.IsAreaSummary);
             Assert.Equal(manual ? "R4" : "", r.Basis);
         });
     }

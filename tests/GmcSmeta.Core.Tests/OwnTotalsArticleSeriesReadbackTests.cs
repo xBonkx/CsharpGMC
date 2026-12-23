@@ -54,7 +54,8 @@ public sealed class OwnTotalsArticleSeriesReadbackTests
         }
         Assert.Null(batch.Project(first,f.Capture(values,locked:true)));
         Assert.Null(batch.PairWith(f.Write(articles[0],88m)));
-        Assert.Null(batch.PairWith(f.Write(SqlTotalsArticle.SmrAmount,88m)));
+        var withSmr = Assert.IsType<SqlServerCostTotals.OwnExpense>(batch.PairWith(f.Write(SqlTotalsArticle.SmrAmount,88m)));
+        Assert.Null(withSmr.ProvenField(fullWindow)); // missing the SMR receipt
         Assert.Null(batch.ProvenField(fullWindow with { HistoryLost = true }));
         Assert.Null(batch.ProvenField(f.Window(events[..^1])));
         var wrong = events.ToArray(); wrong[1] = f.Event(f.Write(articles[1],81m),12);

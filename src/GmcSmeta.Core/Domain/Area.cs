@@ -308,13 +308,19 @@ public static class Area
         return area is null ? null : area * qty;
     }
 
+    // Common SQL defaults for ordinary КП/Материалы rows need no JSON DOM.
+    internal static bool EmptyExtra(string? json) => string.IsNullOrWhiteSpace(json) ||
+        json.AsSpan().Trim().SequenceEqual("{}");
+
+    internal static bool HasSummaryKey(JsonObject? node) => node?["m2"] is not null;
+
     /// <summary>Сводная строка «м²»: в extra_json есть ключ m2.</summary>
     public static bool IsSummary(string? extraJson)
     {
-        if (string.IsNullOrWhiteSpace(extraJson)) return false;
+        if (EmptyExtra(extraJson)) return false;
         try
         {
-            return JsonNode.Parse(extraJson) is JsonObject node && node["m2"] is not null;
+            return HasSummaryKey(JsonNode.Parse(extraJson!) as JsonObject);
         }
         catch (JsonException) { return false; }
     }
