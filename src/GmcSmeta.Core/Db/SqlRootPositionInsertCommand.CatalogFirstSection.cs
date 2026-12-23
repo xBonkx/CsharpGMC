@@ -480,13 +480,19 @@ internal sealed partial class SqlRootPositionInsertCommand
         },token);
     }
 
+    private FirstSectionIds DecodeFirstSectionIds(SqlWriteGeneratedIds.RequestIdentity source,byte[] payload)
+    {
+        var ids=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1+FirstSectionCount,independentParent:true);
+        return new(ids[0],new ArraySegment<long>(ids,1,ids.Length-1));
+    }
+
     private void VerifyProtectedFirstSectionIds(SqlWriteGeneratedIds.RequestIdentity source,byte[] payload,
         byte[]? emitted,FirstSectionIds created)
     {
         if(emitted is not null && !payload.AsSpan().SequenceEqual(emitted))
             throw new InvalidDataException("Защищённая квитанция первого раздела не совпала с журналом.");
-        var decoded=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1+FirstSectionCount,independentParent:true);
-        if(decoded[0]!=created.SectionId || !decoded.Skip(1).SequenceEqual(created.PositionIds))
+        var decoded=DecodeFirstSectionIds(source,payload);
+        if(decoded.SectionId!=created.SectionId || !decoded.PositionIds.SequenceEqual(created.PositionIds))
             throw new InvalidDataException("ID первого раздела или позиций не совпали с защищённой квитанцией.");
     }
 }

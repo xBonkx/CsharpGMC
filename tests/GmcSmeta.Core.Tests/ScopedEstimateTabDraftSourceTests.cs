@@ -97,13 +97,15 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
-    public void RepeatedNumberEditorFollowsOnlyTheAcceptedContiguousChainWithinTheFifoBudget()
+    public void RepeatedNumberEditorUsesOnlyIndependentPrefixOrItsContiguousTailWithinTheFifoBudget()
     {
         var src = Read("EstimateView.ScopedCells.cs");
         var gate = src.Split("private ScopedCellInput? RepeatEstimateNumber(")[1].Split("private bool ScopedCellInputReady(")[0];
         Assert.Contains("field is not (\"price\" or \"qty\")",gate);
-        Assert.Contains("!CanProjectIndependentLeaf(row.Source,field,cells)",gate);
-        Assert.Contains("!HasPublishedIndependentLeaf(id,burst.Cursor,burst.Nonce)",gate);
+        Assert.Contains("CanProjectIndependentLeaf(row.Source,entry.Field,basis)",gate);
+        Assert.Contains("!prefix.AllowsIndependentRepeatOf(number)",gate);
+        Assert.Contains("for (var i = 0; i < burst.Accepted.Count - 1; ++i)",gate);
+        Assert.Contains("HasPublishedIndependentLeaf(entry.Id,burst.Cursor,burst.Nonce)",gate);
         var leaf = src.Split("private bool CanProjectIndependentLeaf(")[1].Split("private bool HasPublishedIndependentLeaf(")[0];
         Assert.Contains("row.Amount != GmcSmeta.Core.Money.Amount(row.Qty,row.Price)",leaf);
         Assert.Contains("n.FormulaEvidence.Value is null",leaf);

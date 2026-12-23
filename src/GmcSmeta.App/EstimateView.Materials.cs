@@ -75,13 +75,16 @@ public partial class EstimateView
         public string QtyRaw { get; init; } = "";
         public string PriceText { get; init; } = "";
         public string PriceRaw { get; init; } = "";
-        public string AmountText { get; init; } = "";
+        private string _amountText = "";
+        public string AmountText { get => _amountText; init => _amountText = value; }
         public string CostText { get; init; } = "";
         public string CostRaw { get; init; } = "";
-        public string CostSumText { get; init; } = "";
+        private string _costSumText = "";
+        public string CostSumText { get => _costSumText; init => _costSumText = value; }
         public string MarkupText { get; init; } = "";
         public string MarkupRaw { get; init; } = "";
-        public string MarginText { get; init; } = "";
+        private string _marginText = "";
+        public string MarginText { get => _marginText; init => _marginText = value; }
         public bool MarginNegative { get; init; }
         public string FactText { get; init; } = "";
         public string FactRaw { get; init; } = "";
@@ -93,6 +96,16 @@ public partial class EstimateView
         public decimal? UnitCost { get; init; }
         public decimal? Plan { get; init; }
         public decimal Price { get; init; }
+
+        // Only called while constructing an unpublished section header. Its passive prefix
+        // contains identity and unit prices only; the live header always has exact amounts.
+        internal void PrepareKpHeaderAmounts((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
+        {
+            var (rev, cost, cov, _, _) = counts;
+            _amountText = MatMoney(rev);
+            _costSumText = cost != 0m ? MatMoney(Money.Round2(cost)) : "";
+            _marginText = cost != 0m ? MatMoney(Money.Round2(cov - cost)) : "";
+        }
 
         public string NameTooltip => IsGroup
             ? $"{Name}\n{MemberIds.Length} одинаковых строк — изменения группы относятся ко всем её позициям, включая скрытые фильтром. Для изменения отдельных позиций раскройте группу."
@@ -1237,7 +1250,7 @@ public partial class EstimateView
         {
             _materialsLabels = MaterialsProjection.SystemLabels(data.Systems);
             built = MaterialsBuildKp(data, _materialsLabels,
-                groupedCounts!.BySystem, CancellationToken.None);
+                () => groupedCounts!, CancellationToken.None);
         }
         else built = MaterialsBuildView(data);
         var initialVisibility = _materialsBuilt.Count == 0 && MaterialsGrid.ItemsSource is null
@@ -1358,14 +1371,30 @@ public partial class EstimateView
         };
     }
 
-    private static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
+    internal static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
         Dictionary<long, string> labels,
-        IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> countsBySystem,
+        Func<MaterialsTileTotals.GroupedCounts> groupedCounts,
         CancellationToken token, Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0,
         MaterialsProjection.KpBands? bands = null)
     {
         var rows = new List<MaterialsRow>();
         List<MaterialsOpeningRow>? opening = openingViewport is not null && openingRows > 0 ? new(openingRows) : null;
+        token.ThrowIfCancellationRequested();
+        var countsBySystem = opening is null ? groupedCounts().BySystem : null;
+        List<MaterialsRow>? pendingHeaders = null;
+        void CompleteHeaderAmounts()
+        {
+            if (countsBySystem is not null) return;
+            token.ThrowIfCancellationRequested();
+            countsBySystem = groupedCounts().BySystem;
+            if (pendingHeaders is null) return;
+            foreach (var header in pendingHeaders)
+            {
+                token.ThrowIfCancellationRequested();
+                header.PrepareKpHeaderAmounts(countsBySystem.GetValueOrDefault(header.SystemId));
+            }
+            pendingHeaders = null;
+        }
         void Add(MaterialsRow row, bool visible = true)
         {
             rows.Add(row);
@@ -1375,6 +1404,7 @@ public partial class EstimateView
             {
                 openingViewport!(opening.AsReadOnly());
                 opening = null;
+                CompleteHeaderAmounts();
             }
         }
         token.ThrowIfCancellationRequested();
@@ -1390,7 +1420,8 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             var members = bands.Get(false, id);
             var header = MaterialsKpHeader(id, name != "Без системы" ? num.ToString(Ru) : "",
-                labels.GetValueOrDefault(id, name), isSub, countsBySystem.GetValueOrDefault(id));
+                labels.GetValueOrDefault(id, name), isSub, countsBySystem?.GetValueOrDefault(id));
+            if (countsBySystem is null) (pendingHeaders ??= []).Add(header);
             Add(header, visible: opening is not null && members.Count != 0);
             if (name != "Без системы") num++;
             foreach (var p in members)
@@ -1424,6 +1455,7 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             openingViewport!(opening.AsReadOnly());
         }
+        CompleteHeaderAmounts(); // short or empty document: still finish the same authoritative projection
         if (deferred is not null)
         {
             foreach (var (start, parent) in deferred)

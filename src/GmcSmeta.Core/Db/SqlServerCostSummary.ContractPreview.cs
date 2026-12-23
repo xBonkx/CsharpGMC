@@ -153,10 +153,10 @@ public static partial class SqlServerCostSummary
         return DisjointMaterialScopes(commands);
     }
 
-    private static bool DisjointMaterialScopes(IReadOnlyList<SqlWritePreparedCommand> commands)
+    private static bool DisjointMaterialScopes(IReadOnlyList<SqlWritePreparedCommand> commands, SqlWriteExpectation? commonOwner = null)
     {
         var first = commands[0];
-        var contract = first.Intent.Expectations.FirstOrDefault(e => e.Target.Entity == SqlWriteEntity.Contract &&
+        var contract = commonOwner ?? first.Intent.Expectations.FirstOrDefault(e => e.Target.Entity == SqlWriteEntity.Contract &&
             e.Target.Field == "locked" && e.Expected.Value is false);
         if (contract is null) return false;
         var operations = new HashSet<Guid>();
@@ -389,15 +389,20 @@ public static partial class SqlServerCostSummary
         var originals = new Dictionary<(int Id, string Field), decimal>();
         // The FIFO is already admitted. Use its actual immutable commands, not WPF ordering or guessed inputs.
         // Literal-only operations retain their existing path; a formula cohort must prove every member.
+        // The plan writer may legitimately lack a signature expectation: it cannot change contract money.
+        // Match every writer to this KP; qty/sale separately require its explicit unsigned expectation below.
         var series = fifo is { Count: >= 2 and <= SqlWriteQueueMode.MaxPendingCommands } && fifo.All(w =>
             w.Adapter is SqlPurchasePriceKeyCommand n && ReferenceEquals(w.Intent,n.Intent) && n.ComponentPositionIds.Length == 0 &&
-            !n.HasMaterialFactMarkupDependency && (n.Field == SqlPositionNumericField.Quantity || n.IsDirectMaterialsSalePrice)) &&
+            !n.HasMaterialFactMarkupDependency && (n.Field == SqlPositionNumericField.Quantity || n.IsDirectMaterialsSalePrice ||
+                n.IsDirectMaterialsPurchasePrice && LiteralRootPrice(n) is not null)) &&
             fifo.Any(w => w.Intent.Changes.Any(c => c.Target.Field is ("formula_price" or "formula_qty") && !c.Expected.Equals(c.Desired))) &&
-            DisjointMaterialScopes(fifo) ? fifo.ToDictionary<SqlWritePreparedCommand, IReadOnlyList<SqlWriteChange>, SqlWritePreparedCommand>(
+            DisjointMaterialScopes(fifo, new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp")))
+            ? fifo.ToDictionary<SqlWritePreparedCommand, IReadOnlyList<SqlWriteChange>, SqlWritePreparedCommand>(
                 w => w.Intent.Changes, w => w, ReferenceEqualityComparer.Instance) : null;
         var formulas = new Dictionary<long,(SqlWritePreparedCommand Writer, SqlWriteChange Key, string Field)>();
         SqlFinancialGraphCommand? graphMoney = null;
         int operationCount = 0;
+        var plans = new Dictionary<long, decimal?>();
         foreach (var operation in operations)
         {
             operationCount++;
@@ -406,7 +411,7 @@ public static partial class SqlServerCostSummary
             foreach (var c in operation)
             {
                 token.ThrowIfCancellationRequested();
-                if (c.Expected.Equals(c.Desired) && (series is null || c.Target.Field is not ("formula_qty" or "formula_price"))) continue;
+                if (c.Expected.Equals(c.Desired) && (series is null || c.Target.Field is not ("formula_qty" or "formula_price" or "formula_purchase_price"))) continue;
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
                 if (c.Target.Field == "formulas")
                 {
@@ -417,17 +422,24 @@ public static partial class SqlServerCostSummary
                     if (ProjectGraphFormula(c, field) is not {} formula || !formulas.TryAdd(c.Target.Id,(writer,formula,field))) return null;
                     graphMoney = graph; continue;
                 }
-                if (c.Target.Field is "formula_qty" or "formula_price")
+                if (c.Target.Field is "formula_qty" or "formula_price" || series is not null && c.Target.Field == "formula_purchase_price")
                 {
                     if (writer?.Adapter is not SqlPurchasePriceKeyCommand number ||
                         number.FixtureNonce is null || number.HasDisplayedGroup || number.Intent.AtomicGroupId is not null ||
                         !ReferenceEquals(number.Intent, writer.Intent) || !ReferenceEquals(operation, number.Intent.Changes) ||
-                        number.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+                        number.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
                         c.Target.Field != SqlPositionNumericPolicy.FormulaTarget(number.Field) || operation.Count != 2 ||
                         !operation.Any(v => v.Target == new SqlWriteTarget(SqlWriteEntity.Position,c.Target.Id,
-                            SqlPositionNumericPolicy.Column(number.Field))) || !UnsignedMaterialOwner(writer, estimate.ContractId) ||
+                            SqlPositionNumericPolicy.Column(number.Field))) ||
+                        (number.Field != SqlPositionNumericField.PurchasePrice && !UnsignedMaterialOwner(writer, estimate.ContractId)) ||
                         !formulas.TryAdd(c.Target.Id,(writer,c,SqlPositionNumericPolicy.Column(number.Field)))) return null;
                     continue; // use its writer's native scalar, never re-evaluate the formula text
+                }
+                if (series is not null && c.Target.Field == "purchase_price")
+                {
+                    // A plain plan changes purchase/margin, never the estimate's billable price.
+                    if (writer is null || !ReferenceEquals(c,LiteralRootPrice(writer)) || !TryDecode(c.Expected.Value,out var plan) ||
+                        !plans.TryAdd(c.Target.Id,c.Expected.Value is null ? null : plan)) return null;
                 }
                 if (c.Target.Field is "work_cost" or "work_sell" or "purchase_price") continue; // not contract work_price
                 if (c.Target.Field is not ("qty" or "price") || NativeMoneyEdit(c, out var before) is not { } edit ||
@@ -436,7 +448,7 @@ public static partial class SqlServerCostSummary
             }
         }
         if (edits.Count is 0 or > 10_000 || formulas.Count > 0 && (series is null ? operationCount != 1 :
-            operationCount != series.Count || formulas.Count != series.Count || edits.Count != series.Count)) return null;
+            operationCount != series.Count || formulas.Count != series.Count || edits.Count + plans.Count != series.Count)) return null;
         // A company quantity writer already proved no children in its immutable native original;
         // check both view snapshots in their existing row walks instead of rescanning that graph.
         bool graphFamily = graphMoney is not null && formulas.Values.Single().Field == "price";
@@ -445,7 +457,7 @@ public static partial class SqlServerCostSummary
         Dictionary<int, CostMaterialsPosition>? materialInputs = null;
         if (materials is not null)
         {
-            var ids = originals.Keys.Select(key => key.Id).ToHashSet();
+            var ids = originals.Keys.Select(key => key.Id).Concat(plans.Keys.Select(id => (int)id)).ToHashSet();
             materialInputs = new(ids.Count);
             foreach (var p in materials.Positions)
             {
@@ -481,6 +493,14 @@ public static partial class SqlServerCostSummary
             if (!graphFamily && row.ParentPositionId is int parent && formulas.ContainsKey(parent)) return null;
             if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
                 (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price)) return null;
+            if (plans.Remove(row.Id,out var plan))
+            {
+                if (!Ordinary(row) || row.PurchasePrice != plan ||
+                    (materialInputs is not null ? materialInputs.GetValueOrDefault(row.Id) is not
+                        { Fact:null, NativeProcurementId:null } m || m.Plan != plan :
+                    summaryInputs?.GetValueOrDefault(row.Id) is not
+                        { ProcurementIdentityKnown:true, Fact:false, FactPrice:null, NativeProcurementId:null } r || r.Plan != plan)) return null;
+            }
             if (formulas.TryGetValue(row.Id,out var formula))
             {
                 if (Basis(row.Id,formula.Field) != ((long)row.SystemId, row.Name, row.Unit, row.Qty, row.Price) ||
@@ -491,7 +511,7 @@ public static partial class SqlServerCostSummary
             if (originals.Remove((row.Id, "qty"), out var qty) && (row.Qty != qty || !Ordinary(row)) ||
                 originals.Remove((row.Id, "price"), out var price) && (row.Price != price || !Ordinary(row))) return null;
         }
-        return originals.Count == 0 ? EstimateEditPreview.TryCreate(estimate, [], edits, token: token)?.Totals : null;
+        return originals.Count == 0 && plans.Count == 0 ? EstimateEditPreview.TryCreate(estimate, [], edits, token: token)?.Totals : null;
 
         static bool Ordinary(EstimateRow row) => !row.IsSub && row.ParentPositionId is null && !row.IsAreaSummary && !row.OutOfKp;
     }

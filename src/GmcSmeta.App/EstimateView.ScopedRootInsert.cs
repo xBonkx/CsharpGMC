@@ -191,7 +191,6 @@ public partial class EstimateView
         long id=0;
         var wantFirstDisplay = root.CreatesFirstSection && root.FixtureNonce == nonce &&
             root.Intent.ProtocolEpoch == cursor.ProtocolEpoch && CanShowScopedPriceDiscount;
-        bool redoOffersCurrent = false;
         EstimateDocument? batchDelete = null;
         bool batchMoneyPending = false;
         Action? beginRedo = null;
@@ -203,8 +202,31 @@ public partial class EstimateView
             _scopedFeedCursor.Version == cursor.Version && _publishedEstimateRevision == _serverRevision;
         Func<bool>? batchAdmission=null; // pinned to the final UI selection only after journal resolution
         if (root.CreatesFirstSection)
-            (firstIds,redoOffersCurrent)=await root.ResolveFirstSectionHistoryAsync(cs,owner,previous.Result,cursor,
+        {
+            var reading=root.ResolveFirstSectionHistoryAsync(cs,owner,previous.Result,cursor,
                 checkRedoOffers: !undo && wantFirstDisplay);
+            var firstBasis=!undo ? emptyOriginal : snapshot.Rows.Count==0 ? null :
+                originals?.GetValueOrDefault((long)snapshot.Rows[0].SystemId);
+            if (firstBasis is not null && wantFirstDisplay && BatchViewCurrent())
+            {
+                var display=ScopedPasteDisplay(()=>batchAdmission?.Invoke()==true,systemId:null,projectBatchMoney:true,firstClipboard:root.IsClipboardInsert);
+                var preparing=Task.Run(() =>
+                {
+                    var projection=root.PrepareFirstSectionHistory(snapshot,firstBasis,owner,previous.Result);
+                    if (projection?.Redo is { } rows) display.Prepare(rows,null);
+                    return projection;
+                });
+                await Task.WhenAll(reading,preparing);
+                var actual=await reading;
+                firstIds=actual.Ids;
+                if (await preparing is { } draft && draft.MatchesJournal(firstIds,actual.RedoOffersCurrent))
+                {
+                    batchDelete=draft.Removed;
+                    if (draft.Redo is not null) { beginRedo=display.Begin; settleRedo=display.Settle; }
+                }
+            }
+            else firstIds=(await reading).Ids;
+        }
         else
         {
             // Validate/price the detached clipboard block while reading the mandatory native journal.
@@ -267,27 +289,6 @@ public partial class EstimateView
         });
         if (!SameHistoryOwner() || !ScopedHistoryReady(undo) || !OwnerBeforeAdmission()) throw new SqlWriteDependencyException("Undo/Redo context changed before admission.");
         if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(prepared.Intent.OperationId, visit);
-        if (wantFirstDisplay && firstIds is { } first && BatchViewCurrent())
-        {
-            var firstBasis = undo ? originals?.GetValueOrDefault(first.SectionId) : emptyOriginal;
-            if (firstBasis is not null)
-            {
-                var display = ScopedPasteDisplay(OwnerBeforeAdmission, systemId: null, projectBatchMoney: true, firstClipboard: root.IsClipboardInsert);
-                await Task.Run(() =>
-                {
-                    var projection = root.PreviewFirstSectionHistory(snapshot,firstBasis,owner,previous.Result,first,redoOffersCurrent);
-                    if (projection?.Redo is { } rows)
-                    {
-                        display.Prepare(rows,null);
-                        beginRedo = display.Begin;
-                        settleRedo = display.Settle;
-                    }
-                    else batchDelete = projection?.Removed;
-                });
-                if (!SameHistoryOwner() || !ScopedHistoryReady(undo) || !OwnerBeforeAdmission())
-                    throw new SqlWriteDependencyException("Контекст отмены первого раздела изменился.");
-            }
-        }
         var previewId = undo && firstIds is null && !root.IsClipboardInsert ? id : 0;
         EstimateDocument? shownDelete = null;
         EditableEstimateRow[]? afterBatchSelection = null;

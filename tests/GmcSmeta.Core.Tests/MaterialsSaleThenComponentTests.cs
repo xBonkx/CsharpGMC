@@ -10,7 +10,7 @@ public sealed class MaterialsSaleThenComponentTests
     private readonly Guid _epoch = Guid.NewGuid(), _session = Guid.NewGuid();
 
     // Real native baseline constructor, including parent/role; no SQL or reflection.
-    private SqlWritePreparedCommand Prepare(long id, long? parent, SqlPositionNumericField field, double previous, string input)
+    private SqlWritePreparedCommand Prepare(long id, long? parent, SqlPositionNumericField field, double? previous, string input)
     {
         using var native = new DataTable();
         Type[] types = [typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
@@ -194,32 +194,50 @@ public sealed class MaterialsSaleThenComponentTests
     }
 
     [Theory]
-    [InlineData(2, false)]
-    [InlineData(3, true)]
-    [InlineData(SqlWriteQueueMode.MaxPendingCommands, true)]
-    public void IndependentRootFormulasUseOneDocumentCalculationAndKeepEachNativeOwner(int count, bool allFormulas)
+    [InlineData(2, false, false)]
+    [InlineData(2, false, true)]
+    [InlineData(3, true, false)]
+    [InlineData(4, true, true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands, true, false)]
+    public void IndependentRootFormulasUseOneDocumentCalculationAndKeepEachNativeOwner(int count, bool allFormulas, bool withPlan)
     {
+        bool Plan(int id) => withPlan && id == 2;
+        decimal? OriginalPlan(int id) => Plan(id) && count == 2 ? null : 0m;
         var section = new EstimateRow(RowKind.System,0,0,0,false,"","Система","",0,0,0,null,false,""){ SystemId=14 };
         var rows = Enumerable.Range(1,count).Select(id =>
-            new EstimateRow(RowKind.Position,1,id,id,false,id.ToString(),"Строка "+id,"шт",2,3,6,0,false,""){ SystemId=14 }).ToArray();
+            new EstimateRow(RowKind.Position,1,id,id,false,id.ToString(),"Строка "+id,"шт",2,3,6,OriginalPlan(id),false,""){ SystemId=14 }).ToArray();
         var basis = new EstimateDocument(12,"","","","","test",22,true,false,"",1,count,[section,..rows],rows,
             new(12,"kp","test",22,0,0,0,0,0,4,0,0,3)) { RoundRows=true,SmrMode="percent",SmrPercent=4 };
         var estimate = EstimateDeletePreview.Calculate(basis,basis.Rows,true);
-        var all = rows.Select(r => new CostMaterialsPosition(r.Id,14,null,r.Name,r.Unit,2,3,0,null,"","","",false)).ToArray();
+        var all = rows.Select(r => new CostMaterialsPosition(r.Id,14,null,r.Name,r.Unit,2,3,OriginalPlan(r.Id),null,"","","",false)).ToArray();
         var mat = new CostMaterialsData([],all,0,null,false);
         var records = rows.Select(r => new CostSummaryRow(r.Id,14,r.Name,r.Unit,2,"",0,6,0,0,false,false,true,true,
-            0,3,null,null,false,0,false,false)).ToArray();
+            0,3,null,null,false,OriginalPlan(r.Id),false,false) { ProcurementIdentityKnown=true }).ToArray();
         var summary = new CostSummaryData([],records,[],[],estimate.Totals.Smr) { DocumentTotals=estimate.Totals };
         bool IsQty(int id) => id % 2 == 1;
-        var writers = rows.Select(r => IsQty(r.Id) ? Prepare(r.Id,null,SqlPositionNumericField.Quantity,2,"=1/8") :
+        var writers = rows.Select(r => Plan(r.Id) ?
+            Prepare(r.Id,null,SqlPositionNumericField.PurchasePrice,(double?)OriginalPlan(r.Id),"4.125") :
+            IsQty(r.Id) ? Prepare(r.Id,null,SqlPositionNumericField.Quantity,2,"=1/8") :
             Prepare(r.Id,null,SqlPositionNumericField.SalePrice,3,allFormulas ? "=2/3" : "4.125")).ToArray();
         var inputs = writers.Select(w => w.Intent.Changes).Reverse().ToArray(); // independent of visible/draft enumeration
-        var next = rows.Select(r => IsQty(r.Id) ? r with {Qty=.125m} :
+        var next = rows.Select(r => Plan(r.Id) ? r with {PurchasePrice=4.125m} : IsQty(r.Id) ? r with {Qty=.125m} :
             r with {Price=allFormulas ? Money.FromDouble((double)writers[r.Id-1].Intent.Changes.Single(c=>c.Target.Field=="price").Desired.Value!) : 4.125m});
         var expected = EstimateDeletePreview.Calculate(estimate,[section,..next],true).Totals;
         Assert.NotEqual(estimate.Totals,expected);
         Assert.Equal(expected,SqlServerCostSummary.PreviewMaterialsContract(estimate,mat,inputs,default,fifo:writers));
         Assert.Equal(expected,SqlServerCostSummary.PreviewContract(estimate,summary,inputs,default,fifo:writers));
+        if (withPlan)
+        {
+            ContractTotals? Materials(CostMaterialsPosition plan) => SqlServerCostSummary.PreviewMaterialsContract(
+                estimate,mat with {Positions=[all[0],plan,..all.Skip(2)]},inputs,default,fifo:writers);
+            Assert.Null(Materials(all[1] with {Plan=count == 2 ? 0m : null})); // SQL NULL and zero are different
+            Assert.Null(Materials(all[1] with {Fact=1m}));
+            Assert.Null(Materials(all[1] with {ParentId=1}));
+            Assert.Null(SqlServerCostSummary.PreviewContract(estimate,summary with {
+                Rows=[records[0],records[1] with {ProcurementIdentityKnown=false},..records.Skip(2)]},inputs,default,fifo:writers));
+            Assert.Null(SqlServerCostSummary.PreviewMaterialsContract(estimate with {
+                Rows=[section,rows[0],rows[1] with {Formulas="""{"purchase_price":"old"}"""},..rows.Skip(2)]},mat,inputs,default,fifo:writers));
+        }
         if (count != 2) return;
         ContractTotals? Result(SqlWritePreparedCommand[] fifo,IReadOnlyList<SqlWriteChange>[] ops,EstimateDocument? doc=null) =>
             SqlServerCostSummary.PreviewContract(doc??estimate,summary,ops,default,fifo:fifo);

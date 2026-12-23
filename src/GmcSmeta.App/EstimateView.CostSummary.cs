@@ -153,6 +153,7 @@ public partial class EstimateView
     private List<(long Id, string Label)> _summarySystemOptions = new();
     private GridSearchDebounce? _summarySearchDebounce;
     private bool _summarySearchDirty;
+    private (string Query, long View)? _summaryRenderedSearch;
     private bool _summaryBusy;
     private bool _summaryLoading;
     private int _summaryLoadVersion;
@@ -216,6 +217,7 @@ public partial class EstimateView
         _scopedSummaryTransfer = null;
         _costSummaryData = null;
         ResetSummaryMoneyDrafts();
+        _summaryRenderedSearch = null;
         _summaryPublishedAmounts = null;
         _summaryPublishedKpGroups = null;
         _summaryPublishedKpTemplateCount = 0;
@@ -492,6 +494,7 @@ public partial class EstimateView
     private void PublishSummaryProjection(SummaryProjectionInput input, SummaryProjection result, bool forceRebind, Func<bool, bool>? continuePublication = null)
     {
         if (continuePublication?.Invoke(true) == false) return;
+        _summaryRenderedSearch = null;
         forceRebind |= _summaryReadOnlyShape; // never promote a speculative filter row to a confirmed editor
         ResetSummaryMoneyDrafts();
         if (continuePublication?.Invoke(true) == false) return;
@@ -515,6 +518,9 @@ public partial class EstimateView
             matchingRows: result.FoldedVisible.HasValue ? result.Shown : null);
         if (_scopedReadNonce is not null && continuePublication?.Invoke(true) != false) _summaryAggregateBaseline = result with { Rows = [], KpGroups = null };
         SummaryUpdateTransferButton();
+        if (continuePublication?.Invoke(true) != false && _summaryDeferredRows is null && !_summarySearchDirty &&
+            ReferenceEquals(result.AmountSnapshot, _summaryPublishedAmounts) && input.Search == SummarySearch?.Text)
+            _summaryRenderedSearch = (input.Search, _summaryViewRestoreGeneration);
     }
 
     private static string? SummarySelectionKey(SummaryRow row) =>
@@ -834,8 +840,17 @@ public partial class EstimateView
     internal void SummarySearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         SummaryView?.ClearFirstPaint();
-        if (_costSummaryData is null || _detached) return;
+        if (_costSummaryData is not { } data || _detached) return;
         ++_summaryTransportFilterVersion;
+        // Preserve the command-owner fence above, including A→B→A. Skip only a
+        // clean, already displayed equivalent filter; never cancel or bless pending work.
+        if (_summaryRenderedSearch is { } rendered && rendered.View == _summaryViewRestoreGeneration &&
+            GridSearchQuery.EquivalentQueries(rendered.Query, SummarySearch.Text) && SummarySnapshotReady &&
+            ReferenceEquals(data, _summaryPublishedAmounts?.Data) && !_scopedWritePending && !_summaryCellWorkerActive &&
+            !_summaryDocumentReadbackPending && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
+            _summaryDeferredRows is null && _summaryPendingView is null && SummaryGrid is { ItemsSource: not null } grid &&
+            CanPrepareCostViewInBackground("summary", _summaryLoading, _summaryBusy, HasGridEdit(grid)) &&
+            GridEditInteraction.EditingCellContent(grid) is null) return;
         CancelSummarySearchProjection();
         _summarySearchDirty = true;
         _summarySearchSystems.UpdateQuery(SummarySearch.Text);

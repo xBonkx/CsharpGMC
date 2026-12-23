@@ -1173,3 +1173,29 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
 - [ ] **№940 · Материалы/Сводная, формулы независимых корней.** PreviewContractInputs принимает реальные immutable Intent команд одной допущенной очереди, disjoint scopes и SelectSummaryPreviewRows (тот же отбор, что поставщики). Проверить 2/3/128 строк, обратный порядок, формула qty одного корня и price другого, настоящий итог/НДС/скидки до SQL, дубли/чужой writer/неполный снимок. Qty+price одного семейства и связи отдельно.
 
 Общие проверки №935–940: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 351/354 PASS, 0 пропусков. Три прежних source-сбоя воспроизведены с тем же бинарником на src исходного 6047206, те же assertions: EmbeddedCostReadbackProjectionSourceTests.SummaryReadbackPreparesDetachedRowsAndRejectsSupersededOptions, SummaryIndicesFollowTheCurrentQueuedSnapshot; ScopedSummarySupplierMarkupRoutingTests.SupplierMarkupNeverFallsThroughToAFinancialWriterWithoutSupplierMembership. CODE DONE только для описанных сценариев; живая WPF/SQL и фактическая задержка NOT RUN.
+
+<a id="s01-accept-941"></a>
+
+- [ ] **№941 · КП, повтор последнего поля после независимых строк.** A→C→B→B… для обычных literal qty/price в общей очереди. Проверить доказанный независимый prefix, native ACK предыдущего B, поздний ответ, отказ/unknown, собственные Undo/Redo, количество/цену с 7+ знаками. Повтор более раннего неподтверждённого ввода, СМР и смешанные поля одной позиции отдельно.
+
+<a id="s01-accept-942"></a>
+
+- [ ] **№942 · Сводная, эквивалентный поиск.** Общий GridSearchQuery.EquivalentQueries (как в Материалах) экономит повторное построение только для полностью опубликованного clean снимка. Проверить регистр/пробелы/порядок и повторы слов, реальное изменение условия, pending/dirty/owner, смену вкладки и сохранение command-owner fence.
+
+<a id="s01-accept-943"></a>
+
+- [ ] **№943 · Материалы, первый экран до CountBySystem.** Пассивный точный viewport+4 выдаётся до обязательного полного расчёта GroupedCounts по тому же снимку; полный редактируемый view содержит истинные суммы. При 10 000 строк до префикса 10 000→0 финансовых вкладов, всего один проход. Проверить короткий/полный/пустой префикс, суммы, отмену и смену вкладки. Не замер WPF/SQL.
+
+<a id="s01-accept-944"></a>
+
+- [ ] **№944 · Итоги, возврат к ранее введённой прямой статье.** Общий FollowingArticle/OwnExpense, полный упорядоченный ledger A→B→A и A→B→C→A, собственное native ожидаемое значение последнего A. Проверить перестановку, пропуск, дубль, чужой ACK, отказ/unknown промежуточного B и собственный Undo. Процентная СМР отдельно.
+
+<a id="s01-accept-945"></a>
+
+- [ ] **№945 · КП, Undo/Redo первого раздела.** Пассивная подготовка полного графа и денег одновременно с ResolveFirstSectionHistoryAsync. Публикация только после совпадения ID раздела, всех ID позиций в порядке, своего receipt, подтверждения доноров для Redo и повторной проверки хозяина/FIFO. Проверить неправильный последний ID, другой раздел, length/order, stale предложения и отказ.
+
+<a id="s01-accept-946"></a>
+
+- [ ] **№946 · Материалы/Сводная, плановый закуп + формула независимого корня.** PreviewContractInputs и EstimateEditPreview учитывают qty/price с формулой, сохраняя точный общий итог/НДС/скидку при плановом закупе другой позиции. Нативный план в КП и каждой вкладке сверяется; закуп влияет на маржу, не на сумму договора. Проверить NULL/0, чужой/неполный снимок, формулу закупа и смешанный собственный граф.
+
+Общие проверки №941–946: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 342/348 PASS, 0 пропусков. Шесть прежних source-сбоев воспроизведены с тем же бинарником на src исходного 2e5eae7, те же assertions: EmbeddedCostReadbackProjectionSourceTests.SummaryReadbackPreparesDetachedRowsAndRejectsSupersededOptions, SummaryIndicesFollowTheCurrentQueuedSnapshot; MaterialsViewMenuSourceTests.ExplicitMaterialsFiltersDeferMembershipReplacementDuringRowEdit, ExplicitViewChoiceRefreshesFrozenKeysAndUsesPythonResetIcon; CostSummaryReadCancellationSourceTests.DetachedOrSupersededSummaryCannotPublishAndCancellationDoesNotTouchWrites, StandaloneCostRefreshAndFiltersPreserveLiveEditorsAndMandatoryReadback. CODE DONE только для описанных сценариев; живая WPF/SQL и фактическая задержка NOT RUN.

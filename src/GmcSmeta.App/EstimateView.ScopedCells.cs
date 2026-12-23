@@ -291,20 +291,28 @@ public partial class EstimateView
         return purchase;
     }
 
-    // A contiguous chain of literal edits to one ordinary КП field. Each editor owns
-    // the immediately preceding local value; dispatch still requires its real receipt.
+    // A repeat may start after independent, already accepted КП roots. Once linked,
+    // a contiguous same-cell tail needs only its predecessor, not another prefix walk.
     private ScopedCellInput? RepeatEstimateNumber(ScopedCellBurst burst, long id, string? field)
     {
         if (field is not ("price" or "qty") || !OrdinaryEstimateMoneyOwner || !ScopedCellBurstCurrent(burst) ||
             burst.PurchasePair is not null || !burst.CanProjectEstimateMoney || _cellMoneyUnknown ||
-            burst.Accepted is not [..,var prior] ||
-            (burst.Accepted.Count > 1 && !ReferenceEquals(burst.Accepted[^2].NumericSuccessor,prior)) ||
-            prior.Id != id || prior.Field != field || prior.PricePreview is null ||
-            !HasPublishedIndependentLeaf(id,burst.Cursor,burst.Nonce) || id is < 1 or > int.MaxValue ||
-            !RowViewIndex.ByPositionId.TryGetValue((int)id,out var row) || _scopedCells is not { } cells ||
-            !CanProjectIndependentLeaf(row.Source,field,cells) || prior.Command.Adapter is not SqlPurchasePriceKeyCommand price) return null;
-        prior.ProjectedNumber ??= price.ProjectLiteralEstimateNumber();
+            burst.Accepted is not [..,var prior] || prior.Id != id || prior.Field != field ||
+            _scopedCells is not { } cells || ExactLeaf(prior,cells) is not { } number) return null;
+        if (prior.ProjectedNumber is null && burst.Accepted.Count > 1 &&
+            !ReferenceEquals(burst.Accepted[^2].NumericSuccessor,prior))
+            for (var i = 0; i < burst.Accepted.Count - 1; ++i)
+                if (ExactLeaf(burst.Accepted[i],cells) is not { } prefix || !prefix.AllowsIndependentRepeatOf(number))
+                    return null;
+        prior.ProjectedNumber ??= number.ProjectLiteralEstimateNumber();
         return prior.ProjectedNumber is not null ? prior : null;
+
+        SqlPurchasePriceKeyCommand? ExactLeaf(ScopedCellInput entry, ScopedCells basis) =>
+            entry.PricePreview is not null && entry.Id is > 0 and <= int.MaxValue &&
+            entry.Command.Adapter is SqlPurchasePriceKeyCommand command && command.Intent.Changes is [_,var scalar] &&
+            scalar.Target.Id == entry.Id && scalar.Target.Field == entry.Field &&
+            HasPublishedIndependentLeaf(entry.Id,burst.Cursor,burst.Nonce) && RowViewIndex.ByPositionId.TryGetValue((int)entry.Id,out var row) &&
+            CanProjectIndependentLeaf(row.Source,entry.Field,basis) ? command : null;
     }
 
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>

@@ -195,6 +195,62 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
+    [InlineData(SqlPositionNumericField.Quantity, false)]
+    [InlineData(SqlPositionNumericField.SalePrice, false)]
+    [InlineData(SqlPositionNumericField.Quantity, true)]
+    public async Task IndependentEstimatePrefixAndRepeatedLastCellUseFourOwnedTickets(SqlPositionNumericField field, bool unknownPrefix)
+    {
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
+        SqlScopedNumericCell Origin(int id, SqlPositionNumericField f) =>
+            new(OrdinaryRoot(epoch,id),f,SqlWriteValue.From(12d),SqlWriteValue.From(null));
+        SqlPurchasePriceKeyCommand Edit(SqlScopedNumericCell cell, string text, Guid? who=null) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),who ?? session,text,
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var a = Edit(Origin(10,SqlPositionNumericField.Quantity),"4");
+        var c = Edit(Origin(11,SqlPositionNumericField.SalePrice),"22.1");
+        var b = Edit(Origin(12,field),"8.25");
+        var b2 = Edit(Assert.IsType<SqlScopedNumericCell>(b.ProjectLiteralEstimateNumber()),"9.375");
+        Assert.All(new[] {a,c}, prior => Assert.True(prior.AllowsIndependentRepeatOf(b)));
+        Assert.False(Edit(Origin(12,SqlPositionNumericField.Quantity),"4").AllowsIndependentRepeatOf(b));
+        Assert.False(Edit(Origin(99,field),"2*3").AllowsIndependentRepeatOf(b));
+        Assert.False(Edit(Origin(99,field),"3",Guid.NewGuid()).AllowsIndependentRepeatOf(b));
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commands = new[] {a,c,b,b2};
+        var calls = new List<Guid>(); var gate = new OrderedWriteGate();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,async command =>
+        {
+            await hold.Task;
+            calls.Add(command.Intent.OperationId);
+            return unknownPrefix && ReferenceEquals(command.Adapter,c) ? new(SqlWriteExecutionState.Unconfirmed)
+                : new(SqlWriteExecutionState.ConfirmedApplied, new(command.Intent,command.Intent.Changes.Select(d =>
+                    new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired))));
+        }));
+        var tickets = new List<Task<ContractCellSaveQueue.Receipt>>();
+        foreach (var command in commands)
+        {
+            var prepared = SqlWriteExecutor.Prepare(command.Intent,command);
+            tickets.Add(ReferenceEquals(command,b2) ? queue.EnqueueAfterOwnEstimateNumber(prepared,gate.Reserve(),b,tickets[^1])
+                : queue.EnqueueScoped(prepared,gate.Reserve()));
+        }
+        try { Assert.All(tickets,ticket => Assert.False(ticket.IsCompleted)); } finally { hold.SetResult(); }
+        var receipts = await Task.WhenAll(tickets).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(commands.Take(unknownPrefix ? 2 : 4).Select(cmd=>cmd.Intent.OperationId),calls);
+        if (unknownPrefix)
+        {
+            Assert.True(receipts[0].Saved && receipts[1].UnknownCommit);
+            Assert.All(receipts[2..],r=>Assert.False(r.Saved || r.UnknownCommit));
+            return;
+        }
+        Assert.All(receipts,r=>Assert.True(r.Saved));
+        var journal = receipts.Select(r=>r.ScopedResult!.Receipt!).ToArray();
+        Assert.True(SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(session,journal,[journal[0],journal[1],journal[3]]));
+        Assert.False(SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(session,journal,[journal[0],journal[3]]));
+        for (var i = 0; i < commands.Length; ++i)
+            Assert.Equal(journal[i].Changes[1].Before,commands[i].CreateInverse(session,receipts[i].ScopedResult!,
+                Guid.NewGuid()).Intent.Changes[1].Desired);
+    }
+
+    [Theory]
     [InlineData(SqlPositionNumericField.SalePrice)]
     [InlineData(SqlPositionNumericField.WorkPrice)]
     public void LiteralMaterialsPurchaseCanPrecedeIndependentEstimateSaleOnlyAcrossDifferentRoots(SqlPositionNumericField target)

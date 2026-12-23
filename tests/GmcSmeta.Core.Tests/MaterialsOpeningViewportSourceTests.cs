@@ -3,6 +3,23 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsOpeningViewportSourceTests
 {
     [Fact]
+    public void WholeDocumentFinancialPassFollowsPassivePrefixAndPrecedesCompletedGrid()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var build = route[route.IndexOf("internal static List<MaterialsRow> MaterialsBuildKp(", StringComparison.Ordinal)..];
+        Assert.Contains("opening is null ? groupedCounts().BySystem : null", build);
+        var fullPrefix = build.IndexOf("openingViewport!(opening.AsReadOnly())", StringComparison.Ordinal);
+        var exact = build.IndexOf("CompleteHeaderAmounts();", fullPrefix, StringComparison.Ordinal);
+        var shortPrefix = build.IndexOf("openingViewport!(opening.AsReadOnly())", exact, StringComparison.Ordinal);
+        var finish = build.IndexOf("CompleteHeaderAmounts();", shortPrefix, StringComparison.Ordinal);
+        Assert.True(fullPrefix >= 0 && exact > fullPrefix && shortPrefix > exact && finish > shortPrefix);
+        Assert.Contains("token.ThrowIfCancellationRequested();", build[..fullPrefix]);
+        Assert.Contains("header.PrepareKpHeaderAmounts(countsBySystem.GetValueOrDefault(header.SystemId))", build);
+        Assert.Contains("grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token)",
+            AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs"));
+    }
+
+    [Fact]
     public void TheFirstScreenIsDisplayOnlyAndSharesTheExistingSqlAndCanonicalBuilder()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

@@ -42,10 +42,12 @@ public partial class EstimateView
             : null;
         if (bands is not null)
         {
-            var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token) ??
-                MaterialsTileTotals.CountBySystem(data.Positions, token);
-            var rows = MaterialsBuildKp(data, labels, grouped.BySystem, token, openingViewport, openingRows, bands);
-            return new(data, top, byId, topIndices, labels, grouped.Total, rows, options, grouped,
+            var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token);
+            MaterialsTileTotals.GroupedCounts ExactCounts() =>
+                grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token);
+            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingViewport, openingRows, bands);
+            var exact = ExactCounts();
+            return new(data, top, byId, topIndices, labels, exact.Total, rows, options, exact,
                 InitialVisibility: PrepareVisibility(rows));
         }
 

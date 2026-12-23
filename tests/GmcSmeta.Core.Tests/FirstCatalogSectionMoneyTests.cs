@@ -93,6 +93,27 @@ public sealed class FirstCatalogSectionMoneyTests
     }
 
     [Fact]
+    public void DetachedFirstSectionGraphsCannotPublishOnOnlyMatchingFirstIdOrObsoleteOffer()
+    {
+        var cmd=Create(2);
+        var receipt=Confirm(cmd,SqlWriteGeneratedIds.Encode(cmd.Intent,Nonce,[97,97,18],independentParent:true));
+        var ids=new Command.FirstSectionIds(97,[97,18]);
+        var hide=Assert.IsType<Command.FirstSectionDisplay>(cmd.PrepareFirstSectionHistory(Document(2),CreatedBasis(2),Session,receipt));
+        var undo=cmd.CreateUndo(Session,receipt,Guid.NewGuid(),ids);
+        var show=Assert.IsType<Command.FirstSectionDisplay>(undo.PrepareFirstSectionHistory(Document(0),Original,Session,Confirm(undo)));
+        foreach (var draft in new[]{hide,show})
+        {
+            Assert.False(draft.MatchesJournal(new(45,[97,18]),true));
+            Assert.False(draft.MatchesJournal(new(97,[97,19]),true));
+            Assert.False(draft.MatchesJournal(new(97,[97]),true));
+            Assert.False(draft.MatchesJournal(new(97,[18,97]),true));
+        }
+        Assert.True(hide.MatchesJournal(ids,false));
+        Assert.False(show.MatchesJournal(ids,false));
+        Assert.True(show.MatchesJournal(ids,true));
+    }
+
+    [Fact]
     public void IncompleteOrStageBasisAndForeignOrInvalidDraftsNeverAcquireAFirstSectionAmount()
     {
         var before=Document(0); var h=Header(-1); var draft=Position(Offers[0],-2,-1,1);
@@ -114,8 +135,24 @@ public sealed class FirstCatalogSectionMoneyTests
         Assert.True(accepted>=0 && picker.IndexOf("displayAccepted: display.Begin, cellOutcome: display.Settle",StringComparison.Ordinal)>accepted);
         var history=AppResourceSource.ReadSource("EstimateView.ScopedRootInsert.cs");
         Assert.Contains("root.ResolveFirstSectionHistoryAsync(",history);
-        Assert.Contains("root.PreviewFirstSectionHistory(snapshot,firstBasis,owner,previous.Result,first,redoOffersCurrent)",history);
+        var started=history.IndexOf("var reading=root.ResolveFirstSectionHistoryAsync(",StringComparison.Ordinal);
+        var prepare=history.IndexOf("root.PrepareFirstSectionHistory(snapshot,firstBasis,owner,previous.Result)",StringComparison.Ordinal);
+        var join=history.IndexOf("await Task.WhenAll(reading,preparing)",StringComparison.Ordinal);
+        var validated=history.IndexOf("draft.MatchesJournal(firstIds,actual.RedoOffersCurrent)",StringComparison.Ordinal);
+        var publish=history.IndexOf("displayAccepted: BeginDeleteDisplay",StringComparison.Ordinal);
+        Assert.True(started>=0 && prepare>started && join>prepare && validated>join && publish>validated);
         Assert.Contains("PublishPreparedDeletePreview(batchDelete,batchMoneyPending)",history);
         Assert.Contains("RestoreRejectedDelete(snapshot, restore)",history);
+    }
+}
+
+internal static class FirstSectionProjectionTest
+{
+    // Exercise the same detached preparation + SQL-result authorization as the dispatcher.
+    internal static Command.FirstSectionDisplay? PreviewFirstSectionHistory(this Command command,EstimateDocument document,
+        Command.Original shown,Guid session,SqlWriteExecutionResult result,Command.FirstSectionIds journal,bool offersCurrent)
+    {
+        var draft=command.PrepareFirstSectionHistory(document,shown,session,result);
+        return draft is not null && draft.MatchesJournal(journal,offersCurrent) ? draft : null;
     }
 }

@@ -112,20 +112,18 @@ public partial class EstimateView
     }
 
     private static MaterialsRow MaterialsKpHeader(long id, string num, string name, bool isSub,
-        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
+        (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)? counts)
     {
-        var (rev, cost, cov, _, _) = counts;
-        return new MaterialsRow
+        var row = new MaterialsRow
         {
             IsSystemHeader = true,
             SystemId = id,
             Num = num,
             Name = name,
-            AmountText = MatMoney(rev),
-            CostSumText = cost != 0m ? MatMoney(Money.Round2(cost)) : "",
-            MarginText = cost != 0m ? MatMoney(Money.Round2(cov - cost)) : "",
             RowBackground = isSub ? "#E8F5FC" : "#F1F4F9",
         };
+        if (counts is { } known) row.PrepareKpHeaderAmounts(known);
+        return row;
     }
 
     // The full readback is still authoritative. Only the optimistic KP display

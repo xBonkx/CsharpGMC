@@ -184,7 +184,7 @@ public static class SqlServerCostTotals
         // not an arbitrary number of successful acknowledgements.
         private (SqlTotalsArticle Article, OwnExpense Step)[]? Reviewed()
         {
-            var fields = new HashSet<SqlTotalsArticle>();
+            var last = new Dictionary<SqlTotalsArticle,int>();
             var operations = new HashSet<Guid>();
             var result = new (SqlTotalsArticle, OwnExpense)[ReceiptCount];
             for (var i = 0; i < result.Length; i++)
@@ -194,10 +194,13 @@ public static class SqlServerCostTotals
                     !operations.Add(step.Command.Intent.OperationId)) return null;
                 if (step.Command.RequiresParentSeriesProof)
                 {
-                    if (i == 0 || SqlTotalsArticlePolicy.RepeatLink(a) is null || fields.Count > 1 && !step.Command.BindsRepeatToSum || result[i-1].Item1 != a ||
-                        !step.Command.FollowsArticle(result[i-1].Item2.Command,result[i-1].Item2.Result.Receipt!)) return null;
+                    if (!last.TryGetValue(a,out var j) || i-j != step.Command.PredecessorSpan ||
+                        last.Count > 1 && !step.Command.BindsRepeatToSum || SqlTotalsArticlePolicy.RepeatLink(a) is null) return null;
+                    for (int k=j; k<i; k++)
+                        if (!step.Command.FollowsArticle(k-j,result[k].Item2.Command,result[k].Item2.Result.Receipt!)) return null;
                 }
-                else if (!fields.Add(a)) return null;
+                else if (last.ContainsKey(a)) return null;
+                last[a]=i;
                 result[i] = (a, step);
             }
             return result;

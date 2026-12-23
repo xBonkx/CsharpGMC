@@ -74,6 +74,11 @@ public sealed class IndependentQuantityAndWorkAfterGroupTests
         Assert.Equal(4.000001m,final.Qty);  // same six decimals as EstimateReader and Totals
         Assert.Equal(400000.10m, final.Amount);
         Assert.Equal(0.5m,source.PositionsInOrder.Single(p => p.Id == 10).Qty);
+        var repeatedPrice = Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,[
+            new(10,"qty","100000"), new(10,"price","2.000000499"), new(10,"price","2.000000501")]));
+        var saleRow = repeatedPrice.PositionsInOrder.Single(p => p.Id == 10);
+        Assert.Equal(2.000001m,saleRow.Price);
+        Assert.Equal(200000.10m,saleRow.Amount);
         string Text(decimal v) => v.ToString(CultureInfo.InvariantCulture);
         var edits = group.PositionIds.Select(id => new EstimateEditPreview.Edit((int)id,"price",Text(price)))
             .Append(new(10,"qty",Text(qtyValue))).Append(new(20,"work_price",Text(workValue))).ToArray();

@@ -6,7 +6,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     // At most a viewport, never a partial Materials projection or editable row.
-    private sealed record MaterialsOpeningRow(string Number, string Name, string Unit, string Quantity,
+    internal sealed record MaterialsOpeningRow(string Number, string Name, string Unit, string Quantity,
         string Sale, string Purchase, bool Header);
     private int? _materialsOpeningViewportVersion;
     private (int Version, Action Show)? _prewarmedMaterialsOpening;

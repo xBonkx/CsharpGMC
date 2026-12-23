@@ -4,7 +4,13 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlRootPositionInsertCommand
 {
-    internal sealed record FirstSectionDisplay(EstimateDocument? Removed, CopiedRow[]? Redo);
+    // Detached calculation only; the journal independently authorizes the ordered IDs and live offers.
+    internal sealed record FirstSectionDisplay(FirstSectionIds Candidate, EstimateDocument? Removed, CopiedRow[]? Redo)
+    {
+        internal bool MatchesJournal(FirstSectionIds actual,bool redoOffersCurrent) =>
+            (Redo is null || redoOffersCurrent) && Candidate.SectionId==actual.SectionId &&
+            Candidate.PositionIds.SequenceEqual(actual.PositionIds);
+    }
 
     private CopiedRow[] FirstSectionRoots() => firstSectionCatalog is { } picks ?
         picks.Select(p=>(CopiedRow)new SqlCatalogCopiedRow(p.Pick,Money.FromDouble(p.Quantity))).ToArray() :
@@ -66,32 +72,33 @@ internal sealed partial class SqlRootPositionInsertCommand
         catch (OverflowException) { return null; }
     }
 
-    internal FirstSectionDisplay? PreviewFirstSectionHistory(EstimateDocument document,Original shown,Guid session,
-        SqlWriteExecutionResult result,FirstSectionIds ids,bool redoOffersCurrent)
+    internal FirstSectionDisplay? PrepareFirstSectionHistory(EstimateDocument document,Original shown,Guid session,
+        SqlWriteExecutionResult result)
     {
         if (!CreatesFirstSection || !original.RequiresProtectedIdentity ||
             original.Identity.ContractId != document.ContractId ||
-            ids.SectionId is <= 0 or > int.MaxValue || ids.PositionIds.Count != FirstSectionCount ||
             !SqlWriteReceipt.IsConfirmed(session,Intent,result)) return null;
         try
         {
             if (RemovesRoot)
             {
-                // Undo's own intent pins the ordered section/row IDs. Its durable deletion
-                // markers and current catalog donors were read together by the history resolver.
-                if (!redoOffersCurrent || !EmptyFirstDisplay(document) || !SameOriginal(shown,original) ||
-                    reverse is not { PositionIds: { } ordered } || reverse.SectionId != ids.SectionId || !ordered.SequenceEqual(ids.PositionIds)) return null;
+                // The inverse owns the frozen ordinals. Current donor values and removal
+                // markers must still be resolved together before publishing any draft.
+                if (!EmptyFirstDisplay(document) || !SameOriginal(shown,original) ||
+                    reverse is not { SectionId: long system,PositionIds: { } ordered } || system>int.MaxValue) return null;
+                var restored=new FirstSectionIds(system,ordered);
                 if (batch is not null && result.Receipt?.GeneratedIdentity is { } emitted)
-                    VerifyProtectedFirstSectionIds(new(Intent),emitted,null,ids);
-                return new(null,FirstSectionRoots());
+                    VerifyProtectedFirstSectionIds(new(Intent),emitted,null,restored);
+                return new(restored,null,FirstSectionRoots());
             }
             if (result.Receipt?.GeneratedIdentity is not { } payload ||
-                !SameOwner(shown,original with { SystemId=ids.SectionId, Name=SqlServerDatabase.FirstSectionName }) ||
                 document.Systems != 1 || document.Positions != FirstSectionCount || document.Rows.Count != FirstSectionCount+1 ||
-                document.Rows[0] is not { IsSystem:true,ParentSystemId:null } section || section.SystemId != ids.SectionId ||
+                document.Rows[0] is not { IsSystem:true,ParentSystemId:null } section || section.SystemId <= 0 ||
+                !SameOwner(shown,original with { SystemId=section.SystemId, Name=SqlServerDatabase.FirstSectionName }) ||
                 section.Name != SqlServerDatabase.FirstSectionName || document.NativeSectionOrders?.GetValueOrDefault(section.SystemId) != 0)
                 return null;
-            VerifyProtectedFirstSectionIds(new(Intent),payload,null,ids);
+            var ids=DecodeFirstSectionIds(new(Intent),payload);
+            if (section.SystemId!=ids.SectionId) return null;
             Dictionary<long,string>? ownFormulas=null;
             if (batch is not null)
                 for (int i=0;i<batch.Length;i++)
@@ -110,7 +117,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             }
             var empty=EstimateDeletePreview.TryCreate(document,ids.PositionIds);
             return empty?.Rows is [{ IsSystem:true,Amount:0m }] && empty.Positions == 0
-                ? new(empty with { Systems=0, Rows=[], NativeSectionOrders=null,NativeSectionSources=null,NativePositionOrders=null },null) : null;
+                ? new(ids,empty with { Systems=0, Rows=[], NativeSectionOrders=null,NativeSectionSources=null,NativePositionOrders=null },null) : null;
         }
         catch (InvalidDataException) { return null; }
         catch (OverflowException) { return null; }

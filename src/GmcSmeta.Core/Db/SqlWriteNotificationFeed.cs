@@ -86,20 +86,20 @@ public sealed record SqlWriteFeedPage
         if (articles is not null)
         {
             if (singleMaterialNote || articles.Count != receipts.Count) return false;
-            var distinct = new HashSet<SqlTotalsArticle>();
+            var latest = new Dictionary<SqlTotalsArticle,SqlWriteAppliedChange>();
             long? contract = null;
             for (var i = 0; i < articles.Count; i++)
             {
                 var a = articles[i]; var r = receipts[i];
-                var repeatedArticle = i > 0 && SqlTotalsArticlePolicy.RepeatLink(a) is not null && articles[i-1] == a &&
-                    receipts[i-1].Changes is [var earlier] && r.Changes is [var following] &&
-                    earlier.Target == following.Target && earlier.After.Equals(following.Before);
                 if (i > 0 && Notifications[i].CommitVersion <= Notifications[i-1].CommitVersion ||
-                    !SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, receipts.Count) || !distinct.Add(a) && !repeatedArticle ||
-                    r.Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } target }] ||
+                    !SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, receipts.Count) ||
+                    r.Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } target } delta] ||
+                    latest.TryGetValue(a,out var prior) && (SqlTotalsArticlePolicy.RepeatLink(a) is null ||
+                        prior.Target != target || !prior.After.Equals(delta.Before)) ||
                     target.Field != SqlTotalsArticlePolicy.Column(a) || (contract ??= target.Id) != target.Id ||
                     r.ClientSessionId != receipts[0].ClientSessionId || Notifications[i].OperationId != r.OperationId)
                     return false;
+                latest[a]=delta;
             }
         }
         bool AcceptedTarget(SqlWriteTarget t) => articles is not null

@@ -384,7 +384,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     // A provisional editor value only. Dispatch of the successor must still match the
     // real predecessor receipt and the normal SQL CAS; no synthetic ACK or raw JSON.
-    internal SqlScopedNumericCell? ProjectLiteralEstimateNumber()
+    private SqlWriteValue? LiteralEstimatePostimage()
     {
         if (Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.Quantity) ||
             !RequiresOwnedFormulaCreationJournalProof || FixtureNonce is null || !RequiresInEstimate ||
@@ -393,15 +393,21 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             RequiresOwnedClipboardPriceJournalProof || Changes(0) is not
             { Formula: { Expected.Value: null, Desired.Value: null }, Price: { Desired.Value: double } price } ||
             price.Expected.Equals(price.Desired)) return null;
-        return new(basis.Identity, Field, price.Desired, SqlWriteValue.From(null));
+        return price.Desired;
     }
+
+    internal SqlScopedNumericCell? ProjectLiteralEstimateNumber() => LiteralEstimatePostimage() is { } value
+        ? new(originals[0].Identity, Field, value, SqlWriteValue.From(null)) : null;
+
+    internal bool AllowsIndependentRepeatOf(SqlPurchasePriceKeyCommand next) =>
+        LiteralEstimatePostimage() is not null && next.LiteralEstimatePostimage() is not null && HasIndependentEstimateIntent(next);
 
     internal bool FollowsConfirmedEstimateNumber(SqlPurchasePriceKeyCommand prior, ContractCellSaveQueue.Receipt acknowledgement)
     {
         if (!acknowledgement.Saved || acknowledgement.RequiresScopedReconciliation(Intent.ClientSessionId, prior.Intent) ||
             acknowledgement.ScopedResult is not { } result || prior.Field != Field || prior.FixtureNonce != FixtureNonce ||
             prior.Intent.ProtocolEpoch != Intent.ProtocolEpoch || prior.Intent.OperationId == Intent.OperationId ||
-            prior.ProjectLiteralEstimateNumber() is null || ProjectLiteralEstimateNumber() is null) return false;
+            prior.LiteralEstimatePostimage() is null || LiteralEstimatePostimage() is null) return false;
         try
         {
             var confirmed = prior.AdvanceOwnedLogical(Intent.ClientSessionId, result);

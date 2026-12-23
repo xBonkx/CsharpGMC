@@ -321,7 +321,7 @@ public partial class EstimateView
     {
         var draft = MaterialsProjection.PreviewTransfer(snapshot, changes);
         var positions = draft.Positions;
-        var rows = MaterialsBuildKp(draft, MaterialsProjection.SystemLabels(draft.Systems), MaterialsTileTotals.CountBySystem(positions).BySystem, default);
+        var rows = MaterialsBuildKp(draft, MaterialsProjection.SystemLabels(draft.Systems), () => MaterialsTileTotals.CountBySystem(positions), default);
         var index = new MaterialsVisibleRows(rows);
         foreach (var row in rows.Where(row => row.HasChildren)) row.IsExpanded = !collapsed.Contains(MaterialTransferKey(row));
         return new(index.FilterCurrent("", false, false, system));

@@ -12,6 +12,26 @@ public sealed class SharedCostViewPreparationSourceTests
     }
 
     [Fact]
+    public void EquivalentSummaryQuerySkipsOnlyAnIdlePublishedProjectionAndStillExpiresCommandOwner()
+    {
+        var source = Read("EstimateView.CostSummary.cs");
+        var handler = source.Split("internal void SummarySearch_TextChanged(")[1].Split("internal void SummaryMissing_Changed")[0];
+        var guard = handler.Split("CancelSummarySearchProjection();")[0];
+        Assert.Contains("++_summaryTransportFilterVersion;", guard.Split("GridSearchQuery.EquivalentQueries")[0]);
+        foreach (var check in new[] { "rendered.View == _summaryViewRestoreGeneration",
+            "GridSearchQuery.EquivalentQueries(rendered.Query, SummarySearch.Text)", "SummarySnapshotReady",
+            "ReferenceEquals(data, _summaryPublishedAmounts?.Data)", "!_scopedWritePending", "!_summaryCellWorkerActive",
+            "!_summaryDocumentReadbackPending", "!_summaryProjection.IsPending", "!_summarySearchProjection.IsPending",
+            "_summaryDeferredRows is null", "_summaryPendingView is null", "HasGridEdit(grid)", "EditingCellContent(grid) is null) return;" })
+            Assert.Contains(check, guard);
+        Assert.Contains("_summarySearchDirty = true;", handler.Split("CancelSummarySearchProjection();")[1]);
+        var publish = source.Split("private void PublishSummaryProjection(")[1].Split("private static string? SummarySelectionKey(")[0];
+        Assert.Contains("_summaryRenderedSearch = null;", publish.Split("SummaryReplaceRows(")[0]);
+        Assert.Contains("_summaryRenderedSearch = (input.Search, _summaryViewRestoreGeneration);",
+            publish.Split("SummaryUpdateTransferButton();")[1].Split("ReferenceEquals(result.AmountSnapshot, _summaryPublishedAmounts)")[1]);
+    }
+
+    [Fact]
     public void ExplicitSummaryViewReusesSearchWorkerWithoutDebounceOrWriteReplay()
     {
         var summary = Read("EstimateView.CostSummary.cs");

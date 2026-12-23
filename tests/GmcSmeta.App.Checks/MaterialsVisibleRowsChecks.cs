@@ -52,6 +52,7 @@ internal static class MaterialsVisibleRowsChecks
         CheckSparsePredicateRefresh();
         CheckAcceptedSearchMemo();
         CheckDetachedInitialVisibility();
+        GmcSmeta.App.Checks.MaterialsCollapsedOpeningChecks.Run();
         CheckTransferFamilies();
         CheckEqualSnapshotSource();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");

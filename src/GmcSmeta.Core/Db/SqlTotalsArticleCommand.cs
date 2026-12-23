@@ -551,7 +551,13 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     public SqlWriteIntent Intent { get; }
     public string Kind => Intent.Kind;
 
-    private (SqlTotalsArticle Article, SqlTotalsArticleCommand First, Task<ContractCellSaveQueue.Receipt> Completion, SqlTotalsArticleOriginal Publication, bool MixedPrefix)? Predecessor { get; init; }
+    internal sealed record FifoInput(SqlTotalsArticleCommand Command, Task<ContractCellSaveQueue.Receipt> Completion)
+    {
+        internal SqlWriteReceipt? DirectReceipt(Guid session) => Completion.IsCompletedSuccessfully
+            ? Command.DirectResult(Completion.Result,session)?.Receipt : null;
+    }
+    private (SqlTotalsArticle Article, FifoInput[] Inputs, SqlTotalsArticleOriginal Publication, bool MixedPrefix)? Predecessor { get; init; }
+    internal int PredecessorSpan => Predecessor?.Inputs.Length ?? 0;
     internal bool RequiresParentSeriesProof => Predecessor.HasValue;
     internal bool BindsRepeatToSum => Predecessor is { } p && (p.Article != SqlTotalsArticle.PnrAmount || p.MixedPrefix);
     internal bool CanPrecedeArticle(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session) =>
@@ -561,26 +567,43 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         Intent.ClientSessionId == session && Intent.Changes is [var change] && !change.Expected.Equals(change.Desired);
 
     internal static SqlTotalsArticleCommand FollowingArticle(string nonce, SqlTotalsArticleOriginal displayed, SqlTotalsArticle a,
-        SqlTotalsArticleCommand first, Task<ContractCellSaveQueue.Receipt> completion, Guid operation, Guid session, decimal? value, bool mixedPrefix = false)
+        SqlTotalsArticleCommand first, Task<ContractCellSaveQueue.Receipt> completion, Guid operation, Guid session, decimal? value, bool mixedPrefix = false,
+        IReadOnlyList<FifoInput>? intervening = null)
     {
+        if (intervening?.Count >= SqlWriteQueueMode.MaxPendingCommands - 1)
+            throw new SqlWriteDependencyException("Превышен размер очереди статей.");
+        mixedPrefix |= intervening is { Count: > 0 };
         if (first.FixtureNonce != nonce || first.Intent.OperationId == operation || !first.CanPrecedeArticle(a,displayed,session) ||
             mixedPrefix && displayed.SmrMode.Value is not "sum")
             throw new SqlWriteDependencyException("Не подтверждён контекст предыдущего ввода статьи.");
         var next = first.original.AfterPendingArticle(a,first.Intent.Changes[0]);
         var forward = CreateOwnedSchema32(nonce,next,operation,session,new Dictionary<SqlTotalsArticle,decimal?> { [a]=value });
         var intent = forward.Intent;
+        // Preserve the published A→A link. Across other cells bind their ordered, exact
+        // intents too; the worker checks their direct completions, without extra SQL.
+        FifoInput[] fifo = [new(first,completion), ..intervening ?? []];
+        if (fifo.Length > 1)
+        {
+            var ids = new HashSet<Guid>{operation,first.Intent.OperationId};
+            foreach (var item in fifo.AsSpan(1))
+                if (item.Command.FixtureNonce != nonce || !ids.Add(item.Command.Intent.OperationId) ||
+                    item.Command.Intent.Changes is not [var delta] || !SqlTotalsArticlePolicy.TryFind(delta.Target.Field,out var other) ||
+                    other==a || !item.Command.CanPrecedeArticle(other,displayed,session))
+                    throw new SqlWriteDependencyException("Промежуточный ввод статьи не принадлежит этой очереди.");
+        }
         var link = new SqlWriteExpectation(new(SqlWriteEntity.Contract,next.ContractId,SqlTotalsArticlePolicy.RepeatLink(a)!),
-            SqlWriteValue.From(first.Intent.OperationId.ToString("N") + ":" + first.Intent.RequestFingerprint));
+            SqlWriteValue.From(string.Join(";",fifo.Select(i => i.Command.Intent.OperationId.ToString("N") + ":" + i.Command.Intent.RequestFingerprint))));
         var expectations = intent.Expectations.Concat(next.RepeatOnlyDependencies(a,mixedPrefix)).Append(link);
         return new(next,new(operation,session,intent.Kind,intent.Changes,expectations,protocolEpoch:intent.ProtocolEpoch),nonce)
-            { Predecessor = (a,first,completion,displayed,mixedPrefix) };
+            { Predecessor = (a,fifo,displayed,mixedPrefix) };
     }
 
     internal bool MatchesRepeatOwner(SqlWriteValue locked, SqlWriteValue mode) => Predecessor is null ||
         original.Locked.Equals(locked) && (!BindsRepeatToSum || original.SmrMode.Equals(mode));
 
-    internal bool FollowsArticle(SqlTotalsArticleCommand first, SqlWriteReceipt own) =>
-        Predecessor is { } p && ReferenceEquals(first,p.First) && ReferenceEquals(DirectArticleAcknowledgement(),own);
+    internal bool FollowsArticle(int offset, SqlTotalsArticleCommand command, SqlWriteReceipt own) =>
+        Predecessor is { } p && (uint)offset < (uint)p.Inputs.Length && ReferenceEquals(command,p.Inputs[offset].Command) &&
+        ReferenceEquals(p.Inputs[offset].DirectReceipt(Intent.ClientSessionId),own);
 
     // One predicate for the reopened editor, the worker and the document ledger.
     // RequiresScopedReconciliation checks the exact intent instance, receipt/session,
@@ -591,8 +614,8 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
 
     internal SqlWriteReceipt? DirectArticleAcknowledgement()
     {
-        if (Predecessor is not { } p || !p.Completion.IsCompletedSuccessfully ||
-            p.First.DirectResult(p.Completion.Result,Intent.ClientSessionId)?.Receipt is not { Changes:[var delta] } receipt ||
+        if (Predecessor is not { } p || p.Inputs[0].DirectReceipt(Intent.ClientSessionId) is not { Changes:[var delta] } receipt ||
+            p.Inputs.Skip(1).Any(i => i.DirectReceipt(Intent.ClientSessionId) is null) ||
             delta.Target != Intent.Changes[0].Target || !delta.After.Equals(Intent.Changes[0].Expected)) return null;
         return receipt;
     }
@@ -873,7 +896,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             // settles the first completion before physically dispatching this entry.
             var ack = DirectArticleAcknowledgement();
             if (ack is null) throw new SqlWriteDependencyException("Предыдущий ввод статьи не подтверждён своей квитанцией.");
-            SqlWriteReceiptStore.RequireAcknowledgedArticle(conn,tx,p.Article,p.First,ack);
+            SqlWriteReceiptStore.RequireAcknowledgedArticle(conn,tx,p.Article,p.Inputs[0].Command,ack);
         }
         var note = intent.Changes.SingleOrDefault(change => change.Target == original.TransportNoteTarget);
         var readNote = note is not null || parentArticlePart;

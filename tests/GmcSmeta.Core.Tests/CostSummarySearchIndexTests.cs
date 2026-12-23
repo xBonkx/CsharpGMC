@@ -12,6 +12,27 @@ public sealed class CostSummarySearchIndexTests
             (i & 2) != 0, (i & 1) != 0, (i & 8) != 0, (i & 4) != 0,
             null, 0m, null, null, false, null, false, false);
 
+    [Fact]
+    public void EquivalentSearchTextReturnsTheSameOrderedNativeMembersAcrossMissingAndSystemFilters()
+    {
+        var rows = Enumerable.Range(1, 1000).Select(Row).ToArray();
+        var index = new CostSummarySearchIndex(rows, new Dictionary<long, string>{{ 1, "Система" }});
+        var systems = new HashSet<long>{1, 3};
+        IEnumerable<CostSummaryRow> Match(string q) => index.Filter(q, systems, true, CostMissingPrice.MaterialCost);
+        const string query = "воздуховод север";
+        var expected = Match(query).ToArray();
+        Assert.NotEmpty(expected);
+        foreach (var equal in new[]{ "ВОЗДУХОВОД север  ", "север\tвоздуховод", "Север север ВОЗДУХОВОД" })
+        {
+            Assert.True(GridSearchQuery.EquivalentQueries(query, equal));
+            var actual = Match(equal).ToArray();
+            Assert.Equal(expected.Length, actual.Length);
+            for (var i = 0; i < actual.Length; i++) Assert.Same(expected[i], actual[i]);
+        }
+        Assert.False(GridSearchQuery.EquivalentQueries(query, "воздуховод юг"));
+        Assert.Empty(Match("воздуховод юг"));
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("  ВОЗДУХОВОД   север ")]
