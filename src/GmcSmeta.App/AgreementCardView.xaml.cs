@@ -258,6 +258,9 @@ public partial class AgreementCardView : UserControl
         CanEditOwnedField(snapshot,snapshot.OwnedAddressBasis,resolvedPdf) &&
         Equals(LegalSelector.SelectedValue,snapshot.SelectedLegal?.Id) &&
         snapshot.ScopedCursor?.IsCompletedContinuationOf(_scopedShellFloor?.Invoke())==true;
+    private bool CanEditCardOrganization(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlAgreementPdfRegisterCommand? resolvedPdf=null) =>
+        CanEditOwnedAddress(snapshot,resolvedPdf) && SqlKsCustomerSignerCommand.MatchesCard(snapshot.OwnedOrganization,snapshot.OwnedAddressBasis);
     private bool CanEditOwnedField(SqlServerWorkspace.AgreementCardSnapshot snapshot,SqlOwnedAgreementSubjectCommand.Original? field,
         SqlAgreementPdfRegisterCommand? resolvedPdf) =>
         _scopedNonce is not null && CardVisitCurrent(_cardVisit) && !_ownedLegalCreateDraft &&
@@ -290,6 +293,7 @@ public partial class AgreementCardView : UserControl
                 field.IsReadOnly = true;
             LegalSubjectBox.IsReadOnly = _snapshot is not { } snapshot || !CanEditOwnedSubject(snapshot);
             LegalCustomerAddressBox.IsReadOnly = _snapshot is not { } current || !CanEditOwnedAddress(current);
+            CustOrgBox.IsReadOnly = _snapshot is not { } card || !CanEditCardOrganization(card);
         }
         if (selectionOnly)
         {

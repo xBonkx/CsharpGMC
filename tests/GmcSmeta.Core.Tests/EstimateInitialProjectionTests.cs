@@ -26,43 +26,23 @@ public sealed class EstimateInitialProjectionTests
     }
 
     [Fact]
-    public void ColdViewportIsAnIndependentPassiveLayerUntilCompletePublication()
+    public void ColdViewportIsTheRealCheckedEstimateGridUntilCompletePublication()
     {
         var xaml = AppResourceSource.ReadSource("EstimateView.xaml");
-        var layer = xaml.Split("x:Name=\"InitialEstimateViewport\"", StringSplitOptions.None);
-        Assert.Equal(2, layer.Length);
-        var viewport = layer[1].Split("/>", StringSplitOptions.None)[0];
-        Assert.Contains("IsHitTestVisible=\"False\"", viewport);
-        Assert.Contains("IsEnabled=\"False\"", viewport);
-        Assert.Contains("IsReadOnly=\"True\"", viewport);
-        Assert.Contains("EnableRowVirtualization=\"True\"", viewport);
-        Assert.Contains("EnableColumnVirtualization=\"True\"", viewport);
-        Assert.DoesNotContain("Первые строки · смета загружается", xaml);
-        var columns = AppResourceSource.ReadSource("EstimateView.OpeningViewport.cs");
-        Assert.Contains("EstimateGrid.Columns.Where(IsVisible).OrderBy(column => column.DisplayIndex)", columns);
-        Assert.Contains("CellTemplate = template.CellTemplate", columns);
-        Assert.Contains("Binding = text.Binding, ElementStyle = text.ElementStyle", columns);
-        Assert.Contains("FitEstimateColumnWidths(visible", columns);
+        Assert.DoesNotContain("InitialEstimateViewport", xaml);
         var code = AppResourceSource.ReadSource("EstimateView.xaml.cs");
-        var worker = code.IndexOf("EstimateRowViewIndex.PrepareInitialViewport(initial.Rows", StringComparison.Ordinal);
-        var full = code.IndexOf("EstimateRowViewIndex.PrepareUnpublished(initial.Rows", StringComparison.Ordinal);
-        Assert.True(worker >= 0 && full > worker);
-        Assert.Contains("!preparation.IsCompleted", code);
-        Assert.Contains("GridViewportOffsets.FindViewport(EstimateScrollViewer())", code);
-        Assert.Contains("TableRowHeightPolicy.Minimum(EstimateGrid.FontSize)", code);
-        Assert.Contains("ClearInitialEstimateViewport(request)", code);
-        var clear = code.Split("private void ClearInitialEstimateViewport(", StringSplitOptions.None)[1]
-            .Split("private bool CanPrepareInitialEstimateProjection()", StringSplitOptions.None)[0];
-        Assert.Contains("request is not null && request != _initialEstimateViewportRequest", clear);
-        var unbind = clear.IndexOf("InitialEstimateViewport.ItemsSource = null", StringComparison.Ordinal);
-        var stillCleared = clear.IndexOf("if (_initialEstimateViewportRequest is null)", StringComparison.Ordinal);
-        Assert.True(unbind >= 0 && stillCleared > unbind); // the bind can reenter UI callbacks
-        var show = code.Split("private void ShowInitialEstimateViewport(", StringSplitOptions.None)[1]
-            .Split("private void ClearInitialEstimateViewport(", StringSplitOptions.None)[0];
-        Assert.Contains("InitialEstimateViewport.ItemsSource", show);
-        Assert.DoesNotContain("EstimateGrid.ItemsSource", show);
-        Assert.DoesNotContain("_estimate =", show);
-        Assert.DoesNotContain("_publishedEstimateRevision", show);
+        Assert.Contains("BindOpeningRows(EstimateGrid, rows, Owns", code);
+        Assert.Contains("EstimateGridRowUpdates.CreateSource", code);
+        Assert.Contains("GridViewportOffsets.VisibleItems(EstimateGrid).Count()", code);
+        Assert.Contains("source.Count > shown + 4", code);
+        Assert.Contains("ReferenceEquals(offered.Cursor, loaded.ScopedCursor)", code);
+        Assert.Contains("ReferenceEquals(offered.Visible, initialProjection.Visible)", code);
+        Assert.Contains("ReferenceEquals(opening.Document, document)", code);
+        Assert.Contains("ReferenceEquals(opening.Cursor, cursor)", code);
+        int ready = code.IndexOf("_publishedEstimateRevision = identityChanged", StringComparison.Ordinal);
+        Assert.True(ready >= 0 && code.IndexOf("CompleteInitialEstimateViewport(request, loaded.Estimate", ready, StringComparison.Ordinal) > ready);
+        Assert.Contains("_initialEstimateOpening is not null && IsOneShotEstimateShortcut", AppResourceSource.ReadSource("EstimateView.Undo.cs"));
+        Assert.Contains("if (_initialEstimateOpening is not null) { e.Handled = true; return; }", AppResourceSource.ReadSource("EstimateView.TemporaryView.cs"));
     }
 
     [Fact]
@@ -75,9 +55,10 @@ public sealed class EstimateInitialProjectionTests
         int witness = scoped.IndexOf("SqlContractDiscountCommand.CaptureInSnapshot", owner, StringComparison.Ordinal);
         Assert.True(owner > data && preview > owner && witness > preview);
         Assert.Contains("IsStage: false, StageRest: false, IsKpArchived: false", scoped[owner..preview]);
+        Assert.Contains("!checkpoint.HistoryLost", scoped[owner..preview]);
         var ui = AppResourceSource.ReadSource("EstimateView.xaml.cs");
         int early = ui.IndexOf("await Task.WhenAny(readTask, opening.Task)", StringComparison.Ordinal);
-        int show = ui.IndexOf("ShowInitialEstimateViewport(request, initial, viewport)", early, StringComparison.Ordinal);
+        int show = ui.IndexOf("ShowInitialEstimateViewportAsync(request, initial, cursor!, viewport", early, StringComparison.Ordinal);
         int join = ui.IndexOf("await Task.WhenAll(readTask, PrepareOpeningAsync())", show, StringComparison.Ordinal);
         int publish = ui.IndexOf("rowsPublished = SetDocument", join, StringComparison.Ordinal);
         Assert.True(show > early && join > show && publish > join);
@@ -138,6 +119,27 @@ public sealed class EstimateInitialProjectionTests
         Assert.Empty(EstimateRowViewIndex.PrepareInitialViewport(rows.Skip(4).ToArray(), folded, expanded, true, rowBudget, default));
         Assert.Throws<OperationCanceledException>(() => EstimateRowViewIndex.PrepareInitialViewport(
             rows, folded, expanded, true, rowBudget, new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
+    public void LargeKpKeepsIdenticalOpeningObjectsWithoutWorkerNotificationsOrCrossOwnerReuse()
+    {
+        static EstimateRow Row(int id, RowKind kind) =>
+            new(kind, kind == RowKind.System ? 0 : 1, id, id, false, id.ToString(), $"P{id}", "шт",
+                2m, 12.31m, 24.62m, null, false, "") { SystemId = 1 };
+        EstimateRow[] rows = [Row(1, RowKind.System), ..Enumerable.Range(2, 2600).Select(i => Row(i, RowKind.Position))];
+        var entries = EstimateRowViewIndex.PrepareInitialViewport(rows, new HashSet<int>(), new HashSet<int>(), true, 24, default);
+        var prefix = new EstimateRowViewIndex.OpeningPrefix(rows, entries, true);
+        int changes = 0;
+        foreach (var item in prefix.Rows) item.PropertyChanged += (_, _) => changes++;
+        var all = EstimateRowViewIndex.PrepareUnpublished(rows, true, default, prefix);
+        var plan = EstimateRowViewIndex.PrepareInitialProjection(all, rows, [], [], true, default, prefix);
+        Assert.Equal(2601, plan.Visible.Count);
+        Assert.True(prefix.Rows.SequenceEqual(plan.Visible.Take(24), ReferenceEqualityComparer.Instance));
+        Assert.Same(rows[^1], plan.Visible[^1].Source);
+        Assert.Equal(0, changes);
+        Assert.NotSame(prefix.Rows[1], EstimateRowViewIndex.PrepareUnpublished(rows.ToArray(), true, default, prefix)[1]);
+        Assert.Throws<OperationCanceledException>(() => EstimateRowViewIndex.PrepareUnpublished(rows, true, new(true), prefix));
     }
 
     [Theory]

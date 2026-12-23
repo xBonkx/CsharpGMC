@@ -256,7 +256,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var expectedEpoch=history.IndexOf("expectedEpoch:",includeCostNote,StringComparison.Ordinal);
         var receiptNotes=history[includeCostNote..expectedEpoch];
         Assert.Equal("includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == \"cost_note\" || " +
-            "c.Target.Field == \"cost_color\" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true,",
+            "c.Target.Field == \"cost_color\" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true || materialNoteTail.Length!=0,",
             string.Join(" ",receiptNotes.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)));
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical",scoped);
         Assert.Contains("SubmitScopedCellAsync",scoped);

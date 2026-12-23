@@ -82,12 +82,13 @@ public partial class EstimateView
         var sumBaseline=_summaryAggregateBaseline; var sumVisit=_summaryFeedVisit;
         var visit=_scopedEstimateVisit; var session=_scopedSession;
         bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
-        bool Mat() => mat is not null && matGrid is not null && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading &&
-            _materialsKpContract==doc.ContractId && _materialsSalePreviews.Count==0 && !HasGridEdit(MaterialsGrid) && _materialsRevision==_serverRevision &&
+        bool MaterialBasis() => mat is not null && matGrid is not null && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading &&
+            _materialsKpContract==doc.ContractId && _materialsSalePreviews.Count==0 && _materialsRevision==_serverRevision &&
             matVisit==_materialsFeedVisit && ReferenceEquals(mat,_materialsData) && ReferenceEquals(mat,_materialsKpPublished) &&
             _materialsKpCounts is not null && ReferenceEquals(matRows,_materialsBuilt) && ReferenceEquals(matGrid,MaterialsGrid?.ItemsSource) &&
             ReferenceEquals(matBasis,_scopedMaterialsCursor) && ReferenceEquals(matBasis,_materialsFeedBasis) && Same(matBasis) &&
             ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen);
+        bool Mat() => MaterialBasis() && !HasGridEdit(MaterialsGrid);
         bool Sum() => sum is not null && sumGrid is not null && _summaryMode=="kp" && !_summaryLoading && !_summaryBusy &&
             sumVisit==_summaryFeedVisit && _summaryRevision==_serverRevision && _summaryMoneyDrafts.Count==0 &&
             ReferenceEquals(sumBaseline,_summaryAggregateBaseline) && ReferenceEquals(sum,sumBaseline?.AmountSnapshot) &&
@@ -120,6 +121,13 @@ public partial class EstimateView
                 tab.WarmDiscountTarget=mode => mode=="materials" && ready.material is not null && Mat() ||
                     mode=="summary" && ready.summary is not null && Sum();
                 tab.Delta=Task.FromResult<AcceptedMoneyImage?>(ready.delta);
+                if (checkedInverseBasis is null && doc.SmrMode=="sum" && ready.material is not null && Mat() &&
+                    tab.Burst.Accepted is [var first] && _scopedQueue is {Blocked:false} queue)
+                    _discountNoteOffer=new(tab,first,queue,ready.delta,() => !_detached && IsLoaded && IsVisible && IsEnabled &&
+                        session==_scopedSession && visit==_scopedEstimateVisit && ReferenceEquals(doc,_estimate) &&
+                        ReferenceEquals(owner,_scopedCursor) && NativeOwner(graph) && nonce==_scopedReadNonce &&
+                        tab.Burst.Connection==_sqlConnectionString && _publishedEstimateRevision==_serverRevision &&
+                        Same(_scopedFeedCursor ?? owner) && MaterialBasis());
                 KeepAcceptedMoney(tab,projection.Money,Owns,ready.summary);
             }
             catch(OperationCanceledException) when(token.IsCancellationRequested) { }
@@ -130,6 +138,7 @@ public partial class EstimateView
 
     private void RetireStandaloneMoney(SqlWritePreparedCommand writer)
     {
+        if (ReferenceEquals(_discountNoteOffer?.Prefix.Command,writer)) _discountNoteOffer=null;
         if (_acceptedCellTab is { StandaloneCurrent:not null, Burst.Accepted:[var own] } && ReferenceEquals(own.Command,writer))
             RetireAcceptedCellTab();
     }
@@ -336,6 +345,7 @@ public partial class EstimateView
                 undo.Push(() => { if (ReferenceEquals(materials, _materialsData)) MaterialsFillTiles(baseline.Value); });
                 MaterialsFillTiles(patch.Tiles);
                 painted = Owns();
+                if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab)) offer.Painted=lease;
             }
             else if (mode is "summary" or "totals")
             {

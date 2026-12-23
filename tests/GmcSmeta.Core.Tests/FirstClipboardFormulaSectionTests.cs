@@ -217,6 +217,92 @@ public sealed class FirstClipboardFormulaSectionTests
     }
 
     [Theory]
+    [InlineData(true,"")]
+    [InlineData(true,Map)]
+    [InlineData(false,Map)]
+    public void ExistingSectionPastesOneNativeFamilyAndItsInverseKeepsOriginalDonorAndTail(bool sameDocument,string rootMap)
+    {
+        var family=FormulaParent(Leaf with {Formulas=rootMap,Children=[
+            new CopiedChild("Хомут","шт",3,"часть"){Formulas=ChildQtyAndPlan,FormulaPurchasePrice=0.3m}]});
+        var owner=sameDocument?Source:Target;
+        var section=new Command.Original(owner,8,"Цель","КП",Zero,Zero,Zero,
+            Members:[new(33,null,0,null,false),new(34,null,1,null,false)],RequiresProtectedIdentity:true);
+        var added=section with {Members=[new(33,null,0,null,false),new(34,null,3,null,false),new(91,null,1,null,false),new(92,91,2,null,false)]};
+        long[] ids=[91,92];
+        Assert.True(Command.SupportsPastedClipboardFamilies(Nonce,section,[family],33));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Guid.NewGuid().ToString("N"),section,[family],33));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,section with {Identity=owner with {Locked=true}},[family],33));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,section with {Identity=owner with {ProtocolEpoch=Guid.NewGuid()}},[family],33));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,section,[family with {Children=[new("Подмена","шт",3,"")]}],33));
+        Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,section,[family,family],33));
+        var command=Command.CreateOwnedPastedClipboardFamilies(Nonce,section,[family],[71,72],33,Guid.NewGuid(),Session);
+        var flat=Command.FlattenClipboardFamily(family);
+        EstimateRow R(CopiedRow x,int id,int sys,int? parent,int sort) => new EstimateRow(RowKind.Position,parent.HasValue?2:1,sort,id,parent.HasValue,
+            "",x.Name,x.Unit,x.Qty,x.Price,Money.Amount(x.Qty,x.Price),x.PurchasePrice,false,x.Note)
+            {SystemId=sys,ParentPositionId=parent,Formulas=x.Formulas,WorkPrice=x.WorkPrice};
+        var plain=Leaf with {Name="Обычная строка",Price=2,WorkPrice=null,Formulas=""};
+        EstimateDocument Snapshot(bool inserted,string? donorMap=null,int donorChild=19,bool unrelated=false,bool exact=true,decimal? insertedPlan=null)
+        {
+            var rows=new List<EstimateRow>();
+            if(sameDocument)
+            {
+                rows.Add(Header(7));rows.Add(R(flat[0],18,7,null,1));
+                rows.Add(R(flat[1] with {Formulas=donorMap??flat[1].Formulas},donorChild,7,18,2));
+            }
+            rows.Add(Header(8) with {Name="Цель",SortKey=rows.Count});rows.Add(R(plain,33,8,null,rows.Count));
+            if(inserted)
+            {
+                rows.Add(R(flat[0],91,8,null,rows.Count));rows.Add(R(flat[1] with {PurchasePrice=insertedPlan??flat[1].PurchasePrice},92,8,91,rows.Count));
+            }
+            rows.Add(R(plain with {Formulas=unrelated?Map:""},34,8,null,rows.Count));
+            var pos=rows.Where(r=>!r.IsSystem).ToList();
+            var headings=rows.Where(r=>r.IsSystem).ToArray();
+            var d=Document(false) with {ContractId=(int)owner.ContractId,Positions=pos.Count,Systems=headings.Length,
+                Totals=Document(false).Totals with {Id=(int)owner.ContractId},
+                NativeSectionOrders=headings.Select((h,i)=>(h,i)).ToDictionary(x=>x.h.SystemId,x=>(int?)x.i),
+                NativeSectionSources=headings.ToDictionary(x=>x.SystemId,x=>(long?)null),
+                NativePositionOrders=pos.GroupBy(x=>x.SystemId).SelectMany(g=>g.Select((r,i)=>(r,i)))
+                    .ToDictionary(x=>x.r.Id,x=>(x.r.SystemId,x.r.ParentPositionId,(int?)x.i,(long?)null,(bool?)false))};
+            d=EstimateDeletePreview.Calculate(d,rows,true);
+            Dictionary<EstimateRow,(int,int)> proofs=new(ReferenceEqualityComparer.Instance);
+            if(sameDocument && exact) proofs.Add(pos[0],(0,1));
+            return d with {PositionsInOrder=new EstimateReader.OpeningPositions(pos,true,proofs)};
+        }
+        var before=Snapshot(false);var after=Snapshot(true);
+        var drafts=flat.Select((r,i)=>R(r,-2-i,8,i==1?-2:null,0)).ToArray();
+        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,8,[family],drafts)!.Totals);
+        Assert.Equal(0.3m,drafts[1].PurchasePrice);
+        Assert.Null(Command.PreviewBatchMoney(Snapshot(false,unrelated:true),8,[family],drafts));
+        if(sameDocument)
+        {
+            Assert.Null(Command.PreviewBatchMoney(Snapshot(false,donorMap:ChildQtyAndPlan+" "),8,[family],drafts));
+            Assert.Null(Command.PreviewBatchMoney(Snapshot(false,donorChild:190),8,[family],drafts));
+            Assert.Null(Command.PreviewBatchMoney(Snapshot(false,exact:false),8,[family],drafts));
+            var unknown=before.NativePositionOrders!.ToDictionary();
+            unknown[19]=(7,18,1,null,null); // NULL outside is not the proven ordinary membership.
+            Assert.Null(Command.PreviewBatchMoney(before with {NativePositionOrders=unknown},8,[family],drafts));
+        }
+        SqlWriteExecutionResult Ack(Command c) => new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(c.Intent,
+            c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=c.EncodeClipboardBatchIdentity(c.Intent,ids,null)});
+        var saved=Ack(command);
+        var undoDisplay=command.DisplayPlainBatchHistory(after,added,Session,saved,91);
+        Assert.NotNull(undoDisplay); Assert.True(undoDisplay.FamilyMoneyVerified); Assert.Equal(ids,undoDisplay.Ids);
+        var gone=EstimateDeletePreview.TryCreate(after,undoDisplay.Ids)!;
+        Assert.Equal(before.Totals,gone.Totals); Assert.Equal(before.PositionsInOrder.Select(r=>r.Id),gone.PositionsInOrder.Select(r=>r.Id));
+        Assert.Null(command.DisplayPlainBatchHistory(Snapshot(true,insertedPlan:9),added,Session,saved,91));
+        Assert.Null(command.DisplayPlainBatchHistory(after,added,Session,new(SqlWriteExecutionState.Unconfirmed),91));
+        var undo=command.CreateUndo(Session,saved,Guid.NewGuid(),91);
+        var redoDisplay=undo.DisplayPlainBatchHistory(before,section,Session,Ack(undo),91);
+        Assert.NotNull(redoDisplay);
+        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,8,redoDisplay.Rows,drafts)!.Totals);
+        var redo=undo.CreateRedo(Session,Ack(undo),Guid.NewGuid());
+        Assert.Contains(redo.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1" && e.Expected.MatchesNative(0));
+        Assert.Contains(redo.Intent.Expectations,e=>e.Target.Field=="clipboard_purchase_1" && e.Expected.MatchesNative(0.3d));
+        Assert.Contains(redo.Intent.Expectations,e=>e.Target.Field=="clipboard_formulas_1" && e.Expected.MatchesNative(ChildQtyAndPlan));
+    }
+
+    [Theory]
     [InlineData("""{"qty":"=Q19"}""")]
     [InlineData("""{"qty":"=1+3"}""")]
     [InlineData("""{"price":"=0"}""")]

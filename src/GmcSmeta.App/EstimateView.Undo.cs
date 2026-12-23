@@ -240,6 +240,11 @@ public partial class EstimateView
         if (TryZoomShortcut(e, modifiers)) return;
         // WPF reports Alt combinations as SystemKey.
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (_initialEstimateOpening is not null && IsOneShotEstimateShortcut(key, modifiers, inTable) && key != Key.F1)
+        {
+            e.Handled = true; // selection and navigation are live; mutation needs the complete native readback
+            return;
+        }
         // A held shortcut must not enqueue repeated inserts, duplicates,
         // destructive operations or repeated modal dialogs.
         if (e.IsRepeat && IsOneShotEstimateShortcut(key, modifiers, inTable))

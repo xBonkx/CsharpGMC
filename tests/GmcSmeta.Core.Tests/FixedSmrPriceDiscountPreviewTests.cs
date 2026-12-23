@@ -36,6 +36,83 @@ public sealed class FixedSmrPriceDiscountPreviewTests
         return (original,read with {Statistics=EstimateReader.Statistics(read.Totals)});
     }
 
+    [Theory]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed)]
+    public async Task WarmMaterialsNoteHasItsOwnFifoAdmissionAndCannotSurviveFailedDiscount(SqlWriteExecutionState firstResult)
+    {
+        const int other=Position+1;
+        var (native,doc)=Basis();
+        var rows=doc.Rows.Append(doc.Rows[1] with {Id=other,SortKey=2,Name="Без цены",Price=0,Amount=0}).ToArray();
+        var orders=doc.NativePositionOrders!.ToDictionary(p=>p.Key,p=>p.Value);
+        orders[other]=(SystemId,null,1,null,false);
+        doc=doc with { Rows=rows,PositionsInOrder=rows[1..],Positions=2,NativePositionOrders=orders,Totals=doc.Totals with {Positions=2} };
+        var cells=native.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);
+        cells[new(SqlWriteEntity.Position,Position,"unit")]=SqlWriteValue.From("шт");
+        foreach(var (target,value) in cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position).ToArray())
+            cells[new(target.Entity,other,target.Field)]=target.Field switch
+            { "name"=>SqlWriteValue.From("Без цены"), "price"=>SqlWriteValue.From(0d), _=>value };
+        native=native with {Graph=new(Contract,cells)};
+        var graph=Discount(native);
+        var prefix=SqlWriteExecutor.Prepare(graph.Intent,graph);
+        var preview=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(graph.PreviewEstimatePriceDiscount(doc));
+        var image=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromSmrDiscount(doc,graph,preview,default));
+
+        SqlNoteWriteBaseline Original(int id,string name,string? old=null,long system=SystemId)
+        {
+            using var table=new System.Data.DataTable();
+            foreach(var t in new[]{typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),typeof(string),typeof(string),typeof(string),typeof(string)})
+                table.Columns.Add("c"+table.Columns.Count,t);
+            table.Rows.Add(native.Identity.ProtocolEpoch,system,8L,name,"шт",DBNull.Value,(object?)old??DBNull.Value,"Расчёт","Раздел",doc.Form);
+            using var reader=table.CreateDataReader();Assert.True(reader.Read());
+            return new(reader,Contract,id,true,"cost_note");
+        }
+        SqlWritePreparedCommand Prepare(SqlNoteWriteBaseline row,Guid? session=null)
+        {
+            var n=SqlSchema32NoteCommand.Create(native.FixtureNonce,row,Guid.NewGuid(),session??Session,"Заказать");
+            return SqlWriteExecutor.Prepare(n.Intent,n);
+        }
+        var original=Original(other,"Без цены");
+        var note=Prepare(original);
+        Assert.True(image.AllowsMaterialNote(prefix,note,original));
+        var wrong=Original(Position,"Труба");
+        Assert.False(image.AllowsMaterialNote(prefix,Prepare(wrong),wrong));
+        Assert.False(image.AllowsMaterialNote(prefix,Prepare(original,Guid.NewGuid()),original));
+        Assert.False(image.AllowsMaterialNote(prefix,note,Original(other,"переименовано")));
+        Assert.False(image.AllowsMaterialNote(prefix,note,Original(other,"Без цены","чужая")));
+        var gate=new OrderedWriteGate();using var hold=gate.Reserve();await hold.WaitAsync();
+        var calls=new List<SqlWritePreparedCommand>();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(Session,native.Identity.ProtocolEpoch,c=>
+        {
+            calls.Add(c);
+            var outcome=ReferenceEquals(c,prefix) ? firstResult : SqlWriteExecutionState.ConfirmedApplied;
+            return Task.FromResult(outcome==SqlWriteExecutionState.ConfirmedApplied ? new SqlWriteExecutionResult(outcome,
+                new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)))) :
+                new SqlWriteExecutionResult(outcome,errorType:"fixture"));
+        }));
+        var first=queue.EnqueueScoped(prefix,gate.Reserve());var next=queue.EnqueueScoped(note,gate.Reserve());
+        Assert.False(first.IsCompleted);Assert.False(next.IsCompleted);hold.Dispose();
+        var head=await first.WaitAsync(TimeSpan.FromSeconds(5));var tail=await next.WaitAsync(TimeSpan.FromSeconds(5));
+        if (firstResult!=SqlWriteExecutionState.ConfirmedApplied)
+        {
+            Assert.Equal(new[]{prefix},calls);Assert.False(tail.Saved);Assert.Same(note.Intent,tail.ScopedIntent);
+            Assert.False(tail.RequiresScopedReconciliation(Session,note.Intent));
+            Assert.Equal(firstResult==SqlWriteExecutionState.Unconfirmed,head.RequiresScopedReconciliation(Session,prefix.Intent));
+            return;
+        }
+        Assert.Equal(new[]{prefix,note},calls);Assert.True(head.Saved);Assert.True(tail.Saved);
+        Assert.False(head.RequiresScopedReconciliation(Session,prefix.Intent));Assert.False(tail.RequiresScopedReconciliation(Session,note.Intent));
+        var command=(SqlSchema32NoteCommand)note.Adapter;var receipt=tail.ScopedResult!.Receipt!;
+        var after=command.AdvanceConfirmed(tail.ScopedResult).Single();
+        Assert.True(command.MatchesSingleMaterialNoteReadback(receipt,new Dictionary<(long,string),SqlNoteWriteBaseline>{{(other,"cost_note"),after}}));
+        Assert.False(command.MatchesSingleMaterialNoteReadback(receipt,new Dictionary<(long,string),SqlNoteWriteBaseline>{{(other,"cost_note"),Original(other,"Без цены","Заказать",99)}}));
+        var inverse=command.CreateInverse(Session,tail.ScopedResult,Guid.NewGuid());
+        Assert.Equal(original.OriginalNote,inverse.Intent.Changes.Single().Desired);
+        Assert.True(graph.MatchesReadback(graph.Advance(Session,head.ScopedResult!)));
+        Assert.False(graph.MatchesReadback(native));
+    }
+
     private static SqlFinancialGraphCommand Discount(SqlFinancialGraphOriginal basis,decimal percent=10,bool whole=true) =>
         SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis,percent,true,whole,Guid.NewGuid(),Session);
     private static SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand cmd) => new(SqlWriteExecutionState.ConfirmedApplied,

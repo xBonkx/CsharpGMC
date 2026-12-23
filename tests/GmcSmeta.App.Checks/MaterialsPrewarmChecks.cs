@@ -47,6 +47,7 @@ internal static class MaterialsPrewarmChecks
                 new DocRow(1, 1, "kp", "КП", "", "", "", "", false, 0, 0, 0, 0), connection);
             MaterialsCheckedOpeningChecks.Run(page);
             SummaryCheckedOpeningChecks.Run(page);
+            KpCheckedOpeningChecks.Run(page);
             window.Content = page;
             window.Show();
             Settle(page);

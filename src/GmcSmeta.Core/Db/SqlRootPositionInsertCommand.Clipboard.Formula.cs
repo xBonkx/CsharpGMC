@@ -6,15 +6,17 @@ internal sealed partial class SqlRootPositionInsertCommand
 {
     // One frozen Ctrl+C root. The displayed decimal alone cannot distinguish adjacent SQL
     // FLOATs; each scalar and logical map key must agree with the same native publication.
+    private sealed record SourceFamily(long Contract,int System,int[] Ids);
     internal sealed class FirstFormulaOriginal
     {
         private readonly CopiedRow Copy;
         private readonly string Nonce;
         private readonly SqlSectionIdentity Source;
         private readonly (SqlScopedNumericCell Qty,SqlScopedNumericCell Sale,SqlScopedNumericCell Purchase,SqlScopedNumericCell Work)? Cells;
+        private readonly SourceFamily? Family;
         private FirstFormulaOriginal(CopiedRow copy,string nonce,SqlSectionIdentity source,
-            (SqlScopedNumericCell,SqlScopedNumericCell,SqlScopedNumericCell,SqlScopedNumericCell)? cells) =>
-            (Copy,Nonce,Source,Cells)=(copy,nonce,source,cells);
+            (SqlScopedNumericCell,SqlScopedNumericCell,SqlScopedNumericCell,SqlScopedNumericCell)? cells, SourceFamily? family=null) =>
+            (Copy,Nonce,Source,Cells,Family)=(copy,nonce,source,cells,family);
 
         internal CopiedRow Verify(string nonce,SqlSectionIdentity target)
         {
@@ -41,7 +43,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                     !c.Sale.Value.MatchesNative((double)Copy.Price) || !c.Purchase.Value.MatchesNative((double?)Copy.PurchasePrice) ||
                     !c.Work.Value.MatchesNative((double?)Copy.WorkPrice)) throw new SqlWriteDependencyException("Исходная формула строки изменилась.");
             }
-            return new FirstFormulaCopy(Copy,Nonce,Source.ProtocolEpoch){WorkPrice=Copy.WorkPrice};
+            return new FirstFormulaCopy(Copy,Nonce,Source.ProtocolEpoch,Family){WorkPrice=Copy.WorkPrice};
         }
 
         internal static FirstFormulaOriginal? Capture(string nonce,SqlSectionIdentity owner,
@@ -66,7 +68,8 @@ internal sealed partial class SqlRootPositionInsertCommand
                         child.Qty!=copy.Qty || child.Price!=0 || child.WorkPrice.HasValue || child.PurchasePrice!=copy.FormulaPurchasePrice || child.Note!=copy.Note ||
                         (string.IsNullOrWhiteSpace(child.Formulas) || child.Formulas.Trim()=="{}" ? "" : child.Formulas)!=copy.Formulas) return null;
                 }
-                return new(row with {Children=Array.AsReadOnly(parts.ToArray())},nonce,owner,null);
+                return new(row with {Children=Array.AsReadOnly(parts.ToArray())},nonce,owner,null,
+                    new(owner.ContractId,system,Enumerable.Range(start,1+parts.Count).Select(i=>pub[i].Id).ToArray()));
             }
             if (!numbers.TryGetValue((id,"qty"),out var qty) || !numbers.TryGetValue((id,"price"),out var sale) ||
                 !numbers.TryGetValue((id,"purchase_price"),out var purchase) || !numbers.TryGetValue((id,"work_price"),out var work))
@@ -87,11 +90,47 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     internal static bool VerifiedFirstChildMaps(CopiedRow row) => row is FirstFormulaCopy f && f.Unchanged;
 
+    // A copy in the same document may itself still be visible. Admit its maps only when the
+    // current SQL publication proves the same complete ordered family and bit-exact cells.
+    internal static bool PastedFamilyMoneyBasis(EstimateDocument document,IReadOnlyList<CopiedRow> roots) => PastedFamilyMoneyBasis(document,roots,null);
+    private static bool PastedFamilyMoneyBasis(EstimateDocument document,IReadOnlyList<CopiedRow> roots,long[]? created)
+    {
+        if(roots is not [FirstFormulaCopy {Origin:{ } origin} copy]) return BatchMoneyBasis(document);
+        if(!copy.Unchanged || copy.Children is not {Count:>0} parts || origin.Ids.Length!=parts.Count+1 ||
+            created is not null && created.Length!=origin.Ids.Length) return false;
+        var maps=new Dictionary<long,string>();
+        var at=-1;
+        if(origin.Contract==document.ContractId)
+        {
+            if(document.PositionsInOrder is not EstimateReader.OpeningPositions pub ||
+                pub.FirstOrDefault(r=>r.Id==origin.Ids[0]) is not { } root || root.SystemId!=origin.System ||
+                (at=pub.ExactFamilyIndex(root,parts.Count))<0) return false;
+        }
+        int n=0;
+        foreach(var (input,parent) in FlattenClipboardFamilies(roots))
+        {
+            if(at>=0)
+            {
+                // IDs and source scalars/maps are both required: a replaced child or edited
+                // expression evaluating to the same decimal cannot attest the original family.
+                var row=document.PositionsInOrder[at+n];
+                if(document.NativePositionOrders is not { } native || !native.TryGetValue(row.Id,out var pos) ||
+                    pos.Outside!=false || pos.StageSource.HasValue || !pos.Order.HasValue || pos.ParentId!=row.ParentPositionId ||
+                    row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(row,document.Rows[row.SortKey]) ||
+                    row.Id!=origin.Ids[n] || !MatchesDisplayRow(row,input,origin.System,parent is int p ? origin.Ids[p] : null) ||
+                    !maps.TryAdd(row.Id,input.Formulas)) return false;
+            }
+            if(created is not null && !maps.TryAdd(created[n],input.Formulas)) return false;
+            n++;
+        }
+        return BatchMoneyBasis(document,maps);
+    }
+
     // Flatten only behind a stamped family: this cannot be submitted independently as a root.
     private sealed record FirstChildFormulaCopy(CopiedChild Child)
         : CopiedRow(Child.Name,Child.Unit,Child.Qty,0m,Child.FormulaPurchasePrice,Child.Note,Child.Formulas,null);
 
-    private sealed record FirstFormulaCopy(CopiedRow Source,string Nonce,Guid Epoch)
+    private sealed record FirstFormulaCopy(CopiedRow Source,string Nonce,Guid Epoch,SourceFamily? Origin)
         : CopiedRow(Source.Name,Source.Unit,Source.Qty,Source.Price,Source.PurchasePrice,Source.Note,Source.Formulas,Source.Children)
     {
         // With-expressions on CopiedRow retain its runtime type. Altering any proved field

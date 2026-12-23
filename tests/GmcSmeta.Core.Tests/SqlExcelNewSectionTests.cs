@@ -56,6 +56,81 @@ public sealed class SqlExcelNewSectionTests
         Assert.False(SqlExcelAppendCommand.IsNewOrdinarySection(b,Diff(b),[]));
     }
 
+    private static (ExcelImportBlock Block,ExcelExistingDbRow Old) MixedBlock()
+    {
+        var b=Sample(); var section=new ExcelImportSection { Name="Оборудование" };
+        section.Positions.Add(new() { Name="Щит ЩР",Number="1",Unit="шт.",Quantity=2.5m,
+            Price=77m,PurchasePrice=52m,Note="Ручная строка",SourceRow=2 });
+        b.Sections.Insert(0,section);
+        return (b,new ExcelExistingDbRow(120,14,null,section.Name,"","1","Щит ЩР","шт.",2.5m,77m,52m,null,
+            "Ручная строка","",null,"{}",false,false,false));
+    }
+
+    private static SqlExcelAppendCommand.SectionSelection? SelectMixed(ExcelImportBlock b,
+        params ExcelExistingDbRow[] existing)
+    {
+        var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),existing,
+            ExcelExistingUpdatePlan.Flatten([b]),["Оборудование"]);
+        return SqlExcelAppendCommand.SelectNewSections(b,plan.Differences,[new(14,null,"Оборудование",null)]);
+    }
+
+    [Fact]
+    public void ActualMatcherKeepsTheManualTargetOutOfTheWriteAndPreservesTheFullBlockAudit()
+    {
+        var (b,old)=MixedBlock();
+        var result=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(b,old));
+        var kept=Assert.Single(result.Kept);
+        Assert.Equal((1,2,14L,120L),(kept.Source.Ordinal,kept.Source.SourceRow,kept.Existing.SystemId,kept.Existing.Id));
+        var newRoot=Assert.Single(result.Added.Sections);
+        Assert.Equal(b.Sections[1].Name,newRoot.Name);
+        Assert.Equal(new[]{3,5},newRoot.Positions.Select(p=>p.SourceRow));
+        Assert.Equal(SqlServerExcelAppend.ValidateInput("файл.xlsx",[b],default).Single(),
+            SqlServerExcelAppend.ValidateInput("файл.xlsx",[result.Added],default).Single());
+        b.Sections[1].Positions[0].Quantity=99m;
+        Assert.Equal(1m,newRoot.Positions[0].Quantity); // detached before admission
+        b.Sections.RemoveAt(1);
+        Assert.Null(SelectMixed(b,old)); // nothing new to write
+    }
+
+    [Fact]
+    public void ManualQuantityPriceNoteIdentityAndCompositionMustAllBeUnchanged()
+    {
+        var (b,old)=MixedBlock();
+        foreach(var changed in new[]{ old with {Quantity=9m}, old with {Price=0m}, old with {PurchasePrice=null},
+            old with {WorkPrice=0m}, old with {Note=old.Note+" "}, old with {Number="01"},
+            old with {Unit="ШТ."}, old with {SystemId=15}, old with {HasSignedAct=true},
+            old with {HasChildren=true}, old with {Formulas="{\"qty\":\"=2.5\"}"} })
+            Assert.Null(SelectMixed(b,changed));
+        b.Sections[0].Positions.Add(new() { Name="Ещё одна", Unit="шт.",SourceRow=4 });
+        Assert.Null(SelectMixed(b,old)); // addition INSIDE existing section cannot be silently ignored
+    }
+
+    [Fact]
+    public void StableReferenceDoesNotOverrideAmbiguityOrAnotherPhysicalOwner()
+    {
+        var (b,old)=MixedBlock();
+        var p=b.Sections[0].Positions[0]; p.Extra["position_id"]="120";
+        Assert.NotNull(SelectMixed(b,old));
+        Assert.Null(SelectMixed(b,old,old with {Id=121}));
+        Assert.Null(SelectMixed(b,old,old with {Id=121,ExtraJson="{\"src\":\"Второй щит\"}"}));
+        p.Extra["position_id"]="999";
+        Assert.Null(SelectMixed(b,old));
+        p.Extra["position_id"]="120";p.Extra["unknown"]="x";
+        Assert.Null(SelectMixed(b,old));
+    }
+
+    [Fact]
+    public void NativeFloatAndNullAreNotInferredFromDecimalDisplay()
+    {
+        Assert.True(SqlExcelAppendCommand.ExactSpecNumber(2.5d,2.5m));
+        Assert.True(SqlExcelAppendCommand.ExactSpecNumber(null,null));
+        Assert.False(SqlExcelAppendCommand.ExactSpecNumber(0d,null));
+        Assert.False(SqlExcelAppendCommand.ExactSpecNumber(null,0m));
+        Assert.False(SqlExcelAppendCommand.ExactSpecNumber(Math.BitIncrement(2.5d),2.5m));
+        Assert.False(SqlExcelAppendCommand.ExactSpecNumber(2.5m,2.5m)); // native SQL type differs
+        Assert.False(SqlExcelAppendCommand.ExactSpecNumber(0.1d,0.100000000000000000000001m));
+    }
+
     [Fact]
     public void MultiRootReceiptBindsEverySectionBoundaryAndActualOrdinalWithoutConflatingTableIds()
     {

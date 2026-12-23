@@ -144,6 +144,16 @@ internal sealed class SqlOwnedAgreementSubjectCommand : ISqlWriteAdapter
         return (Capture(false),Capture(true));
     }
 
+    // The card has a stricter scope than the KS print editor: no attached files,
+    // downstream forms or acts. Reuse its reviewed indexed ranges inside the
+    // actual signer transaction; a prior Snapshot cannot authorize a write.
+    internal static void RequireOrganizationCard(SqlConnection conn, SqlTransaction tx, Original card, string version)
+    {
+        if (!card.Address || (ReviewedFields(conn,tx,default)&2)==0 ||
+            Read(conn,tx,card,card.Subject,write:true) is not { } native || native.Version!=version)
+            throw new SqlWriteDependencyException("Изменились версия, реквизиты или связи юридической карточки.");
+    }
+
     // Membership and absence are proved from complete owner-leading key
     // ranges, not from filtered document lists or signed PDF projections.
     private static Native? Read(SqlConnection conn, SqlTransaction tx, Original key, string expectedSubject, bool write,

@@ -121,6 +121,8 @@ public partial class EstimateView
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
+        var materialNoteTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})
+            .Select(w=>((SqlSchema32NoteCommand)w.Adapter,w.Receipt)).ToArray();
         var purchasePair = _scopedCellBurst?.PurchasePair;
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt) bulkReceipt = pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } bulk } single
             ? (bulk,single.Receipt) : _scopedCellReadbacks.Values.FirstOrDefault(w => w.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true });
@@ -235,7 +237,7 @@ public partial class EstimateView
             if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
             // The immutable rows and exact KP owner are known. Allow passive first-frame
             // preparation alongside edit witnesses; the full read alone can authorize writes.
-            if (metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+            if (!checkpoint.HistoryLost && metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
                 document.ContractId == _contractId && metadata.Id == _contractId)
                 openingReady?.Invoke(document, metadata, cursor);
             // As in the legacy header, resolve only this linked child's parent
@@ -312,14 +314,14 @@ public partial class EstimateView
             var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
                 ? sparseCells ?? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note" ||
-                        c.Target.Field == "cost_color" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true,
+                        c.Target.Field == "cost_color" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true || materialNoteTail.Length!=0,
                     expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
                     componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds ?? componentReadbacks,
                     includeEstimateColor: !metadata.IsStage && !cursor.IsPartial,
                     noteAdapterEnabled: enabled.Contains(SqlSchema32NoteCommand.CommandKind),
                     materialNoteReadbackIds: pending?.Adapter is SqlSchema32NoteCommand
                         ? pending.Intent.Changes.Where(c => c.Target.Field == "cost_note").Select(c => c.Target.Id).ToArray()
-                        : null) : null;
+                        : materialNoteTail.Length!=0 ? materialNoteTail.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray() : null) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
@@ -439,6 +441,11 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* a peer changed the exact note group or owner */ }
             }
+            if (materialNoteTail is [(var singleNote,var ownNote)] && cells is not null && !checkpoint.HistoryLost &&
+                enabled.Contains(SqlSchema32NoteCommand.CommandKind) && singleNote.Nonce==nonce &&
+                singleNote.Intent.ClientSessionId==literalSession && singleNote.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+                singleNote.MatchesSingleMaterialNoteReadback(ownNote,cells.AdditionalText))
+                materialNoteReadback=ownNote.OperationId;
             Guid? supplierWorkCostReadback = null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } supplierCost } confirmedSupplierCost &&
                 supplierCost.FixtureNonce == nonce && supplierCost.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
@@ -1238,6 +1245,7 @@ public partial class EstimateView
             }
         }
 
+        if (CollectDiscountNoteAfter(prepared)) { UpdateUndoButtons(); return; }
         if (confirmed is null) { UpdateUndoButtons(); return; }
         // A delayed/reconciled commit follows exactly the same publication
         // check as an immediate receipt. Keep the receipt if reload is deferred.
@@ -1385,6 +1393,8 @@ public partial class EstimateView
                         ReferenceEquals(w.Adapter,cell.Adapter) && ReferenceEquals(w.Receipt,cell.Receipt))) &&
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
+                    : cell.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}
+                    ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId
                     : cell.Adapter is SqlMaterialSupplierCreateCommand ? loaded.FirstSupplierBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
                     ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)

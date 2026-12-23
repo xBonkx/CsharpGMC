@@ -99,17 +99,24 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     public IReadOnlySet<int> AreaSummaryIds =>
         _areaSummaryIds ??= Rows.Where(row => row.IsAreaSummary).Select(row => row.Id).ToHashSet();
 
-    // Fresh POCO rows have no WPF bindings/subscribers yet. They may be
-    // created and formatted by a worker, then transferred to the Dispatcher
-    // once the original readback guards pass. Never pass published rows here.
+    // Create detached rows on the worker. Only the exact checked opening prefix may
+    // already be UI-owned: place those same instances without writing any property.
     internal static List<EditableEstimateRow> PrepareUnpublished(
-        IReadOnlyList<EstimateRow> sources, bool prepareArea, CancellationToken token)
+        IReadOnlyList<EstimateRow> sources, bool prepareArea, CancellationToken token, OpeningPrefix? prefix = null)
     {
         token.ThrowIfCancellationRequested();
         var rows = new List<EditableEstimateRow>(sources.Count);
+        int placed = 0;
+        if (prefix is not null && !ReferenceEquals(prefix.Sources, sources)) prefix = null;
         foreach (var source in sources)
         {
             token.ThrowIfCancellationRequested();
+            if (prefix is not null && placed < prefix.Rows.Length && prefix.Entries[placed].Ordinal == rows.Count &&
+                ReferenceEquals(prefix.Rows[placed].Source, source))
+            {
+                rows.Add(prefix.Rows[placed++]); // already formatted; never mutate it on this worker
+                continue;
+            }
             var row = new EditableEstimateRow(source);
             if (prepareArea) row.FillArea();
             rows.Add(row);
@@ -124,19 +131,24 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         IReadOnlyList<EstimateRow> projected, IReadOnlyList<EstimateRow> documentRows,
         Func<int, bool> sectionCollapsed, IReadOnlySet<int> expandedAreas,
         bool ordinaryComponentsCollapsed, bool honorFolds, bool flat,
-        bool showPositionNumbers, CancellationToken token = default)
+        bool showPositionNumbers, CancellationToken token = default, OpeningPrefix? prefix = null)
     {
         var folds = new DocumentFolds();
         var visible = new List<EditableEstimateRow>(projected.Count);
         var areaSummaryIds = AreaSummaryIds;
+        var placed = 0;
         foreach (var row in Project(projected, documentRows))
         {
             token.ThrowIfCancellationRequested();
             var collapsed = row.IsSystem && honorFolds && sectionCollapsed(row.Source.SystemId);
-            if (row.IsSystem) row.IsCollapsed = collapsed;
+            // Already offered rows are UI-owned. Structural fields read here are immutable;
+            // skip ALL display setters (including idempotent ones) for this exact instance.
+            var mounted = prefix is not null && placed < prefix.Rows.Length && ReferenceEquals(row, prefix.Rows[placed]);
+            if (mounted) placed++;
+            else if (row.IsSystem) row.IsCollapsed = collapsed;
             if (!folds.Includes(row.Source, collapsed, areaSummaryIds, expandedAreas, ordinaryComponentsCollapsed))
                 continue;
-            PrepareDocumentRow(row, flat, showPositionNumbers);
+            if (!mounted) PrepareDocumentRow(row, flat, showPositionNumbers);
             visible.Add(row);
         }
         token.ThrowIfCancellationRequested();
@@ -164,7 +176,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         }
     }
 
-    internal readonly record struct InitialViewportRow(EstimateRow Source, bool Collapsed)
+    internal readonly record struct InitialViewportRow(EstimateRow Source, bool Collapsed, int Ordinal)
     {
         internal EditableEstimateRow CreateDisplay(bool prepareArea)
         {
@@ -176,7 +188,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     internal static int OpeningViewportRowBudget(double height, double chrome, double rowHeight = 27)
     {
         // Include the partly visible bottom row and four spare rows;
-        // the passive row template determines height, not document size.
+        // viewport geometry determines height, not document size.
         if (!double.IsFinite(height) || !double.IsFinite(rowHeight) || rowHeight <= 0 ||
             height <= chrome) return 0;
         return (int)Math.Ceiling((height - chrome) / rowHeight) + 4;
@@ -196,6 +208,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         for (var i = 0; i < sources.Count && visible.Count < rowBudget; i++)
         {
             token.ThrowIfCancellationRequested();
+            var ordinal = i;
             var row = sources[i];
             if (row.IsSub && row.ParentPositionId is int parent && !seenPositions.Contains(parent))
                 return Array.Empty<InitialViewportRow>();
@@ -208,10 +221,17 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
                     expandedAreas.Contains(row.Id), ordinaryComponentsCollapsed)))
                 i = end;
             if (!included) continue;
-            visible.Add(new(row, collapsed || row.IsAreaSummary && !expandedAreas.Contains(row.Id)));
+            visible.Add(new(row, collapsed || row.IsAreaSummary && !expandedAreas.Contains(row.Id), ordinal));
         }
         token.ThrowIfCancellationRequested();
         return visible;
+    }
+
+    internal sealed class OpeningPrefix(IReadOnlyList<EstimateRow> sources, IReadOnlyList<InitialViewportRow> entries, bool area)
+    {
+        internal readonly IReadOnlyList<EstimateRow> Sources = sources;
+        internal readonly IReadOnlyList<InitialViewportRow> Entries = entries;
+        internal readonly EditableEstimateRow[] Rows = entries.Select(entry => entry.CreateDisplay(area)).ToArray();
     }
 
     // Only the default unfiltered initial view uses this handoff. The
@@ -233,14 +253,14 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     internal static InitialProjection PrepareInitialProjection(List<EditableEstimateRow> rows,
         IReadOnlyList<EstimateRow> sources, HashSet<int> collapsedSections,
-        HashSet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token)
+        HashSet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token, OpeningPrefix? prefix = null)
     {
         var index = new EstimateRowViewIndex(rows);
         // Prewarm the structural maps alongside the unpublished full view.
         index.EnsurePositionIndex(token);
         var visible = index.BuildVisibleDocumentRows(sources, sources, collapsedSections.Contains,
             expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
-            showPositionNumbers: false, token: token);
+            showPositionNumbers: false, token: token, prefix: ReferenceEquals(prefix?.Sources, sources) ? prefix : null);
         return new InitialProjection(index, sources, collapsedSections, expandedAreas,
             ordinaryComponentsCollapsed, visible);
     }

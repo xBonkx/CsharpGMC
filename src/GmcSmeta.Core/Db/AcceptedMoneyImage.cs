@@ -28,6 +28,32 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     internal bool HasArticles => ArticleValues is not null;
 
+    private SqlFinancialGraphCommand? DiscountWriter { get; init; }
+    // A price-discount digest contains every financial cell, not cost_note. Do not
+    // grant the next admission by comparing displayed text or disjoint row numbers alone.
+    internal bool AllowsMaterialNote(SqlWritePreparedCommand prefix,SqlWritePreparedCommand next,SqlNoteWriteBaseline original)
+    {
+        if (DiscountWriter is not {PriceDiscountSmrMode:"sum"} graph || !ReferenceEquals(graph,prefix.Adapter) ||
+            !ReferenceEquals(graph.Intent,prefix.Intent) || next.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} note ||
+            !ReferenceEquals(note.Intent,next.Intent) || note.Nonce!=graph.FixtureNonce ||
+            next.Intent.ClientSessionId!=prefix.Intent.ClientSessionId || next.Intent.ProtocolEpoch!=prefix.Intent.ProtocolEpoch ||
+            original is not {Schema32Fixture:true,Field:"cost_note",NoteOwner:null,StageSourceId:null,ParentId:null,ComponentNumeric:false} ||
+            original.ProtocolEpoch!=prefix.Intent.ProtocolEpoch || original.ContractId!=Basis.ContractId ||
+            original.ObjectId!=graph.Original.Identity.ObjectId || Positions.ContainsKey(original.PositionId) ||
+            next.Intent.Changes is not [var change] || change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,original.PositionId,"cost_note") ||
+            !original.OriginalNote.Equals(change.Expected) || change.Expected.Equals(change.Desired) ||
+            graph.Original.Graph.Cells.ContainsKey(change.Target) || graph.ExpectedGraph.Cells.ContainsKey(change.Target)) return false;
+        var before=graph.Original.Graph.Cells; var after=graph.ExpectedGraph.Cells;
+        var fields=original.Dependencies(requireInEstimate:true).Append(new(change.Target,change.Expected)).ToArray();
+        if (fields.Length!=next.Intent.Expectations.Count || !fields.All(f=>next.Intent.Expectations.Contains(f))) return false;
+        // The graph does not read all note fields (e.g. catalog_item_id). Those keep
+        // their exact original and SQL CAS. Every shared native dependency must stay equal.
+        return before.ContainsKey(new(SqlWriteEntity.Position,original.PositionId,"system_id")) &&
+            before.ContainsKey(new(SqlWriteEntity.Position,original.PositionId,"unit")) &&
+            fields.All(f=>!before.TryGetValue(f.Target,out var value) ? !after.ContainsKey(f.Target) :
+                value.Equals(f.Expected) && after.TryGetValue(f.Target,out var terminal) && terminal.Equals(value));
+    }
+
     // Fold the FIFO in native order. Repeated articles must consume the exact prior desired value.
     internal static AcceptedMoneyImage? FromArticles(EstimateDocument basis, SqlTotalsArticleOriginal original,
         IEnumerable<SqlWriteChange> changes, EstimateDocument? preparedHeader = null)
@@ -114,7 +140,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         }
         return positions.Count==display.Prices.Count+display.WorkPrices.Count &&
             (mode!="sum" || sawHeader) && (mode!="systems" || sawSystem)
-            ? Create(basis,display.Money,[positions],token,display.Sections) : null;
+            && Create(basis,display.Money,[positions],token,display.Sections) is {} image ? image with {DiscountWriter=command} : null;
     }
 
     internal static AcceptedMoneyImage? Create(EstimateDocument basis, EstimateDocument image,

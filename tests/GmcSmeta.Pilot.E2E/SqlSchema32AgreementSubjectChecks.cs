@@ -119,6 +119,42 @@ internal static class SqlSchema32AgreementSubjectChecks
                 Require(SqlWriteReceipt.IsConfirmed(client,undo.Intent,SqlWriteExecutor.Execute(cs,undo.Intent,undo)) &&
                     Card().SelectedLegal?.CustomerAddress==a.Subject && !editAddress.CanUndoAddress(client,saved,Card().OwnedAddressBasis),
                     "Exact address inverse or ABA rejection failed.");
+
+                const string signerKind=SqlKsCustomerSignerCommand.FixtureKind;
+                Require(Card().OwnedOrganization is null,"Address alone exposed customer organization.");
+                Configure("INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1);",signerKind);
+                try
+                {
+                    var previous=Card();
+                    var native=previous.OwnedOrganization??throw new InvalidOperationException("Missing reviewed signer.");
+                    var guard=previous.OwnedAddressBasis!;
+                    var old=native.Organization!.Value;
+                    var org=SqlKsCustomerSignerCommand.CreateCardOrganization(nonce,native,guard,"ООО Тест ",Guid.NewGuid(),client);
+                    var peer=SqlKsCustomerSignerCommand.CreateCardOrganization(nonce,native,guard,"Чужая",Guid.NewGuid(),Guid.NewGuid());
+                    var ack=SqlWriteExecutor.Execute(cs,org.Intent,org);
+                    var readback=Card();
+                    Require(org.MatchesCardReadback(client,ack,readback.OwnedOrganization,readback.OwnedAddressBasis) &&
+                        readback.SelectedLegal!.Print.CustomerOrganization=="ООО Тест " &&
+                        readback.SelectedLegal.CustomerAddress==guard.Subject && readback.SelectedLegal.Subject==basis.Subject &&
+                        readback.SelectedLegal.CompanyId==previous.SelectedLegal!.CompanyId &&
+                        Card(fixture.OtherObjectId).SelectedLegal?.Print.CustomerOrganization==other!.Print.CustomerOrganization,
+                        "Organization did not update only its own printed signer field.");
+                    Require(SqlWriteExecutor.Execute(cs,peer.Intent,peer).State==SqlWriteExecutionState.Rejected,
+                        "Stale signer write admitted.");
+                    var restore=org.CreateInverse(client,ack,Guid.NewGuid());
+                    var restored=SqlWriteExecutor.Execute(cs,restore.Intent,restore);
+                    var final=Card();
+                    Require(restore.MatchesCardReadback(client,restored,final.OwnedOrganization,final.OwnedAddressBasis) &&
+                        final.SelectedLegal?.Print.CustomerOrganization==old && !org.MatchesCardReadback(client,ack,final.OwnedOrganization,final.OwnedAddressBasis),
+                        "Wrong signer Undo or former receipt accepted after inverse.");
+                    var revokedEdit=SqlKsCustomerSignerCommand.CreateCardOrganization(nonce,final.OwnedOrganization!,final.OwnedAddressBasis!,
+                        "Запрещено",Guid.NewGuid(),client);
+                    Configure("UPDATE dbo.gmc_write_adapters SET enabled=0 WHERE kind=@kind;",addressKind);
+                    Require(Card().OwnedOrganization is null &&
+                        SqlWriteExecutor.Execute(cs,revokedEdit.Intent,revokedEdit).State==SqlWriteExecutionState.Rejected,
+                        "Disabling card protection did not stop the admitted signer before DML.");
+                }
+                finally { Configure("DELETE dbo.gmc_write_adapters WHERE kind=@kind;",signerKind); }
             }
             finally { Configure("DELETE dbo.gmc_write_adapters WHERE kind=@kind;",addressKind); }
 

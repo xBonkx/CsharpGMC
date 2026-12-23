@@ -83,15 +83,19 @@ public static partial class SqlServerExcelExistingUpdate
                     if (section is not null)
                     {
                         summary=$"К добавлению: {section.SectionDescription}, позиций: {section.SectionRows}. Существующие разделы и строки КП сохранятся";
+                        if (section.UnchangedRows>0)summary+=$". Точных совпадений без записи: {section.UnchangedRows}";
                         reason="";
                     }
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or ArgumentException ||
                     ex is SqlException { Number:51007 or 8622 }) { reason=ex.Message; }
             }
-            var published = plan.Differences.Select(row => section is not null && row.Source is not null ?
+            var published = plan.Differences.Select(row => section is not null && row is { Source:not null, Existing:null } ?
                 new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
                     Explanation="Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
+                section is not null && row is { Source:not null,Existing:not null,Kind:ExcelExistingChangeKind.Unchanged } ?
+                new ExcelExistingDifference { Kind=row.Kind,Source=row.Source,Existing=row.Existing,
+                    Explanation="Точное совпадение. Строка КП останется без записи." } :
                 ScopedExcelQuantityBatchEvidence.ForScopedPreview(row)).ToArray();
             return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section);
         }, token);

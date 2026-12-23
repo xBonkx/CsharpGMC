@@ -499,7 +499,7 @@ public partial class EstimateView : UserControl
 
     private void ToggleSection_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: EditableEstimateRow section } ||
+        if (_initialEstimateOpening is not null || sender is not Button { DataContext: EditableEstimateRow section } ||
             !section.IsExpandable) return;
 
         if (section.IsGroup)
@@ -1099,27 +1099,70 @@ public partial class EstimateView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private long? _initialEstimateViewportRequest;
-
-    private void ShowInitialEstimateViewport(long request, EstimateDocument document, EditableEstimateRow[] rows)
+    private sealed class KpOpening(long request, long visit, EstimateDocument document, SqlWriteFeedCursor cursor)
     {
-        if (rows.Length == 0) return;
-        _initialEstimateViewportRequest = request;
-        ConfigureOpeningColumns(document, rows);
-        if (_initialEstimateViewportRequest != request) return;
-        InitialEstimateViewport.ItemsSource = rows;
-        if (_initialEstimateViewportRequest == request)
-            InitialEstimateViewport.Visibility = Visibility.Visible;
+        internal readonly long Request = request, Visit = visit;
+        internal readonly EstimateDocument Document = document;
+        internal readonly SqlWriteFeedCursor Cursor = cursor;
+        internal readonly Stack<Action> Undo = new();
+        internal IReadOnlyList<EditableEstimateRow>? Visible;
+        internal object? Source;
+        internal bool Retain, Closing;
+    }
+
+    private KpOpening? _initialEstimateOpening;
+
+    internal async Task ShowInitialEstimateViewportAsync(long request, EstimateDocument document, SqlWriteFeedCursor cursor,
+        EditableEstimateRow[] rows, Func<bool> current, Func<bool> visitCurrent, Func<Task<IReadOnlyList<EditableEstimateRow>>> complete)
+    {
+        if (rows.Length == 0 || !current() || EstimateGrid.ItemsSource is not null || _initialEstimateOpening is not null) return;
+        var opening = _initialEstimateOpening = new KpOpening(request, _scopedEstimateVisit, document, cursor);
+        bool Active() => ReferenceEquals(opening, _initialEstimateOpening) && !opening.Closing;
+        bool Owns() => Active() && current();
+        try
+        {
+            ConfigureOpeningColumns(document, rows, opening);
+            // The real table allows navigation, not edits/sort/commands on an incomplete image.
+            async Task<IReadOnlyList<EditableEstimateRow>> Complete()
+            {
+                opening.Source = EstimateGrid.ItemsSource;
+                // With wrapping, the minimum row height is only an upper bound on the number of
+                // rows. Trim the unpainted tail of the first batch using the real containers.
+                if (double.IsNaN(EstimateGrid.RowHeight) && EstimateGrid.IsLoaded &&
+                    opening.Source is System.Collections.ObjectModel.ObservableCollection<EditableEstimateRow> source)
+                {
+                    EstimateGrid.UpdateLayout();
+                    int shown = GridViewportOffsets.VisibleItems(EstimateGrid).Count();
+                    if (shown == 0 || !Owns()) ClearInitialEstimateViewport(request);
+                    else while (source.Count > shown + 4 && Active()) source.RemoveAt(source.Count - 1);
+                }
+                return opening.Visible = await complete();
+            }
+            if (await BindOpeningRows(EstimateGrid, rows, Owns, opening.Undo, Complete,
+                () => opening.Retain, EstimateGridRowUpdates.CreateSource, () => Active() && visitCurrent())) return;
+        }
+        catch
+        {
+            ClearInitialEstimateViewport(request);
+            throw;
+        }
+        ClearInitialEstimateViewport(request);
+    }
+
+    internal void CompleteInitialEstimateViewport(long request, EstimateDocument document, SqlWriteFeedCursor? cursor)
+    {
+        if (_initialEstimateOpening is not { } opening || opening.Request != request) return;
+        opening.Retain = ReferenceEquals(opening.Source, EstimateGrid.ItemsSource) && ReferenceEquals(opening.Document, document) &&
+            opening.Visit == _scopedEstimateVisit && ReferenceEquals(opening.Cursor, cursor);
+        ClearInitialEstimateViewport(request);
     }
 
     private void ClearInitialEstimateViewport(long? request = null)
     {
-        if (_initialEstimateViewportRequest is null ||
-            request is not null && request != _initialEstimateViewportRequest) return;
-        _initialEstimateViewportRequest = null;
-        InitialEstimateViewport.ItemsSource = null;
-        if (_initialEstimateViewportRequest is null)
-            InitialEstimateViewport.Visibility = Visibility.Collapsed;
+        if (_initialEstimateOpening is not { Closing: false } opening || request is not null && request != opening.Request) return;
+        opening.Closing = true;
+        try { while (opening.Undo.TryPop(out var release)) release(); }
+        finally { _initialEstimateOpening = null; }
     }
 
     private bool CanPrepareInitialEstimateProjection() =>
@@ -1512,21 +1555,24 @@ public partial class EstimateView : UserControl
                     var componentsCollapsed = _ordinaryComponentsCollapsed;
                     var viewportVisit = _scopedEstimateVisit;
                     var viewportDocument = _doc;
-                    bool ViewportOwnerCurrent() =>
-                        !readTask.IsFaulted && !readTask.IsCanceled && _reloadGate.IsLatest(request) && !token.IsCancellationRequested &&
+                    bool VisitCurrent() =>
+                        !readTask.IsFaulted && !readTask.IsCanceled &&
+                        (!readTask.IsCompletedSuccessfully || !readTask.Result.FeedHistoryLost &&
+                            ReferenceEquals(readTask.Result.Estimate, initial) && ReferenceEquals(readTask.Result.ScopedCursor, cursor)) &&
+                        _reloadGate.IsLatest(request) && !token.IsCancellationRequested &&
                         (visit == viewportVisit || startingBeforeFirstAttach && viewportVisit == 1) &&
                         viewportVisit == _scopedEstimateVisit && IsLoaded && EstimateTablePanel.IsVisible &&
                         _estimate is null && _rows.Count == 0 && _positionFromSearch is null &&
                         !_requestInlineStages && _uiSettings.StageModeKp?.Contains(_contractId) != true &&
-                        CanPrepareInitialEstimateProjection() && !HasUnsettledCacheWrites &&
+                        CanPrepareInitialEstimateProjection() && ReferenceEquals(viewportDocument, _doc) &&
+                        ReferenceEquals(attachFloor, _scopedAttachFloor) &&
+                        ReferenceEquals(scopedDisplayed, _scopedCursor) && ReferenceEquals(scopedObserved, _scopedFeedCursor) &&
+                        scopedNonce is not null && scopedNonce == _scopedReadNonce;
+                    bool ViewportOwnerCurrent() => VisitCurrent() && !HasUnsettledCacheWrites &&
                         !HasActiveEstimateEdit() && !HasActiveCostGridEdit() &&
-                        ReferenceEquals(viewportDocument, _doc) &&
                         metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } previewMetadata &&
                         MatchesDocumentIdentity(previewMetadata) && initial.ContractId == _contractId &&
                         Window.GetWindow(this) is MainWindow shell && shell.IsCurrentEstimatePage(_contractId, _objectId, this) &&
-                        scopedNonce is not null && scopedNonce == _scopedReadNonce &&
-                        ReferenceEquals(scopedDisplayed, _scopedCursor) && ReferenceEquals(scopedObserved, _scopedFeedCursor) &&
-                        ReferenceEquals(attachFloor, _scopedAttachFloor) &&
                         cursor is { IsPartial: false } previewCursor &&
                         (attachFloor is null || previewCursor.IsCompletedContinuationOf(attachFloor)) &&
                         (scopedDisplayed is null || previewCursor.IsCompletedContinuationOf(scopedDisplayed)) &&
@@ -1534,9 +1580,10 @@ public partial class EstimateView : UserControl
                         prepareInitialArea == (_uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible) &&
                         collapsed?.SetEquals(_collapsedSectionIds) == true && expanded?.SetEquals(_expandedAreaSummaries) == true &&
                         componentsCollapsed == _ordinaryComponentsCollapsed;
-                    var bodyHeight = GridViewportOffsets.FindViewport(EstimateScrollViewer())?.ActualHeight ?? 0;
-                    var rowBudget = EstimateRowViewIndex.OpeningViewportRowBudget(bodyHeight, chrome: 0,
-                        rowHeight: TableRowHeightPolicy.Minimum(EstimateGrid.FontSize));
+                    int RowBudget() => EstimateRowViewIndex.OpeningViewportRowBudget(
+                        GridViewportOffsets.FindViewport(EstimateScrollViewer())?.ActualHeight ?? 0, chrome: 0,
+                        rowHeight: double.IsNaN(EstimateGrid.RowHeight) ? TableRowHeightPolicy.Minimum(EstimateGrid.FontSize) : EstimateGrid.RowHeight);
+                    var rowBudget = RowBudget();
                     var viewportReady = rowBudget > 0 && initial.Rows.Count > 0 &&
                         ViewportOwnerCurrent()
                         ? new TaskCompletionSource<EditableEstimateRow[]>(
@@ -1544,32 +1591,40 @@ public partial class EstimateView : UserControl
                         : null;
                     var preparation = Task.Run(() =>
                     {
+                        EstimateRowViewIndex.OpeningPrefix? offered = null;
                         if (viewportReady is not null)
                         {
                             using var viewportTiming = StartupTrace.Measure("estimate_initial_viewport_prepare");
                             var prefix = EstimateRowViewIndex.PrepareInitialViewport(initial.Rows,
                                 collapsed!, expanded!, componentsCollapsed, rowBudget, token);
-                            viewportReady.TrySetResult(prefix.Select(row => row.CreateDisplay(prepareInitialArea)).ToArray());
+                            offered = new(initial.Rows, prefix, prepareInitialArea);
+                            viewportReady.TrySetResult(offered.Rows);
                         }
                         List<EditableEstimateRow> rows;
                         using (StartupTrace.Measure("estimate_initial_rows_prepare"))
-                            rows = EstimateRowViewIndex.PrepareUnpublished(initial.Rows, prepareInitialArea, token);
+                            rows = EstimateRowViewIndex.PrepareUnpublished(initial.Rows, prepareInitialArea, token, offered);
                         if (collapsed is null || expanded is null)
                             return (rows, (EstimateRowViewIndex.InitialProjection?)null);
                         using var timing = StartupTrace.Measure("estimate_initial_projection_prepare");
                         return (rows, EstimateRowViewIndex.PrepareInitialProjection(
-                            rows, initial.Rows, collapsed, expanded, componentsCollapsed, token));
+                            rows, initial.Rows, collapsed, expanded, componentsCollapsed, token, offered));
                     }, token);
                     if (viewportReady is not null)
                     {
                         // A cancelled or failed worker may finish without a
                         // prefix. Never wait for that missing notification.
                         await Task.WhenAny(viewportReady.Task, preparation);
-                        if ((!preparation.IsCompleted || !readTask.IsCompleted) && viewportReady.Task.IsCompletedSuccessfully && ViewportOwnerCurrent())
+                        if (viewportReady.Task.IsCompletedSuccessfully && ViewportOwnerCurrent())
                         {
                             var viewport = await viewportReady.Task;
-                            ShowInitialEstimateViewport(request, initial, viewport);
-                            if (!ViewportOwnerCurrent()) ClearInitialEstimateViewport(request);
+                            async Task<IReadOnlyList<EditableEstimateRow>> CompleteRows()
+                            {
+                                if (await Task.WhenAny(preparation, readTask) == readTask && !ViewportOwnerCurrent())
+                                    ClearInitialEstimateViewport(request);
+                                return (await preparation).Item2!.Visible;
+                            }
+                            if (RowBudget() == rowBudget && EstimateScrollViewer()?.VerticalOffset == 0)
+                                await ShowInitialEstimateViewportAsync(request, initial, cursor!, viewport, ViewportOwnerCurrent, VisitCurrent, CompleteRows);
                         }
                     }
                     (initialRows, initialProjection) = await preparation;
@@ -1728,12 +1783,18 @@ public partial class EstimateView : UserControl
                 }
                 var useInitialProjection = firstLoad && !identityChanged &&
                     prepareInitialArea == (_uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible);
-                ClearInitialEstimateViewport(request);
+                if (_initialEstimateOpening is { } offered && !(useInitialProjection && !loaded.FeedHistoryLost &&
+                    offered.Request == request && offered.Visit == _scopedEstimateVisit && ReferenceEquals(offered.Document, loaded.Estimate) &&
+                    ReferenceEquals(offered.Cursor, loaded.ScopedCursor) && ReferenceEquals(offered.Source, EstimateGrid.ItemsSource) &&
+                    initialProjection is not null && ReferenceEquals(offered.Visible, initialProjection.Visible) &&
+                    CanPrepareInitialEstimateProjection() && initialProjection.Matches(initialProjection.Index, loaded.Estimate.Rows,
+                        _collapsedSectionIds, _expandedAreaSummaries, _ordinaryComponentsCollapsed)))
+                    ClearInitialEstimateViewport(request);
                 StartupTrace.Mark("estimate_publish_begin");
                 bool rowsPublished;
                 using (StartupTrace.Measure("estimate_ui_publish"))
                     rowsPublished = SetDocument(loaded.Estimate, metadata, loaded.StageParent,
-                        request, visit, token, firstLoad ? initialRows : null, scopedContinuation ? loaded : null,
+                        request, _initialEstimateOpening?.Visit ?? visit, token, firstLoad ? initialRows : null, scopedContinuation ? loaded : null,
                         useInitialProjection ? initialProjection : null);
                 StartupTrace.Mark("estimate_publish_end");
                 if (!rowsPublished)
@@ -1804,6 +1865,7 @@ public partial class EstimateView : UserControl
                 SelectPositionFromSearch();
                 if (!PublicationCurrent()) return;
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
+                CompleteInitialEstimateViewport(request, loaded.Estimate, loaded.ScopedCursor);
                 if (!identityChanged && PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "";
                 ScheduleCellRecoveryReport();
                 UpdateUndoButtons();

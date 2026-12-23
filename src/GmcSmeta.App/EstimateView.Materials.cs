@@ -169,6 +169,7 @@ public partial class EstimateView
         int Visit, CostMaterialsData Snapshot, ScopedFinancialBasis? FinancialSale,
         (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)? FinancialPlan, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
+        internal DiscountNoteOffer? DiscountNote { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
     }
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
@@ -300,8 +301,9 @@ public partial class EstimateView
         bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false)
     {
         if (_estimate is not { } estimate ||
-            !(ScopedEstimateReady(estimate) || inline && _scopedCellBurst is { CostTabOwner: not null } &&
-                MaterialsBurstScalarReady(row, field)) ||
+            !(ScopedEstimateReady(estimate) || inline && (MaterialNoteAfterDiscount(row,field,
+                ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
+                _scopedCellBurst is { CostTabOwner: not null } && MaterialsBurstScalarReady(row, field))) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsSearchDirty || _materialsViewProjection.IsPending ||
@@ -518,9 +520,98 @@ public partial class EstimateView
                     ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)));
     }
 
+    // The edit uses the actual Materials original, never the projected money as an editor basis.
+    private sealed record DiscountNoteOffer(AcceptedCellTab Tab, ScopedCellInput Prefix, ContractCellSaveQueue Queue,
+        AcceptedMoneyImage Image, Func<bool> Owner)
+    {
+        internal ScopedCellBurst? Tail;
+        internal CancellationTokenSource? Painted;
+    }
+    private DiscountNoteOffer? _discountNoteOffer, _submittedDiscountNote;
+
+    private DiscountNoteOffer? MaterialNoteAfterDiscount(MaterialsRow row,string field,DiscountNoteOffer? editing=null)
+    {
+        var offer=editing ?? _discountNoteOffer;
+        if (field!="cost_note" || offer is null || offer.Tail is not null || !offer.Owner() || !OrdinaryEstimateMoneyOwner ||
+            _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible || _scopedCellBurst is not null ||
+            !ReferenceEquals(offer.Queue,_scopedQueue) || offer.Queue.Blocked || _serverConflict || _scopedUnresolved is not null ||
+            _saveError is not null || _refreshing || _reloadCancellation is not null || _estimateReadbackPublicationPending ||
+            _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)!=true ||
+            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)!=true ||
+            !offer.Tab.Navigated || row.IsSub || row.IsGroup || row.IsSystemHeader || row.HasChildren ||
+            row.Source is not { ParentId:null, Work:false, IsAreaSummary:false } source || source.Id!=row.PositionId ||
+            !_materialsById.TryGetValue(row.PositionId,out var own) || !ReferenceEquals(own,source) ||
+            offer.Image.Positions.ContainsKey(row.PositionId) || !PendingOrConfirmedPrice(offer.Prefix)) return null;
+        if (editing is null && (!ReferenceEquals(offer.Tab,NavigableCellTab) || offer.Prefix.Completion.IsCompleted ||
+            offer.Painted is null || !ReferenceEquals(offer.Painted,offer.Tab.Display))) return null;
+        if (_scopedWritePending && Volatile.Read(ref _pendingWrites)==1 && _scopedConfirmedReadback is null && !_saveAwaitingReadback)
+            return offer;
+        // Enter may occur after the graph ACK while the same editor held back publication.
+        return editing is not null && !_scopedWritePending && Volatile.Read(ref _pendingWrites)==0 && _saveAwaitingReadback &&
+            _scopedConfirmedReadback is {} ack && ReferenceEquals(ack.Command,offer.Prefix.Command) &&
+            offer.Prefix.Completion.IsCompletedSuccessfully && ReferenceEquals(ack.Receipt,offer.Prefix.Completion.Result.ScopedResult?.Receipt)
+            ? offer : null;
+    }
+
+    private bool SubmitDiscountMaterialNote(DiscountNoteOffer offer,ScopedMaterialsEditor editor,string input,SqlWritePreparedCommand note)
+    {
+        if (!ReferenceEquals(offer,MaterialNoteAfterDiscount(editor.Row,editor.Field,offer)) ||
+            !ReferenceEquals(editor,_scopedMaterialsEditor) || !GridSelectionScope.IsCurrentRow(MaterialsGrid,editor.Row) ||
+            editor.Ids is not [var id] || editor.Originals is not {} cells || !cells.AdditionalText.TryGetValue((id,"cost_note"),out var original) ||
+            !offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original) ||
+            !ScopedQueueIntentCurrent(note,offer.Tab.Burst.Connection,offer.Tab.Burst.Nonce,offer.Tab.Burst.Cursor.ProtocolEpoch)) return false;
+        var lead=offer.Tab.Burst;
+        var tail=new ScopedCellBurst(lead.Document,lead.Cursor,lead.Nonce,lead.Connection,null);
+        var recovery=_cellRecovery.Begin([id],"cost_note",input,editor.Row.Name);
+        var ticket=_scopedOrder.Reserve();
+        Task<ContractCellSaveQueue.Receipt> completion;
+        try { completion=offer.Queue.EnqueueScoped(note,ticket); }
+        catch(Exception ex)
+        {
+            ticket.DiscardIfUnused();
+            if (!ticket.HasQueueAdmission) throw;
+            completion=Task.FromResult(ContractCellSaveQueue.Receipt.Reject(ex.Message,unknownCommit:true) with {ScopedIntent=note.Intent});
+        }
+        var entry=new ScopedCellInput(id,"cost_note",note,recovery,completion);
+        tail.Accepted.Add(entry);
+        offer.Tail=tail; _submittedDiscountNote=offer;
+        try { entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note); }
+        catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        // Already confirmed prefix: its history is installed. Otherwise its existing owner
+        // hands off on settlement, in FIFO order, including rejection/unknown COMMIT.
+        if (!_scopedWritePending) CollectDiscountNoteAfter(offer.Prefix.Command);
+        return true;
+    }
+
+    private bool CollectDiscountNoteAfter(SqlWritePreparedCommand graph)
+    {
+        if (_submittedDiscountNote is not {Tail:{} tail} offer || !ReferenceEquals(offer.Prefix.Command,graph)) return false;
+        _submittedDiscountNote=null;
+        _reloadTimer.Stop();
+        AttachSaveCloseGuard();
+        tail.Running=true; _scopedWritePending=true;
+        Interlocked.Increment(ref _pendingWrites);
+        _=CollectScopedCellReceiptsAsync(tail,offer.Queue);
+        return true;
+    }
+
     private bool TrySubmitScopedMaterialsCell(ScopedMaterialsEditor editor, MaterialsRow row,
         DataGridColumn column, string input)
     {
+        if (editor.DiscountNote is {} opened && ReferenceEquals(editor.Row,row) && ReferenceEquals(editor.Column,column) &&
+            MaterialNoteAfterDiscount(row,editor.Field,opened) is null)
+        {
+            // The one-time WPF editor may survive an unknown graph receipt. Retain its actual input,
+            // not a re-baselined or automatically retried note. Never strand an editor blocking recovery.
+            if (input!=editor.Input)
+            {
+                const string reason="Пометка не отправлена: исходный снимок скидки изменился. Ввод сохранён для восстановления.";
+                _cellRecovery.RecordFailure(_cellRecovery.Begin(editor.Ids,editor.Field,input,row.Name),false,reason);
+                SetStatus(reason,true);
+                ScheduleCellRecoveryReport();
+            }
+            return true;
+        }
         if (!ReferenceEquals(editor.Row, row) || !ReferenceEquals(editor.Column, column) ||
             !ReferenceEquals(editor.Originals, _scopedMaterialsCells) ||
             // A reused row, cursor or native basis cannot confer ownership of a different visit or snapshot.
@@ -584,6 +675,7 @@ public partial class EstimateView
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row,
                 unsignedMixedPlan: !row.IsSub && field == "purchase_price" && _scopedCellBurst is { } series && ContainsMaterialComponent(series),
                 firstPlanOrigin: field == "purchase_price" && MaterialsPlanSeriesOriginReady(row) ? _materialsData : null);
+            if (editor.DiscountNote is {} prefix) return SubmitDiscountMaterialNote(prefix,editor,input,prepared);
             if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field) &&
                 (!row.IsSub || MaterialsComponentIntentReady(row, prepared)))
                 return AcceptMaterialsScalar(editor, prepared, input);
@@ -1828,7 +1920,8 @@ public partial class EstimateView
                 ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
                 ScopedMaterialsFinancialPlan(scopedRow, field, cursor), MaterialsCostTabIdentity(scopedRow, field, cursor))
-            { CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor) };
+            { CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
+                DiscountNote = MaterialNoteAfterDiscount(scopedRow,field) };
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;

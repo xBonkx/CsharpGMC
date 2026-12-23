@@ -23,6 +23,7 @@ public partial class EstimateView
 
     private void EstimateGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
+        if (_initialEstimateOpening is not null) { e.Handled = true; return; }
         if (EstimateGrid is null) return;
         var keyboard = e.CursorLeft < 0 && e.CursorTop < 0;
         if (keyboard && (Keyboard.FocusedElement is TextBoxBase or PasswordBox or ComboBox ||

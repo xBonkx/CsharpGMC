@@ -8,8 +8,10 @@ public partial class AgreementCardView
     private sealed record PendingLegalCreation(SqlOwnedEmptyAgreementCreate? Command, SqlOwnedAgreementSubjectCommand? Subject,
         SqlWriteFeedCursor? SubjectFloor = null)
     {
+        internal SqlKsCustomerSignerCommand? Organization { get; init; }
+        internal bool IsField => Subject is not null || Organization is not null;
         internal bool IsAddressUndo { get; init; }
-        internal SqlWriteIntent Intent => Command?.Intent ?? Subject!.Intent;
+        internal SqlWriteIntent Intent => Command?.Intent ?? Subject?.Intent ?? Organization!.Intent;
         internal Task<SqlServerWorkspace.AgreementCardSnapshot> ReadConfirmedCardAsync(string cs, Guid owner,
             SqlWriteExecutionResult result, SqlWriteFeedCursor? cursor) =>
             Command!.ReadConfirmedCardAsync(cs,owner,result,cursor);
@@ -21,19 +23,26 @@ public partial class AgreementCardView
     private SqlWriteExecutionResult? _ownedLegalCreateResult;
     private bool _ownedLegalCreateDraft;
     private (SqlOwnedAgreementSubjectCommand Command,SqlWriteExecutionResult Result)? _addressUndo;
+    private (SqlKsCustomerSignerCommand Command,SqlWriteExecutionResult Result)? _organizationUndo;
+    private bool OrganizationUndoCurrent(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        _organizationUndo is { } step && CanEditCardOrganization(snapshot) &&
+        step.Command.MatchesCardReadback(_legalCreateSession,step.Result,snapshot.OwnedOrganization,snapshot.OwnedAddressBasis);
     private bool AddressUndoCurrent(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
         _addressUndo is { } step && CanEditOwnedAddress(snapshot) &&
         step.Command.CanUndoAddress(_legalCreateSession,step.Result,snapshot.OwnedAddressBasis);
     private void PaintAddressUndo()
     {
-        if(UndoAddressButton is not null)
-            UndoAddressButton.Visibility=!_saving && !_loadingCard && Fields.IsEnabled && _snapshot is { } current &&
-                AddressUndoCurrent(current) && !HasUnsavedOwnedSubject(current) ? Visibility.Visible : Visibility.Collapsed;
+        if(UndoAddressButton is null) return;
+        var current=_snapshot;
+        var organization=current is not null && OrganizationUndoCurrent(current);
+        UndoAddressButton.Content=organization ? "Отменить правку организации" : "Отменить правку адреса";
+        UndoAddressButton.Visibility=!_saving && !_loadingCard && Fields.IsEnabled && current is not null &&
+            (organization || AddressUndoCurrent(current)) && !HasUnsavedOwnedSubject(current) ? Visibility.Visible : Visibility.Collapsed;
     }
     private void AddressEditor_Changed(object sender,System.Windows.Controls.TextChangedEventArgs e) => PaintAddressUndo();
     private async void UndoAddress_Click(object sender,RoutedEventArgs e)
     {
-        if (_snapshot is not { } snapshot || !AddressUndoCurrent(snapshot) || HasUnsavedOwnedSubject(snapshot) || _saving || _loadingCard) return;
+        if (_snapshot is not { } snapshot || !(AddressUndoCurrent(snapshot) || OrganizationUndoCurrent(snapshot)) || HasUnsavedOwnedSubject(snapshot) || _saving || _loadingCard) return;
         await RunOwnedLegalCreateAsync(undoAddress:true);
     }
 
@@ -92,6 +101,20 @@ public partial class AgreementCardView
                 attempt=new(creation,null);
                 epoch=basis.Epoch;
             }
+            else if (CanEditCardOrganization(snapshot) && (undoAddress ? OrganizationUndoCurrent(snapshot) :
+                !CustOrgBox.IsReadOnly && CustOrgBox.Text!=snapshot.OwnedOrganization!.Organization!.Value))
+            {
+                if (!SaveButton.IsEnabled || snapshot.ScopedCursor is not {IsPartial:false} floor ||
+                    snapshot.OwnedAddressBasis is not {} legalGuard || snapshot.OwnedOrganization is not {} native ||
+                    undoAddress && HasUnsavedOwnedSubject(snapshot)) return;
+                if (LegalSubjectBox.Text!=snapshot.SelectedLegal!.Subject || LegalCustomerAddressBox.Text!=legalGuard.Subject)
+                    throw new InvalidOperationException("Сохраните одно поле за раз: верните прежнее значение предмета или адреса.");
+                var edit=undoAddress ? _organizationUndo!.Value.Command.CreateInverse(_legalCreateSession,_organizationUndo.Value.Result,Guid.NewGuid()) :
+                    SqlKsCustomerSignerCommand.CreateCardOrganization(nonce,native,legalGuard,CustOrgBox.Text,Guid.NewGuid(),_legalCreateSession);
+                adapter=edit;
+                attempt=new(null,null,floor){Organization=edit,IsAddressUndo=undoAddress};
+                epoch=native.Epoch;
+            }
             else
             {
                 var address=CanEditOwnedAddress(snapshot) && !LegalCustomerAddressBox.IsReadOnly &&
@@ -120,6 +143,7 @@ public partial class AgreementCardView
                 AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=!creating;
                 LegalSubjectBox.IsReadOnly=!creating && !CanEditOwnedSubject(snapshot);
                 LegalCustomerAddressBox.IsReadOnly=creating || !CanEditOwnedAddress(snapshot);
+                CustOrgBox.IsReadOnly=creating || !CanEditCardOrganization(snapshot);
                 if(!CardSnapshotCurrent(visit,snapshot)) { _ownedLegalCreateDraft=false; return; }
                 SaveButton.IsEnabled=true;
             }
@@ -127,9 +151,10 @@ public partial class AgreementCardView
             SaveButton.IsEnabled=false;
             UndoAddressButton.Visibility=Visibility.Collapsed;
             LegalCustomerAddressBox.IsReadOnly=true;
+            CustOrgBox.IsReadOnly=true;
             AgreementNumberBox.IsReadOnly=AgreementDateBox.IsReadOnly=LegalSubjectBox.IsReadOnly=true;
             if(!CardSnapshotCurrent(visit,snapshot) || !ReferenceEquals(basis,_ownedLegalCreateBasis)) return;
-            if(attempt.Subject is { IsAddress:true } && !CanEditOwnedAddress(snapshot))
+            if(attempt.Subject is { IsAddress:true } && !CanEditOwnedAddress(snapshot) || attempt.Organization is not null && !CanEditCardOrganization(snapshot))
             {
                 RestoreUnsubmittedDraft();
                 StatusText.Text="Карточка изменилась. Обновите реквизиты до сохранения адреса.";
@@ -179,7 +204,7 @@ public partial class AgreementCardView
                 PaintAddressUndo();
                 RecoverLegalCreateButton.Visibility=_ownedLegalCreatePending is null?Visibility.Collapsed:Visibility.Visible;
                 RecoverLegalCreateButton.IsEnabled=_ownedLegalCreatePending is not null;
-                RecoverLegalCreateButton.Content=_ownedLegalCreatePending?.Subject is not null
+                RecoverLegalCreateButton.Content=_ownedLegalCreatePending?.IsField==true
                     ? "Сверить сохранение…" : "Сверить создание…";
             }
         }
@@ -203,14 +228,14 @@ public partial class AgreementCardView
             _ownedLegalCreateBasis=null;
             _ownedLegalCreateResult=null;
             if(!CardVisitCurrent(visit)) return;
-            if(pending.Subject is { IsAddress:true } && pending.SubjectFloor is { } deniedFloor)
+            if((pending.Subject is { IsAddress:true } || pending.Organization is not null) && pending.SubjectFloor is { } deniedFloor)
             {
-                _addressUndo=null;
+                _addressUndo=null; _organizationUndo=null;
                 var id=pending.Intent.Changes.Single().Target.Id;
                 var loaded=await LoadCard(id,readScopedCard:()=>SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(
                     _connection,nonce,_objectId,id,displayed:deniedFloor));
-                if(CardVisitCurrent(visit)) StatusText.Text=loaded ? "Адрес не сохранён. Показаны данные из базы." :
-                    "Адрес не сохранён; карточку нужно перечитать.";
+                if(CardVisitCurrent(visit)) StatusText.Text=loaded ? "Изменение не сохранено. Показаны данные из базы." :
+                    "Изменение не сохранено; карточку нужно перечитать.";
                 return;
             }
             if(pending.Subject is not null)
@@ -226,7 +251,7 @@ public partial class AgreementCardView
         _=SqlWriteReceipt.RequireConfirmed(_legalCreateSession,command.Intent,result);
         _ownedLegalCreateResult=result; // retain confirmed result even if the visit has changed
         if(!CardVisitCurrent(visit)) return;
-        if(pending.Subject is not null)
+        if(pending.IsField)
         {
             var legalId=command.Intent.Changes.Single().Target.Id;
             // Reuse the complete cursor of the actual editor, not the older modal launch.
@@ -244,7 +269,16 @@ public partial class AgreementCardView
             }, readScopedCard:()=>SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(
                 _connection,nonce,_objectId,legalId,displayed:floor)) && CardVisitCurrent(visit))
             {
-                if(pending.Subject.IsAddress)
+                _organizationUndo=null;
+                if(pending.Organization is { } organization)
+                {
+                    _addressUndo=null;
+                    if(!pending.IsAddressUndo && organization.MatchesCardReadback(_legalCreateSession,result,_snapshot?.OwnedOrganization,
+                        _snapshot?.OwnedAddressBasis)) _organizationUndo=(organization,result);
+                    StatusText.Text=pending.IsAddressUndo ? "Отмена подтверждена. Показаны актуальные реквизиты." :
+                        _organizationUndo is not null ? "Организация подписанта заказчика сохранена." : "Запись подтверждена. Показана текущая версия карточки.";
+                }
+                else if(pending.Subject is { IsAddress:true })
                 {
                     _addressUndo=!pending.IsAddressUndo && pending.Subject.CanUndoAddress(_legalCreateSession,result,_snapshot?.OwnedAddressBasis) ? (pending.Subject,result) : null;
                     StatusText.Text=pending.IsAddressUndo ? "Отмена подтверждена. Показан актуальный адрес." :

@@ -25,7 +25,7 @@ public partial class EstimateView
     private static readonly List<CopiedRow> ClipboardRows = new();
     private static bool ClipboardIsOurs;
     private static bool ClipboardOrdinaryBundle;
-    private sealed record ClipboardFamilyStamp(IReadOnlyList<CopiedRow> Rows,string Token,uint Sequence,bool Complete);
+    private sealed record ClipboardFamilyStamp(IReadOnlyList<CopiedRow> Rows,string Token,uint Sequence,bool Complete,bool HasComponentMaps);
     private static ClipboardFamilyStamp? ClipboardFamilyAtCopy;
     private static IReadOnlyDictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>? ClipboardFirstFormulas;
 
@@ -174,7 +174,8 @@ public partial class EstimateView
             ClipboardTokenAtCopy = token;
             ClipboardSequenceAtCopy = sequence;
             ClipboardFamilyAtCopy=familyShape==EstimateClipboardProjection.FamilyShape.None ? null :
-                new ClipboardFamilyStamp(Array.AsReadOnly(picked.ToArray()),token,sequence,familyShape==EstimateClipboardProjection.FamilyShape.Complete);
+                new ClipboardFamilyStamp(Array.AsReadOnly(picked.ToArray()),token,sequence,familyShape==EstimateClipboardProjection.FamilyShape.Complete,
+                    picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)==true));
             ClipboardIsOurs = true;
         }
         catch

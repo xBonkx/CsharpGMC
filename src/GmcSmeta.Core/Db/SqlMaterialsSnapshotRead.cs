@@ -19,8 +19,36 @@ internal static class SqlMaterialsSnapshotRead
         long[] fullRootMembership, string selectionDigest)
     {
         internal IReadOnlyDictionary<long, SqlMaterialMarkupOriginal> Originals { get; } = originals;
-        internal long[] FullRootMembership { get; } = fullRootMembership;
+        internal IReadOnlyList<long> FullRootMembership { get; } = Array.AsReadOnly(fullRootMembership);
         internal string SelectionDigest { get; } = selectionDigest;
+
+        // Display order follows sections, not native id. Check the same exact membership
+        // without sorting the display or copying the decoder's ordered ids a second time.
+        internal IReadOnlyList<long>? ConfirmDisplayedRoots(IReadOnlyList<CostMaterialsPosition> positions)
+        {
+            if (fullRootMembership.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions) return null;
+            // Bounded by MaxOwnedPositions (10,001): at most 1,256 bytes on the stack.
+            Span<ulong> seen = stackalloc ulong[(fullRootMembership.Length + 63) / 64];
+            seen.Clear();
+            int count = 0, next = 0;
+            for (var i = 0; i < positions.Count; i++)
+            {
+                var row = positions[i];
+                if (row.ParentId is not null) continue;
+                if (count == fullRootMembership.Length) return null;
+                // Adjacent ids in the native membership cost a single comparison.
+                var index = next < fullRootMembership.Length && fullRootMembership[next] == row.Id
+                    ? next : Array.BinarySearch(fullRootMembership, row.Id);
+                if (index < 0) return null;
+                var bit = 1UL << (index & 63);
+                ref var word = ref seen[index >> 6];
+                if ((word & bit) != 0) return null;
+                word |= bit;
+                next = index + 1;
+                count++;
+            }
+            return count == fullRootMembership.Length ? FullRootMembership : null;
+        }
     }
 
     internal sealed class Result(CostMaterialsData data)
@@ -247,8 +275,11 @@ internal static class SqlMaterialsSnapshotRead
                 var membership = SqlMaterialMarkupOriginal.Membership(roots, out var digest);
                 // Each retained root and unique operand was added together by Capture.
                 // Keep the membership check, but hand off the privately owned dictionary.
-                if (membership.Length != operands.Count || !membership.All(operands.ContainsKey))
+                if (membership.Length != operands.Count)
                     throw new SqlWriteDependencyException("Material selection changed ownership or membership.");
+                for (var i = 0; i < membership.Length; i++)
+                    if (!operands.ContainsKey(membership[i]) || i != 0 && membership[i - 1] >= membership[i])
+                        throw new SqlWriteDependencyException("Material selection changed ownership or membership.");
                 markup = new(operands, membership, digest);
             }
             catch (SqlWriteDependencyException) { markup = null; }

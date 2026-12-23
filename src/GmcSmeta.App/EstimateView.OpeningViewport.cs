@@ -12,7 +12,7 @@ public partial class EstimateView
     // supply the first exact row objects before its worker finishes the rest.
     internal async Task<bool> BindOpeningRows<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,
         Func<Task<IReadOnlyList<T>>>? completed = null, Func<bool>? retained = null,
-        Func<IEnumerable<T>, ObservableCollection<T>>? collection = null) where T : class
+        Func<IEnumerable<T>, ObservableCollection<T>>? collection = null, Func<bool>? stillOwned = null) where T : class
     {
         if (!current() || grid.ItemsSource is not null) return false;
         int count = completed is not null ? rows.Count : Math.Max(1, EstimateRowViewIndex.OpeningViewportRowBudget(
@@ -38,13 +38,18 @@ public partial class EstimateView
         while (visible.Count < rows.Count && Owns())
         {
             await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
+            if (!Owns()) return false;
             var end = Math.Min(visible.Count + 64, rows.Count);
-            while (visible.Count < end && Owns()) visible.Add(rows[visible.Count]);
+            // Each Add can reenter the view. Recheck the visit/source per item, not layout or
+            // the entire folding map. Other callers retain their complete original guard.
+            while (visible.Count < end && (stillOwned is null ? Owns() :
+                stillOwned() && ReferenceEquals(grid.ItemsSource, visible))) visible.Add(rows[visible.Count]);
+            if (visible.Count != end) return false;
         }
         return Owns();
     }
 
-    private void ConfigureOpeningColumns(EstimateDocument document, EditableEstimateRow[] rows)
+    private void ConfigureOpeningColumns(EstimateDocument document, EditableEstimateRow[] rows, KpOpening opening)
     {
         var basisHeader = AreaCellPresentation.BasisHeader(document.Form);
         bool IsVisible(DataGridColumn column)
@@ -64,23 +69,27 @@ public partial class EstimateView
         var measured = _uiSettings.ColumnWidths.Count == 0 ? MeasureEstimateColumns(visible, rows, basisHeader) : null;
         var available = EstimateGrid.ActualWidth - SystemParameters.VerticalScrollBarWidth - 2;
         var widths = FitEstimateColumnWidths(visible, available, measured);
-        InitialEstimateViewport.Columns.Clear();
-        foreach (var column in visible)
+        void Set(DependencyObject target, DependencyProperty property, object value, bool input = false)
         {
-            // Share the actual display templates, bindings and styles. Editor
-            // templates, selection, commands and live ItemsSource stay on EstimateGrid.
-            DataGridColumn display = column switch
+            if (!ReferenceEquals(_initialEstimateOpening, opening)) return;
+            var old = target.GetValue(property);
+            if (Equals(old, value)) return;
+            opening.Undo.Push(() =>
             {
-                DataGridTextColumn text => new DataGridTextColumn { Binding = text.Binding, ElementStyle = text.ElementStyle },
-                DataGridTemplateColumn template => new DataGridTemplateColumn { CellTemplate = template.CellTemplate },
-                _ => throw new InvalidOperationException($"Неизвестный тип столбца сметы: {column.GetType().Name}")
-            };
-            display.Header = column == BasisColumn ? basisHeader : column.Header;
-            display.HeaderStyle = column.HeaderStyle;
-            display.CellStyle = column.CellStyle;
-            display.Width = new DataGridLength(widths[ColumnPreferenceKey(column)]);
-            display.IsReadOnly = true;
-            InitialEstimateViewport.Columns.Add(display);
+                if (ReferenceEquals(_initialEstimateOpening, opening) && (input || _estimate is null) && Equals(target.GetValue(property), value))
+                    target.SetCurrentValue(property, old);
+            });
+            target.SetCurrentValue(property, value);
+        }
+        Set(EstimateGrid, DataGrid.IsReadOnlyProperty, true, input: true);
+        Set(EstimateGrid, DataGrid.CanUserSortColumnsProperty, false, input: true);
+        Set(EstimateGrid, UIElement.AllowDropProperty, false, input: true);
+        Set(BasisColumn, DataGridColumn.HeaderProperty, basisHeader);
+        foreach (var column in EstimateGrid.Columns)
+        {
+            var show = IsVisible(column);
+            Set(column, DataGridColumn.VisibilityProperty, show ? Visibility.Visible : Visibility.Collapsed);
+            if (show) Set(column, DataGridColumn.WidthProperty, new DataGridLength(widths[ColumnPreferenceKey(column)]));
         }
     }
 }

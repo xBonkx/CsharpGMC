@@ -383,15 +383,6 @@
                       ScrollViewer.IsDeferredScrollingEnabled="False"
                       ScrollViewer.HorizontalScrollBarVisibility="Auto"
                        ScrollViewer.VerticalScrollBarVisibility="Auto">
-                <DataGrid.Style>
-                    <Style TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding Visibility, ElementName=InitialEstimateViewport}" Value="Visible">
-                                <Setter Property="Visibility" Value="Hidden"/>
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </DataGrid.Style>
                 <DataGrid.Resources>
                     <Style TargetType="TextBox" BasedOn="{StaticResource EstimateGridEditor}"/>
                 </DataGrid.Resources>
@@ -565,20 +556,6 @@
                                         IsReadOnly="True" Visibility="Collapsed"/>
                 </DataGrid.Columns>
                 </DataGrid>
-                <!-- Only the two tables exchange places. Both use the same display
-                     templates; only the full table owns input and editor bindings. -->
-                <DataGrid x:Name="InitialEstimateViewport" Visibility="Collapsed"
-                          IsReadOnly="True" IsEnabled="False" Focusable="False" IsHitTestVisible="False"
-                          AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
-                          HeadersVisibility="Column" GridLinesVisibility="All" RowHeaderWidth="0"
-                          BorderThickness="0" Background="White" FrozenColumnCount="1"
-                          RowStyle="{StaticResource EstimateRow}" CellStyle="{StaticResource EstimateCell}"
-                          FontSize="{Binding FontSize, ElementName=EstimateGrid}"
-                          ColumnHeaderStyle="{Binding ColumnHeaderStyle, ElementName=EstimateGrid}"
-                          local:AdaptiveGridRowHeight.Enabled="True" EnableColumnVirtualization="True"
-                          EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                          VirtualizingPanel.ScrollUnit="Pixel" ScrollViewer.CanContentScroll="True"
-                          ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
                 </Grid>
             </DockPanel>
         </local:SummaryTableFrame>

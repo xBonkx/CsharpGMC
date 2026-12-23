@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -8,8 +9,10 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlExcelAppendCommand
 {
+    private sealed record KeptEvidence(int Count, string Identity);
     private sealed record SpecStep(string FileHash, string Catalog, bool Removing,
-        SqlWriteGeneratedIds.RequestIdentity? Previous, string? PreviousArtifact=null);
+        SqlWriteGeneratedIds.RequestIdentity? Previous, string? PreviousArtifact=null,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] KeptEvidence? Kept=null);
     internal sealed record SectionProof(long[] Ids, int Order, long Audit, string Graph, string AuditDigest);
     private readonly SpecStep? spec;
     private readonly string sourceFile;
@@ -18,6 +21,7 @@ internal sealed partial class SqlExcelAppendCommand
     internal bool RemovesSection => spec is { Removing:true };
     internal string SectionDescription => sectionCount == 1
         ? $"раздел «{blocks[0].Sections[0].Name}»" : $"разделы ({sectionCount})";
+    internal int UnchangedRows => spec?.Kept?.Count ?? 0;
     internal int SectionRows => blocks[0].PositionCount;
     private int[] RowCounts => blocks[0].Sections.Select(section => section.Positions.Count).ToArray();
     private int IdCount => SectionRows + sectionCount;
@@ -27,43 +31,163 @@ internal sealed partial class SqlExcelAppendCommand
     private string MarkerSections(SectionProof p) => JsonSerializer.Serialize(p.Ids.Take(sectionCount).Order());
     private static SqlWriteDependencyException Stale() => new("Не подтверждены исходный состав КП, каталог или собственная квитанция Excel. Обновите КП.");
 
+    internal sealed record KeptRow(ExcelExistingSourceRow Source, ExcelExistingDbRow Existing);
+    internal sealed record SectionSelection(ExcelImportBlock Added, IReadOnlyList<KeptRow> Kept);
+
     internal static bool IsNewOrdinarySection(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
+        IReadOnlyList<ExcelExistingSectionIdentity> native) => SelectNewSections(block,differences,native) is not null;
+
+    internal static SectionSelection? SelectNewSections(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
         IReadOnlyList<ExcelExistingSectionIdentity> native)
     {
         static string Normal(string? value)=>ExcelExistingUpdatePlan.Normalize(value);
+        static (string,string,string) Key(string section,string name,string unit)=>
+            (Normal(section),Normal(name),ExcelExistingUpdatePlan.Normalize(unit,true));
         if (block.Sections.Count is 0 or > MaxSections || block.Warnings.Count != 0 || block.Checks.Any(x=>!x.Passed) ||
             block.Sections.Any(s=>s.Parent.Length!=0 || s.Smr.HasValue || s.Positions.Count==0 || string.IsNullOrWhiteSpace(s.Name)) ||
-            block.Sections.Sum(s=>(long)s.Positions.Count) + block.Sections.Count > SqlWriteGeneratedIds.MaxCount) return false;
+            block.Sections.Sum(s=>(long)s.Positions.Count) + block.Sections.Count > SqlWriteGeneratedIds.MaxCount) return null;
+        var rooms=new Dictionary<string,ExcelExistingSectionIdentity?>(StringComparer.Ordinal);
+        void Register(string name,ExcelExistingSectionIdentity section)
+        {
+            if (!rooms.TryAdd(name,section) && rooms[name]?.Id!=section.Id)rooms[name]=null;
+        }
+        foreach(var s in native)
+        {
+            Register(Normal(s.Name),s);
+            if(s.ParentName is {Length:>0} parent)Register(Normal(parent+" / "+s.Name),s);
+        }
+        var keptPaths=block.Sections.Select(s=>Normal(s.Name)).Where(rooms.ContainsKey).ToHashSet(StringComparer.Ordinal);
+        var flat=ExcelExistingUpdatePlan.Flatten([block]);
+        var at=new ExcelExistingDifference?[flat.Count];
+        var oldKeys=new HashSet<(string,string,string)>();
+        var duplicateKeys=new HashSet<(string,string,string)>();
+        var oldIds=new HashSet<long>();
+        foreach(var diff in differences)
+        {
+            if (keptPaths.Count!=0 && diff.Existing is { } old && keptPaths.Contains(Normal(old.SectionPath)))
+            {
+                if (old.Id<=0 || !oldIds.Add(old.Id))return null;
+                if (old.ParentId is null && old.ParentName=="")
+                {
+                    var visible=Key(old.SectionPath,old.Name,old.Unit);
+                    var matched=Key(old.SectionPath,ExcelSourceIdentity.MatchName(old.ExtraJson,old.Name),old.Unit);
+                    if (!oldKeys.Add(visible))duplicateKeys.Add(visible);
+                    if (matched!=visible && !oldKeys.Add(matched))duplicateKeys.Add(matched);
+                }
+            }
+            if(diff.Source is not { } source)
+            {
+                if(diff is not { Kind:ExcelExistingChangeKind.DeletedInSource, Existing:not null,
+                    Action:ExcelExistingAction.Skip })return null;
+                continue;
+            }
+            var ordinal=source.Ordinal-1;
+            if ((uint)ordinal>=(uint)flat.Count || at[ordinal] is not null || source!=flat[ordinal])return null;
+            at[ordinal]=diff;
+        }
         var names=new HashSet<string>(StringComparer.Ordinal);
         var sourceRows=new HashSet<int>();
+        var keys=new HashSet<(string,string,string)>();
+        var keep=new List<KeptRow>();
+        // Audit key still denotes the entire reviewed worksheet span. Do not mask a
+        // previous import by minting a shorter range for the selected sections.
+        var added=new ExcelImportBlock { Sheet=block.Sheet, FirstRow=block.FirstRow, LastRow=block.LastRow };
+        int index=0;
         foreach(var section in block.Sections)
         {
-            if (!names.Add(Normal(section.Name)))return false;
+            string path=Normal(section.Name);
+            if (!names.Add(path))return null;
+            bool exists=rooms.TryGetValue(path,out var owner);
+            if(exists && (owner is not { Id:>0,ParentId:null,ParentName:null or "" } || owner.Value.Name!=section.Name))
+                return null;
             foreach(var p in section.Positions)
-                if (p.Children.Count!=0 || p.Extra.Count!=0 || p.SourceRow<=0 || !sourceRows.Add(p.SourceRow))return false;
+            {
+                if (p.Children.Count!=0 || p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
+                    at[index++] is not { Source:{ ParentOrdinal:null, ParentName:"" } source, Action:ExcelExistingAction.Skip } diff ||
+                    !keys.Add(Key(section.Name,p.Name,p.Unit))) return null;
+                if (!exists)
+                {
+                    if (p.Extra.Count!=0 || source.StableId is not null || diff.Existing is not null ||
+                        diff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
+                    continue;
+                }
+                // A reference-only difference is still a difference: never implicitly omit
+                // a requested quantity, changed price/note, legacy mapping or component.
+                if (diff is not { Kind:ExcelExistingChangeKind.Unchanged, SafeToApply:false, SafeForBulk:false,
+                    CanConfirmLegacySource:false, ReferenceOnlyPriceNoteDifference:false,
+                    Existing:{ ParentId:null, ParentName:"", HasChildren:false, HasDependencies:false,
+                        HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old } ||
+                    old.SystemId!=owner!.Value.Id || old.SectionPath!=section.Name ||
+                    old.Number!=source.Number || old.Name!=source.Name || old.Unit!=source.Unit ||
+                    old.Quantity!=source.Quantity || old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice ||
+                    old.WorkPrice!=source.WorkPrice || old.Note!=source.Note ||
+                    (p.Extra.Count!=0 && (p.Extra.Count!=1 || !p.Extra.ContainsKey("position_id") && !p.Extra.ContainsKey("gmc_position_id") ||
+                        source.StableId!=old.Id)) ||
+                    source.StableId is long stable && stable!=old.Id ||
+                    !ExcelSourceIdentity.Valid(old.ExtraJson) || ExcelSourceIdentity.MatchName(old.ExtraJson,old.Name)!=source.Name ||
+                    duplicateKeys.Contains(Key(section.Name,source.Name,source.Unit)))return null;
+                keep.Add(new(source,old));
+            }
+            if (!exists)added.Sections.Add(section);
         }
-        if (native.Any(s=>names.Contains(Normal(s.Name)) ||
-            s.ParentName is {Length:>0} parent && names.Contains(Normal(parent+" / "+s.Name))))return false;
-        var expected=ExcelExistingUpdatePlan.Flatten([block]);
-        var incoming=differences.Where(d=>d.Source is not null).ToArray();
-        return incoming.Select(d=>d.Source).OrderBy(r=>r?.Ordinal).SequenceEqual(expected) && incoming.All(d=>d is {
-            Existing:null, Kind:ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added,
-            Source:{StableId:null,ParentOrdinal:null} }) &&
-            incoming.Select(d=>(Normal(d.Source!.SectionPath),Normal(d.Source.Name),ExcelExistingUpdatePlan.Normalize(d.Source.Unit,true)))
-                .Distinct().Count()==incoming.Length &&
-            differences.Where(d=>d.Source is null).All(d=>d.Kind==ExcelExistingChangeKind.DeletedInSource);
+        return added.Sections.Count==0 ? null : new(CopyBlock(added),keep.AsReadOnly());
+    }
+
+    // The matcher's decimal projection can hide a one-bit difference in SQL FLOAT.
+    // Use the physical values, not the displayed price and not a tolerance.
+    internal static bool ExactSpecNumber(object? native,decimal? value)
+    {
+        if(value is null)return native is null;
+        double submitted=(double)value.Value;
+        return value is >=0 and <=NumberText.MaxNumber && (decimal)submitted==value.Value &&
+            SqlWriteValue.From(submitted).MatchesNative(native);
+    }
+
+    private static KeptEvidence? AttestKeptRows(SqlConnection conn,SqlTransaction tx,long doc,
+        IReadOnlyList<KeptRow> kept,CancellationToken ct)
+    {
+        if(kept.Count==0)return null;
+        var sorted=kept.OrderBy(m=>m.Existing.Id).ToArray();
+        using var cmd=new SqlCommand("""
+            SELECT p.id,p.system_id,p.qty,p.price,p.purchase_price,p.work_price,p.basis
+            FROM OPENJSON(@ids) WITH(id bigint '$') wanted JOIN dbo.positions p ON p.id=wanted.id
+            JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND s.parent_id IS NULL
+              AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.area_manual IS NULL AND ISNULL(p.out_of_kp,0)=0
+            ORDER BY p.id;
+            """,conn,tx);
+        cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
+        cmd.Parameters.Add("@ids",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(sorted.Select(x=>x.Existing.Id));
+        using var cancel=SqlReadCancellation.Register(cmd,ct);
+        using var rd=SqlReadCancellation.ExecuteReader(cmd,ct);
+        object? Value(int i)=>rd.IsDBNull(i)?null:rd.GetValue(i);
+        foreach(var match in sorted)
+        {
+            ct.ThrowIfCancellationRequested();
+            var source=match.Source;
+            if(!rd.Read() || SqlInteger.ReadInt64(rd,0)!=match.Existing.Id || SqlInteger.ReadInt64(rd,1)!=match.Existing.SystemId ||
+                !ExactSpecNumber(Value(2),source.Quantity) || !ExactSpecNumber(Value(3),source.Price) ||
+                !ExactSpecNumber(Value(4),source.PurchasePrice) || !ExactSpecNumber(Value(5),source.WorkPrice) ||
+                (rd.IsDBNull(6)?"":rd.GetString(6))!=source.Basis)throw Stale();
+        }
+        if(rd.Read() || rd.NextResult())throw Stale();
+        // ExistingDigest in the SAME snapshot binds every native original (including
+        // notes, NULLs, links and untouched rows); the file hash binds the original ordinals.
+        return new(kept.Count,SqlActSignatureCommand.Digest(sorted.Select(m=>
+            new { m.Source.Ordinal,m.Source.SourceRow,m.Existing.Id,m.Existing.SystemId })));
     }
 
     internal static SqlExcelAppendCommand? SpecificationPreview(SqlConnection conn,SqlTransaction tx,string nonce,
         SqlSectionIdentity owner,string file,string hash,ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
         IReadOnlyList<ExcelExistingSectionIdentity> native,CancellationToken ct)
     {
-        if (!IsNewOrdinarySection(block,differences,native))return null;
+        var selection=SelectNewSections(block,differences,native);
+        if (selection is null)return null;
         var original=ReadOriginal(conn,tx,owner.ContractId,ct);
         if (!original.RequiresProtectedGraph || original.Identity!=owner || !SqlKpCopyUndoSql.IsSystemSchemaEligible(conn,tx,ct))
             throw Stale();
-        var catalog=CatalogWitness(conn,tx,block,ct);
-        var command=new SqlExcelAppendCommand(nonce,original,file,[block],Guid.NewGuid(),Guid.NewGuid(),new(hash,catalog,false,null));
+        var kept=AttestKeptRows(conn,tx,owner.ContractId,selection.Kept,ct);
+        var catalog=CatalogWitness(conn,tx,selection.Added,ct);
+        var command=new SqlExcelAppendCommand(nonce,original,file,[selection.Added],Guid.NewGuid(),Guid.NewGuid(),new(hash,catalog,false,null,Kept:kept));
         SqlServerExcelAppend.RequireAudit(conn,tx,owner.ContractId,owner.ObjectId,command.keys,null,ct);
         return command;
     }
@@ -77,7 +201,7 @@ internal sealed partial class SqlExcelAppendCommand
         var acknowledgement=SqlWriteReceipt.RequireConfirmed(session,Intent,previous); // stored artifact remains mandatory under the writer fence
         return new(FixtureNonce,original,sourceFile,blocks,Guid.NewGuid(),session,
             new(spec.FileHash,spec.Catalog,!spec.Removing,new SqlWriteGeneratedIds.RequestIdentity(Intent),
-                acknowledgement.GeneratedIdentity is { } bytes ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) : null));
+                acknowledgement.GeneratedIdentity is { } bytes ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) : null,spec.Kept));
     }
 
     private static string CatalogWitness(SqlConnection conn,SqlTransaction tx,ExcelImportBlock b,CancellationToken ct)

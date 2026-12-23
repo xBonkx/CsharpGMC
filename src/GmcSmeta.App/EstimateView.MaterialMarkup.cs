@@ -21,8 +21,7 @@ public partial class EstimateView
     {
         var markup = common.Markup;
         if (markup is null || markup.Originals.Values.Any(row => row.Sale.ProtocolEpoch != cursor.ProtocolEpoch)) return null;
-        var membership = data.Positions.Where(row => row.ParentId is null).Select(row => row.Id).Order().ToArray();
-        if (membership.Length > SqlPurchasePriceKeyCommand.MaxOwnedPositions || !membership.SequenceEqual(markup.FullRootMembership)) return null;
+        if (markup.ConfirmDisplayedRoots(data.Positions) is not { } membership) return null;
         return new(cursor, markup.Originals, membership, markup.SelectionDigest);
     }
 

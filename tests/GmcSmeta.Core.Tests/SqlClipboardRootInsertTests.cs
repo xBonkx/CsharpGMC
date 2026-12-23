@@ -200,7 +200,7 @@ public sealed class SqlClipboardRootInsertTests
         var ui=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
         Assert.Contains("duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0}",ui);
         Assert.Contains("pastedFamily is null || IsCurrentClipboardFamily(pastedFamily)",ui);
-        Assert.Contains("CreateOwnedPastedClipboardFamilies(nonce,section,pastedFamily.Rows,catalog,anchorId",ui);
+        Assert.Contains("CreateOwnedPastedClipboardFamilies(nonce,section,roots,catalog,anchorId",ui);
         var clipboard=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
         Assert.Contains("EstimateClipboardProjection.ClassifyFamilies(ordered.Select((root,i)=>",clipboard);
         Assert.Contains("family.Token!=clipboardToken || !IsCurrentClipboardFamily(family)",clipboard);

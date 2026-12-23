@@ -215,6 +215,47 @@ public sealed class SqlMaterialsSnapshotReadTests
         Assert.Equal("Металл-снаб", position.Supplier);
     }
 
+    [Theory]
+    [InlineData("display", true)]
+    [InlineData("reverse", true)]
+    [InlineData("missing", false)]
+    [InlineData("extra", false)]
+    [InlineData("duplicate", false)]
+    [InlineData("foreign", false)]
+    [InlineData("child-to-root", false)]
+    public void DisplayedMembershipPreservesTheExactRootSetInAnyDisplayOrder(string variant, bool matches)
+    {
+        var result = Read();
+        var rows = result.Data.Positions.ToList();
+        var root = rows.First(r => r.ParentId is null);
+        switch (variant)
+        {
+            case "reverse": rows.Reverse(); break;
+            case "missing": rows.Remove(root); break;
+            case "extra": rows.Add(root); break;
+            case "duplicate": rows[rows.FindIndex(r => r.Id != root.Id && r.ParentId is null)] = root; break;
+            case "foreign": rows[rows.IndexOf(root)] = root with { Id = 900 }; break;
+            case "child-to-root":
+                var ci = rows.FindIndex(r => r.ParentId is not null);
+                rows[ci] = rows[ci] with { ParentId = null };
+                break;
+        }
+        var membership = result.Markup!.ConfirmDisplayedRoots(rows);
+        if (!matches) { Assert.Null(membership); return; }
+        Assert.Same(result.Markup.FullRootMembership, membership);
+        Assert.Equal(rows.Where(r => r.ParentId is null).Select(r => r.Id).Order(), membership);
+        Assert.Throws<NotSupportedException>(() => ((IList<long>)membership!)[0] = 900);
+    }
+
+    [Fact]
+    public void OutOfOrderNativeMembershipWithholdsMarkupButKeepsDisplay()
+    {
+        var result = Read(Positions.Reverse().ToArray());
+        Assert.Null(result.Markup);
+        Assert.Equal(TableOrder,result.Data.Positions.Select(row => row.Id));
+        Assert.NotNull(result.Graph);
+    }
+
     [Fact]
     public void BatchCapturesTheNativeMarkupOperandsAndSelection()
     {
@@ -311,6 +352,14 @@ public sealed class SqlMaterialsSnapshotReadTests
             Assert.NotNull(result.Markup);
             Assert.Equal(Enumerable.Range(1, limit).Select(i => (long)i), result.Markup.FullRootMembership);
             Assert.Equal(limit, result.Markup.Originals.Count);
+            // 10,001 roots, reversed display order: no second materialized id array or sort.
+            var reverse = result.Data.Positions.Reverse().ToArray();
+            _ = result.Markup.ConfirmDisplayedRoots(reverse);
+            var baseline = GC.GetAllocatedBytesForCurrentThread();
+            var membership = result.Markup.ConfirmDisplayedRoots(reverse);
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - baseline;
+            Assert.Same(result.Markup.FullRootMembership, membership);
+            Assert.InRange(bytes, 0, 4096);
         }
         else Assert.Null(result.Markup);
         Assert.Same(opening, result.Data);

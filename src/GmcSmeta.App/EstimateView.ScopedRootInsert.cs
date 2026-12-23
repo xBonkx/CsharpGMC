@@ -242,7 +242,7 @@ public partial class EstimateView
                     if (root.DisplayPlainBatchHistory(snapshot,basis,owner,previous.Result,resolvedFirstId:null) is not { } batch) return (long?)null;
                     if (undo)
                     {
-                        batchDelete=SqlRootPositionInsertCommand.BatchMoneyBasis(snapshot)
+                        batchDelete=batch.FamilyMoneyVerified || SqlRootPositionInsertCommand.BatchMoneyBasis(snapshot)
                             ? EstimateDeletePreview.TryCreate(snapshot,batch.Ids) : null;
                         batchMoneyPending=batchDelete is null;
                         batchDelete??=EstimateDeletePreview.TryHideRows(snapshot,batch.Ids);

@@ -22,12 +22,15 @@ internal sealed partial class SqlRootPositionInsertCommand
         (rows.Count != 1 || !EstimateStatistics.IsWorkName(rows[0].Name)) &&
         rows.All(r => r.Children is not { Count: > 0 } && PlainDisplayRoot(r));
 
-    // On this ordinary path children carry only name, unit, quantity and note: the native writer
-    // stores zero sale price and no work/purchase price for each direct child.
+    // No component sale/SMR. A proved internal family may carry the native planned purchase.
     internal static bool DisplayFamilies(IReadOnlyList<CopiedRow> rows) =>
         rows.Count is > 0 and <= PastedPositions.MaxRows && rows.Any(r => r.Children is { Count: > 0 }) &&
         // The estimate reader and the generic draft projection do not classify named work alike.
-        rows.All(r => PlainDisplayRoot(r) && !EstimateStatistics.IsWorkName(r.Name));
+        (rows.All(r => PlainDisplayRoot(r) && !EstimateStatistics.IsWorkName(r.Name)) || ProvenComponentFormulaFamily(rows));
+
+    private static bool ProvenComponentFormulaFamily(IReadOnlyList<CopiedRow> rows) =>
+        rows is [FirstFormulaCopy {Origin:not null} proof] && proof.Unchanged && !EstimateStatistics.IsWorkName(proof.Name) &&
+        proof.Children?.Any(c=>c.Formulas.Length!=0)==true;
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
         (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}") &&
@@ -62,7 +65,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static EstimateDocument? PreviewBatchMoney(EstimateDocument document,int system,
         IReadOnlyList<CopiedRow> roots,IReadOnlyList<EstimateRow> drafts)
     {
-        if (system<=0 || !BatchMoneyBasis(document) || drafts.Count is 0 or > PastedPositions.MaxRows ||
+        if (system<=0 || !PastedFamilyMoneyBasis(document,roots) || drafts.Count is 0 or > PastedPositions.MaxRows ||
             !PlainDisplayRows(roots) && !DisplayFamilies(roots)) return null;
         try
         {
@@ -82,14 +85,14 @@ internal sealed partial class SqlRootPositionInsertCommand
             for (int j=0;j<drafts.Count;j++)
             {
                 var computed=result.PositionsInOrder[document.Positions+j];
-                if (computed.Qty!=drafts[j].Qty || computed.Price!=drafts[j].Price || computed.WorkPrice!=drafts[j].WorkPrice) return null;
+                if (computed.Qty!=drafts[j].Qty || computed.Price!=drafts[j].Price || computed.PurchasePrice!=drafts[j].PurchasePrice || computed.WorkPrice!=drafts[j].WorkPrice) return null;
             }
             return result;
         }
         catch (OverflowException) { return null; }
     }
 
-    internal sealed record BatchHistoryDisplay(long[] Ids, CopiedRow[] Rows);
+    internal sealed record BatchHistoryDisplay(long[] Ids, CopiedRow[] Rows, bool FamilyMoneyVerified=false);
 
     internal static async Task<long> JoinBatchHistoryAsync(Task<long> native,Task<long?> projection)
     {
@@ -116,12 +119,13 @@ internal sealed partial class SqlRootPositionInsertCommand
         }
         // Recreate the writer's exact flat ordinals from the frozen grouped roots.
         // Neither shared names/catalog IDs nor a count of children proves a parent.
-        else if (!DisplayFamilies(rows) || !BatchMoneyBasis(document) ||
+        else if (!DisplayFamilies(rows) ||
             !FlattenClipboardFamilies(rows).SequenceEqual(entries.Select(e => (e.Row,e.ParentOrdinal))))
             return null;
         try
         {
             var ids = DecodeClipboardBatchIdentity(payload, new(Intent)).Ids;
+            if(IsClipboardFamily && !PastedFamilyMoneyBasis(document,rows,RemovesRoot ? null : ids)) return null;
             // A null native result permits preparation only. The caller must join the SQL journal
             // and compare this protected first ID before publishing or admitting the inverse.
             if (resolvedFirstId.HasValue && ids[0] != resolvedFirstId.Value) return null;
@@ -145,7 +149,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             for (int i=0; i<ids.Length; i++)
                 if (displayed[i].Id!=ids[i] || !MatchesDisplayRow(displayed[i],entries[i].Row,system,ExpectedClipboardParent(ids,i)))
                     return null;
-            return new(ids, rows);
+            return new(ids, rows,FamilyMoneyVerified:IsClipboardFamily);
         }
         catch (InvalidDataException) { return null; }
         catch (SqlWriteDependencyException) { return null; }
@@ -173,7 +177,15 @@ internal sealed partial class SqlRootPositionInsertCommand
         SupportsClipboardFamiliesTarget(section,[row],anchor);
 
     internal static bool SupportsClipboardFamiliesTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
-        rows.Any(r=>r.Children is {Count:>0}) && rows.All(r=>r.Children?.Any(c=>c.Formulas.Length!=0)!=true) &&
+        rows.All(r=>r.Children?.Any(c=>c.Formulas.Length!=0)!=true) && OrdinaryFamilyTarget(section,rows,anchor);
+
+    internal static bool SupportsPastedClipboardFamilies(string nonce,Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
+        !rows.Any(r=>r is FirstFormulaCopy) ? SupportsClipboardFamiliesTarget(section,rows,anchor) :
+        ProvenComponentFormulaFamily(rows) && rows[0] is FirstFormulaCopy f && f.Nonce==nonce && f.Epoch==section.Identity.ProtocolEpoch &&
+        OrdinaryFamilyTarget(section,rows,anchor);
+
+    private static bool OrdinaryFamilyTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
+        rows.Any(r=>r.Children is {Count:>0}) &&
         SqlServerDatabase.ValidateCopiedRows(rows) is null &&
         rows.Sum(r=>1+(r.Children?.Count??0))<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
         SupportsClipboardRoot(section,rows[0] with {Children=null},anchor);
@@ -251,12 +263,12 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     internal static SqlRootPositionInsertCommand CreateOwnedPastedClipboardFamilies(string nonce,Original section,
         IReadOnlyList<CopiedRow> roots,IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner) =>
-        CreateOwnedClipboardGraph(nonce,section,roots,catalog,anchor,operation,owner);
+        CreateOwnedClipboardGraph(nonce,section,roots,catalog,anchor,operation,owner,pasted:true);
 
     private static SqlRootPositionInsertCommand CreateOwnedClipboardGraph(string nonce,Original section,IReadOnlyList<CopiedRow> roots,
-        IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner,ClipboardSource[]? clipboardSources=null)
+        IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner,ClipboardSource[]? clipboardSources=null,bool pasted=false)
     {
-        if (!Guid.TryParseExact(nonce,"N",out _) || !SupportsClipboardFamiliesTarget(section,roots,anchor) ||
+        if (!Guid.TryParseExact(nonce,"N",out _) || !(pasted ? SupportsPastedClipboardFamilies(nonce,section,roots,anchor) : SupportsClipboardFamiliesTarget(section,roots,anchor)) ||
             catalog.Count!=roots.Sum(r=>1+(r.Children?.Count??0)) || catalog.Any(id=>id<=0))
             throw new SqlWriteDependencyException("Раздел или справочник не позволяют вставить все комплектующие.");
         // The DML receives the original grouped shape; protected identity and

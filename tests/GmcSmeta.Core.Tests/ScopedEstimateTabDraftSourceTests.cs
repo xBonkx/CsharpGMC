@@ -202,6 +202,26 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void ARealOpenNoteEditorUsesItsCapturedWarmSourceAndSecondTicketNotTheDisplayLease()
+    {
+        var money=Read("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("checkedInverseBasis is null && doc.SmrMode==\"sum\" && ready.material is not null && Mat()",money);
+        Assert.Contains("if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab)) offer.Painted=lease",money);
+        var mat=Read("EstimateView.Materials.cs");
+        Assert.Contains("DiscountNote = MaterialNoteAfterDiscount(scopedRow,field)",mat);
+        Assert.Contains("ReferenceEquals(ack.Receipt,offer.Prefix.Completion.Result.ScopedResult?.Receipt)",mat);
+        Assert.Contains("!offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original)",mat);
+        var write=mat.Split("private bool SubmitDiscountMaterialNote(")[1].Split("private bool TrySubmitScopedMaterialsCell(")[0];
+        Assert.True(write.IndexOf("offer.Queue.EnqueueScoped(note,ticket)",StringComparison.Ordinal) <
+            write.IndexOf("entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note)",StringComparison.Ordinal));
+        Assert.Contains("CollectScopedCellReceiptsAsync(tail,offer.Queue)",write);
+        var dispatch=Read("EstimateView.ScopedDiscount.cs");
+        Assert.True(dispatch.IndexOf("RecordScopedFinancialHistory(prepared, confirmed, historyDirection",StringComparison.Ordinal) <
+            dispatch.IndexOf("CollectDiscountNoteAfter(prepared)",StringComparison.Ordinal));
+        Assert.Contains("singleNote.MatchesSingleMaterialNoteReadback(ownNote,cells.AdditionalText)",dispatch);
+    }
+
+    [Fact]
     public void FixedDiscountSharesOnlyItsExactPreparedPairAndVerifiedHistoryBasisAfterAdmission()
     {
         var path=Read("EstimateView.AcceptedMoney.cs").Split("private void CaptureAdmittedDiscount(")[1]

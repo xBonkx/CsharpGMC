@@ -41,8 +41,9 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
             submitted.Sum(b => (long)b.Sections.Count) > MaxSections)
             throw new SqlWriteDependencyException("Импорт превышает предел одного атомарного пакета.");
         _ = SqlServerExcelAppend.ValidateInput(sourceFile, submitted, default);
-        // Preview DTOs are mutable. Detach exactly the fields used by append.
-        blocks = Array.AsReadOnly(submitted.Select(CopyBlock).ToArray());
+        // Ordinary preview DTOs are mutable. The specification selector already detached
+        // its exact subset; only our private command/history constructors share those rows.
+        blocks = Array.AsReadOnly(step is null ? submitted.Select(CopyBlock).ToArray() : submitted.ToArray());
         sectionCount = blocks.Sum(b => b.Sections.Count);
         keys = SqlServerExcelAppend.ValidateInput(sourceFile, blocks, default);
         payloadDigest = SqlActSignatureCommand.Digest(new { Keys = keys, Blocks = blocks });

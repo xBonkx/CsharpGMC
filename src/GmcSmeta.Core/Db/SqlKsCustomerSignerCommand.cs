@@ -53,11 +53,13 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     private readonly Basis original;
     private readonly Field field;
     private Basis? witnessed;
+    private readonly SqlOwnedAgreementSubjectCommand.Original? card;
     public string Kind => FixtureKind;
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
 
-    private SqlKsCustomerSignerCommand(string nonce, Basis basis, Field field, string wanted, Guid operation, Guid session)
+    private SqlKsCustomerSignerCommand(string nonce, Basis basis, Field field, string wanted, Guid operation, Guid session,
+        SqlOwnedAgreementSubjectCommand.Original? card = null)
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
             basis.Epoch == Guid.Empty || basis.DocumentId <= 0 || basis.ObjectId <= 0 || basis.AgreementId <= 0 ||
@@ -66,14 +68,18 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         FixtureNonce = nonce;
         original = basis;
         this.field = field;
+        this.card = card;
+        if (card is not null && (field!=Field.Organization || !MatchesCard(basis,card)))
+            throw new SqlWriteDependencyException("Не подтверждён общий владелец организации и юридической карточки.");
         var target = new SqlWriteTarget(SqlWriteEntity.Agreement, basis.AgreementId, Address(field).Column);
         // Keep the existing owner evidence shape for deployed journal/admission entries.
         var owner = new { basis.Epoch, basis.DocumentId, basis.ObjectId, basis.AgreementId,
             basis.Number, basis.AnnexNumber, basis.LegalVersion, CustomerName = "" };
+        var authority = new SqlWriteExpectation(new(SqlWriteEntity.Agreement, basis.AgreementId, "ks_customer_signer_owner"),
+            SqlWriteValue.From(SqlActSignatureCommand.Digest(owner)));
         Intent = new(operation, session, FixtureKind,
             [new(target, SqlWriteValue.From(originalText), SqlWriteValue.From(wanted))],
-            [new(new(SqlWriteEntity.Agreement, basis.AgreementId, "ks_customer_signer_owner"),
-                SqlWriteValue.From(SqlActSignatureCommand.Digest(owner)))],
+            card is null ? [authority] : [authority,new(new(SqlWriteEntity.Agreement,card.AgreementId,"customer_address"),SqlWriteValue.From(card.Subject))],
             protocolEpoch: basis.Epoch);
     }
 
@@ -89,6 +95,24 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
             throw new ArgumentException($"Поле «{Address(field).Label}»: не более {value.MaxLength} символов.");
         return value.Value == wanted ? null : new(nonce, basis, field, wanted, operation, session);
     }
+
+    internal static bool MatchesCard(Basis? basis,SqlOwnedAgreementSubjectCommand.Original? card) =>
+        basis is { Organization:not null } && card is {Address:true,RowVersion:not null} &&
+        basis.Epoch==card.Epoch && basis.AgreementId==card.AgreementId && basis.ObjectId==card.ObjectId &&
+        basis.DocumentId==card.MainId && basis.Number==card.MainNumber && basis.LegalVersion==card.RowVersion;
+
+    internal static SqlKsCustomerSignerCommand CreateCardOrganization(string nonce,Basis basis,
+        SqlOwnedAgreementSubjectCommand.Original card,string wanted,Guid operation,Guid session)
+    {
+        if (!MatchesCard(basis,card) || wanted.Length>basis.Organization!.MaxLength || wanted==basis.Organization.Value)
+            throw new SqlWriteDependencyException("Нет допустимого изменения организации подписанта.");
+        return new(nonce,basis,Field.Organization,wanted,operation,session,card);
+    }
+
+    internal bool MatchesCardReadback(Guid session,SqlWriteExecutionResult result,Basis? current,
+        SqlOwnedAgreementSubjectCommand.Original? displayed) =>
+        card is not null && MatchesReadback(session,result,current) && MatchesCard(current,displayed) &&
+        displayed==(card with {RowVersion=current!.LegalVersion});
 
     // Only the SQL adapter can witness the produced rowversion. A journal
     // acknowledgment alone neither gives that token nor authorizes Undo.
@@ -106,7 +130,8 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         // The inverse must CAS against the rowversion produced by this write,
         // not the old token or a fresh peer-provided baseline. Restore the exact
         // old native value, which can exceed the current UI entry limit.
-        return new(FixtureNonce, exact, field, (string)change.Before.Value!, operation, session);
+        return new(FixtureNonce, exact, field, (string)change.Before.Value!, operation, session,
+            card is null ? null : card with {RowVersion=exact.LegalVersion});
     }
 
     private void RequireExact(SqlWriteIntent intent)
@@ -118,11 +143,19 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireExact(intent);
-        return new([
+        var locks=new List<SqlWriteScopeRequest>
+        {
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Agreement, original.AgreementId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Contract, original.DocumentId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-            SqlPlainPositionRead.FieldScope(intent.Changes.Single().Target, SqlWriteLockMode.Exclusive)]);
+            SqlPlainPositionRead.FieldScope(intent.Changes.Single().Target, SqlWriteLockMode.Exclusive)
+        };
+        if (card is not null)
+        {
+            locks.Add(new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared));
+            locks.Add(SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Agreement,card.AgreementId,"customer_address"),SqlWriteLockMode.Shared));
+        }
+        return new(locks);
     }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireExact(intent);
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
@@ -243,6 +276,7 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     {
         RequireExact(intent);
         witnessed = null;
+        if (card is not null) SqlOwnedAgreementSubjectCommand.RequireOrganizationCard(conn,tx,card,original.LegalVersion);
         var shape = ReviewShape(conn, tx, default);
         Native? Current() => Read(conn, tx, original.Epoch, original.DocumentId, original.ObjectId, original.AgreementId, shape, true);
         if (shape.Reason != ReadOnlyReason.None || Current() is not { } before || before.Basis != original)
@@ -279,6 +313,7 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         // same exact owner/absence assumptions. Never derive success from OUTPUT.
         var expectedLegalValues = before.LegalValues.ToArray();
         expectedLegalValues[nativeOrdinal] = change.Desired; // Address uses SqlEmptyObjectAgreementCreate.NativeColumns order.
+        if (card is not null) SqlOwnedAgreementSubjectCommand.RequireOrganizationCard(conn,tx,card,newVersion);
         var after = Current();
         if (after is null || after.Basis != expected || !after.LegalValues.SequenceEqual(expectedLegalValues))
             throw new DBConcurrencyException("После сохранения изменились подписант или договор.");
