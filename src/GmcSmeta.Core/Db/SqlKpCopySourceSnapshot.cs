@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Source-only precondition for one ordinary KP copy. Not adapter admission,
+/// <summary>Source-only precondition for a KP copy. Not adapter admission,
 /// destination membership/ordering, selected company proof, a receipt or Undo.</summary>
 internal static class SqlKpCopySourceSnapshot
 {
@@ -14,7 +14,7 @@ internal static class SqlKpCopySourceSnapshot
     internal const long MaxNativeTextBytes = 16 * 1024 * 1024;
 
     internal sealed record Evidence(string Nonce, long ObjectId, long SourceId,
-        SqlWriteFeedCursor Cursor, string NativeDigest);
+        SqlWriteFeedCursor Cursor, string NativeDigest, int? FullId = null);
 
     internal static Task<Evidence> CaptureAsync(string connection, string nonce, long objectId, long sourceId,
         SqlWriteFeedCursor displayed, CancellationToken token = default)
@@ -39,19 +39,28 @@ internal static class SqlKpCopySourceSnapshot
             !StringComparer.Ordinal.Equals(expected.Nonce, nonce) || expected.Cursor.IsPartial ||
             expected.ObjectId <= 0 || expected.SourceId <= 0 ||
             !StringComparer.Ordinal.Equals(expected.NativeDigest,
-                Read(conn, tx, expected.ObjectId, expected.SourceId, token)))
+                Read(conn, tx, expected.ObjectId, expected.SourceId, token, expected.FullId)))
             throw Changed();
     }
 
     internal static Evidence CaptureWithinSnapshot(SqlConnection conn, SqlTransaction tx, string nonce,
-        long objectId, long sourceId, SqlWriteFeedCursor cursor, CancellationToken token)
+        long objectId, long sourceId, SqlWriteFeedCursor cursor, CancellationToken token, int? fullId = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (objectId <= 0 || sourceId <= 0 || cursor.IsPartial) throw Changed();
-        return new(nonce, objectId, sourceId, cursor, Read(conn, tx, objectId, sourceId, token));
+        return new(nonce, objectId, sourceId, cursor, Read(conn, tx, objectId, sourceId, token, fullId), fullId);
     }
 
-    private static string Read(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId, CancellationToken token)
+    private static string Read(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId, CancellationToken token, int? fullId)
+    {
+        var native = ReadNative(conn, tx, objectId, sourceId, token, fullId);
+        if (fullId is not int full) return native;
+        var allocation = SqlServerStages.RestCopyDigest(conn, tx, full, sourceId, token);
+        return SqlActSignatureCommand.Digest(new { native, full, allocation });
+    }
+
+    private static string ReadNative(SqlConnection conn, SqlTransaction tx, long objectId, long sourceId,
+        CancellationToken token, int? fullId)
     {
         // TOP is inside each range read, before the presentation order. FORCESEEK
         // rejects a missing usable range access path instead of broadening the writer.
@@ -67,8 +76,9 @@ internal static class SqlKpCopySourceSnapshot
             JOIN dbo.objects o WITH (FORCESEEK) ON o.id=c.object_id
             WHERE c.id=@source AND o.id=@object AND o.archived=0
                 AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')
-                AND c.stage_of IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL AND c.agreement_id IS NULL
-                AND (c.stage_no IS NULL OR c.stage_no=0)
+                AND c.base_contract_id IS NULL AND c.agreement_id IS NULL
+                AND ((@parent IS NULL AND c.stage_of IS NULL AND c.stage_rest=0 AND (c.stage_no IS NULL OR c.stage_no=0))
+                    OR (c.stage_of=@parent AND c.stage_rest=1 AND c.stage_no>0 AND c.locked=1 AND c.stage_sum IS NULL))
                 AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
                 -- A migration-era agreement edge still makes the KP non-standalone.
                 AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id)
@@ -94,6 +104,7 @@ internal static class SqlKpCopySourceSnapshot
                 JOIN dbo.positions p WITH (FORCESEEK) ON p.system_id=sy.id
             ) bounded ORDER BY bounded.id OPTION (FORCE ORDER, LOOP JOIN);
             """, conn, tx);
+        cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)fullId ?? DBNull.Value;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
         cmd.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceId;
         cmd.Parameters.Add("@systems", SqlDbType.Int).Value = MaxSystems + 1;
@@ -154,5 +165,5 @@ internal static class SqlKpCopySourceSnapshot
     }
 
     private static SqlWriteDependencyException Changed() =>
-        new("Не подтверждён неизменный исходник обычного КП или превышен лимит проверки.");
+        new("Не подтверждён неизменный источник копии КП или превышен лимит проверки.");
 }

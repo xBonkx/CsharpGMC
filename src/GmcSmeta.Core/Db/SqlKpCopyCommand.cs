@@ -7,7 +7,7 @@ using Contract = GmcSmeta.Core.Db.SqlServerWorkspace.NewContractData;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Copy one existing standalone KP inside its owner. No legacy save
+/// <summary>Copy a standalone KP or a verified stage remainder inside its owner. No legacy save
 /// or generic inverse. The optional kind must be explicitly installed.</summary>
 internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
 {
@@ -34,7 +34,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
     private readonly long nextOrder;
 
     internal static Task<Basis> CaptureAsync(string connection, string nonce, long objectId, long sourceId,
-        SqlWriteFeedCursor displayed, CancellationToken token = default)
+        SqlWriteFeedCursor displayed, CancellationToken token = default, int? expectedFullId = null)
     {
         if (objectId is <= 0 or > int.MaxValue || sourceId is <= 0 or > int.MaxValue || displayed.IsPartial)
             throw Changed();
@@ -45,12 +45,12 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
                 !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)) throw Changed();
             if (!SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct).Contains(FixtureKind))
                 throw new SqlWriteDependencyException("Копирование ещё не включено для этой тестовой базы.");
-            var source = SqlKpCopySourceSnapshot.CaptureWithinSnapshot(conn, tx, nonce, objectId, sourceId, cursor, ct);
+            var source = SqlKpCopySourceSnapshot.CaptureWithinSnapshot(conn, tx, nonce, objectId, sourceId, cursor, ct, expectedFullId);
             // CopyContractInTransaction inherits the source document form, not the
             // folder's default. Still fence the exact folder form with its membership.
             var destination = SqlEmptyKpCreateCommand.Read(conn, tx, objectId, cursor, locked: false, ct, allowTaggedFolder: true);
             var document = Workspace.ReadDocumentMetadata(conn, (int)sourceId, ct, tx);
-            if (!IsStandalone(document, objectId, sourceId) ||
+            if (!MatchesSource(document, source) ||
                 !destination.Members.Any(m => m.Id == sourceId && m.CompanyId == document!.CompanyId) ||
                 destination.Members.Count >= SqlEmptyKpCreateCommand.MaxMembers) throw Changed();
             return new Basis(source, destination with { NativeCompanies = SqlServerWorkspace.ReadNativeCompanies(conn, tx, ct) },
@@ -62,7 +62,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || original.Source.Nonce != nonce ||
             original.Cursor.IsPartial || original.ObjectId is <= 0 or > int.MaxValue ||
-            original.SourceId is <= 0 or > int.MaxValue || !IsStandalone(original.SourceDocument, original.ObjectId, original.SourceId) ||
+            original.SourceId is <= 0 or > int.MaxValue || !MatchesSource(original.SourceDocument, original.Source) ||
             original.Destination.ObjectId != original.ObjectId || original.Destination.Cursor != original.Cursor ||
             original.Destination.Members.Count >= SqlEmptyKpCreateCommand.MaxMembers ||
             !original.Destination.Members.Any(m => m.Id == original.SourceId && m.CompanyId == original.SourceCompanyId) ||
@@ -110,14 +110,17 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
     {
         RequireExact(intent);
         if (inverse is not null) return UndoScope(inverse.Map.TargetId);
-        return new([
+        List<SqlWriteScopeRequest> requests = [
             new(new(SqlWriteEntity.Object, basis.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object, basis.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)
-        ]);
+        ];
+        if (basis.Source.FullId is int full)
+            requests.Add(new(new(SqlWriteEntity.Contract, full, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Shared));
+        return new(requests);
     }
 
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
@@ -229,6 +232,17 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
         using var cancel = SqlReadCancellation.Register(cmd, token);
         return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
     }
+
+    internal static bool IsRemainderSource(DocRow? document) =>
+        document is { Kind: "kp", StageOf: > 0, StageRest: true, StageNo: > 0, Locked: true,
+            BaseContractId: null, IsKpArchived: false, LegalIdentity: { AgreementId: null, AnnexNumber: "" } }
+        && document.StageOf != document.Id;
+
+    private static bool MatchesSource(DocRow? document, SqlKpCopySourceSnapshot.Evidence source) =>
+        source.FullId is int full
+            ? IsRemainderSource(document) && document!.StageOf == full && document.Id == source.SourceId &&
+                document.ObjectId == source.ObjectId
+            : IsStandalone(document, source.ObjectId, source.SourceId);
 
     private static bool IsStandalone(DocRow? document, long objectId, long id) =>
         document is { Kind: "kp", IsStage: false, StageRest: false, StageNo: 0, BaseContractId: null, IsKpArchived: false,

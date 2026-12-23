@@ -86,7 +86,7 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
-    public void RestCopyMenuSharesTheOwnedHandlerGateAndExplainsTheMissingProof()
+    public void RestCopyMenuSharesTheOwnedHandlerGateAndBindsTheDisplayedParent()
     {
         var menu = Source("EstimateView.DocumentActions.cs").Split("Add(\"Создать КП из остатка…\",", 2)[1]
             .Split("Add(", 2)[0];
@@ -94,7 +94,8 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains(": Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document)", menu);
         Assert.Contains("main.OwnedKpCopyUnavailableReason(document)", menu);
         var shell = Source("MainWindow.KpCopy.cs");
-        Assert.Contains("if (doc.StageRest) return \"Копирование остатка недоступно:", shell);
+        Assert.Contains("!OrdinaryCopyKp(doc) && !SqlKpCopyCommand.IsRemainderSource(doc)", shell);
+        Assert.Contains("expectedFullId: doc.StageOf", shell);
         Assert.Contains("CanOfferOwnedKpCopy(DocRow doc) => OwnedKpCopyUnavailableReason(doc) is null", shell);
     }
 

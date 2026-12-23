@@ -219,12 +219,28 @@ public sealed class SqlKpCopyCommandTests
         Assert.Contains("insert.Parameters.Add(\"@form\", SqlDbType.NVarChar, 32).Value = src.Form;", shared);
     }
 
+    [Fact]
+    public void RemainderRequiresTheDisplayedParentAndKeepsItsAllocationReadOnly()
+    {
+        static DocRow Rest(DocRow doc) => doc with { StageOf = 12, StageRest = true, StageNo = 2 };
+        var command = Sample(Rest, fullId: 12);
+        var scope = command.PrepareScope(command.Intent).Requests;
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, 12, SqlWriteScopeRole.Aggregate),
+            SqlWriteLockMode.Shared), scope);
+        Assert.Single(scope.Where(s => s.Mode == SqlWriteLockMode.Exclusive));
+        Assert.Throws<SqlWriteDependencyException>(() => Sample(Rest));
+        Assert.Throws<SqlWriteDependencyException>(() => Sample(Rest, fullId: 13));
+        Assert.Throws<SqlWriteDependencyException>(() => Sample(doc => Rest(doc) with { Locked = false }, fullId: 12));
+        Assert.Throws<SqlWriteDependencyException>(() => Sample(doc => Rest(doc) with { StageRest = false }, fullId: 12));
+        Assert.Throws<SqlWriteDependencyException>(() => Sample(doc => Rest(doc) with { StageOf = 77 }, fullId: 77));
+    }
+
     private static SqlKpCopyCommand Sample(Func<DocRow, DocRow>? shape = null, long? sourceCompany = null,
-        long? selectedCompany = null, IReadOnlyList<SqlServerWorkspace.NativeCompany>? directory = null, string? destinationForm = "")
+        long? selectedCompany = null, IReadOnlyList<SqlServerWorkspace.NativeCompany>? directory = null, string? destinationForm = "", int? fullId = null)
     {
         var nonce = Guid.NewGuid().ToString("N");
         var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 5, 1, 12);
-        var source = new SqlKpCopySourceSnapshot.Evidence(nonce, 9, 77, cursor, "source-proof");
+        var source = new SqlKpCopySourceSnapshot.Evidence(nonce, 9, 77, cursor, "source-proof", fullId);
         var destination = new SqlEmptyKpCreateCommand.Basis(9, "Object", destinationForm, [new(77, 1, sourceCompany)], directory ?? [], cursor);
         var doc = new DocRow(77, 9, "kp", "КП", "Источник", "Источник", "", "", true, 0m, 0m, 0m, 0)
             { CompanyId = sourceCompany, LegalIdentity = new(null, false, "", "", null, "") };

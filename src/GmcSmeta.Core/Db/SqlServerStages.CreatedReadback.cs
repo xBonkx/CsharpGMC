@@ -15,9 +15,6 @@ public static partial class SqlServerStages
     {
         if (rest != (sourceDigest is not null))
             throw new ArgumentException("A remainder requires its original source proof.", nameof(sourceDigest));
-        var roots = rest ? (distribution ?? throw new ArgumentNullException(nameof(distribution)))
-            .Select(r => (Row: r, Quantity: StageAllocationCommandPolicy.ComputedRest(r.Rest)))
-            .Where(x => x.Quantity > 0m).ToDictionary(x => x.Row.SrcId) : null;
         using var cmd = new SqlCommand("""
             SELECT COUNT_BIG(*) FROM dbo.contracts s JOIN dbo.contracts f ON f.id=s.stage_of
             WHERE s.id=@stage AND f.id=@full AND s.object_id=f.object_id AND s.kind=N'kp'
@@ -32,17 +29,42 @@ public static partial class SqlServerStages
                     AND k.stage_rest=0 AND k.stage_sum IS NOT NULL)) OR
                    (s.smr_amount=0 AND s.transport_amount=0 AND s.pnr_amount=0))
               AND (@rest=0 OR f.smr_mode=N'sum' OR s.smr_amount=0);
+            """ + "\n" + StageGraphSql + "\n" + """
+            SELECT id,stage_rest,locked,form,stage_sum,smr_mode,smr_percent,smr_amount,transport_amount,pnr_amount
+            FROM dbo.contracts WHERE id=@full OR (@rest=1 AND stage_of=@full AND id<>@stage) ORDER BY id;
+            """, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+        cmd.Parameters.Add("@rest", SqlDbType.Bit).Value = rest;
+        cmd.Parameters.Add("@existingCopy", SqlDbType.Bit).Value = false;
+        if (rest) SqlStageCreationCommand.AppendRestDigestRead(cmd, createdRest: stageId);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read() || SqlInteger.ReadInt64(r, 0) != 1 || r.Read() || !r.NextResult())
+            throw new InvalidDataException("Не подтверждены реквизиты созданного этапа.");
+        VerifyStageGraph(r, rest, distribution, existingCopy: false, default);
+        // A normal creation shares sibling state locks: independent sibling
+        // edits remain legal. Creating the derived rest owns all group states.
+        if (!r.NextResult()) throw new InvalidDataException("Нет денежного результата создания этапа.");
+        foreach (var expected in beforeMoney.Where(s => rest || s.Id == fullId))
+            if (!r.Read() || SqlStageTargetCommand.ReadStageMoneyRow(r) != expected)
+                throw new InvalidDataException("Создание этапа изменило чужие денежные данные.");
+        if (r.Read() || r.NextResult() != rest) throw new InvalidDataException("Unexpected stage creation readback.");
+        if (rest && !StringComparer.Ordinal.Equals(sourceDigest, SqlStageCreationCommand.ReadRestDigestResults(r, default)))
+            throw new InvalidDataException("Изменились исходные количества или состав этапов после создания остатка.");
+    }
+
+    private const string StageGraphSql = """
             SELECT p.id,p.stage_src,p.parent_id,pr.stage_src,sy.stage_sys_src,src.system_id,src.parent_id,
                    p.qty,src.qty,p.formulas,src.formulas,
                    CASE WHEN srcSy.contract_id=@full AND src.out_of_kp=0 AND p.out_of_kp=0 AND p.source_row IS NULL
-                    AND NOT EXISTS(SELECT p.catalog_item_id,CONVERT(varbinary(max),p.num),CONVERT(varbinary(max),p.basis),
+                    AND (@existingCopy=1 OR NOT EXISTS(SELECT p.catalog_item_id,CONVERT(varbinary(max),p.num),CONVERT(varbinary(max),p.basis),
                         CONVERT(varbinary(max),p.name),CONVERT(varbinary(max),p.unit),p.price,p.purchase_price,
                         CONVERT(varbinary(max),p.note),CONVERT(varbinary(max),p.extra_json),p.[order],p.area_manual,
                         p.work_price,CONVERT(varbinary(max),p.cost_note),CONVERT(varbinary(max),p.cost_color),p.work_sell,p.work_cost
                         EXCEPT SELECT src.catalog_item_id,CONVERT(varbinary(max),src.num),CONVERT(varbinary(max),src.basis),
                         CONVERT(varbinary(max),src.name),CONVERT(varbinary(max),src.unit),src.price,src.purchase_price,
                         CONVERT(varbinary(max),src.note),CONVERT(varbinary(max),src.extra_json),src.[order],src.area_manual,
-                        src.work_price,CONVERT(varbinary(max),src.cost_note),CONVERT(varbinary(max),src.cost_color),src.work_sell,src.work_cost)
+                        src.work_price,CONVERT(varbinary(max),src.cost_note),CONVERT(varbinary(max),src.cost_color),src.work_sell,src.work_cost))
                     THEN 1 ELSE 0 END,
                    sy.id,pr.system_id
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
@@ -60,22 +82,21 @@ public static partial class SqlServerStages
             FROM dbo.systems sy LEFT JOIN dbo.systems pr ON pr.id=sy.parent_id
             LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
             WHERE sy.contract_id=@stage ORDER BY sy.id;
-            SELECT id,stage_rest,locked,form,stage_sum,smr_mode,smr_percent,smr_amount,transport_amount,pnr_amount
-            FROM dbo.contracts WHERE id=@full OR (@rest=1 AND stage_of=@full AND id<>@stage) ORDER BY id;
-            """, conn, tx);
-        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
-        cmd.Parameters.Add("@rest", SqlDbType.Bit).Value = rest;
-        if (rest) SqlStageCreationCommand.AppendRestDigestRead(cmd, createdRest: stageId);
-        using var r = cmd.ExecuteReader();
-        if (!r.Read() || SqlInteger.ReadInt64(r, 0) != 1 || r.Read() || !r.NextResult())
-            throw new InvalidDataException("Не подтверждены реквизиты созданного этапа.");
+            """;
+
+    internal static void VerifyStageGraph(IDataReader r, bool rest, IReadOnlyList<StageTableRow>? distribution,
+        bool existingCopy, CancellationToken token)
+    {
+        var roots = rest ? (distribution ?? throw new ArgumentNullException(nameof(distribution)))
+            .Select(r => (Row: r, Quantity: StageAllocationCommandPolicy.ComputedRest(r.Rest)))
+            .Where(x => x.Quantity > 0m).ToDictionary(x => x.Row.SrcId) : null;
         long? NullableId(int i) => r.IsDBNull(i) ? null : SqlInteger.ReadInt64(r, i);
         var copied = new HashSet<long>();
         var copiedRoots = new HashSet<long>();
         var usedSystems = new HashSet<long>();
         while (r.Read())
         {
+            token.ThrowIfCancellationRequested();
             if (roots is null || r.IsDBNull(1) || r.GetInt32(11) != 1 ||
                 NullableId(4) != NullableId(5) || r.IsDBNull(7) || !copied.Add(SqlInteger.ReadInt64(r, 1)))
                 throw new InvalidDataException("Неверная копия позиции остатка.");
@@ -98,7 +119,8 @@ public static partial class SqlServerStages
                     expected.Row.Qty, expected.Quantity);
             }
             if (!SqlWriteValue.From(r.GetDouble(7)).Equals(SqlWriteValue.From(qty)) ||
-                r.IsDBNull(9) || r.GetString(9) != StageQtyFormulas(r.IsDBNull(10) ? null : r.GetString(10), null))
+                (existingCopy ? !RestComponentFormulaIsDerived(r.IsDBNull(9) ? null : r.GetString(9)) :
+                    r.IsDBNull(9) || r.GetString(9) != StageQtyFormulas(r.IsDBNull(10) ? null : r.GetString(10), null)))
                 throw new InvalidDataException("Не подтверждены количество или формулы остатка.");
             usedSystems.Add(SqlInteger.ReadInt64(r, 12));
         }
@@ -107,6 +129,7 @@ public static partial class SqlServerStages
         var expectedCount = roots?.Count ?? 0;
         while (r.Read())
         {
+            token.ThrowIfCancellationRequested();
             if (roots is null || !roots.ContainsKey(SqlInteger.ReadInt64(r, 1))) continue;
             expectedCount++;
             if (!copied.Contains(SqlInteger.ReadInt64(r, 0)))
@@ -118,20 +141,12 @@ public static partial class SqlServerStages
         var sourceSystems = new HashSet<long>();
         while (r.Read())
         {
+            token.ThrowIfCancellationRequested();
             if (!rest || r.IsDBNull(1) || r.GetInt32(5) != 1 || !sourceSystems.Add(SqlInteger.ReadInt64(r, 1)) ||
                 NullableId(3) != NullableId(4) || (NullableId(2) is null) != (NullableId(4) is null))
                 throw new InvalidDataException("Не подтверждена копия раздела остатка.");
             systems.Add(SqlInteger.ReadInt64(r, 0), NullableId(2));
         }
-        // A normal creation shares sibling state locks: independent sibling
-        // edits remain legal. Creating the derived rest owns all group states.
-        if (!r.NextResult()) throw new InvalidDataException("Нет денежного результата создания этапа.");
-        foreach (var expected in beforeMoney.Where(s => rest || s.Id == fullId))
-            if (!r.Read() || SqlStageTargetCommand.ReadStageMoneyRow(r) != expected)
-                throw new InvalidDataException("Создание этапа изменило чужие денежные данные.");
-        if (r.Read() || r.NextResult() != rest) throw new InvalidDataException("Unexpected stage creation readback.");
-        if (rest && !StringComparer.Ordinal.Equals(sourceDigest, SqlStageCreationCommand.ReadRestDigestResults(r, default)))
-            throw new InvalidDataException("Изменились исходные количества или состав этапов после создания остатка.");
         var needed = new HashSet<long>();
         foreach (var system in usedSystems)
         {
