@@ -517,6 +517,18 @@ internal static class MaterialsVisibleRowsChecks
         if (ReferenceEquals(beforeCollapse, renamed.FilterCurrent("", false, false, null)) ||
             renamed.FilterCurrent("", false, false, null).Count != 1)
             throw new Exception("Cached membership must still respect disclosure.");
+        // Repeated disclosure changes keep the same eligibility and match a full filter.
+        first.ApplyPresentation(new Row { Parent = header, PositionId = 1, SystemId = 1,
+            Name = "Клапан", NoCostFlag = true });
+        var searched = priceOnly.ReuseOrBuild(rows);
+        foreach (var open in new[] { true, false, true, false })
+        {
+            header.IsExpanded = open;
+            var current = searched.FilterCurrent("клапан", true, false, null);
+            if (!MaterialsVisibleRows.SameReferences(current,
+                searched.Filter("клапан", true, false, null, expanded: searched.CaptureExpansion("клапан"))))
+                throw new Exception("Disclosure-only filter refresh must match a full filter.");
+        }
     }
 
     private static void CheckSparseIndex()

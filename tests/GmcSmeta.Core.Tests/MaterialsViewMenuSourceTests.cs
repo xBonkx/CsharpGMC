@@ -166,7 +166,7 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.DoesNotContain("_entries = entries.ToArray()", projection);
         Assert.Contains("eligible[e.Parent] = true", projection);
         Assert.Contains("if (export ? parent.IsGroup && !parent.IsSystemHeader :", projection);
-        Assert.Contains("!(expanded is null ? EffectiveExpanded(parent, words.Length != 0, null) : expanded[e.Parent]))", projection);
+        Assert.Contains("!(expanded is null ? EffectiveExpanded(parent, searching, null) : expanded[e.Parent]))", projection);
         Assert.Contains("? !GridSearchDisclosure.SectionCollapsed(searching, !entry.Row.IsExpanded,", projection);
         Assert.Contains(": entry.Row.IsExpanded;", projection);
     }

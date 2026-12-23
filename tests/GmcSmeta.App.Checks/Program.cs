@@ -69,6 +69,12 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--materials-visible-check"])
+        {
+            MaterialsVisibleRowsChecks.Run();
+            Console.WriteLine("PASS materials visible rows checks");
+            return 0;
+        }
         if (args is ["--materials-snapshot-check"])
         {
             MaterialsVisibleRowsChecks.CheckEqualSnapshotSource();

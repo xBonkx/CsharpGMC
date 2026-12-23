@@ -23,7 +23,7 @@ internal sealed class MaterialsVisibleRows
     private readonly record struct Entry(Row Row, string Name, string SystemLabel, string Supplier, int Parent, long SystemId,
         bool IsSystemHeader, bool IsGroup, bool NoCost, bool NoPrice);
     private sealed record FilterCache(string Query, bool Missing, bool NoPrice, long? System,
-        bool[] Expansion, List<Row> Rows);
+        bool[] Expansion, List<Row> Rows, bool[]? Eligible = null);
     private FilterCache? _lastUiFilter;
 
     internal MaterialsVisibleRows(IReadOnlyList<Row> rows, System.Threading.CancellationToken token = default)
@@ -72,8 +72,10 @@ internal sealed class MaterialsVisibleRows
     {
         var index = new MaterialsVisibleRows(rows, token);
         var expansion = index.CaptureExpansion(query);
-        var visible = index.Filter(query, missing, noPrice, system, expanded: expansion, token: token);
-        index._lastUiFilter = new(query, missing, noPrice, system, expansion, visible);
+        var words = GridSearchQuery.Words(query);
+        var eligible = index.BuildEligibility(words, missing, noPrice, system, token);
+        var visible = index.RenderVisible(eligible, expansion, words.Length != 0, false, token);
+        index._lastUiFilter = new(query, missing, noPrice, system, expansion, visible, eligible);
         token.ThrowIfCancellationRequested();
         return index;
     }
@@ -177,9 +179,15 @@ internal sealed class MaterialsVisibleRows
             if (cached.Query != query) _lastUiFilter = cached with { Query = query };
             return cached.Rows;
         }
+        var sameOptions = _lastUiFilter is { } previous && previous.Missing == missing &&
+            previous.NoPrice == noPrice && previous.System == system &&
+            GridSearchQuery.EquivalentQueries(previous.Query, query);
+        var words = GridSearchQuery.Words(query);
+        var eligible = sameOptions && _lastUiFilter!.Eligible is { } known
+            ? known : BuildEligibility(words, missing, noPrice, system, default);
         var expansion = CaptureExpansion(query, searchCollapsed);
-        var rows = Filter(query, missing, noPrice, system, expanded: expansion);
-        _lastUiFilter = new(query, missing, noPrice, system, expansion, rows);
+        var rows = RenderVisible(eligible, expansion, words.Length != 0, false, default);
+        _lastUiFilter = new(query, missing, noPrice, system, expansion, rows, eligible);
         return rows;
     }
 
@@ -248,6 +256,15 @@ internal sealed class MaterialsVisibleRows
         if (expanded is not null && expanded.Length != _entries.Length)
             throw new ArgumentException("Disclosure snapshot does not match the row index.", nameof(expanded));
         var words = GridSearchQuery.Words(query);
+        var eligible = BuildEligibility(words, onlyMissing, onlyNoPrice, allowedId, token);
+        return RenderVisible(eligible, expanded, words.Length != 0, export, token);
+    }
+
+    private bool[] BuildEligibility(string[] words, bool onlyMissing, bool onlyNoPrice, long? allowedId,
+        System.Threading.CancellationToken token)
+    {
+        if (words.Length == 0 && !onlyMissing && !onlyNoPrice && allowedId is null)
+            return _unfilteredEligible;
 
         bool Matches(string text) => GridSearchQuery.MatchesAll(words, text);
 
@@ -256,27 +273,28 @@ internal sealed class MaterialsVisibleRows
             (allowedId is null || e.SystemId == allowedId) &&
             GridSearchQuery.MatchesAll(words, e.Name, e.SystemLabel, e.Supplier);
 
-        var eligible = _unfilteredEligible;
-        if (words.Length != 0 || onlyMissing || onlyNoPrice || allowedId is not null)
+        var eligible = new bool[_entries.Length];
+        // Propagate qualifying descendants before applying disclosure. A collapsed
+        // merged group remains discoverable by its members, not just its first system.
+        for (int i = _entries.Length - 1; i >= 0; i--)
         {
-            eligible = new bool[_entries.Length];
-            // Propagate qualifying descendants before applying disclosure. A collapsed
-            // merged group remains discoverable by its members, not just its first system.
-            for (int i = _entries.Length - 1; i >= 0; i--)
-            {
-                token.ThrowIfCancellationRequested();
-                var e = _entries[i];
-                if (e.IsSystemHeader)
-                    eligible[i] &= e.IsGroup || allowedId is null || allowedId == e.SystemId;
-                else if (e.IsGroup)
-                    eligible[i] |= !onlyMissing && !onlyNoPrice && allowedId is null && Matches(e.Name);
-                else
-                    eligible[i] |= PositionOk(e);
-                if (eligible[i] && e.Parent >= 0)
-                    eligible[e.Parent] = true;
-            }
+            token.ThrowIfCancellationRequested();
+            var e = _entries[i];
+            if (e.IsSystemHeader)
+                eligible[i] &= e.IsGroup || allowedId is null || allowedId == e.SystemId;
+            else if (e.IsGroup)
+                eligible[i] |= !onlyMissing && !onlyNoPrice && allowedId is null && Matches(e.Name);
+            else
+                eligible[i] |= PositionOk(e);
+            if (eligible[i] && e.Parent >= 0)
+                eligible[e.Parent] = true;
         }
+        return eligible;
+    }
 
+    private List<Row> RenderVisible(bool[] eligible, bool[]? expanded, bool searching, bool export,
+        System.Threading.CancellationToken token)
+    {
         var visible = new bool[_entries.Length];
         var result = new List<Row>(_entries.Length);
         for (int i = 0; i < _entries.Length; i++)
@@ -291,7 +309,7 @@ internal sealed class MaterialsVisibleRows
                 // The old material report contains the aggregate once, not its
                 // newly inspectable members. The normal view respects disclosure.
                 if (export ? parent.IsGroup && !parent.IsSystemHeader :
-                    !(expanded is null ? EffectiveExpanded(parent, words.Length != 0, null) : expanded[e.Parent]))
+                    !(expanded is null ? EffectiveExpanded(parent, searching, null) : expanded[e.Parent]))
                     continue;
             }
             visible[i] = true;
