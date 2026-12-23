@@ -73,6 +73,8 @@ public sealed class AgreementCardOrganizationTests
             Assert.Contains($"x:Name=\"{box}\" TextChanged=\"AddressEditor_Changed\"",markup);
             Assert.Contains($"({box},SqlKsCustomerSignerCommand.Field.{field})",page);
         }
+        Assert.Contains("CustomerSignerEditor.ApplyLimit(box, editable?.OwnedSigner?.Get(field))",page);
+        Assert.Contains("CustomerSignerEditor.ApplyLimit(box, value)",AppResourceSource.ReadSource("KsRequisitesWindow.xaml.cs"));
         Assert.Contains("ChangedSignerEditors(snapshot)",editor);
         Assert.Contains("signerChanges.Length>1",editor);
         Assert.Contains("CreateCardSigner(nonce,native,legalGuard,signerChanges[0].Field,signerChanges[0].Box.Text",editor);

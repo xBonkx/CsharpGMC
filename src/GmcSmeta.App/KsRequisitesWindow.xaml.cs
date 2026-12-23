@@ -182,7 +182,7 @@ public partial class KsRequisitesWindow : Window
         foreach (var (box, field, _) in SignerFields())
         {
             var value = signerEditable?.Get(field);
-            box.MaxLength = value?.MaxLength ?? 0;
+            CustomerSignerEditor.ApplyLimit(box, value);
             box.ToolTip = value is not null ? null : signerExplanation ??
                 "SQL Server не подтвердил структуру этого поля для записи.";
         }

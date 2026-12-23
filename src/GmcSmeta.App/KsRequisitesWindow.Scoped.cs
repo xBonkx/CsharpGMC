@@ -4,6 +4,12 @@ using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
+internal static class CustomerSignerEditor
+{
+    internal static void ApplyLimit(TextBox box, SqlKsCustomerSignerCommand.TextField? value) =>
+        box.MaxLength = value?.MaxLength ?? 0;
+}
+
 public partial class KsRequisitesWindow
 {
     private readonly OrderedWriteGate _order = new();

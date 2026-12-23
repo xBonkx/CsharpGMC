@@ -274,6 +274,8 @@ public partial class AgreementCardView : UserControl
         foreach(var (box,field) in SignerEditors())
         {
             if(!current()) return false;
+            CustomerSignerEditor.ApplyLimit(box, editable?.OwnedSigner?.Get(field));
+            if(!current()) return false;
             box.IsReadOnly=editable is null || !CanEditCardSigner(editable,field,resolvedPdf);
         }
         return current();
