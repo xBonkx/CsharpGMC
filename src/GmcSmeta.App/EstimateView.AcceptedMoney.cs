@@ -353,6 +353,14 @@ public partial class EstimateView
                 painted = await BindOpeningRows(coldGrid, prepared.visible, Current, undo);
                 return;
             }
+            (ScopedCellInput Input,EditableEstimateRow Source,ScopedCells Cells)? QtySource() =>
+                tab.Mode=="estimate" && tab.StandaloneCurrent is null && burst.Document.RoundRows==true &&
+                burst.Accepted is [{Field:"qty",PricePreview:not null} input] && !input.Completion.IsCompleted &&
+                input.Command.Adapter is SqlPurchasePriceKeyCommand number && number.ProjectLiteralEstimateNumber() is {} edit &&
+                edit.PositionId==input.Id && delta.Positions.Count==1 && delta.Positions.TryGetValue((int)input.Id,out var pair) &&
+                tab.Row is EditableEstimateRow source && source.Id==input.Id && source.Source==pair.Before &&
+                HasPublishedIndependentLeaf(input.Id,burst.Cursor,burst.Nonce) && _scopedCells is {} kp &&
+                CanProjectIndependentLeaf(source.Source,"qty",kp) ? (input,source,kp) : null;
             var adopted=burst.AdoptedPrefix;
             if (mode == "estimate" && SharedSaleLayout && (PreparedGroupMoneyReady || adopted is not null) && !_estimateProjectionPublishing &&
                 _rowViewIndex is { } index && ReferenceEquals(index.Rows, _rows) && !HasActiveEstimateEdit())
@@ -447,16 +455,11 @@ public partial class EstimateView
                 undo.Push(() => { if (ReferenceEquals(materials, _materialsData)) MaterialsFillTiles(baseline.Value); });
                 MaterialsFillTiles(patch.Tiles);
                 painted = Owns();
-                if (painted && grouping=="kp" && tab.Mode=="estimate" && tab.StandaloneCurrent is null &&
-                    burst.Document.RoundRows==true && burst.Accepted is [{Field:"qty",PricePreview:not null} input] &&
-                    input.Command.Adapter is SqlPurchasePriceKeyCommand number && number.ProjectLiteralEstimateNumber() is {} edit &&
-                    !input.Completion.IsCompleted && edit.PositionId==input.Id && delta.Positions.Count==1 && delta.Positions.TryGetValue((int)input.Id,out var priorPosition) &&
-                    tab.Row is EditableEstimateRow source && source.Id==input.Id && source.Source==priorPosition.Before &&
-                    HasPublishedIndependentLeaf(input.Id,burst.Cursor,burst.Nonce) && _scopedCells is {} kp &&
-                    CanProjectIndependentLeaf(source.Source,"qty",kp) && discountBatch is {} firstBatch &&
-                    patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==input.Id)
+                if (painted && grouping=="kp" && QtySource() is {} warm && discountBatch is {} firstBatch &&
+                    patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==warm.Input.Id)
                         is {Key: {IsSub:false,HasChildren:false,HasFact:false,Source:{NativeProcurementId:null}} original, Value:{} money})
                 {
+                    var (input,source,kp)=warm;
                     var visit=_materialsFeedVisit; var items=grid.ItemsSource;
                     var batch=firstBatch with { Inputs=input.Command.Intent.Changes, NativeWriter=input.Command };
                     var identity=_scopedEstimateIdentity; var matCells=_scopedMaterialsCells;
@@ -612,6 +615,23 @@ public partial class EstimateView
                     undo.Push(() => { if (ReferenceEquals(baselineView, _summaryAggregateBaseline)) PaintSummaryTileValues(baselineView, _summaryMissingIndex); });
                     PaintSummaryTileValues(projection.Result, projection.Missing);
                     painted = Owns();
+                    if(painted && options.Mode=="kp" && ScopedSummaryUnfiltered && ReferenceEquals(prior?.Data,_costSummaryData) &&
+                        QtySource() is {} arrival && targets.FirstOrDefault(r=>r.IsPositionRow && r.PositionId==arrival.Input.Id) is
+                            {MemberIds:[var root],IsWork:false,IsFact:false,HasKids:false} rowA && root==arrival.Input.Id && SummarySaleLineMatches(rowA,arrival.Source.Source) &&
+                        SameSummarySalePeer(arrival.Source.Source,burst,_scopedSummaryNumbers,arrival.Cells))
+                    {
+                        var money=labels[SummaryRowSequence.Identity(rowA)];
+                        var cells=_scopedSummaryNumbers; var suppliers=_scopedSummarySuppliers; var identity=_scopedEstimateIdentity;
+                        var visit=_summaryFeedVisit; var filter=_summaryTransportFilterVersion;
+                        bool Basis() => visit==_summaryFeedVisit && filter==_summaryTransportFilterVersion && ScopedSummaryUnfiltered && _summaryMode=="kp" &&
+                            SummaryCurrent() && stillOwned() && OrdinaryEstimateMoneyOwner && ReferenceEquals(baselineView,_summaryAggregateBaseline) &&
+                            ReferenceEquals(shown,SummaryGrid.ItemsSource) && ReferenceEquals(prior,_summaryPublishedAmounts) &&
+                            ReferenceEquals(arrival.Cells,_scopedCells) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
+                            ReferenceEquals(cells,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
+                            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(tab.Grid.ItemsSource,tab.Rows) && Same(_scopedFeedCursor ?? burst.Cursor);
+                        tab.InputPrefix=new WarmSummaryQty(arrival.Input,arrival.Source,Basis,()=>Current() && _summaryMoneyDrafts.Count==0 &&
+                            ReferenceEquals(rowA.ShownMoney.Value,money) && rowA.PreviewQtyText==money.QtyText,rowA,money,image,totals);
+                    }
                 }
             }
         }

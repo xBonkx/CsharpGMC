@@ -6,9 +6,10 @@ namespace GmcSmeta.Core.Tests;
 public sealed class KsPositionalQuantityReadbackTests
 {
     [Theory]
-    [InlineData(6,27)]
-    [InlineData(0,12)]
-    public void OwnQuantityAndPositionalWorkRequireExactStoredMoneyAndEveryLine(int qty,int work)
+    [InlineData(6,27,"")]
+    [InlineData(0,12,"")]
+    [InlineData(6,27,"=2*3")]
+    public void OwnQuantityAndPositionalWorkRequireExactStoredMoneyAndEveryLine(int qty,int work,string formula)
     {
         static SqlWriteValue V(double n)=>SqlWriteValue.From(n);
         var date=new DateTime(2026,1,1);
@@ -21,16 +22,26 @@ public sealed class KsPositionalQuantityReadbackTests
         var old=new SqlActQuantityCommand.Original(Header(scope),[a,b],[],true,V(17));
         var owner=Guid.NewGuid();
         var cmd=SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),old,Guid.NewGuid(),owner,
-            [new(61,qty,"",false)],Guid.NewGuid());
+            [new(61,qty,formula,false)],Guid.NewGuid());
         static SqlWriteReceipt Receipt(SqlActQuantityCommand c)=>
             new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
         var receipt=Receipt(cmd);
         Assert.Equal(V(work),receipt.Changes.Single(c=>c.Target==old.SmrTarget).After);
-        var changed=qty==0 ? a with {Quantity=SqlWriteValue.From(null),HistoricalPrice=null,HistoricalWorkPrice=null} : a with {Quantity=V(qty)};
+        var changed=qty==0 ? a with {Quantity=SqlWriteValue.From(null),HistoricalPrice=null,HistoricalWorkPrice=null} : a with {Quantity=V(qty),Formula=formula};
         var current=old with {Rows=[changed,b],PositionalSmr=V(work)};
         var rows=new Dictionary<long,SqlActQuantityCommand.Original>();
         bool Matches(SqlActQuantityCommand.Original? actual)=>cmd.ProvesPlainQuantityReadback(41,51,receipt,rows,actual);
         Assert.True(Matches(current));
+        if(formula.Length!=0)
+        {
+            // Same numeric amount and SMR, different expression: not the own receipt.
+            Assert.False(Matches(current with {Rows=[changed with {Formula="=3*2"},b]}));
+            Assert.False(Matches(current with {Rows=[changed with {Quantity=V(Math.BitIncrement((double)qty))},b]}));
+            var linked=SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),old,Guid.NewGuid(),owner,
+                [new(61,0m,"@62*2",false)],Guid.NewGuid());
+            Assert.False(linked.ProvesPlainQuantityReadback(41,51,Receipt(linked),rows,
+                current with {Rows=[changed with {Formula="@62*2"},b]}));
+        }
         Assert.False(Matches(null));
         Assert.False(Matches(current with {PositionalSmr=null}));
         Assert.False(Matches(current with {PositionalSmr=V(Math.BitIncrement((double)work))}));

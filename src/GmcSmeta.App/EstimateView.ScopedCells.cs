@@ -93,7 +93,8 @@ public partial class EstimateView
     {
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? CostTabOwner { get; set; }
-        internal WarmInputPrefix? AdoptedPrefix { get; set; }
+        internal WarmQtyArrival? Arrival { get; set; }
+        internal WarmInputPrefix? AdoptedPrefix => Arrival as WarmInputPrefix;
         internal Func<bool>? CostTabReadOwner { get; init; }
         internal SqlTotalsArticleOriginal? HeaderOriginal { get; init; }
         internal EstimateDocument? HeaderPreview { get; set; }
@@ -315,7 +316,7 @@ public partial class EstimateView
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
         burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
-        (readingOwn || !_refreshing && _reloadCancellation is null && burst.AdoptedPrefix is null) &&
+        (readingOwn || !_refreshing && _reloadCancellation is null && burst.Arrival is null) &&
         (costMode is not null ? _visibleEstimateMode == costMode &&
             (readingOwn ? burst.CostTabReadOwner ?? burst.CostTabOwner : burst.CostTabOwner)?.Invoke() == true
                               : _visibleEstimateMode == "estimate" && burst.CostTabOwner is null) &&
@@ -338,15 +339,32 @@ public partial class EstimateView
     private interface IWarmInput { }
     private sealed record WarmEstimateSale(ScopedCellInput Input,EditableEstimateRow Source,decimal Price,EstimateDocument Image,
         Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):IWarmInput;
-    private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode=="estimate" ? WarmEstimateInput(burst) : WarmSiblingInput(burst,mode);
+    private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode=="estimate" ? WarmEstimateInput(burst) : mode=="summary" ? InitialWarmQty(burst,mode) : WarmSiblingInput(burst,mode);
     private WarmEstimateSale? WarmEstimateInput(ScopedCellBurst burst) =>
         !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && PreparedGroupMoneyReady && !_estimateProjectionPublishing &&
         _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && burst is {Running:true,PurchasePair:null,Accepted:[var first]} &&
         !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,InputPrefix:WarmEstimateSale input} tab &&
         ReferenceEquals(tab.Burst,burst) && ReferenceEquals(input.Input,first) && input.Basis() && input.Owner() ? input : null;
 
+    private abstract record WarmQtyArrival(string Mode,ScopedCellInput First,EditableEstimateRow Source,Func<bool> Basis,Func<bool> Owns):IWarmInput;
+
+    private WarmQtyArrival? InitialWarmQty(ScopedCellBurst burst,string mode) =>
+        !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && mode==_visibleEstimateMode &&
+        burst is {Running:true,PurchasePair:null,CostTabOwner:null,Arrival:null,Accepted:[var first]} &&
+        !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,InputPrefix:WarmQtyArrival initial} tab &&
+        ReferenceEquals(tab.Burst,burst) && mode==initial.Mode && ReferenceEquals(first,initial.First) && initial.Basis() && initial.Owns() ? initial : null;
+
+    private EditableEstimateRow? WarmSalePeer(ScopedCellBurst burst,long id,SqlScopedNumericCell original) =>
+        id is >0 and <=int.MaxValue && original.FormulaEvidence.Value is null && HasPublishedIndependentLeaf(id,burst.Cursor,burst.Nonce) &&
+        _scopedCells is {} kp && RowViewIndex.ByPositionId.TryGetValue((int)id,out var peer) &&
+        CanProjectIndependentLeaf(peer.Source,"price",kp) ? peer : null;
+
+    private sealed record WarmSummaryQty(ScopedCellInput First,EditableEstimateRow Source,Func<bool> Basis,Func<bool> Owns,
+        SummaryRow Row,SummaryRow Money,EstimateDocument Image,CostSummaryAmounts.Snapshot Amounts)
+        :WarmQtyArrival("summary",First,Source,Basis,Owns);
+
     private sealed record WarmInputPrefix(string Mode,ScopedCellInput First,EditableEstimateRow Source,
-        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,Func<bool> Basis,Func<bool> Owns):IWarmInput
+        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,Func<bool> Basis,Func<bool> Owns):WarmQtyArrival(Mode,First,Source,Basis,Owns)
     {
         // Recorded only after the actual FIFO admission and the existing row paint.
         internal Dictionary<long,(MaterialsRow Row,MaterialsSalePreview Paint)> Paints { get; } = new();
@@ -366,10 +384,7 @@ public partial class EstimateView
             return !burst.Running && _saveAwaitingReadback && burst.SupersededOwnRead is {WarmTab:{} held} read &&
                 ReferenceEquals(held,tab) && read.Count==burst.Accepted.Count && InputVisitCurrent(read) && held.ImageCurrent?.Invoke()==true
                 ? WarmPaintPrefix(tab,mode,read.Count) : null;
-        if (burst.CostTabOwner is null && burst.AdoptedPrefix is null && burst.Accepted is [var first] &&
-            !first.Completion.IsCompleted && tab.InputPrefix is WarmInputPrefix initial && mode==initial.Mode &&
-            ReferenceEquals(first,initial.First) && initial.Basis() && initial.Owns()) return initial;
-        return RunningWarmPaint(tab,mode);
+        return InitialWarmQty(burst,mode) as WarmInputPrefix ?? RunningWarmPaint(tab,mode);
     }
 
     private WarmInputPrefix? RunningWarmPaint(AcceptedCellTab tab,string mode)
@@ -456,7 +471,7 @@ public partial class EstimateView
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
-        (burst.AdoptedPrefix is null ? burst.Accepted.All(a=>ExactInputReceipt(burst,a)) :
+        (burst.Arrival is null ? burst.Accepted.All(a=>ExactInputReceipt(burst,a)) :
             NavigableCellTab is {Image:not null} tab && ReferenceEquals(tab.Burst,burst) && tab.ImageCurrent?.Invoke()==true &&
             WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
 
@@ -737,7 +752,7 @@ public partial class EstimateView
     private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,
         SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null,
         EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false,
-        ScopedCellInput? predecessor = null,(WarmInputPrefix Prefix,Func<bool> Owner)? handoff = null,WarmEstimateSale? reverse=null)
+        ScopedCellInput? predecessor = null,(WarmQtyArrival Prefix,Func<bool> Owner)? handoff = null,WarmEstimateSale? reverse=null)
     {
         var required=(IWarmInput?)reverse ?? handoff?.Prefix;
         if (handoff is {} transfer && !transfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
@@ -811,7 +826,7 @@ public partial class EstimateView
         if (handoff is {} acceptedTransfer)
         {
             burst.CostTabOwner=acceptedTransfer.Owner;
-            burst.AdoptedPrefix=acceptedTransfer.Prefix;
+            burst.Arrival=acceptedTransfer.Prefix;
         }
         burst.Accepted.Add(accepted);
         CaptureAcceptedCellTab(burst);

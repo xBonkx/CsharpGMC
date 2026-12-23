@@ -28,23 +28,31 @@ internal sealed partial class SqlRootPositionInsertCommand
         // The estimate reader and the generic draft projection do not classify named work alike.
         (rows.All(r => PlainDisplayRoot(r) && !EstimateStatistics.IsWorkName(r.Name)) || ProvenComponentFormulaFamilies(rows));
 
+    // Shape only: the worker still verifies the local map and all native source cells for every root.
+    internal static bool HasMaterialFamilyShape(CopiedRow row) =>
+        row.Children is {Count:>0} && !EstimateStatistics.IsWorkName(row.Name);
+
     private static bool ProvenComponentFormulaFamilies(IReadOnlyList<CopiedRow> rows,string? nonce=null,Guid? epoch=null,HashSet<long>? donors=null)
     {
         if(rows.Count is 0 or > PastedPositions.MaxRows) return false;
         donors??=[];
         SourceFamily? previous=null;
+        bool hasComponentMap=false;
         foreach(var row in rows)
         {
-            if(row is not FirstFormulaCopy {Origin:{ } origin,Children:{Count:>0} parts} proof ||
-                !proof.Unchanged || EstimateStatistics.IsWorkName(proof.Name) || !parts.Any(c=>c.Formulas.Length!=0) ||
+            if(row is not FirstFormulaCopy {Origin:{ } origin,Children:{ } parts} proof ||
+                !proof.Unchanged || !HasMaterialFamilyShape(proof) ||
                 origin.Ids.Length!=parts.Count+1 || origin.Ids.Length>PastedPositions.MaxRows-donors.Count ||
                 nonce is not null && proof.Nonce!=nonce || epoch.HasValue && proof.Epoch!=epoch ||
                 previous is not null && (!ReferenceEquals(previous.Image,origin.Image) || previous.Contract!=origin.Contract ||
                     origin.At<previous.At+previous.Ids.Length)) return false;
+            // Verify() cannot stamp an empty map: a family without a component formula has a
+            // confirmed local root formula. It can share the same ordered paste/receipt.
+            hasComponentMap=hasComponentMap || parts.Any(c=>c.Formulas.Length!=0);
             foreach(var id in origin.Ids) if(id<=0 || !donors.Add(id)) return false;
             previous=origin; nonce??=proof.Nonce; epoch??=proof.Epoch;
         }
-        return true;
+        return hasComponentMap;
     }
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&

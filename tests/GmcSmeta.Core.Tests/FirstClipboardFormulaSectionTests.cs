@@ -369,12 +369,23 @@ public sealed class FirstClipboardFormulaSectionTests
     public void MixedSectionLevelsUseTheSameLiveDuplicateReceiptAndInverse(int? firstParent,int? secondParent) =>
         CheckTwoFormulaFamilies(sameDocument:true,splitSections:true,duplicate:true,firstParent:firstParent,secondParent:secondParent);
 
-    private static void CheckTwoFormulaFamilies(bool sameDocument,bool splitSections,bool duplicate,bool separated=false,bool skippedFamily=false,bool nested=false,bool differentParents=false,int? firstParent=null,int? secondParent=null)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnePasteFromTwoSectionsCanCombineRootOnlyAndComponentFormulas(bool sameDocument)
+    {
+        var copy=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        Assert.Contains("formulas?.Count==picked.Count",copy);
+        Assert.Contains("picked.All(SqlRootPositionInsertCommand.HasMaterialFamilyShape)",copy);
+        CheckTwoFormulaFamilies(sameDocument,splitSections:true,duplicate:false,rootOnlyFirst:true);
+    }
+
+    private static void CheckTwoFormulaFamilies(bool sameDocument,bool splitSections,bool duplicate,bool separated=false,bool skippedFamily=false,bool nested=false,bool differentParents=false,int? firstParent=null,int? secondParent=null,bool rootOnlyFirst=false)
     {
         // Identical catalog names, distinct values, nonmonotone generated IDs. Inserting before
         // the second original changes its index in the new display, never its family identity.
         CopiedRow[] raw=[
-            Leaf with {Formulas=Map,Children=[new CopiedChild("Хомут","шт",3,"А"){Formulas=ChildQty,FormulaPurchasePrice=2m}]},
+            Leaf with {Formulas=Map,Children=[new CopiedChild("Хомут","шт",3,"А"){Formulas=rootOnlyFirst?"":ChildQty,FormulaPurchasePrice=rootOnlyFirst?null:2m}]},
             Leaf with {Qty=4,Price=2m,Formulas="",Children=[new CopiedChild("Хомут","шт",7,"Б"){Formulas=ChildPlan,FormulaPurchasePrice=0.3m}]}];
         bool cross=duplicate && splitSections;
         int target=cross?8:7;
@@ -458,6 +469,13 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[1],roots[0]],50)); // reversed source order
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0],roots[0]],50));
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0],raw[1]],50));
+        if(rootOnlyFirst)
+        {
+            // A plain/copied, partial or modified root cannot hitch a ride on a proved child formula.
+            Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[raw[0],roots[1]],50));
+            Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0] with {Formulas="{}"},roots[1]],50));
+            Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0] with {Children=null},roots[1]],50));
+        }
         var other=FreezeBoth(Snapshot(true,false,42)); // same IDs, maps and epoch; independent native image
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0],other[1]],50));
         var displayed=new[]{(18,19),(22,23)}.ToLookup(p=>p.Item1,p=>p.Item2);
@@ -579,6 +597,13 @@ public sealed class FirstClipboardFormulaSectionTests
             var moved=Assert.Single(cmd.Intent.Changes,ch=>ch.Target.Field=="order");
             Assert.Equal(70L,moved.Target.Id); Assert.True(moved.Expected.MatchesNative(4+skipped)); Assert.True(moved.Desired.MatchesNative(8+skipped));
         }
+        if(rootOnlyFirst)
+        {
+            Assert.DoesNotContain(cmd.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_source_",StringComparison.Ordinal)); // immutable Ctrl+C, not a live donor write
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_formulas_0" && e.Expected.MatchesNative(Map));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_formulas_1" && e.Expected.MatchesNative(""));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_formulas_3" && e.Expected.MatchesNative(ChildPlan));
+        }
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1" && e.Expected.MatchesNative(0));
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_3" && e.Expected.MatchesNative(2));
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_origin_position_1" && e.Expected.MatchesNative(19));
@@ -609,7 +634,7 @@ public sealed class FirstClipboardFormulaSectionTests
         if(cross) Assert.DoesNotContain(undo.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_source_",StringComparison.Ordinal) ||
             e.Target.Field=="clipboard_enclosing_contract");
         var redoRows=undo.DisplayPlainBatchHistory(before,original,Session,removed,97)!.Rows;
-        Assert.Equal(new[]{ChildQty,ChildPlan},redoRows.Select(r=>Assert.Single(r.Children!).Formulas));
+        Assert.Equal(new[]{rootOnlyFirst?"":ChildQty,ChildPlan},redoRows.Select(r=>Assert.Single(r.Children!).Formulas));
         Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,target,redoRows,drafts)!.Totals);
         Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         Assert.Contains(undo.CreateRedo(Session,removed,Guid.NewGuid()).Intent.Expectations,e=>e.Target.Field=="clipboard_purchase_3" && e.Expected.MatchesNative(0.3d));

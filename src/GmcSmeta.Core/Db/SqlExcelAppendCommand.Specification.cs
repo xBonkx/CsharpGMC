@@ -143,35 +143,32 @@ internal sealed partial class SqlExcelAppendCommand
                 if (p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
                     at[index++] is not { Source:{ ParentOrdinal:null, ParentName:"" } source, Action:ExcelExistingAction.Skip } diff ||
                     !keys.Add(Key(section.Name,p.Name,p.Unit))) return null;
-                if (!exists)
-                {
-                    if (!PlainOrBasis(p) || source.StableId is not null || diff.Existing is not null ||
-                        diff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
-                    if (p.Children.Count!=0)
-                    {
-                        var siblingKeys=new HashSet<(string,string,string)>();
-                        foreach(var child in p.Children)
-                        {
-                            if (child.Children.Count!=0 || !PlainOrBasis(child) || child.SourceRow<=0 ||
-                                !sourceRows.Add(child.SourceRow) || !siblingKeys.Add(Key(section.Name,child.Name,child.Unit)) ||
-                                at[index++] is not { Source:{StableId:null} member, Existing:null,Action:ExcelExistingAction.Skip,
-                                    Kind:ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added } ||
-                                member.ParentOrdinal!=source.Ordinal || member.ParentName!=source.Name)return null;
-                        }
-                    }
-                    continue;
-                }
                 var family=p.Children.Count!=0;
-                if (p.Children.Count>1 || !Keep(p,diff,source,null,family))return null;
+                if (exists)
+                {
+                    if (!Keep(p,diff,source,null,family) ||
+                        family && rootLabels!.GetValueOrDefault((path,Normal(diff.Existing!.Name)))!=1)return null;
+                }
+                else if (!PlainOrBasis(p) || source.StableId is not null || diff.Existing is not null ||
+                    diff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
+
                 if (!family)continue;
-                // Prove the whole immutable direct family, not a subset selected by label.
-                var root=diff.Existing!;
-                var keptChild=p.Children[0];
-                if (rootLabels!.GetValueOrDefault((path,Normal(root.Name)))!=1 ||
-                    keptChild.Children.Count!=0 || keptChild.SourceRow<=0 || !sourceRows.Add(keptChild.SourceRow) ||
-                    at[index++] is not { Source:{ } keptMember, Existing:{ } nativeChild } childDiff ||
-                    root.OrdinaryFamilyPeerId!=nativeChild.Id || nativeChild.OrdinaryFamilyPeerId!=root.Id || keptMember.ParentOrdinal!=source.Ordinal ||
-                    keptMember.ParentName!=source.Name || !Keep(keptChild,childDiff,keptMember,root,true))return null;
+                // The native child count checked by Keep(root), globally unique physical IDs
+                // and exact parent_id for EVERY leaf prove set equality, independent of SQL order.
+                var siblings=new HashSet<(string,string,string)>();
+                foreach(var child in p.Children)
+                {
+                    if (child.Children.Count!=0 || !PlainOrBasis(child) || child.SourceRow<=0 ||
+                        !sourceRows.Add(child.SourceRow) || !siblings.Add(Key(section.Name,child.Name,child.Unit)) ||
+                        at[index++] is not { Source:{StableId:null} member, Action:ExcelExistingAction.Skip } childDiff ||
+                        member.ParentOrdinal!=source.Ordinal || member.ParentName!=source.Name)return null;
+                    if (exists)
+                    {
+                        if (!Keep(child,childDiff,member,diff.Existing,true))return null;
+                    }
+                    else if (childDiff.Existing is not null ||
+                        childDiff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
+                }
             }
 
             // Reference-only price/note differences and legacy mappings cannot silently
@@ -184,7 +181,7 @@ internal sealed partial class SqlExcelAppendCommand
                     Existing:{ HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old } ||
                     old.ParentId!=parent?.Id || old.ParentName!=(parent?.Name??"") || old.HasChildren!=(p.Children.Count!=0) ||
                     old.SystemId!=owner!.Value.Id || old.SectionPath!=section.Name || old.Number!=source.Number || old.Unit!=source.Unit ||
-                    (family ? old.OrdinaryFamilyPeerId is not >0 || !old.HasDependencies || !old.IsImported || old.SourceRow!=source.SourceRow ||
+                    (family ? old.OrdinaryFamilyChildCount!=p.Children.Count || !old.HasDependencies || !old.IsImported || old.SourceRow!=source.SourceRow ||
                         old.Name!=source.Name || !PlainOrBasis(p) || source.StableId is not null ||
                         ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name || !ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old)
                         : old.HasDependencies) ||

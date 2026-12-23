@@ -1,4 +1,4 @@
-using Microsoft.Data.SqlClient;
+using System.Data.Common;
 
 namespace GmcSmeta.Core.Db;
 
@@ -13,7 +13,7 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
             "kp",null,null,null,"",null,null,null,
             !original.Locked.Equals(SqlWriteValue.From(false)),false);
 
-    internal static SqlSectionIdentity ReadOwned(SqlDataReader reader,long contractId,CancellationToken token)
+    internal static SqlSectionIdentity ReadOwned(DbDataReader reader,long contractId,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if(!reader.Read()) throw new SqlWriteDependencyException("Document is missing, protected or outside section scope.");
@@ -25,7 +25,7 @@ internal sealed record SqlSectionIdentity(long ContractId,long ObjectId,Guid Pro
 
     // Decode the same owner columns inside a bounded position projection;
     // unlike ReadOwned, the caller owns the reader's row/result lifecycle.
-    internal static SqlSectionIdentity ReadOwnedRow(SqlDataReader reader,long contractId,int offset,
+    internal static SqlSectionIdentity ReadOwnedRow(DbDataReader reader,long contractId,int offset,
         SqlFeedProjectionBudget? budget=null)
     {
         long? Id(int i)=>reader.IsDBNull(offset+i)?null:SqlInteger.ReadInt64(reader,offset+i);

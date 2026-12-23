@@ -10,9 +10,12 @@ public sealed class SqlExcelKeptFamilyTests
     private static readonly ExcelExistingDbRow Member = new(102,14,101,"П1","Установка","","Крепёж","компл",2,0,
         null,null,"","",4,ExcelSourceIdentity.Initial("{\"basis\":\"ТУ-1\"}","Крепёж",2),false,false,true);
 
-    private static ExcelImportBlock Parse()
+    private static readonly ExcelExistingDbRow Second=Member with { Id=98,Name="Регулятор",Unit="шт",SourceRow=5,Quantity=3,
+        ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"ТУ-2\"}","Регулятор",3) };
+
+    private static ExcelImportBlock Parse(bool more=false)
     {
-        IReadOnlyList<IReadOnlyList<object?>> rows=[
+        List<IReadOnlyList<object?>> rows=[
             ["№","Наименование","Ед.","Кол-во","Цена","Всего","Обоснование"],
             [null,"П1",null,null,null,null,null],
             [1,"Установка","шт",1,100,100,"СП-1"],
@@ -20,6 +23,7 @@ public sealed class SqlExcelKeptFamilyTests
             [null,"П2",null,null,null,null,null],
             [2,"Шкаф","шт",1,50,50,null],
             [null,"Итого",null,null,null,150,null]];
+        if (more)rows.Insert(4,[null,"Регулятор","шт",3,null,null,"ТУ-2"]);
         return Assert.Single(ExcelImportParser.ParseWorkbook("спецификация.xlsx",[("Лист1",rows)]).Blocks);
     }
 
@@ -49,6 +53,45 @@ public sealed class SqlExcelKeptFamilyTests
         var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
         var inverse=SqlKpCopyUndoSql.AppendedShape([71,119],6,layout.RowsPerSection,layout.ParentOrdinals);
         Assert.Equal(119L,Assert.Single(inverse.Rows).Id);
+    }
+
+    [Fact]
+    public void CompleteMultiMemberFamilyIsRetainedByNativeIdRegardlessOfReaderOrder()
+    {
+        var (plan,selection)=Select(Parse(more:true),Second,Root,Member);
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(selection);
+        Assert.Equal(new[]{(101L,(long?)null,3,"СП-1"),(102L,(long?)101,4,"ТУ-1"),(98L,(long?)101,5,"ТУ-2")},
+            selected.Kept.Select(r=>(r.Existing.Id,r.Existing.ParentId,r.Source.SourceRow,r.Source.Basis)));
+        Assert.All(plan.Differences.Where(d=>d.Existing is not null),d=>{
+            Assert.True(d.Existing!.HasDependencies);
+            Assert.False(d.SafeToApply);
+            Assert.Equal(ExcelExistingChangeKind.Unchanged,d.Kind);
+        });
+        var added=Assert.Single(selected.Added.Sections);
+        Assert.Equal("П2",added.Name);
+        Assert.Equal("Шкаф",Assert.Single(added.Positions).Name);
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+        var inverse=SqlKpCopyUndoSql.AppendedShape([71,119],6,layout.RowsPerSection,layout.ParentOrdinals);
+        Assert.Equal(119L,Assert.Single(inverse.Rows).Id);
+    }
+
+    [Fact]
+    public void ACountAloneCannotAdmitMissingSubstitutedNestedOrChangedMembers()
+    {
+        var b=Parse(more:true);
+        Assert.Null(Select(b,Root,Member).Selection);
+        Assert.Null(Select(Parse(),Root,Member,Second).Selection);
+        var absent=Second with {Id=200,Name="Не указанная в файле деталь",SourceRow=17,
+            ExtraJson=ExcelSourceIdentity.Initial("{}","Не указанная в файле деталь",3)};
+        // The root still physically owns TWO rows, yet the matched second row belongs elsewhere.
+        Assert.Null(Select(b,Root,Member,absent,Second with {ParentId=999}).Selection);
+        foreach(var changed in new[]{Second with {HasSignedAct=true},Second with {HasDependencies=true},
+            Second with {SourceRow=8},Second with {Quantity=4},Second with {Price=1},Second with {PurchasePrice=0},
+            Second with {HasChildren=true},Second with {ExtraJson=ExcelSourceIdentity.Initial("{}","Регулятор",7)}})
+            Assert.Null(Select(b,Root,Member,changed).Selection);
+        b.Sections[0].Positions[0].Children[1].Name=Member.Name;
+        b.Sections[0].Positions[0].Children[1].Unit=Member.Unit;
+        Assert.Null(Select(b,Root,Member,Second).Selection);
     }
 
     [Fact]

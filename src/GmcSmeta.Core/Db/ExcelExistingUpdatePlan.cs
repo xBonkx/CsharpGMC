@@ -18,8 +18,9 @@ public sealed record ExcelExistingDbRow(
     bool IsImported)
 {
     public bool HasChildren { get; init; }
-    // Positive read-side proof only. Parented rows and parents remain HasDependencies to every writer.
-    internal long? OrdinaryFamilyPeerId { get; init; }
+    // Read-side only: native direct child count for a safe imported root, 0 for a safe
+    // imported leaf, null when unproved. Every member remains HasDependencies to writers.
+    internal int? OrdinaryFamilyChildCount { get; init; }
     public bool AreaMember { get; init; }
 }
 

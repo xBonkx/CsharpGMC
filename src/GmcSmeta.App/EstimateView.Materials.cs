@@ -529,8 +529,7 @@ public partial class EstimateView
         // A real BeginningEdit can retire an unpublished read only after the
         // typed original and its plain source have passed the ordinary checks.
         bool IndependentWarmSale(ScopedCellBurst series,WarmInputPrefix frozen) => field=="price" && !frozen.Contains(source.Id) &&
-            cell.FormulaEvidence.Value is null && HasPublishedIndependentLeaf(source.Id,owner,series.Nonce) &&
-            RowViewIndex.ByPositionId.TryGetValue((int)source.Id,out var other) && CanProjectIndependentLeaf(other.Source,field,basis) &&
+            WarmSalePeer(series,source.Id,cell) is {} other &&
             other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId;
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&

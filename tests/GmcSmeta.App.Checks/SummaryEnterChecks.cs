@@ -14,9 +14,10 @@ internal static class SummaryEnterChecks
         Scenario("kp");
         Scenario("sup");
         Scenario("kp",false); Scenario("kp",true);
+        Scenario("kp",false,true); Scenario("kp",true,true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false)
     {
         const int contract=41, obj=14, system=7;
         var roots=Enumerable.Range(1,4).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
@@ -81,6 +82,33 @@ internal static class SummaryEnterChecks
             _=index.ByPositionId;
             var a=index.MountedPosition(roots[0].Id)!; var b=index.MountedPosition(roots[1].Id)!;
             var kp=(DataGrid)h.Page.FindName("EstimateGrid"); var qty=kp.Columns.Single(c=>c.SortMemberPath=="qty");
+            if(fromEstimate)
+            {
+                h.Set("_estimate",null); ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true; h.Set("_estimate",doc);
+                var qtyEdit=ScopedEnterHarness.Begin(kp,a,qty)??throw new InvalidOperationException("КП qty A unavailable");
+                qtyEdit.Text="3"; ScopedEnterHarness.Enter(kp);
+                ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==30 &&
+                    ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(90),"КП A row and contract");
+                ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
+                ScopedEnterHarness.Wait(()=>rows[0].PreviewQtyText==NumberText.QtyText(3) && panel.SummaryTileSellValue.Text==Money.Format(90),
+                    "A on warm Summary before receipt");
+                Check(Begin(rows[0],"m_uprice") is null && Begin(rows[1],"qty") is null && Begin(rows[3],"m_uprice") is null,
+                    "same A/unsupported field or missing peer opened");
+                h.Set("_serverConflict",true); Check(Begin(rows[1],"m_uprice") is null,"conflict acquired projected A"); h.Set("_serverConflict",false);
+                h.Set("_summaryFeedObserved",null); Check(Begin(rows[1],"m_uprice") is null,"missing destination checkpoint"); h.Set("_summaryFeedObserved",h.Cursor);
+                Edit(1,"m_uprice","12");
+                Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
+                    rows[0].ShownMoney.Value.MSellText==Money.Format(30) && rows[1].ShownMoney.Value.MSellText==Money.Format(24),
+                    "real Summary B or retained A did not paint before ACK");
+                ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(94) && panel.SummaryTileSellValue.Text==Money.Format(94) &&
+                    panel.SummaryTileSellDetail.Text.Contains(Money.Format(94)),"A+B Summary group/contract before SQL ACK");
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered Summary price after КП qty");
+                Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                    d.Target.Id==b.Id && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),"wrong native B owner/price");
+                h.FinishCrossTab(2,unknown,false);
+                Console.WriteLine($"PASS warm КП qty → Summary price before ACK: joint row/section/contract money, FIFO and own Undo; unknown={unknown}");
+                return;
+            }
             Edit(0,"m_uprice","12");
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && rows[0].ShownMoney.Value.MSellText==Money.Format(24) &&
                 panel.SummaryTileSellValue.Text==Money.Format(84),"held Summary A row and contract");

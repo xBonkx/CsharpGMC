@@ -183,7 +183,7 @@ public partial class EstimateView
             ClipboardFamilyAtCopy=familyShape==EstimateClipboardProjection.FamilyShape.None ? null :
                 new ClipboardFamilyStamp(Array.AsReadOnly(picked.ToArray()),token,sequence,familyShape==EstimateClipboardProjection.FamilyShape.Complete,
                     picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)==true),formulas?.Count==picked.Count &&
-                    picked.All(r=>!EstimateStatistics.IsWorkName(r.Name) && r.Children?.Any(c=>c.Formulas.Length!=0)==true));
+                    picked.All(SqlRootPositionInsertCommand.HasMaterialFamilyShape));
             ClipboardIsOurs = true;
         }
         catch

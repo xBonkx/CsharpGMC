@@ -1327,6 +1327,24 @@ public partial class EstimateView
         return witness;
     }
 
+    // A view change may transfer display values, never a writer's original. Both
+    // directions require the same two native plain cells and empty procurement.
+    private bool SameSummarySalePeer(EstimateRow row,ScopedCellBurst burst,ScopedCells? numbers,ScopedCells cells)
+    {
+        if(_summaryMode!="kp" || !ReferenceEquals(_scopedSummaryOwner,burst.Cursor) ||
+            _scopedSummarySuppliers?.GetValueOrDefault(row.Id) is not {} peer || !VacantSummarySupplier(peer) ||
+            EstimateStatistics.IsWorkName(row.Name) || peer.SystemId!=row.SystemId || peer.ObjectId!=_objectId ||
+            peer.PositionName!=row.Name || peer.Unit!=row.Unit) return false;
+        return Same("price") && Same("qty");
+        bool Same(string field) => numbers?.Numbers.GetValueOrDefault((row.Id,field)) is {} cost &&
+            cells.Numbers.GetValueOrDefault((row.Id,field)) is {} kp && cost.Identity.ProtocolEpoch==burst.Cursor.ProtocolEpoch &&
+            SqlPlainPositionRead.SameIdentity(cost.Identity,kp.Identity) && cost.FormulaEvidence.Value is null && cost.Value.Equals(kp.Value);
+    }
+
+    private static bool SummarySaleLineMatches(SummaryRow row,EstimateRow native) =>
+        row.PositionId==native.Id && row.Name==native.Name && row.Unit==native.Unit && row.SystemId==native.SystemId &&
+        row.QtyRaw==NumberText.QtyText(native.Qty) && row.PriceUnitRaw==SummaryMoneyDisplay.Unit(native.Price,false,true).Raw;
+
     // Only independent native root scalars share the estimate FIFO. Financial
     // graphs, grouped rows and a second edit of the same target retain their fence.
     private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
@@ -1365,6 +1383,11 @@ public partial class EstimateView
             // КП supplies only the row identity for planning fields; the editable
             // native planning value is the one frozen by this Summary publication.
             !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
+        if (_scopedCellBurst is {CostTabOwner:null} transfer)
+            return field=="price" && InitialWarmQty(transfer,"summary") is WarmSummaryQty warm && id!=warm.First.Id &&
+                WarmSalePeer(transfer,id,source) is {} target && SummarySaleLineMatches(row,target.Source) &&
+                SameSummarySalePeer(target.Source,transfer,originals,estimateCells) &&
+                CostRowPriceInputReady(transfer,source);
         return _scopedCellBurst is { } burst
             ? (resumingRead || ScopedCellBurstCurrent(burst, "summary")) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 CostRowPriceInputReady(burst, source)
@@ -1399,6 +1422,23 @@ public partial class EstimateView
             CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
+        if(burst.CostTabOwner is null)
+        {
+            if(field!="price" || InitialWarmQty(burst,"summary") is not WarmSummaryQty warm ||
+                SqlServerCostSummary.LiteralRootPrice(prepared) is not {Target.Field:"price"} literal || literal.Target.Id!=id ||
+                edit.Data is null || SqlServerCostSummary.PreparedMoneyRows(edit.Data,[id],prepared.Intent.Changes) is not {} money ||
+                money.GetValueOrDefault(id) is not {ProcurementIdentityKnown:true,NativeProcurementId:null,Fact:false,Kids:false,Work:false,FactPrice:null} post ||
+                !RowViewIndex.ByPositionId.TryGetValue((int)id,out var other) || post.SystemId!=other.Source.SystemId ||
+                post.Name!=other.Source.Name || post.Unit!=other.Source.Unit || post.Qty!=other.Source.Qty) return false;
+            bool Owns() => warm.Basis() && filter==_summaryTransportFilterVersion && ReferenceEquals(source,SummaryGrid.ItemsSource) &&
+                ScopedSummaryInlineAdmissionCurrent(edit);
+            return EnqueueScopedBurstInput(burst,id,field,input,edit.Row.Name,prepared,()=>
+            {
+                if(!Owns()) return null;
+                warm.First.PricePreview+=BeginCostTabIdentityPreview(warm.Row,"qty",warm.Money.QtyText,new(()=>warm.Money));
+                return BeginSummaryBurstPrice(burst,edit,prepared,null,money);
+            },CaptureScopedSummaryAckIdleRow(document,edit.Owner,edit.MemberIds),handoff:(warm,Owns));
+        }
         if (edit.ScalarSupplier is not null && burst.Accepted.Count != 0 && !ScopedInputLaneAllows(burst, prepared)) return false;
         Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed = null;
         if (!CostRowPriceIntentReady(burst, id, prepared, () => (composed = PrepareSummaryBurstPrice(edit, prepared)) is not null)) return false;
@@ -1412,13 +1452,13 @@ public partial class EstimateView
     // Keep distinct row slots under one display owner so an older asynchronous
     // acknowledgement cannot clear the second preview. Publication clears the whole set.
     private Action<PendingCellOutcome>? BeginSummaryBurstPrice(ScopedCellBurst burst, ScopedSummaryInlineEdit edit,
-        SqlWritePreparedCommand prepared, Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed)
+        SqlWritePreparedCommand prepared, Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed,IReadOnlyDictionary<long,CostSummaryRow>? alreadyPrepared=null)
     {
         if (!ScopedSummaryInlineAdmissionCurrent(edit)) return null;
         var native = prepared.Intent.Changes.Single(c => c.Target.Field == ScopedSummaryNumericField(edit.Field)).Desired.Value;
         var text = native switch { null => "", double v when double.IsFinite(v) => Money.Format(Money.FromDouble(v)), _ => null };
         if (text is null) return null;
-        var money = SqlServerCostSummary.PreparedMoneyRows(edit.Data!, edit.MemberIds, prepared.Intent.Changes);
+        var money = alreadyPrepared ?? SqlServerCostSummary.PreparedMoneyRows(edit.Data!, edit.MemberIds, prepared.Intent.Changes);
         if (burst.SummaryPrices is not { } token)
         {
             if (BeginSummaryDisplay(edit, edit.Field, text, money) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
@@ -1439,7 +1479,7 @@ public partial class EstimateView
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
-        if (_scopedCellBurst?.CostTabOwner is not null) return SummaryBurstScalarReady(row, column);
+        if (_scopedCellBurst is not null) return SummaryBurstScalarReady(row, column);
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
         if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null ||
@@ -2079,7 +2119,7 @@ public partial class EstimateView
                             return;
                         }
                     }
-                    if (_scopedCellBurst?.CostTabOwner is not null) { e.Cancel = true; return; }
+                    if (_scopedCellBurst is not null) { e.Cancel = true; return; }
                     _scopedSummaryInlineEdit = null;
                     _ = SubmitScopedSummarySinglePriceAsync(edit, text, plan);
                     return;

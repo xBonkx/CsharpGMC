@@ -330,7 +330,15 @@ public partial class EstimateView
         try
         {
             var drafts = _summaryMoneyDrafts.Values.ToArray();
-            var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete);
+            var tab = _acceptedCellTab;
+            var arrival = _scopedCellBurst?.Arrival as WarmSummaryQty;
+            bool ExactArrival() => arrival is null || tab is {Mode:"summary",Burst.Accepted:[var first,var last]} &&
+                ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(tab.Burst.Arrival,arrival) && ReferenceEquals(first,arrival.First) &&
+                arrival.Basis() && ReferenceEquals(arrival.Row.ShownMoney.Value,arrival.Money) && arrival.Row.PreviewQtyText==arrival.Money.QtyText &&
+                PendingOrConfirmedPrice(first) && PendingOrConfirmedPrice(last) && drafts is [{Complete:true} only] &&
+                ReferenceEquals(only.RootWriter,last.Command) && ReferenceEquals(only.Inputs,last.Command.Intent.Changes) &&
+                ReferenceEquals(only.PriceOwner,tab.Row);
+            var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival();
             if (discardPrevious || cannotProject)
             {
                 RestoreFrame(retryOnIdle: cannotProject);
@@ -338,16 +346,18 @@ public partial class EstimateView
             }
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
+            if(arrival is not null) cache=cache with {Amounts=arrival.Amounts};
             var singles = drafts.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner)).ToArray();
             var combined = _summaryCombinedPrices.Values.ToArray();
             var stableDocument = drafts.All(d => d.FixedDocument);
             var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null);
             var series = PendingRootMoneySeries("summary",drafts.Length,out var seriesCurrent);
             var writer = CurrentMoneyWriter(drafts is [var one] ? one.RootWriter : null, summaryCursor);
-            if (projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
+            if (arrival is null && projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
                 SqlServerCostSummary.LiteralRootPrice(writer) is { Target.Field: "price" } price && price.Target.Id == id)
                 drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id))?.Result;
-            var tab = _acceptedCellTab;
+            var projectData=arrival?.Amounts.Data ?? data;
+            var projectDocument=arrival?.Image ?? estimate;
             EstimateDocument? image = null;
             void Capture(EstimateDocument result) { image = result; ready?.Capture(result); }
             var held = options.Mode == "kp" && options.CollapsedSystems.Count != 0
@@ -363,10 +373,10 @@ public partial class EstimateView
                     if (rows is null) return default;
                     rowImages.Add(rows);
                 }
-                var next = SqlServerCostSummary.OverlaySummaryMoney(data, rowImages, options.MissingMask,
+                var next = SqlServerCostSummary.OverlaySummaryMoney(projectData, rowImages, options.MissingMask,
                     out var sameMembers, token);
                 if (next is null) return default;
-                var contract = projectContract ? SqlServerCostSummary.PreviewContract(estimate!, data,
+                var contract = projectContract ? SqlServerCostSummary.PreviewContract(projectDocument!, projectData,
                     drafts.Select(d => d.Inputs!), token, writer, fifo: series,
                     share: Capture) : null;
                 if (contract is not null)
@@ -374,6 +384,7 @@ public partial class EstimateView
                 var projected = PrepareSummaryProjection(next, options, token, cache);
                 // Only monetary labels from the detached projection; never publish its editors, positions or cursors.
                 var touched = rowImages.SelectMany(rows => rows.Keys).ToHashSet();
+                if(arrival is not null) touched.Add(arrival.First.Id);
                 var groups = projected.Result.Rows.Where(r => r.IsTotalRow ||
                     (r.IsSystemHeader || r.IsMerged) && r.MemberIds.Any(touched.Contains))
                     .ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
@@ -385,15 +396,15 @@ public partial class EstimateView
             if (!request.IsCurrent) return;
             ready?.Complete(computed.Contract is not null && SameContractBasis() && ReferenceEquals(data, _costSummaryData));
             if (tab is { Mode: "summary" } && SameContractBasis() && computed.View is { } viewForTabs &&
-                tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
-                    drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes))))
-                KeepAcceptedMoney(tab, image, () => version == _summaryDraftGeneration && SameContractBasis() &&
+                (arrival is not null ? ExactArrival() : tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
+                    drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes)))))
+                KeepAcceptedMoney(tab, image, () => version == _summaryDraftGeneration && SameContractBasis() && ExactArrival() &&
                     ReferenceEquals(data, _costSummaryData), viewForTabs.Result.AmountSnapshot);
             Apply(afterIdle: false);
             void Apply(bool afterIdle)
             {
                 if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
-                if (computed.View is null || computed.Contract is not null && (!SameContractBasis() || !seriesCurrent()))
+                if (computed.View is null || arrival is not null && (computed.Contract is null || !ExactArrival()) || computed.Contract is not null && (!SameContractBasis() || !seriesCurrent()))
                 {
                     RestoreFrame(retryOnIdle: true, afterIdle);
                     return;

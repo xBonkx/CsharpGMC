@@ -397,9 +397,10 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 rates.WorkPrice?.MatchesNative((object?)row.HistoricalWorkPrice ?? row.WorkPrice.Value)!=true)
                 return false;
         }
-        if(witnessed!=receipt.Changes.Count || formula && (positional ? hasFormula : !hasFormula)) return false;
+        if(witnessed!=receipt.Changes.Count || formula && !positional && !hasFormula) return false;
         if(linkedExpressions is not null)
         {
+            if(positional) return false; // Positional SMR with cross-row formulas keeps its separate SQL witness.
             // CreateGraphCore checked both graphs for cycles (also for the own inverse).
             // Every row/ordinal formula above matches its prepared receipt, so no graph
             // evaluation is needed here. Unlike the planner, readback only reuses a

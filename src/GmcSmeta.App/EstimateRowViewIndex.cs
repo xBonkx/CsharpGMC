@@ -29,9 +29,12 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     internal readonly record struct DragRoot(int RowIndex, int SystemId, int? Previous);
 
-    private void EnsurePositionIndex(CancellationToken token = default)
+    private void EnsurePositionIndex(CancellationToken token = default, bool prepareAreas = false)
     {
         if (_byPositionId is not null) return;
+        // The cold projection needs every area parent before resolving folds, including
+        // parents later in the source. Collect them on the existing structural pass.
+        var areas = prepareAreas && _areaSummaryIds is null ? new HashSet<int>() : null;
         var positions = new Dictionary<int, EditableEstimateRow>();
         var sections = new Dictionary<int, EditableEstimateRow>();
         var roots = new Dictionary<int, DragRoot>();
@@ -40,6 +43,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         {
             token.ThrowIfCancellationRequested();
             var row = Rows[i];
+            if (areas is not null && row.IsAreaSummary) areas.Add(row.Id);
             var section = row.Source.SystemId;
             if (row.IsSystem) { sections.Add(section, row); continue; }
             positions.Add(row.Id, row);
@@ -48,6 +52,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
             roots.Add(row.Id, new(i, section, previous));
             lastBySection[section] = row.Id;
         }
+        _areaSummaryIds ??= areas;
         _sections = sections;
         _dragRoots = roots;
         _byPositionId = positions;
@@ -251,13 +256,13 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
             CollapsedSections.SetEquals(collapsedSections) && ExpandedAreas.SetEquals(expandedAreas);
     }
 
-    internal static InitialProjection PrepareInitialProjection(List<EditableEstimateRow> rows,
+    internal static InitialProjection PrepareInitialProjection(IReadOnlyList<EditableEstimateRow> rows,
         IReadOnlyList<EstimateRow> sources, HashSet<int> collapsedSections,
         HashSet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token, OpeningPrefix? prefix = null)
     {
         var index = new EstimateRowViewIndex(rows);
         // Prewarm the structural maps alongside the unpublished full view.
-        index.EnsurePositionIndex(token);
+        index.EnsurePositionIndex(token, prepareAreas: true);
         var visible = index.BuildVisibleDocumentRows(sources, sources, collapsedSections.Contains,
             expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
             showPositionNumbers: false, token: token, prefix: ReferenceEquals(prefix?.Sources, sources) ? prefix : null);

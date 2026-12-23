@@ -1,0 +1,67 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class FinancialSnapshotBasisTests
+{
+    private static readonly Guid Epoch = Guid.NewGuid();
+    private const long Owner = 17;
+    private static DataTable Table(string[] names, params object?[][] rows)
+    {
+        var table = new DataTable();
+        for (var i=0;i<names.Length;i++)
+            table.Columns.Add(names[i],rows.Select(r=>r[i]).FirstOrDefault(v=>v is not null)?.GetType() ?? typeof(long));
+        foreach (var row in rows) table.Rows.Add(row);
+        return table;
+    }
+
+    private static DataTable Identity(int count)
+    {
+        object?[] row=[Epoch,9L,"","kp",null,null,null,"",null,"17",null,false,null,null,null];
+        return Table(Enumerable.Range(0,row.Length).Select(i=>$"f{i}").ToArray(),Enumerable.Repeat(row,count).ToArray());
+    }
+    private static DataTable[] Graph(long owner = Owner) =>
+    [
+        Table(["id","object_id","locked"],[owner,9L,false]),
+        Table(["id","contract_id"],[5L,owner]),
+        Table(["id","system_id","price","formulas"],[11L,5L,Math.BitIncrement(12.5d),null]),
+        Table(["id","signed"],[4L,true]), Table(["id","act_id","price"],[7L,4L,10.5d]),
+        Table(["id","archived"],[9L,false]), Table(["id","rules"])
+    ];
+
+    [Fact]
+    public void OnePacketUsesUnchangedStatementsAndPreservesOrdinalsAndNativeValues()
+    {
+        var packet=SqlFinancialGraphOriginal.SnapshotBasisSql;
+        Assert.StartsWith(SqlFinancialGraphOriginal.IdentitySql+"\nIF @@ROWCOUNT <> 1 RETURN;",packet);
+        Assert.EndsWith(SqlLinkedFinancialGraph.Sql,packet);
+        Assert.Contains("DECLARE @owner bigint=@id;",packet);
+        using var joined=new DataTableReader([Identity(1),..Graph()]);
+        var (identity,graph)=SqlFinancialGraphOriginal.DecodeSnapshotBasis(joined,Owner,null,default);
+        using var separateIdentity=new DataTableReader(Identity(1));
+        using var separateGraph=new DataTableReader(Graph());
+        Assert.Equal(SqlSectionIdentity.ReadOwned(separateIdentity,Owner,default),identity);
+        Assert.True(SqlLinkedFinancialGraph.Same(SqlLinkedFinancialGraph.Read(Owner,separateGraph,null)!,graph));
+        Assert.True(graph.Cells[new(SqlWriteEntity.Position,11,"price")].MatchesNative(Math.BitIncrement(12.5d)));
+        Assert.True(graph.Cells[new(SqlWriteEntity.Act,4,"signed")].MatchesNative(true));
+        Assert.Null(graph.Cells[new(SqlWriteEntity.Position,11,"formulas")].Value);
+    }
+
+    [Fact]
+    public void MissingDuplicateForeignAndIncompleteResultsAreNeverAccepted()
+    {
+        using var missing=new DataTableReader(Identity(0));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(missing,Owner,null,default));
+        using var duplicate=new DataTableReader(Identity(2));
+        Assert.Throws<InvalidDataException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(duplicate,Owner,null,default));
+        using var foreign=new DataTableReader([Identity(1),..Graph(Owner+1)]);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(foreign,Owner,null,default));
+        using var shortGraph=new DataTableReader([Identity(1),..Graph().SkipLast(1)]);
+        Assert.Throws<InvalidDataException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(shortGraph,Owner,null,default));
+        using var extra=new DataTableReader([Identity(1),..Graph(),Table(["unexpected"])]);
+        Assert.Throws<InvalidDataException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(extra,Owner,null,default));
+        using var canceled=new DataTableReader([Identity(1),..Graph()]);
+        Assert.Throws<OperationCanceledException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(canceled,Owner,null,new(true)));
+    }
+}

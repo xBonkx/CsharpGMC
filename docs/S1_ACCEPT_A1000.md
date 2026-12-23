@@ -365,3 +365,29 @@ Windows-проверка общего пакета A1072–A1076 на изоли
 - [ ] **№A1082 Sale-only XLSX: нет пустого stage refresh (№05/17.2) - CODE READY, live two-client acceptance NOT RUN.** Общий OnlyOrdinaryOwner из native header + full membership без CompanyId/foreign contract применяется в existing CreateCellsCore при sale-only no-stage. Пустая RefreshLinkedPrices 1 SQL command→0; exact pre/post Graph и membership scopes остаются, появившийся stage вызывает CAS отказ или прежний полный путь, own Undo сохранён. Workbook-wide graph всё ещё не заменяется weaker target-limited clipboard commands.
 
 Windows-проверка общего пакета A1077–A1082 на изолированной копии main `2af52e065000cfbf9d84ba82d1f593094c27b515`: Release 0 ошибок/486 предупреждений (20.28 с); адресные xUnit 220/222 PASS, 0 skipped. Два старых source assertions в неизменённых base-файлах: SpecificationUpdateEntrySourceTests.ScopedSpecificationApprovalRechecksPinnedInputAndNeverReturnsALegacyWritePlan (:66 LF vs Windows CRLF), ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback (:155 ожидает catch when IsExcelQuantityBatch, base уже объединяет resize/quantity/replacement). Не ослабляли. WPF 4/4 PASS без БД: Сводная КП/поставщик и две new reverse (unknown False/True), Материалы 12 FIFO variants до 9 + две reverse, КС 2500, summary-price-exchange-check. +175/−103 строк кода без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты.
+
+<a id="s01-accept-a1083"></a>
+
+- [ ] **№A1083 КП qty → тёплая Сводная price до ACK (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Тот же WarmQtyArrival/ScopedInputLane/нативный FIFO и общий SameSummarySalePeer для обеих сторон. Summary использует рассчитанный документ и точные суммы A, применяет B один раз через existing projection. 0 новых SQL/отдельных очередей. WPF A=30, B=24, группа/договор 80→90→94, конфликт, unknown и own Undo; C/readback нового направления остаются.
+
+<a id="s01-accept-a1084"></a>
+
+- [ ] **№A1084 Повторный импорт: неизменная полная прямая семья (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Из exact physical lookup проверяется число ВСЕХ непосредственных детей, 0 только для проверенного листа, null при запрете. Количество семьи должно совпасть с файлом; уникальные source IDs, parent_id/system/scalars/basis/source row/имена/qty/prices. Общий проход по child rows для существующих и новых семей, HasDependencies остаётся для writers, old rows не изменяются; append receipt/Undo только new IDs. Отказы missing/substituted/nested/foreign/changed; SQL +0.
+
+<a id="s01-accept-a1085"></a>
+
+- [ ] **№A1085 КС-2: буквальная формула при positional SMR (№14) - CODE READY, live two-client acceptance NOT RUN.** Обычная private literal formula =2*3 и own inverse, ранее сверенный CalculatedSmr в полном native Snapshot, exact qty/formula/rates/receipt. Дублированный packet 3 SELECT→0, @ до/после и чужие/signed/KS3/legal/allocated proof остаются на отдельном SQL. Точный текст/ULP проверяется.
+
+<a id="s01-accept-a1086"></a>
+
+- [ ] **№A1086 Холодный КП: AreaSummaryIds в structural pass (№13) - CODE READY, live two-client acceptance NOT RUN.** При initial prepare уже строится position/section/drag map; те же area-parent IDs собираются за один обязательный проход. На 2601 display row: indexed 2601 + enumerated 2601 вместо indexed 2601 + enumerated 5202. Exact model instances, поздний area parent и hidden child сохранены; остальные callers ленивы, новых прав нет.
+
+<a id="s01-accept-a1087"></a>
+
+- [ ] **№A1087 Ctrl+V: общий mixed root/component formula family batch (№15) - CODE READY, live two-client acceptance NOT RUN.** У одной подтверждённой полной семьи только локальная формула корня, у другой qty/purchase formula комплектующей. Общий Core и WPF native predicate допускает хотя бы одну component formula в пакете, но отдельные exact native stamp/member order для каждой семьи и общий image/nonce/epoch обязательны. Same/cross confirmed KP append, provisional sums, receipt и own Undo/Redo прежние; сырой/неполный/modified и replacement остаются.
+
+<a id="s01-accept-a1088"></a>
+
+- [ ] **№A1088 Обычный financial Capture: identity+graph один сетевой пакет (№17.2) - CODE READY, live two-client acceptance NOT RUN.** SqlFinancialGraphOriginal.Capture (вкл fresh XLSX) отправляет прежние identity SELECT и полный graph batch сразу в одном Snapshot. 2→1 roundtrips; отдельные SELECT/CAS/permissions не удалены. Server IF @@ROWCOUNT<>1 RETURN; оба прежних decoders и extra-resultset guard, missing/duplicate owner reject, write/Undo/journal unchanged.
+
+Windows-проверка общего пакета A1083–A1088 на изолированной копии main `edf03c0c405e1cbdba105b976831f027f6ce3e5f`: Release 0 ошибок/486 предупреждений (20.48 с); xUnit 128/128 PASS (260 ms, 0 skipped); WPF 3/3 без БД: Сводная КП⇄Сводная unknown=False/True, суммы строки/раздела/КП до ACK, FIFO/own Undo; Материалы 2/3/9 и обратные направления; КС 2500/held write/readback. +209/−90 source lines без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты. Live WPF acceptance и DEMO maintenance отдельно.

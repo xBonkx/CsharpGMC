@@ -59,6 +59,23 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         if(reader.NextResult()) throw new InvalidDataException("Unexpected financial identity result.");
         return identity;
     }
+    // The same identity statement and complete native graph travel together. Do not
+    // fetch a graph for a missing/ambiguous identity, even on the server side.
+    internal static readonly string SnapshotBasisSql = IdentitySql +
+        "\nIF @@ROWCOUNT <> 1 RETURN;\nDECLARE @owner bigint=@id;\n" + SqlLinkedFinancialGraph.Sql;
+
+    internal static (SqlSectionIdentity Identity, SqlLinkedFinancialGraph.Snapshot Graph) DecodeSnapshotBasis(
+        System.Data.Common.DbDataReader reader, long owner, SqlTransaction? transaction, CancellationToken token)
+    {
+        var identity = SqlSectionIdentity.ReadOwned(reader,owner,token);
+        if (!reader.NextResult()) throw new InvalidDataException("Неполный финансовый снимок.");
+        var graph = SqlLinkedFinancialGraph.Read(owner,reader,null,transaction)
+            ?? throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected financial snapshot result.");
+        token.ThrowIfCancellationRequested();
+        return (identity,graph);
+    }
+
     // `graph` was already captured in the caller's Snapshot batch (SqlMaterialsSnapshotRead);
     // only the exact identity and the independent quantities are read here.
     internal static SqlFinancialGraphOriginal Capture(SqlConnection conn, SqlTransaction tx, long owner, string nonce, bool allowNumberedMainPrice=false, bool estimateCells=false, SqlLinkedFinancialGraph.Snapshot? graph=null,
@@ -66,8 +83,20 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     {
         if(tx.IsolationLevel!=System.Data.IsolationLevel.Snapshot) throw new SqlWriteDependencyException("Финансовый оригинал требует Snapshot отображения.");
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Fixture nonce required.");
-        var identity=estimateCells ? ReadEstimateCellIdentity(conn,tx,owner) : ReadIdentity(conn,tx,owner,allowNumberedMainPrice);
-        graph ??= SqlLinkedFinancialGraph.Read(conn,tx,owner);
+        SqlSectionIdentity identity;
+        if (graph is null && !estimateCells && !allowNumberedMainPrice)
+        {
+            using var cmd = new SqlCommand(SnapshotBasisSql,conn,tx);
+            cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=owner;
+            using var cancel = SqlReadCancellation.Register(cmd,token);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd,token);
+            (identity,graph) = DecodeSnapshotBasis(reader,owner,tx,token);
+        }
+        else
+        {
+            identity=estimateCells ? ReadEstimateCellIdentity(conn,tx,owner) : ReadIdentity(conn,tx,owner,allowNumberedMainPrice);
+            graph ??= SqlLinkedFinancialGraph.Read(conn,tx,owner);
+        }
         return new(nonce,identity,graph)
         { EstimateCells=estimateCells, IndependentCompanyQuantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,identity,summaryPlans,token) };
     }

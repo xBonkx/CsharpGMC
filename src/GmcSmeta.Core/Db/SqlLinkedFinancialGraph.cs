@@ -89,7 +89,7 @@ internal static partial class SqlLinkedFinancialGraph
         (materialSystems ? ",s.parent_id,s.[order]" : "") + SystemsFrom + "\n" + positionsSql + "\n" +
         ActsSql + "\n" + ActLinesSql + "\n" + (materialSystems ? "" : ObjectsSql + "\n") + TagsSql + appended;
 
-    private static readonly string Sql = BatchSql("""
+    internal static readonly string Sql = BatchSql("""
         SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost
         FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
         JOIN @owners o ON o.id=s.contract_id ORDER BY p.id;

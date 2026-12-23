@@ -144,15 +144,8 @@ public partial class EstimateView
             var data = _costSummaryData;
             var numbers = _scopedSummaryNumbers;
             var suppliers = _scopedSummarySuppliers;
-            samePeer = row => _summaryMode=="kp" && ReferenceEquals(numbers,_scopedSummaryNumbers) &&
-                ReferenceEquals(suppliers,_scopedSummarySuppliers) && ReferenceEquals(_scopedSummaryOwner,burst.Cursor) &&
-                suppliers?.GetValueOrDefault(row.Id) is {} peer && VacantSummarySupplier(peer) && !EstimateStatistics.IsWorkName(row.Name) &&
-                peer.SystemId==row.SystemId && peer.ObjectId==_objectId && peer.PositionName==row.Name && peer.Unit==row.Unit &&
-                SameNumber(row.Id,"price") && SameNumber(row.Id,"qty");
-            bool SameNumber(int peer,string field) =>
-                numbers?.Numbers.GetValueOrDefault((peer,field)) is {} cost && cells.Numbers.GetValueOrDefault((peer,field)) is {} kp &&
-                cost.Identity.ProtocolEpoch==burst.Cursor.ProtocolEpoch && SqlPlainPositionRead.SameIdentity(cost.Identity,kp.Identity) &&
-                cost.FormulaEvidence.Value is null && cost.Value.Equals(kp.Value);
+            samePeer = row => ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
+                SameSummarySalePeer(row,burst,numbers,cells);
             sourceCurrent = () => ReferenceEquals(sourceCursor, _scopedSummaryCursor) && SameFloor(_summaryFeedObserved) &&
                 ReferenceEquals(data, _costSummaryData) && (!sale || ReferenceEquals(calculation, draft.EstimateSale)) &&
                 ReferenceEquals(token, s.DisplayedPrice(sale)) &&
