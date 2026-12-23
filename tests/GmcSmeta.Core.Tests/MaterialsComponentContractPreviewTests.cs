@@ -43,7 +43,17 @@ public sealed class MaterialsComponentContractPreviewTests
         IReadOnlyList<SqlWriteChange> op = [qty, formula];
 
         var expected = Total([root, leaf with { Qty = 5m }, other]);
-        var preview = SqlServerCostSummary.PreviewMaterialsContract(estimate, materials, [op], default, (2, 1));
+        EstimateDocument? shared = null;
+        var preview = SqlServerCostSummary.PreviewMaterialsContract(estimate, materials, [op], default, (2, 1), share: d => shared=d);
+        Assert.NotNull(shared);
+        var delta = Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(estimate,shared,[op],default));
+        var original = new CostSummaryRow(1,3,root.Name,root.Unit,3,"",9.25m,30.02m,0,0,false,false,true,true,
+            1.25m,root.Price,null,null,false,1.25m,true,false) { ComponentCost=5.5m };
+        var summary = new CostSummaryData([], [original], [], [],before.Smr)
+            {DocumentTotals=before,PlanComponents=[new(2,1,3,null,false)]};
+        Assert.Null(delta.Summary(summary,default));
+        Assert.Equal(17.50m,delta.Summary(summary,default,materials)!.Rows.Single().MCost);
+        Assert.Null(delta.Summary(summary with {PlanComponents=[]},default,materials));
         Assert.Equal(before, expected);
         Assert.Equal(expected, preview);
         var totalsTab = SqlServerCostTotals.ProjectTotals(new(0,0,0,0,0,0,expected.Materials,expected.Smr),

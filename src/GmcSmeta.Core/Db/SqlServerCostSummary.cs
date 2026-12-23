@@ -108,7 +108,7 @@ public static partial class SqlServerCostSummary
     internal static bool ClientRowHalfUp(int contractId, ContractTotals? terms, TagRules rules) =>
         contractId > 0 && terms is { Kind: "kp" } && terms.Id == contractId && rules.Has(terms.Form, "round_rows");
 
-    private static CostSummaryRow FinalizeRow(CostSummaryRow row, decimal? componentSubtotal = null, bool roundClientRows = false)
+    internal static CostSummaryRow FinalizeRow(CostSummaryRow row, decimal? componentSubtotal = null, bool roundClientRows = false)
     {
         const MidpointRounding midpoint = MidpointRounding.ToEven;
         return row with

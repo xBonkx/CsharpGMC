@@ -16,7 +16,15 @@ public partial class EstimateView
             _displayCell == cell ? _salePreview?.Text ?? original : original;
         private MaterialsRow? _markupDisplay;
         private bool _moneyChanged;
-        private MaterialsRow? VisibleMoney => _scalarMoney ?? (_salePreview?.Text is not null ? _markupDisplay : null);
+        private MaterialsRow? _linkedMoney;
+        internal void LinkMoney(MaterialsRow? next)
+        {
+            _linkedMoney = next;
+            _moneyChanged = true;
+            NotifySalePreview();
+            NotifyIdentityPreview(nameof(PreviewQtyText));
+        }
+        private MaterialsRow? VisibleMoney => _linkedMoney ?? _scalarMoney ?? (_salePreview?.Text is not null ? _markupDisplay : null);
         private readonly record struct ScalarSlot(PendingCellDisplay State, MaterialsRow Money);
         private Dictionary<MaterialDisplayCell, ScalarSlot>? _scalarSlots;
         private MaterialsRow? _scalarMoney;

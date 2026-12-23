@@ -122,7 +122,7 @@ public partial class EstimateView
         _materialsAggregateQueued = true;
         _materialsAggregateWork.Cancel();
         HideMaterialsContractPreview();
-        Dispatcher.InvokeAsync(RefreshMaterialsAggregate, System.Windows.Threading.DispatcherPriority.DataBind);
+        Dispatcher.InvokeAsync(() => { if (_materialsAggregateQueued) RefreshMaterialsAggregate(); }, System.Windows.Threading.DispatcherPriority.DataBind);
     }
 
     private void HideMaterialsContractPreview()
@@ -212,6 +212,9 @@ public partial class EstimateView
                 SqlServerCostSummary.LiteralRootPrice(writerForSale) is { Target.Field: "price" } ? onePrice : null;
             if (sale is not null && projectContract)
                 sale.EstimateSale = (ready = BeginSaleCalculation(estimate!, sale.Batch!.Before.Keys.Single()))?.Result;
+            var tab = _acceptedCellTab;
+            EstimateDocument? image = null;
+            void Capture(EstimateDocument result) { image = result; ready?.Capture(result); }
             var (projected, contract) = await Task.Run(() =>
             {
                 var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token);
@@ -226,22 +229,27 @@ public partial class EstimateView
                         return new(id, parent, b.Inputs!, b.NativeWriter);
                     }
                     if (componentFamily)
-                        total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,batches.Select(Component),request.Token);
+                        total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,batches.Select(Component),request.Token,share: Capture);
                     else if (batches.Length == 2 && Array.Find(batches,b => b.DirectComponent.HasValue) is { } child &&
                         Array.Find(batches,b => b.Scalar is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost) is { NativeWriter: { } writer } price &&
                         ReferenceEquals(price.Inputs,writer.Intent.Changes) && price.Before.Count == 1 && price.After.Count == 1 &&
                         price.Before.Values.Single() is { } original && price.After.TryGetValue(original.Id,out var next) &&
                         SqlServerCostSummary.MatchesRootPriceSnapshot(writer,original,next))
-                        total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer);
+                        total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer,Capture);
                     else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token,
                         rootWriter: CurrentMoneyWriter(batches is [var one] ? one.NativeWriter : null, cursor), fifo: series,
-                        share: ready is null ? null : ready.Capture);
+                        share: Capture);
                 }
                 return (aggregate, total);
             }, request.Token);
             // A sibling may have been opened while this same calculation was in flight. Its
             // visual lease rechecks both owners; never republish a hidden Materials grid.
             ready?.Complete(request.IsCurrent && SameContractBasis() && AllPending());
+            if (tab is { Mode: "materials" } && request.IsCurrent && AllPending() && SameContractBasis() &&
+                tab.Burst.Accepted.Count == batches.Length && tab.Burst.Accepted.All(a =>
+                    batches.Any(b => ReferenceEquals(b.Inputs, a.Command.Intent.Changes))))
+                KeepAcceptedMoney(tab, image, () => SameContractBasis() && pending.All(p => !p.Uncertain &&
+                    _materialsSalePreviews.ContainsValue(p)));
             if (!Current()) return;
             Paint(projected);
             if (Current() && contract is not null && AllPending() && SameContractBasis() && seriesCurrent() && MaterialsView is { } view)

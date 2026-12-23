@@ -144,7 +144,9 @@ public sealed class PendingEstimatePriceTests
         Assert.Contains("group?.ClearPricePreview()", preview);
 
         var cells = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedCells.cs"));
-        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, ownerBeforeAdmission)", cells);
+        var graph = File.ReadAllText(Path.Combine(app, "EstimateView.FinancialGraph.cs"));
+        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount)", graph);
+        Assert.Contains("AcceptPreparedGroupPrice(row,members,field,input,nonce!", graph);
         Assert.Contains("displayAccepted: displayAccepted", cells);
         var row = File.ReadAllText(Path.Combine(app, "EditableEstimateRow.cs"));
         Assert.Contains("PreviewPriceStatus => IsGroup ? \"\"", row);

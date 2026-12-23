@@ -36,7 +36,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         foreach (var adapter in new[] { materials, summary })
         {
             Assert.Contains("BeginSaleCalculation(estimate!", adapter);
-            Assert.Contains("share: ready is null ? null : ready.Capture", adapter);
+            Assert.Contains("share: Capture", adapter);
+            Assert.Contains("ready?.Capture(result)", adapter);
+            Assert.Contains("KeepAcceptedMoney(tab, image", adapter);
             Assert.Contains("finally { ready?.Complete(false); }", adapter);
         }
         Assert.Contains("ready?.Complete(computed.Contract is not null && SameContractBasis()", summary);

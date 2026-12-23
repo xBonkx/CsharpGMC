@@ -1,0 +1,356 @@
+using System.Collections.ObjectModel;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    // One immutable calculation per admitted FIFO prefix. A new ticket gets another tab object.
+    // These are display leases, never editor baselines or evidence for a write/Undo.
+    private void KeepAcceptedMoney(AcceptedCellTab tab, EstimateDocument? image, Func<bool> current,
+        CostSummaryAmounts.Snapshot? summary = null)
+    {
+        if (!ReferenceEquals(tab, NavigableCellTab) || !current() || !OrdinaryEstimateMoneyOwner) return;
+        if (image is null && tab.Burst.Accepted.All(a => a.Field == "purchase_price")) image = tab.Burst.Document;
+        if (image is null || tab.Image is not null) return;
+        tab.Image = image;
+        tab.ImageCurrent = current;
+        tab.SummaryAmounts = summary;
+        if (tab.Navigated) ShowAcceptedMoney(tab);
+    }
+
+    // The real grid receives one collection. No command obtains SQL originals from this display.
+    private async Task<bool> BindOpeningRows<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo)
+    {
+        if (!current() || grid.ItemsSource is not null) return false;
+        int count = EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight > 0 ? grid.ActualHeight : DocumentBodyRow.ActualHeight, 64);
+        var visible = new ObservableCollection<T>(rows.Take(Math.Max(1, count)));
+        void BlockEdit(object? sender, DataGridBeginningEditEventArgs e) => e.Cancel = true;
+        grid.BeginningEdit += BlockEdit;
+        undo.Push(() =>
+        {
+            grid.BeginningEdit -= BlockEdit;
+            if (ReferenceEquals(grid.ItemsSource, visible)) grid.ItemsSource = null;
+        });
+        grid.ItemsSource = visible;
+        bool Owns() => current() && ReferenceEquals(grid.ItemsSource, visible);
+        while (visible.Count < rows.Count && Owns())
+        {
+            await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
+            var end = Math.Min(visible.Count + 64, rows.Count);
+            while (visible.Count < end && Owns()) visible.Add(rows[visible.Count]);
+        }
+        return Owns();
+    }
+
+    private async void ShowAcceptedMoney(AcceptedCellTab tab)
+    {
+        try { await ShowAcceptedMoneyAsync(tab); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+    }
+
+    private async Task ShowAcceptedMoneyAsync(AcceptedCellTab tab)
+    {
+        var mode = _visibleEstimateMode;
+        var burst = tab.Burst;
+        if (mode == tab.Mode || tab.Display is not null || tab.SharedPrice is not null ||
+            !ReferenceEquals(tab, NavigableCellTab) || !OrdinaryEstimateMoneyOwner ||
+            mode == "estimate" && burst.Accepted is [{ Field: "price" or "purchase_price" }]) return;
+        if (tab.Image is null && tab.Mode == "estimate" && burst.Accepted.All(a => a.Field == "purchase_price"))
+        {
+            tab.Image = burst.Document;
+            tab.ImageCurrent = () => ReferenceEquals(burst.Document, _estimate);
+        }
+        if (tab.Image is null && burst.Accepted.All(a => a.Command.Adapter is SqlTotalsArticleCommand) &&
+            (burst.HeaderOriginal ?? _scopedTotalsGridOriginal) is { } articleBasis && articleBasis.ProtocolEpoch == burst.Cursor.ProtocolEpoch &&
+            (tab.Mode == "estimate" && burst.HeaderPreview is not null || tab.Mode == "totals" &&
+             ReferenceEquals(burst.TotalsBasis?.Original, articleBasis) && ReferenceEquals(burst.TotalsBasis, _totalsPublishedRead)))
+        {
+            var header = burst.HeaderPreview;
+            var articles = AcceptedMoneyImage.FromArticles(burst.Document, articleBasis,
+                burst.Accepted.SelectMany(a => a.Command.Intent.Changes), header);
+            if (articles is null) return;
+            tab.Image = articles.Document;
+            tab.Delta = Task.FromResult<AcceptedMoneyImage?>(articles);
+            tab.ImageCurrent = () => header is not null ? ReferenceEquals(header, burst.HeaderPreview) :
+                ReferenceEquals(articleBasis, _scopedTotalsGridOriginal) && ReferenceEquals(_totalsPendingDisplay?.Writer, burst) &&
+                ReferenceEquals(burst.TotalsBasis, _totalsPublishedRead) && _totalsRevision == _serverRevision &&
+                _totalsFeedObserved?.Version == burst.Cursor.Version && _totalsFeedObserved.IsCompletedContinuationOf(burst.Cursor);
+        }
+        if (tab.Image is not { } image || tab.ImageCurrent is not { } stillOwned) return;
+        var lease = tab.Display = new CancellationTokenSource();
+        var token = lease.Token;
+        var undo = new Stack<Action>();
+        void Clear()
+        {
+            while (undo.TryPop(out var restore))
+                try { restore(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        }
+        tab.SharedPrice = Clear;
+        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version == burst.Cursor.Version &&
+            c.IsCompletedContinuationOf(burst.Cursor);
+        bool Current() => !token.IsCancellationRequested && ReferenceEquals(tab.Display, lease) &&
+            ReferenceEquals(tab, NavigableCellTab) && mode == _visibleEstimateMode && OrdinaryEstimateMoneyOwner &&
+            ReferenceEquals(tab.Grid.ItemsSource, tab.Rows) && _publishedEstimateRevision == _serverRevision &&
+            Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() && burst.Accepted.All(PendingOrConfirmedPrice);
+        bool SummaryCurrent() => _summaryRevision == _serverRevision && ReferenceEquals(_scopedSummaryOwner, burst.Cursor) &&
+            Same(_scopedSummaryCursor) && Same(_summaryFeedObserved) && !_summaryBusy && !_summaryLoading;
+        bool TotalsCurrent() => _totalsRevision == _serverRevision && ReferenceEquals(_totalsFeedOwner, burst.Cursor) &&
+            Same(_totalsPublishedCursor) && Same(_totalsFeedObserved) && !_totalsLoading && !_totalsBindingIncomplete &&
+            _totalsPendingDisplay is null && _totalsPublishedRead is { HistoryLost: false } read &&
+            ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
+            read.Document == burst.Document.Totals;
+        var painted = false;
+        try
+        {
+            if (!Current() || burst.Accepted.Any(a => a.PricePreview is null) || tab.Delta is null && burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
+                !SqlServerCostSummary.UnsignedMaterialOwner(a.Command, _contractId))) return;
+            if (tab.Delta is null)
+            {
+                var operations = burst.Accepted.Select(a => a.Command.Intent.Changes).ToArray();
+                tab.Delta = Task.Run(() => AcceptedMoneyImage.Create(burst.Document, image, operations, CancellationToken.None));
+            }
+            if (await tab.Delta is not { } delta || !Current()) return;
+            if (mode == "materials" && _materialsData is null && !_materialsLoading && MaterialsGrid is { ItemsSource: null } coldGrid)
+            {
+                if (_materialsFeedBasis is not null || _materialsFeedObserved is not null) return;
+                var options = CaptureMaterialsProjectionOptions();
+                var filter = CaptureMaterialsFilter();
+                var data = tab.ColdMaterials ?? await SqlFeedSnapshot.RunOwnedSchema32Async(burst.Connection, burst.Nonce, (conn, tx, ct) =>
+                {
+                    var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, burst.Cursor, null, null);
+                    return !checkpoint.HistoryLost && Same(checkpoint.Cursor)
+                        ? SqlMaterialsSnapshotRead.Read(conn, tx, image.ContractId, ct, true, false).Data : null;
+                }, token);
+                if (!Current() || data is null) return;
+                tab.ColdMaterials = data;
+                var prepared = await Task.Run(() =>
+                {
+                    if (delta.Materials(data, token) is not { } next) return null;
+                    var result = PrepareMaterialsProjection(next, options, token, filter);
+                    var visible = result.InitialVisibility!.FilterCurrent(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId);
+                    return new { visible, result.Counts, original = MaterialsTileTotals.CountSnapshot(data.Positions, token).Total };
+                }, token);
+                if (prepared is null || !Current() || _materialsData is not null || _materialsLoading ||
+                    options.OrderVersion != _materialsOrderVersion || filter != CaptureMaterialsFilter()) return;
+                undo.Push(() => { if (_materialsData is null) MaterialsFillTiles(prepared.original, data); });
+                MaterialsFillTiles(prepared.Counts, data);
+                painted = await BindOpeningRows(coldGrid, prepared.visible, Current, undo);
+                return;
+            }
+            if (mode == "estimate" && SharedSaleLayout && PreparedGroupMoneyReady && !_estimateProjectionPublishing &&
+                _rowViewIndex is { } index && ReferenceEquals(index.Rows, _rows) && !HasActiveEstimateEdit())
+            {
+                bool Owns() => Current() && ReferenceEquals(index, _rowViewIndex) && ReferenceEquals(index.Rows, _rows) && SharedSaleLayout;
+                foreach (var (old, next) in delta.Positions.Values)
+                {
+                    if (!Owns() || index.MountedPosition(old.Id) is not { IsVirtual: false, IsGroup: false } row ||
+                        row.Source != old || row.PreviewQtyText != row.QtyText || row.PreviewPriceText != row.DisplayPriceText ||
+                        row.PreviewPurchaseText != row.PurchaseText) return;
+                    var release = row.ShareCostPrice(null, Owns, next);
+                    if (!Owns()) { release(); return; }
+                    undo.Push(release);
+                }
+                foreach (var (old, next) in delta.Sections)
+                {
+                    if (!Owns() || index.FindSection(old.SystemId) is not { } section || section.Source != old) return;
+                    undo.Push(() => section.SetEditAmountPreview(false));
+                    section.SetEditAmountPreview(false, next.Amount);
+                }
+                if (!Owns()) return;
+                var hint = (SmrHintText.Text, SmrHintText.Visibility);
+                undo.Push(() =>
+                {
+                    if (!ReferenceEquals(delta.Basis, _estimate) || _cellMoneyPreviewActive) return;
+                    PublishEstimateMoney(delta.Basis, preserveEditor: true);
+                    (SmrHintText.Text, SmrHintText.Visibility) = hint;
+                });
+                PublishCellMoneyTotals(image, preserveEditor: true);
+                painted = Owns();
+            }
+            else if (mode == "materials" && _materialsData is { } materials && _materialsSalePreviews.Count == 0 &&
+                MaterialsGrid is { } grid && !HasGridEdit(grid))
+            {
+                var built = _materialsBuilt;
+                var order = _materialsOrderVersion;
+                var grouping = _materialsMode;
+                var grouped = ReferenceEquals(materials, _materialsKpPublished) ? _materialsKpCounts : null;
+                var ordered = ReferenceEquals(materials, _materialsOrderedPublished?.Data) ? _materialsOrderedPublished?.Counts : null;
+                var baseline = grouped?.Total ?? ordered?.Total;
+                bool Owns() => Current() && _materialsRevision == _serverRevision && !_materialsLoading && !_materialsBusy &&
+                    ReferenceEquals(materials, _materialsData) && ReferenceEquals(built, _materialsBuilt) && order == _materialsOrderVersion &&
+                    grouping == _materialsMode && ReferenceEquals(_scopedMaterialsCursor, _materialsFeedBasis) &&
+                    Same(_scopedMaterialsCursor) && Same(_materialsFeedObserved);
+                if (!Owns() || baseline is null) return;
+                if (delta.HasArticles)
+                {
+                    if (delta.Materials(materials, token) is not { } changed) return;
+                    undo.Push(() => { if (ReferenceEquals(materials, _materialsData)) MaterialsFillTiles(baseline.Value); });
+                    MaterialsFillTiles(baseline.Value, changed);
+                    painted = Owns();
+                    return;
+                }
+                var patch = await Task.Run(() =>
+                {
+                    if (delta.Materials(materials, token) is not { } updated) return null;
+                    var before = materials.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
+                    var after = updated.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
+                    var aggregate = ProjectMaterialsAggregate(materials, grouping, built, [new(before, after)], grouped, ordered, token);
+                    if (aggregate is null) return null;
+                    foreach (var row in built)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (!row.IsGroup && !row.IsSystemHeader && after.TryGetValue(row.PositionId, out var value) &&
+                            ReferenceEquals(row.Source, before[row.PositionId]))
+                            aggregate.Headers[row] = MaterialsPositionRow(value, row.Num);
+                    }
+                    return aggregate;
+                }, token);
+                if (patch is null || !Owns() || HasGridEdit(grid)) return;
+                foreach (var (row, next) in patch.Headers)
+                {
+                    if (!Owns()) return;
+                    undo.Push(() => row.LinkMoney(null));
+                    row.LinkMoney(next);
+                }
+                if (!Owns()) return;
+                undo.Push(() => { if (ReferenceEquals(materials, _materialsData)) MaterialsFillTiles(baseline.Value); });
+                MaterialsFillTiles(patch.Tiles);
+                painted = Owns();
+            }
+            else if (mode is "summary" or "totals")
+            {
+                var prior = SummaryCurrent() ? _summaryPublishedAmounts : null;
+                var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
+                var source = prior?.Data ?? opening?.Data ?? tab.ColdSummary;
+                var coldTotals = mode == "totals" && _costTotalsData is null && TotalsGrid is { ItemsSource: null } &&
+                    !_totalsLoading && _totalsFeedObserved is null && _totalsPublishedCursor is null;
+                var coldSummary = mode == "summary" && _costSummaryData is null && SummaryGrid.ItemsSource is null &&
+                    !_summaryLoading && _summaryFeedBasis is null && _summaryFeedObserved is null;
+                if (coldTotals && tab.ColdTotals is null || source is null && (coldSummary || mode == "totals" && TotalsCurrent()) && tab.SummaryAmounts is null)
+                {
+                    var rules = prior is not null ? _scopedSummaryTotalsRules : opening?.Rules ?? tab.ColdRules;
+                    var read = await SqlFeedSnapshot.RunOwnedSchema32Async(burst.Connection, burst.Nonce, (conn, tx, ct) =>
+                    {
+                        var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, burst.Cursor, null, null);
+                        if (checkpoint.HistoryLost || !Same(checkpoint.Cursor)) return null;
+                        var tags = rules;
+                        var capture = source is null && coldTotals ? new SqlServerCostTotals.DisplayMetadataCapture() : null;
+                        var baseline = source ?? SqlServerCostSummary.Summary(conn, image.ContractId, out _, out tags, ct,
+                            transaction: tx, rehearsalSchema: 32, totalsMetadata: capture, includeProcurementIdentity: true, openingSummary: true);
+                        if (tags is null || baseline.DocumentTotals != burst.Document.Totals) return null;
+                        var articles = capture?.Value is { } metadata ? SqlServerCostTotals.BuildTotalsFromMetadata(baseline, baseline.DocumentTotals, tags, metadata, ct) : coldTotals ? SqlServerCostTotals.BuildTotals(conn, image.ContractId, baseline,
+                            baseline.DocumentTotals, tags, ct, tx, prior) : null;
+                        return new { baseline, tags, articles };
+                    }, token);
+                    if (read is null || !Current()) return;
+                    tab.ColdSummary = source = read.baseline;
+                    tab.ColdRules = read.tags;
+                    tab.ColdTotals = read.articles;
+                }
+                if (tab.SummaryAmounts is null)
+                {
+                    if (source is null) return;
+                    var components = tab.Mode == "materials" ? _materialsData : null;
+                    var amounts = await Task.Run(() => delta.Summary(source, token, components) is { } projected
+                        ? (prior is null ? null : CostSummaryAmounts.TryUpdateSnapshot(prior, projected, token)) ??
+                            CostSummaryAmounts.PrepareSnapshot(projected, token) : null, token);
+                    if (amounts is null || !Current() || !(SummaryCurrent() && ReferenceEquals(source, _costSummaryData) ||
+                        TotalsCurrent() && ReferenceEquals(source, _totalsPublishedRead?.Opening?.Data) ||
+                        ReferenceEquals(source, tab.ColdSummary))) return;
+                    tab.SummaryAmounts = amounts;
+                }
+                var totals = tab.SummaryAmounts;
+                if (totals.Data.DocumentTotals != image.Totals) return;
+                if (coldSummary && _costSummaryData is null && !_summaryLoading)
+                {
+                    var options = CaptureSummaryProjectionOptions();
+                    var cache = CaptureSummaryPreparationCache() with { Amounts = totals };
+                    var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache), token);
+                    if (!Current() || _costSummaryData is not null || _summaryLoading ||
+                        !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
+                    if (source is null) return;
+                    var before = prior ?? await Task.Run(() => CostSummaryAmounts.PrepareSnapshot(source, token), token);
+                    if (!Current() || _costSummaryData is not null || _summaryLoading) return;
+                    undo.Push(() =>
+                    {
+                        if (_costSummaryData is not null) return;
+                        var a = before.Amounts;
+                        SummaryFillTiles(a.MaterialCost, a.MaterialSell, a.WorkCost, a.WorkSell, source, a, false,
+                            before.NoCost, source.Rows.Count, source.Rows.Count);
+                    });
+                    PaintSummaryTileValues(projection.Result, projection.Missing);
+                    painted = await BindOpeningRows(SummaryGrid, projection.Result.Rows, Current, undo);
+                    return;
+                }
+                if (coldTotals && tab.ColdTotals is { } originalTotals && TotalsView is { } coldView && _costTotalsData is null && !_totalsLoading)
+                {
+                    var projected = delta.TotalsView(originalTotals, totals);
+                    var (mc, ms) = projected.ArticleSubtotals();
+                    var rows = BuildTotalsRows(projected, mc, ms);
+                    painted = await BindOpeningRows(coldView.TotalsGrid, rows, Current, undo);
+                    if (painted && Current())
+                    {
+                        var (bc, bs) = originalTotals.ArticleSubtotals();
+                        undo.Push(() => RenderTotalsTiles(originalTotals, coldView, bc, bs, () => _costTotalsData is null));
+                        RenderTotalsTiles(projected, coldView, mc, ms, Current);
+                    }
+                    return;
+                }
+                if (mode == "totals" && TotalsCurrent() && _costTotalsData is { } original && TotalsView is { } view &&
+                    !HasGridEdit(view.TotalsGrid) && view.TotalsGrid.ItemsSource is IEnumerable<TotalsRow> bound)
+                {
+                    bool Owns() => Current() && TotalsCurrent() && ReferenceEquals(original, _costTotalsData) &&
+                        ReferenceEquals(bound, view.TotalsGrid.ItemsSource);
+                    var next = delta.TotalsView(original, totals);
+                    var (cost, sell) = next.ArticleSubtotals();
+                    var rows = BuildTotalsRows(next, cost, sell);
+                    if (!rows.Select(r => r.Key).SequenceEqual(bound.Select(r => r.Key))) return;
+                    foreach (var (row, figures) in bound.Zip(rows).ToArray())
+                    {
+                        if (!Owns()) return;
+                        undo.Push(() => row.ClearPendingFigures(figures));
+                        row.SetPendingFigures(figures);
+                    }
+                    if (!Owns()) return;
+                    var (oldCost, oldSell) = original.ArticleSubtotals();
+                    undo.Push(() => RenderTotalsTiles(original, view, oldCost, oldSell, () => ReferenceEquals(original, _costTotalsData)));
+                    painted = RenderTotalsTiles(next, view, cost, sell, Owns);
+                }
+                else if (mode == "summary" && SummaryCurrent() && _summaryAggregateBaseline is { } baselineView &&
+                    ReferenceEquals(baselineView.AmountSnapshot, prior) && _summaryMoneyDrafts.Count == 0 &&
+                    SummaryGrid.ItemsSource is IEnumerable<SummaryRow> shown && !HasGridEdit(SummaryGrid))
+                {
+                    var options = CaptureSummaryProjectionOptions();
+                    var cache = CaptureSummaryPreparationCache() with { Amounts = totals };
+                    var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache), token);
+                    bool Owns() => Current() && SummaryCurrent() && ReferenceEquals(baselineView, _summaryAggregateBaseline) &&
+                        ReferenceEquals(shown, SummaryGrid.ItemsSource);
+                    if (!Owns() || HasGridEdit(SummaryGrid) || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
+                    var labels = projection.Result.Rows.ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
+                    var touched = delta.Positions.Values.Select(p => (long)(p.Before.ParentPositionId ?? p.Before.Id)).ToHashSet();
+                    var targets = shown.Where(row => row.IsTotalRow || delta.HasArticles && row.Kind == "extra" || row.MemberIds.Any(touched.Contains)).ToArray();
+                    if (targets.Any(row => !labels.ContainsKey(SummaryRowSequence.Identity(row)))) return;
+                    foreach (var row in targets)
+                    {
+                        if (!Owns()) return;
+                        undo.Push(() => row.LinkMoney(null));
+                        row.LinkMoney(labels[SummaryRowSequence.Identity(row)]);
+                    }
+                    if (!Owns()) return;
+                    undo.Push(() => { if (ReferenceEquals(baselineView, _summaryAggregateBaseline)) PaintSummaryTileValues(baselineView, _summaryMissingIndex); });
+                    PaintSummaryTileValues(projection.Result, projection.Missing);
+                    painted = Owns();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(tab.Display, lease) && (!painted || !Current())) tab.RetireSharedPrice();
+        }
+    }
+}

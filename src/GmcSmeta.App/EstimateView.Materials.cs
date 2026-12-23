@@ -1693,9 +1693,9 @@ public partial class EstimateView
         }
     }
 
-    private void MaterialsFillTiles((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
+    private void MaterialsFillTiles((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts, CostMaterialsData? snapshot = null)
     {
-        var data = _materialsData!;
+        var data = snapshot ?? _materialsData!;
         var tAmount = data.TransportAmount;
         var tCost = data.TransportCost;
         var (rev, cost, cov) = GmcSmeta.Core.Domain.MaterialsTileTotals.IncludeTransport(counts, tAmount, tCost);

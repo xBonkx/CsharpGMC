@@ -270,7 +270,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             // Rounded display text must not change an authoritative amount.
             decimal? confirmed = Source.WorkPrice is decimal prior && prior != 0m
                 ? Source.Qty * prior : null;
-            var qty = PendingNumber("qty") ?? ((_dirtyText & DirtyText.Qty) != 0 ? _parsedQty.Get(_qty) : Source.Qty);
+            var qty = PendingNumber("qty") ?? ((_dirtyText & DirtyText.Qty) != 0 ? _parsedQty.Get(_qty) : Borrowed?.Sale?.Qty ?? Source.Qty);
             var work = PendingNumber("work_price") ?? ((_dirtyText & DirtyText.Work) != 0
                 ? (string.IsNullOrWhiteSpace(_work) ? 0m : _parsedWork.Get(_work))
                 : Source.WorkPrice);
@@ -366,14 +366,14 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     }
 
     private Dictionary<string, PendingCellDisplay>? _numericPreviews;
-    public string PreviewQtyText => PreviewNumber("qty", QtyText);
-    private sealed record BorrowedPrice(PendingCellDisplay.Edit Token, Func<bool> Current, EstimateRow? Sale);
+    public string PreviewQtyText => PreviewNumber("qty", Borrowed?.Sale is { } row && row.Qty != Source.Qty ? EstimateVisualPolicy.Quantity(row.Qty) : QtyText);
+    private sealed record BorrowedPrice(PendingCellDisplay.Edit? Token, Func<bool> Current, EstimateRow? Sale);
     private BorrowedPrice? _sharedPrice;
     private BorrowedPrice? Borrowed => _sharedPrice is {} p && p.Current() ? p : null;
-    public string PreviewPurchaseText => PreviewNumber("purchase_price", Borrowed is { Sale: null } p ? p.Token.Text : PurchaseText);
+    public string PreviewPurchaseText => PreviewNumber("purchase_price", Borrowed is { Sale: null, Token: { } purchase } ? purchase.Text : Borrowed?.Sale is { } r && r.PurchasePrice != Source.PurchasePrice ? EstimateVisualPolicy.Money(r.PurchasePrice) : PurchaseText);
 
     // Share the already formatted source token, not another pending edit (or a writable value).
-    internal Action ShareCostPrice(PendingCellDisplay.Edit token, Func<bool> current, EstimateRow? sale = null)
+    internal Action ShareCostPrice(PendingCellDisplay.Edit? token, Func<bool> current, EstimateRow? sale = null)
     {
         var display = _sharedPrice = new(token, current, sale);
         NotifySharedPrice(display);
@@ -387,7 +387,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     private void NotifySharedPrice(BorrowedPrice display)
     {
         if (display.Sale is null) OnPropertyChanged(nameof(PreviewPurchaseText));
-        else { NotifyPricePreview(); OnPropertyChanged(nameof(HasNoPrice)); }
+        else { NotifyNumericPreviews(); NotifyPricePreview(); OnPropertyChanged(nameof(HasNoPrice)); }
     }
     public string PreviewWorkText => PreviewNumber("work_price", WorkDisplayText);
     private string PreviewNumber(string field, string fallback) =>
@@ -422,8 +422,16 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         }
     }
     private PendingCellDisplay? _pricePreview;
-    public string PreviewPriceText => _pricePreview?.Text ??
-        (Borrowed is { Sale: not null } shared ? shared.Token.Text == EstimateVisualPolicy.Money(0m) ? "—" : shared.Token.Text : DisplayPriceText);
+    public string PreviewPriceText
+    {
+        get
+        {
+            if (_pricePreview?.Text is { } own) return own;
+            if (Borrowed is not { Sale: { } row } shared || row.Price == Source.Price) return DisplayPriceText;
+            var text = shared.Token?.Text ?? EstimateVisualPolicy.Money(row.Price);
+            return text == EstimateVisualPolicy.Money(0m) ? "—" : text;
+        }
+    }
     public string PreviewPriceStatus => IsGroup ? "" : _pricePreview?.Status ?? "";
 
     internal Action<PendingCellOutcome> BeginPricePreview(string text, decimal? number = null)

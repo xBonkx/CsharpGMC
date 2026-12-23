@@ -27,7 +27,7 @@ public static partial class SqlServerCostSummary
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport) return null;
         return directComponent is { } pair
             ? PreviewMaterialsComponentFamily(estimate, materials,
-                operations.Select(op => new MaterialsComponentInput(pair.Child, pair.Parent, op)), token)
+                operations.Select(op => new MaterialsComponentInput(pair.Child, pair.Parent, op)), token, share: share)
             : PreviewContractInputs(estimate, operations, token, materials, rootWriter, fifo: fifo, share: share);
     }
 
@@ -248,7 +248,8 @@ public static partial class SqlServerCostSummary
     // Every edit has its own admitted writer and exact native parent. The family is taken
     // from the two complete snapshots, not the visible rows or the edit selection.
     internal static ContractTotals? PreviewMaterialsComponentFamily(EstimateDocument estimate, CostMaterialsData materials,
-        IEnumerable<MaterialsComponentInput> inputs, CancellationToken token, SqlWritePreparedCommand? rootPrice = null)
+        IEnumerable<MaterialsComponentInput> inputs, CancellationToken token, SqlWritePreparedCommand? rootPrice = null,
+        Action<EstimateDocument>? share = null)
     {
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport || estimate.Locked ||
@@ -319,7 +320,9 @@ public static partial class SqlServerCostSummary
 
         if (!MatchesEstimateFamily(estimate, family, parents, token)) return null;
         var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, owners, token, saleEdit);
-        return saleEdit is not null ? projected?.Totals : projected?.Totals == estimate.Totals ? estimate.Totals : null;
+        if (projected is null || saleEdit is null && projected.Totals != estimate.Totals) return null;
+        share?.Invoke(projected);
+        return saleEdit is null ? estimate.Totals : projected.Totals;
     }
 
     private static bool MatchesEstimateFamily(EstimateDocument estimate, IReadOnlyDictionary<long, CostMaterialsPosition> family,

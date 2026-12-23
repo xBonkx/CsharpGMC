@@ -225,6 +225,11 @@ public partial class EstimateView
 
     private void PublishCellMoneyTotals(EstimateDocument result, bool preserveEditor = false)
     {
+        if (!preserveEditor && _acceptedCellTab is { Mode: "estimate" } tab)
+        {
+            var generation = _cellMoneyGeneration;
+            KeepAcceptedMoney(tab, result, () => generation == _cellMoneyGeneration && !_cellMoneyUnknown);
+        }
         PublishEstimateMoney(result, preserveEditor);
         SourceCheckChip.Visibility = Visibility.Collapsed;
         SmrHintText.Text = result.SmrMode == "percent"

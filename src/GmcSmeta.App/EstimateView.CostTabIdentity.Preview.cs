@@ -70,7 +70,7 @@ public partial class EstimateView
 
     public sealed partial class MaterialsRow
     {
-        public string PreviewQtyText => QuantityPreviews.TryGetValue(this, out var slot) ? slot.Text ?? QtyText : QtyText;
+        public string PreviewQtyText => (QuantityPreviews.TryGetValue(this, out var slot) ? slot.Text : null) ?? _linkedMoney?.QtyText ?? QtyText;
         public string PreviewIdentityName => IdentityNamePreviews.TryGetValue(this, out var slot) ? slot.Text ?? Name : Name;
         public string PreviewIdentityUnit => IdentityUnitPreviews.TryGetValue(this, out var slot) ? slot.Text ?? Unit : Unit;
 
@@ -83,7 +83,7 @@ public partial class EstimateView
 
     public sealed partial record SummaryRow
     {
-        public string PreviewQtyText => QuantityPreviews.TryGetValue(this, out var slot) ? slot.Text ?? QtyText : QtyText;
+        public string PreviewQtyText => (QuantityPreviews.TryGetValue(this, out var slot) ? slot.Text : null) ?? VisibleBurst?.QtyText ?? QtyText;
         public string PreviewIdentityName => IdentityNamePreviews.TryGetValue(this, out var slot) ? slot.Text ?? Name : Name;
         public string PreviewIdentityUnit => IdentityUnitPreviews.TryGetValue(this, out var slot) ? slot.Text ?? Unit : Unit;
 

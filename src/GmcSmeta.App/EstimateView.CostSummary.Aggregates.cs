@@ -347,6 +347,9 @@ public partial class EstimateView
             if (projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
                 SqlServerCostSummary.LiteralRootPrice(writer) is { Target.Field: "price" } price && price.Target.Id == id)
                 drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id))?.Result;
+            var tab = _acceptedCellTab;
+            EstimateDocument? image = null;
+            void Capture(EstimateDocument result) { image = result; ready?.Capture(result); }
             var held = options.Mode == "kp" && options.CollapsedSystems.Count != 0
                 ? _scopedCellBurst?.Accepted.Select(c => c.Id).ToHashSet() : null;
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
@@ -365,7 +368,7 @@ public partial class EstimateView
                 if (next is null) return default;
                 var contract = projectContract ? SqlServerCostSummary.PreviewContract(estimate!, data,
                     drafts.Select(d => d.Inputs!), token, writer, fifo: series,
-                    share: ready is null ? null : ready.Capture) : null;
+                    share: Capture) : null;
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
                 var projected = PrepareSummaryProjection(next, options, token, cache);
@@ -381,6 +384,11 @@ public partial class EstimateView
             }, token);
             if (!request.IsCurrent) return;
             ready?.Complete(computed.Contract is not null && SameContractBasis() && ReferenceEquals(data, _costSummaryData));
+            if (tab is { Mode: "summary" } && SameContractBasis() && computed.View is { } viewForTabs &&
+                tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
+                    drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes))))
+                KeepAcceptedMoney(tab, image, () => version == _summaryDraftGeneration && SameContractBasis() &&
+                    ReferenceEquals(data, _costSummaryData), viewForTabs.Result.AmountSnapshot);
             Apply(afterIdle: false);
             void Apply(bool afterIdle)
             {

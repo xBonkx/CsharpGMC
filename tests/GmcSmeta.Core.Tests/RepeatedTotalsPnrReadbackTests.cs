@@ -40,6 +40,8 @@ public sealed class RepeatedTotalsPnrReadbackTests
             var expected=f.Full(after).Document;
             var got=Assert.IsType<EstimateDocument>(a.Before.ProjectPercentHeader(doc,changes.Take(i+1)));
             Assert.Equal(expected,got.Totals); Assert.Equal(EstimateReader.Statistics(expected),got.Statistics);
+            var linked = Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,a.Before,changes.Take(i+1),got));
+            Assert.Same(got,linked.Document);
             Assert.Equal(Money.FromDouble((double)after[(int)pct].Value!),got.SmrPercent);
             Assert.Same(doc.Rows,got.Rows); Assert.Same(doc.PositionsInOrder,got.PositionsInOrder);
         }

@@ -139,13 +139,22 @@ public partial class EstimateView
         }
         private sealed record PreviewField(PendingCellDisplay Display, string? Markup, bool? Marked, Lazy<SummaryRow?>? Money);
         private PriceSlots? Prices => SalePreviews.TryGetValue(this, out var fields) ? fields : null;
+        private static readonly ConditionalWeakTable<SummaryRow, SummaryRow> LinkedMoney = new();
+        private SummaryRow? VisibleBurst => Prices?.Burst ?? (LinkedMoney.TryGetValue(this, out var next) ? next : null);
+        internal void LinkMoney(SummaryRow? next)
+        {
+            LinkedMoney.Remove(this);
+            if (next is not null) LinkedMoney.Add(this, next);
+            NotifyIdentityPreview(nameof(PreviewQtyText));
+            NotifyBurstColumns();
+        }
         internal PendingCellDisplay.Edit? DisplayedPrice(bool sale) => Prices?.GetValueOrDefault(sale ? "m_uprice" : "m_ucost")?.Display.Current;
         private string PreviewText(string field, string fallback) => Prices?.GetValueOrDefault(field)?.Display.Text ?? fallback;
         internal decimal? MarkupUnitCost { get; init; }
-        public string PreviewMarkupText => Prices?.Burst?.MarkupText ??
+        public string PreviewMarkupText => VisibleBurst?.MarkupText ??
             Prices?.Values.FirstOrDefault(k => k.Markup is not null)?.Markup ?? MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
-        public SummaryMoneySource ShownMoney => new(Prices?.Burst is { } joint ? joint :
+        public SummaryMoneySource ShownMoney => new(VisibleBurst is { } joint ? joint :
             SummaryAggregateLabels.TryGetValue(this, out var group) ? group :
             QuantityPreviews.TryGetValue(this, out var qty) && qty.Current is { } edit &&
             SummaryQuantityMoney.TryGetValue(edit, out var amounts) ? amounts.Value ?? this :
@@ -157,18 +166,23 @@ public partial class EstimateView
         {
             if (Prices is not { } fields) return;
             fields.Burst = exact;
+            NotifyBurstColumns();
+        }
+
+        private void NotifyBurstColumns()
+        {
             foreach (var column in new[] { "m_ucost", "m_uprice", "w_ucost", "w_usell" }) NotifySalePricePreview(column);
             NotifyMoneyPreview();
         }
 
-        public bool PreviewCostMark => Prices?.Burst?.CostMark ?? PreviewUnitMark("m_ucost", CostMark);
-        public bool PreviewPriceMark => Prices?.Burst?.PriceMark ?? PreviewUnitMark("m_uprice", PriceMark);
-        public bool PreviewWorkCostMark => Prices?.Burst?.WorkCostMark ?? PreviewUnitMark("w_ucost", WorkCostMark);
-        public bool PreviewWorkSellMark => Prices?.Burst?.WorkSellMark ?? PreviewUnitMark("w_usell", WorkSellMark);
-        public string PreviewCostText => Prices?.Burst?.CostUnitText ?? PreviewText("m_ucost", CostUnitText);
-        public string PreviewWorkCostText => Prices?.Burst?.WorkCostText ?? PreviewText("w_ucost", WorkCostText);
-        public string PreviewWorkSellText => Prices?.Burst?.WorkSellText ?? PreviewText("w_usell", WorkSellText);
-        public string PreviewSalePriceText => Prices?.Burst?.PriceUnitText ?? PreviewText("m_uprice", PriceUnitText);
+        public bool PreviewCostMark => VisibleBurst?.CostMark ?? PreviewUnitMark("m_ucost", CostMark);
+        public bool PreviewPriceMark => VisibleBurst?.PriceMark ?? PreviewUnitMark("m_uprice", PriceMark);
+        public bool PreviewWorkCostMark => VisibleBurst?.WorkCostMark ?? PreviewUnitMark("w_ucost", WorkCostMark);
+        public bool PreviewWorkSellMark => VisibleBurst?.WorkSellMark ?? PreviewUnitMark("w_usell", WorkSellMark);
+        public string PreviewCostText => VisibleBurst?.CostUnitText ?? PreviewText("m_ucost", CostUnitText);
+        public string PreviewWorkCostText => VisibleBurst?.WorkCostText ?? PreviewText("w_ucost", WorkCostText);
+        public string PreviewWorkSellText => VisibleBurst?.WorkSellText ?? PreviewText("w_usell", WorkSellText);
+        public string PreviewSalePriceText => VisibleBurst?.PriceUnitText ?? PreviewText("m_uprice", PriceUnitText);
 
         internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null, bool? marked = null,
             Lazy<SummaryRow?>? money = null)

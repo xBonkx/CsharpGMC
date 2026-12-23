@@ -722,7 +722,22 @@ public partial class EstimateView : UserControl
         internal bool Navigated { get; set; }
         internal string? PreviousMode { get; init; }
         internal Action? SharedPrice;
-        internal void RetireSharedPrice() => Interlocked.Exchange(ref SharedPrice, null)?.Invoke();
+        internal EstimateDocument? Image;
+        internal CostSummaryAmounts.Snapshot? SummaryAmounts;
+        internal CostMaterialsData? ColdMaterials;
+        internal CostSummaryData? ColdSummary;
+        internal TagRules? ColdRules;
+        internal CostTotalsData? ColdTotals;
+        internal Func<bool>? ImageCurrent;
+        internal Task<AcceptedMoneyImage?>? Delta;
+        internal CancellationTokenSource? Display;
+        internal void RetireSharedPrice()
+        {
+            var display = Interlocked.Exchange(ref Display, null);
+            display?.Cancel();
+            display?.Dispose();
+            Interlocked.Exchange(ref SharedPrice, null)?.Invoke();
+        }
     }
     private AcceptedCellTab? _acceptedCellTab;
     private bool RetainingAcceptedCellTab { get; set; }
@@ -893,6 +908,8 @@ public partial class EstimateView : UserControl
         if (mode != _visibleEstimateMode)
         {
             _acceptedCellTab?.RetireSharedPrice();
+            if (accepted?.Mode == "materials" && _visibleEstimateMode == "materials" && _materialsAggregateQueued)
+                RefreshMaterialsAggregate();
             if (mode == "estimate" && accepted is not null) ShareCostPriceWithEstimate(accepted);
         }
         CancelInactiveCostReads(mode);
@@ -924,10 +941,11 @@ public partial class EstimateView : UserControl
         if (accepted is not null)
         {
             // Keep the accepted source and cached pages intact while their SQL baseline is owned.
-            // A cold pane opens its real shell now; SetDocument loads whichever pane is then visible.
+            // The retained display has no writer originals. SetDocument performs the guarded readback.
             if (mode == "summary") EnsureSummaryView(SummaryPanel, this);
             if (mode == "materials") EnsureMaterialsView();
             if (mode == "totals") EnsureTotalsView();
+            ShowAcceptedMoney(accepted);
             return;
         }
         if (_visibleEstimateMode == "summary" && _estimate is not null) _ = LoadCostSummaryAsync();

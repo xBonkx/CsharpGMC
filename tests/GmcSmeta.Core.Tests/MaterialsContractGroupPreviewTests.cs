@@ -41,7 +41,15 @@ public sealed class MaterialsContractGroupPreviewTests
         SqlWriteChange Change(long id, string field, double expected, double desired) =>
             new(new(SqlWriteEntity.Position, id, field), SqlWriteValue.From(expected), SqlWriteValue.From(desired));
         IReadOnlyList<SqlWriteChange> group = [Change(1, "price", 1.005, 2.055), Change(2, "price", 1.005, 2.055)];
-        var total = SqlServerCostSummary.PreviewMaterialsContract(estimate, materials, [group], default);
+        EstimateDocument? shared = null;
+        var total = SqlServerCostSummary.PreviewMaterialsContract(estimate, materials, [group], default,share: d => shared=d);
+        Assert.NotNull(shared);
+        var delta = Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(estimate,shared,[group],default));
+        var projected = Assert.IsType<CostMaterialsData>(delta.Materials(materials,default));
+        Assert.Equal(2.055m,projected.Positions[0].Price);
+        Assert.Equal(2.055m,projected.Positions[1].Price);
+        Assert.Same(positions[2],projected.Positions[2]);
+        Assert.Null(delta.Materials(materials with {Positions=[positions[0]]},default));
         var canonical = Total([first with { Price = 2.055m }, second with { Price = 2.055m }, unselected]);
         Assert.Equal(canonical, total); // includes percent/position SMR, discounts, VAT and unselected rows
         var totalsTab = SqlServerCostTotals.ProjectTotals(new(0,0,0,0,0,0,canonical.Materials,canonical.Smr),
