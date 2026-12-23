@@ -200,7 +200,7 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.False(smr.command.MatchesIndependentArticle(smr.receipt, Capture(after, mode: "percent")));
         var percent = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, Capture(before, mode: "percent"), Guid.NewGuid(), owner,
             new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.SmrPercent] = 20 });
-        Assert.False(percent.IsIndependentArticle("smr_percent"));
+        Assert.True(percent.IsIndependentArticle("smr_percent"));
     }
 
     [Theory]

@@ -37,7 +37,8 @@ internal static class SqlTotalsArticlePolicy
     internal static bool IsOwnReadbackArticle(SqlTotalsArticle a, int receiptCount = 1) => a is
         SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
         SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount ||
-        a == SqlTotalsArticle.SmrAmount && receiptCount == 1;
+        a == SqlTotalsArticle.SmrAmount && receiptCount == 1 ||
+        a == SqlTotalsArticle.SmrPercent && receiptCount == 1;
 
     internal static string? RequiredMode(SqlTotalsArticle article) => article switch
     {
@@ -574,7 +575,8 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         SqlTotalsArticlePolicy.TryFind(field, out var article) && change.Target == original.Target(article) &&
         (article is SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
             SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount ||
-         article == SqlTotalsArticle.SmrAmount && original.SmrMode.Value is "sum");
+         article == SqlTotalsArticle.SmrAmount && original.SmrMode.Value is "sum" ||
+         article == SqlTotalsArticle.SmrPercent && original.SmrMode.Value is "percent");
 
     internal bool MatchesIndependentArticle(SqlWriteReceipt receipt, SqlTotalsArticleOriginal observed) =>
         receipt.OperationId == Intent.OperationId && receipt.ClientSessionId == Intent.ClientSessionId &&
@@ -584,6 +586,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
         (!SqlTotalsArticlePolicy.IsClient(article) || observed.Locked.Value is false) &&
         (article != SqlTotalsArticle.SmrAmount || observed.SmrMode.Value is "sum") &&
+        (article != SqlTotalsArticle.SmrPercent || observed.SmrMode.Value is "percent") &&
         change.Target == observed.Target(article) && change.After.Equals(observed.Value(article));
 
     private SqlTotalsArticleCommand(SqlTotalsArticleOriginal original, SqlWriteIntent intent, string? fixtureNonce = null,

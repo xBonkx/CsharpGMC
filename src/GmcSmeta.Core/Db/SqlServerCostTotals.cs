@@ -135,7 +135,8 @@ public static class SqlServerCostTotals
 
         private bool Supports(SqlTotalsArticle article) => SqlTotalsArticlePolicy.IsOwnReadbackArticle(article) &&
             (!SqlTotalsArticlePolicy.IsClient(article) || Document is not null) &&
-            (article != SqlTotalsArticle.SmrAmount || Data.SmrEditable && Before.SmrMode.Value is "sum");
+            (article != SqlTotalsArticle.SmrAmount || Data.SmrEditable && Before.SmrMode.Value is "sum") &&
+            (article != SqlTotalsArticle.SmrPercent || Before.SmrMode.Value is "percent");
 
         internal bool CanProbe(string nonce, int contract, SqlWriteFeedCursor? published, SqlWriteFeedCursor? observed) =>
             nonce == Command.FixtureNonce && contract == Before.ContractId && ReferenceEquals(Published, published) &&
@@ -273,8 +274,10 @@ public static class SqlServerCostTotals
             var transportChanged = fields.Contains(SqlTotalsArticle.TransportAmount);
             var pnrChanged = fields.Contains(SqlTotalsArticle.PnrAmount);
             var smrChanged = fields.Contains(SqlTotalsArticle.SmrAmount);
-            if (!transportChanged && !pnrChanged && !smrChanged) return projected;
+            var percentChanged = fields.Contains(SqlTotalsArticle.SmrPercent);
+            if (!transportChanged && !pnrChanged && !smrChanged && !percentChanged) return projected;
             if (smrChanged && fresh.Value(SqlTotalsArticle.SmrAmount).Value is not (null or double) ||
+                percentChanged && fresh.Value(SqlTotalsArticle.SmrPercent).Value is not (null or double) ||
                 transportChanged && fresh.Value(SqlTotalsArticle.TransportAmount).Value is not (null or double) ||
                 pnrChanged && fresh.Value(SqlTotalsArticle.PnrAmount).Value is not (null or double)) return null;
 
@@ -294,13 +297,17 @@ public static class SqlServerCostTotals
                 return null;
             if (smrChanged && (Before.Value(SqlTotalsArticle.SmrAmount).Value is not (null or double) ||
                 basis.Smr != NativeBefore(SqlTotalsArticle.SmrAmount) || !smr.SellEditable)) return null;
-            var clientBasis = smrChanged ? basis with { Smr = Native(SqlTotalsArticle.SmrAmount) ?? 0m } : basis;
+            if (percentChanged && (Before.SmrMode.Value is not "percent" ||
+                Before.Value(SqlTotalsArticle.SmrPercent).Value is not (null or double) ||
+                basis.Smr != Money.Round2(basis.Materials * NativeBefore(SqlTotalsArticle.SmrPercent) / 100m))) return null;
+            var clientBasis = smrChanged ? basis with { Smr = Native(SqlTotalsArticle.SmrAmount) ?? 0m } :
+                percentChanged ? basis with { Smr = Money.Round2(basis.Materials * (Native(SqlTotalsArticle.SmrPercent) ?? 0m) / 100m) } : basis;
             document = GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
                 transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
                 pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);
             // Both native inputs must enter the SAME calculation. Never accumulate
             // VAT/discount from a partial client postimage between two receipts.
-            var lines = smrChanged ? projected.WithClientLine("smr", document.Smr) :
+            var lines = smrChanged || percentChanged ? projected.WithClientLine("smr", document.Smr) :
                 transportChanged ? projected.WithClientLine("trans", document.Transport,
                 pnrChanged ? ("pnr", document.Pnr) : null) : projected.WithClientLine("pnr", document.Pnr);
             return lines with { Vat = DisplayVat(document, Data.VatTop), Total = document.Total };
