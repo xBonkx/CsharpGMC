@@ -76,6 +76,9 @@ public partial class EstimateView
         index.MountedPosition((int)id)?.Source is { } row && index.FindSection(row.SystemId)?.Source is { } section
             ? new(basis, row, section) : null;
 
+    private (long Estimate,int Source) CostToEstimateVisit(string source) =>
+        (_scopedEstimateVisit,source=="materials" ? _materialsFeedVisit : _summaryFeedVisit);
+
     // Reuse the accepted cost token; a sale additionally needs its exact line, section and contract. No SQL or writer.
     private void ShareCostPriceWithEstimate(AcceptedCellTab tab)
     {
@@ -105,6 +108,7 @@ public partial class EstimateView
         var value = Money.FromDouble(desired);
         PendingCellDisplay.Edit token;
         Func<bool> sourceCurrent;
+        Func<EstimateRow,bool> samePeer;
         SqlWriteFeedCursor? sourceCursor;
         Task<SharedSaleFrame?>? calculation = null;
         decimal? summaryAmount = null;
@@ -115,6 +119,9 @@ public partial class EstimateView
         {
             if (sale && ((calculation = material.EstimateSale) is null || before.Qty != target.Source.Qty ||
                 before.SystemId != target.Source.SystemId || (section = index.FindSection(target.Source.SystemId)) is null)) return;
+            samePeer = row => _materialsById.TryGetValue(row.Id,out var cost) &&
+                cost is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} &&
+                cost.SystemId==row.SystemId && cost.Qty==row.Qty && cost.Price==row.Price && cost.Name==row.Name && cost.Unit==row.Unit;
             token = material.Token;
             sourceCursor = _scopedMaterialsCursor;
             sourceCurrent = () => !material.Uncertain && (!sale || ReferenceEquals(calculation, material.EstimateSale)) && ReferenceEquals(material.Snapshot, _materialsData) &&
@@ -135,6 +142,17 @@ public partial class EstimateView
             token = shown;
             sourceCursor = _scopedSummaryCursor;
             var data = _costSummaryData;
+            var numbers = _scopedSummaryNumbers;
+            var suppliers = _scopedSummarySuppliers;
+            samePeer = row => _summaryMode=="kp" && ReferenceEquals(numbers,_scopedSummaryNumbers) &&
+                ReferenceEquals(suppliers,_scopedSummarySuppliers) && ReferenceEquals(_scopedSummaryOwner,burst.Cursor) &&
+                suppliers?.GetValueOrDefault(row.Id) is {} peer && VacantSummarySupplier(peer) && !EstimateStatistics.IsWorkName(row.Name) &&
+                peer.SystemId==row.SystemId && peer.ObjectId==_objectId && peer.PositionName==row.Name && peer.Unit==row.Unit &&
+                SameNumber(row.Id,"price") && SameNumber(row.Id,"qty");
+            bool SameNumber(int peer,string field) =>
+                numbers?.Numbers.GetValueOrDefault((peer,field)) is {} cost && cells.Numbers.GetValueOrDefault((peer,field)) is {} kp &&
+                cost.Identity.ProtocolEpoch==burst.Cursor.ProtocolEpoch && SqlPlainPositionRead.SameIdentity(cost.Identity,kp.Identity) &&
+                cost.FormulaEvidence.Value is null && cost.Value.Equals(kp.Value);
             sourceCurrent = () => ReferenceEquals(sourceCursor, _scopedSummaryCursor) && SameFloor(_summaryFeedObserved) &&
                 ReferenceEquals(data, _costSummaryData) && (!sale || ReferenceEquals(calculation, draft.EstimateSale)) &&
                 ReferenceEquals(token, s.DisplayedPrice(sale)) &&
@@ -189,14 +207,14 @@ public partial class EstimateView
                 tab.SharedPrice = release;
                 section.SetEditAmountPreview(false, frame.SectionAfter.Amount);
                 if (Current() && ReferenceEquals(tab.SharedPrice, release)) PublishCellMoneyTotals(frame.Header, preserveEditor: true);
-                if (tab.Mode=="materials" && burst.Document.RoundRows==true && tab.Image is {} full &&
+                if (burst.Document.RoundRows==true && tab.Image is {} full &&
                     full.Rows.Count==frame.Basis.Rows.Count && full.Totals==frame.Header.Totals && full.Statistics==frame.Header.Statistics &&
                     full.Rows[frame.Before.SortKey]==frame.After && full.Rows[frame.SectionBefore.SortKey]==frame.SectionAfter)
                 {
-                    bool Basis() => SourceBasis() && SharedSaleLayout && tab.EstimateArrival==(_scopedEstimateVisit,_materialsFeedVisit) &&
+                    bool Basis() => SourceBasis() && SharedSaleLayout && tab.EstimateArrival==CostToEstimateVisit(tab.Mode) &&
                         ReferenceEquals(tab.Image,full) && tab.ImageCurrent?.Invoke()==true && ReferenceEquals(target.Source,frame.Before);
                     tab.InputPrefix=new WarmEstimateSale(item,target,value,full,Basis,()=>Current() && ReferenceEquals(tab.SharedPrice,release) &&
-                        target.PreviewPriceText==token.Text && target.DisplayAmount==frame.After.Amount);
+                        target.PreviewPriceText==token.Text && target.DisplayAmount==frame.After.Amount,samePeer);
                 }
             }
             else tab.SharedPrice = release;

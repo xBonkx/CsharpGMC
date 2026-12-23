@@ -76,6 +76,41 @@ internal sealed class ScopedEnterHarness : IDisposable
             new(unknown?SqlWriteExecutionState.Unconfirmed:SqlWriteExecutionState.Rejected,errorType:"HeldTest"));
     }
 
+    internal void FinishCrossTab(int expected,bool unknown,bool rejectMiddle)
+    {
+        void Check(bool ok,string detail) { if(!ok) throw new InvalidOperationException(detail); }
+        var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)Get("_scopedUndo")!;
+        if(unknown)
+        {
+            RejectNext(unknown:!rejectMiddle); Wait(()=>Get("_scopedWritePending") is false,"cross-tab failure collected");
+            Check(Submitted.Length==expected && Get("_serverConflict") is true && history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(Submitted.Take(expected-1).Select(c=>c.Intent.OperationId)),
+                "Rejected/unknown step gained Undo, was retried, or dispatched its tail");
+        }
+        else
+        {
+            AckNext();
+            // Observe the actual collector before the queued background reload begins.
+            var watch=System.Diagnostics.Stopwatch.StartNew(); var frame=new DispatcherFrame();
+            void Poll()
+            {
+                if(Get("_scopedWritePending") is false || watch.Elapsed>TimeSpan.FromSeconds(5)) frame.Continue=false;
+                else Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
+            }
+            Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll); Dispatcher.PushFrame(frame);
+            Check(Get("_saveAwaitingReadback") is true && Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==expected &&
+                history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(Submitted.Select(c=>c.Intent.OperationId)),
+                "Exact native receipts, own Undo stack and mandatory reconciliation must all remain in FIFO order");
+            var step=history[^1]; var number=(SqlPurchasePriceKeyCommand)step.Command.Adapter;
+            Check(number.CreateInverse(Session,step.Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
+                step.Result.Receipt!.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
+                "Own Undo must restore precisely the tail cell native preimage");
+            bool refused=false;
+            try { number.CreateInverse(Guid.NewGuid(),step.Result,Guid.NewGuid()); }
+            catch(InvalidOperationException) { refused=true; }
+            Check(refused,"Foreign session acquired local Undo");
+        }
+    }
+
     // Call directly after the last AckNext, before pumping at Background priority.
     // The real collector publishes the ACK. Stop immediately afterwards, before its
     // scheduled Background refresh, then hold the exact same reader generation as Reload.

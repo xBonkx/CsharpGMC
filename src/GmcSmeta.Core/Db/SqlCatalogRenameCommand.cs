@@ -20,17 +20,28 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
 
     private static bool Reversible(Row row) => row.Id>0 && row.Uses is >=0 and <=MaxLinks && row.Links.Length==64 &&
         row.Name.Length is >0 and <=2000 && !string.IsNullOrWhiteSpace(row.Name) && row.Name.Trim(' ')==row.Name.Trim() &&
-        row.Unit.Length<=32 && row.Unit==row.Unit.Trim() && row.Key.Length<=600 && row.Key==Catalog.Key(row.Name,row.Unit);
+        row.Unit.Length<=32 && (row.Unit.Length==0 || !string.IsNullOrWhiteSpace(row.Unit)) &&
+        row.Unit.Trim(' ')==row.Unit.Trim() && row.Key.Length<=600 && row.Key==Catalog.Key(row.Name,row.Unit);
 
-    private static string EditedName(string original,string entered)
+    private static string EditedText(string original,string entered)
     {
         var value=entered.Trim();
         // An unchanged modal field is not a request to clean legacy padding.
         return value==original.Trim(' ') ? original : value;
     }
 
+    private static (string Name,string Unit) EditedFields(Row item,string name,string unit) =>
+        (EditedText(item.Name,name),EditedText(item.Unit,unit));
+
+    // The modal returns trimmed strings even when neither text box was edited.
+    internal static SqlCatalogRenameCommand? FromEditor(Basis basis,string name,string unit,Guid operation,Guid session)
+    {
+        var native=EditedFields(basis.Item,name,unit);
+        return native==(basis.Item.Name,basis.Item.Unit) ? null : new(basis,native,operation,session);
+    }
+
     internal SqlCatalogRenameCommand(Basis basis, string name, string unit, Guid operation, Guid session)
-        : this(basis,(EditedName(basis.Item.Name,name),unit.Trim()),operation,session) { }
+        : this(basis,EditedFields(basis.Item,name,unit),operation,session) { }
 
     private SqlCatalogRenameCommand(Basis basis,(string Name,string Unit) native,Guid operation,Guid session)
     {

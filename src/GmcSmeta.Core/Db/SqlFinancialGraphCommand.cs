@@ -307,13 +307,17 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
         var expected=SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
+        // The worker verifies this whole graph after taking the owner's membership scope,
+        // and verifies the whole postimage after its journal write. With no stage there is
+        // nothing to sync: RefreshLinkedPrices would return an empty @stages result only.
+        var probeStages = refresh && (o.SummaryLink is not null || !SqlSummaryPriceExchange.OnlyOrdinaryOwner(o));
         return new(o,expected,operation,session,(conn,tx,money)=>
         {
             SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,o.Identity.ContractId,o.Identity.ObjectId,field,direct,o.Graph,expected,
                 nullActPriceIsZero, summaryMainSaleClear:summaryMainSaleClear);
             // The stage refresh is defined for full KP only; MAIN updates
             // selected positions and their own unsigned act lines.
-            if(refresh) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linkedIds,money,scopedIds:true);
+            if(probeStages) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linkedIds,money,scopedIds:true);
         },externalGuard:summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan) :
                 materialsPlan is null ? null : (conn,tx) => RequireMaterialsPlannedPurchaseFact(conn,tx,materialsPlan),
             extraDependencies:summaryPlan is not null ? SummaryPlanClearDependencies(summaryPlan,

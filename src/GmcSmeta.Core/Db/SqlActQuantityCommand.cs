@@ -305,24 +305,37 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         IReadOnlyDictionary<long,Original> fresh,Original? freshGraph=null)
     {
         var formula=original.FullFormulaScope;
-        static bool PrivateFormulaScope(Original g) => g is { FullFormulaScope:true,OtherLines.Length:0,FixedExtras.Count:0,
-            LinkedExtraEvidence:null,PositionalSmr:null,HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,
-            AllowChildStage:false, Header.Identity: {SmrMode:"sum",BaseContractId:null,SpecialForm:null,ExplicitGroup:null,
-                GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0} };
+        var positional=formula && original.Header.Identity.SmrMode=="pos";
+        bool PrivateFormulaScope(Original g) => g is { FullFormulaScope:true,OtherLines.Length:0,FixedExtras.Count:0,
+            LinkedExtraEvidence:null,HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,
+            AllowChildStage:false, Header.Identity: {SmrMode:"sum" or "pos",BaseContractId:null,SpecialForm:null,ExplicitGroup:null,
+                GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0} } &&
+            (positional ? g.PositionalSmr?.Value is double : g.PositionalSmr is null);
         if(formula && (freshGraph is null || !PrivateFormulaScope(original) || !PrivateFormulaScope(freshGraph) ||
             freshGraph.Rows.Length!=original.Rows.Length || freshGraph.Header.ActId!=actId ||
             !freshGraph.Header.Identity.SameNative(original.Header.Identity))) return false;
         var perRow=formula ? 2 : 1;
+        var rowTargets=receipt.Changes.Count-(positional ? 1 : 0);
         if(RequiresTerminalGraph || original.Header.Identity is not {Signed:false,Form:"",DocumentKind:"main"} ||
             original.Rows.Length is <1 or >MaxSelectionRows || original.Header.ActId!=actId || contractId!=original.Header.Identity.ContractId ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
-            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count<perRow*original.Rows.Length ||
-            receipt.Changes.Count>(perRow+2)*original.Rows.Length)
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || rowTargets<perRow*original.Rows.Length ||
+            rowTargets>(perRow+2)*original.Rows.Length)
             return false;
         // Only index additional targets when present. An inverse may restore a rate
         // whose preimage is NULL: classify targets by the receipt, not just the old row.
         var after=receipt.Changes.Count==original.Rows.Length ? null : receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
         var witnessed=0;
+        if(positional)
+        {
+            // ReadRows already proved the stored SMR from the complete same-Snapshot
+            // quantities and historical work rates. Bind that native FLOAT to this receipt.
+            var i=SqlWriteReceipt.FindTarget(Intent,original.SmrTarget);
+            if(i<0 || receipt.Changes[i].Target!=original.SmrTarget ||
+                !receipt.Changes[i].Before.Equals(original.PositionalSmr) ||
+                !receipt.Changes[i].After.Equals(freshGraph!.PositionalSmr)) return false;
+            witnessed++;
+        }
         bool WitnessHistory(SqlWriteTarget target,double? previous,double? current)
         {
             if(after is null || !after.TryGetValue(target,out var rate)) return !previous.HasValue;
@@ -384,7 +397,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 rates.WorkPrice?.MatchesNative((object?)row.HistoricalWorkPrice ?? row.WorkPrice.Value)!=true)
                 return false;
         }
-        if(witnessed!=receipt.Changes.Count || formula && !hasFormula) return false;
+        if(witnessed!=receipt.Changes.Count || formula && (positional ? hasFormula : !hasFormula)) return false;
         if(linkedExpressions is not null)
         {
             // CreateGraphCore checked both graphs for cycles (also for the own inverse).

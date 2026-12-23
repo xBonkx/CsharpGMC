@@ -97,7 +97,7 @@ public partial class EstimateView
             _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages && sourceOwner.ObjectId==_doc.ObjectId &&
             _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
             return (root,copy)=>SqlRootPositionInsertCommand.FirstFormulaOriginal.Capture(nonce,sourceOwner,root.Id,root.Source.SystemId,copy,
-                cells.Numbers,familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source,liveSections?.GetValueOrDefault(root.Source.SystemId)?.ParentSystemId);
+                cells.Numbers,familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source,liveSections?.GetValueOrDefault(root.Source.SystemId));
         return null;
     }
 

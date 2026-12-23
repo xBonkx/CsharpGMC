@@ -250,32 +250,8 @@ internal sealed partial class SqlExcelAppendCommand
             new { m.Source.Ordinal,m.Source.SourceRow,m.Existing.Id,m.Existing.SystemId })));
     }
 
-    // Minted only by the native owner SELECT in this exact owned comparison.
-    // The returned command stores the detached identity/digest, never this transaction.
-    internal sealed class ComparisonOwner
-    {
-        private readonly SqlTransaction transaction;
-        private readonly string fixture;
-        internal SqlSectionIdentity Identity { get; }
-        private ComparisonOwner(SqlTransaction transaction,string fixture,SqlSectionIdentity identity) =>
-            (this.transaction,this.fixture,Identity)=(transaction,fixture,identity);
-
-        internal static ComparisonOwner Read(SqlConnection conn,SqlTransaction tx,string nonce,long id,CancellationToken ct)
-        {
-            SqlFeedSnapshot.RequireSnapshot(conn,tx);
-            return new(tx,nonce,SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,id,ct));
-        }
-
-        internal SqlSectionIdentity Require(SqlConnection conn,SqlTransaction tx,string? nonce,long id)
-        {
-            SqlFeedSnapshot.RequireSnapshot(conn,tx); // also verifies that tx still belongs to conn
-            if (!ReferenceEquals(transaction,tx) || fixture!=nonce || Identity.ContractId!=id) throw Stale();
-            return Identity;
-        }
-    }
-
     internal static SqlExcelAppendCommand? SpecificationPreview(SqlConnection conn,SqlTransaction tx,string nonce,
-        ComparisonOwner sameSnapshot,string file,string hash,ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
+        SqlServerExcelExistingUpdate.ComparisonSnapshot sameSnapshot,string file,string hash,ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
         IReadOnlyList<ExcelExistingSectionIdentity> native,CancellationToken ct)
     {
         var selection=SelectNewSections(block,differences,native);

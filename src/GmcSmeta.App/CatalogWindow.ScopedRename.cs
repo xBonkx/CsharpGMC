@@ -54,8 +54,9 @@ public sealed partial class CatalogWindow
             else
             {
                 var values=PromptRename(entry,()=>OwnsSelectedRename(entry,page,basis.Cursor));
-                if (values is not { } pair) return;
-                command = new(basis,pair.Name,pair.Unit,Guid.NewGuid(),_renameSession);
+                if (values is not { } pair ||
+                    SqlCatalogRenameCommand.FromEditor(basis,pair.Name,pair.Unit,Guid.NewGuid(),_renameSession) is not { } edit) return;
+                command = edit;
             }
             if (!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor)) return;
             await WriteOrResolveRenameAsync(command,undo);

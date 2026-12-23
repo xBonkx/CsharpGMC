@@ -337,12 +337,12 @@ public partial class EstimateView
     // These are display values only. B always uses its target editor's native original.
     private interface IWarmInput { }
     private sealed record WarmEstimateSale(ScopedCellInput Input,EditableEstimateRow Source,decimal Price,EstimateDocument Image,
-        Func<bool> Basis,Func<bool> Owner):IWarmInput;
+        Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):IWarmInput;
     private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode=="estimate" ? WarmEstimateInput(burst) : WarmSiblingInput(burst,mode);
     private WarmEstimateSale? WarmEstimateInput(ScopedCellBurst burst) =>
         !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && PreparedGroupMoneyReady && !_estimateProjectionPublishing &&
         _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && burst is {Running:true,PurchasePair:null,Accepted:[var first]} &&
-        !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,Mode:"materials",InputPrefix:WarmEstimateSale input} tab &&
+        !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,InputPrefix:WarmEstimateSale input} tab &&
         ReferenceEquals(tab.Burst,burst) && ReferenceEquals(input.Input,first) && input.Basis() && input.Owner() ? input : null;
 
     private sealed record WarmInputPrefix(string Mode,ScopedCellInput First,EditableEstimateRow Source,
@@ -547,9 +547,8 @@ public partial class EstimateView
         row is { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } &&
         ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&
         _scopedCells is {} kp && CanProjectIndependentLeaf(row.Source,field,kp) && !NeedsFinancialEditorGraph([row.Id],field) &&
-        _materialsById.TryGetValue(row.Id,out var cost) && cost is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} &&
-        cost.SystemId==row.Source.SystemId && cost.Qty==row.Source.Qty && cost.Price==row.Source.Price &&
-        cost.Name==row.Source.Name && cost.Unit==row.Source.Unit ? prefix : null;
+        row.Source.SortKey >= 0 && row.Source.SortKey < prefix.Image.Rows.Count && prefix.Image.Rows[row.Source.SortKey]==row.Source &&
+        prefix.SamePeer(row.Source) ? prefix : null;
 
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
         (!_inlineStagesOn || field is ("note" or "basis") && ScopedInlineNoteReady) &&

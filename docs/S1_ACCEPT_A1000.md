@@ -339,3 +339,29 @@ Windows-проверка общего пакета A1065–A1071 на изоли
 - [ ] **№A1076 КП Ctrl+D: формульные семьи между подразделами разных корней (№15) - CODE READY, live two-client acceptance NOT RUN.** Общий двухуровневый native order родителя и подраздела до/после INSERT в том же batch; одна protected receipt и own Undo/Redo по созданным ID. Null/equal parent order, mixed root+child, повторная/неупорядоченная ветка и неподтверждённое ownership закрыты. Никаких дополнительных SQL-запросов.
 
 Windows-проверка общего пакета A1072–A1076 на изолированной копии main `cf16b92a37d89160a6ab6f9d615abec509beefba`: Release 0 ошибок/486 предупреждений (20.30 с); xUnit первично 261/262 PASS, 1 source assert `ExcelLargeImportTerminalSourceTests.ScopedAppendBaselineAndTerminalOriginalRowsUseExactText` ожидал прежний variable-specific вызов ExistingDigest. После обновления только теста с проверкой обеих точек входа в общий OriginalWithDigest и точного identity.ContractId (terminal digest прежний), Core.Tests incremental 0 ошибок/328 предупреждений (6.33 с), адресный 1/1 PASS (37 ms). По двум запускам 262/262, 0 skipped; не повторяли прочие PASS. WPF 3/3 без БД: Materials reverse unknown=False/True и own Undo, 12 прежних FIFO-вариантов до 9 tickets; prewarm 10/324 +5; КС 2500 строк/held ACK/readback. +266/−98 source lines без тестов/docs; git diff --check PASS. Живой SQL/двухклиентская WPF отдельно, версии/релиза нет.
+
+<a id="s01-accept-a1077"></a>
+
+- [ ] **№A1077 Сводная price → тёплый КП qty до ACK (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Тот же WarmEstimateSale, общая ScopedInputLaneAllows/DomainScope и FIFO; полного postimage, destination visit и native price/qty originals независимого корня достаточно для единственного нового ticket. UI adapter выбирает источник Summary. 0 новых SQL/расчётов, WPF 80→84→94, строки 24/30 до ACK A. Missing witness, foreign/conflict/unknown и own Undo защищены.
+
+<a id="s01-accept-a1078"></a>
+
+- [ ] **№A1078 Спецификация: полный ComparisonSnapshot вместо 2 COUNT_BIG (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** При qty read-only preview тот же conn/tx/nonce/ordinary owner и точные NativeSections+Rows уже проверяют 1+sections+rows≤512. Убран один SQL command с 2 COUNT_BIG на этой стадии; fresh preparation, native pre-DML и after journal считают отдельно. Скрытые/защищённые/foreign sources отвергаются. Qty+append composite не открыт: marker+new section envelope не содержит native before/after qty+extra_json, обратная пара отсутствует.
+
+<a id="s01-accept-a1079"></a>
+
+- [ ] **№A1079 КП Ctrl+D: формульные семьи смешанных корневых и подразделов (№15) - CODE READY, live two-client acceptance NOT RUN.** Общий two-level native order, позиции родителя перед подразделами, null parent только от сверенного заголовка same snapshot, root ranks compare between branches. Три сценария root→own child, root→other child, child→next root; missing proof/duplicate/foreign receipt закрыты. Одна DML/receipt, own Undo/Redo, SQL +0.
+
+<a id="s01-accept-a1080"></a>
+
+- [ ] **№A1080 КС-2: позиционная СМР при изменении/очистке обычного количества (№14) - CODE READY, live two-client acceptance NOT RUN.** Полный native Snapshot уже сверил positional smr_amount через общий CalculatedSmr с historical rates. Общий own receipt proof сверяет сумму до/после и каждую строку; повторный договор+акт+позиции 3 SELECT→0. Ordinary no formula, own Undo/Redo; подписи, KS3/legal, чужие акты/extras/allocated/formula fallback.
+
+<a id="s01-accept-a1081"></a>
+
+- [ ] **№A1081 Каталог: обратимая точная единица с краевыми пробелами (№10/R43) - CODE READY, live two-client acceptance NOT RUN.** Только прежнее opt-in fixture32_catalog_rename. Изменение имени сохраняет native unit с пробелами; изменение единицы сохраняет legacy name; own inverse возвращает exact tuple, same-looking foreign unit отвергается, пустое подтверждение не пишет. Exact canonical key, links/prices/receipt/terminal; стандартная схема/merge/company/history закрыты.
+
+<a id="s01-accept-a1082"></a>
+
+- [ ] **№A1082 Sale-only XLSX: нет пустого stage refresh (№05/17.2) - CODE READY, live two-client acceptance NOT RUN.** Общий OnlyOrdinaryOwner из native header + full membership без CompanyId/foreign contract применяется в existing CreateCellsCore при sale-only no-stage. Пустая RefreshLinkedPrices 1 SQL command→0; exact pre/post Graph и membership scopes остаются, появившийся stage вызывает CAS отказ или прежний полный путь, own Undo сохранён. Workbook-wide graph всё ещё не заменяется weaker target-limited clipboard commands.
+
+Windows-проверка общего пакета A1077–A1082 на изолированной копии main `2af52e065000cfbf9d84ba82d1f593094c27b515`: Release 0 ошибок/486 предупреждений (20.28 с); адресные xUnit 220/222 PASS, 0 skipped. Два старых source assertions в неизменённых base-файлах: SpecificationUpdateEntrySourceTests.ScopedSpecificationApprovalRechecksPinnedInputAndNeverReturnsALegacyWritePlan (:66 LF vs Windows CRLF), ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback (:155 ожидает catch when IsExcelQuantityBatch, base уже объединяет resize/quantity/replacement). Не ослабляли. WPF 4/4 PASS без БД: Сводная КП/поставщик и две new reverse (unknown False/True), Материалы 12 FIFO variants до 9 + две reverse, КС 2500, summary-price-exchange-check. +175/−103 строк кода без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты.

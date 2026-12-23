@@ -24,32 +24,34 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         across=roots.Any(r=>sections.TryGetValue(r.SystemId,out var s) && s.ParentSystemId!=target.ParentSystemId);
         HashSet<long>? branches=across ? [] : null;
-        long? priorParent=null;
-        int priorId=0,priorOrder=-1,priorBranch=-1;
+        long? priorBranch=null;
+        int priorId=0,priorSlot=int.MinValue,priorRank=-1;
         for(int i=0;i<roots.Count;i++)
         {
             int id=roots[i].SystemId;
-            if(orderAt(i) is not int order || !sections.TryGetValue(id,out var section) || section.SystemId!=id ||
+            if(orderAt(i) is not int order || order<0 || !sections.TryGetValue(id,out var section) || section.SystemId!=id ||
                 section.Identity!=target.Identity || !section.RequiresProtectedIdentity) return false;
-            if(section.ParentSystemId is long parent)
+            if(section.ParentSystemId is long parent && (parent<=0 || !sections.TryGetValue(parent,out var enclosing) ||
+                enclosing.SystemId!=parent || enclosing.ParentSystemId.HasValue || enclosing.Identity!=target.Identity ||
+                !enclosing.RequiresProtectedIdentity)) return false;
+            int slot=order;
+            if(across)
             {
-                if(parent<=0 || !sections.TryGetValue(parent,out var enclosing) || enclosing.SystemId!=parent ||
-                    enclosing.ParentSystemId.HasValue || enclosing.Identity!=target.Identity || !enclosing.RequiresProtectedIdentity) return false;
-                if(across)
+                long branch=section.ParentSystemId??id;
+                if((section.ParentSystemId.HasValue ? parentOrderAt?.Invoke(i) : order) is not int rank ||
+                    (branch==priorBranch ? rank!=priorRank : rank<=priorRank)) return false;
+                if(branch!=priorBranch)
                 {
-                    if(parentOrderAt?.Invoke(i) is not int branch ||
-                        (parent==priorParent ? branch!=priorBranch : branch<=priorBranch)) return false;
-                    if(parent!=priorParent)
-                    {
-                        if(!branches!.Add(parent)) return false;
-                        priorOrder=-1;
-                    }
-                    priorBranch=branch; priorParent=parent;
+                    if(!branches!.Add(branch)) return false;
+                    priorSlot=int.MinValue;
                 }
+                // EstimateReader emits the branch's own positions before its first subsection.
+                // -1 is an ordering slot only, never a native SQL order to write or compare.
+                if(!section.ParentSystemId.HasValue) slot=-1;
+                priorRank=rank; priorBranch=branch;
             }
-            else if(across) return false; // mixed root/subsection display order is a different shape
-            if(id==priorId ? order!=priorOrder : order<=priorOrder) return false;
-            priorId=id; priorOrder=order;
+            if(id==priorId ? slot!=priorSlot : slot<=priorSlot) return false;
+            priorId=id; priorSlot=slot;
         }
         return true;
     }
@@ -93,7 +95,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 if(formula)
                 {
                     var origin=((FirstFormulaCopy)rows[ordinal]).Origin!;
-                    if(origin.SectionParent!=section.ParentSystemId || !MatchesFormulaDonor(origin,section,expected,direct,end,imageEnd)) return false;
+                    if(across && !origin.ExactHeader || origin.SectionParent!=section.ParentSystemId || !MatchesFormulaDonor(origin,section,expected,direct,end,imageEnd)) return false;
                     end=expected.Order+1+direct.Length; imageEnd=origin.At+origin.Ids.Length;
                 }
                 family.Add(expected);

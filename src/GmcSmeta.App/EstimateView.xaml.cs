@@ -722,7 +722,7 @@ public partial class EstimateView : UserControl
         internal bool Navigated { get; set; }
         internal Func<bool>? StandaloneCurrent { get; set; }
         internal IWarmInput? InputPrefix { get; set; }
-        internal (long Estimate,int Materials)? EstimateArrival { get; set; }
+        internal (long Estimate,int Source)? EstimateArrival { get; set; }
         internal Func<string,bool>? WarmDiscountTarget;
         internal Func<string,string,Action?>? BeginOwnMove;
         internal CancellationTokenSource? DiscountPreparation;
@@ -916,7 +916,7 @@ public partial class EstimateView : UserControl
             SummaryPanel is null || TotalsPanel is null)
             return;
         var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab : null;
-        var arrivingFromMaterials=_visibleEstimateMode=="materials" && mode=="estimate";
+        var arrivingFromCost=mode=="estimate" && accepted?.Mode==_visibleEstimateMode && _visibleEstimateMode is ("materials" or "summary");
         if (mode != _visibleEstimateMode)
         {
             if (_acceptedCellTab is { StandaloneCurrent: not null } group && !CanShowStandaloneMoney(group, mode)) return;
@@ -961,8 +961,7 @@ public partial class EstimateView : UserControl
             if (mode == "summary") EnsureSummaryView(SummaryPanel, this);
             if (mode == "materials") EnsureMaterialsView();
             if (mode == "totals") EnsureTotalsView();
-            if(arrivingFromMaterials && accepted.Mode=="materials")
-                accepted.EstimateArrival=(_scopedEstimateVisit,_materialsFeedVisit);
+            if(arrivingFromCost) accepted.EstimateArrival=CostToEstimateVisit(accepted.Mode);
             ShowAcceptedMoney(accepted);
             return;
         }

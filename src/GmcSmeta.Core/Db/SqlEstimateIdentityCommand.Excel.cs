@@ -22,13 +22,16 @@ internal sealed partial class SqlEstimateIdentityCommand
         return new(original, "qty", selected, original.Rows, after, null, operation, session, excelQuantity: evidence);
     }
 
-    internal void RequireExcelQuantitySnapshot(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    internal void RequireExcelQuantitySnapshot(SqlConnection conn, SqlTransaction tx, CancellationToken token,
+        SqlServerExcelExistingUpdate.ComparisonSnapshot? comparison = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (excelQuantity is null || previous is not null)
             throw new InvalidOperationException("Для проверки Excel требуется новый подготовленный пакет.");
         RequireExcelIndexedRanges(conn, tx, token);
-        RequireExcelPreservedLimit(conn, tx, token);
+        if (comparison is null) RequireExcelPreservedLimit(conn, tx, token);
+        else if (comparison.Require(conn,tx,original.Nonce,original.Owner.ContractId)!=original.Owner || !comparison.WithinQuantityLimit)
+            throw new SqlWriteDependencyException("Не подтверждён размер исходного снимка КП.");
         RequireCurrent(conn, tx, before, selected.ToDictionary(id => id, id => (long?)before[id].Catalog.Value), token);
         RequireExcelQuantityTargets(conn, tx, token);
     }

@@ -22,22 +22,29 @@ internal static class SqlSummaryPriceExchange
     internal static Source? Capture(SqlFinancialGraphOriginal original, CostSummaryData data,
         SqlWriteFeedCursor cursor, string server, string database) => CapturePrices(original,data,cursor,server,database).Sale;
 
+    // The full native graph covers the owner AND every contract with stage_of=owner.
+    // No negative from a displayed/filtered position list can stand in for that membership.
+    internal static bool OnlyOrdinaryOwner(SqlFinancialGraphOriginal original)
+    {
+        var owner=original.Identity;
+        bool Header(string field,object value) => original.Graph.Cells.TryGetValue(
+            new(SqlWriteEntity.Contract,owner.ContractId,field),out var cell) && cell.MatchesNative(value);
+        return owner is { Kind:"kp", Locked:false, StageOf:null, CompanyId:null, BaseContractId:null,
+                AgreementId:null, Schema32Fixture:true, Form:"" or "kp", ContractId:>0, ObjectId:>0 } &&
+            original.Graph.OwnerId==owner.ContractId && !original.Graph.HasOtherContract &&
+            Header("object_id",owner.ObjectId) && Header("form",owner.Form) && Header("locked",false);
+    }
+
     internal static (Source? Sale, Source? Plan) CapturePrices(SqlFinancialGraphOriginal original, CostSummaryData data,
         SqlWriteFeedCursor cursor, string server, string database)
     {
-        if (original.Identity is not { Kind: "kp", Locked: false, StageOf: null, CompanyId: null,
-                BaseContractId: null, AgreementId: null, Schema32Fixture: true, Form: "" or "kp" } owner ||
-            owner.ContractId <= 0 || owner.ObjectId <= 0 || original.Graph.OwnerId != owner.ContractId ||
-            cursor.IsPartial || cursor.ProtocolEpoch != owner.ProtocolEpoch ||
+        var owner=original.Identity;
+        if (!OnlyOrdinaryOwner(original) || cursor.IsPartial || cursor.ProtocolEpoch != owner.ProtocolEpoch ||
             data.Rows.Count is 0 or > MaxRows || server.Length == 0 || database.Length == 0) return default;
         var cells = original.Graph.Cells;
-        if (cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
-                k.Entity == SqlWriteEntity.Contract && k.Id != owner.ContractId)) return default;
+        if (cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine)) return default;
         bool Is(SqlWriteEntity entity, long id, string field, object? value) =>
             cells.TryGetValue(new(entity, id, field), out var x) && x.MatchesNative(value);
-        if (!Is(SqlWriteEntity.Contract, owner.ContractId, "object_id", owner.ObjectId) ||
-            !Is(SqlWriteEntity.Contract, owner.ContractId, "form", owner.Form) ||
-            !Is(SqlWriteEntity.Contract, owner.ContractId, "locked", false)) return default;
         var parents = cells.Where(p => p.Key.Entity == SqlWriteEntity.Position && p.Key.Field == "parent_id" &&
             p.Value.Value is long).Select(p => (long)p.Value.Value!).ToHashSet();
         var linked = cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"stage_src"} && p.Value.Value is long)

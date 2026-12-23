@@ -21,6 +21,49 @@ public static partial class SqlServerExcelExistingUpdate
     internal static string ScopedSpecificationRevision(SqlWriteFeedCursor cursor) =>
         "s01-preview:" + cursor.ProtocolEpoch.ToString("N") + "/" + cursor.Version.ToString(CultureInfo.InvariantCulture);
 
+    // Only the owner SELECT and the complete unfiltered ordinary projection from this
+    // transaction certify the size. Neither the file row count nor the edited subset can.
+    internal sealed class ComparisonSnapshot
+    {
+        private readonly SqlTransaction transaction;
+        private readonly string fixture;
+        internal SqlSectionIdentity Identity { get; }
+        internal PreviewPayload Origin { get; }
+        internal bool WithinQuantityLimit { get; }
+
+        private ComparisonSnapshot(SqlTransaction tx,string nonce,SqlSectionIdentity identity,PreviewPayload origin)
+        {
+            (transaction,fixture,Identity,Origin)=(tx,nonce,identity,origin);
+            WithinQuantityLimit=OrdinaryQuantityLimit(origin,identity.ObjectId);
+        }
+
+        internal static bool OrdinaryQuantityLimit(PreviewPayload origin,long objectId)
+        {
+            if (origin.ObjectId!=objectId || origin.Protected || origin.AreaMode.Length!=0)
+                throw new SqlWriteDependencyException("Сравнение доступно для обычного КП без этапов и свёртки м².");
+            return 1L+origin.Projection.NativeSections.Count+origin.Projection.Rows.Count<=SqlEstimateIdentityCommand.MaxExcelPreservedRows;
+        }
+
+        internal static ComparisonSnapshot Read(SqlConnection conn,SqlTransaction tx,string nonce,SqlSectionIdentity expected,CancellationToken ct)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            var actual=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,expected.ContractId,ct);
+            if (actual != expected)
+                throw new SqlWriteDependencyException("Изменились реквизиты или принадлежность КП. Обновите КП.");
+            GuardScopedSpecificationPreview(conn, tx, expected.ContractId, ct);
+            var origin=ReadPreviewInTransaction(conn, tx, expected.ContractId, captureBaseline: false, token: ct);
+            return new(tx,nonce,actual,origin);
+        }
+
+        internal SqlSectionIdentity Require(SqlConnection conn,SqlTransaction tx,string? nonce,long id)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx); // also verifies that tx still belongs to conn
+            if (!ReferenceEquals(transaction,tx) || fixture!=nonce || Identity.ContractId!=id)
+                throw new SqlWriteDependencyException("Изменился исходный снимок КП.");
+            return Identity;
+        }
+    }
+
     internal static Task<ScopedSpecificationPreview> CompareOwnedSpecificationAsync(string connection, string nonce,
         SqlWriteFeedCursor displayed, SqlSectionIdentity expected, string file, string fingerprint,
         ExcelImportBlock block, CancellationToken token,IReadOnlyList<ExcelExistingUpdatePlan.ScopedMappingChoice>? choices=null)
@@ -40,14 +83,9 @@ public static partial class SqlServerExcelExistingUpdate
                 throw new SqlWriteDependencyException("Файл Excel изменился. Выберите его заново.");
 
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var sameSnapshot=SqlExcelAppendCommand.ComparisonOwner.Read(conn,tx,nonce,expected.ContractId,ct);
+            var sameSnapshot=ComparisonSnapshot.Read(conn,tx,nonce,expected,ct);
             var actual=sameSnapshot.Identity;
-            if (actual != expected)
-                throw new SqlWriteDependencyException("Изменились реквизиты или принадлежность КП. Обновите КП.");
-            GuardScopedSpecificationPreview(conn, tx, expected.ContractId, ct);
-            var origin = ReadPreviewInTransaction(conn, tx, expected.ContractId, captureBaseline: false, token: ct);
-            if (origin.ObjectId != expected.ObjectId || origin.Protected || origin.AreaMode.Length != 0)
-                throw new SqlWriteDependencyException("Сравнение доступно для обычного КП без этапов и свёртки м².");
+            var origin=sameSnapshot.Origin;
 
             // Never return the legacy plan. Carry only the exact, immutable
             // S-01 evidence for an independently preflighted batch.
@@ -69,8 +107,7 @@ public static partial class SqlServerExcelExistingUpdate
                     _ => row.Kind.ToString()
                 }).Select(g => $"{g.Key}: {g.Count()}"));
             var capabilities=SpecificationCapabilities(conn,tx,ct);
-            var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan, capabilities,
-                origin.Projection.NativeSections.Count + origin.Projection.Rows.Count + 1, ct);
+            var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan, capabilities, sameSnapshot, ct);
             if (apply is not null)
             {
                 var eligible = apply.Edits.Select(edit => edit.SourceOrdinal).ToHashSet();
@@ -106,7 +143,7 @@ public static partial class SqlServerExcelExistingUpdate
                         "Совпадает исходное имя из Excel. Маркировка КП сохранится без изменений." } :
                 ScopedExcelQuantityBatchEvidence.ForScopedPreview(row)).ToArray();
             var mapping=choices is null && section is null && apply is null &&
-                origin.Projection.NativeSections.Count+origin.Projection.Rows.Count+1<=SqlEstimateIdentityCommand.MaxExcelPreservedRows
+                sameSnapshot.WithinQuantityLimit
                 ? plan.ScopedQuantityMapping(actual,ct) : null;
             if(mapping is not null && !capabilities.CanApplyRows)mapping=null;
             if(mapping is not null)reason=$"Выберите строку и нажмите «Сопоставить 1:1…». Неоднозначных строк: {mapping.Rows.Count}. До подтверждения всех пар запись недоступна.";
@@ -116,7 +153,7 @@ public static partial class SqlServerExcelExistingUpdate
 
     private static (ScopedExcelQuantityBatchEvidence? Evidence, string Reason) PrepareSpecificationPreviewApply(
         SqlConnection conn, SqlTransaction tx, string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
-        ExcelExistingUpdatePlan plan, ScopedSpecificationCapabilities capabilities, int preservedCount, CancellationToken token)
+        ExcelExistingUpdatePlan plan, ScopedSpecificationCapabilities capabilities, ComparisonSnapshot sameSnapshot, CancellationToken token)
     {
         if (!plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
             return (null, "Запись недоступна: в Excel есть спорные или связанные строки. Подготовьте блок с точными соответствиями.");
@@ -124,7 +161,7 @@ public static partial class SqlServerExcelExistingUpdate
             .Select(row => row.Source!.Ordinal).Take(ScopedExcelQuantityBatchEvidence.MaxSelected + 1).ToArray();
         if (candidates.Length == 0)
             return (null, "Нет подтверждённых изменений объёма. Ручные объёмы и связанные строки не заменяются.");
-        if (candidates.Length > ScopedExcelQuantityBatchEvidence.MaxSelected || preservedCount > SqlEstimateIdentityCommand.MaxExcelPreservedRows)
+        if (candidates.Length > ScopedExcelQuantityBatchEvidence.MaxSelected || !sameSnapshot.WithinQuantityLimit)
             return (null, "Для записи нужен блок до 32 изменённых строк и КП в пределах проверяемого состава.");
         if (!capabilities.CanApplyRows)
             return (null, "Для этой базы не включена подтверждаемая запись объёмов Excel. Сравнение доступно.");
@@ -133,7 +170,7 @@ public static partial class SqlServerExcelExistingUpdate
             var native = SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, owner, token);
             var candidate = ScopedExcelQuantityBatchEvidence.Prepare(plan, plan.FileSha256, cursor, owner, native, candidates, token);
             SqlEstimateIdentityCommand.CreateExcelQuantityBatch(candidate, Guid.NewGuid(), Guid.NewGuid())
-                .RequireExcelQuantitySnapshot(conn, tx, token);
+                .RequireExcelQuantitySnapshot(conn, tx, token, sameSnapshot);
             return (candidate, "");
         }
         catch (SqlWriteDependencyException error) { return (null, error.Message); }

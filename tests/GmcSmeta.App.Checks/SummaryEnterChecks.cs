@@ -13,26 +13,37 @@ internal static class SummaryEnterChecks
     {
         Scenario("kp");
         Scenario("sup");
+        Scenario("kp",false); Scenario("kp",true);
     }
 
-    private static void Scenario(string mode)
+    private static void Scenario(string mode,bool? reverseUnknown=null)
     {
         const int contract=41, obj=14, system=7;
         var roots=Enumerable.Range(1,4).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),"Узел "+id,"шт",2,10,20,5,false,""){ SystemId=system }).ToArray();
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,4,roots,roots,
             new(contract,"kp","",0,80,0,80,80,0,4)){RoundRows=true,SmrMode="sum",Statistics=new(80,0,0)};
+        if(reverseUnknown.HasValue)
+        {
+            var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,80,null,false,""){SystemId=system};
+            doc=doc with { Rows=[head,..roots],NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
+                NativeSectionSources=new Dictionary<int,long?>{[system]=null},
+                NativePositionOrders=roots.ToDictionary(r=>r.Id,r=>(system,(int?)null,(int?)(r.Id-1),(long?)null,(bool?)false)) };
+        }
         using var h=new ScopedEnterHarness(doc);
         var host=(Border)h.Page.FindName("SummaryPanel");
         var panel=EstimateView.EnsureSummaryView(host,h.Page);
-        h.Set("_estimate",null);h.Page.RetentionCostMode("summary");h.Set("_estimate",doc);
+        h.Set("_estimate",null);
+        if(reverseUnknown.HasValue) ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
+        else h.Page.RetentionCostMode("summary");
+        h.Set("_estimate",doc);
         var grid=panel.SummaryGrid;
         var records=roots.Select(row=>new CostSummaryRow(row.Id,system,row.Name,row.Unit,2,"",10,20,0,0,
             false,false,true,true,5,10,null,null,false,5,false,false){ProcurementIdentityKnown=true}).ToArray();
-        var data=new CostSummaryData([(system,"Раздел",false)],records,[],[],0){RoundClientRows=true};
+        var data=new CostSummaryData([(system,"Раздел",false)],records,[],[],0){RoundClientRows=true,DocumentTotals=reverseUnknown.HasValue ? doc.Totals : null};
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
         foreach(var r in roots)
-            foreach(var (f,v) in new[]{("qty",2d),("price",10d),("purchase_price",5d)})
+            foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
                 numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,v,noCatalog:true));
         var suppliers=roots.Take(3).ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
             0,null,"",null,system,obj,r.Name,r.Unit,"",null));
@@ -58,6 +69,43 @@ internal static class SummaryEnterChecks
             editor.Text=text; ScopedEnterHarness.Enter(grid);
         }
         void Check(bool ok,string detail) { if(!ok) throw new InvalidOperationException($"Summary {mode}: {detail}"); }
+        if(reverseUnknown is bool unknown)
+        {
+            var identity=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+            static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+            h.Set("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,identity,roots.Select(r=>
+                new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V(null),V(2d),V(null),V(null),V(null))))
+                {EstimateCells=true});
+            h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",identity);
+            var index=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
+            _=index.ByPositionId;
+            var a=index.MountedPosition(roots[0].Id)!; var b=index.MountedPosition(roots[1].Id)!;
+            var kp=(DataGrid)h.Page.FindName("EstimateGrid"); var qty=kp.Columns.Single(c=>c.SortMemberPath=="qty");
+            Edit(0,"m_uprice","12");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && rows[0].ShownMoney.Value.MSellText==Money.Format(24) &&
+                panel.SummaryTileSellValue.Text==Money.Format(84),"held Summary A row and contract");
+            ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+            var footer=(TextBlock)h.Page.FindName("MaterialsText");
+            ScopedEnterHarness.Wait(()=>a.DisplayAmount==24 && footer.Text==EstimateVisualPolicy.AmountText(84),"Summary price visible on warm КП");
+            Check(ScopedEnterHarness.Begin(kp,a,qty) is null && ScopedEnterHarness.Begin(kp,index.MountedPosition(roots[3].Id)!,qty) is null,
+                "same root or missing Summary peer admitted");
+            h.Set("_serverConflict",true);
+            Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"conflict acquired borrowed price");
+            h.Set("_serverConflict",false); h.Set("_summaryFeedObserved",null);
+            Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"foreign feed acquired borrowed price");
+            h.Set("_summaryFeedObserved",h.Cursor);
+            var editor=ScopedEnterHarness.Begin(kp,b,qty)??throw new InvalidOperationException("Warm КП qty waits for Summary price");
+            editor.Text="3"; ScopedEnterHarness.Enter(kp);
+            Check(h.Submitted.Length==1 && a.PreviewPriceText==EstimateVisualPolicy.Money(12) && a.DisplayAmount==24 && b.DisplayAmount==30,
+                "both independent scalars and line amounts must be visible while A is held");
+            ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(94),"A+B contract before Summary ACK");
+            h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП B after Summary A");
+            Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                d.Target.Id==b.Id && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),"wrong native owner/original");
+            h.FinishCrossTab(2,unknown,false);
+            Console.WriteLine($"PASS warm Summary sale price → КП quantity, exact A+B row/contract money and own receipts/Undo; unknown={unknown}");
+            return;
+        }
         Edit(0,"qty","3"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,$"first held Summary {mode} command");
         Check(rows[0].ShownMoney.Value.MSellText==Money.Format(30),"first sale amount not painted");
         if(mode=="sup") Check(Begin(rows[3],"qty") is null,"supplier leaf without native witness entered held lane");

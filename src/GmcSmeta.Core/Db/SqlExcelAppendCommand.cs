@@ -117,7 +117,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         new(identity,ExistingDigest(conn,tx,identity.ContractId,excludeAdded:false,token),protectedGraph);
 
     private static SqlSectionIdentity ReadIndependentIdentity(SqlConnection conn, SqlTransaction tx, long id,
-        CancellationToken token, out bool protectedGraph, bool probe = true, ComparisonOwner? comparison = null,string? nonce = null)
+        CancellationToken token, out bool protectedGraph, bool probe = true, SqlServerExcelExistingUpdate.ComparisonSnapshot? comparison = null,string? nonce = null)
     {
         protectedGraph = false;
         var readOwner=comparison?.Require(conn,tx,nonce,id);
