@@ -286,8 +286,8 @@ public partial class ProcurementPane
         finally { await queue.SealScopedAndDrainAsync().ConfigureAwait(false); }
     }
 
-    private static IEnumerable<string> ScopedSupplierNames(SqlServerProcurement.ScopedBuySnapshot basis) =>
-        basis.Suppliers?.Select(s => s.Name) ?? Enumerable.Empty<string>();
+    private static string[] ScopedSupplierNames(SqlServerProcurement.ScopedBuySnapshot basis) =>
+        basis.Suppliers?.Select(s => s.Name).ToArray() ?? [];
 
     private bool TryGetScopedSupplierSelection(ProcurementPreviewRow[] selected,
         out SqlProcurementFieldOriginal[] originals) =>
@@ -422,7 +422,7 @@ public partial class ProcurementPane
             {
                 var dialog = new PromptDialog("Поставщик для выделенных", "Поставщик (новое имя — создать, пусто — очистить):",
                     initialName) { Owner = owner };
-                dialog.EnableSupplierCompletion(ScopedSupplierNames(basis));
+                dialog.EnableSupplierCompletion(ScopedSupplierNames(basis), initialRows: 32);
                 if (dialog.ShowDialog() != true) return;
                 if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, dialog.Value, out choice))
                     requestedName = dialog.Value;

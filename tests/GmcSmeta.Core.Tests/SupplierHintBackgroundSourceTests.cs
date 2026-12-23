@@ -33,6 +33,11 @@ public sealed class SupplierHintBackgroundSourceTests
         var procurement = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
         Assert.Contains("var supplierNames = _allRows.Select(r => r.Supplier).ToArray();", procurement);
         Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _connectionString);", procurement);
+
+        var scopedProcurement = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        Assert.Contains("private static string[] ScopedSupplierNames(SqlServerProcurement.ScopedBuySnapshot basis) =>", scopedProcurement);
+        Assert.Contains("basis.Suppliers?.Select(s => s.Name).ToArray() ?? [];", scopedProcurement);
+        Assert.Contains("dialog.EnableSupplierCompletion(ScopedSupplierNames(basis), initialRows: 32);", scopedProcurement);
     }
 
     [Fact]

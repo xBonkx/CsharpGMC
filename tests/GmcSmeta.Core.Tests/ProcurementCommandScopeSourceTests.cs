@@ -228,7 +228,7 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("TryResolveDirectoryName", owner);
         Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", owner);
         Assert.Contains("CurrentBuyingSelection(selected)", owner);
-        Assert.Contains("dialog.EnableSupplierCompletion(ScopedSupplierNames(basis))", owner);
+        Assert.Contains("dialog.EnableSupplierCompletion(ScopedSupplierNames(basis), initialRows: 32)", owner);
         Assert.Contains("SupplierCompletion.Attach(e.EditingElement, ScopedSupplierNames(basis))", pane);
         Assert.Contains("command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid())", owner);
         Assert.Contains("RecordScopedBuyHistory(pending);", owner);
