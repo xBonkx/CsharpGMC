@@ -23,8 +23,7 @@ public static class EstimateDeletePreview
         try
         {
             // Validate that the exact source totals are reproducible before showing any estimate.
-            var before = Calculate(source, source.Rows, roundRows);
-            if (before.Totals != source.Totals || before.Statistics != source.Statistics) return null;
+            if (!MatchesMoneyBasis(source, positions, systems, roundRows, default)) return null;
             return Calculate(source, hidden.Rows, roundRows);
         }
         catch (OverflowException) { return null; }
@@ -68,15 +67,27 @@ public static class EstimateDeletePreview
         return (originalIds.Count, originalIds.Count(currentIds.Contains));
     }
 
-    internal static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows,
-        CancellationToken token = default)
+    // The edit/delete planners have already partitioned and checked these exact rows.
+    // Flat sections only add zero to their own subtotal; no parent header needs deriving.
+    // Nested headers retain the full calculation (including checked decimal overflow).
+    internal static bool MatchesMoneyBasis(EstimateDocument source, IReadOnlyList<EstimateRow> positions,
+        IReadOnlyList<EstimateRow> systems, bool roundRows, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var positions = rows.Where(r =>
+        foreach (var section in systems)
         {
             token.ThrowIfCancellationRequested();
-            return !r.IsSystem;
-        }).ToArray();
+            if (section.ParentSystemId is null) continue;
+            var full = Calculate(source, source.Rows, roundRows, token);
+            return full.Totals == source.Totals && full.Statistics == source.Statistics;
+        }
+        var (_, totals, statistics) = FoldMoney(source, positions, roundRows, token);
+        return totals == source.Totals && statistics == source.Statistics;
+    }
+
+    private static (Dictionary<int,decimal> Sections, ContractTotals Totals, EstimateStatistics Statistics) FoldMoney(
+        EstimateDocument source, IReadOnlyList<EstimateRow> positions, bool roundRows, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var sums = new Dictionary<int, decimal>();
         decimal workPrice = 0m, workRows = 0m;
         foreach (var row in positions)
@@ -88,10 +99,23 @@ public static class EstimateDeletePreview
             workPrice += row.Qty * (row.WorkPrice ?? 0m);
             if (EstimateStatistics.IsWorkName(row.Name)) workRows += amount;
         }
-        var totals = Totals.FinishEstimateDeletePreview(source, sums.Values.Sum(), workPrice, positions.Length);
+        var totals = Totals.FinishEstimateDeletePreview(source, sums.Values.Sum(), workPrice, positions.Count);
         var work = decimal.Round(workRows, 2, MidpointRounding.ToEven);
         var statistics = new EstimateStatistics(decimal.Round(totals.Materials - work, 2, MidpointRounding.ToEven),
             decimal.Round(totals.Smr + work, 2, MidpointRounding.ToEven), work);
+        return (sums, totals, statistics);
+    }
+
+    internal static EstimateDocument Calculate(EstimateDocument source, IReadOnlyList<EstimateRow> rows, bool roundRows,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var positions = rows.Where(r =>
+        {
+            token.ThrowIfCancellationRequested();
+            return !r.IsSystem;
+        }).ToArray();
+        var (sums, totals, statistics) = FoldMoney(source, positions, roundRows, token);
         var childSums = new Dictionary<int, decimal>();
         foreach (var row in rows)
         {

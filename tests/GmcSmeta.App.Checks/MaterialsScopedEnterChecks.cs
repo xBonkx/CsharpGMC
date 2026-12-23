@@ -2,6 +2,7 @@ using System.Data;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -15,11 +16,23 @@ internal static class MaterialsScopedEnterChecks
 {
     internal static void Run()
     {
+        Scenario(null); Scenario(false); Scenario(true);
+    }
+
+    private static void Scenario(bool? siblingUnknown)
+    {
         const int contract=41, obj=14, system=7;
         var roots=Enumerable.Range(1,4).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),"Материал "+id,"шт",2,10,20,3,false,""){ SystemId=system }).ToArray();
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,4,roots,roots,
             new(contract,"kp","",0,80,0,80,80,0,4)){RoundRows=true,SmrMode="sum",Statistics=new(80,0,0)};
+        if(siblingUnknown.HasValue)
+        {
+            var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,80,null,false,""){SystemId=system};
+            doc=doc with { Rows=[head,..roots],NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
+                NativeSectionSources=new Dictionary<int,long?>{[system]=null},
+                NativePositionOrders=roots.ToDictionary(r=>r.Id,r=>(system,(int?)null,(int?)(r.Id-1),(long?)null,(bool?)false)) };
+        }
         using var h=new ScopedEnterHarness(doc);
         void Call(string method,params object?[] args) =>
             typeof(EstimateView).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,args);
@@ -33,7 +46,7 @@ internal static class MaterialsScopedEnterChecks
         var notes=new Dictionary<(long,string),SqlNoteWriteBaseline>();
         foreach(var r in roots)
         {
-            foreach(var (f,v) in new[]{("qty",2d),("price",10d),("purchase_price",3d)})
+            foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",3),("work_price",null),("area_manual",null)})
                 numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,v));
             using var table=new DataTable(); object[] keys=[h.Cursor.ProtocolEpoch,(long)system,(long)obj,
                 r.Name,r.Unit,(long)r.Id+100,"","КП","Раздел",""];
@@ -57,6 +70,57 @@ internal static class MaterialsScopedEnterChecks
             box.Text=value; ScopedEnterHarness.Enter(grid);
         }
         var source=grid.ItemsSource;
+        if(siblingUnknown is bool unknown)
+        {
+            h.Set("_estimate",null); h.Page.RetentionCostMode("estimate"); h.Set("_estimate",doc);
+            var identity=new SqlSectionIdentity(contract,obj,h.Cursor.ProtocolEpoch,"","kp",null,null,null,"",null,null,null,false,true);
+            static SqlWriteValue V(object? v)=>SqlWriteValue.From(v);
+            h.Set("_scopedEstimateIdentity",new SqlEstimateIdentityOriginal(h.Nonce,identity,roots.Select(r=>
+                new SqlEstimateIdentityOriginal.Row(r.Id,system,null,null,false,V(r.Name),V(r.Unit),V((long)r.Id+100),V(2d),V(null),V(null),V(null))))
+                {EstimateCells=true});
+            h.Set("_scopedIdentityCursor",h.Cursor);h.Set("_scopedStructureIdentity",identity);
+            var kp=(DataGrid)h.Page.FindName("EstimateGrid");
+            var a=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[0].Id && !r.IsSystem);
+            h.Window.Activate();
+            var box=ScopedEnterHarness.Begin(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="qty"))??throw new Exception("КП qty A unavailable");
+            box.Text="3"; ScopedEnterHarness.Enter(kp);
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(90),"КП A before held writer");
+            ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+            ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(90) && rows[0].LinkedSaleSource?.Qty==3,"warm Materials exact A");
+            Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,"Sibling must not admit same A");
+            h.Set("_serverConflict",true);
+            Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Цена клиенту")) is null,"Conflict must not borrow a warm visit");
+            h.Set("_serverConflict",false);
+            Edit(1,"Цена клиенту","12");
+            ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(94),"A+B exact total before either SQL ACK");
+            Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
+                rows[0].PendingAmountText==Money.Format(30) && rows[1].PendingAmountText==Money.Format(24),"Both real entered values/amounts must survive the handoff");
+            h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"native Materials B after КП A");
+            Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==rows[1].PositionId && d.Target.Field=="price") &&
+                h.Submitted.All(c=>c.Intent.ClientSessionId==h.Session) && h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId,
+                "Distinct native B ticket and exact session");
+            if(unknown)
+            {
+                h.RejectNext(unknown:true); ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"uncertain cross-tab B");
+                Check(h.Submitted.Length==2 && h.Get("_serverConflict") is true,"Unknown B retried or accepted");
+            }
+            else
+            {
+                h.AckNext();
+                // Observe the actual collector before the queued background reload begins.
+                var watch=System.Diagnostics.Stopwatch.StartNew(); var frame=new DispatcherFrame();
+                void Poll()
+                {
+                    if(h.Get("_scopedWritePending") is false || watch.Elapsed>TimeSpan.FromSeconds(5)) frame.Continue=false;
+                    else h.Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
+                }
+                h.Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll); Dispatcher.PushFrame(frame);
+                Check(h.Get("_saveAwaitingReadback") is true && h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==2,
+                    "Both native receipts and mandatory reconciliation must remain after A+B");
+            }
+            Console.WriteLine("PASS warm КП qty → Materials price: existing FIFO, two visible native amounts, combined tile; unknown="+unknown);
+            return;
+        }
         Edit(0,"Пометки","один"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first actual Materials note");
         Edit(1,"Кол-во","5"); Edit(2,"Пометки","два");
         ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(110),"Materials tile before first SQL receipt");

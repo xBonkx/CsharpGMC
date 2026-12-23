@@ -8,11 +8,13 @@ using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
-/// <summary>Shared edit entry: quick financial cells use one click, summary names use double-click; WPF owns commit/validation.</summary>
+/// <summary>Mouse selection stays native; typing or a double click starts the guarded cell editor.</summary>
 internal static class GridEditInteraction
 {
     internal static void Install()
     {
+        EventManager.RegisterClassHandler(typeof(DataGridCell), CommandManager.PreviewCanExecuteEvent,
+            new CanExecuteRoutedEventHandler(KeepSingleClickSelection));
         EventManager.RegisterClassHandler(typeof(DataGrid), Mouse.PreviewMouseDownEvent,
             new MouseButtonEventHandler(BeginOnDoubleClick));
         EventManager.RegisterClassHandler(typeof(DataGrid), TextCompositionManager.PreviewTextInputEvent,
@@ -42,16 +44,14 @@ internal static class GridEditInteraction
     private static void BeginOnTyping(object sender, TextCompositionEventArgs e)
     {
         if (sender is not DataGrid grid || grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
-            IsEditorInput(e.OriginalSource as DependencyObject) ||
             Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ||
             grid.CurrentCell is not { IsValid: true, Column: { IsReadOnly: false } column } current) return;
-        if (grid.Name is not ("EstimateGrid" or "SummaryGrid" or "MaterialsGrid" or "ActGrid" or "BuyGrid") &&
+        if (column is not DataGridTextColumn && grid.Name is not ("EstimateGrid" or "SummaryGrid" or "MaterialsGrid" or "ActGrid" or "BuyGrid") &&
             !IsTotalsArticleCell(grid, column)) return;
         // The procurement status is a choice editor, not a text input.
         if (grid.Name == "BuyGrid" && column.Header?.ToString() == "Статус ▾") return;
         // Only the focused current cell may start an edit, not a header or nested grid.
-        var source = e.OriginalSource as DependencyObject;
-        var cell = source as DataGridCell ?? (source is null ? null : Ancestor<DataGridCell>(source));
+        var cell = PassiveCell(e.OriginalSource as DependencyObject);
         if (cell is null || cell.IsReadOnly || !cell.IsEnabled || Ancestor<DataGrid>(cell) != grid ||
             cell.Column != column || !ReferenceEquals(cell.DataContext, current.Item)) return;
         // Reuse the native row/lock/revision guards and the existing edit transaction.
@@ -106,31 +106,28 @@ internal static class GridEditInteraction
     private static bool IsTotalsArticleCell(DataGrid grid, DataGridColumn column) =>
         grid.Name == "TotalsGrid" && column.SortMemberPath is "cost" or "sell";
 
-    internal static bool RequiresDoubleClick(DataGrid grid, DataGridColumn column) =>
-        grid.Name == "SummaryGrid" && column.SortMemberPath == "name";
+    // A selected, focused WPF cell calls BeginEdit(mouseArgs) from its native
+    // mouse-down handler. Reject just that command, not the mouse event: selection,
+    // Ctrl/Shift ranges, drag initiation and child control input stay with WPF.
+    private static void KeepSingleClickSelection(object sender, CanExecuteRoutedEventArgs e)
+    {
+        if (sender is not DataGridCell cell || !ReferenceEquals(e.OriginalSource, cell) ||
+            e.Command != DataGrid.BeginEditCommand || e.Parameter is not MouseButtonEventArgs
+                { ChangedButton: MouseButton.Left, ClickCount: 1 } ||
+            cell.Column is DataGridCheckBoxColumn or DataGridComboBoxColumn) return;
+        e.CanExecute = false;
+        e.Handled = true;
+    }
 
     private static void BeginOnDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is not DataGrid grid || grid.IsReadOnly || !grid.IsEnabled ||
-            e.ChangedButton != MouseButton.Left || e.ClickCount is not (1 or 2) || Keyboard.Modifiers != ModifierKeys.None)
+            e.ChangedButton != MouseButton.Left || e.ClickCount != 2 || Keyboard.Modifiers != ModifierKeys.None)
             return;
-        // Don't intercept header resize, scrolling, nested controls or interactive cell content.
-        DataGridCell? cell = null;
-        for (var node = e.OriginalSource as DependencyObject; node is not null; node = Parent(node))
-        {
-            if (node is ButtonBase or TextBoxBase or Selector or Thumb or PasswordBox or ScrollBar)
-                return;
-            if (node is DataGridCell hit) { cell = hit; break; }
-            if (node is DataGrid) return;
-        }
+        var cell = PassiveCell(e.OriginalSource as DependencyObject);
         if (cell is null || cell.IsEditing || cell.IsReadOnly || !cell.IsEnabled ||
             Ancestor<DataGrid>(cell) != grid || Ancestor<DataGridRow>(cell) is not { } row ||
             cell.Column is not { IsReadOnly: false } column) return;
-        var doubleClickOnly = RequiresDoubleClick(grid, column);
-        if (e.ClickCount == 1 && doubleClickOnly) return;
-        var singleClickPrice = grid.Name == "SummaryGrid" || IsTotalsArticleCell(grid, column) || (grid.Name == "MaterialsGrid"
-            && column.Header?.ToString() is "Закуп за ед." or "Цена клиенту" or "Наценка, %" or "Ед." or "Кол-во");
-        if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier" && !singleClickPrice) return;
         // Focus and CurrentCell callbacks can republish the grid with reused
         // row objects. A click belongs to its original projection and cell.
         var item = row.Item;
@@ -145,15 +142,24 @@ internal static class GridEditInteraction
         var focused = cell.IsKeyboardFocusWithin || cell.Focus();
         if (!SameTarget()) { e.Handled = true; return; }
         if (!focused) return;
-        if (e.ClickCount == 1 || doubleClickOnly)
+        grid.CurrentCell = new DataGridCellInfo(item, column);
+        if (!SameTarget() || !SameCurrent()) { e.Handled = true; return; }
+        // Native BeginningEdit still owns the readonly/lock/receipt guards.
+        // Consume this edit gesture even when the owner refuses it, so WPF
+        // does not request the same edit again from the bubbling mouse event.
+        e.Handled = true;
+        if (!cell.IsEditing) grid.BeginEdit(e);
+    }
+
+    private static DataGridCell? PassiveCell(DependencyObject? node)
+    {
+        for (; node is not null; node = Parent(node))
         {
-            grid.CurrentCell = new DataGridCellInfo(item, column);
-            if (!SameTarget()) { e.Handled = true; return; }
-            if (!SameCurrent()) { e.Handled = true; return; }
+            if (node is ButtonBase or TextBoxBase or Selector or Thumb or PasswordBox or ScrollBar or DataGrid)
+                break;
+            if (node is DataGridCell cell) return cell;
         }
-        if (!SameCurrent() || cell.IsEditing) return;
-        // Native BeginningEdit still owns the readonly/lock/revision guards.
-        if (grid.BeginEdit(e) || !SameTarget() || !SameCurrent()) e.Handled = true;
+        return null;
     }
 
     internal static void FocusTextEditor(DataGrid grid, DataGridPreparingCellForEditEventArgs e)

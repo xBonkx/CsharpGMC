@@ -27,7 +27,7 @@ public partial class ActsEditorView
         internal (TextBox Editor,long Position,string Text)? UntouchedEditor;
         internal long? ResumePosition;
         internal string? Recovery;
-        internal SqlServerActs.ActInfo? Draft;
+        internal (SqlServerActs.ActInfo Owner, SqlServerActs.ActInfo Data, int Through)? Draft;
     }
     private sealed record ActCellEntry(ActCellBurst Burst,ScopedPending Pending,SqlWriteTarget Target,Task Prior)
     {
@@ -144,22 +144,30 @@ public partial class ActsEditorView
         try
         {
             if(Current is not {Signed:false} current) return;
-            var draft=e.Burst.Draft??current;
-            // Each direct ordinary quantity changes just one membership. Keep the line
-            // count consistent as well as the cents when the next independent key is entered.
-            if(current.RowsExact && e.Pending.Command.Adapter is SqlActQuantityCommand)
+            var burst=e.Burst;
+            var draft=burst.Draft is { } p && ReferenceEquals(p.Owner,current) && p.Through==burst.Entries.Count-1
+                ? p.Data : null;
+            // A header charge never changes the lines. A complete exact draft can supply the
+            // material total; another quantity still needs the unrounded native graph.
+            if(current.RowsExact && (e.Pending.Command.Adapter is SqlActQuantityCommand ||
+                draft is null && burst.Entries.Any(x=>x.Pending.Command.Adapter is SqlActQuantityCommand)))
             { _=ShowExactActCellTotalsAsync(e,current); return; }
-            if(current.RowsExact && e.Burst.Entries.Any(x=>x.Pending.Command.Adapter is SqlActQuantityCommand))
-            { _=ShowExactActCellTotalsAsync(e,current); return; }
+            if(draft is null && burst.Entries.Count!=1) return;
+            draft??=current;
             if(KsQuantityPreview.PendingTotals(draft,e.Pending.Command,e.Burst.Sheet) is not { } amounts) return;
             var change=e.Pending.Command.Intent.Changes.Single(c=>c.Target==e.Target);
             var delta=e.Pending.Command.Adapter is SqlActQuantityCommand ?
                 (change.Desired.Value is null ? 0 : 1)-(change.Expected.Value is null ? 0 : 1) : 0;
-            e.Burst.Draft=draft with {Materials=amounts.Materials,Smr=amounts.Smr,Transport=amounts.Transport,
-                Pnr=amounts.Pnr,Total=amounts.Gross,Vat=amounts.Vat,Lines=draft.Lines+delta};
-            ShowProvisionalTotals(amounts,_isPosSmr);
+            PublishActCellTotals(e,current,amounts,draft.Lines+delta);
         }
         catch(Exception) { /* Provisional amounts never affect an admitted SQL command. */ }
+    }
+
+    private void PublishActCellTotals(ActCellEntry e, SqlServerActs.ActInfo current, KsFinancialPolicy.Amounts amounts, int lines)
+    {
+        e.Burst.Draft=(current,current with {Materials=amounts.Materials,Smr=amounts.Smr,Transport=amounts.Transport,
+            Pnr=amounts.Pnr,Total=amounts.Gross,Vat=amounts.Vat,Lines=lines},e.Burst.Entries.Count);
+        ShowProvisionalTotals(amounts,_isPosSmr);
     }
 
     private async Task ShowExactActCellTotalsAsync(ActCellEntry e,SqlServerActs.ActInfo current)
@@ -174,7 +182,7 @@ public partial class ActsEditorView
             {
             e=burst.Entries[^1];
             var edits=burst.Entries.ToArray();
-            var amounts=await Task.Run(()=>
+            var result=await Task.Run<(KsFinancialPolicy.Amounts Amounts,int Lines)?>(()=>
             {
                 var wanted=edits.ToDictionary(x=>x.Target,x=>x.Pending.Command.Intent.Changes.Single(c=>c.Target==x.Target));
                 var before=new KsFinancialPolicy.MaterialAccumulator(current.RowsExact,current.RoundRows);
@@ -203,11 +211,11 @@ public partial class ActsEditorView
                 var projected=KsFinancialPolicy.Calculate(after.Total,Charge(ActChargeKind.Smr,current.Smr),
                     Charge(ActChargeKind.Transport,current.Transport),Charge(ActChargeKind.Pnr,current.Pnr),
                     current.VatRate,current.VatOnTop,current.GrossAdjustmentCents,current.DiscountPercent,current.ManualTotalCents);
-                return wanted.Count==0 ? projected : null;
+                return wanted.Count==0 ? (projected,after.Count) : null;
             });
-            if(amounts is not null && ReferenceEquals(_actCells,e.Burst) && !e.Burst.Closing &&
+            if(result is { } ready && ReferenceEquals(_actCells,e.Burst) && !e.Burst.Closing &&
                 ReferenceEquals(e,e.Burst.Entries[^1]) && ReferenceEquals(Current,current))
-                ShowProvisionalTotals(amounts,_isPosSmr);
+                PublishActCellTotals(e,current,ready.Amounts,ready.Lines);
             } while(ReferenceEquals(_actCells,burst) && !burst.Closing && !ReferenceEquals(e,burst.Entries[^1]) &&
                 ReferenceEquals(Current,current));
         }

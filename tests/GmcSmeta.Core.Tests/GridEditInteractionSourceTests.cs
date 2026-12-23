@@ -17,8 +17,8 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("GridEditInteraction.Install();", Source("App.xaml.cs"));
         var code = Source("GridEditInteraction.cs");
         Assert.Contains("RegisterClassHandler(typeof(DataGrid), Mouse.PreviewMouseDownEvent", code);
-        Assert.Contains("e.ClickCount is not (1 or 2)", code);
-        Assert.Contains("column.SortMemberPath != \"supplier\"", code);
+        Assert.Contains("e.ClickCount != 2", code);
+        Assert.DoesNotContain("singleClickPrice", code);
         Assert.Contains("Keyboard.Modifiers != ModifierKeys.None", code);
         Assert.Contains("grid.IsReadOnly", code);
         Assert.Contains("cell.IsEditing || cell.IsReadOnly", code);
@@ -42,7 +42,7 @@ public sealed class GridEditInteractionSourceTests
         var edit = route.IndexOf("grid.BeginEdit(e)", StringComparison.Ordinal);
         Assert.True(focus >= 0 && focus < select && select < edit);
         Assert.Contains("if (!SameTarget())", route[focus..select]);
-        Assert.Contains("if (!SameTarget())", route[select..edit]);
+        Assert.Contains("if (!SameTarget() || !SameCurrent())", route[select..edit]);
         Assert.Contains("e.Handled = true", route[focus..select]);
         Assert.Contains("e.Handled = true", route[select..edit]);
     }
@@ -65,7 +65,7 @@ public sealed class GridEditInteractionSourceTests
     {
         var shared = Source("GridEditInteraction.cs");
         var from = shared.IndexOf("private static void BeginOnTyping", StringComparison.Ordinal);
-        var to = shared.IndexOf("internal static bool RequiresDoubleClick", from, StringComparison.Ordinal);
+        var to = shared.IndexOf("private static bool IsTotalsArticleCell", from, StringComparison.Ordinal);
         var route = shared[from..to];
         Assert.Contains("ReferenceEquals(grid.ItemsSource, itemsSource)", route);
         Assert.Contains("ReferenceEquals(EditingCellContent(grid), content)", route);
@@ -103,13 +103,15 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
-    public void SummaryNamesRequireDoubleMouseClickWithoutBlockingKeyboard()
+    public void TextCellsRejectOnlyTheNativeSingleMouseEditWithoutReplacingSelection()
     {
         var shared = Source("GridEditInteraction.cs");
-        Assert.Contains("grid.Name == \"SummaryGrid\" && column.SortMemberPath == \"name\"", shared);
-        Assert.Contains("if (e.ClickCount == 1 && doubleClickOnly) return;", shared);
+        Assert.Contains("RegisterClassHandler(typeof(DataGridCell), CommandManager.PreviewCanExecuteEvent", shared);
+        Assert.Contains("e.Command != DataGrid.BeginEditCommand", shared);
+        Assert.Contains("ChangedButton: MouseButton.Left, ClickCount: 1", shared);
+        Assert.Contains("cell.Column is DataGridCheckBoxColumn or DataGridComboBoxColumn", shared);
         var panel = Source("EstimateSummaryPanel.xaml.cs");
-        Assert.Contains("e.EditingEventArgs is MouseButtonEventArgs { ClickCount: < 2 }", panel);
+        Assert.DoesNotContain("ClickCount", panel);
         Assert.Contains("Owner?.SummaryGrid_BeginningEdit(sender, e);", panel);
         Assert.Contains("QueueSummaryCellAsync(", Source("EstimateView.CostSummary.cs"));
     }

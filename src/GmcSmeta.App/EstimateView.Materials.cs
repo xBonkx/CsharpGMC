@@ -326,7 +326,8 @@ public partial class EstimateView
         if (_estimate is not { } estimate ||
             !(ScopedEstimateReady(estimate) || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
-                _scopedCellBurst is { CostTabOwner: not null } && MaterialsBurstScalarReady(row, field)) ||
+                _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" && WarmSiblingInput(active,"materials") is not null) &&
+                MaterialsBurstScalarReady(row, field)) ||
                 probeReadback && MaterialsBurstScalarReady(row,field,probeReadback:true)) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
@@ -530,8 +531,12 @@ public partial class EstimateView
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
             !held.Accepted.Any(a=>a.Id==source.Id);
         return _scopedCellBurst is { } burst
-            ? ScopedCellBurstCurrent(burst, "materials") && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                CostRowPriceInputReady(burst, cell)
+            ? (ScopedCellBurstCurrent(burst, "materials") || field=="price" && WarmSiblingInput(burst,"materials") is {} prefix &&
+                    source.Id!=prefix.First.Id && cell.FormulaEvidence.Value is null &&
+                    HasPublishedIndependentLeaf(source.Id,owner,burst.Nonce) && RowViewIndex.ByPositionId.TryGetValue((int)source.Id,out var other) &&
+                    CanProjectIndependentLeaf(other.Source,field,basis) && other.Source.Qty==source.Qty &&
+                    other.Source.Price==source.Price && other.Source.SystemId==source.SystemId) &&
+                burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && CostRowPriceInputReady(burst, cell)
             : ScopedEstimateReady(document);
     }
 
@@ -562,6 +567,28 @@ public partial class EstimateView
             (!MaterialsMixedRootPriceSourceReady(active,row) || !SqlServerCostSummary.IndependentMaterialComponentPrice(active.Accepted[0].Command,prepared) ||
              row.Source is not { } native || !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,native))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
+        if (burst.CostTabOwner is null && burst.Accepted.Count!=0)
+        {
+            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not {} prefix || prefix.First.Id==id ||
+                !ScopedInputLaneAllows(burst,prepared) || source is null || row.Source is not {} targetNative ||
+                PreparedMaterialMoneyRow(row,editor.Ids,prepared,"price") is not {PreparedMoneyBatch:{} incoming} price ||
+                !incoming.After.TryGetValue(id,out var after) || !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after))
+                return false;
+            return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,()=>
+            {
+                // CaptureAcceptedCellTab has now retired the borrowed visual prefix.
+                // Adopt its already prepared row on the same display and settle it
+                // with A's actual receipt; both native changes enter one aggregate.
+                var paintOwner=new MaterialPaintOwner(editor.Visit,_contractId,editor.Nonce,editor.Snapshot);
+                prefix.Money.PreparedMoneyBatch=prefix.Batch;
+                var first=PaintMaterialsCell(prefix.Row,prefix.Money.MarkupText,MaterialDisplayCell.Markup,paintOwner,prefix.Money);
+                if(first is null) { InvalidateScopedBurstMoney(burst); return null; }
+                prefix.First.PricePreview+=first;
+                prefix.First.PricePreview+=BeginCostTabIdentityPreview(prefix.Row,"qty",prefix.Money.QtyText);
+                incoming.Scalar=MaterialDisplayCell.Sale; incoming.NativeWriter=prepared;
+                return BeginMaterialsCellDisplay(editor,price.PriceText,MaterialDisplayCell.Sale,price);
+            },CaptureCostGridIdleRow(grid,row,Owns),handoff:(prefix,Owns));
+        }
         if (burst.Accepted.Count != 0 && (editor.Field=="cost_note" ||
             burst.Accepted.Any(a=>a.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})) &&
             !ScopedInputLaneAllows(burst,prepared)) return false;
@@ -1333,7 +1360,7 @@ public partial class EstimateView
                 !token.IsCancellationRequested && _scopedReadNonce is null && expected == _serverRevision &&
                 ReferenceEquals(legacyDocument, _estimate) && legacyVisit == _materialsFeedVisit;
             var checkedProjection = await PrepareCheckedMaterialsGridAsync(snapshot.data, options, initialFilter, version,
-                () => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0, token);
+                () => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(MaterialsGrid), token);
             if (!LegacyOwner() || (_detached && !_materialsBusy)) return;
             using var bind = StartupTrace.Measure("embedded_materials_bind");
             _materialsData = snapshot.data;

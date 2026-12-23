@@ -183,3 +183,29 @@ Windows Release общая сборка: ошибка проверки nullable 
 - [ ] **№A1041 Итоги: собственная инверсия процентной СМР (№14) - CODE READY, live two-client acceptance NOT RUN.** Одиночный собственный Undo/Redo % СМР, ранее введённого в подвале обычного КП, при открытых Итогах использует общую OwnExpense с точной terminal receipt, mode/base и native preimage. Два полных чтения/проекции заменены точечной сверкой; КП и Итоги используют один postimage. При foreign/unknown/linked/change mode сохраняется полный fallback.
 
 Windows-проверка общего пакета A1037–A1041 на изолированной копии базового main `c976e030eeee093d2ee8279ef8a122b17842b725`: Release 0 ошибок / 485 предупреждений (53.06 с), адресный xUnit 124/124 PASS (0 пропусков), WPF `--ks-opening-grid-check` PASS (2601 строка, viewport+4, выбор, cursor, отмена), `--scoped-enter-check totals` PASS (accept/reject/unknown/locked/linked с тестовым writer). Без тестов/документации +118/−48 строк; git diff --check PASS. Живой SQL, два клиента и релиз отдельно, версия не менялась.
+
+<a id="s01-accept-a1042"></a>
+
+- [ ] **№A1042 Единый выбор ячейки и открытие редактора (№11-UI) - CODE READY, live two-client acceptance NOT RUN.** GridEditInteraction оставляет WPF одно нажатие мыши для выделения; повторный single mouse BeginEditCommand не открывает editor. Двойной click и первый символ используют штатный BeginningEdit и сохранение первого символа. Удалены особые маршруты singleClickPrice/supplier и дублирующий Summary guard. CheckBox/ComboBox и interactive child controls не перехвачены.
+
+<a id="s01-accept-a1043"></a>
+
+- [ ] **№A1043 Материалы: один editor guard при хвостовом добавлении (№13/11) - CODE READY, live two-client acceptance NOT RUN.** Три источника opening передают ownerAndEditorIdle; в scoped хвосте HasGridEdit 2→1 на каждый вызов owner. Любая смена owner/editor/visit отменяет прежнюю порцию, раннее редактирование не разрешено, отдельная native publication/readback сохранена.
+
+<a id="s01-accept-a1044"></a>
+
+- [ ] **№A1044 КС-2: независимый ПНР после подготовленного quantity-prefix (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Точный immutable Current/ActCellBurst/Sheet и предыдущий accepted through-index позволяют независимому ПНР использовать подготовленную сумму материалов через штатный KsQuantityPreview.PendingTotals. На 2500 rows 1→0 полных обходов и 2→0 повторных accumulators, видимый итог до ACK; другой prefix/new qty сохраняет штатный полный фон. FIFO/guards/receipt/Undo прежние.
+
+<a id="s01-accept-a1045"></a>
+
+- [ ] **№A1045 Единое финансовое свёртывание вместо повторной экранной проекции (№16/17.3) - CODE READY, live two-client acceptance NOT RUN.** В плоском КП ordinary qty+price baseline проверяет сумму и статистику FoldMoney по уже доказанным позициям, затем один Calculate final display. Полные экранные проекции 2→1, обходы 2501 display rows 6→3; nested/СМР-скидки сохраняют прежнюю строгую проверку. Без новых SQL/межвладельческого cache, денежные правила не менялись.
+
+<a id="s01-accept-a1046"></a>
+
+- [ ] **№A1046 Подготовка цены с этапами: одно чтение правила на владельца (№17.2) - CODE READY, live two-client acceptance NOT RUN.** ReadExactMaterialBasis/ReadPlannedMaterialBasis использует один общий native decoder и отдаёт уже вычисленный round_rows по ID владельца для системной СМР; при 2 договорах и 2500 корнях 2502→2 чтения/разбора правила. Excluded owner прежний fallback, отсутствующее правило отвергается. SQL/права/квитанции не менялись; раздельное предметное округление сохранено.
+
+<a id="s01-accept-a1047"></a>
+
+- [ ] **№A1047 КП qty A → тёплые Материалы price B до ACK (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Узкий ordinary standalone round_rows=true, два независимых native root; существующий AcceptedCellTab, общий ScopedInputLane/ContractCellSaveQueue, один настоящий новый ticket. Передача exact warm prefix A в тот же MaterialMoneyBatch/aggregate с фактическим admission B, оба видимых результата до первой квитанции. Сохранены owner/receipt/conflict/unknown и полная сверка; third input, прочие виды, cold/другой checkpoint отдельно.
+
+Windows-проверка общего пакета A1042–A1047 на изолированной копии main `ea7ae8698f2ce626d4d93a906d500fdf7a060cf2`: Release 0 ошибок / 485 предупреждений (47.86 с); xUnit 61/64 PASS (0 пропусков), 3 устаревшие source assertions отсутствуют также в base: GridEditInteractionSourceTests.OrdinaryAreaTypingAndClearingRecheckThePinnedEditorBeforeFifoAndDoNotClearItsReplacement, GridEditInteractionSourceTests.UnchangedFinancialEditorsDoNotWriteAndCacheDoesNotResetMaterialEdit, MaterialsPrewarmSourceTests.PrewarmReadsTheSameOwnedSnapshotAndLaysOutOnlyWhileTheEstimateIsShown. WPF `--scoped-enter-check` 5/5 PASS, в т.ч. тёплый КП qty→Материалы price (94 до ACK, unknown true/false), КС-2 2500; `--materials-prewarm-check` PASS. Первичный `--grid-edit-entry-check` остановился на прежнем сценарии вставки RunPasteAfterOwnershipChange (Unchanged target did not receive paste); исполнение этой проверки на base не подтверждено. После выделения адресного entry route без удаления старых проверок и стабилизации теста paste пересобран только App.Checks (0 ошибок/16 предупреждений, 1.77 с), `--grid-edit-entry-check` PASS; legacy paste отдельно не перепроверен. Рабочий код между проверками идентичен. Код +211/−93 без тестов/документации. Живой SQL и двухклиентская приёмка отдельно; рабочую БД не открывали, версию/релиз не меняли.

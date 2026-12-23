@@ -23,7 +23,8 @@ internal static class KsScopedEnterChecks
     internal static void Run()
     {
         foreach(var superseded in new[]{false,true}) Exercise(superseded);
-        Console.WriteLine("КС-2: Enter A→B при удержанном SQL, C при удержанной сверке; точный общий снимок и чужой постобраз (без БД).");
+        Exercise(false,exact:true);
+        Console.WriteLine("КС-2: 2500 точных строк, независимый ПНР без повторного обхода; Enter A→B при удержанном SQL, C при удержанной сверке; точный общий снимок и чужой постобраз (без БД).");
     }
 
     private sealed class Reader(Func<object> snapshot)
@@ -50,7 +51,17 @@ internal static class KsScopedEnterChecks
             p.HasDefaultValue?p.DefaultValue:p.ParameterType.IsValueType?Activator.CreateInstance(p.ParameterType):null).ToArray());
     }
 
-    private static void Exercise(bool superseded)
+    private sealed class CountedRows<T>(IReadOnlyList<T> rows) : IReadOnlyList<T>
+    {
+        private int enumerations;
+        internal int Passes => Volatile.Read(ref enumerations);
+        public int Count => rows.Count;
+        public T this[int index] => rows[index];
+        public IEnumerator<T> GetEnumerator() { Interlocked.Increment(ref enumerations); return rows.GetEnumerator(); }
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static void Exercise(bool superseded,bool exact=false)
     {
         var view=new ActsEditorView(); var win=new Window{Content=view,Width=1250,Height=820,ShowInTaskbar=false};
         var c=new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7); var day=new DateTime(2026,1,1);
@@ -85,7 +96,7 @@ internal static class KsScopedEnterChecks
                 new Dictionary<long,string>(),false,""){NativeOwner=(2,10)};
             var data=new SqlServerActs.ActDetails(10,2,"1",day,day,day,false,false,0,0,0,false,"sum");
             var sum=quantities.Sum()*10m;
-            var act=new SqlServerActs.ActInfo(10,"1",day,day,day,false,quantities.Length,sum,2,Materials:sum);
+            var act=new SqlServerActs.ActInfo(10,"1",day,day,day,false,quantities.Length,sum,2,Materials:sum,RowsExact:exact);
             var plain=positions.ToDictionary(p=>p.PositionId,p=>new SqlActQuantityCommand.Original(head,
                 [new(10,p.PositionId,3,SqlWriteValue.From((double)p.LineQty),SqlWriteValue.From(10d),
                     SqlWriteValue.From(10d),SqlWriteValue.From(0d),"",10d,0d)],[]));
@@ -96,8 +107,13 @@ internal static class KsScopedEnterChecks
             var inputs=Record(inputType,("Charges",charges),("Quantities",plain));
             return (sheet,act,data,new(ActsEditorView.PrepareActGridRows(sheet,data,false,default)),inputs);
         }
-        var start=Data(1,1,1,1);
-        var after=Data(superseded?9:2,3,4,1);
+        var quantities=Enumerable.Repeat(1,exact?2500:4).ToArray();
+        var start=Data(quantities);
+        var source=new CountedRows<SqlServerActs.ActSheetRow>(start.Sheet.Positions);
+        start.Sheet=start.Sheet with {Positions=source};
+        var initial=start.Act.Materials;
+        quantities[0]=superseded?9:2; quantities[1]=3; quantities[2]=4;
+        var after=Data(quantities);
         after.Act=after.Act with {Pnr=5m,Total=after.Act.Total+5m};
         after.Details=after.Details with {Pnr=5m};
         var freshCharges=(IDictionary)after.Inputs.GetType().GetProperty("Charges")!.GetValue(after.Inputs)!;
@@ -135,9 +151,11 @@ internal static class KsScopedEnterChecks
             }
             var second=Active(rows[1]);second.Text="3";ScopedEnterHarness.Enter(grid);
             var third=Active(rows[2]);
+            decimal? ShownTotal()=>NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text);
+            if(exact) Program.PumpUntil(()=>ShownTotal()==initial+30m,"КС: exact native quantities preview");
             if(fifo.PendingCount!=2 || NumberText.Parse(rows[0].DisplayNow)!=2m ||
-                NumberText.Parse(rows[1].DisplayNow)!=3m || NumberText.Parse(start.Rows[0].Amount)!=70m ||
-                NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text)!=70m ||
+                NumberText.Parse(rows[1].DisplayNow)!=3m || NumberText.Parse(start.Rows[0].Amount)!=initial+30m ||
+                ShownTotal()!=initial+30m ||
                 !editorRoot.IsEnabled || view.CanNavigateWorkspace)
                 throw new Exception("КС: second direct input or visible sums waited on first SQL.");
             Ack("position_31_qty");Ack("position_32_qty");
@@ -146,7 +164,8 @@ internal static class KsScopedEnterChecks
             var oldRead=reader.LastToken;
             third.Text="4";ScopedEnterHarness.Enter(grid);
             _=Active(rows[3]);
-            if(!oldRead.IsCancellationRequested || NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text)!=100m)
+            if(exact) Program.PumpUntil(()=>ShownTotal()==initial+60m,"КС: next exact preview");
+            if(!oldRead.IsCancellationRequested || ShownTotal()!=initial+60m)
                 throw new Exception("КС: C could not replace the parked read.");
             Ack("position_33_qty");
             Program.PumpUntil(()=>reader.Calls==2,"КС: next native read");
@@ -156,12 +175,15 @@ internal static class KsScopedEnterChecks
             ((FrameworkElement)view.FindName("TilesPanel")).Visibility=Visibility.Visible;
             win.UpdateLayout();
             if(!pnr.IsEnabled || !pnr.Focus()) throw new Exception("КС: independent PNR editor refused during readback.");
+            var passes=source.Passes;
             pnr.Text="5";
             pnr.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(pnr)!,
                 Environment.TickCount,Key.Enter){RoutedEvent=Keyboard.KeyDownEvent});
+            if(exact && (ShownTotal()!=initial+65m || source.Passes!=passes || fifo.PendingCount!=1))
+                throw new Exception("КС: independent PNR did not use the already priced exact prefix before ACK.");
             Ack("pnr_amount");
             Program.PumpUntil(()=>reader.Calls==3,"КС: protected header and quantity readback");
-            if(reader.Earlier!=3 || NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text)!=105m)
+            if(reader.Earlier!=3 || ShownTotal()!=initial+65m || exact && source.Passes!=passes)
                 throw new Exception("КС: lost earlier line receipts or incorrect provisional PNR.");
             var recovery=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
             var sawRecovery=false;

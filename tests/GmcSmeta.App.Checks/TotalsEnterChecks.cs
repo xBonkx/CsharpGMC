@@ -97,8 +97,9 @@ internal static class TotalsEnterChecks
         var click=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent};
         typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(click,1);
         target.RaiseEvent(click);grid.UpdateLayout();
-        Check(click.Handled && target.IsEditing && read.IsCancellationRequested,"one click waited for confirmed readback");
-        (GridEditInteraction.FindTextEditor(target)??throw new Exception("No reserve editor")).Text="9";
+        Check(!target.IsEditing && !grid.BeginEdit(click) && !read.IsCancellationRequested,
+            "a single click must not start an edit or disturb the required readback");
+        Check(Type(target,"9") && read.IsCancellationRequested,"first digit waited for confirmed readback");
         h.FinishObsoleteRead(read);
         Check(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))?.Text=="9","obsolete read displaced the new editor");
         ScopedEnterHarness.Enter(grid);

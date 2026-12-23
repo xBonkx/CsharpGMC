@@ -30,7 +30,7 @@ public partial class EstimateView
     // The early result never supplies an editable original: final publication also
     // needs the completed native read to confirm the same exact table.
     private async Task<MaterialsPreparedProjection> PrepareCheckedMaterialsGridAsync(CostMaterialsData data,
-        MaterialsProjectionOptions options, MaterialsFilterOptions? filter, int version, Func<bool> owner, CancellationToken token,
+        MaterialsProjectionOptions options, MaterialsFilterOptions? filter, int version, Func<bool> ownerAndEditorIdle, CancellationToken token,
         bool prewarm = false, Task? nativeRead = null)
     {
         var grid = MaterialsGrid;
@@ -41,10 +41,12 @@ public partial class EstimateView
         // the first actual bind uses the measured height on the visible visit.
         if (budget == 0 && nativeRead is not null)
             budget = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0);
-        bool Eligible() => owner() && !token.IsCancellationRequested && _materialsLoading && !_detached &&
+        // All three producers include the active-editor guard in their owner check. Do not
+        // walk the same realized WPF cell again on every tail CollectionChanged.
+        bool Eligible() => ownerAndEditorIdle() && !token.IsCancellationRequested && _materialsLoading && !_detached &&
             !_materialsBusy && !_serverConflict && _costTabSavingMode is null && !_saveAwaitingReadback &&
             !_materialsSearchDirty && _materialsData is null && ReferenceEquals(grid, MaterialsGrid) &&
-            _materialsBuilt.Count == 0 && !HasGridEdit(grid) && _materialsOrderVersion == options.OrderVersion &&
+            _materialsBuilt.Count == 0 && _materialsOrderVersion == options.OrderVersion &&
             _materialsMode == options.Mode && _materialsSort == options.Sort && string.IsNullOrWhiteSpace(MaterialsSearch.Text) &&
             MaterialsNoCostToggle.IsChecked != true && MaterialsNoPriceToggle.IsChecked != true &&
             MaterialsSystemFilter.SelectedItem is not MatSystemOption { Id: not null };

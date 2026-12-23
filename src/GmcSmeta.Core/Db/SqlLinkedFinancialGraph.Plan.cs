@@ -76,7 +76,7 @@ internal static partial class SqlLinkedFinancialGraph
                 materialTable.Rows.Add(id,p,sy,V(SqlWriteEntity.Position,p,"qty")??DBNull.Value,V(SqlWriteEntity.Position,p,"price")??DBNull.Value);
             }
         using var reader=new DataTableReader([tagTable,materialTable]);
-        var material=SqlServerStages.ReadExactMaterialBasis(reader,ids,true);
+        var material=SqlServerStages.ReadPlannedMaterialBasis(reader,ids);
         decimal Amount(string field)=>V(SqlWriteEntity.Contract,full,field) is double d?Money.FromDouble(d):0m;
         var mode=V(SqlWriteEntity.Contract,full,"smr_mode") as string;
         decimal NativeDecimal(object? value)=>value is null?0m:decimal.Parse(((double)value).ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,CultureInfo.InvariantCulture);
@@ -87,10 +87,16 @@ internal static partial class SqlLinkedFinancialGraph
             {
                 var sy=Convert.ToInt64(V(SqlWriteEntity.Position,p,"system_id"));
                 var owner=Convert.ToInt64(V(SqlWriteEntity.System,sy,"contract_id"));
-                var form=V(SqlWriteEntity.Contract,owner,"form");
-                var tag=V(SqlWriteEntity.Contract,owner,"material_tag_id") as long?;
-                var rules=tag is long key?V(SqlWriteEntity.Tag,key,"rules") as string:null;
-                return new StageSystemMoneyPolicy.Row(sy,NativeDecimal(V(SqlWriteEntity.Position,p,"qty")),NativeDecimal(V(SqlWriteEntity.Position,p,"price")),KsFinancialPolicy.HasRule(rules,"round_rows"));
+                bool roundRows;
+                if (material.TryGetValue(owner, out var basis)) roundRows = basis.RoundRows;
+                else // A linked owner excluded from the material basis still validates its own native fields.
+                {
+                    _ = V(SqlWriteEntity.Contract,owner,"form");
+                    var tag=V(SqlWriteEntity.Contract,owner,"material_tag_id") as long?;
+                    var rules=tag is long key?V(SqlWriteEntity.Tag,key,"rules") as string:null;
+                    roundRows=KsFinancialPolicy.HasRule(rules,"round_rows");
+                }
+                return new StageSystemMoneyPolicy.Row(sy,NativeDecimal(V(SqlWriteEntity.Position,p,"qty")),NativeDecimal(V(SqlWriteEntity.Position,p,"price")),roundRows);
             }).ToArray();
         // Unlike the document totals above, native system SMR uses its own decimal
         // conversion and row rounding. Only this exact system policy's result is shared.

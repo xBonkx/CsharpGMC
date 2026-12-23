@@ -646,6 +646,13 @@ internal static class Program
                 offline.Shutdown();
                 return 0;
             }
+            if (args is ["--grid-edit-entry-check"])
+            {
+                var editApp = CreateApplication();
+                try { GridEditingChecks.RunEntryChecks(); }
+                finally { editApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--supplier-completion-check")
             {
                 var supplierApp = CreateApplication();

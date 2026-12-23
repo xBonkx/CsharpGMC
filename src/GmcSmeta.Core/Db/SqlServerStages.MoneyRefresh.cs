@@ -497,7 +497,18 @@ public static partial class SqlServerStages
     }
 
     internal static Dictionary<long, (decimal Amount, string Evidence)> ReadExactMaterialBasis(
-        System.Data.Common.DbDataReader reader, IEnumerable<long> ids, bool calculate, CancellationToken token = default)
+        System.Data.Common.DbDataReader reader, IEnumerable<long> ids, bool calculate, CancellationToken token = default) =>
+        ReadExactMaterialBasis(reader, ids, calculate, token, static (amount, evidence, _) => (amount, evidence));
+
+    // Both projections are produced by the same validated native reader. A calculated
+    // owner flag belongs to this postimage only; it is not a reusable rule or write proof.
+    internal static Dictionary<long, (decimal Amount, bool RoundRows)> ReadPlannedMaterialBasis(
+        System.Data.Common.DbDataReader reader, long[] ids) =>
+        ReadExactMaterialBasis(reader, ids, true, default, static (amount, _, roundRows) => (amount, roundRows));
+
+    private static Dictionary<long, T> ReadExactMaterialBasis<T>(
+        System.Data.Common.DbDataReader reader, IEnumerable<long> ids, bool calculate, CancellationToken token,
+        Func<decimal, string, bool, T> project)
     {
         var documents = ids.Distinct().Order().ToArray();
         var tags = new Dictionary<long, (SqlWriteValue Form, SqlWriteValue Tag, SqlWriteValue Key, SqlWriteValue Rules)>();
@@ -524,7 +535,7 @@ public static partial class SqlServerStages
         if (tags.Count != documents.Length || !reader.NextResult() || reader.FieldCount != 5)
             throw InvalidBasis();
         var hasRow = reader.Read();
-        var result = new Dictionary<long, (decimal Amount, string Evidence)>(documents.Length);
+        var result = new Dictionary<long, T>(documents.Length);
         foreach (var id in documents)
         {
             token.ThrowIfCancellationRequested();
@@ -562,7 +573,7 @@ public static partial class SqlServerStages
                     hasRow = reader.Read();
                 }
             });
-            result.Add(id, (Money.Round2(total), evidence));
+            result.Add(id, project(Money.Round2(total), evidence, roundRows));
         }
         if (hasRow || reader.NextResult()) throw InvalidBasis();
         return result;

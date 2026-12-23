@@ -79,10 +79,13 @@ public static class EstimateEditPreview
         try
         {
             // Validate confirmed money independently of all local drafts.
-            var before = EstimateDeletePreview.Calculate(source, source.Rows, roundRows, token);
-            var statistics=smrDiscount ? EstimateReader.Statistics(before.Totals) : before.Statistics;
-            if (before.Totals != source.Totals || statistics != source.Statistics ||
-                smrDiscount && !before.Rows.SequenceEqual(source.Rows)) return null;
+            if (smrDiscount)
+            {
+                var before = EstimateDeletePreview.Calculate(source, source.Rows, roundRows, token);
+                if (before.Totals != source.Totals || EstimateReader.Statistics(before.Totals) != source.Statistics ||
+                    !before.Rows.SequenceEqual(source.Rows)) return null;
+            }
+            else if (!EstimateDeletePreview.MatchesMoneyBasis(source, positions, systems, roundRows, token)) return null;
             foreach (var draft in drafts)
             {
                 token.ThrowIfCancellationRequested();

@@ -92,7 +92,8 @@ public partial class EstimateView
         string nonce, string connection, InlineStagesSnapshot? stageSnapshot)
     {
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
-        internal Func<bool>? CostTabOwner { get; init; }
+        internal Func<bool>? CostTabOwner { get; set; }
+        internal WarmInputPrefix? AdoptedPrefix { get; set; }
         internal Func<bool>? CostTabReadOwner { get; init; }
         internal SqlTotalsArticleOriginal? HeaderOriginal { get; init; }
         internal EstimateDocument? HeaderPreview { get; set; }
@@ -314,7 +315,7 @@ public partial class EstimateView
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
         burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
-        (readingOwn || !_refreshing && _reloadCancellation is null) &&
+        (readingOwn || !_refreshing && _reloadCancellation is null && burst.AdoptedPrefix is null) &&
         (costMode is not null ? _visibleEstimateMode == costMode &&
             (readingOwn ? burst.CostTabReadOwner ?? burst.CostTabOwner : burst.CostTabOwner)?.Invoke() == true
                               : _visibleEstimateMode == "estimate" && burst.CostTabOwner is null) &&
@@ -328,8 +329,19 @@ public partial class EstimateView
         mode == _visibleEstimateMode && ReferenceEquals(document,_estimate) && !document.Locked &&
         (_scopedCellBurst is { } burst
             ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode)
+                (ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode) || WarmSiblingInput(burst,mode) is not null)
             : ScopedEstimateReady(document));
+
+    // Bound a sibling handoff to the actual warm display, not just its selected tab.
+    // These are display values only. B always uses its target editor's native original.
+    private sealed record WarmInputPrefix(string Mode,ScopedCellInput First,EditableEstimateRow Source,
+        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,Func<bool> Owns);
+    private WarmInputPrefix? WarmSiblingInput(ScopedCellBurst burst,string mode) =>
+        !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && burst is
+            { Running:true, CostTabOwner:null, AdoptedPrefix:null, PurchasePair:null, Accepted:[var first] } &&
+        !first.Completion.IsCompleted && NavigableCellTab is { Navigated:true, InputPrefix:{} prefix } tab &&
+        mode==_visibleEstimateMode && mode==prefix.Mode && ReferenceEquals(tab.Burst,burst) &&
+        ReferenceEquals(first,prefix.First) && prefix.Owns() ? prefix : null;
 
     // Only direct immutable edits enter this widened lane. Use the actual prepared
     // domain scopes (including native dependencies), not the FIFO serialization lock.
@@ -366,7 +378,7 @@ public partial class EstimateView
         _saveAwaitingReadback && !_scopedWritePending && _scopedQueue is { Blocked:false } && ScopedQueuePending==0 &&
         !_estimateReadbackPublicationPending && !_reloadAfterAttach && _ownedDocumentActionAfterRead is null &&
         _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && !_stageReadbackRequired && !_inlineStagesOn &&
-        _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false, PurchasePair:null } &&
+        _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false, PurchasePair:null, AdoptedPrefix:null } &&
         burst.Next==burst.Accepted.Count && burst.Pending.Count==0 && burst.Accepted.Count is >0 and <SqlWriteQueueMode.MaxPendingCommands &&
         _scopedCellReadbackEpoch==burst.Cursor.ProtocolEpoch && _scopedCellReadbacks.Count==burst.Accepted.Count &&
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
@@ -637,8 +649,11 @@ public partial class EstimateView
 
     private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,
         SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null,
-        EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false, ScopedCellInput? predecessor = null)
+        EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false,
+        ScopedCellInput? predecessor = null,(WarmInputPrefix Prefix,Func<bool> Owner)? handoff = null)
     {
+        if (handoff is {} transfer && (!ReferenceEquals(WarmSiblingInput(burst,_visibleEstimateMode),transfer.Prefix) ||
+            !transfer.Owner() || !ScopedInputLaneAllows(burst,prepared))) return false;
         if (burst.SupersededOwnRead is { } heldRead && (!InputVisitCurrent(heldRead) || !ScopedInputLaneAllows(burst,prepared))) return false;
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
@@ -705,7 +720,12 @@ public partial class EstimateView
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
         if (predecessor is not null) predecessor.NumericSuccessor = accepted;
-        burst.HasCrossTabSale |= afterMaterialPurchase;
+        burst.HasCrossTabSale |= afterMaterialPurchase || handoff is not null;
+        if (handoff is {} acceptedTransfer)
+        {
+            burst.CostTabOwner=acceptedTransfer.Owner;
+            burst.AdoptedPrefix=acceptedTransfer.Prefix;
+        }
         burst.Accepted.Add(accepted);
         CaptureAcceptedCellTab(burst);
         burst.FinishCostRow = finishIdleRow;

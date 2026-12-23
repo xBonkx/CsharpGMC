@@ -51,15 +51,21 @@ internal static class GridEditingChecks
 
     internal static void Run()
     {
-        GridEditInteraction.Install();
         GridSortInteraction.Install();
-        RunSupplierCompletion();
+        RunEntryChecks();
         RunSupplierPromptAndLateNames();
-        RunMaterialUnitPrices();
-        RunSummaryKeyboardEditing();
         RunSelectionAndSort();
         RunPreviewRangePaste();
         RunPasteAfterOwnershipChange();
+    }
+
+    internal static void RunEntryChecks()
+    {
+        GridEditInteraction.Install();
+        RunPassiveCellEntry();
+        RunSupplierCompletion();
+        RunMaterialUnitPrices();
+        RunSummaryKeyboardEditing();
         RunTypingAfterOwnershipChange();
         RunMouseEditAfterOwnershipChange();
         var row = new Row();
@@ -236,6 +242,11 @@ internal static class GridEditingChecks
             Require(cell.Focus() && grid.BeginEdit(), "Paste target did not enter edit");
             var editor = GridEditInteraction.FindTextEditor(cell)!;
             Require(editor is not null && editor.Focus(), "Paste editor did not get focus");
+            // BeginEdit builds the editor synchronously; WPF queues Loaded for
+            // the new visual. A subsequent real input is routed to a mounted
+            // editor. Never weaken the production ownership/Loaded checks.
+            Program.PumpUntil(() => editor!.IsLoaded && editor.IsVisible && editor.IsKeyboardFocusWithin &&
+                ReferenceEquals(GridEditInteraction.EditingCellContent(grid), editor), "mounted paste target");
             var redirected = false;
             var executed = 0;
             CommandManager.AddPreviewCanExecuteHandler(editor!, (_, e) =>
@@ -255,12 +266,48 @@ internal static class GridEditingChecks
                 executed++;
                 e.Handled = true;
             });
-            Require(GridEditInteraction.TryPasteInEditingCell(grid) && executed == 1,
-                "Unchanged target did not receive paste");
+            var consumed = GridEditInteraction.TryPasteInEditingCell(grid);
+            Require(consumed && executed == 1,
+                $"Unchanged target did not receive paste: consumed={consumed}, executed={executed}, " +
+                $"loaded={editor!.IsLoaded}, focused={editor.IsKeyboardFocusWithin}, " +
+                $"canPaste={ApplicationCommands.Paste.CanExecute(null, editor)}");
             redirected = true;
             Require(GridEditInteraction.TryPasteInEditingCell(grid) && executed == 1 &&
                     ReferenceEquals(grid.CurrentCell.Item, rows[1]),
                 "A paste whose target changed in CanExecute must be consumed without writing");
+        }
+        finally { host.Close(); }
+    }
+
+    private static void RunPassiveCellEntry()
+    {
+        var rows = new[] { new Row(), new Row() };
+        var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false,
+            SelectionUnit = DataGridSelectionUnit.Cell, SelectionMode = DataGridSelectionMode.Extended,
+            ItemsSource = rows };
+        var column = new DataGridTextColumn { SortMemberPath = "cost", Binding = new Binding(nameof(Row.Value)) };
+        grid.Columns.Add(column);
+        var host = new Window { Content = grid, Width = 400, Height = 200, ShowInTaskbar = false };
+        host.Show(); host.Activate();
+        try
+        {
+            host.UpdateLayout();
+            var cells = rows.Select(row => Descendants<DataGridCell>(grid).Single(c => ReferenceEquals(c.DataContext, row))).ToArray();
+            foreach (var name in new[] { "EstimateGrid", "MaterialsGrid", "SummaryGrid", "TotalsGrid", "ActGrid" })
+            {
+                grid.Name = name;
+                grid.CurrentCell = new DataGridCellInfo(rows[0], column); cells[0].Focus();
+                Click(cells[1], 1); Click(cells[1], 1);
+                Require(cells[1].IsSelected && cells[1].IsKeyboardFocusWithin && !cells[1].IsEditing &&
+                    ReferenceEquals(grid.CurrentCell.Item, rows[1]) && !grid.BeginEdit(MouseClickArgs(1)),
+                    name + ": initial and repeated single click select without edit");
+                Require(TypeAtCell(cells[1], "7").Handled && GridEditInteraction.FindTextEditor(cells[1])?.Text == "7",
+                    name + ": the first digit starts the guarded editor without loss");
+                grid.CancelEdit(DataGridEditingUnit.Row);
+                Click(cells[1], 2);
+                Require(cells[1].IsEditing, name + ": double click starts editing");
+                grid.CancelEdit(DataGridEditingUnit.Row);
+            }
         }
         finally { host.Close(); }
     }
@@ -338,7 +385,7 @@ internal static class GridEditingChecks
                 // published projection even if containers have not been regenerated.
                 grid.ItemsSource = new[] { before, target };
             };
-            var click = MouseClickArgs(1);
+            var click = MouseClickArgs(2);
             targetCell.RaiseEvent(click);
             Require(changed && click.Handled && attempts == 0,
                 "A click must not request edit after selecting a recycled row under a new projection");
@@ -485,8 +532,7 @@ internal static class GridEditingChecks
         var locked = false;
         grid.BeginningEdit += (_, e) =>
         {
-            // Keep a cancel already decided by the panel (native single-click
-            // on the summary name); this handler only adds the owner guard.
+            // The component's owner still controls whether the row is writable.
             if (e.Cancel) return;
             var item = (EstimateView.SummaryRow)e.Row.Item;
             e.Cancel = !GmcSmeta.Core.Domain.SummaryCommandPolicy.CanEdit(item.Kind, e.Column.SortMemberPath,
@@ -577,7 +623,9 @@ internal static class GridEditingChecks
             var guarded = Descendants<DataGridCell>(grid).Single(c => c.Column == price && ReferenceEquals(c.DataContext, row));
             guarded.Focus();
             Click(guarded, 1); Pump();
-            Require(guarded.IsEditing, "Summary prices retain single-click entry.");
+            Require(!guarded.IsEditing && !grid.BeginEdit(MouseClickArgs(1)), "Summary price clicks only select.");
+            Click(guarded, 2); Pump();
+            Require(guarded.IsEditing, "Summary price double click opens the native editor.");
             grid.CancelEdit(DataGridEditingUnit.Cell);
             GridEditInteraction.FinishIdleRowEdit(grid); Pump();
             guarded.Focus(); locked = true;
@@ -681,26 +729,29 @@ internal static class GridEditingChecks
                 grid.ScrollIntoView(row, column); host.UpdateLayout(); Pump();
                 var cell = Descendants<DataGridCell>(grid).Single(c => c.Column == column && ReferenceEquals(c.DataContext, row));
                 Click(cell, 1); Pump();
-                Require(cell.IsEditing, header + ": one click must open actual material editor");
-                var editor = GridEditInteraction.FindTextEditor(cell)!;
-                Require(editor.IsKeyboardFocusWithin && editor.SelectionLength == editor.Text.Length, header + ": first digits replace previous price");
+                Require(cell.IsSelected && !cell.IsEditing && ReferenceEquals(grid.CurrentCell.Item, row) &&
+                    grid.CurrentCell.Column == column, header + ": first click selects the real cell");
+                Click(cell, 1); Pump();
+                Require(!cell.IsEditing && !grid.BeginEdit(MouseClickArgs(1)), header + ": repeated single click only selects");
                 var input = header == "Ед." ? "м²" : "842,50";
-                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, editor, input)); Pump();
+                Require(TypeAtCell(cell, input).Handled && cell.IsEditing, header + ": first input opens the editor");
+                var editor = GridEditInteraction.FindTextEditor(cell)!;
+                Pump();
                 Require(editor.Text == input, header + ": first input must reach editor immediately");
                 editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, Key.Enter)
                     { RoutedEvent = Keyboard.KeyDownEvent }); Pump();
                 Require(!cell.IsEditing && committed.LastOrDefault() == input, header + ": Enter commits value");
                 var before = committed.Count;
-                Click(cell, 1); Pump();
+                Click(cell, 2); Pump();
                 editor = GridEditInteraction.FindTextEditor(cell)!; editor.Text = "999";
                 editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, Key.Escape)
                     { RoutedEvent = Keyboard.KeyDownEvent }); Pump();
                 Require(!cell.IsEditing && committed.Count == before, header + ": Escape cancels price");
                 EventHandler<DataGridBeginningEditEventArgs> reject = (_, e) => e.Cancel = true;
-                grid.BeginningEdit += reject; Click(cell, 1); Pump();
-                Require(!cell.IsEditing, header + ": single click respects lock/revision guard");
+                grid.BeginningEdit += reject; Click(cell, 2); Pump();
+                Require(!cell.IsEditing, header + ": double click respects lock/revision guard");
                 grid.BeginningEdit -= reject;
-                column.IsReadOnly = true; Click(cell, 1); Pump();
+                column.IsReadOnly = true; Click(cell, 2); Pump();
                 Require(!cell.IsEditing, header + ": read-only column remains protected");
                 if (header == "Ед.")
                 {
@@ -714,7 +765,7 @@ internal static class GridEditingChecks
                 {
                     grid.CurrentCell = new DataGridCellInfo(row, column);
                     Require(cell.Focus(), "Materials cell did not acquire keyboard focus");
-                    // Keyboard navigation can select a quick-edit cell without the single-click editor.
+                    // Keyboard navigation selects the same idle cell as a single click.
                     var typed = TypeAtCell(cell, "м");
                     Require(typed.Handled && cell.IsEditing, "Materials keyboard input must open the current cell");
                     var keyboardEditor = GridEditInteraction.FindTextEditor(cell)!;
@@ -759,23 +810,21 @@ internal static class GridEditingChecks
             var cell = Descendants<DataGridCell>(grid).Single();
             grid.CurrentCell = new DataGridCellInfo(row, column); cell.Focus();
             Click(cell, 1); Pump();
-            Require(cell.IsEditing, "Supplier must enter edit with one click");
+            Require(!cell.IsEditing && !grid.BeginEdit(MouseClickArgs(1)), "Supplier single click only selects");
+            var input = TypeAtCell(cell, "ВентС");
             var editor = GridEditInteraction.FindTextEditor(cell)!;
-            var input = new TextCompositionEventArgs(Keyboard.PrimaryDevice, new TextComposition(InputManager.Current, editor, "ВентС"))
-                { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
-            editor.RaiseEvent(input);
-            Require(input.Handled && editor.Text == "ВентСнаб" && editor.SelectedText == "наб", "Supplier inline suffix completion");
+            Require(input.Handled && cell.IsEditing && editor.Text == "ВентСнаб" && editor.SelectedText == "наб", "Supplier inline suffix completion");
             var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor), Environment.TickCount, Key.Enter)
                 { RoutedEvent = Keyboard.KeyDownEvent };
             editor.RaiseEvent(key); Pump();
             Require(!cell.IsEditing && row.Value == "ВентСнаб", "Enter must commit completed supplier");
-            Click(cell, 1); Pump();
+            Click(cell, 2); Pump();
             editor = GridEditInteraction.FindTextEditor(cell)!;
             editor.Text = "Новый поставщик";
             grid.CancelEdit(DataGridEditingUnit.Row); Pump();
             Require(row.Value == "ВентСнаб", "Escape/cancel must retain previous supplier");
-            grid.IsReadOnly = true; Click(cell, 1);
-            Require(!cell.IsEditing, "Single click must retain read-only guard");
+            grid.IsReadOnly = true; Click(cell, 2);
+            Require(!cell.IsEditing, "Double click must retain read-only guard");
         }
         finally { host.Close(); }
     }
@@ -788,7 +837,20 @@ internal static class GridEditingChecks
         return input;
     }
 
-    private static void Click(UIElement source, int count) => source.RaiseEvent(MouseClickArgs(count));
+    private static void Click(UIElement source, int count)
+    {
+        var down = MouseClickArgs(count);
+        source.RaiseEvent(down);
+        if (!down.Handled)
+        {
+            // Complete the input pair: the native DataGridCell selects the row or,
+            // when already focused and selected, requests BeginEdit(mouseArgs).
+            down.RoutedEvent = Mouse.MouseDownEvent;
+            source.RaiseEvent(down);
+        }
+        source.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            { RoutedEvent = Mouse.MouseUpEvent });
+    }
 
     private static MouseButtonEventArgs MouseClickArgs(int count)
     {

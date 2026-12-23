@@ -24,7 +24,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S-01 · Общий снимок и точечный readback — [№A1037–A1041](S1_ACCEPT_A1000.md#s01-accept-a1037). Windows Release 0 ошибок, 124/124 xUnit, 2/2 WPF; №01–17 открыты, следующий приоритет №11/16 и единый GridEditInteraction. S-1 остаётся IN PROGRESS.
+S-01 · Единый ввод и финансовая проекция — [№A1042–A1047](S1_ACCEPT_A1000.md#s01-accept-a1042). Windows Release 0 ошибок; 61/64 xUnit (3 прежних source assertions), scoped-enter 5/5, prewarm/entry PASS. Старый paste runtime не снят; №01–17 открыты. S-1 остаётся IN PROGRESS.
 
 S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
 

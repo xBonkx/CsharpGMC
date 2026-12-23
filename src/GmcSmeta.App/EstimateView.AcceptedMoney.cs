@@ -351,15 +351,20 @@ public partial class EstimateView
                 painted = await BindOpeningRows(coldGrid, prepared.visible, Current, undo);
                 return;
             }
-            if (mode == "estimate" && SharedSaleLayout && PreparedGroupMoneyReady && !_estimateProjectionPublishing &&
+            var adopted=burst.AdoptedPrefix;
+            if (mode == "estimate" && SharedSaleLayout && (PreparedGroupMoneyReady || adopted is not null) && !_estimateProjectionPublishing &&
                 _rowViewIndex is { } index && ReferenceEquals(index.Rows, _rows) && !HasActiveEstimateEdit())
             {
                 bool Owns() => Current() && ReferenceEquals(index, _rowViewIndex) && ReferenceEquals(index.Rows, _rows) && SharedSaleLayout;
                 foreach (var (old, next) in delta.Positions.Values)
                 {
                     if (!Owns() || index.MountedPosition(old.Id) is not { IsVirtual: false, IsGroup: false } row ||
-                        row.Source != old || row.PreviewQtyText != row.QtyText || row.PreviewPriceText != row.DisplayPriceText ||
-                        row.PreviewPurchaseText != row.PurchaseText) return;
+                        row.Source != old || row.PreviewPriceText != row.DisplayPriceText || row.PreviewPurchaseText != row.PurchaseText) return;
+                    // The retained original КП editor still paints precisely A. Only B
+                    // and the combined header need borrowing on the trip back.
+                    if (adopted is not null && ReferenceEquals(row,adopted.Source) && adopted.First.Id==old.Id &&
+                        row.PreviewQtyText==EstimateVisualPolicy.Quantity(next.Qty) && row.DisplayAmount==next.Amount) continue;
+                    if (row.PreviewQtyText != row.QtyText) return;
                     var release = row.ShareCostPrice(null, Owns, next);
                     if (!Owns()) { release(); return; }
                     undo.Push(release);
@@ -439,6 +444,23 @@ public partial class EstimateView
                 undo.Push(() => { if (ReferenceEquals(materials, _materialsData)) MaterialsFillTiles(baseline.Value); });
                 MaterialsFillTiles(patch.Tiles);
                 painted = Owns();
+                if (painted && grouping=="kp" && tab.Mode=="estimate" && tab.StandaloneCurrent is null &&
+                    burst.Document.RoundRows==true && burst.Accepted is [{Field:"qty",PricePreview:not null} input] &&
+                    input.Command.Adapter is SqlPurchasePriceKeyCommand number && number.ProjectLiteralEstimateNumber() is {} edit &&
+                    !input.Completion.IsCompleted && edit.PositionId==input.Id && delta.Positions.Count==1 && delta.Positions.TryGetValue((int)input.Id,out var priorPosition) &&
+                    tab.Row is EditableEstimateRow source && source.Id==input.Id && source.Source==priorPosition.Before &&
+                    HasPublishedIndependentLeaf(input.Id,burst.Cursor,burst.Nonce) && _scopedCells is {} kp &&
+                    CanProjectIndependentLeaf(source.Source,"qty",kp) && discountBatch is {} firstBatch &&
+                    patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==input.Id)
+                        is {Key: {IsSub:false,HasChildren:false,HasFact:false,Source:{NativeProcurementId:null}} original, Value:{} money})
+                {
+                    var visit=_materialsFeedVisit; var items=grid.ItemsSource;
+                    var batch=firstBatch with { Inputs=input.Command.Intent.Changes, NativeWriter=input.Command };
+                    tab.InputPrefix=new(mode,input,source,original,money,batch,
+                        ()=>Owns() && visit==_materialsFeedVisit && _materialsSalePreviews.Count==0 &&
+                            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
+                            original.LinkedSaleSource is {} linked && ReferenceEquals(linked,money.Source));
+                }
                 if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab))
                 { offer.Painted=lease; offer.Sales=discountBatch; }
             }

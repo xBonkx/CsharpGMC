@@ -721,6 +721,7 @@ public partial class EstimateView : UserControl
     {
         internal bool Navigated { get; set; }
         internal Func<bool>? StandaloneCurrent { get; set; }
+        internal WarmInputPrefix? InputPrefix { get; set; }
         internal Func<string,bool>? WarmDiscountTarget;
         internal Func<string,string,Action?>? BeginOwnMove;
         internal CancellationTokenSource? DiscountPreparation;
