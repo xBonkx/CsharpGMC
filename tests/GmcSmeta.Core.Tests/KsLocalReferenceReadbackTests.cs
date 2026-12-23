@@ -50,17 +50,51 @@ public sealed class KsLocalReferenceReadbackTests
     }
 
     [Fact]
-    public void AbsentSourceMultipleEdgesAndRebindingUseTheSeparateSqlWitness()
+    public void AbsentSourceNeedsSqlButCompleteLocalChangesShareTheSameWitness()
     {
         var a=Line(61,2); var b=Line(62,3); var other=Line(63,5);
         var absent=a with {Quantity=SqlWriteValue.From(null),HistoricalPrice=null,HistoricalWorkPrice=null};
         var g=Graph(absent,b);
         Assert.False(Matches(Prepare(g,62,0,"@61+5"),g with {Rows=[absent,b with {Quantity=V(5),Formula="@61+5"}]}));
         g=Graph(a,b,other);
-        Assert.False(Matches(Prepare(g,62,0,"@61+@63"),g with {Rows=[a,b with {Quantity=V(7),Formula="@61+@63"},other]}));
+        Assert.True(Matches(Prepare(g,62,0,"@61+@63"),g with {Rows=[a,b with {Quantity=V(7),Formula="@61+@63"},other]}));
         b=b with {Quantity=V(4),Formula="@61*2"};
         g=g with {Rows=[a,b,other]};
-        Assert.False(Matches(Prepare(g,62,0,"@63*2"),g with {Rows=[a,b with {Quantity=V(10),Formula="@63*2"},other]}));
-        Assert.False(Matches(Prepare(g,63,0,"@62+1"),g with {Rows=[a,b,other with {Formula="@62+1"}]}));
+        Assert.True(Matches(Prepare(g,62,0,"@63*2"),g with {Rows=[a,b with {Quantity=V(10),Formula="@63*2"},other]}));
+        Assert.True(Matches(Prepare(g,63,0,"@62+1"),g with {Rows=[a,b,other with {Formula="@62+1"}]}));
+    }
+
+    [Fact]
+    public void BranchingChainAndOwnHistoryRequireEveryExactOperand()
+    {
+        var a=Line(61,2); var b=Line(62,4,"@61*2");
+        var c=Line(63,6,"@61+@62"); var d=Line(64,10,"@62+@63");
+        var g=Graph(a,b,c,d);
+        var command=Prepare(g,61,3m,"");
+        var rows=new[]{a with {Quantity=V(3)},b with {Quantity=V(6)},c with {Quantity=V(9)},d with {Quantity=V(15)}};
+        var fresh=g with {Rows=rows};
+        Assert.True(Matches(command,fresh));
+        foreach(var idx in Enumerable.Range(0,rows.Length))
+        {
+            var changed=rows.ToArray();
+            changed[idx]=changed[idx] with {HistoricalPrice=Math.BitIncrement(10.005)};
+            Assert.False(Matches(command,fresh with {Rows=changed}));
+            changed[idx]=rows[idx] with {Quantity=V(Math.BitIncrement((double)rows[idx].Quantity.Value!))};
+            Assert.False(Matches(command,fresh with {Rows=changed}));
+        }
+        // A different graph can produce the same displayed quantity. It is not our postimage.
+        Assert.False(Matches(command,fresh with {Rows=[rows[0],rows[1],rows[2],rows[3] with {Formula="@61*5"}]}));
+        Assert.False(Matches(command,fresh with {Rows=[rows[0],rows[1] with {Formula="@64"},rows[2],rows[3]]}));
+        Assert.False(Matches(command,fresh with {Rows=[rows[0],rows[1],rows[2] with {PositionId=62},rows[3]]}));
+        Assert.False(Matches(command,fresh with {OtherLines=[new(7,52,61,V(1))]}));
+        Assert.False(Matches(command,fresh with {ExtraLines=[new(8,65,V(1),V(2),V(3))]}));
+        var undo=command.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command)),Guid.NewGuid());
+        Assert.True(Matches(undo,g));
+        Assert.False(Matches(undo,g,Receipt(command)));
+        Assert.True(Matches(undo.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid()),fresh));
+
+        // The existing writer, not a second readback calculator, rejects cycles and foreign sources.
+        Assert.Throws<InvalidOperationException>(()=>Prepare(g,61,0m,"@64+1"));
+        Assert.Throws<InvalidOperationException>(()=>Prepare(g,63,0m,"@999+1"));
     }
 }

@@ -40,7 +40,8 @@ public static partial class SqlServerExcelExistingUpdate
                 throw new SqlWriteDependencyException("Файл Excel изменился. Выберите его заново.");
 
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            var actual = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, expected.ContractId, ct);
+            var sameSnapshot=SqlExcelAppendCommand.ComparisonOwner.Read(conn,tx,nonce,expected.ContractId,ct);
+            var actual=sameSnapshot.Identity;
             if (actual != expected)
                 throw new SqlWriteDependencyException("Изменились реквизиты или принадлежность КП. Обновите КП.");
             GuardScopedSpecificationPreview(conn, tx, expected.ContractId, ct);
@@ -81,7 +82,7 @@ public static partial class SqlServerExcelExistingUpdate
             {
                 try
                 {
-                    section=SqlExcelAppendCommand.SpecificationPreview(conn,tx,nonce,actual,file,fingerprint,block,
+                    section=SqlExcelAppendCommand.SpecificationPreview(conn,tx,nonce,sameSnapshot,file,fingerprint,block,
                         plan.Differences,origin.Projection.NativeSections,ct);
                     if (section is not null)
                     {

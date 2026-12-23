@@ -87,7 +87,7 @@ internal static partial class SqlLinkedFinancialGraph
         OwnersSql + "\n" + (materialSystems ? ContractColumns + SqlMaterialsSnapshotRead.HeaderColumns +
             ContractFrom + SqlMaterialsSnapshotRead.HeaderJoins + ContractOrder : ContractsSql) + "\n" + SystemGraphColumns +
         (materialSystems ? ",s.parent_id,s.[order]" : "") + SystemsFrom + "\n" + positionsSql + "\n" +
-        ActsSql + "\n" + ActLinesSql + "\n" + ObjectsSql + "\n" + TagsSql + appended;
+        ActsSql + "\n" + ActLinesSql + "\n" + (materialSystems ? "" : ObjectsSql + "\n") + TagsSql + appended;
 
     private static readonly string Sql = BatchSql("""
         SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost
@@ -114,7 +114,7 @@ internal static partial class SqlLinkedFinancialGraph
         internal Action<DbDataReader>? PositionRow { get; } = positionRow;
         internal Action? PositionsReady { get; } = positionsReady;
         internal int[]? PositionCellOrdinals { get; } = positionCellOrdinals;
-        internal Action<DbDataReader>? MaterialContractRow { get; init; }
+        internal Action<DbDataReader, SqlWriteValue?>? MaterialContractRow { get; init; }
         // Only the Materials batch appends two display-only columns to the System result.
         internal Action<DbDataReader>? MaterialSystemRow { get; init; }
     }
@@ -140,9 +140,34 @@ internal static partial class SqlLinkedFinancialGraph
         other = false;
         long nativeBytes = 0;
         var lost = false;
+        var joinedObjects = shared?.MaterialContractRow is null ? null : new SortedDictionary<long,SqlWriteValue?>();
+        void CheckRow()
+        {
+            if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
+        }
+        void AddCell(SqlWriteTarget target, SqlWriteValue value)
+        {
+            nativeBytes += SqlWriteBinaryCodec.TargetSize(target) + SqlWriteBinaryCodec.ScalarSize(value);
+            if (nativeBytes > SqlWriteBinaryCodec.MaxPayloadBytes)
+                throw new SqlWriteDependencyException("Связанный финансовый граф превышает допустимый размер.");
+            cells.Add(target, value);
+        }
         ordinary = reader is SqlDataReader && transaction?.Connection is not null && transaction.IsolationLevel == IsolationLevel.Snapshot;
         foreach (var entity in Entities)
         {
+            if (entity == SqlWriteEntity.Object && joinedObjects is not null)
+            {
+                // Preserve the plain graph's set order, per-row limit and native byte charge.
+                // The reader is already on tags; a missing join contributes no object cell.
+                if (capture && !lost)
+                    try
+                    {
+                        foreach (var (id,archived) in joinedObjects)
+                            if (archived is not null) { CheckRow(); AddCell(new(entity,id,"archived"),archived); }
+                    }
+                    catch (SqlWriteDependencyException) { lost = true; }
+                continue;
+            }
             var ordinals = entity == SqlWriteEntity.Position ? shared?.PositionCellOrdinals : null;
             var systemRow = entity == SqlWriteEntity.System ? shared?.MaterialSystemRow : null;
             var contractRow = entity == SqlWriteEntity.Contract ? shared?.MaterialContractRow : null;
@@ -158,7 +183,17 @@ internal static partial class SqlLinkedFinancialGraph
                 throw new IncompleteMaterialSystems();
             while (reader.Read())
             {
-                contractRow?.Invoke(reader);
+                if (contractRow is not null)
+                {
+                    var (fk,archive) = SqlMaterialsSnapshotRead.HeaderObject(reader);
+                    if (capture && !lost && fk.HasValue)
+                    {
+                        if (joinedObjects!.TryGetValue(fk.Value,out var prior) && !Equals(prior,archive))
+                            throw new SqlMaterialsSnapshotRead.IncompleteHeader();
+                        joinedObjects[fk.Value] = archive;
+                    }
+                    contractRow(reader,archive);
+                }
                 systemRow?.Invoke(reader); // independent of graph byte limits
                 if (entity == SqlWriteEntity.Position && shared?.PositionRow is { } row) row(reader);
                 if (!capture) continue;
@@ -169,7 +204,7 @@ internal static partial class SqlLinkedFinancialGraph
                     if (entity == SqlWriteEntity.Contract && id != ownerId) other = true;
                     if (ordinary) ordinary = OrdinarySaleRows.IndependentMember(entity, ownerId, id, reader, ordinals);
                     // Bound native evidence, including dependencies, before allocating a receipt.
-                    if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
+                    CheckRow();
                     var count = ordinals?.Length ?? (contractRow is not null ? SqlMaterialsSnapshotRead.NativeContractColumns :
                         systemRow is null ? reader.FieldCount : reader.FieldCount - 2);
                     for (var k = 1; k < count; k++)
@@ -186,10 +221,7 @@ internal static partial class SqlLinkedFinancialGraph
                                 throw new SqlWriteDependencyException("Связанный финансовый текст превышает допустимый размер.");
                         }
                         var value = SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i));
-                        nativeBytes += SqlWriteBinaryCodec.TargetSize(target) + SqlWriteBinaryCodec.ScalarSize(value);
-                        if (nativeBytes > SqlWriteBinaryCodec.MaxPayloadBytes)
-                            throw new SqlWriteDependencyException("Связанный финансовый граф превышает допустимый размер.");
-                        cells.Add(target, value);
+                        AddCell(target, value);
                     }
                 }
                 catch (SqlWriteDependencyException) when (shared is not null)

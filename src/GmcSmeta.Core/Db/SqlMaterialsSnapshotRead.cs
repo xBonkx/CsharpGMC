@@ -89,30 +89,44 @@ internal static class SqlMaterialsSnapshotRead
                 .Select(i => _rows[i]);
     }
 
-    // locked and transport_amount are already native graph columns. Append only
-    // the displayed owner's other values; none of them are graph/write evidence.
+    // locked and transport_amount are already native contract columns. The
+    // joined object pair is native graph evidence; the other extras are display-only.
     internal const string HeaderColumns = """
         ,CASE WHEN c.id=@owner THEN c.transport_cost END AS material_transport_cost,
          CASE WHEN c.id=@owner THEN c.transport_note END AS material_transport_note,
-         CASE WHEN mo.archived=0 THEN 1 ELSE 0 END AS material_active_object,
+         mo.id AS material_object_id,mo.archived AS material_object_archived,
          CASE WHEN pm.epoch IS NOT NULL THEN 1 ELSE 0 END AS material_protocol,
          CASE WHEN c.id=@owner AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
              THEN 1 ELSE 0 END AS material_schema,
          CASE WHEN c.id=@owner AND EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
              THEN 1 ELSE 0 END AS material_archived
         """;
-    internal const string HeaderJoins = " LEFT JOIN dbo.objects mo ON c.id=@owner AND mo.id=c.object_id" +
+    internal const string HeaderJoins = " LEFT JOIN dbo.objects mo ON mo.id=c.object_id" +
         " LEFT JOIN dbo.gmc_write_protocol pm ON c.id=@owner AND pm.id=1 AND pm.protocol_version=2";
     internal const int NativeContractColumns = 15;
     internal sealed class IncompleteHeader() : InvalidOperationException("Не подтверждён заголовок материалов.");
     internal static void RequireHeaderShape(DbDataReader row)
     {
         bool Is(int ordinal,string name) => name.Equals(row.GetName(ordinal),StringComparison.OrdinalIgnoreCase);
-        if (row.FieldCount != NativeContractColumns + 6 || !Is(0,"id") || !Is(7,"locked") ||
+        if (row.FieldCount != NativeContractColumns + 7 || !Is(0,"id") || !Is(2,"object_id") || !Is(7,"locked") ||
             !Is(12,"transport_amount") || !Is(14,"material_tag_id") || !Is(15,"material_transport_cost") ||
-            !Is(16,"material_transport_note") || !Is(17,"material_active_object") || !Is(18,"material_protocol") ||
-            !Is(19,"material_schema") || !Is(20,"material_archived"))
+            !Is(16,"material_transport_note") || !Is(17,"material_object_id") || !Is(18,"material_object_archived") ||
+            !Is(19,"material_protocol") || !Is(20,"material_schema") || !Is(21,"material_archived"))
             throw new IncompleteHeader();
+    }
+
+    // A missing LEFT JOIN row is distinct from an existing object's native NULL archive cell.
+    internal static (long? Owner, SqlWriteValue? Archived) HeaderObject(DbDataReader row)
+    {
+        long? expected = row.IsDBNull(2) ? null : SqlInteger.ReadInt64(row,2);
+        if (row.IsDBNull(17))
+            return row.IsDBNull(18) ? (expected,null) : throw new IncompleteHeader();
+        if (expected != SqlInteger.ReadInt64(row,17)) throw new IncompleteHeader();
+        if (row.IsDBNull(18)) return (expected,SqlWriteValue.From(null));
+        var type = row.GetFieldType(18);
+        if (type != typeof(bool) && type != typeof(byte) && type != typeof(short) &&
+            type != typeof(int) && type != typeof(long)) throw new IncompleteHeader();
+        return (expected,SqlWriteValue.From(row.GetValue(18)));
     }
 
     // Позиции всех владельцев графа в порядке p.id. Первые пятнадцать колонок — в точности
@@ -196,14 +210,15 @@ internal static class SqlMaterialsSnapshotRead
         Dictionary<long, SqlMaterialMarkupOriginal>? operands = null;
         var operandReader = new SqlMaterialMarkupOriginal.OperandReader(owner);
         void DropMarkup() { roots = null; operands = null; }
-        void CaptureHeader(DbDataReader row)
+        void CaptureHeader(DbDataReader row, SqlWriteValue? objectArchive)
         {
             token.ThrowIfCancellationRequested();
             if (SqlInteger.ReadInt64(row, 0) != owner) return;
             if (document.HasValue) throw new SqlWriteDependencyException("Неоднозначный договор материалов.");
             document = new(row.IsDBNull(12) ? 0m : Money.FromDouble(Convert.ToDouble(row.GetValue(12), CultureInfo.InvariantCulture)),
                 row.IsDBNull(15) ? null : Money.FromDouble(Convert.ToDouble(row.GetValue(15), CultureInfo.InvariantCulture)),
-                row.IsDBNull(16) ? "" : row.GetString(16), Flag(row,7), Flag(row,17) && Flag(row,18) && Flag(row,19) && !Flag(row,20));
+                row.IsDBNull(16) ? "" : row.GetString(16), Flag(row,7), objectArchive?.Value is { } archived &&
+                !SqlFlag.Require(archived) && Flag(row,19) && Flag(row,20) && !Flag(row,21));
             if (document.Value.MarkupOwner) { roots = []; operands = []; }
         }
 

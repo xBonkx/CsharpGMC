@@ -330,7 +330,11 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             return rate.MatchesNative(current);
         }
         var hasFormula=false;
-        (long Dependent,string Formula)? localLink=null;
+        HashSet<string>? linkedExpressions=null;
+        void ObserveExpression(string text)
+        {
+            if(text.Contains('@')) (linkedExpressions??=new(StringComparer.Ordinal)).Add(text);
+        }
         for(var i=0;i<original.Rows.Length;i++)
         {
             var before=original.Rows[i];
@@ -344,14 +348,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                     !row.WorkPrice.Equals(before.WorkPrice) || !row.Limit.Equals(before.Limit) ||
                     after is null || !after.TryGetValue(before.FormulaTarget,out var expression) ||
                     !expression.MatchesNative(row.Formula)) return false;
-                var wasLinked=before.Formula.Contains('@'); var nowLinked=row.Formula.Contains('@');
-                if(wasLinked || nowLinked)
-                {
-                    if(localLink is not null || wasLinked && nowLinked && before.Formula!=row.Formula) return false;
-                    var link=nowLinked ? row.Formula : before.Formula;
-                    if(link.IndexOf('@')!=link.LastIndexOf('@')) return false;
-                    localLink=(row.PositionId,link);
-                }
+                ObserveExpression(before.Formula);
+                if(row.Formula!=before.Formula) ObserveExpression(row.Formula);
                 hasFormula|=before.Formula.Length!=0 || row.Formula.Length!=0;
                 witnessed++;
             }
@@ -387,14 +385,20 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 return false;
         }
         if(witnessed!=receipt.Changes.Count || formula && !hasFormula) return false;
-        if(localLink is { } edge)
+        if(linkedExpressions is not null)
         {
-            // Every pair above is the same native ordinary root in both captures. Only
-            // an existing, retained line other than the dependent may supply this edge.
-            var sources=original.Rows.Zip(freshGraph!.Rows).Where(p=>p.First.PositionId!=edge.Dependent &&
+            // CreateGraphCore checked both graphs for cycles (also for the own inverse).
+            // Every row/ordinal formula above matches its prepared receipt, so no graph
+            // evaluation is needed here. Unlike the planner, readback only reuses a
+            // reference whose source line remains physically present in both images.
+            var sources=original.Rows.Zip(freshGraph!.Rows).Where(p=>
                 p.First.Quantity.Value is double && p.Second.Quantity.Value is double)
                 .Select(p=>p.First.PositionId).ToHashSet();
-            try { ActQuantityFormulas.RequireAllowedStoredReferences(edge.Formula,sources); }
+            try
+            {
+                foreach(var expression in linkedExpressions)
+                    ActQuantityFormulas.RequireAllowedStoredReferences(expression,sources);
+            }
             catch(Exception ex) when(ex is InvalidOperationException or FormatException or OverflowException) { return false; }
         }
         return true;

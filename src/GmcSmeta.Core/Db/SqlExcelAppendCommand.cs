@@ -109,17 +109,41 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         CancellationToken token = default)
     {
         var identity = ReadIndependentIdentity(conn, tx, contractId, token, out var protectedGraph);
-        return new(identity, ExistingDigest(conn, tx, contractId, excludeAdded: false, token), protectedGraph);
+        return OriginalWithDigest(conn,tx,identity,protectedGraph,token);
     }
 
+    private static Original OriginalWithDigest(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,
+        bool protectedGraph,CancellationToken token) =>
+        new(identity,ExistingDigest(conn,tx,identity.ContractId,excludeAdded:false,token),protectedGraph);
+
     private static SqlSectionIdentity ReadIndependentIdentity(SqlConnection conn, SqlTransaction tx, long id,
-        CancellationToken token, out bool protectedGraph, bool probe = true)
+        CancellationToken token, out bool protectedGraph, bool probe = true, ComparisonOwner? comparison = null,string? nonce = null)
     {
         protectedGraph = false;
+        var readOwner=comparison?.Require(conn,tx,nonce,id);
+        if (readOwner is not null && !probe) throw Stale();
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, id, token);
-        // Keep the shared typed admission first, then drain the existing
-        // append-specific dependency guard in the same command.
-        using var cmd = new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql + "\n" + """
+        using var cmd = new SqlCommand(IndependentIdentitySql(readOwner is null,probe),conn,tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        try
+        {
+            using var cancel = SqlReadCancellation.Register(cmd, token);
+            using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+            var identity = readOwner ?? SqlSectionIdentity.ReadOwned(reader, id, token);
+            protectedGraph=ReadIndependentTail(reader,readOwner is null,probe);
+            if (!Eligible(identity))
+                throw new SqlWriteDependencyException("Добавление Excel пока доступно только для независимого черновика КП.");
+            token.ThrowIfCancellationRequested();
+            return identity;
+        }
+        catch (SqlException ex) when (ex.Number == 51007)
+        { throw new SqlWriteDependencyException("КП имеет связанные документы или позиции; этот маршрут S-01 пока не допущен."); }
+    }
+
+    // Only the leading SELECT varies. Never omit link/permission guards, including when a
+    // prior owner read lets the receipt probe arrive as the FIRST result instead of the next.
+    internal static string IndependentIdentitySql(bool includeOwner,bool probe) =>
+        (includeOwner ? SqlSectionOrderOriginal.OwnedIdentitySql + "\n" : "") + """
             IF EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@id OR base_contract_id=@id)
               OR EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@id)
               OR EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
@@ -133,29 +157,22 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
                     EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR
                     EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)))
               THROW 51007,'Excel append requires an independent unlinked draft',1;
-            """ + (probe ? "\n" + SqlWriteGeneratedIds.FixtureColumnProbeSql : ""), conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        try
+            """ + (probe ? "\n" + SqlWriteGeneratedIds.FixtureColumnProbeSql : "");
+
+    internal static bool ReadIndependentTail(DbDataReader reader,bool afterOwner,bool probe)
+    {
+        bool graph=false;
+        if (probe)
         {
-            using var cancel = SqlReadCancellation.Register(cmd, token);
-            using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
-            var identity = SqlSectionIdentity.ReadOwned(reader, id, token);
-            if (probe)
-            {
-                if (!reader.NextResult() || reader.FieldCount != 1 || !reader.Read())
-                    throw new SqlWriteDependencyException("Не подтверждён формат защищённой квитанции добавления Excel.");
-                try { protectedGraph = SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0)); }
-                catch (InvalidDataException)
-                { throw new SqlWriteDependencyException("Повреждён формат защищённой квитанции добавления Excel."); }
-                if (reader.Read()) throw new SqlWriteDependencyException("Неоднозначный формат защищённой квитанции добавления Excel.");
-            }
-            if (reader.NextResult() || !Eligible(identity))
-                throw new SqlWriteDependencyException("Добавление Excel пока доступно только для независимого черновика КП.");
-            token.ThrowIfCancellationRequested();
-            return identity;
+            if (afterOwner && !reader.NextResult() || reader.FieldCount!=1 || !reader.Read())
+                throw new SqlWriteDependencyException("Не подтверждён формат защищённой квитанции добавления Excel.");
+            try { graph=SqlWriteGeneratedIds.DecodeFixtureColumnState(reader.GetValue(0)); }
+            catch (InvalidDataException)
+            { throw new SqlWriteDependencyException("Повреждён формат защищённой квитанции добавления Excel."); }
+            if (reader.Read()) throw new SqlWriteDependencyException("Неоднозначный формат защищённой квитанции добавления Excel.");
         }
-        catch (SqlException ex) when (ex.Number == 51007)
-        { throw new SqlWriteDependencyException("КП имеет связанные документы или позиции; этот маршрут S-01 пока не допущен."); }
+        if (reader.NextResult()) throw new SqlWriteDependencyException("Лишний результат проверки добавления Excel.");
+        return graph;
     }
 
     private static string ExistingDigest(SqlConnection conn, SqlTransaction tx, long id,

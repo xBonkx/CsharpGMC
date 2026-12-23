@@ -105,7 +105,17 @@ public sealed class ExcelLargeImportTerminalSourceTests
         var existing = append[append.IndexOf("private static string ExistingDigest", StringComparison.Ordinal)..
             append.IndexOf("private static string ImportedDigest", StringComparison.Ordinal)];
         Assert.Contains("return DigestRows(cmd, token);", existing);
-        Assert.Contains("ExistingDigest(conn, tx, contractId, excludeAdded: false, token)", append);
+        // The conventional and already-verified snapshot routes must both hash the
+        // full existing rows for the contract whose native identity is stored.
+        static string Compact(string code) => string.Concat(code.Where(c=>!char.IsWhiteSpace(c)));
+        static void ContainsCode(string body,string expected) => Assert.Contains(Compact(expected),Compact(body));
+        ContainsCode(append, """
+            var identity = ReadIndependentIdentity(conn, tx, contractId, token, out var protectedGraph);
+            return OriginalWithDigest(conn, tx, identity, protectedGraph, token);
+            """);
+        ContainsCode(Source("SqlExcelAppendCommand.Specification.cs"),
+            "var original = OriginalWithDigest(conn, tx, owner, protectedGraph, ct);");
+        ContainsCode(append, "new(identity, ExistingDigest(conn, tx, identity.ContractId, excludeAdded: false, token), protectedGraph)");
         Assert.Contains("ExistingDigest(conn, tx, id, excludeAdded: true, default)", append);
     }
 

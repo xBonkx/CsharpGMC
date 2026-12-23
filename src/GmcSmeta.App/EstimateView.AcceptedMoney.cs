@@ -465,7 +465,7 @@ public partial class EstimateView
                         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(tab.Grid.ItemsSource,tab.Rows) &&
                         ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
                         _publishedEstimateRevision==_serverRevision && Same(_scopedFeedCursor ?? burst.Cursor);
-                    tab.InputPrefix=new(mode,input,source,original,money,batch,Basis,
+                    tab.InputPrefix=new WarmInputPrefix(mode,input,source,original,money,batch,Basis,
                         ()=>Current() && _materialsSalePreviews.Count==0 && ReferenceEquals(original.LinkedSaleSource,money.Source))
                         {Prepared=(1,image,Basis)};
                 }

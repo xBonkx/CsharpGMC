@@ -20,9 +20,10 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,9); Scenario(true,9); Scenario(true,9,rejectMiddle:true);
         Scenario(false,2,resume:true); Scenario(false,9,resume:true); Scenario(true,9,resume:true);
         Scenario(false,3,mixedAfter:1); Scenario(true,3,mixedAfter:1); Scenario(true,9,rejectMiddle:true,mixedAfter:2);
+        Scenario(false,reverse:true); Scenario(true,reverse:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -73,6 +74,39 @@ internal static class MaterialsScopedEnterChecks
             var box=ScopedEnterHarness.Begin(grid,rows[i],Column(title))??throw new Exception($"Materials editor unavailable: {i} {title}");
             box.Text=value; ScopedEnterHarness.Enter(grid);
         }
+        void Finish(int expected,bool unknown,bool rejectMiddle)
+        {
+            var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
+            if(unknown)
+            {
+                h.RejectNext(unknown:!rejectMiddle); ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"cross-tab failure collected");
+                Check(h.Submitted.Length==expected && h.Get("_serverConflict") is true && history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(h.Submitted.Take(expected-1).Select(c=>c.Intent.OperationId)),
+                    "Rejected/unknown step gained Undo, was retried, or dispatched its tail");
+            }
+            else
+            {
+                h.AckNext();
+                // Observe the actual collector before the queued background reload begins.
+                var watch=System.Diagnostics.Stopwatch.StartNew(); var frame=new DispatcherFrame();
+                void Poll()
+                {
+                    if(h.Get("_scopedWritePending") is false || watch.Elapsed>TimeSpan.FromSeconds(5)) frame.Continue=false;
+                    else h.Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
+                }
+                h.Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll); Dispatcher.PushFrame(frame);
+                Check(h.Get("_saveAwaitingReadback") is true && h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==expected &&
+                    history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(h.Submitted.Select(c=>c.Intent.OperationId)),
+                    "Exact native receipts, own Undo stack and mandatory reconciliation must all remain in FIFO order");
+                var step=history[^1]; var number=(SqlPurchasePriceKeyCommand)step.Command.Adapter;
+                Check(number.CreateInverse(h.Session,step.Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
+                    step.Result.Receipt!.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
+                    "Own Undo must restore precisely the tail cell native preimage");
+                bool refused=false;
+                try { number.CreateInverse(Guid.NewGuid(),step.Result,Guid.NewGuid()); }
+                catch(InvalidOperationException) { refused=true; }
+                Check(refused,"Foreign session acquired local Undo");
+            }
+        }
         var source=grid.ItemsSource;
         if(siblingUnknown is bool unknown)
         {
@@ -86,6 +120,39 @@ internal static class MaterialsScopedEnterChecks
             var kp=(DataGrid)h.Page.FindName("EstimateGrid");
             var a=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[0].Id && !r.IsSystem);
             h.Window.Activate();
+            if(reverse)
+            {
+                // In production the warm displayed КП has its mounted identity index;
+                // this fixture assigned its snapshot without running the native opener.
+                var index=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
+                _=index.ByPositionId;
+                var b=index.MountedPosition(roots[1].Id)!;var qty=kp.Columns.Single(c=>c.SortMemberPath=="qty");
+                h.Set("_estimate",null); ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true; h.Set("_estimate",doc);
+                Edit(0,"Цена клиенту","12");
+                ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && panel.MatContractPreview.Visibility==Visibility.Visible &&
+                    panel.MatTileRevValue.Text==Money.Format(start+4),"held native Materials A price and prepared contract image");
+                ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                var footer=(TextBlock)h.Page.FindName("MaterialsText");
+                ScopedEnterHarness.Wait(()=>a.DisplayAmount==24 && footer.Text==EstimateVisualPolicy.AmountText(start+4),"A price on warm КП");
+                Check(ScopedEnterHarness.Begin(kp,a,qty) is null,"Material A cannot lend its own root");
+                h.Set("_serverConflict",true);
+                Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"Conflict admits a cost → КП price prefix");
+                h.Set("_serverConflict",false);
+                var seen=h.Get("_materialsFeedObserved"); h.Set("_materialsFeedObserved",null);
+                Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"Foreign checkpoint lent its price");
+                h.Set("_materialsFeedObserved",seen);
+                var edit=ScopedEnterHarness.Begin(kp,b,qty)??throw new Exception("Independent КП qty B waits for material A");
+                edit.Text="3"; ScopedEnterHarness.Enter(kp);
+                Check(h.Submitted.Length==1 && a.DisplayAmount==24 && b.DisplayAmount==30 && a.PreviewPriceText==EstimateVisualPolicy.Money(12),
+                    "A+B not painted before A ACK");
+                ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(start+14),"A+B exact КП monetary footer while A held");
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП B qty after Materials A");
+                Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==b.Id && d.Target.Field=="qty") &&
+                    h.Submitted[1].Intent.ClientSessionId==h.Session,"Reverse transfer lost B's native target or owner");
+                Finish(2,unknown,false);
+                Console.WriteLine($"PASS warm Materials price → КП qty, real A+B amounts, receipt and own Undo; unknown={unknown}");
+                return;
+            }
             var box=ScopedEnterHarness.Begin(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="qty"))??throw new Exception("КП qty A unavailable");
             box.Text="3"; ScopedEnterHarness.Enter(kp);
             ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+10),"КП A before held writer");
@@ -205,36 +272,7 @@ internal static class MaterialsScopedEnterChecks
                     Enumerable.Range(1,count-1).All(i=>rows[i].PendingAmountText==Money.Format(2*(11+i))) && proof.Count==count,
                     "Tail lost the prefix, its actual receipt, or its own address");
             }
-            var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
-            if(unknown)
-            {
-                h.RejectNext(unknown:!rejectMiddle); ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"cross-tab failure collected");
-                Check(h.Submitted.Length==expected && h.Get("_serverConflict") is true && history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(h.Submitted.Take(expected-1).Select(c=>c.Intent.OperationId)),
-                    "Rejected/unknown step gained Undo, was retried, or dispatched its tail");
-            }
-            else
-            {
-                h.AckNext();
-                // Observe the actual collector before the queued background reload begins.
-                var watch=System.Diagnostics.Stopwatch.StartNew(); var frame=new DispatcherFrame();
-                void Poll()
-                {
-                    if(h.Get("_scopedWritePending") is false || watch.Elapsed>TimeSpan.FromSeconds(5)) frame.Continue=false;
-                    else h.Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
-                }
-                h.Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll); Dispatcher.PushFrame(frame);
-                Check(h.Get("_saveAwaitingReadback") is true && h.Get("_scopedCellReadbacks") is System.Collections.IDictionary proofs && proofs.Count==expected &&
-                    history.Select(e=>e.Command.Intent.OperationId).SequenceEqual(h.Submitted.Select(c=>c.Intent.OperationId)),
-                    "Exact native receipts, own Undo stack and mandatory reconciliation must all remain in FIFO order");
-                var step=history[^1]; var number=(SqlPurchasePriceKeyCommand)step.Command.Adapter;
-                Check(number.CreateInverse(h.Session,step.Result,Guid.NewGuid()).Intent.Changes.SequenceEqual(
-                    step.Result.Receipt!.Changes.Select(d=>new SqlWriteChange(d.Target,d.After,d.Before))),
-                    "Own Undo must restore precisely the tail cell native preimage");
-                bool refused=false;
-                try { number.CreateInverse(Guid.NewGuid(),step.Result,Guid.NewGuid()); }
-                catch(InvalidOperationException) { refused=true; }
-                Check(refused,"Foreign session acquired local Undo");
-            }
+            Finish(expected,unknown,rejectMiddle);
             Console.WriteLine($"PASS warm КП qty → Materials price: exact pending amounts, FIFO and receipt owner; tickets={count}, failure={unknown}, rejectMiddle={rejectMiddle}, resumed={resume}, mixedAfter={mixedAfter}");
             return;
         }

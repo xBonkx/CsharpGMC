@@ -170,7 +170,7 @@ public partial class EstimateView
             var shape=EstimateClipboardProjection.ClassifyFamilies(ordered.Select((r,i)=>
                 new EstimateClipboardProjection.FamilySource(r.Id,r.Source.SystemId,picked[i].Children!.Count,displayedChildrenByRoot[r.Id].ToArray())).ToArray(),
                 source.Positions,source.NativePositionOrders);
-            if(shape!=EstimateClipboardProjection.FamilyShape.Complete || CaptureFormulaSource(source,shape,expectedSectionParent:cross ? section.ParentSystemId : null) is not { } capture) return null;
+            if(shape!=EstimateClipboardProjection.FamilyShape.Complete || CaptureFormulaSource(source,shape,liveSections:cross ? originals : null) is not { } capture) return null;
             var proofs=new SqlRootPositionInsertCommand.FirstFormulaOriginal[picked.Length];
             for(int i=0;i<proofs.Length;i++)
             {
@@ -182,7 +182,8 @@ public partial class EstimateView
             {
                 var donors=ordered.Select(r=>new SqlRootPositionInsertCommand.ClipboardDuplicateRoot(r.Id,r.Source.SystemId)).ToArray();
                 return SqlRootPositionInsertCommand.OrderedFormulaSections(section,originals,donors,
-                    i=>source.NativeSectionOrders?.GetValueOrDefault(donors[i].SystemId)) ? (last,picked,null,donors,proofs) : null;
+                    i=>source.NativeSectionOrders?.GetValueOrDefault(donors[i].SystemId),
+                    i=>proofs[i].ParentOrder) ? (last,picked,null,donors,proofs) : null;
             }
             return (last,picked,roots,null,proofs);
         }

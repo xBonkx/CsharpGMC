@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlRootPositionInsertCommand
 {
     internal readonly record struct ClipboardDuplicateRoot(int Id,int SystemId);
-    private sealed record ClipboardSource(Original Section,(long Id,int Ordinal)[] Roots,SqlSectionOrderOriginal.Entry[] Family,int FirstRow=0,int? SectionOrder=null);
+    private sealed record ClipboardSource(Original Section,(long Id,int Ordinal)[] Roots,SqlSectionOrderOriginal.Entry[] Family,int FirstRow=0,int? SectionOrder=null,int? ParentOrder=null);
     private readonly ClipboardSource[]? clipboardSources;
 
     internal static bool SupportsClipboardCrossSectionDuplicate(Original target,IReadOnlyDictionary<long,Original> sections,
@@ -13,21 +13,42 @@ internal sealed partial class SqlRootPositionInsertCommand
         ILookup<int,int>? displayedChildren=null) =>
         TryClipboardCrossSectionSources(target,sections,rows,roots,anchor,displayedChildren,out _);
 
-    // A sibling's native order is meaningful only inside its own parent. A move of the
-    // common parent cannot change the relative order or destination of these selected roots.
+    // Branch order matters only when the chosen subsections have different parents.
+    // Within a single parent (including null), only the children need an exact native order.
     internal static bool OrderedFormulaSections(Original target,IReadOnlyDictionary<long,Original> sections,
-        IReadOnlyList<ClipboardDuplicateRoot> roots,Func<int,int?> orderAt)
+        IReadOnlyList<ClipboardDuplicateRoot> roots,Func<int,int?> orderAt,Func<int,int?>? parentOrderAt=null) =>
+        OrderedFormulaSections(target,sections,roots,orderAt,parentOrderAt,out _);
+
+    private static bool OrderedFormulaSections(Original target,IReadOnlyDictionary<long,Original> sections,
+        IReadOnlyList<ClipboardDuplicateRoot> roots,Func<int,int?> orderAt,Func<int,int?>? parentOrderAt,out bool across)
     {
-        if(target.ParentSystemId is long parent && (parent<=0 || !sections.TryGetValue(parent,out var enclosing) ||
-            enclosing.SystemId!=parent || enclosing.ParentSystemId.HasValue || enclosing.Identity!=target.Identity ||
-            !enclosing.RequiresProtectedIdentity)) return false;
-        int priorId=0,priorOrder=-1;
+        across=roots.Any(r=>sections.TryGetValue(r.SystemId,out var s) && s.ParentSystemId!=target.ParentSystemId);
+        HashSet<long>? branches=across ? [] : null;
+        long? priorParent=null;
+        int priorId=0,priorOrder=-1,priorBranch=-1;
         for(int i=0;i<roots.Count;i++)
         {
             int id=roots[i].SystemId;
             if(orderAt(i) is not int order || !sections.TryGetValue(id,out var section) || section.SystemId!=id ||
-                section.Identity!=target.Identity || !section.RequiresProtectedIdentity || section.ParentSystemId!=target.ParentSystemId ||
-                (id==priorId ? order!=priorOrder : order<=priorOrder)) return false;
+                section.Identity!=target.Identity || !section.RequiresProtectedIdentity) return false;
+            if(section.ParentSystemId is long parent)
+            {
+                if(parent<=0 || !sections.TryGetValue(parent,out var enclosing) || enclosing.SystemId!=parent ||
+                    enclosing.ParentSystemId.HasValue || enclosing.Identity!=target.Identity || !enclosing.RequiresProtectedIdentity) return false;
+                if(across)
+                {
+                    if(parentOrderAt?.Invoke(i) is not int branch ||
+                        (parent==priorParent ? branch!=priorBranch : branch<=priorBranch)) return false;
+                    if(parent!=priorParent)
+                    {
+                        if(!branches!.Add(parent)) return false;
+                        priorOrder=-1;
+                    }
+                    priorBranch=branch; priorParent=parent;
+                }
+            }
+            else if(across) return false; // mixed root/subsection display order is a different shape
+            if(id==priorId ? order!=priorOrder : order<=priorOrder) return false;
             priorId=id; priorOrder=order;
         }
         return true;
@@ -38,11 +59,12 @@ internal sealed partial class SqlRootPositionInsertCommand
         ILookup<int,int>? displayedChildren,out ClipboardSource[] sources)
     {
         sources=[];
-        bool formula=rows.Any(r=>r is FirstFormulaCopy);
+        bool formula=rows.Any(r=>r is FirstFormulaCopy),across=false;
         if(roots.Count<2 || roots.Count!=rows.Count || roots[^1].Id!=anchor || roots[^1].SystemId!=target.SystemId ||
             roots.Select(r=>r.Id).Distinct().Count()!=roots.Count || roots.All(r=>r.SystemId==target.SystemId) ||
             !(formula ? rows[0] is FirstFormulaCopy f && SupportsPastedClipboardFamilies(f.Nonce,target,rows,anchor) &&
-                OrderedFormulaSections(target,sections,roots,i=>((FirstFormulaCopy)rows[i]).Origin!.SectionOrder) :
+                OrderedFormulaSections(target,sections,roots,i=>((FirstFormulaCopy)rows[i]).Origin!.SectionOrder,
+                    i=>((FirstFormulaCopy)rows[i]).Origin!.ParentOrder,out across) :
                 rows.Any(r=>r.Children is {Count:>0}) ? SupportsClipboardFamiliesTarget(target,rows,anchor) :
                 SupportsClipboardBatch(target,rows,anchor))) return false;
 
@@ -80,7 +102,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             if(formula || group.Key!=target.SystemId)
                 result.Add(new(section with {Members=null},group.Select(x=>((long)x.row.Id,x.ordinal)).ToArray(),
                     formula?family.ToArray():family.OrderBy(e=>e.Id).ToArray(),firstRow,
-                    formula ? ((FirstFormulaCopy)rows[group.First().ordinal]).Origin!.SectionOrder : null));
+                    formula ? ((FirstFormulaCopy)rows[group.First().ordinal]).Origin!.SectionOrder : null,
+                    across ? ((FirstFormulaCopy)rows[group.First().ordinal]).Origin!.ParentOrder : null));
             firstRow+=family.Count;
         }
         sources=result.OrderBy(s=>s.Section.SystemId).ToArray();
@@ -122,6 +145,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             yield return new(new(SqlWriteEntity.System,source.Section.SystemId,"clipboard_source_parent"),SqlWriteValue.From(source.Section.ParentSystemId));
             if(source.SectionOrder is int order)
                 yield return new(new(SqlWriteEntity.System,source.Section.SystemId,"clipboard_source_section_order"),SqlWriteValue.From(order));
+            if(source.ParentOrder is int branch)
+                yield return new(new(SqlWriteEntity.System,source.Section.SystemId,"clipboard_source_parent_order"),SqlWriteValue.From(branch));
             foreach(var (id,ordinal) in source.Roots)
                 yield return new(new(SqlWriteEntity.Position,id,"clipboard_source_ordinal"),SqlWriteValue.From(ordinal));
             foreach(var entry in source.Family)
@@ -163,7 +188,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                         (e.Order<=members[i-1].Order || e.ParentId.HasValue && e.Order!=members[i-1].Order+1)).Any())
                     throw new SqlWriteDependencyException("Изменился исходный состав дублирования.");
                 RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true,default,donors:members,first:first,
-                    donorSystem:source.Section.SystemId,sectionOrder:source.SectionOrder,sectionParent:source.Section.ParentSystemId);
+                    donorSystem:source.Section.SystemId,sectionOrder:source.SectionOrder,sectionParent:source.Section.ParentSystemId,parentOrder:source.ParentOrder);
             }
         }
     }

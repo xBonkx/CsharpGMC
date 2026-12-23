@@ -49,7 +49,7 @@ public sealed class SqlMaterialsSnapshotReadTests
     private static readonly long[] TableOrder = [107, 104, 102, 105, 101];
 
     private static readonly string[] HeaderExtras =
-        ["material_transport_cost","material_transport_note","material_active_object","material_protocol","material_schema","material_archived"];
+        ["material_transport_cost","material_transport_note","material_object_id","material_object_archived","material_protocol","material_schema","material_archived"];
     private static readonly string[] GraphContractColumns =
         ["id", "name", "object_id", "kind", "stage_of", "stage_rest", "stage_sum", "locked", "form",
          "smr_mode", "smr_percent", "smr_amount", "transport_amount", "pnr_amount", "material_tag_id"];
@@ -93,19 +93,22 @@ public sealed class SqlMaterialsSnapshotReadTests
     private static object?[] MaterialContract(long id, object?[] document)
     {
         var native = GraphContract(id);
-        if (id!=Owner) return [..native, null, null, false, false, false, false];
+        var archive = !(bool)document[4]!;
+        if (id!=Owner) return [..native, null, null, Object, archive, false, false, false];
         native[12] = document[0]; native[7] = document[3];
-        return [..native, document[1], document[2], ..document[4..]];
+        return [..native, document[1], document[2], Object, archive, ..document[5..]];
     }
 
-    // Seven result sets. A single physical contract header feeds both readers.
-    private static ScriptedReader Batch(Pos[] positions, object?[] document, long[]? contracts = null, Sec[]? sections = null) =>
+    // Six result sets. The native object is joined by every contract, including stages.
+    private static ScriptedReader Batch(Pos[] positions, object?[] document, long[]? contracts = null, Sec[]? sections = null,
+        Func<long,object?[],object?[]>? changeHeader = null) =>
         ScriptedReader.Of(
-        ([..GraphContractColumns, ..HeaderExtras], (contracts ?? [Owner, StageContract]).Select(id=>MaterialContract(id,document)).ToArray()),
+        ([..GraphContractColumns, ..HeaderExtras], (contracts ?? [Owner, StageContract])
+            .Select(id=>changeHeader?.Invoke(id, MaterialContract(id,document)) ?? MaterialContract(id,document)).ToArray()),
         ([.. GraphSystemColumns, "parent_id", "order"], (sections ?? Sections).OrderBy(s => s.Id)
             .Select(s => (object?[])[s.Id, s.Name, s.Contract, null, null, s.Parent, s.Order]).ToArray()),
         (MaterialsPositionColumns, positions.Select(MaterialsPosition).ToArray()),
-        (GraphActColumns, []), (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []));
+        (GraphActColumns, []), (GraphActLineColumns, []), (GraphTagColumns, []));
 
     private static SqlMaterialsSnapshotRead.Result Read(Pos[]? positions = null, object?[]? document = null,
         bool captureProcurementIdentity = true) =>
@@ -152,12 +155,13 @@ public sealed class SqlMaterialsSnapshotReadTests
     {
         var statements = SqlMaterialsSnapshotRead.BatchSql.Split(';',StringSplitOptions.RemoveEmptyEntries)
             .Select(s=>s.Trim()).Where(s=>s.StartsWith("SELECT ",StringComparison.Ordinal)).ToArray();
-        Assert.Equal(7,statements.Length);
+        Assert.Equal(6,statements.Length);
         var header = Assert.Single(statements.Where(s=>s.Contains(" AS material_transport_cost")));
         Assert.Contains("FROM dbo.contracts c JOIN @owners o ON o.id=c.id",header);
-        Assert.Contains("c.id=@owner AND mo.id=c.object_id",header);
+        Assert.Contains("LEFT JOIN dbo.objects mo ON mo.id=c.object_id",header);
+        Assert.DoesNotContain(statements,s=>s.StartsWith("SELECT o.id,o.archived",StringComparison.Ordinal));
         Assert.Contains("c.id=@owner AND pm.id=1 AND pm.protocol_version=2",header);
-        Assert.Contains("mo.archived=0",header); Assert.Contains("pm.epoch IS NOT NULL",header);
+        Assert.Contains("mo.archived AS material_object_archived",header); Assert.Contains("pm.epoch IS NOT NULL",header);
         Assert.Contains("N'schema_version' AND [value]=N'32'",header);
         Assert.Contains("N'gmc_kp_archived:'",header);
         Assert.DoesNotContain(statements,s=>s.StartsWith("SELECT c.transport_amount,c.transport_cost",StringComparison.Ordinal));
@@ -171,6 +175,43 @@ public sealed class SqlMaterialsSnapshotReadTests
         Assert.True(result.Graph.Cells[new(SqlWriteEntity.Contract,Owner,"locked")].MatchesNative(true));
         Assert.True(result.Graph.Cells[new(SqlWriteEntity.Contract,Owner,"transport_amount")].MatchesNative(-17.235d));
         Assert.DoesNotContain(result.Graph.Cells.Keys,k=>k.Field.StartsWith("material_transport_",StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MissingObjectAndNullableArchiveHaveDifferentNativeGraphAndNeitherAdmitsMarkup(bool missing)
+    {
+        using var r=Batch(Positions,Document(),changeHeader: (id,row) =>
+        {
+            if (id == Owner) { if (missing) row[17]=null; row[18]=null; }
+            else { row[2]=row[17]=Object+1; row[18]=true; }
+            return row;
+        });
+        var result=SqlMaterialsSnapshotRead.Read(r,(int)Owner,true,default);
+        Assert.Null(result.Markup);
+        var graph=Assert.IsType<SqlLinkedFinancialGraph.Snapshot>(result.Graph);
+        var key=new SqlWriteTarget(SqlWriteEntity.Object,Object,"archived");
+        Assert.Equal(!missing,graph.Cells.ContainsKey(key));
+        if (!missing) Assert.True(graph.Cells[key].MatchesNative(null));
+        Assert.True(graph.Cells[new(SqlWriteEntity.Object,Object+1,"archived")].MatchesNative(true));
+        Assert.Equal(TableOrder,result.Data.Positions.Select(p=>p.Id));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ForeignObjectIdOrConflictingArchiveCannotSupplyAGraphOrFirstFrame(bool wrongId)
+    {
+        using var r=Batch(Positions,Document(),changeHeader: (id,row) =>
+        {
+            if (id == StageContract) { if (wrongId) row[17]=Object+1; else row[18]=true; }
+            return row;
+        });
+        bool shown=false;
+        Assert.Throws<SqlMaterialsSnapshotRead.IncompleteHeader>(()=>
+            SqlMaterialsSnapshotRead.Read(r,(int)Owner,true,default,_=>shown=true));
+        Assert.False(shown);
     }
 
     [Fact]
@@ -492,7 +533,7 @@ public sealed class SqlMaterialsSnapshotReadTests
 
         var graph = SqlLinkedFinancialGraph.Read(Owner, reader,
             new(_ => rows++, SqlMaterialsSnapshotRead.PositionGraphOrdinals)
-            { MaterialContractRow = _ => { }, MaterialSystemRow = _ => { } });
+            { MaterialContractRow = (_,_) => { }, MaterialSystemRow = _ => { } });
 
         Assert.Null(graph);
         Assert.Equal(Positions.Length, rows);

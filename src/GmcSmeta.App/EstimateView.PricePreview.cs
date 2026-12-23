@@ -144,9 +144,9 @@ public partial class EstimateView
 
         bool SameFloor(SqlWriteFeedCursor? cursor) => cursor is not null && cursor.Version == burst.Cursor.Version &&
             cursor.IsCompletedContinuationOf(burst.Cursor);
-        bool Current() => ReferenceEquals(tab, NavigableCellTab) && burst.Accepted.Count == 1 && PendingOrConfirmedPrice(item) &&
-            ReferenceEquals(tab.Rows, tab.Grid.ItemsSource) && ReferenceEquals(_scopedCells, cells) && ReferenceEquals(_rowViewIndex, index) &&
+        bool SourceBasis() => ReferenceEquals(tab.Rows, tab.Grid.ItemsSource) && ReferenceEquals(_scopedCells, cells) && ReferenceEquals(_rowViewIndex, index) &&
             ReferenceEquals(index.Rows, _rows) && ReferenceEquals(index.MountedPosition((int)item.Id), target) && SameFloor(_scopedFeedCursor ?? burst.Cursor) && sourceCurrent();
+        bool Current() => ReferenceEquals(tab,NavigableCellTab) && burst.Accepted.Count==1 && PendingOrConfirmedPrice(item) && SourceBasis();
         if (!SameFloor(sourceCursor) || token.Text != EstimateVisualPolicy.Money(value) || !Current()) return;
         if (calculation is null || calculation.IsCompletedSuccessfully) Paint(calculation?.Result);
         else
@@ -189,6 +189,15 @@ public partial class EstimateView
                 tab.SharedPrice = release;
                 section.SetEditAmountPreview(false, frame.SectionAfter.Amount);
                 if (Current() && ReferenceEquals(tab.SharedPrice, release)) PublishCellMoneyTotals(frame.Header, preserveEditor: true);
+                if (tab.Mode=="materials" && burst.Document.RoundRows==true && tab.Image is {} full &&
+                    full.Rows.Count==frame.Basis.Rows.Count && full.Totals==frame.Header.Totals && full.Statistics==frame.Header.Statistics &&
+                    full.Rows[frame.Before.SortKey]==frame.After && full.Rows[frame.SectionBefore.SortKey]==frame.SectionAfter)
+                {
+                    bool Basis() => SourceBasis() && SharedSaleLayout && tab.EstimateArrival==(_scopedEstimateVisit,_materialsFeedVisit) &&
+                        ReferenceEquals(tab.Image,full) && tab.ImageCurrent?.Invoke()==true && ReferenceEquals(target.Source,frame.Before);
+                    tab.InputPrefix=new WarmEstimateSale(item,target,value,full,Basis,()=>Current() && ReferenceEquals(tab.SharedPrice,release) &&
+                        target.PreviewPriceText==token.Text && target.DisplayAmount==frame.After.Amount);
+                }
             }
             else tab.SharedPrice = release;
             if (!Current() && ReferenceEquals(tab.SharedPrice, release)) tab.RetireSharedPrice();

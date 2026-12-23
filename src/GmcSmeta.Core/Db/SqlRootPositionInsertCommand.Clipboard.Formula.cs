@@ -8,7 +8,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     // FLOATs; each scalar and logical map key must agree with the same native publication.
     // Do not retain the entire opened estimate just to compare Ctrl+C witnesses after switching documents.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EstimateReader.OpeningPositions,object> ClipboardImages=new();
-    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At,int? SectionOrder,int? SectionParent);
+    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At,int? SectionOrder,int? SectionParent,int? ParentOrder);
     internal sealed class FirstFormulaOriginal
     {
         private readonly CopiedRow Copy;
@@ -16,6 +16,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         private readonly SqlSectionIdentity Source;
         private readonly (SqlScopedNumericCell Qty,SqlScopedNumericCell Sale,SqlScopedNumericCell Purchase,SqlScopedNumericCell Work)? Cells;
         private readonly SourceFamily? Family;
+        internal int? ParentOrder => Family?.ParentOrder;
         private FirstFormulaOriginal(CopiedRow copy,string nonce,SqlSectionIdentity source,
             (SqlScopedNumericCell,SqlScopedNumericCell,SqlScopedNumericCell,SqlScopedNumericCell)? cells, SourceFamily? family=null) =>
             (Copy,Nonce,Source,Cells,Family)=(copy,nonce,source,cells,family);
@@ -95,7 +96,8 @@ internal sealed partial class SqlRootPositionInsertCommand
                     sectionParent=(int)parent;
                 }
                 return new(row with {Children=Array.AsReadOnly(parts.ToArray())},nonce,owner,null,
-                    new(owner.ContractId,system,Enumerable.Range(start,1+parts.Count).Select(i=>pub[i].Id).ToArray(),ClipboardImages.GetOrCreateValue(pub),start,source.NativeSectionOrders?.GetValueOrDefault(system),sectionParent));
+                    new(owner.ContractId,system,Enumerable.Range(start,1+parts.Count).Select(i=>pub[i].Id).ToArray(),ClipboardImages.GetOrCreateValue(pub),start,source.NativeSectionOrders?.GetValueOrDefault(system),sectionParent,
+                        sectionParent is int p ? source.NativeSectionOrders?.GetValueOrDefault(p) : null));
             }
             if (!numbers.TryGetValue((id,"qty"),out var qty) || !numbers.TryGetValue((id,"price"),out var sale) ||
                 !numbers.TryGetValue((id,"purchase_price"),out var purchase) || !numbers.TryGetValue((id,"work_price"),out var work))

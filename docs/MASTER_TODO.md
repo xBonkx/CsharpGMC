@@ -24,7 +24,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S-01 · Частичный ACK, общие native snapshots и BUG «Новое КП» 8622 — [№A1065–A1071](S1_ACCEPT_A1000.md#s01-accept-a1065). Windows Release/RuntimeSetup 0 ошибок, 199/206 xUnit по двум прогонам (7 baseline source assertions), WPF 3/3; LocalDB seek-index 2/2. DEMO требует согласованной maintenance; №01–17 открыты. S-1 остаётся IN PROGRESS.
+S-01 · Обратный warm ввод и общие native proofs — [№A1072–A1076](S1_ACCEPT_A1000.md#s01-accept-a1072). Windows Release 0 ошибок, 262/262 xUnit по двум запускам, 3/3 WPF. Новое КП 8622 [A1071](S1_ACCEPT_A1000.md#s01-accept-a1071): DEMO требует согласованной maintenance; №01–17 открыты. S-1 остаётся IN PROGRESS.
 
 S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
 
