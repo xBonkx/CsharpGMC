@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 using Microsoft.Win32;
 
@@ -130,38 +131,39 @@ public partial class EstimateView
                     if (!Verified()) throw new SqlWriteDependencyException("Изменились исходные данные КП; обновите Сводную.");
                     IReadOnlyDictionary<long,CostSummaryRow>? money=null;
                     string? detail=null;
-                    if (source.IsPlan)
+                    var ids=source.Transport is null ? prices.Keys.ToArray() : Array.Empty<long>();
+                    if (source.Transport is null)
                     {
-                        var ids=prices.Keys.ToArray();
                         var paint=await Task.Run(() =>
                         {
                             var images=SqlServerCostSummary.PreparedMoneyRows(data,ids,prepared.Intent.Changes);
+                            if (!source.IsPlan) return (Images:images,Before:0m,After:0m);
                             if (images.Count!=ids.Length || ids.Any(id=>!images.TryGetValue(id,out var next) || next.Plan is null))
                                 throw new SqlWriteDependencyException("План и суммы строк не совпадают с исходным снимком.");
                             return (Images:images,Before:data.Rows.Where(r=>images.ContainsKey(r.Id)).Sum(r=>r.MCost),
                                 After:images.Values.Sum(r=>r.MCost));
                         },ct);
-                        money=paint.Images;
-                        detail=$"Закуп по изменённым строкам ({money.Count}): {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
-                        if (!Verified()) throw new SqlWriteDependencyException("Изменился исходный снимок плановой цены.");
+                        // A missing sale projection must not veto an already valid writer or
+                        // publish a partial total. The plan confirmation still needs every row.
+                        if (paint.Images.Count==ids.Length) money=paint.Images;
+                        if (source.IsPlan) detail=$"Закуп по изменённым строкам ({ids.Length}): {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
+                        if (!Verified()) throw new SqlWriteDependencyException("Изменился исходный снимок цен.");
                     }
                     if (!SummaryRoundTripUi.Confirm(window,preview,detail)) return;
                     if (!Current()) throw new SqlWriteDependencyException("КП изменилось после предпросмотра; запись не отправлена.");
                     Action<PendingCellOutcome>? pending=null;
-                    void ShowPlan()
+                    void ShowPrices()
                     {
                         if (money is null || !OwnerCurrent()) return;
-                        var rows=GridViewportOffsets.VisibleItems(SummaryGrid).OfType<SummaryRow>()
-                            .Where(r=>r.IsPositionRow && r.MemberIds is [var id] && r.PositionId==id && money.ContainsKey(id)).ToArray();
-                        var label=BeginSummaryDisplay(rows,r=>r.BeginSalePricePreview(Money.Format(money[r.PositionId].Plan!.Value),
-                            "m_ucost",marked:false,money:SummaryMoneyForDisplay(r,money)),OwnerCurrent);
+                        var label=BeginSummaryExchangePreview(source.IsPlan,money,OwnerCurrent);
+                        if (!OwnerCurrent()) { NotifyPendingCellOutcome(label,PendingCellOutcome.Rejected); return; }
                         pending=WithSummaryAggregate(label,prepared,money);
                     }
-                    await SubmitScopedCellAsync(prepared,source.Transport is null ? prices.Keys.ToArray() : [],
+                    await SubmitScopedCellAsync(prepared,ids,
                         caption,source.IsPlan ? "purchase_price" : source.Transport is null ? "price" : "transport_amount",
                         $"Изменено значений: {prices.Count}",ownerBeforeAdmission:OwnerCurrent,
-                        cellOutcome:source.IsPlan ? outcome=>NotifyPendingCellOutcome(pending,outcome) : null,
-                        displayAccepted:source.IsPlan ? ShowPlan : null);
+                        cellOutcome:money is not null ? outcome=>NotifyPendingCellOutcome(pending,outcome) : null,
+                        displayAccepted:money is not null ? ShowPrices : null);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
                 catch (Exception ex) { if (!_detached) SetStatus("Обмен ценами: " + ex.Message,true); }
@@ -169,5 +171,18 @@ public partial class EstimateView
             }
         }
         catch (Exception ex) { if (Ready()) SetStatus("Обмен ценами: " + ex.Message,true); }
+    }
+
+    internal Action<PendingCellOutcome>? BeginSummaryExchangePreview(bool plan, IReadOnlyDictionary<long,CostSummaryRow> images, Func<bool> current)
+    {
+        if (!current()) return null;
+        var rows=GridViewportOffsets.VisibleItems(SummaryGrid).OfType<SummaryRow>().Where(r=>r.IsPositionRow &&
+            r.MemberIds is [var id] && r.PositionId==id && images.ContainsKey(id)).ToArray();
+        return BeginSummaryDisplay(rows,r=>
+        {
+            var next=images[r.PositionId];
+            var unit=SummaryMoneyDisplay.Unit(plan ? next.Plan : next.UPrice,false,isPrice:!plan);
+            return r.BeginSalePricePreview(unit.Text,plan ? "m_ucost" : "m_uprice",marked:unit.Marked,money:SummaryMoneyForDisplay(r,images));
+        },current);
     }
 }

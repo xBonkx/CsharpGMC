@@ -62,6 +62,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--summary-price-exchange-check"])
+        {
+            var app = CreateApplication();
+            try { SummaryPriceExchangeChecks.Run(); Console.WriteLine("PASS Summary price exchange"); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--ui-response-check"])
         {
             var app = CreateApplication();

@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlRootPositionInsertCommand
 {
     internal readonly record struct ClipboardDuplicateRoot(int Id,int SystemId);
-    private sealed record ClipboardSource(Original Section,(long Id,int Ordinal)[] Roots,SqlSectionOrderOriginal.Entry[] Family);
+    private sealed record ClipboardSource(Original Section,(long Id,int Ordinal)[] Roots,SqlSectionOrderOriginal.Entry[] Family,int FirstRow=0,int? SectionOrder=null);
     private readonly ClipboardSource[]? clipboardSources;
 
     internal static bool SupportsClipboardCrossSectionDuplicate(Original target,IReadOnlyDictionary<long,Original> sections,
@@ -13,18 +13,38 @@ internal sealed partial class SqlRootPositionInsertCommand
         ILookup<int,int>? displayedChildren=null) =>
         TryClipboardCrossSectionSources(target,sections,rows,roots,anchor,displayedChildren,out _);
 
+    // A native order separates top-level sections. Nested sections need their ancestor order too.
+    internal static bool OrderedFormulaSections(Original target,IReadOnlyDictionary<long,Original> sections,
+        IReadOnlyList<ClipboardDuplicateRoot> roots,Func<int,int?> orderAt)
+    {
+        int priorId=0,priorOrder=-1;
+        for(int i=0;i<roots.Count;i++)
+        {
+            int id=roots[i].SystemId;
+            if(orderAt(i) is not int order || !sections.TryGetValue(id,out var section) || section.SystemId!=id ||
+                section.Identity!=target.Identity || !section.RequiresProtectedIdentity || section.ParentSystemId.HasValue ||
+                (id==priorId ? order!=priorOrder : order<=priorOrder)) return false;
+            priorId=id; priorOrder=order;
+        }
+        return true;
+    }
+
     private static bool TryClipboardCrossSectionSources(Original target,IReadOnlyDictionary<long,Original> sections,
         IReadOnlyList<CopiedRow> rows,IReadOnlyList<ClipboardDuplicateRoot> roots,long anchor,
         ILookup<int,int>? displayedChildren,out ClipboardSource[] sources)
     {
         sources=[];
+        bool formula=rows.Any(r=>r is FirstFormulaCopy);
         if(roots.Count<2 || roots.Count!=rows.Count || roots[^1].Id!=anchor || roots[^1].SystemId!=target.SystemId ||
             roots.Select(r=>r.Id).Distinct().Count()!=roots.Count || roots.All(r=>r.SystemId==target.SystemId) ||
-            !(rows.Any(r=>r.Children is {Count:>0}) ? SupportsClipboardFamiliesTarget(target,rows,anchor) :
+            !(formula ? rows[0] is FirstFormulaCopy f && SupportsPastedClipboardFamilies(f.Nonce,target,rows,anchor) &&
+                OrderedFormulaSections(target,sections,roots,i=>((FirstFormulaCopy)rows[i]).Origin!.SectionOrder) :
+                rows.Any(r=>r.Children is {Count:>0}) ? SupportsClipboardFamiliesTarget(target,rows,anchor) :
                 SupportsClipboardBatch(target,rows,anchor))) return false;
 
         var result=new List<ClipboardSource>();
         var ordinalGroups=roots.Select((row,ordinal)=>(row,ordinal)).GroupBy(x=>x.row.SystemId);
+        int firstRow=0;
         foreach(var group in ordinalGroups)
         {
             if(!sections.TryGetValue(group.Key,out var section) || section.SystemId!=group.Key ||
@@ -33,7 +53,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             var members=Members(section).ToDictionary(e=>e.Id);
             var children=members.Values.ToLookup(e=>e.ParentId);
             var family=new List<SqlSectionOrderOriginal.Entry>();
-            var prior=-1;
+            int prior=-1,end=-1,imageEnd=-1;
             foreach(var (root,ordinal) in group)
             {
                 if(!members.TryGetValue(root.Id,out var expected) || expected.ParentId is not null ||
@@ -44,11 +64,20 @@ internal sealed partial class SqlRootPositionInsertCommand
                     direct.Any(e=>e.Outside!=false || e.StageSource is not null || children.Contains(e.Id)) ||
                     displayedChildren is not null && !direct.Select(e=>e.Id).SequenceEqual(displayedChildren[root.Id].Select(id=>(long)id)))
                     return false;
+                if(formula)
+                {
+                    var origin=((FirstFormulaCopy)rows[ordinal]).Origin!;
+                    if(!MatchesFormulaDonor(origin,section,expected,direct,end,imageEnd)) return false;
+                    end=expected.Order+1+direct.Length; imageEnd=origin.At+origin.Ids.Length;
+                }
                 family.Add(expected);
                 family.AddRange(direct);
             }
-            if(group.Key!=target.SystemId)
-                result.Add(new(section with {Members=null},group.Select(x=>((long)x.row.Id,x.ordinal)).ToArray(),family.OrderBy(e=>e.Id).ToArray()));
+            if(formula || group.Key!=target.SystemId)
+                result.Add(new(section with {Members=null},group.Select(x=>((long)x.row.Id,x.ordinal)).ToArray(),
+                    formula?family.ToArray():family.OrderBy(e=>e.Id).ToArray(),firstRow,
+                    formula ? ((FirstFormulaCopy)rows[group.First().ordinal]).Origin!.SectionOrder : null));
+            firstRow+=family.Count;
         }
         sources=result.OrderBy(s=>s.Section.SystemId).ToArray();
         return true;
@@ -63,7 +92,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             catalog.Count!=rows.Sum(r=>1+(r.Children?.Count??0)) || catalog.Any(id=>id<=0))
             throw new SqlWriteDependencyException("Изменились исходные разделы или состав копии. Копирование отменено.");
         if(rows.Any(r=>r.Children is {Count:>0}))
-            return CreateOwnedClipboardGraph(nonce,target,rows,catalog,anchor,operation,owner,sources);
+            return CreateOwnedClipboardGraph(nonce,target,rows,catalog,anchor,operation,owner,sources,pasted:rows[0] is FirstFormulaCopy);
         return new(nonce,target with {Members=Array.AsReadOnly(Members(target).ToArray())},operation,owner,
             afterId:anchor,batch:rows.Select((r,i)=>new ClipboardRoot(r with {Children=null},catalog[i])).ToArray(),
             clipboardSources:sources);
@@ -81,6 +110,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             yield return new(new(SqlWriteEntity.System,source.Section.SystemId,"clipboard_source_name"),SqlWriteValue.From(source.Section.Name));
             yield return new(new(SqlWriteEntity.System,source.Section.SystemId,"clipboard_source_parent"),SqlWriteValue.From(source.Section.ParentSystemId));
+            if(source.SectionOrder is int order)
+                yield return new(new(SqlWriteEntity.System,source.Section.SystemId,"clipboard_source_section_order"),SqlWriteValue.From(order));
             foreach(var (id,ordinal) in source.Roots)
                 yield return new(new(SqlWriteEntity.Position,id,"clipboard_source_ordinal"),SqlWriteValue.From(ordinal));
             foreach(var entry in source.Family)
@@ -96,28 +127,34 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         foreach(var source in clipboardSources??[])
         {
-            // Same-section live formula Ctrl+D: SameOriginal already checked the complete
-            // target/donor tree. Recheck and pin the selected native cells before shifting or inserting.
-            if(source.Section.SystemId==original.SystemId)
+            bool target=source.Section.SystemId==original.SystemId;
+            if(!target)
             {
+                // Check incoming/deeper edges too, even though only selected families are bound.
+                var current=Read(conn,tx,source.Section.Identity.ContractId,source.Section.SystemId,false);
+                var roots=source.Roots.Select(r=>r.Id).ToHashSet();
+                var family=Members(current).Where(e=>roots.Contains(e.Id) || e.ParentId is long parent && roots.Contains(parent));
+                if(!SameOwner(current,source.Section) || !family.SequenceEqual(source.SectionOrder.HasValue ?
+                    source.Family.OrderBy(e=>e.Id) : source.Family.AsEnumerable()))
+                    throw new SqlWriteDependencyException("В исходном разделе изменился состав или порядок выбранных позиций. Копирование отменено.");
+            }
+            if(target || source.SectionOrder.HasValue)
+            {
+                // SameOriginal/RequireInsertedTree checks the full target; the native donor predicate
+                // pins the declared section slice of the one ordered batch before and after INSERT.
                 var members=source.Family;
                 var ids=members.Select(e=>e.Id).ToArray();
-                if(batch is null || members.Length==0 || members.Length!=batch.Length || source.Roots.Length==0 ||
-                    members[^1].Order!=insertionOrder-1 ||
-                    !batch.Where(r=>r.ParentOrdinal is null).SelectMany(r=>(r.Row as FirstFormulaCopy)?.Origin?.Ids??[]).Select(id=>(long)id).SequenceEqual(ids) ||
-                    members.Where((e,i)=>e.ParentId!=ExpectedClipboardParent(ids,i) || i>0 &&
+                var first=source.FirstRow;
+                if(batch is null || members.Length==0 || first<0 || first>batch.Length-members.Length || source.Roots.Length==0 ||
+                    target && (first+members.Length!=batch.Length || members[^1].Order!=insertionOrder-1) ||
+                    !new ArraySegment<ClipboardRoot>(batch,first,members.Length).Where(r=>r.ParentOrdinal is null)
+                        .SelectMany(r=>(r.Row as FirstFormulaCopy)?.Origin?.Ids??[]).Select(id=>(long)id).SequenceEqual(ids) ||
+                    members.Where((e,i)=>e.ParentId!=ExpectedClipboardParent(ids,i,first) || i>0 &&
                         (e.Order<=members[i-1].Order || e.ParentId.HasValue && e.Order!=members[i-1].Order+1)).Any())
                     throw new SqlWriteDependencyException("Изменился исходный состав дублирования.");
-                RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true,default,donors:members);
-                continue;
+                RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true,default,donors:members,first:first,
+                    donorSystem:source.Section.SystemId,sectionOrder:source.SectionOrder);
             }
-            // Read() rejects foreign or deeper parent edges. Only selected
-            // source families are bound; an unrelated edit is not this copy.
-            var current=Read(conn,tx,source.Section.Identity.ContractId,source.Section.SystemId,false);
-            var roots=source.Roots.Select(r=>r.Id).ToHashSet();
-            var family=Members(current).Where(e=>roots.Contains(e.Id) || e.ParentId is long parent && roots.Contains(parent));
-            if(!SameOwner(current,source.Section) || !family.SequenceEqual(source.Family))
-                throw new SqlWriteDependencyException("В исходном разделе изменился состав или порядок выбранных позиций. Копирование отменено.");
         }
     }
 }

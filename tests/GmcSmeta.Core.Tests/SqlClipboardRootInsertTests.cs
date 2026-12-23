@@ -371,7 +371,7 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("proof.Select(p=>p.Verify(nonce,section.Identity))",route);
         var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.CrossSection.cs");
         Assert.Contains("RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true",source);
-        Assert.Contains("ExpectedClipboardParent(ids,i)",source);
+        Assert.Contains("ExpectedClipboardParent(ids,i,first)",source);
         Assert.Contains("members[^1].Order!=insertionOrder-1",source);
         Assert.Contains("donors:members",source);
         Assert.Contains("capture(ordered[i],picked[i])",route);
@@ -385,6 +385,9 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("pin?\"WITH(UPDLOCK,HOLDLOCK)",bulk);
         Assert.Contains("family?FamilyPositionMatchesSql:BatchPositionMatchesSql",bulk);
         Assert.Contains("donors?[i].Order??(insertionOrder+i)",bulk);
+        Assert.Contains("donorSystem:source.Section.SystemId,sectionOrder:source.SectionOrder",source);
+        Assert.Contains("BatchCommand(conn,tx,operation,donorSystem)",bulk);
+        Assert.Contains("s.contract_id=@contract AND s.parent_id IS NULL AND s.stage_sys_src IS NULL AND s.[order]=@sectionOrder",bulk);
     }
 
     [Fact]

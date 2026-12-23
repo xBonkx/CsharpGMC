@@ -349,27 +349,39 @@ public partial class EstimateView
     }
     private WarmInputPrefix? WarmSiblingInput(ScopedCellBurst burst,string mode)
     {
-        if (_refreshing || _reloadCancellation is not null || _saveAwaitingReadback || !burst.Running ||
-            burst.PurchasePair is not null || NavigableCellTab is not { Navigated:true } tab ||
-            mode!=_visibleEstimateMode || !ReferenceEquals(tab.Burst,burst)) return null;
+        if (_refreshing || _reloadCancellation is not null || burst.PurchasePair is not null ||
+            NavigableCellTab is not { Navigated:true } tab || mode!=_visibleEstimateMode || !ReferenceEquals(tab.Burst,burst)) return null;
+        if(!burst.Running || _saveAwaitingReadback)
+            return !burst.Running && _saveAwaitingReadback && burst.SupersededOwnRead is {WarmTab:{} held} read &&
+                ReferenceEquals(held,tab) && read.Count==burst.Accepted.Count && InputVisitCurrent(read) && held.ImageCurrent?.Invoke()==true
+                ? WarmPaintPrefix(tab,mode,read.Count) : null;
         if (burst.CostTabOwner is null && burst.AdoptedPrefix is null && burst.Accepted is [var first] &&
             !first.Completion.IsCompleted && tab.InputPrefix is {} initial && mode==initial.Mode &&
             ReferenceEquals(first,initial.First) && initial.Basis() && initial.Owns()) return initial;
-        // A single proof for the whole bounded, strictly pending prefix. Never
-        // advance a paint token, native editor basis or receipt on behalf of a peer.
+        return WarmPaintPrefix(tab,mode,0);
+    }
+
+    private WarmInputPrefix? WarmPaintPrefix(AcceptedCellTab tab,string mode,int confirmed)
+    {
+        var burst=tab.Burst;
+        // Every settled token requires its exact retained native ACK. An unsettled tail
+        // never borrows a receipt or becomes an editor original.
         if (burst.AdoptedPrefix is not {} prefix || mode!=prefix.Mode || tab.Mode!=mode ||
-            burst.Accepted.Count is <2 or >=SqlWriteQueueMode.MaxPendingCommands || !ReferenceEquals(prefix.First,burst.Accepted[0]) ||
+            burst.Accepted.Count is <2 or >SqlWriteQueueMode.MaxPendingCommands || confirmed<0 || confirmed>burst.Accepted.Count ||
+            !ReferenceEquals(prefix.First,burst.Accepted[0]) || _scopedCellReadbacks.Count!=confirmed ||
             prefix.Paints.Count!=burst.Accepted.Count || _materialsSalePreviews.Count!=prefix.Paints.Count ||
             !prefix.Basis() || burst.CostTabOwner?.Invoke()!=true) return null;
+        var ordinal=0;
         foreach(var entry in burst.Accepted)
         {
+            var settled=ordinal++<confirmed;
             var firstQty=ReferenceEquals(entry,prefix.First);
             var cell=firstQty ? (MaterialDisplayCell?)null : MaterialDisplayCell.Sale;
-            if(entry.Completion.IsCompleted || entry.ConfirmedReceipt is not null || entry.PricePreview is null ||
+            if((settled ? !ExactInputReceipt(burst,entry) : entry.Completion.IsCompleted || entry.ConfirmedReceipt is not null) || entry.PricePreview is null ||
                 entry.Field!=(firstQty ? "qty" : "price") || !prefix.Paints.TryGetValue(entry.Id,out var own) ||
                 !_materialsSalePreviews.TryGetValue((own.Row,cell),out var paint) || !ReferenceEquals(own.Paint,paint) ||
                 paint.Visit!=_materialsFeedVisit || !ReferenceEquals(paint.Snapshot,_materialsData) ||
-                paint is not {Uncertain:false,SupersededFinancial:false,SettledAfter:long.MaxValue,Batch:{} batch} ||
+                paint is not {Uncertain:false,SupersededFinancial:false,Batch:{} batch} || (paint.SettledAfter!=long.MaxValue)!=settled ||
                 !ReferenceEquals(batch.NativeWriter,entry.Command) || !ReferenceEquals(batch.Inputs,entry.Command.Intent.Changes) ||
                 !ReferenceEquals(batch.Before.GetValueOrDefault(entry.Id),own.Row.Source)) return null;
         }
@@ -401,6 +413,8 @@ public partial class EstimateView
         ScopedCells Cells,ContractCellSaveQueue Queue,SqlWriteFeedCursor? Observed,long Visit,string Mode)
     {
         internal Task? Cancellation { get; set; }
+        internal int Count { get; }=Burst.Accepted.Count;
+        internal AcceptedCellTab? WarmTab { get; init; }
     }
     private InputReadback? _inputReadback;
 
@@ -411,23 +425,29 @@ public partial class EstimateView
         _saveAwaitingReadback && !_scopedWritePending && _scopedQueue is { Blocked:false } && ScopedQueuePending==0 &&
         !_estimateReadbackPublicationPending && !_reloadAfterAttach && _ownedDocumentActionAfterRead is null &&
         _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && !_stageReadbackRequired && !_inlineStagesOn &&
-        _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false, PurchasePair:null, AdoptedPrefix:null } &&
+        _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false, PurchasePair:null } &&
         burst.Next==burst.Accepted.Count && burst.Pending.Count==0 && burst.Accepted.Count is >0 and <SqlWriteQueueMode.MaxPendingCommands &&
         _scopedCellReadbackEpoch==burst.Cursor.ProtocolEpoch && _scopedCellReadbacks.Count==burst.Accepted.Count &&
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
-        burst.Accepted.All(a => DirectInput(a.Command) && a.Command.FixtureNonce==burst.Nonce &&
+        (burst.AdoptedPrefix is null ? burst.Accepted.All(a=>ExactInputReceipt(burst,a)) :
+            NavigableCellTab is {Image:not null} tab && ReferenceEquals(tab.Burst,burst) && tab.ImageCurrent?.Invoke()==true &&
+            WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
+
+    private bool ExactInputReceipt(ScopedCellBurst burst,ScopedCellInput a) =>
+            DirectInput(a.Command) && a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
             a.Completion.IsCompletedSuccessfully && PendingOrConfirmedPrice(a) && a.ConfirmedReceipt is { } own &&
             ReferenceEquals(own,a.Completion.Result.ScopedResult?.Receipt) &&
             _scopedCellReadbacks.TryGetValue(own.Changes[0].Target,out var held) &&
-            ReferenceEquals(held.Receipt,own) && ReferenceEquals(held.Adapter,a.Command.Adapter));
+            ReferenceEquals(held.Receipt,own) && ReferenceEquals(held.Adapter,a.Command.Adapter);
 
     private void ArmScopedInputReadback(long request,CancellationTokenSource read)
     {
         if (_scopedCellBurst is { } burst && CanContinueInputReadback(request,read,burst))
-            _inputReadback=new(request,read,burst,_scopedCells!,_scopedQueue!,_scopedFeedCursor,_scopedEstimateVisit,_visibleEstimateMode);
+            _inputReadback=new(request,read,burst,_scopedCells!,_scopedQueue!,_scopedFeedCursor,_scopedEstimateVisit,_visibleEstimateMode)
+                {WarmTab=burst.AdoptedPrefix is null ? null : NavigableCellTab};
     }
 
     private bool InputVisitCurrent(InputReadback lease) => lease.Mode==_visibleEstimateMode && lease.Visit==_scopedEstimateVisit &&
@@ -685,8 +705,8 @@ public partial class EstimateView
         EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false,
         ScopedCellInput? predecessor = null,(WarmInputPrefix Prefix,Func<bool> Owner)? handoff = null)
     {
-        if (handoff is {} transfer && (!transfer.Owner() || !ScopedInputLaneAllows(burst,prepared,transfer.Prefix))) return false;
-        if (burst.SupersededOwnRead is { } heldRead && (!InputVisitCurrent(heldRead) || !ScopedInputLaneAllows(burst,prepared))) return false;
+        if (handoff is {} transfer && !transfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
+            (handoff is not null || burst.SupersededOwnRead is not null) && !ScopedInputLaneAllows(burst,prepared,handoff?.Prefix)) return false;
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
             SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);

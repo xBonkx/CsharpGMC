@@ -13,7 +13,7 @@ internal static class SqlActReceiptReadback
     internal static bool Matches(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         SqlWritePreparedCommand command, SqlWriteReceipt receipt, long createdActId, long createdPositionId,
         CancellationToken token,IReadOnlyDictionary<long,SqlActQuantityCommand.Original>? freshQuantities=null,
-        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null)
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if (receipt.OperationId != command.Intent.OperationId ||
@@ -23,7 +23,7 @@ internal static class SqlActReceiptReadback
             !command.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,contractId,SqlWriteScopeRole.State),out _))
             return false;
         if(createdActId==0 && createdPositionId==0 && freshQuantities is not null &&
-            command.Adapter is SqlActQuantityCommand plain && plain.ProvesPlainQuantityReadback(contractId,actId,receipt,freshQuantities))
+            command.Adapter is SqlActQuantityCommand plain && plain.ProvesPlainQuantityReadback(contractId,actId,receipt,freshQuantities,freshGraph))
             return true;
         if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActChargeCommand chargeReadback &&
             chargeReadback.MatchPlainChargeReadback(contractId,actId,receipt,freshCharges,freshQuantities?.Values.FirstOrDefault()?.Header) is bool match)

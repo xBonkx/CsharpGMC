@@ -19,15 +19,24 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     private const int MaxLinks = 256;
 
     private static bool Reversible(Row row) => row.Id>0 && row.Uses is >=0 and <=MaxLinks && row.Links.Length==64 &&
-        row.Name.Length is >0 and <=2000 && row.Unit.Length<=32 && row.Name==row.Name.Trim() && row.Unit==row.Unit.Trim() &&
-        row.Key.Length<=600 && row.Key==Catalog.Key(row.Name,row.Unit);
+        row.Name.Length is >0 and <=2000 && !string.IsNullOrWhiteSpace(row.Name) && row.Name.Trim(' ')==row.Name.Trim() &&
+        row.Unit.Length<=32 && row.Unit==row.Unit.Trim() && row.Key.Length<=600 && row.Key==Catalog.Key(row.Name,row.Unit);
+
+    private static string EditedName(string original,string entered)
+    {
+        var value=entered.Trim();
+        // An unchanged modal field is not a request to clean legacy padding.
+        return value==original.Trim(' ') ? original : value;
+    }
 
     internal SqlCatalogRenameCommand(Basis basis, string name, string unit, Guid operation, Guid session)
+        : this(basis,(EditedName(basis.Item.Name,name),unit.Trim()),operation,session) { }
+
+    private SqlCatalogRenameCommand(Basis basis,(string Name,string Unit) native,Guid operation,Guid session)
     {
         Original = basis;
         var old = basis.Item;
-        unit = unit.Trim();
-        name = name.Trim();
+        var (name,unit)=native;
         var key = Catalog.Key(name, unit);
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(basis.Nonce) || basis.Cursor.IsPartial ||
             !Reversible(old) ||
@@ -91,7 +100,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     {
         SqlWriteReceipt.RequireConfirmed(session,Intent,result);
         if (!Matches(current)) throw Changed();
-        return new(current,Original.Item.Name,Original.Item.Unit,Guid.NewGuid(),session);
+        return new(current,(Original.Item.Name,Original.Item.Unit),Guid.NewGuid(),session);
     }
 
     internal Task<(Row? Item,SqlWriteFeedCursor Cursor)> ReadbackAsync(string cs,SqlWriteFeedCursor floor) =>

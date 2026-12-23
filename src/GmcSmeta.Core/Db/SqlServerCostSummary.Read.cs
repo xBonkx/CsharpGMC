@@ -173,6 +173,14 @@ public static partial class SqlServerCostSummary
             Array.TrueForAll(ids, raw.ContainsKey);
 
         private HashSet<long>? _ids;
+        // The native joined PK disproves NOT EXISTS procurement even when cost_price is NULL.
+        // Keep every candidate ID for validation and limits; only Remaining() may skip the probe.
+        internal static long ObserveCandidate(CostSummaryRow row, PlainProbeExclusions? plainProbe)
+        {
+            if (!row.Fact && row.ProcurementIdentityKnown && row.NativeProcurementId is > 0) plainProbe?.Exclude(row.Id);
+            return row.Id;
+        }
+
         internal void Exclude(long id)
         {
             if (id > 0 && (_ids is null || _ids.Count < EstimateDragPlan.MaxPositions))
@@ -452,9 +460,7 @@ public static partial class SqlServerCostSummary
             {
                 token.ThrowIfCancellationRequested();
                 var row = MapSummaryPosition(r, plainProbe, saleOperands);
-                // pr.id is the joined SQL PK; unlike a displayed price, its presence
-                // directly contradicts the plain reader's NOT EXISTS procurement.
-                if (!row.Fact && row.NativeProcurementId is > 0) plainProbe?.Exclude(row.Id);
+                PlainProbeExclusions.ObserveCandidate(row, plainProbe);
                 if (financialProcurements is not null && !r.IsDBNull(16))
                 {
                     var id = SqlInteger.ReadInt64(r, 16);

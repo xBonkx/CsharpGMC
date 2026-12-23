@@ -1,4 +1,11 @@
 using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 using ClosedXML.Excel;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
@@ -81,6 +88,7 @@ internal static class SummaryPriceExchangeChecks
                 c.Target.Field is "price" or "formulas") &&
             SqlLinkedFinancialGraph.Same(original.Graph,cmd.CreateInverse(session,confirmed,Guid.NewGuid()).ExpectedGraph),
             "Native readback / one own receipt / exact Undo");
+        CheckPendingSale(summary,cmd);
         // A separate physical workbook, one atomic PLAN batch (including a native NULL -> 0),
         // preserved neighboring formulas, exact procurement absence, one receipt and guarded Undo.
         var planCells=new Dictionary<SqlWriteTarget,SqlWriteValue>(cells);
@@ -193,5 +201,47 @@ internal static class SummaryPriceExchangeChecks
         }
         finally { File.Delete(temp); }
     }
+    private static void CheckPendingSale(CostSummaryData data,SqlFinancialGraphCommand command)
+    {
+        var images=SqlServerCostSummary.PreparedMoneyRows(data,[10,11],command.Intent.Changes);
+        var previous=EstimateUiSettings.CheckProfileDirectory;
+        var profile=Path.Combine(Path.GetTempPath(),"summary-sale-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(profile);
+        EstimateUiSettings.CheckProfileDirectory=profile;
+        var host=new Window { Width=1100,Height=550,ShowInTaskbar=false };
+        try
+        {
+            // The guarded offline opener rejects master before opening any connection.
+            const string address="Data Source=invalid.invalid;Initial Catalog=master;Integrated Security=true";
+            using var conn=new SqlConnection(address);
+            var view=new EstimateView(conn,new DocRow(7,1,"kp","КП","","","","",false,0,0,0,0),address);
+            var panel=EstimateView.EnsureSummaryView((Border)view.FindName("SummaryPanel"),view);
+            view.RetentionCostMode("summary");host.Content=view;host.Show();
+            var refreshing=typeof(EstimateView).GetField("_refreshing",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            Program.PumpUntil(()=>!(bool)refreshing.GetValue(view)!,"settled offline estimate");
+            var first=new EstimateView.SummaryRow {PositionId=10,MemberIds=[10],PriceUnitText="12,50",TotalSellText="12,50"};
+            var zero=new EstimateView.SummaryRow {PositionId=11,MemberIds=[11],PriceUnitText="",TotalSellText=""};
+            var other=new EstimateView.SummaryRow {PositionId=12,MemberIds=[12],PriceUnitText="не менять"};
+            panel.SummaryGrid.ItemsSource=new[]{first,zero,other};
+            view.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle); host.UpdateLayout();
+            Require(view.BeginSummaryExchangePreview(false,images,()=>false) is null,"Stale owner painted.");
+            var finish=view.BeginSummaryExchangePreview(false,images,()=>true)??throw new Exception("No visible sale preview.");
+            var price=Money.Format(15.75m);
+            Require(first.PreviewSalePriceText==price && first.PreviewTotalSellText==price &&
+                first.PriceUnitText=="12,50" && first.TotalSellText=="12,50" && zero.DisplayedPrice(true) is not null &&
+                zero.PreviewSalePriceText=="" && other.DisplayedPrice(true) is null,"Wrong pending sale, amount or NULL → zero.");
+            finish(PendingCellOutcome.Uncertain);
+            Require(first.PreviewSalePriceText==price && data.Rows[0].UPrice==12.5m,"Unknown commit changed the original.");
+            finish(PendingCellOutcome.Rejected);
+            Require(first.PreviewSalePriceText=="12,50" && first.PreviewTotalSellText=="12,50" &&
+                zero.DisplayedPrice(true) is null,"Rejected batch did not restore its display.");
+        }
+        finally
+        {
+            host.Content=null;host.Close();EstimateUiSettings.CheckProfileDirectory=previous;
+            Directory.Delete(profile,true);
+        }
+    }
+
     private static void Require(bool ok,string error) { if (!ok) throw new Exception(error); }
 }

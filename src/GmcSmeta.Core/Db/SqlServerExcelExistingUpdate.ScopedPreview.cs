@@ -67,7 +67,8 @@ public static partial class SqlServerExcelExistingUpdate
                     _ when ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(row) => "Новые строки Excel, не добавятся в КП",
                     _ => row.Kind.ToString()
                 }).Select(g => $"{g.Key}: {g.Count()}"));
-            var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan,
+            var capabilities=SpecificationCapabilities(conn,tx,ct);
+            var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan, capabilities,
                 origin.Projection.NativeSections.Count + origin.Projection.Rows.Count + 1, ct);
             if (apply is not null)
             {
@@ -76,8 +77,7 @@ public static partial class SqlServerExcelExistingUpdate
                     difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
             }
             SqlExcelAppendCommand? section = null;
-            if (apply is null && choices is null &&
-                SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlExcelAppendCommand.FixtureKind))
+            if (apply is null && choices is null && capabilities.CanAppend)
             {
                 try
                 {
@@ -107,7 +107,7 @@ public static partial class SqlServerExcelExistingUpdate
             var mapping=choices is null && section is null && apply is null &&
                 origin.Projection.NativeSections.Count+origin.Projection.Rows.Count+1<=SqlEstimateIdentityCommand.MaxExcelPreservedRows
                 ? plan.ScopedQuantityMapping(actual,ct) : null;
-            if(mapping is not null && !CanApplySpecificationRows(conn,tx,ct))mapping=null;
+            if(mapping is not null && !capabilities.CanApplyRows)mapping=null;
             if(mapping is not null)reason=$"Выберите строку и нажмите «Сопоставить 1:1…». Неоднозначных строк: {mapping.Rows.Count}. До подтверждения всех пар запись недоступна.";
             return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section,mapping);
         }, token);
@@ -115,7 +115,7 @@ public static partial class SqlServerExcelExistingUpdate
 
     private static (ScopedExcelQuantityBatchEvidence? Evidence, string Reason) PrepareSpecificationPreviewApply(
         SqlConnection conn, SqlTransaction tx, string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
-        ExcelExistingUpdatePlan plan, int preservedCount, CancellationToken token)
+        ExcelExistingUpdatePlan plan, ScopedSpecificationCapabilities capabilities, int preservedCount, CancellationToken token)
     {
         if (!plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
             return (null, "Запись недоступна: в Excel есть спорные или связанные строки. Подготовьте блок с точными соответствиями.");
@@ -125,7 +125,7 @@ public static partial class SqlServerExcelExistingUpdate
             return (null, "Нет подтверждённых изменений объёма. Ручные объёмы и связанные строки не заменяются.");
         if (candidates.Length > ScopedExcelQuantityBatchEvidence.MaxSelected || preservedCount > SqlEstimateIdentityCommand.MaxExcelPreservedRows)
             return (null, "Для записи нужен блок до 32 изменённых строк и КП в пределах проверяемого состава.");
-        if (!CanApplySpecificationRows(conn, tx, token))
+        if (!capabilities.CanApplyRows)
             return (null, "Для этой базы не включена подтверждаемая запись объёмов Excel. Сравнение доступно.");
         try
         {
@@ -146,9 +146,18 @@ public static partial class SqlServerExcelExistingUpdate
         }
     }
 
-    private static bool CanApplySpecificationRows(SqlConnection conn, SqlTransaction tx, CancellationToken token) =>
-        SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token).Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-        SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token);
+    // One instance per owned SNAPSHOT transaction. Reuse just the identical adapter-list
+    // SELECT; the separate receipt-column probe and writer-side guards remain independent.
+    internal sealed class ScopedSpecificationCapabilities(Func<IReadOnlySet<string>> readKinds, Func<bool> hasReceiptColumn)
+    {
+        private IReadOnlySet<string>? enabled;
+        private IReadOnlySet<string> Enabled => enabled ??= readKinds();
+        internal bool CanAppend => Enabled.Contains(SqlExcelAppendCommand.FixtureKind);
+        internal bool CanApplyRows => Enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) && hasReceiptColumn();
+    }
+
+    private static ScopedSpecificationCapabilities SpecificationCapabilities(SqlConnection conn, SqlTransaction tx, CancellationToken token) =>
+        new(() => SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token), () => SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token));
 
     internal sealed record ScopedSpecificationWriteInput(FileStream Workbook, SqlWritePreparedCommand Command) : IDisposable
     {
@@ -169,7 +178,7 @@ public static partial class SqlServerExcelExistingUpdate
             var prepared = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, evidence.Nonce, (conn, tx, ct) =>
             {
                 var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, evidence.Cursor);
-                if (current.Version != evidence.Cursor.Version || !CanApplySpecificationRows(conn, tx, ct))
+                if (current.Version != evidence.Cursor.Version || !SpecificationCapabilities(conn,tx,ct).CanApplyRows)
                     throw new SqlWriteDependencyException("Снимок или допуск S-01 изменился после сравнения. Сравните заново.");
                 var command = SqlEstimateIdentityCommand.CreateExcelQuantityBatch(subset, Guid.NewGuid(), session);
                 command.RequireExcelQuantitySnapshot(conn, tx, ct);

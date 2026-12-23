@@ -8,7 +8,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     // FLOATs; each scalar and logical map key must agree with the same native publication.
     // Do not retain the entire opened estimate just to compare Ctrl+C witnesses after switching documents.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EstimateReader.OpeningPositions,object> ClipboardImages=new();
-    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At);
+    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At,int? SectionOrder);
     internal sealed class FirstFormulaOriginal
     {
         private readonly CopiedRow Copy;
@@ -71,7 +71,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                         (string.IsNullOrWhiteSpace(child.Formulas) || child.Formulas.Trim()=="{}" ? "" : child.Formulas)!=copy.Formulas) return null;
                 }
                 return new(row with {Children=Array.AsReadOnly(parts.ToArray())},nonce,owner,null,
-                    new(owner.ContractId,system,Enumerable.Range(start,1+parts.Count).Select(i=>pub[i].Id).ToArray(),ClipboardImages.GetOrCreateValue(pub),start));
+                    new(owner.ContractId,system,Enumerable.Range(start,1+parts.Count).Select(i=>pub[i].Id).ToArray(),ClipboardImages.GetOrCreateValue(pub),start,source.NativeSectionOrders?.GetValueOrDefault(system)));
             }
             if (!numbers.TryGetValue((id,"qty"),out var qty) || !numbers.TryGetValue((id,"price"),out var sale) ||
                 !numbers.TryGetValue((id,"purchase_price"),out var purchase) || !numbers.TryGetValue((id,"work_price"),out var work))

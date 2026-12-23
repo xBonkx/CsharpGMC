@@ -24,7 +24,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S-01 · Единый bounded Enter/FIFO, SQL owner и точечная проекция — [№A1053–A1057](S1_ACCEPT_A1000.md#s01-accept-a1053). Windows Release 0 ошибок; 176/176 xUnit, 3/3 WPF (warm 9 tickets). №01–17 открыты; другие направления, post-ACK и live WPF acceptance отдельно. S-1 остаётся IN PROGRESS.
+S-01 · Независимый ввод после ACK, SQL и штатные функции — [№A1058–A1064](S1_ACCEPT_A1000.md#s01-accept-a1058). Windows Release 0 ошибок, 147/147 xUnit, 3/3 WPF (включая resumed 2/9 ACK). №01–17 открыты, partial ACK/иные направления/live WPF отдельно. S-1 остаётся IN PROGRESS.
 
 S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
 

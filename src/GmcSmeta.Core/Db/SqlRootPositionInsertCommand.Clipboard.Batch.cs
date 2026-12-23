@@ -205,6 +205,13 @@ internal sealed partial class SqlRootPositionInsertCommand
         rows.Sum(r=>1+(r.Children?.Count??0))<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
         SupportsClipboardRoot(section,rows[0] with {Children=null},anchor);
 
+    private static bool MatchesFormulaDonor(SourceFamily origin,Original section,SqlSectionOrderOriginal.Entry root,
+        SqlSectionOrderOriginal.Entry[] exact,int end,int imageEnd) =>
+        origin.Contract==section.Identity.ContractId && origin.System==section.SystemId && origin.Ids[0]==root.Id &&
+        root.Order<=int.MaxValue-1-exact.Length && (end<0 || root.Order>=end && root.Order-end==origin.At-imageEnd) &&
+        exact.Select(m=>m.Id).SequenceEqual(origin.Ids.Skip(1).Select(id=>(long)id)) &&
+        !exact.Where((m,i)=>m.Order!=root.Order+i+1).Any();
+
     internal static bool SupportsClipboardDuplicateFamilies(Original section,IReadOnlyList<CopiedRow> rows,
         IReadOnlyList<int> sourceRoots,long anchor,ILookup<int,int>? displayedChildren=null)
     {
@@ -225,9 +232,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             if(formula)
             {
                 var origin=((FirstFormulaCopy)rows[i]).Origin!;
-                if(origin.Contract!=section.Identity.ContractId || origin.System!=section.SystemId || origin.Ids[0]!=id ||
-                    i>0 && (root.Order<end || root.Order-end!=origin.At-imageEnd) || !exact.Select(m=>m.Id).SequenceEqual(origin.Ids.Skip(1).Select(x=>(long)x)) ||
-                    exact.Where((m,j)=>m.Order!=root.Order+j+1).Any()) return false;
+                if(!MatchesFormulaDonor(origin,section,root,exact,end,imageEnd)) return false;
                 end=root.Order+1+exact.Length; imageEnd=origin.At+origin.Ids.Length;
             }
             if(exact.Length!=(rows[i].Children?.Count??0) || exact.Any(m=>m.Outside!=false || m.StageSource is not null) ||
@@ -333,8 +338,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         return FlattenClipboardFamilies(frozen).Select((r,i)=>new ClipboardRoot(r.Row,catalog[i],r.Parent)).ToArray();
     }
 
-    private long? ExpectedClipboardParent(IReadOnlyList<long> ids,int ordinal) =>
-        batch?[ordinal].ParentOrdinal is int parent ? ids[parent] : parentPositionId;
+    private long? ExpectedClipboardParent(IReadOnlyList<long> ids,int ordinal,int first=0) =>
+        batch?[first+ordinal].ParentOrdinal is int parent ? ids[parent-first] : parentPositionId;
 
     internal static Task<long[]> CaptureClipboardBatchCatalogAsync(string cs,string nonce,IReadOnlyList<CopiedRow> rows,SqlWriteFeedCursor shown,bool allowMissing=false) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -431,7 +436,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(createsCatalog) VerifyNewExcelCatalogRows(conn,tx,catalog!);
         if(!removing) RequireCatalogBatchPicks(conn,tx,ids);
         // The copy's triggers must not have changed its live Ctrl+D donor either.
-        if(clipboardSources is [var donor] && donor.Section.SystemId==original.SystemId)
+        if(clipboardSources?.Any(s=>s.Section.SystemId==original.SystemId)==true)
             RequireClipboardSourceFamilies(conn,tx);
         return receipt;
     }
@@ -499,13 +504,14 @@ internal sealed partial class SqlRootPositionInsertCommand
     // One exact native predicate for receipt-owned copies and the limited live Ctrl+D
     // donor. Only created rows require this operation's creation journal markers.
     private void RequireBatchRowValues(SqlConnection conn,SqlTransaction tx,Guid operation,long[] ids,long[]? catalog,
-        bool pin,CancellationToken ct,SqlSectionOrderOriginal.Entry[]? donors=null)
+        bool pin,CancellationToken ct,SqlSectionOrderOriginal.Entry[]? donors=null,int first=0,long? donorSystem=null,int? sectionOrder=null)
     {
         var family=IsClipboardFamily;
         var fields=family?FamilyCopyFields:CopyFields;
         for(var offset=0;offset<ids.Length;offset+=ParameterChunk)
         {
-            using var cmd=BatchCommand(conn,tx,operation);
+            using var cmd=BatchCommand(conn,tx,operation,donorSystem);
+            if(sectionOrder.HasValue) cmd.Parameters.Add("@sectionOrder",SqlDbType.Int).Value=sectionOrder.Value;
             cmd.Parameters.Add("@action",SqlDbType.NVarChar,12).Value="create";
             var size=Math.Min(ParameterChunk,ids.Length-offset);
             var tuples=new string[size];
@@ -514,9 +520,9 @@ internal sealed partial class SqlRootPositionInsertCommand
                 int i=offset+j; var suffix=j.ToString(CultureInfo.InvariantCulture);
                 using var row=new SqlCommand();
                 row.Parameters.Add("@order",SqlDbType.Int).Value=donors?[i].Order??(insertionOrder+i);
-                BindClipboardRoot(row,catalog is null?batch![i]:batch![i] with { CatalogId=catalog[i] });
+                BindClipboardRoot(row,catalog is null?batch![first+i]:batch![first+i] with { CatalogId=catalog[i] });
                 if(family)
-                    row.Parameters.Add("@expectedParent",SqlDbType.BigInt).Value=(object?)ExpectedClipboardParent(ids,i)??DBNull.Value;
+                    row.Parameters.Add("@expectedParent",SqlDbType.BigInt).Value=(object?)ExpectedClipboardParent(ids,i,first)??DBNull.Value;
                 cmd.Parameters.Add("@id"+suffix,SqlDbType.BigInt).Value=ids[i];
                 foreach(SqlParameter input in row.Parameters)
                 {
@@ -531,6 +537,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 " SELECT COUNT_BIG(*) FROM expected e JOIN dbo.positions p "+(pin?"WITH(UPDLOCK,HOLDLOCK) ":"")+
                 "ON p.id=e.id AND p.system_id=@system "+(donors is not null ? "" : "JOIN marks m ON m.entity_id=p.id ")+
                 "WHERE "+(family?FamilyPositionMatchesSql:BatchPositionMatchesSql)+
+                (sectionOrder.HasValue ? " AND EXISTS(SELECT 1 FROM dbo.systems s WITH(UPDLOCK,HOLDLOCK) WHERE s.id=@system AND s.contract_id=@contract AND s.parent_id IS NULL AND s.stage_sys_src IS NULL AND s.[order]=@sectionOrder)" : "")+
                 (donors is not null ? "" : " AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>m.id)");
             using var cancel=SqlReadCancellation.Register(cmd,ct);
             if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))!=size) throw new SqlWriteDependencyException("Скопированные строки были изменены.");

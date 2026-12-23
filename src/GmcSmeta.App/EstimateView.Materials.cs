@@ -323,7 +323,7 @@ public partial class EstimateView
         bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false,
         bool probeReadback = false)
     {
-        if (_scopedCellBurst is {AdoptedPrefix:not null} && (!inline || field!="price")) return null;
+        if (_scopedCellBurst is {AdoptedPrefix:not null} && (!inline && !probeReadback || field!="price")) return null;
         if (_estimate is not { } estimate ||
             !(ScopedEstimateReady(estimate) || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
@@ -528,15 +528,16 @@ public partial class EstimateView
             !cell.Value.Equals(reference.Value) || !cell.FormulaEvidence.Equals(reference.FormulaEvidence)) return false;
         // A real BeginningEdit can retire an unpublished read only after the
         // typed original and its plain source have passed the ordinary checks.
+        bool IndependentWarmSale(ScopedCellBurst series,WarmInputPrefix frozen) => field=="price" && !frozen.Contains(source.Id) &&
+            cell.FormulaEvidence.Value is null && HasPublishedIndependentLeaf(source.Id,owner,series.Nonce) &&
+            RowViewIndex.ByPositionId.TryGetValue((int)source.Id,out var other) && CanProjectIndependentLeaf(other.Source,field,basis) &&
+            other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId;
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
-            !held.Accepted.Any(a=>a.Id==source.Id);
+            (held.AdoptedPrefix is {} adopted ? _inputReadback is {WarmTab:not null} && IndependentWarmSale(held,adopted) &&
+                ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id));
         return _scopedCellBurst is { } burst
-            ? (ScopedCellBurstCurrent(burst, "materials") || field=="price" && WarmSiblingInput(burst,"materials") is {} prefix &&
-                    !prefix.Contains(source.Id) && cell.FormulaEvidence.Value is null &&
-                    HasPublishedIndependentLeaf(source.Id,owner,burst.Nonce) && RowViewIndex.ByPositionId.TryGetValue((int)source.Id,out var other) &&
-                    CanProjectIndependentLeaf(other.Source,field,basis) && other.Source.Qty==source.Qty &&
-                    other.Source.Price==source.Price && other.Source.SystemId==source.SystemId) &&
+            ? (ScopedCellBurstCurrent(burst, "materials") || WarmSiblingInput(burst,"materials") is {} prefix && IndependentWarmSale(burst,prefix)) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && CostRowPriceInputReady(burst, cell)
             : ScopedEstimateReady(document);
     }

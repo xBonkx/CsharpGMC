@@ -18,9 +18,10 @@ internal static class MaterialsScopedEnterChecks
     {
         Scenario(null); Scenario(false); Scenario(true); Scenario(false,3);
         Scenario(false,9); Scenario(true,9); Scenario(true,9,rejectMiddle:true);
+        Scenario(false,2,resume:true); Scenario(false,9,resume:true); Scenario(true,9,resume:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -148,6 +149,37 @@ internal static class MaterialsScopedEnterChecks
                 if(i==1 && count>2) Check(ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту")) is null,
                     "The first ACK must retire the strictly pending-prefix admission proof");
             }
+            if(resume)
+            {
+                h.AckNext();
+                var parked=h.HoldConfirmedReadback();
+                var proof=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
+                Check(proof.Count==count && ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null &&
+                    !parked.IsCancellationRequested,"An overlapping editor consumed the parked reader");
+                var key=proof.Keys.Cast<object>().First();var saved=proof[key];
+                proof.Remove(key);
+                try { Check(ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту")) is null && !parked.IsCancellationRequested,
+                    "Missing retained receipt consumed the parked reader"); }
+                finally { proof.Add(key,saved); }
+                h.Set("_serverConflict",true);
+                Check(ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту")) is null && !parked.IsCancellationRequested,
+                    "Conflicting visit consumed the parked reader");
+                h.Set("_serverConflict",false);
+                var next=ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту"))??throw new Exception("Own readback blocks fresh native price");
+                Check(parked.IsCancellationRequested && ReferenceEquals(source,grid.ItemsSource),"Editor did not supersede its own reader");
+                next.Text="31"; ScopedEnterHarness.Enter(grid); expected++;
+                Check(rows[count].PendingAmountText==Money.Format(62) && proof.Count==count,
+                    "New price did not paint before the prior reader had to relinquish its worker");
+                h.FinishObsoleteRead(parked);
+                targetTotal+=42;
+                ScopedEnterHarness.Wait(()=>h.Submitted.Length==expected && panel.MatTileRevValue.Text==Money.Format(targetTotal) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible && panel.MatContractPreview.Text.Contains(Money.Format(targetTotal)),
+                    "Complete post-ACK money from exact prefix plus new price");
+                Check(h.Submitted[^1].Intent.Changes.Any(d=>d.Target.Id==rows[count].PositionId && d.Target.Field=="price") &&
+                    rows[count].PendingAmountText==Money.Format(62) && rows[0].PendingAmountText==Money.Format(30) &&
+                    Enumerable.Range(1,count-1).All(i=>rows[i].PendingAmountText==Money.Format(2*(11+i))) && proof.Count==count,
+                    "Tail lost the prefix, its actual receipt, or its own address");
+            }
             var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
             if(unknown)
             {
@@ -178,7 +210,7 @@ internal static class MaterialsScopedEnterChecks
                 catch(InvalidOperationException) { refused=true; }
                 Check(refused,"Foreign session acquired local Undo");
             }
-            Console.WriteLine($"PASS warm КП qty → Materials price: exact pending amounts, FIFO and receipt owner; tickets={count}, failure={unknown}, rejectMiddle={rejectMiddle}");
+            Console.WriteLine($"PASS warm КП qty → Materials price: exact pending amounts, FIFO and receipt owner; tickets={count}, failure={unknown}, rejectMiddle={rejectMiddle}, resumed={resume}");
             return;
         }
         Edit(0,"Пометки","один"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first actual Materials note");

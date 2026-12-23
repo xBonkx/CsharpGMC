@@ -163,7 +163,7 @@ public partial class EstimateView
         // intervening rows remain where they are. Native donor orders are proved separately.
         if(picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)==true))
         {
-            if(cross || ordered.Length!=picked.Length || !selected.All(r=>r.Source.ParentPositionId is null) ||
+            if(ordered.Length!=picked.Length || !selected.All(r=>r.Source.ParentPositionId is null) ||
                 picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)!=true || EstimateStatistics.IsWorkName(r.Name)) ||
                 picked.Sum(r=>1L+r.Children!.Count)>Math.Min(PastedPositions.MaxRows,SqlPositionOrderOriginal.MaxPositions-(section.Members?.Count??0)) ||
                 !SqlRootPositionInsertCommand.SupportsClipboardRoot(section,picked[0] with {Children=null},last.Id)) return null;
@@ -177,6 +177,12 @@ public partial class EstimateView
                 if(i!=0 && ordered[i].Source.SortKey<ordered[i-1].Source.SortKey+1+picked[i-1].Children!.Count ||
                     capture(ordered[i],picked[i]) is not { } original) return null;
                 proofs[i]=original;
+            }
+            if(cross)
+            {
+                var donors=ordered.Select(r=>new SqlRootPositionInsertCommand.ClipboardDuplicateRoot(r.Id,r.Source.SystemId)).ToArray();
+                return SqlRootPositionInsertCommand.OrderedFormulaSections(section,originals,donors,
+                    i=>source.NativeSectionOrders?.GetValueOrDefault(donors[i].SystemId)) ? (last,picked,null,donors,proofs) : null;
             }
             return (last,picked,roots,null,proofs);
         }

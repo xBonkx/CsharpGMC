@@ -44,6 +44,9 @@ public partial class EstimateView
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
         var source = retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint);
+        // Negative-only: this verified publication can rule out a plain root, but it
+        // never lends raw values, a writer original or a transaction-bound proof.
+        var borrowedNegatives = source is null ? null : new SqlServerCostSummary.PlainProbeExclusions();
         var plainProbe = source is null && !cursor.IsPartial && !checkpoint.HistoryLost &&
             enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) ? new SqlServerCostSummary.PlainProbeExclusions() : null;
         var capture = source is null && !locked && enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
@@ -65,7 +68,9 @@ public partial class EstimateView
         // supplies exact native values, including NULL, and the financial view.
         var stagedNumbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
             ? ReadScopedSummaryNumbers(conn, tx, nonce, contract,
-                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), locked, cursor.ProtocolEpoch, token, plainProbe, document.Kind)
+                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => borrowedNegatives is null ? row.Id :
+                    SqlServerCostSummary.PlainProbeExclusions.ObserveCandidate(row, borrowedNegatives)),
+                locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind)
             : null;
         // This narrow projection is opt-in. Track native work_cost and work_sell only for
         // standalone supplier groups, and only from this owned display Snapshot.

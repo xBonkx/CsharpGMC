@@ -302,13 +302,22 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
     // Current native editor originals freshly read in the receipt-validation Snapshot, never
     // the queued command's old graph or the optimistic sheet. All other shapes use SQL.
     internal bool ProvesPlainQuantityReadback(long contractId,long actId,SqlWriteReceipt receipt,
-        IReadOnlyDictionary<long,Original> fresh)
+        IReadOnlyDictionary<long,Original> fresh,Original? freshGraph=null)
     {
-        if(original.FullFormulaScope || RequiresTerminalGraph || original.Header.Identity is not {Signed:false,Form:"",DocumentKind:"main"} ||
+        var formula=original.FullFormulaScope;
+        static bool PrivateFormulaScope(Original g) => g is { FullFormulaScope:true,OtherLines.Length:0,FixedExtras.Count:0,
+            LinkedExtraEvidence:null,PositionalSmr:null,HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,
+            AllowChildStage:false, Header.Identity: {SmrMode:"sum",BaseContractId:null,SpecialForm:null,ExplicitGroup:null,
+                GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0} };
+        if(formula && (freshGraph is null || !PrivateFormulaScope(original) || !PrivateFormulaScope(freshGraph) ||
+            freshGraph.Rows.Length!=original.Rows.Length || freshGraph.Header.ActId!=actId ||
+            !freshGraph.Header.Identity.SameNative(original.Header.Identity))) return false;
+        var perRow=formula ? 2 : 1;
+        if(RequiresTerminalGraph || original.Header.Identity is not {Signed:false,Form:"",DocumentKind:"main"} ||
             original.Rows.Length is <1 or >MaxSelectionRows || original.Header.ActId!=actId || contractId!=original.Header.Identity.ContractId ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
-            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count<original.Rows.Length ||
-            receipt.Changes.Count>3*original.Rows.Length)
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count<perRow*original.Rows.Length ||
+            receipt.Changes.Count>(perRow+2)*original.Rows.Length)
             return false;
         // Only index additional targets when present. An inverse may restore a rate
         // whose preimage is NULL: classify targets by the receipt, not just the old row.
@@ -320,12 +329,31 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             witnessed++;
             return rate.MatchesNative(current);
         }
-        foreach(var before in original.Rows)
+        var hasLiteral=false;
+        for(var i=0;i<original.Rows.Length;i++)
         {
-            if(before.ActId!=actId || !fresh.TryGetValue(before.PositionId,out var basis) || basis.Header.ActId!=actId ||
-                !basis.Header.Identity.SameNative(original.Header.Identity) || basis.Rows is not [var row] ||
-                row.Target!=before.Target || row.SystemId!=before.SystemId || row.Formula.Length!=0)
-                return false;
+            var before=original.Rows[i];
+            Row row;
+            if(formula)
+            {
+                // Both complete SQL captures order by position id. Never infer absence or
+                // parse a displayed expression: witness every formula, including unchanged rows.
+                row=freshGraph!.Rows[i];
+                if(before.Formula.Contains('@') || row.Formula.Contains('@') || !row.Price.Equals(before.Price) ||
+                    !row.WorkPrice.Equals(before.WorkPrice) || !row.Limit.Equals(before.Limit) ||
+                    after is null || !after.TryGetValue(before.FormulaTarget,out var expression) ||
+                    !expression.MatchesNative(row.Formula)) return false;
+                hasLiteral|=before.Formula.Length!=0 || row.Formula.Length!=0;
+                witnessed++;
+            }
+            else
+            {
+                if(!fresh.TryGetValue(before.PositionId,out var basis) || basis.Header.ActId!=actId ||
+                    !basis.Header.Identity.SameNative(original.Header.Identity) || basis.Rows is not [var single] ||
+                    single.Formula.Length!=0) return false;
+                row=single;
+            }
+            if(before.ActId!=actId || row.Target!=before.Target || row.SystemId!=before.SystemId) return false;
             var index=SqlWriteReceipt.FindTarget(Intent,before.Target);
             if(index<0 || receipt.Changes[index].Target!=row.Target || !row.Quantity.Equals(receipt.Changes[index].After))
                 return false;
@@ -349,7 +377,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 rates.WorkPrice?.MatchesNative((object?)row.HistoricalWorkPrice ?? row.WorkPrice.Value)!=true)
                 return false;
         }
-        return witnessed==receipt.Changes.Count;
+        return witnessed==receipt.Changes.Count && (!formula || hasLiteral);
     }
 
     internal decimal? PreviewMaterials(SqlServerActs.ActInfo act,SqlServerActs.ActSheetData? sheet)

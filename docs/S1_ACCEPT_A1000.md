@@ -255,3 +255,33 @@ Windows-проверка общего пакета A1048–A1052 на изоли
 - [ ] **№A1057 Повторный импорт: ручная маркировка КП остаётся неизменной (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Штатный matcher уже различает закреплённое Excel имя и видимое КП имя. Новый append допускает только ранее импортированную неизменную строку с sourceRow, точным original Excel name и без alias collision, где physical numerics/metadata прежние. Новый раздел через native append/receipt/Undo; ручная маркировка не записывается. Alias/real qty/price/note/signature/genuine mixed reject. SQL +0.
 
 Windows-проверка общего пакета A1053–A1057 на изолированной копии main `349a90c6505c600b9ae39bcc3e343427b41bbbd2`: Release 0 ошибок/486 предупреждений (20.63 с), адресные xUnit 176/176 PASS, 0 пропусков. WPF 3/3 PASS: `--scoped-enter-check materials` (native Enter + warm 2/3/9 tickets, 9 success/unknown/reject-middle, FIFO/own receipt), `--materials-prewarm-check` (10/324 скрытых строк, те же containers, +5 при открытии), `--scoped-enter-check ks` (2500 строк, Enter A→B/C при удержанных SQL/readback и чужой postimage). 2–128 native budget доказан кодом, фактически WPF 9 вводов. Код +136/−71 без тестов/док. Git diff --check PASS. Без живого SQL в этих проверках; live two WPF client acceptance отдельно. Версия и релиз не менялись.
+
+<a id="s01-accept-a1058"></a>
+
+- [ ] **№A1058 КП→Материалы: следующий ввод во время собственной обязательной сверки (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Только полностью подтверждённый 2…127 own-prefix и тот же warm publication, реально удержанный собственный reader lease, полный exact paint/ACK для каждой операции. Общий ScopedInputLane/ContractCellSaveQueue отменяет только собственный reader, новый независимый корень получает один ticket и дельту на готовом образе A…N для суммы договора без повторного полного расчёта. Частичный ACK/чужая публикация остаются закрыты.
+
+<a id="s01-accept-a1059"></a>
+
+- [ ] **№A1059 Спецификация: один enabled-kind set на сравнение (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Ленивый common capability set одного CompareOwnedSpecificationAsync/Snapshot обслуживает qty→append и append→mapping; одинаковый SELECT kind 2→1 (если не используется 0). Кэш не покидает transaction callback, отдельный SQL на наличие колонки квитанции оставлен, write-time credentials/guards читаются заново.
+
+<a id="s01-accept-a1060"></a>
+
+- [ ] **№A1060 Итоги→Сводная: отрицательное proof для недопустимых roots (№17.2) - CODE READY, live two-client acceptance NOT RUN.** BorrowSummary exact nonce/DB/contract/full journal+version и общий ObserveCandidate из native pr.id. Warm 2500 заведомо excluded roots KP with procurement/fact=NULL либо main/dop: keyed native batches 10→0 (по 256). Unknown PK/eligible читаются прежним reader, прежний лимит до отрицательного фильтра, отдельно manifest/nonce, supplier/receipt guards. Отрицательный probe не переносит значения/права.
+
+<a id="s01-accept-a1061"></a>
+
+- [ ] **№A1061 КС-2: собственная буквальная формула, одна модель readback (№14) - CODE READY, live two-client acceptance NOT RUN.** Обычная независимая literal formula (=2*3) и own Undo/Redo: из уже полученного full native FormulaGraph Snapshot сравнивается точный полный состав и значения (formula, qty, ставки, owner, receipt). Дублирующий contract/act/rows пакет 3 SELECT→0. ≤72 ordinary roots, без чужих строк, @, доппозиций, allocated/КС-3. Подписи/права/основной readback остаются.
+
+<a id="s01-accept-a1062"></a>
+
+- [ ] **№A1062 Переименование каталога: обратимый padded native name (№10/R43) - CODE READY, live two-client acceptance NOT RUN.** Только ранее admitted optional rename, одна exact non-NULL name/unit запись с краевыми пробелами и canonical key, bounded links/prices. Обычный ввод trim, нетронутое имя сохраняется; только exact confirmed inverse возвращает исходную строку без нормализации, прежний target key/identity/links/terminal/receipt. Standard schema, company/price history/merge не открыты.
+
+<a id="s01-accept-a1063"></a>
+
+- [ ] **№A1063 КП Ctrl+D: полные формульные семьи разных корневых разделов (№15) - CODE READY, live two-client acceptance NOT RUN.** Прежний Batched native source proof/receipt с точными section/parent/order и pin каждой группы до и после INSERT. Один пакет вставки после последнего выбранного корня; копии формул/цен и собственная inverse/Redo по созданным ID. Вложенные/неоднозначный порядок, mixed/unproved/foreign source закрыты.
+
+<a id="s01-accept-a1064"></a>
+
+- [ ] **№A1064 Сводная: видимые цены XLSX до SQL (№05) - CODE READY, live two-client acceptance NOT RUN.** Уже admitted sale-only XLSX: после подтверждения до SQL видимые цены и суммы по прежнему PreparedMoneyRows → BeginSummaryDisplay/WithSummaryAggregate в неизменном владельце и при полном before-image. Неполный preview не блокирует корректную запись; zero sale отображается как readback. PendingCellOutcome отказ восстанавливает, uncertain не повторяется. Company-id и mixed sale+plan не расширены.
+
+Windows-проверка общего пакета A1058–A1064 на изолированной копии main `16916eb59dfb0b02b882320a780054fd067a1333`: Release 0 ошибок/486 предупреждений (21.04 с); адресные xUnit 147/147 PASS (212 ms, 0 skipped); WPF 3/3 без БД: `--scoped-enter-check materials` 9 warm-вариантов, resumed 2/9 ACK при удержанной обязательной сверке и 9-entry reject/unknown; `--scoped-enter-check ks` 2500 строк с независимым ПНР и чужим постобразом; `--summary-price-exchange-check` PASS. Код +270/−110 без тестов/док. Git diff --check PASS. Рабочая БД/версия/релиз не затронуты, живая двухклиентская WPF-приёмка отдельно.

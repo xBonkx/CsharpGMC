@@ -350,6 +350,10 @@ public sealed class FirstClipboardFormulaSectionTests
     public void LiveDuplicateOfSeparatedFormulaFamiliesLeavesUnselectedRowsAndTheirChildrenInPlace(bool skippedFamily) =>
         CheckTwoFormulaFamilies(sameDocument:true,splitSections:false,duplicate:true,separated:true,skippedFamily:skippedFamily);
 
+    [Fact]
+    public void LiveDuplicateOfFormulaFamiliesAcrossTopLevelSectionsPinsEveryDonorAndUndoesOnlyGeneratedIds() =>
+        CheckTwoFormulaFamilies(sameDocument:true,splitSections:true,duplicate:true);
+
     private static void CheckTwoFormulaFamilies(bool sameDocument,bool splitSections,bool duplicate,bool separated=false,bool skippedFamily=false)
     {
         // Identical catalog names, distinct values, nonmonotone generated IDs. Inserting before
@@ -357,6 +361,8 @@ public sealed class FirstClipboardFormulaSectionTests
         CopiedRow[] raw=[
             Leaf with {Formulas=Map,Children=[new CopiedChild("Хомут","шт",3,"А"){Formulas=ChildQty,FormulaPurchasePrice=2m}]},
             Leaf with {Qty=4,Price=2m,Formulas="",Children=[new CopiedChild("Хомут","шт",7,"Б"){Formulas=ChildPlan,FormulaPurchasePrice=0.3m}]}];
+        bool cross=duplicate && splitSections;
+        int target=cross?8:7;
         long[] ids=[97,54,91,62];
         EstimateDocument Snapshot(bool donors,bool pasted,int contract,bool alteredMap=false,bool swappedParents=false,
             bool swapDonors=false,bool staleImage=false,bool? separate=null)
@@ -376,21 +382,22 @@ public sealed class FirstClipboardFormulaSectionTests
                      Formulas=alteredMap && !own && which==1 ? c.Formulas+" ":c.Formulas});
             }
             bool gap=separate??separated;
-            void Anchor()
+            void Anchor(int sys=7)
             {
-                rows.Add(Position(50,7,"") with {SortKey=rows.Count,Name="Якорь"});
+                rows.Add(Position(50,sys,"") with {SortKey=rows.Count,Name="Якорь"});
                 if(skippedFamily) rows.Add(new EstimateRow(RowKind.Position,2,rows.Count,51,true,"","Деталь","шт",2,0,0,null,false,"")
                     {SystemId=7,ParentPositionId=50});
             }
-            void NextDonor() {if(swapDonors) Family(0,18,19,false); else Family(1,22,23,false);}
-            if(duplicate && !gap) Anchor();
+            void NextDonor(int sys=7) {if(swapDonors) Family(0,18,19,false,sys); else Family(1,22,23,false,sys);}
+            if(duplicate && !gap && !cross) Anchor();
             if(donors) { if(swapDonors) Family(1,22,23,false); else Family(0,18,19,false); }
-            if(!duplicate || gap) Anchor();
-            if(duplicate) NextDonor();
-            if(pasted) {Family(0,(int)ids[0],(int)ids[1],true);Family(1,(int)ids[2],(int)ids[3],true);}
+            if(cross) {rows.Add(Header(target) with {SortKey=rows.Count}); headings++; Anchor(target);}
+            else if(!duplicate || gap) Anchor();
+            if(duplicate) NextDonor(target);
+            if(pasted) {Family(0,(int)ids[0],(int)ids[1],true,target);Family(1,(int)ids[2],(int)ids[3],true,target);}
             if(!duplicate && donors && !splitSections) NextDonor();
-            rows.Add(Position(70,7,"") with {SortKey=rows.Count,Name="Хвост"});
-            if(donors && splitSections)
+            rows.Add(Position(70,target,"") with {SortKey=rows.Count,Name="Хвост"});
+            if(donors && splitSections && !cross)
             {
                 rows.Add(Header(8) with {SortKey=rows.Count}); headings++;
                 if(swapDonors) Family(0,18,19,false,8); else Family(1,22,23,false,8);
@@ -414,11 +421,11 @@ public sealed class FirstClipboardFormulaSectionTests
                 return Command.FirstFormulaOriginal.Capture(Nonce,Source,root.Id,root.SystemId,r,Cells(),d,root)!.Verify(Nonce,owner);
             }).ToArray();
         }
-        Command.Original Basis(EstimateDocument d) => new(owner,7,SqlServerDatabase.FirstSectionName,"КП",Zero,Zero,Zero,
-            Members:d.NativePositionOrders!.Where(p=>p.Value.SystemId==7).OrderBy(p=>p.Key).Select(p=>new SqlSectionOrderOriginal.Entry(p.Key,p.Value.ParentId,p.Value.Order!.Value,null,false)).ToArray(),RequiresProtectedIdentity:true);
+        Command.Original Basis(EstimateDocument d,int sys) => new(owner,sys,SqlServerDatabase.FirstSectionName,"КП",Zero,Zero,Zero,
+            Members:d.NativePositionOrders!.Where(p=>p.Value.SystemId==sys).OrderBy(p=>p.Key).Select(p=>new SqlSectionOrderOriginal.Entry(p.Key,p.Value.ParentId,p.Value.Order!.Value,null,false)).ToArray(),RequiresProtectedIdentity:true);
         var roots=FreezeBoth(src);
         var before=duplicate?src:Snapshot(sameDocument,false,(int)owner.ContractId); var after=Snapshot(sameDocument,true,(int)owner.ContractId);
-        var original=Basis(before);var shown=Basis(after);
+        var original=Basis(before,target);var shown=Basis(after,target);
         Assert.True(Command.SupportsPastedClipboardFamilies(Nonce,original,roots,50));
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[1],roots[0]],50)); // reversed source order
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0],roots[0]],50));
@@ -427,10 +434,39 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[0],other[1]],50));
         var displayed=new[]{(18,19),(22,23)}.ToLookup(p=>p.Item1,p=>p.Item2);
         Assert.Equal(sameDocument && !splitSections,Command.SupportsClipboardDuplicateFamilies(original,roots,[18,22],22,displayed));
-        var cmd=duplicate ?
+        Command.ClipboardDuplicateRoot[] crossRoots=[new(18,7),new(22,8)];
+        var sections=new Dictionary<long,Command.Original>{[7]=Basis(before,7),[target]=original};
+        var cmd=cross ? Command.CreateOwnedClipboardCrossSectionDuplicate(Nonce,original,sections,roots,crossRoots,[71,90,71,90],22,Guid.NewGuid(),Session) :
+            duplicate ?
             Command.CreateOwnedClipboardDuplicateFamilies(Nonce,original,roots,[18,22],[71,90,71,90],22,Guid.NewGuid(),Session) :
             Command.CreateOwnedPastedClipboardFamilies(Nonce,original,roots,[71,90,71,90],50,Guid.NewGuid(),Session);
-        if(duplicate)
+        if(cross)
+        {
+            bool Supports(CopiedRow[] rows) => Command.SupportsClipboardCrossSectionDuplicate(original,sections,rows,crossRoots,22,displayed);
+            Assert.True(Supports(roots));
+            Assert.False(Supports([other[0],roots[1]]));
+            Assert.False(Supports([raw[0],raw[1]]));
+            Assert.False(Supports([roots[1],roots[0]]));
+            Assert.False(Command.SupportsClipboardCrossSectionDuplicate(original,sections,roots,crossRoots,22,new[]{(18,19)}.ToLookup(p=>p.Item1,p=>p.Item2)));
+            Assert.False(Command.SupportsClipboardCrossSectionDuplicate(original,sections,roots,[new(18,8),new(22,8)],22));
+            Assert.False(Command.SupportsClipboardCrossSectionDuplicate(original,new Dictionary<long,Command.Original>{[7]=sections[7] with {ParentSystemId=8},[8]=original},roots,crossRoots,22));
+            Assert.False(Command.OrderedFormulaSections(original,sections,crossRoots,_=>1));
+            Assert.False(Command.OrderedFormulaSections(original,sections,crossRoots,i=>1-i));
+            Assert.True(Command.PastedFamilyMoneyBasis(before,roots,liveDuplicate:true));
+            Assert.False(Command.PastedFamilyMoneyBasis(Snapshot(true,false,42),roots,liveDuplicate:true));
+            Assert.Equal(22L,cmd.RootBeforeInsertion);
+            foreach(var (id,sys,order) in new[]{(18,7,0),(19,7,1),(22,8,1),(23,8,2)})
+            {
+                Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==id && e.Target.Field=="clipboard_source_system" && e.Expected.MatchesNative((long)sys));
+                Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==id && e.Target.Field=="clipboard_source_order" && e.Expected.MatchesNative(order));
+                Assert.DoesNotContain(cmd.Intent.Changes,e=>e.Target.Entity==SqlWriteEntity.Position && e.Target.Id==id);
+            }
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==7 && e.Target.Field=="clipboard_source_section_order" && e.Expected.MatchesNative(0));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==8 && e.Target.Field=="clipboard_source_section_order" && e.Expected.MatchesNative(1));
+            Assert.Throws<SqlWriteDependencyException>(()=>Command.CreateOwnedClipboardCrossSectionDuplicate(Guid.NewGuid().ToString("N"),
+                original,sections,roots,crossRoots,[71,90,71,90],22,Guid.NewGuid(),Session));
+        }
+        else if(duplicate)
         {
             Assert.True(Command.PastedFamilyMoneyBasis(before,roots,liveDuplicate:true));
             Assert.False(Command.PastedFamilyMoneyBasis(Snapshot(true,false,42),roots,liveDuplicate:true)); // stale but equal
@@ -440,7 +476,7 @@ public sealed class FirstClipboardFormulaSectionTests
             Assert.False(Command.SupportsClipboardDuplicateFamilies(original,[roots[0],roots[0]],[18,22],22));
             Assert.False(Command.SupportsClipboardDuplicateFamilies(original,roots,[18,22],22,new[]{(18,19)}.ToLookup(p=>p.Item1,p=>p.Item2)));
             var movedGap=Snapshot(true,false,42,separate:!separated);
-            Assert.False(Command.SupportsClipboardDuplicateFamilies(Basis(movedGap),roots,[18,22],22));
+            Assert.False(Command.SupportsClipboardDuplicateFamilies(Basis(movedGap,target),roots,[18,22],22));
             Assert.False(Command.SupportsClipboardDuplicateFamilies(original,FreezeBoth(movedGap),[18,22],22));
             int skipped=skippedFamily?2:1;
             var expectedDonors=new[]{(18,separated?0:skipped),(19,separated?1:skipped+1),(22,skipped+2),(23,skipped+3)};
@@ -462,15 +498,15 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_origin_position_3" && e.Expected.MatchesNative(23));
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_origin_system_2" && e.Expected.MatchesNative(splitSections?8:7));
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_origin_contract_0" && e.Expected.MatchesNative(42L));
-        Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_origin_ordinal_2" && e.Expected.MatchesNative(splitSections || skippedFamily?4:3));
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_origin_ordinal_2" && e.Expected.MatchesNative(splitSections && !cross || skippedFamily?4:3));
         var drafts=after.Rows.Where(r=>ids.Contains(r.Id)).Select((r,i)=>r with {Id=-20-i,ParentPositionId=i==1?-20:i==3?-22:null}).ToArray();
-        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,7,roots,drafts)!.Totals);
-        Assert.Null(Command.PreviewBatchMoney(before,7,roots,[..drafts[..3],drafts[3] with {ParentPositionId=-20}]));
+        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,target,roots,drafts)!.Totals);
+        Assert.Null(Command.PreviewBatchMoney(before,target,roots,[..drafts[..3],drafts[3] with {ParentPositionId=-20}]));
         if(sameDocument)
         {
-            Assert.Null(Command.PreviewBatchMoney(Snapshot(true,false,42,alteredMap:true),7,roots,drafts));
-            Assert.Null(Command.PreviewBatchMoney(Snapshot(true,false,42,swapDonors:true),7,roots,drafts));
-            Assert.Null(Command.PreviewBatchMoney(Snapshot(true,false,42,staleImage:true),7,roots,drafts));
+            Assert.Null(Command.PreviewBatchMoney(Snapshot(true,false,42,alteredMap:true),target,roots,drafts));
+            Assert.Null(Command.PreviewBatchMoney(Snapshot(true,false,42,swapDonors:true),target,roots,drafts));
+            Assert.Null(Command.PreviewBatchMoney(Snapshot(true,false,42,staleImage:true),target,roots,drafts));
         }
         SqlWriteExecutionResult Ack(Command c,long[] evidence) => new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(c.Intent,
             c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
@@ -483,9 +519,10 @@ public sealed class FirstClipboardFormulaSectionTests
         var remaining=EstimateDeletePreview.TryCreate(after,display.Ids)!;
         Assert.Equal(before.Totals,remaining.Totals); Assert.Equal(before.PositionsInOrder.Select(r=>r.Id),remaining.PositionsInOrder.Select(r=>r.Id));
         var undo=cmd.CreateUndo(Session,saved,Guid.NewGuid(),97); var removed=Ack(undo,ids);
+        if(cross) Assert.DoesNotContain(undo.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_source_",StringComparison.Ordinal));
         var redoRows=undo.DisplayPlainBatchHistory(before,original,Session,removed,97)!.Rows;
         Assert.Equal(new[]{ChildQty,ChildPlan},redoRows.Select(r=>Assert.Single(r.Children!).Formulas));
-        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,7,redoRows,drafts)!.Totals);
+        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,target,redoRows,drafts)!.Totals);
         Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         Assert.Contains(undo.CreateRedo(Session,removed,Guid.NewGuid()).Intent.Expectations,e=>e.Target.Field=="clipboard_purchase_3" && e.Expected.MatchesNative(0.3d));
     }
