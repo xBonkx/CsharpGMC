@@ -20,7 +20,7 @@ public partial class EstimateView
     private SqlExcelAppendCommand.Original? _scopedExcelAppendOriginal;
     private SqlSmrModeOriginal? _scopedModeOriginal;
     private readonly List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new(), _scopedRedo = new();
-    private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? _scopedConfirmedReadback;
+    private (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent, TotalsInverseAck? TotalsInverse)? _scopedConfirmedReadback;
     private sealed record ScopedFinancialPending(SqlWritePreparedCommand Command, CellEditRecoveryLedger.Attempt Recovery,
         int Direction, bool StageBurst = false, bool CellBurst = false, SqlWritePreparedCommand? HistorySource = null);
     private readonly Dictionary<(long Stage, long Source), SqlStageAllocationCommand.ReadbackCell> _scopedStageReadbacks = new();
@@ -81,7 +81,7 @@ public partial class EstimateView
     private bool ScopedQueueBlocked => _scopedWritePending || _scopedUnresolved is not null || _scopedQueue?.Blocked == true;
 
     private sealed record ParentTotalsRead((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes,
-        SqlServerCostTotals.OwnExpense Evidence, SqlServerCostTotals.OwnedTotals Financial, SqlTotalsArticleOriginal Original);
+        SqlServerCostTotals.OwnExpense Evidence, SqlServerCostTotals.OwnedTotals Financial, SqlTotalsArticleOriginal Original, int? InverseVisit = null);
 
     private sealed record EstimateLoad(
         EstimateDocument? Estimate, string Revision, UndoSnapshot? Undo, SpecRevisionHead? SpecHead,
@@ -103,7 +103,8 @@ public partial class EstimateView
         Guid? RateTransferReadbackOperation = null,
         ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null,
         ParentTotalsRead? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null,
-        SqlTotalsArticleOriginal? VerifiedHeaderSeries = null, IReadOnlySet<Guid>? FirstSupplierBurstProof = null);
+        SqlTotalsArticleOriginal? VerifiedHeaderSeries = null, IReadOnlySet<Guid>? FirstSupplierBurstProof = null,
+        Guid? InvoiceTailReadback = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -115,7 +116,9 @@ public partial class EstimateView
     {
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
         var literalSession = _scopedSession;
-        var pendingReadback = _scopedConfirmedReadback;
+        var confirmedReadback = _scopedConfirmedReadback;
+        (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
+            confirmedReadback is { } own ? (own.Command, own.Receipt, own.HistoryOwnerCurrent) : null;
         var pending = pendingReadback?.Command;
         var areaUndo = CaptureScopedAreaHistoryProbe(undo: true);
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
@@ -123,6 +126,8 @@ public partial class EstimateView
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
         var materialNoteTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})
             .Select(w=>((SqlSchema32NoteCommand)w.Adapter,w.Receipt)).ToArray();
+        var invoiceTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true})
+            .Select(w=>((SqlProcurementFieldCommand)w.Adapter,w.Receipt)).ToArray();
         var purchasePair = _scopedCellBurst?.PurchasePair;
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt) bulkReceipt = pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } bulk } single
             ? (bulk,single.Receipt) : _scopedCellReadbacks.Values.FirstOrDefault(w => w.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true });
@@ -176,7 +181,10 @@ public partial class EstimateView
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
             ParentTotalsRead? expenseReadback = null;
-            if (checkCells && pending is null && sparse is { Expense: { } expense } &&
+            if (checkCells && sparse is { Expense: { } expense } &&
+                (pending is null || confirmedReadback is { HistoryOwnerCurrent: true, TotalsInverse: { } inverse } ack &&
+                    ReferenceEquals(inverse.Evidence, expense) && ReferenceEquals(inverse.Command, pending) &&
+                    ReferenceEquals(inverse.Evidence.Result.Receipt, ack.Receipt)) &&
                 enabled.SetEquals(probeKinds!) && SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct,
                     new(sparse.Document, requiredDisplayed!, nonce, sparse.ParentFifo ?? sparse.Writes)) is
                     { Original: { } fresh, Parent: { } verifiedParent } financial)
@@ -188,7 +196,7 @@ public partial class EstimateView
                 {
                     document = verifiedParent;
                     sparseCells = sparse.Cells;
-                    expenseReadback = new(sparse.Writes, expense, financial, fresh);
+                    expenseReadback = new(sparse.Writes, expense, financial, fresh, confirmedReadback?.TotalsInverse?.Input.Visit);
                 }
             }
             SqlTotalsArticleOriginal? verifiedHeader = null;
@@ -446,6 +454,24 @@ public partial class EstimateView
                 singleNote.Intent.ClientSessionId==literalSession && singleNote.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
                 singleNote.MatchesSingleMaterialNoteReadback(ownNote,cells.AdditionalText))
                 materialNoteReadback=ownNote.OperationId;
+            // Own fact and graph terminal evidence belongs to this one Snapshot, never to an earlier Materials visit.
+            Guid? invoiceOperation=null;
+            if (invoiceTail is [(var invoice,var receipt)] && !checkpoint.HistoryLost && enabled.Contains(SqlProcurementFieldCommand.FixtureKind) &&
+                invoice.ContractId==_contractId && invoice.FixtureNonce==nonce && invoice.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+                invoice.Intent.ClientSessionId==literalSession && receipt.ClientSessionId==literalSession &&
+                invoice.Intent.OperationId==receipt.OperationId && invoice.Intent.RequestFingerprint==receipt.RequestFingerprint &&
+                invoice.Intent.AtomicGroupId is null && invoice.Intent.Changes is [var input] && receipt.Changes is [var terminal] &&
+                input.Expected.Value is null && input.Desired.Value is double amount && amount>0 &&
+                input.Target.Entity==SqlWriteEntity.Procurement && input.Target.Field=="cost_price" && input.Target==terminal.Target &&
+                terminal.Before.Equals(input.Expected) && terminal.After.Equals(input.Desired))
+            {
+                try
+                {
+                    if (invoice.ReadRequestReceiptValues(conn,tx,_contractId,ct).TryGetValue(input.Target,out var current) && current.Equals(terminal.After))
+                        invoiceOperation=receipt.OperationId;
+                }
+                catch (SqlWriteDependencyException) { /* journal ACK remains true; this position no longer owns its fact */ }
+            }
             Guid? supplierWorkCostReadback = null;
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } supplierCost } confirmedSupplierCost &&
                 supplierCost.FixtureNonce == nonce && supplierCost.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
@@ -478,7 +504,7 @@ public partial class EstimateView
                     conn, tx, _contractId, nonce, cursor.ProtocolEpoch, supplierSession, firstSupplierReceipts, ct),
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
-                ParentExpenseReadback: expenseReadback, VerifiedHeaderSeries: verifiedHeader,
+                ParentExpenseReadback: expenseReadback, VerifiedHeaderSeries: verifiedHeader, InvoiceTailReadback: invoiceOperation,
                 VerifiedBulkGroup: bulkReceipt.Adapter is SqlPurchasePriceKeyCommand bulkGroup && cells is not null &&
                     bulkGroup.MatchesPreparedBulkReadback(identityCells,bulkReceipt.Receipt,cells.Numbers) ? bulkReceipt.Receipt : null,
                 // The exact sparse owned-only window cannot change the confirmed membership.
@@ -937,7 +963,7 @@ public partial class EstimateView
     }
 
     private void RecordScopedFinancialHistory(SqlWritePreparedCommand prepared, SqlWriteExecutionResult confirmed,
-        int direction, bool stageBurst = false, bool cellBurst = false, SqlWritePreparedCommand? historySource = null)
+        int direction, bool stageBurst = false, bool cellBurst = false, SqlWritePreparedCommand? historySource = null, TotalsInverseInput? totalsInput = null)
     {
         var receipt = SqlWriteReceipt.RequireConfirmed(_scopedSession, prepared.Intent, confirmed);
         var source = direction < 0 ? _scopedUndo : _scopedRedo;
@@ -960,7 +986,8 @@ public partial class EstimateView
         }
         else
         {
-            _scopedConfirmedReadback = (prepared, receipt, historyOwnerCurrent);
+            _scopedConfirmedReadback = (prepared, receipt, historyOwnerCurrent,
+                historyOwnerCurrent && direction != 0 && totalsInput is not null ? ConfirmTotalsInverse(totalsInput, prepared, confirmed) : null);
             if (prepared.Adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null } procurement)
                 _materialsSupplierPublication = new(procurement, receipt);
         }
@@ -1145,6 +1172,7 @@ public partial class EstimateView
         var connectionString = _sqlConnectionString;
         var history = historyDirection < 0 ? _scopedUndo : _scopedRedo;
         var historySource = historyDirection != 0 && history.Count != 0 ? history[^1].Command : null;
+        var totalsInput = historyDirection != 0 && history.Count != 0 ? CaptureTotalsInverseInput(history[^1], prepared) : null;
         var recovery = recoveryPositions is not null
             ? _cellRecovery.Begin(recoveryPositions, field, input, caption)
             : recoveryPosition is long position
@@ -1218,7 +1246,7 @@ public partial class EstimateView
             {
                 if (confirmed is not null)
                 {
-                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource);
+                    RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource, totalsInput: totalsInput);
                     _saveAwaitingReadback = true;
                     _saveError = null;
                     SyncTotalsEditAvailability();
@@ -1395,6 +1423,7 @@ public partial class EstimateView
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}
                     ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId
+                    : cell.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} ? loaded.InvoiceTailReadback==cell.Receipt.OperationId
                     : cell.Adapter is SqlMaterialSupplierCreateCommand ? loaded.FirstSupplierBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
                     ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)

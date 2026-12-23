@@ -83,12 +83,12 @@ public partial class EstimateView
         var visit=_scopedEstimateVisit; var session=_scopedSession;
         bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
         bool MaterialBasis() => mat is not null && matGrid is not null && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading &&
-            _materialsKpContract==doc.ContractId && _materialsSalePreviews.Count==0 && _materialsRevision==_serverRevision &&
+            _materialsKpContract==doc.ContractId && _materialsRevision==_serverRevision &&
             matVisit==_materialsFeedVisit && ReferenceEquals(mat,_materialsData) && ReferenceEquals(mat,_materialsKpPublished) &&
             _materialsKpCounts is not null && ReferenceEquals(matRows,_materialsBuilt) && ReferenceEquals(matGrid,MaterialsGrid?.ItemsSource) &&
             ReferenceEquals(matBasis,_scopedMaterialsCursor) && ReferenceEquals(matBasis,_materialsFeedBasis) && Same(matBasis) &&
             ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen);
-        bool Mat() => MaterialBasis() && !HasGridEdit(MaterialsGrid);
+        bool Mat() => _materialsSalePreviews.Count==0 && MaterialBasis() && !HasGridEdit(MaterialsGrid);
         bool Sum() => sum is not null && sumGrid is not null && _summaryMode=="kp" && !_summaryLoading && !_summaryBusy &&
             sumVisit==_summaryFeedVisit && _summaryRevision==_serverRevision && _summaryMoneyDrafts.Count==0 &&
             ReferenceEquals(sumBaseline,_summaryAggregateBaseline) && ReferenceEquals(sum,sumBaseline?.AmountSnapshot) &&
@@ -138,7 +138,11 @@ public partial class EstimateView
 
     private void RetireStandaloneMoney(SqlWritePreparedCommand writer)
     {
-        if (ReferenceEquals(_discountNoteOffer?.Prefix.Command,writer)) _discountNoteOffer=null;
+        if (_discountNoteOffer is {} offer && ReferenceEquals(offer.Prefix.Command,writer))
+        {
+            if (offer.Tail?.Accepted is [{Field:"cost_price"}]) ResetMaterialsAggregate(restoreTiles:true);
+            _discountNoteOffer=null;
+        }
         if (_acceptedCellTab is { StandaloneCurrent:not null, Burst.Accepted:[var own] } && ReferenceEquals(own.Command,writer))
             RetireAcceptedCellTab();
     }
@@ -318,12 +322,14 @@ public partial class EstimateView
                     return;
                 }
                 var checkedMaterials=tab.DiscountMaterials;
+                MaterialMoneyBatch? discountBatch=null;
                 var patch = await Task.Run(() =>
                 {
                     if ((checkedMaterials ?? delta.Materials(materials, token)) is not { } updated) return null;
                     var before = materials.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
                     var after = updated.Positions.Where(p => delta.Positions.ContainsKey(p.Id)).ToDictionary(p => p.Id);
-                    var aggregate = ProjectMaterialsAggregate(materials, grouping, built, [new(before, after)], grouped, ordered, token);
+                    discountBatch=new(before,after);
+                    var aggregate = ProjectMaterialsAggregate(materials, grouping, built, [discountBatch], grouped, ordered, token);
                     if (aggregate is null) return null;
                     foreach (var row in built)
                     {
@@ -345,7 +351,8 @@ public partial class EstimateView
                 undo.Push(() => { if (ReferenceEquals(materials, _materialsData)) MaterialsFillTiles(baseline.Value); });
                 MaterialsFillTiles(patch.Tiles);
                 painted = Owns();
-                if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab)) offer.Painted=lease;
+                if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab))
+                { offer.Painted=lease; offer.Sales=discountBatch; }
             }
             else if (mode is "summary" or "totals")
             {

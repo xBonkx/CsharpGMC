@@ -206,7 +206,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
     {
         var money=Read("EstimateView.AcceptedMoney.cs");
         Assert.Contains("checkedInverseBasis is null && doc.SmrMode==\"sum\" && ready.material is not null && Mat()",money);
-        Assert.Contains("if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab)) offer.Painted=lease",money);
+        Assert.Contains("{ offer.Painted=lease; offer.Sales=discountBatch; }",money);
         var mat=Read("EstimateView.Materials.cs");
         Assert.Contains("DiscountNote = MaterialNoteAfterDiscount(scopedRow,field)",mat);
         Assert.Contains("ReferenceEquals(ack.Receipt,offer.Prefix.Completion.Result.ScopedResult?.Receipt)",mat);

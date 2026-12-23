@@ -37,16 +37,21 @@ public sealed class FixedSmrPriceDiscountPreviewTests
     }
 
     [Theory]
-    [InlineData(SqlWriteExecutionState.ConfirmedApplied,false,SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(SqlWriteExecutionState.Rejected,false,SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(SqlWriteExecutionState.Unconfirmed,false,SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(SqlWriteExecutionState.Rejected,true,SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(SqlWriteExecutionState.Unconfirmed,true,SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.Rejected)]
-    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,false,SqlWriteExecutionState.ConfirmedApplied,false)]
+    [InlineData(SqlWriteExecutionState.Rejected,false,SqlWriteExecutionState.ConfirmedApplied,false)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed,false,SqlWriteExecutionState.ConfirmedApplied,false)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.ConfirmedApplied,false)]
+    [InlineData(SqlWriteExecutionState.Rejected,true,SqlWriteExecutionState.ConfirmedApplied,false)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed,true,SqlWriteExecutionState.ConfirmedApplied,false)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.Rejected,false)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.Unconfirmed,false)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,false,SqlWriteExecutionState.ConfirmedApplied,true)]
+    [InlineData(SqlWriteExecutionState.Rejected,false,SqlWriteExecutionState.ConfirmedApplied,true)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed,false,SqlWriteExecutionState.ConfirmedApplied,true)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,false,SqlWriteExecutionState.Rejected,true)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,false,SqlWriteExecutionState.Unconfirmed,true)]
     public async Task WarmMaterialsNoteHasItsOwnFifoAdmissionAndCannotSurviveFailedDiscount(
-        SqlWriteExecutionState firstResult,bool samePriceRow,SqlWriteExecutionState noteResult)
+        SqlWriteExecutionState firstResult,bool samePriceRow,SqlWriteExecutionState noteResult,bool firstInvoice)
     {
         const int other=Position+1;
         var (native,doc)=Basis();
@@ -55,6 +60,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
         orders[other]=(SystemId,null,1,null,false);
         doc=doc with { Rows=rows,PositionsInOrder=rows[1..],Positions=2,NativePositionOrders=orders,Totals=doc.Totals with {Positions=2} };
         var cells=native.Graph.Cells.ToDictionary(p=>p.Key,p=>p.Value);
+        cells[new(SqlWriteEntity.Position,Position,"purchase_price")]=SqlWriteValue.From(null);
         cells[new(SqlWriteEntity.Position,Position,"unit")]=SqlWriteValue.From("шт");
         foreach(var (target,value) in cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position).ToArray())
             cells[new(target.Entity,other,target.Field)]=target.Field switch
@@ -65,14 +71,14 @@ public sealed class FixedSmrPriceDiscountPreviewTests
         var preview=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(graph.PreviewEstimatePriceDiscount(doc));
         var image=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromSmrDiscount(doc,graph,preview,default));
 
-        SqlNoteWriteBaseline Original(int id,string name,string? old=null,long system=SystemId)
+        SqlNoteWriteBaseline Original(int id,string name,string? old=null,long system=SystemId,string field="cost_note")
         {
             using var table=new System.Data.DataTable();
             foreach(var t in new[]{typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),typeof(string),typeof(string),typeof(string),typeof(string)})
                 table.Columns.Add("c"+table.Columns.Count,t);
             table.Rows.Add(native.Identity.ProtocolEpoch,system,8L,name,"шт",DBNull.Value,(object?)old??DBNull.Value,"Расчёт","Раздел",doc.Form);
             using var reader=table.CreateDataReader();Assert.True(reader.Read());
-            return new(reader,Contract,id,true,"cost_note");
+            return new(reader,Contract,id,true,field);
         }
         SqlWritePreparedCommand Prepare(SqlNoteWriteBaseline row,Guid? session=null)
         {
@@ -113,6 +119,33 @@ public sealed class FixedSmrPriceDiscountPreviewTests
             signed[new(SqlWriteEntity.Act,7,"signed")]=SqlWriteValue.From(true);
             Assert.Null(Discount(native with {Graph=new(Contract,signed)}).PreviewEstimatePriceDiscount(doc));
         }
+        if (firstInvoice)
+        {
+            var identity=Original(other,"Без цены",field:"note");
+            SqlProcurementFieldOriginal Fact(long procurement=99, double? previous=null, bool signed=false) =>
+                new(identity,procurement,SqlProcurementField.FactCost,SqlWriteValue.From(previous),null,documentLocked:signed);
+            SqlWritePreparedCommand PrepareInvoice(SqlProcurementFieldOriginal original,Guid session,string value="27.25")
+            {
+                var c=SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFact(native.FixtureNonce,original,Guid.NewGuid(),session,value);
+                return SqlWriteExecutor.Prepare(c.Intent,c);
+            }
+            var fact=Fact(); var plan=SqlWriteValue.From(null);
+            var root=new CostMaterialsPosition(other,SystemId,null,"Без цены","шт",3,0,null,null,"","","",false)
+                {NativeProcurementId=99}.CaptureNativeSaleInputs(3d,0d);
+            var paid=root with {Fact=27.25m};
+            note=PrepareInvoice(fact,Session);
+            Assert.True(image.AllowsFirstInvoice(prefix,note,fact,root,paid,plan));
+            Assert.False(image.AllowsFirstInvoice(prefix,note,fact,root,paid,SqlWriteValue.From(0d)));
+            Assert.False(image.AllowsFirstInvoice(prefix,note,fact,root with {},paid,plan));
+            Assert.False(image.AllowsFirstInvoice(prefix,note,Fact(100),root,paid,plan));
+            Assert.False(image.AllowsFirstInvoice(prefix,note,Fact(previous:0d),root,paid,plan));
+            Assert.False(image.AllowsFirstInvoice(prefix,note,Fact(signed:true),root,paid,plan));
+            Assert.False(image.AllowsFirstInvoice(prefix,note,fact,root,paid with {Price=1},plan));
+            Assert.False(image.AllowsFirstInvoice(prefix,PrepareInvoice(fact,Guid.NewGuid()),fact,root,paid,plan));
+            var extra=new SqlWriteScopePlan(note.DomainScope.Requests.Append(
+                new(new SqlWriteScopeKey(SqlWriteEntity.Position,Position,SqlWriteScopeRole.Field,"price"),SqlWriteLockMode.Shared)));
+            Assert.False(image.AllowsFirstInvoice(prefix,new(note.Intent,note.Adapter,extra,note.ExecutionScope,note.FixtureNonce),fact,root,paid,plan));
+        }
         var gate=new OrderedWriteGate();using var hold=gate.Reserve();await hold.WaitAsync();
         var calls=new List<SqlWritePreparedCommand>();
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(Session,native.Identity.ProtocolEpoch,c=>
@@ -138,11 +171,20 @@ public sealed class FixedSmrPriceDiscountPreviewTests
         {
             Assert.False(tail.Saved);Assert.Equal(noteResult==SqlWriteExecutionState.Unconfirmed,tail.RequiresScopedReconciliation(Session,note.Intent));
             Assert.True(graph.MatchesReadback(graph.Advance(Session,head.ScopedResult!)));
-            Assert.Throws<InvalidOperationException>(()=>((SqlSchema32NoteCommand)note.Adapter).CreateInverse(Session,tail.ScopedResult!,Guid.NewGuid()));
+            if (firstInvoice) Assert.Throws<InvalidOperationException>(()=>((SqlProcurementFieldCommand)note.Adapter).CreateInverse(Session,tail.ScopedResult!,Guid.NewGuid()));
+            else Assert.Throws<InvalidOperationException>(()=>((SqlSchema32NoteCommand)note.Adapter).CreateInverse(Session,tail.ScopedResult!,Guid.NewGuid()));
             return;
         }
         Assert.True(tail.Saved);
         Assert.False(head.RequiresScopedReconciliation(Session,prefix.Intent));Assert.False(tail.RequiresScopedReconciliation(Session,note.Intent));
+        if (firstInvoice)
+        {
+            var factUndo=((SqlProcurementFieldCommand)note.Adapter).CreateInverse(Session,tail.ScopedResult!,Guid.NewGuid());
+            Assert.Equal(note.Intent.Changes.Single().Desired,factUndo.Intent.Changes.Single().Expected);
+            Assert.Null(factUndo.Intent.Changes.Single().Desired.Value);
+            Assert.True(graph.MatchesReadback(graph.Advance(Session,head.ScopedResult!)));
+            return;
+        }
         var command=(SqlSchema32NoteCommand)note.Adapter;var receipt=tail.ScopedResult!.Receipt!;
         var after=command.AdvanceConfirmed(tail.ScopedResult).Single();
         Assert.True(command.MatchesSingleMaterialNoteReadback(receipt,new Dictionary<(long,string),SqlNoteWriteBaseline>{{(id,"cost_note"),after}}));

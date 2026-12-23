@@ -155,7 +155,7 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("PublishScopedTotals(read.Financial,read.Financial.Cursor,loaded.Revision,pending,parentCurrent)",route);
         Assert.DoesNotContain("CaptureOwnedTotalsAsync",route);
         Assert.Contains("if (_visibleEstimateMode == \"totals\" && !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync()",doc);
-        Assert.Contains("expenseReadback = new(sparse.Writes, expense, financial, fresh)",parent);
+        Assert.Contains("expenseReadback = new(sparse.Writes, expense, financial, fresh, confirmedReadback?.TotalsInverse?.Input.Visit)",parent);
     }
 
     [Fact]

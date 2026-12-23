@@ -26,11 +26,26 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static bool DisplayFamilies(IReadOnlyList<CopiedRow> rows) =>
         rows.Count is > 0 and <= PastedPositions.MaxRows && rows.Any(r => r.Children is { Count: > 0 }) &&
         // The estimate reader and the generic draft projection do not classify named work alike.
-        (rows.All(r => PlainDisplayRoot(r) && !EstimateStatistics.IsWorkName(r.Name)) || ProvenComponentFormulaFamily(rows));
+        (rows.All(r => PlainDisplayRoot(r) && !EstimateStatistics.IsWorkName(r.Name)) || ProvenComponentFormulaFamilies(rows));
 
-    private static bool ProvenComponentFormulaFamily(IReadOnlyList<CopiedRow> rows) =>
-        rows is [FirstFormulaCopy {Origin:not null} proof] && proof.Unchanged && !EstimateStatistics.IsWorkName(proof.Name) &&
-        proof.Children?.Any(c=>c.Formulas.Length!=0)==true;
+    private static bool ProvenComponentFormulaFamilies(IReadOnlyList<CopiedRow> rows,string? nonce=null,Guid? epoch=null,HashSet<long>? donors=null)
+    {
+        if(rows.Count is 0 or > PastedPositions.MaxRows) return false;
+        donors??=[];
+        SourceFamily? previous=null;
+        foreach(var row in rows)
+        {
+            if(row is not FirstFormulaCopy {Origin:{ } origin,Children:{Count:>0} parts} proof ||
+                !proof.Unchanged || EstimateStatistics.IsWorkName(proof.Name) || !parts.Any(c=>c.Formulas.Length!=0) ||
+                origin.Ids.Length!=parts.Count+1 || origin.Ids.Length>PastedPositions.MaxRows-donors.Count ||
+                nonce is not null && proof.Nonce!=nonce || epoch.HasValue && proof.Epoch!=epoch ||
+                previous is not null && (!ReferenceEquals(previous.Image,origin.Image) || previous.Contract!=origin.Contract ||
+                    origin.At<previous.At+previous.Ids.Length)) return false;
+            foreach(var id in origin.Ids) if(id<=0 || !donors.Add(id)) return false;
+            previous=origin; nonce??=proof.Nonce; epoch??=proof.Epoch;
+        }
+        return true;
+    }
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
         (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}") &&
@@ -181,7 +196,7 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     internal static bool SupportsPastedClipboardFamilies(string nonce,Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
         !rows.Any(r=>r is FirstFormulaCopy) ? SupportsClipboardFamiliesTarget(section,rows,anchor) :
-        ProvenComponentFormulaFamily(rows) && rows[0] is FirstFormulaCopy f && f.Nonce==nonce && f.Epoch==section.Identity.ProtocolEpoch &&
+        ProvenComponentFormulaFamilies(rows,nonce,section.Identity.ProtocolEpoch) &&
         OrdinaryFamilyTarget(section,rows,anchor);
 
     private static bool OrdinaryFamilyTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>

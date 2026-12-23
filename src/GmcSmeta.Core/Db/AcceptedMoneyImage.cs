@@ -83,6 +83,40 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
                 value.Equals(f.Expected) && after.TryGetValue(f.Target,out var terminal) && terminal.Equals(value));
     }
 
+    // A plan lives in the graph; an existing invoice cost does not. Admit only the
+    // first actual invoice on an unchanged, ordinary leaf with matching native operands.
+    internal bool AllowsFirstInvoice(SqlWritePreparedCommand prefix,SqlWritePreparedCommand next,
+        SqlProcurementFieldOriginal fact,CostMaterialsPosition source,CostMaterialsPosition projected,SqlWriteValue nativePlan)
+    {
+        if (DiscountWriter is not {PriceDiscountSmrMode:"sum"} graph || !ReferenceEquals(graph,prefix.Adapter) ||
+            !ReferenceEquals(graph.Intent,prefix.Intent) || graph.Original.Identity is not
+                {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,CompanyId:null,AgreementId:null,BaseContractId:null} ||
+            next.Adapter is not SqlProcurementFieldCommand {IsMaterialInvoiceFact:true,Field:SqlProcurementField.FactCost} writer ||
+            !ReferenceEquals(writer.Intent,next.Intent) || writer.FixtureNonce!=graph.FixtureNonce ||
+            next.Intent.ClientSessionId!=prefix.Intent.ClientSessionId || next.Intent.ProtocolEpoch!=prefix.Intent.ProtocolEpoch ||
+            !SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(fact) || fact.DocumentLocked || fact.Value.Value is not null ||
+            fact.ProtocolEpoch!=prefix.Intent.ProtocolEpoch || fact.ContractId!=Basis.ContractId || fact.Identity.ObjectId!=graph.Original.Identity.ObjectId ||
+            Positions.ContainsKey(source.Id) || source is not {ParentId:null,Work:false,IsAreaSummary:false,Fact:null,NativeSaleInputs:{} raw} ||
+            fact.Identity.SystemId!=source.SystemId || fact.PositionId!=source.Id || fact.ProcurementId!=source.NativeProcurementId ||
+            !fact.Identity.Name.MatchesNative(source.Name) || !fact.Identity.Unit.MatchesNative(source.Unit) ||
+            next.Intent.AtomicGroupId is not null || next.Intent.Changes is not [var c] || c.Target!=fact.Target("cost_price") ||
+            !c.Expected.Equals(fact.Value) || !Decode(c.Desired,out var amount) || amount is not >0 ||
+            projected!=(source with {Fact=amount}) || graph.Original.Graph.Cells.ContainsKey(c.Target) || graph.ExpectedGraph.Cells.ContainsKey(c.Target) ||
+            next.DomainScope.Requests.Any(req=>prefix.DomainScope.TryGetMode(req.Key,out var mode) &&
+                (req.Mode==SqlWriteLockMode.Exclusive || mode==SqlWriteLockMode.Exclusive))) return false;
+        var before=graph.Original.Graph.Cells; var after=graph.ExpectedGraph.Cells;
+        var plan=new SqlWriteTarget(SqlWriteEntity.Position,source.Id,"purchase_price");
+        bool Literal(SqlLinkedFinancialGraph.Snapshot snapshot) =>
+            SqlLinkedFinancialGraph.OrdinarySaleRows.MatchesRow(snapshot,source.SystemId,source.Id,raw.Qty,raw.Price);
+        var deps=fact.Dependencies().Append(new(c.Target,c.Expected)).Distinct().ToArray();
+        return Literal(graph.Original.Graph) && Literal(graph.ExpectedGraph) &&
+            before.TryGetValue(plan,out var oldPlan) && after.TryGetValue(plan,out var newPlan) && nativePlan.Equals(oldPlan) &&
+            nativePlan.Equals(newPlan) && Decode(nativePlan,out var cost) && cost==source.Plan &&
+            deps.Length==next.Intent.Expectations.Count && deps.All(d=>next.Intent.Expectations.Contains(d) &&
+                (!before.TryGetValue(d.Target,out var v) ? !after.ContainsKey(d.Target) :
+                    d.Expected.Equals(v) && after.TryGetValue(d.Target,out var end) && end.Equals(v)));
+    }
+
     // Fold the FIFO in native order. Repeated articles must consume the exact prior desired value.
     internal static AcceptedMoneyImage? FromArticles(EstimateDocument basis, SqlTotalsArticleOriginal original,
         IEnumerable<SqlWriteChange> changes, EstimateDocument? preparedHeader = null)

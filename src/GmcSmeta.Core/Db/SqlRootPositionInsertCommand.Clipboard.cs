@@ -117,12 +117,29 @@ internal sealed partial class SqlRootPositionInsertCommand
     private IEnumerable<SqlWriteExpectation> ClipboardDependencies()
     {
         var ordinal=0;
+        // Only the new non-first multi-formula shape carries origin ordinals. Keep all older
+        // request bytes unchanged. The origin is frozen evidence, not a row to update/lock.
+        bool origins=original.SystemId>0 && batch is {Length:>2} && batch[0].Row is FirstFormulaCopy {Origin:not null} &&
+            batch.Skip(1).Any(r=>r.ParentOrdinal is null && r.Row is FirstFormulaCopy {Origin:not null});
+        SourceFamily? donor=null;
+        int local=0;
         foreach (var (row,id,parentOrdinal) in Copies)
         {
             var suffix=batch is null ? "" : "_" + (ordinal++).ToString(System.Globalization.CultureInfo.InvariantCulture);
             SqlWriteExpectation Value(string field,object? value) =>
                 new(new(id==0?SqlWriteEntity.System:SqlWriteEntity.CatalogItem,id==0?original.SystemId:id,field+suffix),SqlWriteValue.From(value));
             if(parentOrdinal is int parent) yield return Value("clipboard_parent_ordinal",parent);
+            if(origins)
+            {
+                if(parentOrdinal is null)
+                {
+                    donor=((FirstFormulaCopy)row).Origin!; local=0;
+                    yield return Value("clipboard_origin_contract",donor.Contract);
+                    yield return Value("clipboard_origin_system",donor.System);
+                    yield return Value("clipboard_origin_ordinal",donor.At);
+                }
+                yield return Value("clipboard_origin_position",donor!.Ids[local++]);
+            }
             yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
             yield return Value("clipboard_name",row.Name);
             yield return Value("clipboard_unit",row.Unit);

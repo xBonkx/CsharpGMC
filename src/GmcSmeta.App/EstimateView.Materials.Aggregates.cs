@@ -10,6 +10,7 @@ public partial class EstimateView
     internal sealed record MaterialMoneyBatch(IReadOnlyDictionary<long, CostMaterialsPosition> Before,
         IReadOnlyDictionary<long, CostMaterialsPosition> After)
     {
+        internal (MaterialMoneyBatch Sales,ContractTotals Totals,Func<bool> Current)? DiscountPrefix { get; set; }
         internal MaterialDisplayCell? Scalar { get; set; }
         internal (int Child, int Parent)? DirectComponent { get; set; }
         internal SqlWritePreparedCommand? NativeWriter { get; set; }
@@ -202,6 +203,13 @@ public partial class EstimateView
                 return;
             }
             var batches = pending.Select(v => v.Batch!).Distinct().ToArray();
+            var prefix=batches is [var only] ? only.DiscountPrefix : null;
+            if (batches.Any(b=>b.DiscountPrefix is not null) && (prefix is null || !prefix.Value.Current()))
+            {
+                if (_materialsAggregatePainted) Paint(null);
+                return;
+            }
+            if (prefix is {} graph) batches=[graph.Sales,batches[0]];
             bool AllPending() => pending.All(v => v.SettledAfter == long.MaxValue);
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
@@ -228,7 +236,8 @@ public partial class EstimateView
                 // Only complete batches with the original immutable rows contribute. Never infer
                 // the contract total from the visible group, formatted cells or Materials tiles.
                 ContractTotals? total = null;
-                if (aggregate is not null && projectContract)
+                if (aggregate is not null && prefix is {} accepted) total=accepted.Totals;
+                else if (aggregate is not null && projectContract)
                 {
                     static SqlServerCostSummary.MaterialsComponentInput Component(MaterialMoneyBatch b)
                     {
@@ -261,7 +270,7 @@ public partial class EstimateView
                     KeepAcceptedMoney(tab, image, () => SameContractBasis() && pending.All(p => !p.Uncertain &&
                         _materialsSalePreviews.ContainsValue(p)));
             }
-            if (!Current()) return;
+            if (!Current() || prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
             Paint(projected);
             if (Current() && contract is not null && AllPending() && SameContractBasis() && seriesCurrent() && MaterialsView is { } view)
             {

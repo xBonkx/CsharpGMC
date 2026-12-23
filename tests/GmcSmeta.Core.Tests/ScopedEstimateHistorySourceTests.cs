@@ -90,8 +90,8 @@ public sealed class ScopedEstimateHistorySourceTests
         Assert.Contains("new(prepared, recovery, historyDirection, HistorySource: historySource)", source);
         Assert.Contains("RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst,", source);
         Assert.Contains("historySource: pending.HistorySource", source);
-        Assert.Contains("RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource)", source);
-        var readback = source.IndexOf("_scopedConfirmedReadback = (prepared, receipt, historyOwnerCurrent)", StringComparison.Ordinal);
+        Assert.Contains("RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource, totalsInput: totalsInput)", source);
+        var readback = source.IndexOf("_scopedConfirmedReadback = (prepared, receipt, historyOwnerCurrent,", StringComparison.Ordinal);
         var owner = source.IndexOf("source.Count != 0 && ReferenceEquals(source[^1].Command, historySource)", StringComparison.Ordinal);
         var guard = source.IndexOf("if (!historyOwnerCurrent) return;", StringComparison.Ordinal);
         var barrier = source.IndexOf("if (!(prepared.Adapter is", readback, StringComparison.Ordinal);

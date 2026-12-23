@@ -436,6 +436,49 @@ public partial class EstimateView
         (original.Locked.Value is false || !SqlTotalsArticlePolicy.IsClient(changedArticle)) &&
         change.After.Equals(original.Value(changedArticle));
 
+    // A visible Undo/Redo uses the single-command history path, not the forward input FIFO.
+    // Pin its pre-edit publication before dispatch; never reconstruct it from amounts or a newer grid.
+    private sealed record TotalsInverseInput(int Visit,int Load,EstimateDocument Parent,ScopedCells Cells,
+        SqlWriteFeedCursor Floor,SqlServerCostTotals.OwnedTotals Publication,SqlWritePreparedCommand Command);
+    private sealed record TotalsInverseAck(TotalsInverseInput Input,SqlWritePreparedCommand Command,SqlServerCostTotals.OwnExpense Evidence);
+
+    private TotalsInverseInput? CaptureTotalsInverseInput((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step,
+        SqlWritePreparedCommand inverse)
+    {
+        if (!TotalsTransportHistoryPublished(step) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
+            _estimate is not { SmrMode:"sum" } parent || _scopedCursor is not {IsPartial:false} floor || _scopedCells is not { } cells ||
+            _scopedCellBurst is not null || _totalsPendingDisplay is not null || _scopedConfirmedReadback is not null ||
+            _totalsPublishedRead is not { HistoryLost:false,Original:{ } native,Document:not null } read ||
+            !ReferenceEquals(read.Original,_scopedTotalsGridOriginal) || !ReferenceEquals(read.Cursor,_totalsPublishedCursor) ||
+            !ReferenceEquals(read.Totals,_costTotalsData) || _totalsFeedKinds is not { } kinds || !read.EnabledKinds.SetEquals(kinds) ||
+            read.Cursor.Version!=floor.Version || !read.Cursor.IsCompletedContinuationOf(floor) ||
+            inverse.Adapter is not SqlTotalsArticleCommand article || step.Result.AlreadyRecorded ||
+            !SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result) ||
+            step.Result.Receipt!.Changes is not [var prior] || inverse.Intent.Changes is not [var next] ||
+            prior.Target.Field is not ("pnr_amount" or "transport_amount") || prior.Target!=next.Target ||
+            !prior.After.Equals(next.Expected) || !prior.Before.Equals(next.Desired) || next.Expected.Equals(next.Desired) ||
+            !article.IsIndependentArticle(next.Target.Field) || !article.MatchesReadbackOwner(native) || native.ObjectId!=_doc.ObjectId) return null;
+        return new(_totalsFeedVisit,_totalsLoadVersion,parent,cells,floor,read,inverse);
+    }
+
+    private bool TotalsInverseVisitCurrent(TotalsInverseInput input) =>
+        input.Visit==_totalsFeedVisit && input.Load==_totalsLoadVersion && _visibleEstimateMode=="totals" && !_detached &&
+        !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending && _totalsPendingDisplay is null &&
+        !HasGridEdit(TotalsGrid) && TotalsPanel.IsVisible && ReferenceEquals(input.Floor,_scopedCursor) &&
+        ReferenceEquals(input.Parent,_estimate) && ReferenceEquals(input.Cells,_scopedCells) &&
+        ReferenceEquals(input.Publication,_totalsPublishedRead) && ReferenceEquals(input.Publication.Original,_scopedTotalsGridOriginal);
+
+    private TotalsInverseAck? ConfirmTotalsInverse(TotalsInverseInput input,SqlWritePreparedCommand command,SqlWriteExecutionResult result)
+    {
+        if (!ReferenceEquals(input.Command,command) || !TotalsInverseVisitCurrent(input) || _serverConflict ||
+            result.AlreadyRecorded || !SqlWriteReceipt.IsConfirmed(_scopedSession,command.Intent,result) ||
+            command.Adapter is not SqlTotalsArticleCommand article || article.FixtureNonce!=_scopedReadNonce) return null;
+        var read=input.Publication;
+        var own=new SqlServerCostTotals.OwnExpense(read.Totals,read.Original!,read.Cursor,read.EnabledKinds,article,result,_scopedSession)
+            { Document=read.Document };
+        return own.CanRetainParent(input.Parent,input.Floor,article.FixtureNonce!,[(article,result.Receipt!)]) ? new(input,command,own) : null;
+    }
+
     private Func<bool> CaptureTotalsTransportHistoryOwner(bool undo,
         (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
     {

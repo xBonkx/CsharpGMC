@@ -528,22 +528,27 @@ public partial class EstimateView
     {
         internal ScopedCellBurst? Tail;
         internal CancellationTokenSource? Painted;
+        internal MaterialMoneyBatch? Sales;
     }
     private DiscountNoteOffer? _discountNoteOffer, _submittedDiscountNote;
 
     private DiscountNoteOffer? MaterialNoteAfterDiscount(MaterialsRow row,string field,DiscountNoteOffer? editing=null)
     {
         var offer=editing ?? _discountNoteOffer;
-        if (field!="cost_note" || offer is null || offer.Tail is not null || !offer.Owner() || !OrdinaryEstimateMoneyOwner ||
+        var kind=field=="cost_price" ? SqlProcurementFieldCommand.FixtureKind : SqlSchema32NoteCommand.CommandKind;
+        if (field is not ("cost_note" or "cost_price") || _materialsSalePreviews.Count!=0 || offer is null || offer.Tail is not null || !offer.Owner() || !OrdinaryEstimateMoneyOwner ||
             _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible || _scopedCellBurst is not null ||
             !ReferenceEquals(offer.Queue,_scopedQueue) || offer.Queue.Blocked || _serverConflict || _scopedUnresolved is not null ||
             _saveError is not null || _refreshing || _reloadCancellation is not null || _estimateReadbackPublicationPending ||
-            _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)!=true ||
-            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)!=true ||
+            _materialsFeedKinds?.Contains(kind)!=true || _scopedFeedKinds?.Contains(kind)!=true ||
             !offer.Tab.Navigated || row.IsSub || row.IsGroup || row.IsSystemHeader || row.HasChildren ||
             row.Source is not { ParentId:null, Work:false, IsAreaSummary:false } source || source.Id!=row.PositionId ||
             !_materialsById.TryGetValue(row.PositionId,out var own) || !ReferenceEquals(own,source) ||
             !PendingOrConfirmedPrice(offer.Prefix)) return null;
+        if (field=="cost_price" && (offer.Sales is null || offer.Image.Positions.ContainsKey(row.PositionId) ||
+            source is not {NativeProcurementId:>0,NativeSaleInputs:not null,Fact:null} ||
+            _scopedMaterialsInvoiceFact?.DirectRoots?.Contains(row.PositionId)!=true ||
+            _scopedMaterialsCursor is not {} cursor || ScopedMaterialsInvoiceFactTarget(row,cursor) is not [ _ ])) return null;
         if (offer.Image.Positions.ContainsKey(row.PositionId))
         {
             var linked=row.LinkedSaleSource;
@@ -571,12 +576,25 @@ public partial class EstimateView
     {
         if (!ReferenceEquals(offer,MaterialNoteAfterDiscount(editor.Row,editor.Field,offer)) ||
             !ReferenceEquals(editor,_scopedMaterialsEditor) || !GridSelectionScope.IsCurrentRow(MaterialsGrid,editor.Row) ||
-            editor.Ids is not [var id] || editor.Originals is not {} cells || !cells.AdditionalText.TryGetValue((id,"cost_note"),out var original) ||
-            !offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original,editor.Row.Source,editor.OpenedSale) ||
+            editor.Ids is not [var id] || editor.Originals is not {} cells ||
             !ScopedQueueIntentCurrent(note,offer.Tab.Burst.Connection,offer.Tab.Burst.Nonce,offer.Tab.Burst.Cursor.ProtocolEpoch)) return false;
+        MaterialsRow? frame=null;
+        if (editor.Field=="cost_price")
+        {
+            frame=PreparedMaterialMoneyRow(editor.Row,editor.Ids,note,"cost_price");
+            if (editor.InvoiceFactBasis is not {} basis || !ReferenceEquals(basis,_scopedMaterialsInvoiceFact) ||
+                !basis.Originals.TryGetValue(id,out var fact) || basis.MarkupPlans is not {} plans || !plans.TryGetValue(id,out var nativePlan) ||
+                nativePlan.Field!=SqlPositionNumericField.PurchasePrice || nativePlan.PositionId!=id || nativePlan.ContractId!=_contractId ||
+                nativePlan.Identity.ProtocolEpoch!=fact.ProtocolEpoch || nativePlan.FormulaEvidence.Value is not null || editor.Row.Source is not {} source ||
+                frame?.PreparedMoneyBatch is not {} money || !ReferenceEquals(source,money.Before.GetValueOrDefault(id)) ||
+                !money.After.TryGetValue(id,out var result) || offer.Sales is not {} sales || sales.After.ContainsKey(id) ||
+                !offer.Image.AllowsFirstInvoice(offer.Prefix.Command,note,fact,source,result,nativePlan.Value)) return false;
+        }
+        else if (!cells.AdditionalText.TryGetValue((id,"cost_note"),out var original) ||
+            !offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original,editor.Row.Source,editor.OpenedSale)) return false;
         var lead=offer.Tab.Burst;
         var tail=new ScopedCellBurst(lead.Document,lead.Cursor,lead.Nonce,lead.Connection,null);
-        var recovery=_cellRecovery.Begin([id],"cost_note",input,editor.Row.Name);
+        var recovery=_cellRecovery.Begin([id],editor.Field,input,editor.Row.Name);
         var ticket=_scopedOrder.Reserve();
         Task<ContractCellSaveQueue.Receipt> completion;
         try { completion=offer.Queue.EnqueueScoped(note,ticket); }
@@ -586,10 +604,20 @@ public partial class EstimateView
             if (!ticket.HasQueueAdmission) throw;
             completion=Task.FromResult(ContractCellSaveQueue.Receipt.Reject(ex.Message,unknownCommit:true) with {ScopedIntent=note.Intent});
         }
-        var entry=new ScopedCellInput(id,"cost_note",note,recovery,completion);
+        var entry=new ScopedCellInput(id,editor.Field,note,recovery,completion);
         tail.Accepted.Add(entry);
         offer.Tail=tail; _submittedDiscountNote=offer;
-        try { entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note); }
+        try
+        {
+            if (frame?.PreparedMoneyBatch is {} factBatch && offer.Sales is {} sales)
+            {
+                factBatch.DiscountPrefix=(sales,offer.Image.Document.Totals,() => !completion.IsCompleted && !offer.Prefix.Completion.IsCompleted &&
+                    offer.Owner() && offer.Painted is {IsCancellationRequested:false} && ReferenceEquals(offer.Painted,offer.Tab.Display) &&
+                    _visibleEstimateMode=="materials" && !_serverConflict && _scopedUnresolved is null);
+                entry.PricePreview=BeginMaterialsCellDisplay(editor,frame.FactText,MaterialDisplayCell.Fact,frame);
+            }
+            else entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note);
+        }
         catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         // Already confirmed prefix: its history is installed. Otherwise its existing owner
         // hands off on settlement, in FIFO order, including rejection/unknown COMMIT.
@@ -619,7 +647,7 @@ public partial class EstimateView
             // not a re-baselined or automatically retried note. Never strand an editor blocking recovery.
             if (input!=editor.Input)
             {
-                const string reason="Пометка не отправлена: исходный снимок скидки изменился. Ввод сохранён для восстановления.";
+                const string reason="Правка не отправлена: исходный снимок скидки изменился. Ввод сохранён для восстановления.";
                 _cellRecovery.RecordFailure(_cellRecovery.Begin(editor.Ids,editor.Field,input,row.Name),false,reason);
                 SetStatus(reason,true);
                 ScheduleCellRecoveryReport();

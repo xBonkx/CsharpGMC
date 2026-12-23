@@ -19,6 +19,12 @@ internal sealed class SummaryColumnFit
     private readonly Func<bool> _active;
     private bool _queued, _running, _requestDuringFit, _requestAfterEdit;
     private long _measurementVersion;
+    private bool _windowCheckQueued;
+    private ViewWindow? _window;
+    private Dictionary<DataGridColumn, double>? _stationaryFloor;
+    private sealed record ViewWindow(object? Source, double Width, double Height, double Offset,
+        EstimateView.SummaryRow[] Rows);
+
     // Cache identity only: a hidden grid may replace its source without another fit.
     // Never keep a superseded collection (and all its rows) alive here.
     private WeakReference<object>? _measuredSource;
@@ -30,7 +36,17 @@ internal sealed class SummaryColumnFit
     private Dictionary<DataGridColumn, double>? _minimums;
     private (FontFamily Family, double Size, FontStyle Style, FontStretch Stretch, double Dpi, double PixelsPerDip)? _observedMetrics;
 
-    internal bool Suspended { get; set; }
+    private bool _suspended;
+    internal bool Suspended
+    {
+        get => _suspended;
+        set
+        {
+            if (_suspended == value) return;
+            _suspended = value;
+            ForgetWindow(); // a real column drag/profile action is a new size decision
+        }
+    }
 
     internal SummaryColumnFit(DataGrid grid, Func<DataGridColumn, double> preferred,
         Func<bool>? manual = null, Func<bool>? active = null)
@@ -40,17 +56,24 @@ internal sealed class SummaryColumnFit
         _manual = manual ?? (() => false);
         _active = active ?? (() => true);
         grid.Loaded += (_, _) => Request();
-        GridViewportOffsets.ObserveVisibleRows(grid, InvalidateMeasurements);
-        grid.Unloaded += (_, _) => { Suspended = false; ++_measurementVersion; };
+        GridViewportOffsets.ObserveVisibleRows(grid, ScheduleWindowCheck);
+        grid.Unloaded += (_, _) => { Suspended = false; ForgetWindow(); };
         grid.IsVisibleChanged += (_, _) =>
         {
-            if (!grid.IsVisible) ++_measurementVersion;
+            if (!grid.IsVisible) ForgetWindow();
             Request();
         };
         grid.SizeChanged += (_, e) => { if (e.WidthChanged) Request(); };
         grid.Columns.CollectionChanged += (_, _) => Request();
-        // Source identity alone is insufficient for a mutable collection.
-        CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => InvalidateMeasurements());
+        // Adding to the tail cannot change the measured values already on screen.
+        // If a new row becomes visible, WPF also realizes it or changes the viewport.
+        // Other structural edits/replacements must discard the previous measurements.
+        CollectionChangedEventManager.AddHandler(grid.Items, (_, e) =>
+        {
+            if (e.Action == NotifyCollectionChangedAction.Add && e.NewStartingIndex >= 0 &&
+                e.NewItems is { } added && e.NewStartingIndex + added.Count == grid.Items.Count) return;
+            InvalidateMeasurements();
+        });
         grid.CellEditEnding += (_, e) =>
         {
             if (e.EditAction == DataGridEditAction.Commit) InvalidateMeasurements();
@@ -59,16 +82,63 @@ internal sealed class SummaryColumnFit
         grid.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ViewportChanged), true);
     }
 
-    internal void InvalidateMeasurements()
+    private void ForgetWindow()
     {
         ++_measurementVersion;
+        _window = null;
+        _stationaryFloor = null;
         _minimums = null;
+    }
+
+    internal void InvalidateMeasurements()
+    {
+        ForgetWindow(); // actual data/price, edit, source or explicit profile change
         Request();
+    }
+
+    // Container recycling, extent and column-width notifications can all describe the
+    // same physical viewport. Inspect only realized rows, once after their layout.
+    private void ScheduleWindowCheck()
+    {
+        if (_windowCheckQueued || !FitOwnerActive()) return;
+        _windowCheckQueued = true;
+        _grid.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            _windowCheckQueued = false;
+            if (FitOwnerActive() && UpdateWindow()) Request();
+        }));
+    }
+
+    private bool UpdateWindow()
+    {
+        var viewer = Viewer();
+        var rows = new List<(double Y, EstimateView.SummaryRow Row)>();
+        if (GridViewportOffsets.FindViewport(viewer) is { } viewport)
+            foreach (var container in GridViewportOffsets.RealizedRows(_grid))
+                if (container.Item is EstimateView.SummaryRow row &&
+                    GridViewportOffsets.RowY(container, viewport, requireIntersection: true) is double y)
+                    rows.Add((y, row));
+        rows.Sort(static (a, b) => a.Y.CompareTo(b.Y)); // a recycled visual need not occupy its old position
+        var next = new ViewWindow(_grid.ItemsSource, _grid.ActualWidth, _grid.ActualHeight,
+            viewer?.VerticalOffset ?? 0, rows.Select(x => x.Row).ToArray());
+        var old = _window;
+        var sameOrigin = old is not null && ReferenceEquals(old.Source, next.Source) &&
+            old.Width == next.Width && old.Height == next.Height && old.Offset == next.Offset &&
+            ReferenceEquals(old.Rows.FirstOrDefault(), next.Rows.FirstOrDefault());
+        if (sameOrigin && old!.Rows.SequenceEqual(next.Rows, ReferenceEqualityComparer.Instance)) return false;
+        // A wide value at the lower edge can itself wrap the name column and push that
+        // value out of view. Never shrink it again solely because our own fit did so.
+        // Scrolling, resizing, replacing data or editing values starts a fresh window.
+        _stationaryFloor = sameOrigin && next.Rows.Length != 0 ? _minimums ?? _stationaryFloor : null;
+        _window = next;
+        _minimums = null;
+        ++_measurementVersion;
+        return true;
     }
 
     private void ObserveMetrics()
     {
-        if (!FitOwnerActive() || _grid.ActualWidth <= 0) return;
+        if (!FitOwnerActive() || _grid.ActualWidth <= 0 || _queued || _running) return;
         if (_requestAfterEdit)
         {
             Request();
@@ -133,13 +203,14 @@ internal sealed class SummaryColumnFit
         {
             var viewport = Viewer()?.ViewportWidth ?? 0;
             if (!double.IsFinite(viewport) || viewport <= 0) return;
+            UpdateWindow();
             var dpi = VisualTreeHelper.GetDpi(_grid);
             var input = CaptureInput(dpi.DpiScaleX, dpi.PixelsPerDip);
             if (!HasMinimums(input))
             {
                 var version = _measurementVersion;
                 bool Current() => CanFit() && version == _measurementVersion && InputStillCurrent(input);
-                var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current);
+                var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current, _window!.Rows);
                 if (minimums is null || !Current())
                 {
                     retry = CanFit();
@@ -202,7 +273,7 @@ internal sealed class SummaryColumnFit
         private readonly double[] _maximums;
         private readonly IEnumerator<EstimateView.SummaryRow>? _rows;
 
-        internal MinimumScan(DataGrid grid, double dpi)
+        internal MinimumScan(DataGrid grid, double dpi, IEnumerable<EstimateView.SummaryRow>? visible = null)
         {
             _measure = new GridDisplayWidthMeasure(grid, dpi);
             var columns = grid.Columns.ToArray();
@@ -215,7 +286,7 @@ internal sealed class SummaryColumnFit
             _columns = columns.Where(c => c.SortMemberPath != "name")
                 .Select(c => (Column: c, Key: c.SortMemberPath)).ToArray();
             _maximums = _columns.Select(c => _result[c.Column]).ToArray();
-            _rows = GridViewportOffsets.VisibleItems(grid).OfType<EstimateView.SummaryRow>().GetEnumerator();
+            _rows = (visible ?? GridViewportOffsets.VisibleItems(grid).OfType<EstimateView.SummaryRow>()).GetEnumerator();
         }
 
         // Every slice uses the same text cache and exact maximum accumulator.
@@ -257,10 +328,10 @@ internal sealed class SummaryColumnFit
     }
 
     internal static async Task<Dictionary<DataGridColumn, double>?> ReadMinimumsInSlicesAsync(
-        DataGrid grid, double dpi, Func<bool> current)
+        DataGrid grid, double dpi, Func<bool> current, IReadOnlyList<EstimateView.SummaryRow>? visible = null)
     {
         if (!current()) return null;
-        using var scan = new MinimumScan(grid, dpi);
+        using var scan = new MinimumScan(grid, dpi, visible);
         while (current())
         {
             if (scan.Advance(64, 8))
@@ -318,13 +389,18 @@ internal sealed class SummaryColumnFit
         return true;
     }
 
-    private bool HasMinimums(MeasurementInput input) => _minimums is not null && IsMeasuredSource(input.Source) &&
+    private bool HasMinimums(MeasurementInput input) => _minimums is not null && SameMeasurementInput(input);
+    private bool SameMeasurementInput(MeasurementInput input) => IsMeasuredSource(input.Source) &&
         _measuredFontSize == input.Size && _measuredDpi == input.Dpi && _measuredPixelsPerDip == input.PixelsPerDip &&
         Equals(_measuredFamily, input.Family) && _measuredStyle == input.Style &&
         _measuredStretch == input.Stretch && _measuredColumns.SequenceEqual(input.Columns);
 
     private void RememberMinimums(MeasurementInput input, Dictionary<DataGridColumn, double> minimums)
     {
+        if (_stationaryFloor is { } old && SameMeasurementInput(input))
+            foreach (var (column, floor) in old)
+                minimums[column] = Math.Max(minimums[column], floor);
+        _stationaryFloor = null;
         _minimums = minimums;
         _measuredSource = input.Source is null ? null : new WeakReference<object>(input.Source);
         _measuredFontSize = input.Size;
@@ -340,6 +416,7 @@ internal sealed class SummaryColumnFit
     // the live Dispatcher request above uses the bounded slices instead.
     internal IReadOnlyDictionary<DataGridColumn, double> GetMinimums(double dpi, double pixelsPerDip)
     {
+        UpdateWindow();
         var input = CaptureInput(dpi, pixelsPerDip);
         if (!HasMinimums(input))
             RememberMinimums(input, ReadMinimums(_grid, pixelsPerDip));

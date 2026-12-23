@@ -102,7 +102,7 @@ public static class SqlServerExcelAppend
     // Both the legacy revision wrapper and the scoped adapter verify the staged
     // graph once after their last write (revision or scoped journal), before COMMIT.
     internal static long ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken, long? retainedAuditId = null, bool captureAudit = false)
+        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken, long? retainedAuditId = null, bool captureAudit = false, string? newCatalogSeek = null)
     {
         if (!ReferenceEquals(tx.Connection, conn) || blocks.Count != keys.Count || blocks.Count == 0)
             throw new InvalidOperationException("Exact append payload and active caller transaction required.");
@@ -127,7 +127,7 @@ public static class SqlServerExcelAppend
         foreach (var b in blocks)
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
                 conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken));
-        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken);
+        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken, newCatalogSeek);
         if (captureAudit)
         {
             if (keys.Count != 1 || retainedAuditId.HasValue) throw new InvalidOperationException("Expected one new audit witness.");

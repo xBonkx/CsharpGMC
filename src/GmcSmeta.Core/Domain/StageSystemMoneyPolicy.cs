@@ -9,13 +9,16 @@ public static class StageSystemMoneyPolicy
     public sealed record Destination(long Id,long? SourceId);
 
     public static IReadOnlyDictionary<long,decimal> Calculate(IReadOnlyList<Source> sources,
-        IReadOnlyList<Destination> destinations,IEnumerable<Row> rows)
+        IReadOnlyList<Destination> destinations,IEnumerable<Row> rows) =>
+        CalculateFromMaterials(sources,destinations,MaterialsBySystem(rows));
+
+    internal static IReadOnlyDictionary<long,decimal> MaterialsBySystem(IEnumerable<Row> rows)
     {
         var material = new Dictionary<long,decimal>();
         foreach (var row in rows)
             material[row.SystemId] = material.GetValueOrDefault(row.SystemId) +
                 StageMoneyAllocation.MaterialLine(row.Quantity,row.Price,row.RoundRows);
-        return CalculateFromMaterials(sources,destinations,material);
+        return material;
     }
 
     internal static IReadOnlyDictionary<long,decimal> CalculateFromMaterials(IReadOnlyList<Source> sources,

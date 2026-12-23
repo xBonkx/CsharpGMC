@@ -65,7 +65,7 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("Math.Ceiling(_measure.Text(line.TrimEnd('\\r')) + 10)", summary);
         Assert.Contains("Math.Ceiling(_measure.Text(value) + 14)", summary);
         Assert.DoesNotContain("new FormattedText", summary);
-        Assert.Contains("var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current);", summary);
+        Assert.Contains("var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current, _window!.Rows);", summary);
         Assert.Contains("var fitted = Calculate(inputs, viewport, dpi);", summary);
         Assert.DoesNotContain("manual: true", summary);
         Assert.Contains("pixelsPerDip ?? VisualTreeHelper.GetDpi(grid).PixelsPerDip", measure);
@@ -143,7 +143,16 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
     {
         var code = Source(file);
         var lifecycle = file == "LegacyCostColumnFit.cs" ? Source("GridColumnFitSchedule.cs") : code;
-        Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => " + invalidate + ")", lifecycle);
+        if (file == "SummaryColumnFit.cs")
+        {
+            var handler = lifecycle.Split("CollectionChangedEventManager.AddHandler(grid.Items, (_, e) =>")[1]
+                .Split("grid.CellEditEnding +=")[0];
+            Assert.Contains("e.Action == NotifyCollectionChangedAction.Add", handler);
+            Assert.Contains("e.NewStartingIndex + added.Count == grid.Items.Count) return;", handler);
+            Assert.Contains("InvalidateMeasurements();", handler);
+            Assert.Contains("GridViewportOffsets.ObserveVisibleRows(grid, ScheduleWindowCheck)", lifecycle);
+        }
+        else Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => " + invalidate + ")", lifecycle);
         Assert.Contains("if (e.EditAction == DataGridEditAction.Commit) " + invalidate, lifecycle);
         Assert.Contains("WeakReference<object>", code);
         Assert.Contains("DispatcherPriority.Loaded", lifecycle);

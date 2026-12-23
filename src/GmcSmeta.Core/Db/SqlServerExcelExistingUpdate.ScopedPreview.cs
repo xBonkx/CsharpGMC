@@ -85,6 +85,7 @@ public static partial class SqlServerExcelExistingUpdate
                         summary=$"К добавлению: {section.SectionDescription}, позиций: {section.SectionRows}. Существующие разделы и строки КП сохранятся";
                         if (section.ComponentRows>0)summary+=$". В том числе прямых комплектующих: {section.ComponentRows}";
                         if (section.UnchangedRows>0)summary+=$". Точных совпадений без записи: {section.UnchangedRows}";
+                        summary+=section.NewCatalogNotice;
                         reason="";
                     }
                 }

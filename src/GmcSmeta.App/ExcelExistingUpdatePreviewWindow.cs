@@ -408,7 +408,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             current.Current(whole.Cursor))
         {
             if (MessageBox.Show(this,$"Добавить {section.SectionDescription} со всеми позициями ({section.SectionRows})? " +
-                "Существующие строки и цены не изменятся.","Подтверждение Excel",MessageBoxButton.YesNo,
+                "Существующие строки и цены не изменятся."+section.NewCatalogNotice,"Подтверждение Excel",MessageBoxButton.YesNo,
                 MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes && !_closed && !_busy &&
                 ReferenceEquals(whole,_scopedResult) && current.Current(whole.Cursor))
             { ApprovedScopedRows=new(whole,[]); DialogResult=true; }

@@ -6,7 +6,9 @@ internal sealed partial class SqlRootPositionInsertCommand
 {
     // One frozen Ctrl+C root. The displayed decimal alone cannot distinguish adjacent SQL
     // FLOATs; each scalar and logical map key must agree with the same native publication.
-    private sealed record SourceFamily(long Contract,int System,int[] Ids);
+    // Do not retain the entire opened estimate just to compare Ctrl+C witnesses after switching documents.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EstimateReader.OpeningPositions,object> ClipboardImages=new();
+    private sealed record SourceFamily(long Contract,int System,int[] Ids,object Image,int At);
     internal sealed class FirstFormulaOriginal
     {
         private readonly CopiedRow Copy;
@@ -69,7 +71,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                         (string.IsNullOrWhiteSpace(child.Formulas) || child.Formulas.Trim()=="{}" ? "" : child.Formulas)!=copy.Formulas) return null;
                 }
                 return new(row with {Children=Array.AsReadOnly(parts.ToArray())},nonce,owner,null,
-                    new(owner.ContractId,system,Enumerable.Range(start,1+parts.Count).Select(i=>pub[i].Id).ToArray()));
+                    new(owner.ContractId,system,Enumerable.Range(start,1+parts.Count).Select(i=>pub[i].Id).ToArray(),ClipboardImages.GetOrCreateValue(pub),start));
             }
             if (!numbers.TryGetValue((id,"qty"),out var qty) || !numbers.TryGetValue((id,"price"),out var sale) ||
                 !numbers.TryGetValue((id,"purchase_price"),out var purchase) || !numbers.TryGetValue((id,"work_price"),out var work))
@@ -95,33 +97,52 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static bool PastedFamilyMoneyBasis(EstimateDocument document,IReadOnlyList<CopiedRow> roots) => PastedFamilyMoneyBasis(document,roots,null);
     private static bool PastedFamilyMoneyBasis(EstimateDocument document,IReadOnlyList<CopiedRow> roots,long[]? created)
     {
-        if(roots is not [FirstFormulaCopy {Origin:{ } origin} copy]) return BatchMoneyBasis(document);
-        if(!copy.Unchanged || copy.Children is not {Count:>0} parts || origin.Ids.Length!=parts.Count+1 ||
-            created is not null && created.Length!=origin.Ids.Length) return false;
+        if(!roots.Any(r=>r is FirstFormulaCopy)) return BatchMoneyBasis(document);
+        var donors=new HashSet<long>();
+        if(!ProvenComponentFormulaFamilies(roots,donors:donors) || created is not null &&
+            (created.Length!=donors.Count || created.Any(donors.Contains))) return false;
         var maps=new Dictionary<long,string>();
-        var at=-1;
-        if(origin.Contract==document.ContractId)
+        // Index only the requested roots, in one pass over the fresh publication. Inserting a
+        // block before a donor can move its index, but cannot reorder the original families.
+        var copies=roots.Cast<FirstFormulaCopy>();
+        var pub=document.PositionsInOrder as EstimateReader.OpeningPositions;
+        Dictionary<int,int>? starts=null;
+        if(((FirstFormulaCopy)roots[0]).Origin!.Contract==document.ContractId)
         {
-            if(document.PositionsInOrder is not EstimateReader.OpeningPositions pub ||
-                pub.FirstOrDefault(r=>r.Id==origin.Ids[0]) is not { } root || root.SystemId!=origin.System ||
-                (at=pub.ExactFamilyIndex(root,parts.Count))<0) return false;
+            if(pub is null) return false;
+            starts=copies.ToDictionary(f=>f.Origin!.Ids[0],_=>-1);
+            var missing=starts.Count;
+            for(int i=0;i<pub.Count && missing>0;i++)
+                if(starts.TryGetValue(pub[i].Id,out var found) && found<0) {starts[pub[i].Id]=i; missing--;}
+            if(missing!=0) return false;
         }
-        int n=0;
-        foreach(var (input,parent) in FlattenClipboardFamilies(roots))
+        int nextCreated=0,previousEnd=0;
+        foreach(var copy in copies)
         {
-            if(at>=0)
+            var origin=copy.Origin!;
+            var at=-1;
+            if(starts is not null)
             {
-                // IDs and source scalars/maps are both required: a replaced child or edited
-                // expression evaluating to the same decimal cannot attest the original family.
-                var row=document.PositionsInOrder[at+n];
-                if(document.NativePositionOrders is not { } native || !native.TryGetValue(row.Id,out var pos) ||
-                    pos.Outside!=false || pos.StageSource.HasValue || !pos.Order.HasValue || pos.ParentId!=row.ParentPositionId ||
-                    row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(row,document.Rows[row.SortKey]) ||
-                    row.Id!=origin.Ids[n] || !MatchesDisplayRow(row,input,origin.System,parent is int p ? origin.Ids[p] : null) ||
-                    !maps.TryAdd(row.Id,input.Formulas)) return false;
+                at=starts[origin.Ids[0]];
+                if(pub is null || at<previousEnd || origin.Ids.Length>pub.Count-at || pub.ExactFamilyIndex(pub[at],origin.Ids.Length-1)!=at) return false;
+                previousEnd=at+origin.Ids.Length;
             }
-            if(created is not null && !maps.TryAdd(created[n],input.Formulas)) return false;
-            n++;
+            int n=0;
+            // Relative parent ordinals for the source, absolute ordinals for the receipt.
+            foreach(var (input,parent) in FlattenClipboardFamilies([copy]))
+            {
+                if(at>=0)
+                {
+                    var row=document.PositionsInOrder[at+n];
+                    if(document.NativePositionOrders is not { } native || !native.TryGetValue(row.Id,out var pos) ||
+                        pos.Outside!=false || pos.StageSource.HasValue || !pos.Order.HasValue || pos.ParentId!=row.ParentPositionId ||
+                        row.SortKey<0 || row.SortKey>=document.Rows.Count || !ReferenceEquals(row,document.Rows[row.SortKey]) ||
+                        row.Id!=origin.Ids[n] || !MatchesDisplayRow(row,input,origin.System,parent is int p ? origin.Ids[p] : null) ||
+                        !maps.TryAdd(row.Id,input.Formulas)) return false;
+                }
+                if(created is not null && !maps.TryAdd(created[nextCreated],input.Formulas)) return false;
+                nextCreated++; n++;
+            }
         }
         return BatchMoneyBasis(document,maps);
     }

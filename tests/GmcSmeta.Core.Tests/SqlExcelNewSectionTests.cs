@@ -275,6 +275,71 @@ public sealed class SqlExcelNewSectionTests
     }
 
     [Fact]
+    public void NewSharedCatalogUsesOneExactLabelPerMissingKeyAcrossFamiliesAndIgnoresExistingKeys()
+    {
+        var b=Sample();var rows=b.Sections[0].Positions;
+        foreach(var root in rows)root.Children.Add(new(){Name="Крепёж",Unit="уп.",SourceRow=root.SourceRow+1});
+        var first=Catalog.Key(rows[0].Name,rows[0].Unit);var child=Catalog.Key("Крепёж","уп.");
+        var planned=Assert.IsType<SqlExcelAppendCommand.CatalogInput[]>(SqlExcelAppendCommand.PlanCatalogCreations(b,[child,first]));
+        Assert.Equal(2,planned.Length);
+        Assert.Contains(new SqlExcelAppendCommand.CatalogInput(child,"Крепёж","уп."),planned);
+        Assert.Contains(new SqlExcelAppendCommand.CatalogInput(first,rows[0].Name,rows[0].Unit),planned);
+        Assert.Null(SqlExcelAppendCommand.PlanCatalogCreations(b,[])); // old envelope
+        rows[1].Children[0].Name="КРЕПЁЖ"; // same normalized key, different proposed public label
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanCatalogCreations(b,[child]));
+        Assert.Single(SqlExcelAppendCommand.PlanCatalogCreations(b,[first])!); // already-existing key isn't renamed
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanCatalogCreations(b,["unknown"]));
+    }
+
+    [Theory]
+    [InlineData("exact")]
+    [InlineData("missing")]
+    [InlineData("extra")]
+    [InlineData("duplicate-id")]
+    [InlineData("same-key")]
+    [InlineData("other-key")]
+    [InlineData("other-name")]
+    [InlineData("other-unit")]
+    public void NativeCatalogOutputMustContainEveryCreatedCanonicalLabelAndUniquePhysicalId(string condition)
+    {
+        SqlExcelAppendCommand.CatalogInput[] wanted=[new("щит|шт","Щит","шт."),new("крепёж|уп","Крепёж","уп")];
+        using var data=new System.Data.DataTable();
+        data.Columns.Add("id",typeof(long));
+        foreach(var f in new[]{"key","name","unit"})data.Columns.Add(f,typeof(string));
+        data.Rows.Add(17L,wanted[1].Key,wanted[1].Name,wanted[1].Unit);
+        if(condition!="missing")data.Rows.Add(condition=="duplicate-id"?17L:31L,
+            condition=="same-key"?wanted[1].Key:condition=="other-key"?"замена|шт":wanted[0].Key,
+            condition=="other-name"?"щит":wanted[0].Name,condition=="other-unit"?"шт":wanted[0].Unit);
+        if(condition=="extra")data.Rows.Add(41L,"лишний|м","Лишний","м");
+        using var reader=data.CreateDataReader();
+        if(condition=="exact")Assert.Equal(new long[]{17,31},SqlExcelAppendCommand.ReadCreatedCatalog(reader,wanted));
+        else Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ReadCreatedCatalog(reader,wanted));
+    }
+
+    [Fact]
+    public void UndoAndRedoReceiptRetainsNativeCatalogIdentityAndOriginalAuditWithoutChangingOldWire()
+    {
+        string Digest(long id,string label)
+        {
+            using var t=new System.Data.DataTable();
+            t.Columns.Add("id",typeof(long));
+            foreach(var name in new[]{"key","name","unit"})t.Columns.Add(name,typeof(string));
+            t.Rows.Add(id,"щит|шт",label,"шт.");using var rd=t.CreateDataReader();
+            return SqlExcelAppendCommand.DigestRows(rd,default);
+        }
+        var audit=new string('A',64);var catalog=Digest(42,"Щит");
+        var retained=SqlExcelAppendCommand.BindRetainedAudit(audit,catalog);
+        Assert.Equal(audit,SqlExcelAppendCommand.BindRetainedAudit(audit,null));
+        Assert.NotEqual(retained,SqlExcelAppendCommand.BindRetainedAudit(audit,Digest(43,"Щит")));
+        Assert.NotEqual(retained,SqlExcelAppendCommand.BindRetainedAudit(audit,Digest(42,"ЩИТ")));
+        Assert.NotEqual(retained,SqlExcelAppendCommand.BindRetainedAudit(new string('B',64),catalog));
+        var intent=Intent();var nonce=Guid.NewGuid().ToString("N");
+        var proof=new SqlExcelAppendCommand.SectionProof([71,18],1,32,new string('C',64),retained);
+        var bytes=SqlExcelAppendCommand.PackSection(intent,nonce,proof);
+        Assert.Equal(retained,SqlExcelAppendCommand.UnpackSection(bytes,new(intent),nonce,2).AuditDigest);
+    }
+
+    [Fact]
     public void CaptureOriginalAuditUsesActualOutputAndDoesNotMutateTheOrdinaryAuditCommand()
     {
         const string key="ExcelAppend|лист|3-5";

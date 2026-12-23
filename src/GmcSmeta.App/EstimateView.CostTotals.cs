@@ -375,11 +375,19 @@ public partial class EstimateView
             _scopedReadNonce is null || _serverConflict || _scopedUnresolved is not null || _saveError is not null ||
             _detached || !TotalsPanel.IsVisible || HasGridEdit(TotalsGrid) || _totalsLoading ||
             _totalsProjection.IsPending || _totalsBindingIncomplete || !parentCurrent() ||
-            CaptureTotalsPendingReadback() is not { } pending || !ReferenceEquals(OwnExpenseReadback(pending),read.Evidence) ||
             !ReferenceEquals(read.Financial.Parent,_estimate) || !ReferenceEquals(loaded.Estimate,_estimate) ||
             !ReferenceEquals(read.Financial.Cursor,loaded.ScopedCursor) || !ReferenceEquals(loaded.ScopedCursor,_scopedCursor) ||
             !read.Financial.Cursor.IsCompletedContinuationOf(_totalsFeedObserved) ||
             loaded.Revision != _serverRevision || !read.Financial.EnabledKinds.SetEquals(read.Evidence.Kinds)) return false;
+        var pending=CaptureTotalsPendingReadback();
+        if (read.InverseVisit is int visit)
+        {
+            if (visit!=_totalsFeedVisit || _totalsPendingDisplay is not null ||
+                _scopedConfirmedReadback is not {HistoryOwnerCurrent:true,TotalsInverse:{ } inverse} ||
+                !ReferenceEquals(inverse.Evidence,read.Evidence) || !ReferenceEquals(inverse.Input.Publication.Cursor,_totalsPublishedCursor))
+                return false;
+        }
+        else if (pending is null || !ReferenceEquals(OwnExpenseReadback(pending),read.Evidence)) return false;
         try
         {
             PublishScopedTotals(read.Financial,read.Financial.Cursor,loaded.Revision,pending,parentCurrent);

@@ -130,5 +130,11 @@ public sealed class MultipleFamilyPasteMoneyTests
         Assert.Contains("else if (ClipboardRows.Count>1 && !ClipboardOrdinaryBundle) return ScopedClipboardRefusal.SourceShape;",app);
         Assert.Contains("ScopedPasteDisplay(BeforeAdmission, source.SystemId, projectBatchMoney: true)",app);
         Assert.Contains("cellOutcome: outcome => result = outcome",app);
+        Assert.Contains("family.FormulaFamiliesReady",app);
+        var freeze=app.IndexOf("verified[i]=originalsAtCopy.TryGetValue(roots[i],out var sourceProof)",StringComparison.Ordinal);
+        var check=app.IndexOf("PastedFamilyMoneyBasis(snapshot,roots)",freeze,StringComparison.Ordinal);
+        var show=app.IndexOf("display.Prepare(roots, anchor.Id)",check,StringComparison.Ordinal);
+        var submit=app.IndexOf("CreateOwnedPastedClipboardFamilies(nonce,section,roots,catalog,anchorId",show,StringComparison.Ordinal);
+        Assert.True(freeze>=0 && check>freeze && show>check && submit>show);
     }
 }

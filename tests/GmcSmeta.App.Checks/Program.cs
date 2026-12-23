@@ -178,6 +178,13 @@ internal static class Program
                 rateApp.Shutdown();
                 return 0;
             }
+            if (args is ["--summary-opening-stability-check"])
+            {
+                var fitApp = CreateApplication();
+                try { SummaryOpeningStabilityChecks.Run(); }
+                finally { fitApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--ks-resource-check")
             {
                 var ksResourceApp = CreateApplication();

@@ -227,7 +227,7 @@ internal static class SqlServerExcelPositionBatch
     }
 
     internal static void Write(SqlConnection conn, SqlTransaction tx, DataTable data, int totalRows,
-        int expectedRoots, CancellationToken token)
+        int expectedRoots, CancellationToken token, string? newCatalogSeek = null)
     {
         if (!ReferenceEquals(tx.Connection, conn) || expectedRoots <= 0 ||
             expectedRoots > totalRows || data.Rows.Count > totalRows)
@@ -236,13 +236,15 @@ internal static class SqlServerExcelPositionBatch
         // the complete staging set in the original caller-owned transaction.
         FlushRows(data, rows => StageRows(conn, tx, rows), token);
         using (var catalog = new SqlCommand(
-            @"WITH source AS (
+            (newCatalogSeek is null ? "" : SqlServerDatabase.NewExcelCatalogWitnessSql) + @"
+              ;WITH source AS (
                 SELECT catalog_key,MIN(name) AS name,MIN(unit) AS unit
                 FROM #excel_rows GROUP BY catalog_key)
-              INSERT dbo.catalog_items ([key],name,unit)
+              INSERT dbo.catalog_items ([key],name,unit) " +
+              (newCatalogSeek is null ? "" : SqlServerDatabase.NewExcelCatalogOutputSql) + @"
               SELECT src.catalog_key,src.name,src.unit FROM source src
               WHERE NOT EXISTS (
-                SELECT 1 FROM dbo.catalog_items ci WITH (UPDLOCK,HOLDLOCK) WHERE ci.[key]=src.catalog_key)", conn, tx))
+                SELECT 1 FROM dbo.catalog_items ci " + (newCatalogSeek ?? "WITH (UPDLOCK,HOLDLOCK) ") + " WHERE ci.[key]=src.catalog_key)", conn, tx))
             catalog.ExecuteNonQuery();
 
         // MERGE is used ONLY for INSERT: unlike INSERT..OUTPUT it can reliably output the

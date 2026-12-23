@@ -162,6 +162,12 @@ public partial class EstimateView
             _publishedEstimateRevision.Length == 0 || _publishedEstimateRevision != _serverRevision ||
             _estimate is not { } document || _scopedCells is not { } cells || _scopedCursor is not { } cursor)
             return null;
+        if (_scopedConfirmedReadback is { HistoryOwnerCurrent:true, TotalsInverse:{ } inverse } accepted &&
+            _scopedCellBurst is null && _scopedCellReadbacks.Count==0 && _scopedStageReadbacks.Count==0 &&
+            _scopedReadNonce==inverse.Evidence.Command.FixtureNonce && inverse.Evidence.Session==_scopedSession &&
+            ReferenceEquals(accepted.Command,inverse.Command) && ReferenceEquals(accepted.Receipt,inverse.Evidence.Result.Receipt) &&
+            TotalsInverseVisitCurrent(inverse.Input))
+            return new(document,cells,[(accepted.Command.Adapter,accepted.Receipt)],Expense:inverse.Evidence);
         if (_scopedConfirmedReadback is { } single && single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
             _scopedCellReadbacks.Count == 0 && (single.Command.Adapter is SqlPurchasePriceKeyCommand ||
                 single.Command.Adapter is SqlSchema32NoteCommand { IsSingleMaterialNote: true } material &&

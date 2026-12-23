@@ -95,6 +95,10 @@ public static partial class SqlServerDatabase
         return receipt;
     }
 
+    internal const string NewExcelCatalogWitnessSql = "CREATE TABLE #copy_new_catalog (id BIGINT PRIMARY KEY, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL, "+
+                "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL);";
+    internal const string NewExcelCatalogOutputSql = "OUTPUT INSERTED.id,INSERTED.[key],INSERTED.name,INSERTED.unit INTO #copy_new_catalog ";
+
     /// <summary>
     /// Механика пакетной вставки (общая для буфера и замены): сдвиг хвоста под количество
     /// строк с комплектующими, bulk-copy во временную таблицу, каталог пакета одним
@@ -112,8 +116,7 @@ public static partial class SqlServerDatabase
             "purchase_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL, formulas NVARCHAR(MAX) NOT NULL, work_price FLOAT NULL); " +
             "CREATE TABLE #made (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL); " +
             "CREATE TABLE #made_kids (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL);" +
-            (witnessNewCatalog ? "CREATE TABLE #copy_new_catalog (id BIGINT PRIMARY KEY, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL, "+
-                "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL);" : ""), conn, tx))
+            (witnessNewCatalog ? NewExcelCatalogWitnessSql : ""), conn, tx))
             create.ExecuteNonQuery();
 
         var table = new DataTable();
@@ -160,7 +163,7 @@ public static partial class SqlServerDatabase
             "WITH source AS (SELECT [key], MIN(name) AS name, MIN(unit) AS unit " +
             "FROM #copy_rows GROUP BY [key]) " +
             "INSERT INTO dbo.catalog_items ([key],name,unit) " +
-            (witnessNewCatalog ? "OUTPUT INSERTED.id,INSERTED.[key],INSERTED.name,INSERTED.unit INTO #copy_new_catalog " : "") +
+            (witnessNewCatalog ? NewExcelCatalogOutputSql : "") +
             "SELECT src.[key],src.name,src.unit FROM source src " +
             "WHERE NOT EXISTS (SELECT 1 FROM dbo.catalog_items ci " +
             (catalogKeySeek ?? "WITH (UPDLOCK,HOLDLOCK) ") + "WHERE ci.[key]=src.[key])", conn, tx))

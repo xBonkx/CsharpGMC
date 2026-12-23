@@ -95,7 +95,7 @@ public partial class EstimateView
     private bool CanStartScopedClipboardRoot(EditableEstimateRow? anchor) =>
         ClipboardFamilyAtCopy is { } family
             ? anchor is {IsGroup:false,IsTypeHeader:false} && IsCurrentClipboardFamily(family) &&
-                (!family.HasComponentMaps || family.Rows.Count==1 && ClipboardFirstFormulas?.ContainsKey(family.Rows[0])==true) && CanStartScopedClipboardInsert(anchor,family.Rows[0],family:true)
+                (!family.HasComponentMaps || family.FormulaFamiliesReady) && CanStartScopedClipboardInsert(anchor,family.Rows[0],family:true)
             : ClipboardRows.Count is >0 and <=PastedPositions.MaxRows && (ClipboardRows.Count==1 || ClipboardOrdinaryBundle) &&
                 ClipboardRows.All(r=>r.Children is not {Count:>0}) && CanStartScopedClipboardInsert(anchor,ClipboardRows[0]);
 
@@ -243,16 +243,23 @@ public partial class EstimateView
             var (admitted,rows) = await Task.Run(() =>
             {
                 var proof=duplicateFormula;
-                if(pastedFamily is {HasComponentMaps:true} &&
-                    (roots is not [var frozen] || originalsAtCopy is null || !originalsAtCopy.TryGetValue(frozen,out proof)))
-                    throw new SqlWriteDependencyException("Для формульной вставки скопируйте одну целую исходную позицию с комплектующими.");
-                if(proof is not null)
+                if(pastedFamily is {HasComponentMaps:true})
+                {
+                    if(!pastedFamily.FormulaFamiliesReady || originalsAtCopy is null)
+                        throw new SqlWriteDependencyException("Для формульной вставки скопируйте полные подтверждённые семьи.");
+                    var verified=new CopiedRow[roots.Count];
+                    for(int i=0;i<roots.Count;i++)
+                        verified[i]=originalsAtCopy.TryGetValue(roots[i],out var sourceProof) ? sourceProof.Verify(nonce,section.Identity) :
+                            throw new SqlWriteDependencyException("Исходный состав скопированных позиций изменился.");
+                    roots=verified;
+                }
+                else if(proof is not null)
                 {
                     row=proof.Verify(nonce,section.Identity);
                     roots=[row];
-                    if(!SqlRootPositionInsertCommand.PastedFamilyMoneyBasis(snapshot,roots))
-                        throw new SqlWriteDependencyException("Не подтверждены исходная семья или суммы целевой сметы. Обновите КП и выберите позицию заново.");
                 }
+                if((proof is not null || pastedFamily is {HasComponentMaps:true}) && !SqlRootPositionInsertCommand.PastedFamilyMoneyBasis(snapshot,roots))
+                    throw new SqlWriteDependencyException("Не подтверждены исходные семьи или суммы целевой сметы. Обновите КП и выберите позиции заново.");
                 var supported = duplicateCrossRoots is not null && bundle is not null
                 ? SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(section,originals,bundle,duplicateCrossRoots,anchorId)
                 : duplicateFamilyRoots is not null && bundle is not null ? SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,bundle,duplicateFamilyRoots,anchorId)

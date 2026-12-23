@@ -36,9 +36,8 @@ internal static partial class SqlLinkedFinancialGraph
              Equals(V(SqlWriteEntity.Contract,id,"stage_rest"),true) && !acts.Any(a=>Equals(V(SqlWriteEntity.Act,a,"contract_id"),id)))).ToArray();
         if (stages.Length==0) return [];
         var ids=stages.Prepend(full).ToArray();
-        var systems=Rows(SqlWriteEntity.System,"contract_id");
+        var systems=Rows(SqlWriteEntity.System,"contract_id").ToLookup(s=>V(SqlWriteEntity.System,s,"contract_id"));
         var positions=Rows(SqlWriteEntity.Position,"system_id");
-        var tags=Rows(SqlWriteEntity.Tag,"key");
         // Adapter for the existing streaming material calculator. Preserve the
         // native text/float values and ordering; never recalculate its rules.
         using var tagTable=new DataTable();
@@ -66,12 +65,14 @@ internal static partial class SqlLinkedFinancialGraph
         using var materialTable=new DataTable();
         materialTable.Columns.Add("owner",typeof(long)); materialTable.Columns.Add("position",typeof(long));
         materialTable.Columns.Add("system",typeof(long)); materialTable.Columns.Add("qty",typeof(double)); materialTable.Columns.Add("price",typeof(double));
+        // Preserve the material reader's exact (owner, position-id) order. The
+        // groups retain the original ascending ids, without rescanning all owners' rows.
+        var byOwner=positions.Select(p=>(Id:p,System:Convert.ToInt64(V(SqlWriteEntity.Position,p,"system_id"))))
+            .ToLookup(p=>V(SqlWriteEntity.System,p.System,"contract_id"));
         foreach(var id in ids.Order())
-            foreach(var p in positions)
+            foreach(var (p,sy) in byOwner[id])
             {
-                var sy=Convert.ToInt64(V(SqlWriteEntity.Position,p,"system_id"));
-                if(!Equals(V(SqlWriteEntity.System,sy,"contract_id"),id) || V(SqlWriteEntity.Position,p,"parent_id") is not null ||
-                    !IsFalse(SqlWriteEntity.Position,p,"out_of_kp")) continue;
+                if(V(SqlWriteEntity.Position,p,"parent_id") is not null || !IsFalse(SqlWriteEntity.Position,p,"out_of_kp")) continue;
                 materialTable.Rows.Add(id,p,sy,V(SqlWriteEntity.Position,p,"qty")??DBNull.Value,V(SqlWriteEntity.Position,p,"price")??DBNull.Value);
             }
         using var reader=new DataTableReader([tagTable,materialTable]);
@@ -79,7 +80,7 @@ internal static partial class SqlLinkedFinancialGraph
         decimal Amount(string field)=>V(SqlWriteEntity.Contract,full,field) is double d?Money.FromDouble(d):0m;
         var mode=V(SqlWriteEntity.Contract,full,"smr_mode") as string;
         decimal NativeDecimal(object? value)=>value is null?0m:decimal.Parse(((double)value).ToString("R",CultureInfo.InvariantCulture),NumberStyles.Float,CultureInfo.InvariantCulture);
-        var sources=systems.Where(s=>Equals(V(SqlWriteEntity.System,s,"contract_id"),full))
+        var sources=systems[full]
             .Select(s=>new StageSystemMoneyPolicy.Source(s,NativeDecimal(V(SqlWriteEntity.System,s,"smr_amount")))).ToArray();
         var rows=positions.Where(p=>V(SqlWriteEntity.Position,p,"parent_id") is null && IsFalse(SqlWriteEntity.Position,p,"out_of_kp"))
             .Select(p=>
@@ -91,12 +92,15 @@ internal static partial class SqlLinkedFinancialGraph
                 var rules=tag is long key?V(SqlWriteEntity.Tag,key,"rules") as string:null;
                 return new StageSystemMoneyPolicy.Row(sy,NativeDecimal(V(SqlWriteEntity.Position,p,"qty")),NativeDecimal(V(SqlWriteEntity.Position,p,"price")),KsFinancialPolicy.HasRule(rules,"round_rows"));
             }).ToArray();
+        // Unlike the document totals above, native system SMR uses its own decimal
+        // conversion and row rounding. Only this exact system policy's result is shared.
+        var systemMaterials=mode=="systems" ? StageSystemMoneyPolicy.MaterialsBySystem(rows) : null;
         return stages.Select(stage=>
         {
             var share=StageMoneyAllocation.Share(material[full].Amount,material[stage].Amount);
-            var stageSystems=systems.Where(s=>Equals(V(SqlWriteEntity.System,s,"contract_id"),stage)).ToArray();
-            var amounts=mode=="systems"?StageSystemMoneyPolicy.Calculate(sources,stageSystems.Select(s=>
-                new StageSystemMoneyPolicy.Destination(s,V(SqlWriteEntity.System,s,"stage_sys_src") as long?)).ToArray(),rows):null;
+            var stageSystems=systems[stage];
+            var amounts=systemMaterials is not null?StageSystemMoneyPolicy.CalculateFromMaterials(sources,stageSystems.Select(s=>
+                new StageSystemMoneyPolicy.Destination(s,V(SqlWriteEntity.System,s,"stage_sys_src") as long?)).ToArray(),systemMaterials):null;
             var header=new SqlServerStages.StageMoneyRefreshHeader(obj,W(SqlWriteEntity.Contract,stage,"smr_mode"),W(SqlWriteEntity.Contract,stage,"smr_percent"),
                 W(SqlWriteEntity.Contract,stage,"smr_amount"),W(SqlWriteEntity.Contract,stage,"locked"),W(SqlWriteEntity.Contract,stage,"stage_rest"),
                 W(SqlWriteEntity.Contract,full,"smr_mode"),W(SqlWriteEntity.Contract,full,"smr_amount"),W(SqlWriteEntity.Contract,full,"transport_amount"),W(SqlWriteEntity.Contract,full,"pnr_amount"));
