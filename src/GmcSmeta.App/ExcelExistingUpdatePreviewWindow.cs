@@ -138,7 +138,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         header.Children.Add(_summary);
         _summary.Text = scopedComparison is null
             ? "Выбери документ и блок Excel, затем нажми «Сравнить». Никаких изменений до подтверждения."
-            : "Выберите блок Excel и нажмите «Сравнить». Можно подтвердить выбранные объёмы или один новый раздел целиком.";
+            : "Выберите блок Excel и нажмите «Сравнить». Можно подтвердить выбранные объёмы или добавить все новые разделы выбранного блока целиком.";
 
         var footer = new WrapPanel { Margin = LayoutSpacing.Get("LayoutFormFooterGap"), HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(footer, Dock.Bottom);
@@ -286,7 +286,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                     _scopedResult = comparison;
                     _grid.ItemsSource = comparison.Differences;
                     _summary.Text = comparison.Summary + ". КП не изменено. " +
-                        (comparison.NewSection is not null ? "Можно добавить целиком выбранный раздел. Удаление доступно через собственную отмену." : comparison.ApplyEvidence is null ? comparison.ApplyUnavailableReason :
+                        (comparison.NewSection is not null ? "Все новые разделы выбранного блока добавляются и отменяются одной операцией." : comparison.ApplyEvidence is null ? comparison.ApplyUnavailableReason :
                             "Отметьте строки для изменения объёма. Цены, поставщики и текст сметы не меняются.");
                     if (_hasMissingFormulaCache)
                         _summary.Text += " Запись недоступна: в файле формулы без сохранённых результатов.";
@@ -388,7 +388,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         {
             _grid.IsReadOnly=true;
             _grid.Columns[1].Visibility=Visibility.Collapsed;
-            _confirm.Content=$"Добавить раздел «{section.SectionName}»";
+            _confirm.Content=$"Добавить {section.SectionDescription}";
             _confirm.ToolTip=reason;
             _confirm.IsEnabled=available;
             return;
@@ -407,7 +407,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             _scopedResult is { NewSection: { } section } whole && _scopedComparison is { } current &&
             current.Current(whole.Cursor))
         {
-            if (MessageBox.Show(this,$"Добавить новый раздел «{section.SectionName}» и все {section.SectionRows} позиций? " +
+            if (MessageBox.Show(this,$"Добавить {section.SectionDescription} со всеми позициями ({section.SectionRows})? " +
                 "Существующие строки и цены не изменятся.","Подтверждение Excel",MessageBoxButton.YesNo,
                 MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes && !_closed && !_busy &&
                 ReferenceEquals(whole,_scopedResult) && current.Current(whole.Cursor))

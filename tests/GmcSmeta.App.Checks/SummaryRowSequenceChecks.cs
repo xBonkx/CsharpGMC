@@ -211,7 +211,7 @@ internal static class SummaryRowSequenceChecks
         var original = Build(Input(data));
         var large = Input(data with { Rows = Enumerable.Range(1, 2500)
             .Select(i => Make(i, i <= 3 ? 1 : 2, $"Позиция {i}", i, i + 1)).ToArray() });
-        var prefixes = new List<EstimateView.SummaryFirstPaintRow[]>();
+        var prefixes = new List<Row[]>();
         foreach (var (count, viewport) in new[] { (2500, 28), (30, 14), (512, 46), (14, 14), (13, 14) })
         {
             var boundary = Input(data with { Rows = large.Data.Rows.Take(count).ToArray() });
@@ -220,9 +220,9 @@ internal static class SummaryRowSequenceChecks
             Equal(projected, Build(boundary));
             Require(prefixes.Count == (count > viewport ? 1 : 0), $"Unexpected first-paint eligibility at {count} rows for a {viewport}-row viewport.");
             if (prefixes.Count == 1)
-                Require(prefixes[0].Length == viewport && prefixes[0].SequenceEqual(projected.Rows.Take(viewport).Select(r =>
-                    new EstimateView.SummaryFirstPaintRow(r.Name, r.QtyText, r.Unit, r.IsSystemHeader))),
-                    "The first viewport must still match the exact first rows of the complete projection.");
+                Require(prefixes[0].Length == viewport && prefixes[0].Select((row, i) =>
+                    ReferenceEquals(row, projected.Rows[i])).All(same => same),
+                    "The first viewport must contain the exact (priced) published row objects.");
         }
         prefixes.Clear();
         _ = EstimateView.BuildSummaryProjection(large with { Sort = "name" }, default, prefixes.Add, 28);
@@ -237,9 +237,7 @@ internal static class SummaryRowSequenceChecks
             }
             catch (OperationCanceledException) when (afterFirstRows.IsCancellationRequested) { }
         }
-        // A passive opening of a >10,000-row section must not wait for search/missing
-        // indices or full financial formatting. Compare names/quantities/headers across
-        // an empty section, the end of one group and the first rows of a large group.
+        // A large native section supplies the same priced header/rows before the search index.
         var rawOpening = Enumerable.Range(1, 10043).Select(i => Make(i, i <= 3 ? 1 : 2,
             $"Позиция {i}", i, i + 1) with { Qty = i / 3m }).ToList();
         var cold = data with { Rows = rawOpening, Systems = [(8, "Пустой", false), .. data.Systems],
@@ -249,25 +247,29 @@ internal static class SummaryRowSequenceChecks
         var fullCold = Build(Input(cold) with { Labels = coldLabels });
         var visible = 16;
         var budget = EstimateRowViewIndex.OpeningViewportRowBudget(visible * 27 + 38, chrome: 38);
-        var coldPrefix = EstimateView.OwnedSummaryFirstRows(cold, coldLabels, budget, default);
-        Require(coldPrefix is not null && coldPrefix.Length == visible + 4 &&
-            coldPrefix.SequenceEqual(fullCold.Rows.Take(budget).Select(r =>
-                new EstimateView.SummaryFirstPaintRow(r.Name, r.QtyText, r.Unit, r.IsSystemHeader))),
-            "Owned Snapshot prefix must match full section/position presentation, including its margin.");
-        Require(fullCold.Rows.Where(r => r.IsSystemHeader).SelectMany(r => r.MemberIds)
-            .SequenceEqual(rawOpening.Select(r => r.Id)), "Opening changed group ownership or order.");
-        Require(EstimateView.OwnedSummaryFirstRows(cold with { }, coldLabels, budget, default) is null,
-            "An equal replacement must not inherit another snapshot's passive viewport.");
+        var coldInput = Input(cold) with { Labels = coldLabels, SearchIndex = null };
+        prefixes.Clear();
+        var opened = EstimateView.BuildSummaryProjection(coldInput, default, prefixes.Add, budget);
+        Equal(opened, fullCold);
+        var coldPrefix = prefixes.Single();
+        Require(coldPrefix.Length == visible + 4 &&
+            coldPrefix.Select((row, i) => ReferenceEquals(row, opened.Rows[i]) &&
+                row.TotalSellText == fullCold.Rows[i].TotalSellText && row.MCostText == fullCold.Rows[i].MCostText &&
+                row.MemberIds.SequenceEqual(fullCold.Rows[i].MemberIds)).All(same => same),
+            "Native first frame changed priced headers, positions, membership or identity.");
+        Require(((SqlServerCostSummary.OpeningRows)cold.Rows).IsOwner(cold) &&
+            !((SqlServerCostSummary.OpeningRows)cold.Rows).IsOwner(cold with { }),
+            "An equal replacement must not inherit another snapshot's native ranges.");
         using (var stopBeforeIndices = new System.Threading.CancellationTokenSource())
         {
             try
             {
-                EstimateView.RefreshSummaryIndices(cold, null, stopBeforeIndices.Token, openingLabels =>
-                {
-                    Require(coldPrefix!.SequenceEqual(EstimateView.OwnedSummaryFirstRows(cold, openingLabels,
-                        budget, stopBeforeIndices.Token)!), "Prefix is not available before the full search index.");
-                    stopBeforeIndices.Cancel();
-                });
+                EstimateView.RefreshSummaryIndices(cold, null, stopBeforeIndices.Token, _ =>
+                    EstimateView.BuildSummaryProjection(coldInput, stopBeforeIndices.Token, rows =>
+                    {
+                        Require(rows[0].TotalSellText == fullCold.Rows[0].TotalSellText, "Unpriced first group.");
+                        stopBeforeIndices.Cancel();
+                    }, budget));
                 throw new Exception("Abandoned first paint must not complete the full projection.");
             }
             catch (OperationCanceledException) when (stopBeforeIndices.IsCancellationRequested) { }

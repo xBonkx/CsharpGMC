@@ -19,7 +19,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     private static bool MatchesFirstCopy(EstimateRow row,int system,CopiedRow input,long? parent) =>
         (input is FirstFormulaCopy f ? parent is null && f.Unchanged : input is FirstChildFormulaCopy ?
             parent.HasValue : input.GetType()==typeof(CopiedRow) && PlainDisplayRoot(input)) &&
-        // FlattenClipboardFamilies gives a component zero sale and no purchase/SMR; its name never contributes root money.
+        // Components have zero sale and no SMR; a proved purchase plan is not a root sale.
         (parent.HasValue || !EstimateStatistics.IsWorkName(input.Name)) && MatchesDisplayRow(row,input,system,parent);
 
     private static bool FirstDisplayBasis(EstimateDocument d,IReadOnlyDictionary<long,string>? ownFormulas=null) =>
@@ -68,7 +68,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             // the native reader values which were just proved against the offers.
             return result is not null && result.PositionsInOrder.Count==drafts.Count &&
                 !result.PositionsInOrder.Where((r,n)=>r.Qty!=drafts[n].Qty || r.Price!=drafts[n].Price ||
-                    r.WorkPrice!=drafts[n].WorkPrice).Any() ? result : null;
+                    r.PurchasePrice!=drafts[n].PurchasePrice || r.WorkPrice!=drafts[n].WorkPrice).Any() ? result : null;
         }
         catch (OverflowException) { return null; }
     }

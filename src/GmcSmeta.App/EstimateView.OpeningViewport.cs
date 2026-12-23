@@ -11,12 +11,14 @@ public partial class EstimateView
     // One UI-owned collection for the whole visit. A checked persistent opening may
     // supply the first exact row objects before its worker finishes the rest.
     internal async Task<bool> BindOpeningRows<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,
-        Func<Task<IReadOnlyList<T>>>? completed = null, Func<bool>? retained = null) where T : class
+        Func<Task<IReadOnlyList<T>>>? completed = null, Func<bool>? retained = null,
+        Func<IEnumerable<T>, ObservableCollection<T>>? collection = null) where T : class
     {
         if (!current() || grid.ItemsSource is not null) return false;
         int count = completed is not null ? rows.Count : Math.Max(1, EstimateRowViewIndex.OpeningViewportRowBudget(
             grid.ActualHeight > 0 ? grid.ActualHeight : DocumentBodyRow.ActualHeight, 64));
-        var visible = new ObservableCollection<T>(rows.Take(count));
+        var slice = rows.Take(count);
+        var visible = collection?.Invoke(slice) ?? new ObservableCollection<T>(slice);
         void BlockEdit(object? sender, DataGridBeginningEditEventArgs e) => e.Cancel = true;
         grid.BeginningEdit += BlockEdit;
         undo.Push(() =>

@@ -69,11 +69,14 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     internal static SqlMaterialSupplierCreateCommand CreateSummaryBatch(string nonce,
         (SqlMaterialSupplierAbsence Original, long? CatalogId)[] selection, SqlSupplierChoice? choice,
-        string proposedName, Guid operation, Guid session, bool exactFirstName = false, (string Name, string Unit)? sameGroup = null)
+        string proposedName, Guid operation, Guid session, bool exactFirstName = false, (string Name, string Unit)? sameGroup = null,
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
     {
         proposedName = RequireName(proposedName);
         if (!FitsSummaryCreation(selection.Length) ||
-            sameGroup is not null && (choice is null || exactFirstName || selection.Length > SqlProcurementFieldCommand.MaxPositions) ||
+            sameGroup is not null && sameGroups is not null ||
+            (sameGroup is not null || sameGroups is not null) &&
+                (choice is null || exactFirstName || selection.Length > SqlProcurementFieldCommand.MaxPositions) ||
             selection.Length > SqlProcurementFieldCommand.MaxPositions && choice is null && !exactFirstName ||
             selection.Any(row => row.CatalogId is <= 0) ||
             selection.Select(row => row.Original.PositionId).Distinct().Count() != selection.Length ||
@@ -81,7 +84,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Изменился исходный снимок закупок Сводной.");
         return CreateBatchCore(nonce, selection.Select(row => row.Original).ToArray(), choice,
             choice is null ? proposedName : null, operation, session, proposedName,
-            selection.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), groupKey: sameGroup, exactFirstName: exactFirstName);
+            selection.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), groupKey: sameGroup, exactFirstName: exactFirstName, sameGroups:sameGroups);
     }
 
     // A folded Summary row is a selector rather than an arbitrary list of IDs.
@@ -108,7 +111,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     private static SqlMaterialSupplierCreateCommand CreateBatchCore(string nonce, SqlMaterialSupplierAbsence[] selection,
         SqlSupplierChoice? choice, string? name, Guid operation, Guid session, string? summaryName = null,
-        IReadOnlyDictionary<long, long?>? summaryCatalogs = null, (string Name, string Unit)? groupKey = null, bool exactFirstName = false)
+        IReadOnlyDictionary<long, long?>? summaryCatalogs = null, (string Name, string Unit)? groupKey = null, bool exactFirstName = false,
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
     {
         if (selection.Length < 2 || !FitsCreationScope(0, selection.Length))
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
@@ -120,7 +124,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked))
             throw new SqlWriteDependencyException("Не подтверждён общий владелец, снимок или поставщик.");
         foreach (var target in targets) RequireOriginal(nonce, target);
-        var group = groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierRoots(targets, displayedGroup) : null;
+        var group = sameGroups is not null ? SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(targets, sameGroups) :
+            groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierRoots(targets, displayedGroup) : null;
         return new(nonce, first, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name), name,
             operation, session, null, false, creation: targets, summaryLeaves: summaryName is not null,
             summaryFirstName: summaryName, summaryCatalogId: summaryCatalogs?.GetValueOrDefault(first.PositionId),

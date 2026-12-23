@@ -3,77 +3,72 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedSummaryFirstPaintSourceTests
 {
     [Fact]
-    public void ColdReadOverlapsOneDisplayProjectionWithWriteWitnessesAndOnlyBindsAfterBothComplete()
+    public void NativeReadAndOneCanonicalFormatterGateTheReadOnlyGridAndItsFinancialPublication()
     {
         var source = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
-        var load = source.Split("private async Task LoadCostSummaryAsync(")[1]
-            .Split("private void SummaryFillSystemFilter()")[0];
-        Assert.Contains("void PostFirstRows(", load);
-        var posted = load.Split("void PostFirstRows(")[1].Split("var snapshot = await Task.Run")[0];
-        Assert.Contains("DispatcherPriority.Background", posted);
-        Assert.Contains("!ReadCurrent() || !ScopedReadCurrent(cursor)", posted);
-        Assert.Contains("!SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", posted);
-        Assert.Contains("SummaryGrid.ItemsSource is not null || _costSummaryData is not null", posted);
-        Assert.DoesNotContain("PublishSummaryEvidence", posted);
-        Assert.DoesNotContain("_summaryRevision =", posted);
-        var worker = load.Split("var snapshot = await Task.Run")[1].Split("if (!ReadCurrent()) return;")[0];
-        Assert.Single(worker.Split("RunOwnedSchema32OnWorker").Skip(1));
-        Assert.Contains("rows => PostFirstRows(checkpoint.Cursor, rows, previewToken)", worker);
-        Assert.Contains("if (data.Rows.Count <= firstPaintRows || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;", worker);
-        Assert.Contains("previewCancel?.Cancel();", worker);
-        Assert.Contains("await early.ConfigureAwait(false)", worker);
-        Assert.Contains("previewToken.IsCancellationRequested", posted);
-        var shared = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
-        var borrow = shared.IndexOf("retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint)", StringComparison.Ordinal);
-        var data = shared.IndexOf("var summary = source?.Data ?? SqlServerCostSummary.Summary(", StringComparison.Ordinal);
-        Assert.True(borrow >= 0 && data > borrow);
-        var owner = shared.IndexOf("document.Id != contract", data, StringComparison.Ordinal);
-        var ready = shared.IndexOf("displayReady?.Invoke(summary);", owner, StringComparison.Ordinal);
-        var proof = shared.IndexOf("ReadScopedSummaryNumbers(conn, tx", ready, StringComparison.Ordinal);
-        Assert.True(data >= 0 && data < owner && owner < ready && ready < proof);
-        Assert.Contains("canPreview ? StartProjection : null", worker);
-        Assert.Contains("PublishLoadedSummary(snapshot.Data", load);
-        Assert.Contains("bool ReadCurrent() => CostReadCurrent(request, version, _summaryLoadVersion, contract, connection)", load);
+        var load = source.Split("private async Task LoadCostSummaryAsync")[1].Split("private void SummaryFillSystemFilter")[0];
+        Assert.Single(load.Split("RunOwnedSchema32OnWorker").Skip(1));
+        Assert.Contains("checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)", load);
+        Assert.Contains("previewCancel?.Cancel();", load);
+        Assert.Contains("if (!ReadCurrent()) return;", load);
+        Assert.Contains("if (!ScopedReadCurrent(snapshot.Cursor)) return;", load);
+        Assert.Contains("ReferenceEquals(snapshot.Data, opening.Data)", load);
+        Assert.Contains("ReferenceEquals(snapshot.Cursor, opening.Cursor)", load);
+        Assert.Contains("ReferenceEquals(snapshot.Prepared!.Result.Rows, opening.Rows)", load);
+        Assert.Contains("ReferenceEquals(snapshot.Cursor, _scopedSummaryCursor)", load);
+        var bind = load.IndexOf("BindOpeningRows(grid, prefix, Live, lease.Undo, Full", StringComparison.Ordinal);
+        var confirmed = load.IndexOf("var snapshot = await read;", bind, StringComparison.Ordinal);
+        var publish = load.IndexOf("PublishLoadedSummary(snapshot.Data", confirmed, StringComparison.Ordinal);
+        Assert.True(bind >= 0 && confirmed > bind && publish > confirmed);
+        Assert.Contains("ClearSummaryOpening();", load[publish..]);
+        var show = load[load.IndexOf("SummaryOpening? opening = null;", StringComparison.Ordinal)..confirmed];
+        Assert.Contains("ReadCurrent() && ScopedReadCurrent(offered.Cursor)", show);
+        Assert.Contains("ReferenceEquals(grid, SummaryGrid) && _costSummaryData is null", show);
+        Assert.DoesNotContain("PublishSummaryEvidence", show);
+        Assert.DoesNotContain("_summaryRevision =", show);
+        Assert.Contains("canPreview ? StartProjection : null", load);
+        Assert.Contains("await early.ConfigureAwait(false)", load);
         Assert.Contains("request.IsCurrent && version == currentVersion", AppResourceSource.ReadSource("EstimateView.CostTabQueue.cs"));
-        var cleanup = load[load.IndexOf("finally", StringComparison.Ordinal)..];
-        var dispose = cleanup.IndexOf("request.Dispose();", StringComparison.Ordinal);
-        Assert.True(dispose >= 0 && cleanup.IndexOf("previewView?.ClearFirstPaint();", StringComparison.Ordinal) > dispose);
         var cancel = source.Split("private void CancelSummaryRead()")[1].Split("private void InvalidateCostSummary()")[0];
         Assert.Contains("_summaryLoadRequest.Cancel();", cancel);
-        Assert.Contains("SummaryView?.ClearFirstPaint();", cancel);
+        Assert.Contains("ClearSummaryOpening();", cancel);
+        var read = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
+        var borrow = read.IndexOf("retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint)", StringComparison.Ordinal);
+        var data = read.IndexOf("var summary = source?.Data ?? SqlServerCostSummary.Summary(", StringComparison.Ordinal);
+        var owner = read.IndexOf("document.Id != contract", data, StringComparison.Ordinal);
+        var ready = read.IndexOf("displayReady?.Invoke(summary);", owner, StringComparison.Ordinal);
+        var proof = read.IndexOf("ReadScopedSummaryNumbers(conn, tx", ready, StringComparison.Ordinal);
+        Assert.True(borrow >= 0 && data > borrow && owner > data && ready > owner && proof > ready);
     }
 
     [Fact]
-    public void OnlyThePlainOrderedProjectionPostsBoundedDisplayRowsBeforeBuildingTheRest()
+    public void ExactRangeUsesCanonicalPricedHeadersAndTheSameLiveRowsBeforeIndexing()
     {
-        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
-        Assert.Contains("List<SummaryFirstPaintRow>? prefix", source);
-        var pending = source.Split("List<SummaryFirstPaintRow>? prefix")[1].Split("if (input.Mode == \"same\")")[0];
-        Assert.Contains("input.Mode == \"kp\" && input.Sort == \"kp\"", pending);
-        Assert.Contains("input.CollapsedSystems.Count == 0", pending);
-        Assert.Contains("string.IsNullOrWhiteSpace(input.Search)", pending);
-        Assert.Contains("prefix = null; // publish once", pending);
-        Assert.Contains("CollectFirstRow(template);", source.Split("for (var i = 0; i < records.Count; i++)")[1]
-            .Split("group = new SummaryKpGroupProjection")[0]);
+        var build = AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
+        Assert.Contains("owned.IsOwner(data)", build);
+        Assert.Contains("BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows)", build);
+        Assert.Contains("opening ?? BuildSummaryProjection", build);
+        Assert.Contains("var bySystem = ranges is null ? rows.ToLookup", build);
+        Assert.Contains("AddRow(SummaryRowFromGroup(", build);
+        Assert.Contains("var groupAmounts = AccumulateSummaryGroup(records);", build);
+        Assert.Contains("built.Add(live);", build);
+        Assert.Contains("CollectFirstRow(live);", build);
+        Assert.Contains("if (cacheTemplates) kpGroups", build);
+        Assert.DoesNotContain("SummaryFirstPaintRow", build);
+    }
+
+    [Fact]
+    public void RealViewportUsesMeasuredHeightAndNeverResetsTheConfirmedCollection()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("OpeningViewportRowBudget(viewport.ActualHeight, 0, grid.RowHeight)", source);
+        Assert.Contains("SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", source);
+        Assert.Contains("if (prefix.Count > budget) prefix = prefix.Take(budget)", source);
+        Assert.Contains("ReferenceEquals(opening.Rows, built) && ReferenceEquals(expectedSource, opening.Source)", source);
+        Assert.Contains("new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows)", source);
         var panel = AppResourceSource.ReadSource("EstimateSummaryPanel.xaml");
-        var overlay = panel.Split("x:Name=\"SummaryFirstPaintOverlay\"")[1].Split("</Border>")[0];
-        Assert.Contains("IsHitTestVisible=\"False\"", overlay);
-        Assert.Contains("Загружаются остальные строки…", overlay);
-        Assert.DoesNotContain("<DataGrid", overlay);
-        Assert.Contains("ElementName=SummaryFirstPaintOverlay", panel);
+        Assert.Contains("x:Name=\"SummaryGrid\"", panel);
+        Assert.DoesNotContain("SummaryFirstPaintOverlay", panel);
+        Assert.DoesNotContain("SummaryFirstPaintItems", panel);
     }
-
-    [Fact]
-    public void ColdViewportLengthIsIndependentOfTheInteractiveSearchThreshold()
-    {
-        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
-        var eligibility = source.Split("List<SummaryFirstPaintRow>? prefix")[1].Split("void CollectFirstRow(")[0];
-        Assert.Contains("data.Rows.Count > firstPaintRows", eligibility);
-        Assert.DoesNotContain("512", eligibility);
-        Assert.DoesNotContain("BackgroundSearchRowThreshold", eligibility);
-        var view = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
-        Assert.Contains("OpeningViewportRowBudget(SummaryGrid.ActualHeight", view);
-        Assert.Contains("data.Rows.Count >= BackgroundSearchRowThreshold", view);
-    }
-
 }

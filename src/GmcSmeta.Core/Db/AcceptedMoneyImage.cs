@@ -8,6 +8,24 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     IReadOnlyList<(EstimateRow Before, EstimateRow After)> Sections, SqlWriteChange[] Changes)
 {
     private decimal?[]? ArticleValues { get; init; }
+    private Dictionary<long,(string Name,int? Parent)>? SmrSections { get; init; }
+
+    private bool MatchesSections<T>(IReadOnlyList<T> rows, Func<T,(long Id,string Name,bool IsSub,long? Parent)> identity,
+        CancellationToken token)
+    {
+        if (SmrSections is not { } expected) return true;
+        if (rows.Count!=expected.Count) return false;
+        var seen=new HashSet<long>();
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            var (id,name,sub,parent)=identity(row);
+            if (!expected.TryGetValue(id,out var section) || !seen.Add(id) || section.Name!=name ||
+                sub!=section.Parent.HasValue || parent!=section.Parent) return false;
+        }
+        return true;
+    }
+
     internal bool HasArticles => ArticleValues is not null;
 
     // Fold the FIFO in native order. Repeated articles must consume the exact prior desired value.
@@ -53,41 +71,57 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         }) : next;
     }
 
-    // A fixed-SMR discount is one graph write: material prices AND the contract article.
-    // Only its own ready native projection can split the display. The generic FIFO reducer
-    // remains position-only, and never accepts arbitrary contract changes or recalculates the total.
-    internal static AcceptedMoneyImage? FromFixedDiscount(EstimateDocument basis,
+    // Split only the exact prepared discount. Position price/work_price changes use the
+    // ordinary reducer; contract/section SMR has already been calculated by its graph.
+    internal static AcceptedMoneyImage? FromSmrDiscount(EstimateDocument basis,
         SqlFinancialGraphCommand command, SqlFinancialGraphCommand.DiscountPriceDisplay display, CancellationToken token)
     {
+        var mode=command.PriceDiscountSmrMode;
+        const int limit=SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers;
         if (!ReferenceEquals(command,display.Command) || !ReferenceEquals(basis,display.Source) ||
-            command.PriceDiscountSmrMode != "sum" || basis is not { SmrMode:"sum",RoundRows:true } ||
-            display.WorkPrices.Count != 0 || display.Prices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
+            mode is not ("sum" or "pos" or "systems") || mode!=basis.SmrMode || basis.RoundRows!=true ||
+            display.Prices.Count is 0 or > limit || display.WorkPrices.Count > limit ||
+            (mode=="pos" ? display.WorkPrices.Count==0 || display.WorkPrices.Keys.Any(id=>!display.Prices.ContainsKey(id)) : display.WorkPrices.Count!=0) ||
+            (mode=="systems" ? display.Sections is not { Count:>0 and <=limit } : display.Sections is not null) ||
             command.Original.Identity.ContractId != basis.ContractId) return null;
-        var priceChanges = new List<SqlWriteChange>(display.Prices.Count);
-        var header = new SqlWriteTarget(SqlWriteEntity.Contract,basis.ContractId,"smr_amount");
-        bool sawHeader=false;
+        var positions=new List<SqlWriteChange>(display.Prices.Count+display.WorkPrices.Count);
+        var header=new SqlWriteTarget(SqlWriteEntity.Contract,basis.ContractId,"smr_amount");
+        bool sawHeader=false, sawSystem=false;
         foreach (var c in command.Intent.Changes)
         {
             token.ThrowIfCancellationRequested();
             if (c.Expected.Equals(c.Desired)) continue;
+            if (!Decode(c.Expected,out var old) || !Decode(c.Desired,out var next) ||
+                !command.Original.Graph.Cells.TryGetValue(c.Target,out var before) || !c.Expected.Equals(before) ||
+                !command.ExpectedGraph.Cells.TryGetValue(c.Target,out var after) || !c.Desired.Equals(after)) return null;
             if (c.Target == header)
             {
-                if (sawHeader || c.Expected.Value is not double || c.Desired.Value is not double ||
-                    !Decode(c.Expected,out var old) || old != basis.Totals.Smr ||
-                    !Decode(c.Desired,out var next) || next != display.Money.Totals.Smr) return null;
+                if (sawHeader || mode=="systems" || old is null || next is null ||
+                    mode=="sum" && (old!=basis.Totals.Smr || next!=display.Money.Totals.Smr)) return null;
+                // pos also writes this hidden scalar; its value is NOT the displayed work total.
                 sawHeader=true;
             }
-            else if (c.Target is { Entity:SqlWriteEntity.Position,Field:"price",Id:>0 and <=int.MaxValue } &&
-                display.Prices.TryGetValue((int)c.Target.Id,out var planned) && Decode(c.Desired,out var price) && price==planned)
-                priceChanges.Add(c);
+            else if (mode=="systems" && c.Target is { Entity:SqlWriteEntity.System, Field:"smr_amount", Id:>0 and <=int.MaxValue } &&
+                display.Sections!.TryGetValue((int)c.Target.Id,out var section) && old.HasValue && next==section.Amount)
+                sawSystem=true;
+            else if (c.Target is { Entity:SqlWriteEntity.Position, Id:>0 and <=int.MaxValue } pos && (pos.Field=="price" ||
+                mode=="pos" && pos.Field=="work_price") && (pos.Field=="price" ? display.Prices : display.WorkPrices)
+                .TryGetValue((int)pos.Id,out var planned) && next==planned)
+            {
+                positions.Add(c);
+            }
             else return null;
         }
-        return sawHeader && priceChanges.Count==display.Prices.Count
-            ? Create(basis,display.Money,[priceChanges],token) : null;
+        return positions.Count==display.Prices.Count+display.WorkPrices.Count &&
+            (mode!="sum" || sawHeader) && (mode!="systems" || sawSystem)
+            ? Create(basis,display.Money,[positions],token,display.Sections) : null;
     }
 
     internal static AcceptedMoneyImage? Create(EstimateDocument basis, EstimateDocument image,
-        IReadOnlyList<SqlWriteChange>[] operations, CancellationToken token)
+        IReadOnlyList<SqlWriteChange>[] operations, CancellationToken token) => Create(basis,image,operations,token,null);
+
+    private static AcceptedMoneyImage? Create(EstimateDocument basis, EstimateDocument image,
+        IReadOnlyList<SqlWriteChange>[] operations, CancellationToken token, IReadOnlyDictionary<int,(decimal Amount,string Note)>? sections)
     {
         if (basis.Locked || basis.MoneyFromStages || basis.ContractId != image.ContractId ||
             basis.Rows.Count != image.Rows.Count || operations.Length == 0) return null;
@@ -113,14 +147,19 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         var ids = byTarget.Keys.Select(k => k.Id).ToHashSet();
         var rows = new Dictionary<long, (EstimateRow, EstimateRow)>();
         var headers = new List<(EstimateRow, EstimateRow)>();
+        var tree = sections is null ? null : new Dictionary<long,(string,int?)>();
         for (int i = 0; i < basis.Rows.Count; i++)
         {
             token.ThrowIfCancellationRequested();
             var old = basis.Rows[i]; var next = image.Rows[i];
             if (old.IsSystem)
             {
+                if (tree is not null && !tree.TryAdd(old.SystemId,(old.Name,old.ParentSystemId))) return null;
                 if (old == next) continue;
-                if (old with { Amount = next.Amount } != next) return null;
+                var section=sections is not null && sections.TryGetValue(old.SystemId,out var own) ?
+                    old with {Amount=next.Amount,SystemSmrBasis=(own.Amount,old.ParentSystemId),Note=own.Note} :
+                    old with {Amount=next.Amount};
+                if (section != next) return null;
                 headers.Add((old, next));
                 continue;
             }
@@ -147,7 +186,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
                     : Decode(change.Expected, out var original) && Decode(change.Desired, out var desired) &&
                       (original ?? 0m) == (before ?? 0m) && (desired ?? 0m) == (after ?? 0m);
         }
-        return rows.Count == ids.Count ? new(basis, image, rows, headers, byTarget.Values.ToArray()) : null;
+        return rows.Count == ids.Count ? new(basis, image, rows, headers, byTarget.Values.ToArray()) {SmrSections=tree} : null;
     }
 
     private static bool Decode(SqlWriteValue value, out decimal? number)
@@ -161,7 +200,8 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     internal CostMaterialsData? Materials(CostMaterialsData source, CancellationToken token)
     {
-        if (source.Locked || source.TransportAmount != Basis.Totals.Transport) return null;
+        if (source.Locked || source.TransportAmount != Basis.Totals.Transport ||
+            !MatchesSections(source.Systems,static s=>s,token)) return null;
         if (ArticleValues is { } values)
             return source with { TransportAmount = Document.Totals.Transport, TransportCost = values[(int)SqlTotalsArticle.TransportCost] };
         var missing = Positions.Keys.ToHashSet();
@@ -180,7 +220,9 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     internal CostSummaryData? Summary(CostSummaryData source, CancellationToken token, CostMaterialsData? materials = null)
     {
-        if (source.DocumentTotals != Basis.Totals || source.SmrContract != Basis.Totals.Smr) return null;
+        if (source.DocumentTotals != Basis.Totals || source.SmrContract != Basis.Totals.Smr ||
+            (SmrSections is { } tree && (source.SystemParents.Count!=tree.Values.Count(s=>s.Parent.HasValue) ||
+                !MatchesSections(source.Systems,s=>(s.Id,s.Label,s.IsSub,source.SystemParents.TryGetValue(s.Id,out var p) ? p : null),token)))) return null;
         if (ArticleValues is { } values)
         {
             var extras = source.Extra.Where(e => e.Kind is "works" or "mat").ToList();

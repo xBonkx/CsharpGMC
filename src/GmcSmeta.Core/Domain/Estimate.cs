@@ -673,7 +673,8 @@ public static partial class EstimateReader
             StageSource = stage >= 0 && !r.IsDBNull(stage) ? SqlInteger.ReadInt64(r,stage) : null,
         };
         if (clipboard && !row.OutOfKp && !row.StageSource.HasValue && !row.AreaManual.HasValue &&
-            (!row.ParentId.HasValue || row.Price==0 && row.WorkPrice is null && row.PurchasePrice is null))
+            (!row.ParentId.HasValue || row.Price==0 && row.WorkPrice is null && (row.PurchasePrice is null ||
+                !string.IsNullOrWhiteSpace(row.Formulas) && row.Formulas.Trim()!="{}")))
             row.ClipboardExact=ExactClipboardFloat(qty,row.Qty) && ExactClipboardFloat(price,row.Price) &&
                 ExactClipboardFloat(purchase,row.PurchasePrice) && ExactClipboardFloat(work,row.WorkPrice);
         return row;

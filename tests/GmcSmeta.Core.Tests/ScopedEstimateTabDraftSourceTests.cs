@@ -208,7 +208,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
             .Split("private void RetireStandaloneMoney(")[0];
         foreach(var anchor in new[]{"!ReferenceEquals(graph,projection.Command)", "!ReferenceEquals(doc,projection.Source)",
             "ReferenceEquals(checkedInverseBasis,_scopedEstimateFinancial?.Original)", "!ReferenceEquals(projection.Money,_paintedDiscountMoney)",
-            "StartStandaloneMoney(doc,owner,nonce", "AcceptedMoneyImage.FromFixedDiscount(doc,graph,projection,token)",
+            "StartStandaloneMoney(doc,owner,nonce", "AcceptedMoneyImage.FromSmrDiscount(doc,graph,projection,token)",
             "KeepAcceptedMoney(tab,projection.Money,Owns,ready.summary)"}) Assert.Contains(anchor,path);
         var submit=Read("EstimateView.ScopedDiscount.cs");
         Assert.Contains("historyDirection==0 && _visibleEstimateMode == \"materials\"",submit);

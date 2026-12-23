@@ -73,6 +73,33 @@ internal static class SummarySelectedFirstSupplierChecks
             before.Amounts != after.Amounts || group.MCostText != painted.MCostText || group.MSellText != painted.MSellText ||
             !ReferenceEquals(mergedNext.Rows[2],other)) throw new Exception("Wrong merged supplier membership, label or amounts.");
 
+        // A single menu action spanning two complete, differently named groups.
+        var c=a with { PositionId=5,Name="Б" }; var d=b with { PositionId=6,Name=" б " };
+        var four=mergedData with { Rows=[mergedData.Rows[0],mergedData.Rows[1],row with {Id=5,Name=c.Name},
+            second with {Id=6,Name=d.Name},other] };
+        var fourNative=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(mergedNative)
+            { [5]=wa with {PositionName=c.Name}, [6]=wb with {PositionName=d.Name} };
+        var beforeGroups=Together(four);
+        var visible=beforeGroups.Rows.Where(r=>r.IsMerged).Reverse().ToArray();
+        var captured=EstimateView.CaptureFirstSummaryGroups(visible,fourNative);
+        if(visible.Length!=2 || captured is not {Length:4} || captured.Select(t=>t.Id).Distinct().Count()!=4 ||
+            EstimateView.CaptureFirstSummaryGroups([visible[0],visible[0]],fourNative) is not null ||
+            EstimateView.CaptureFirstSummaryGroups([visible[0],visible[1] with {MemberIds=visible[0].MemberIds}],fourNative) is not null ||
+            EstimateView.CaptureFirstSummaryGroups([visible[0],visible[1] with {HasKids=true}],fourNative) is not null ||
+            EstimateView.CaptureFirstSummaryGroups(visible,new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>(fourNative)
+                { [6]=fourNative[6] with {NativeInvoiceFact=0d} }) is not null)
+            throw new Exception("Stale, overlapping or non-vacant folded group was not rejected.");
+        var fourCmd=SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,[(d,null),(c,7L),(mergedB,null),(a,7L)],
+            supplier,supplier.Name,Guid.NewGuid(),session,sameGroups:visible.Select(g=>(g.Name,g.Unit)).ToArray());
+        var fourLabels=EstimateView.SummaryFirstSupplierPreview(four,SqlWriteExecutor.Prepare(fourCmd.Intent,fourCmd),
+            fourNative,groupedSelection:true)??throw new Exception("Missing four native supplier labels.");
+        var fourDraft=SqlServerCostSummary.OverlaySummaryMoney(four,[fourLabels],CostMissingPrice.None,out _,default)!;
+        var paintedGroups=Together(fourDraft);
+        if(fourLabels.Count!=4 || paintedGroups.Amounts!=beforeGroups.Amounts ||
+            !ReferenceEquals(fourDraft.Rows[^1],other) ||
+            !paintedGroups.Rows.Where(r=>r.IsMerged).All(g=>g.SupplierRaw==supplier.Name && !g.SupplierMixed &&
+                visible.Any(v=>v.MemberIds.SequenceEqual(g.MemberIds) && v.MCostText==g.MCostText && v.MSellText==g.MSellText)))
+            throw new Exception("The combined publication lost a group, an amount or an unrelated row.");
         foreach (var witness in new[] {wb with { CatalogId = 7 }, wb with { ObjectId = 5 }, wb with { Source = "shop" },
             wb with { ProcurementId = 10 }, wb with { NativeInvoiceFact = 0d }, wb with { PositionName = "А" }})
             if (EstimateView.SummaryFirstSupplierPreview(doc, prepared,

@@ -121,7 +121,7 @@ public sealed class FirstClipboardFormulaSectionTests
     {
         var root=Position(18,7,row.Formulas);
         var c=Assert.Single(row.Children!);
-        var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,null,false,c.Note){SystemId=7,ParentPositionId=18,Formulas=c.Formulas};
+        var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,c.FormulaPurchasePrice,false,c.Note){SystemId=7,ParentPositionId=18,Formulas=c.Formulas};
         var opening=new EstimateReader.OpeningPositions([root,part],true,new(ReferenceEqualityComparer.Instance){{root,(0,1)}});
         var source=Document(false) with {ContractId=42,Positions=2,Rows=[Header(7),root,part],PositionsInOrder=opening,
             NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[18]=(7,null,0,null,false),[19]=(7,18,1,null,false)}};
@@ -133,6 +133,7 @@ public sealed class FirstClipboardFormulaSectionTests
             new(20,(7,19,2,null,false))).ToDictionary()},root)); // hidden grandchild, not a complete publication
         Assert.Null(Capture(row,source with {PositionsInOrder=new[]{root,part}},root));
         Assert.Null(Capture(row with {Children=[c with {Qty=4}]},source,root));
+        Assert.Null(Capture(row with {Children=[c with {FormulaPurchasePrice=(c.FormulaPurchasePrice??0)+1}]},source,root));
         Assert.Null(Capture(row with {Children=[c,c]},source,root));
         var stamped=Assert.IsType<Command.FirstFormulaOriginal>(Capture(row,source,root)).Verify(Nonce,Target);
         Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[stamped with {Children=[c with {Name="другая"}]}]));
@@ -142,25 +143,34 @@ public sealed class FirstClipboardFormulaSectionTests
     [Fact]
     public void InternalCtrlCPreservesOnlyNonemptyComponentMapAndBulkSqlUsesThatExactStagedValue()
     {
-        const string map="""{ "qty": "=1+2" }""";
+        const string map="""{ "qty": "=1+2", "purchase_price": "=0,1+0,2" }""";
         var parent=Position(18,7,"");
-        var child=new EstimateRow(RowKind.Position,2,2,19,true,"","Хомут","шт",3,0,0,null,false,"")
+        var child=new EstimateRow(RowKind.Position,2,2,19,true,"","Хомут","шт",3,0,0,0.3m,false,"")
             {ParentPositionId=18,SystemId=7,Formulas=map};
         var copied=Assert.Single(EstimateClipboardProjection.Build(new[]{parent,child},r=>r,r=>r==parent));
-        Assert.Equal(map,Assert.Single(copied.Children!).Formulas);
+        var part=Assert.Single(copied.Children!);
+        Assert.Equal(map,part.Formulas); Assert.Equal(0.3m,part.FormulaPurchasePrice);
+        var ordinary=Assert.Single(EstimateClipboardProjection.Build(new[]{parent,child with {Formulas="{}"}},r=>r,r=>r==parent));
+        Assert.Null(Assert.Single(ordinary.Children!).FormulaPurchasePrice);
         var sql=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db","SqlServerPaste.cs"));
         Assert.Contains("child.Note, child.Formulas, DBNull.Value",sql);
-        Assert.Contains("p.qty,0,NULL,p.note,N'',NULL,@at+p.idx,0,p.formulas",sql);
+        Assert.Contains("p.qty,0,p.purchase_price,p.note,N'',NULL,@at+p.idx,0,p.formulas",sql);
         Assert.Contains("DATALENGTH(expected.formulas),CONVERT(varbinary(max),expected.formulas)",sql);
     }
 
+    private const string ChildQty="""{ "qty" : "=1+2" }""";
+    private const string ChildPlan="""{ "purchase_price" : "=0,1+0,2" }""";
+    private const string ChildQtyAndPlan="""{ "qty":"=1+2", "purchase_price" : "=0,1+0,2" }""";
     [Theory]
-    [InlineData("")]
-    [InlineData(Map)]
-    public void FirstFamilyPreservesChildLocalQuantityThroughCanonicalDraftReceiptAndOwnHistory(string rootMap)
+    [InlineData("",ChildQty,false)]
+    [InlineData(Map,ChildQty,false)]
+    [InlineData("",ChildPlan,true)]
+    [InlineData(Map,ChildQtyAndPlan,true)]
+    [InlineData("",ChildQty,true)] // The proved sibling literal purchase is preserved, not re-evaluated.
+    public void FirstFamilyPreservesChildLocalNumbersThroughCanonicalDraftReceiptAndOwnHistory(string rootMap,string childMap,bool withPlan)
     {
-        const string childMap="""{ "qty" : "=1+2" }""";
-        var part=new CopiedChild("Хомут","шт",3,"часть"){Formulas=childMap};
+        decimal? plan=withPlan ? 0.3m : null;
+        var part=new CopiedChild("Хомут","шт",3,"часть"){Formulas=childMap,FormulaPurchasePrice=plan};
         var raw=Leaf with {Formulas=rootMap,Children=[part]};
         Assert.NotNull(SqlServerDatabase.ValidateCopiedRows([raw]));
         var root=FormulaParent(raw);
@@ -170,6 +180,8 @@ public sealed class FirstClipboardFormulaSectionTests
             .ToDictionary(e=>e.Target.Field,e=>e.Expected.Value);
         Assert.Equal(rootMap,evidence["clipboard_formulas_0"]);
         Assert.Equal(childMap,evidence["clipboard_formulas_1"]); Assert.Equal(3d,evidence["clipboard_qty_1"]);
+        Assert.Equal((object?)(double?)plan,evidence["clipboard_purchase_1"]); Assert.Equal(0d,evidence["clipboard_price_1"]);
+        Assert.Null(evidence["clipboard_work_price_1"]);
         Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[root with {Children=[part with {Formulas="""{"qty":"=3"}"""}]}]));
         var drafts=Command.FlattenClipboardGraph([root]).Select((r,i)=>new EstimateRow(RowKind.Position,i+1,i+1,-2-i,i==1,"",r.Name,r.Unit,
             r.Qty,r.Price,Money.Amount(r.Qty,r.Price),r.PurchasePrice,false,r.Note)
@@ -177,6 +189,8 @@ public sealed class FirstClipboardFormulaSectionTests
         var before=Document(false);
         var pending=Command.PreviewFirstCatalogMoney(before,Header(-1),[root],drafts,true)!;
         Assert.Equal(childMap,pending.PositionsInOrder[1].Formulas); Assert.Equal(3m,pending.PositionsInOrder[1].Qty);
+        Assert.Equal(plan,pending.PositionsInOrder[1].PurchasePrice);
+        Assert.Null(Command.PreviewFirstCatalogMoney(before,Header(-1),[root],[drafts[0],drafts[1] with {PurchasePrice=9m}],true));
         Assert.Equal(Money.Amount(drafts[0].Qty,drafts[0].Price),pending.Totals.Materials);
         Assert.Null(Command.PreviewFirstCatalogMoney(before,Header(-1),[root],[drafts[0],drafts[1] with {Formulas=""}],true));
         var ids=new Command.FirstSectionIds(47,[91,92]);
@@ -191,9 +205,14 @@ public sealed class FirstClipboardFormulaSectionTests
         var shown=Empty with {SystemId=47,Name=SqlServerDatabase.FirstSectionName,
             Members=[new(91,null,0,null,false),new(92,91,1,null,false)]};
         Assert.Equal(before.Totals,cmd.PreviewFirstSectionHistory(live,shown,Session,Ack(cmd),ids,false)!.Removed!.Totals);
+        var edited=EstimateDeletePreview.Calculate(live,[live.Rows[0],liveRows[0],liveRows[1] with {PurchasePrice=9m}],true);
+        Assert.Null(cmd.PreviewFirstSectionHistory(edited,shown,Session,Ack(cmd),ids,false));
+        Assert.False(Command.SupportsClipboardFamilyTarget(shown,root,91)); // not a non-first family capability
         var undo=cmd.CreateUndo(Session,Ack(cmd),Guid.NewGuid(),ids);
         var redo=Assert.Single(undo.PreviewFirstSectionHistory(before,Empty,Session,Ack(undo),ids,true)!.Redo!);
         Assert.Equal(childMap,Assert.Single(redo.Children!).Formulas);
+        Assert.Equal(plan,Assert.Single(redo.Children!).FormulaPurchasePrice);
+        Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         Assert.Equal(pending.Totals,Command.PreviewFirstCatalogMoney(before,Header(-1),[redo],drafts,true)!.Totals);
     }
 
@@ -201,6 +220,8 @@ public sealed class FirstClipboardFormulaSectionTests
     [InlineData("""{"qty":"=Q19"}""")]
     [InlineData("""{"qty":"=1+3"}""")]
     [InlineData("""{"price":"=0"}""")]
+    [InlineData("""{"work_price":"=0"}""")]
+    [InlineData("""{"purchase_price":"=0,3"}""")] // no native planned value
     [InlineData("""{"unknown":"=1"}""")]
     [InlineData("""{"qty":"=1+2","qty":"=3"}""")]
     public void UnsupportedOrStaleChildFormulaNeverGetsFirstFamilyProof(string map)
@@ -208,6 +229,14 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Throws<SqlWriteDependencyException>(()=>FormulaParent(Leaf with
             {Formulas="",Children=[new CopiedChild("Хомут","шт",3,""){Formulas=map}]}));
     }
+
+    [Theory]
+    [InlineData("""{"qty":"=3","purchase_price":"=4"}""")]
+    [InlineData("""{"purchase_price":"=Q19"}""")]
+    [InlineData("""{"purchase_price":"=0,3","purchase_price":"=0,3"}""")]
+    public void StaleReferencedOrAmbiguousPurchaseCannotSupplyAFamilyPlan(string map) =>
+        Assert.Throws<SqlWriteDependencyException>(()=>FormulaParent(Leaf with
+            {Formulas="",Children=[new CopiedChild("Хомут","шт",3,""){Formulas=map,FormulaPurchasePrice=0.3m}]}));
 
     [Theory]
     [InlineData(true)]

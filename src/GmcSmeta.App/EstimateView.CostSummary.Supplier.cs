@@ -324,7 +324,7 @@ public partial class EstimateView
         DeferredSummaryText(token =>
             SummaryFirstSupplierPreview(data, prepared, selected, token: token));
 
-    private sealed record SummarySupplierTarget(long Id, SummaryRow Row,
+    internal sealed record SummarySupplierTarget(long Id, SummaryRow Row,
         SqlServerCostSummary.SummarySupplierWitness SelectedOriginal);
 
     private bool SummarySupplierSelectionDocument => _doc is
@@ -338,24 +338,38 @@ public partial class EstimateView
         member is { Source.Length: 0, SystemId: > 0, ObjectId: > 0, PositionName: not null, Unit: not null } &&
         MaterialsMerge.IdentityKey(group.Name, group.Unit) == MaterialsMerge.IdentityKey(member.PositionName, member.Unit);
 
+    internal static SummarySupplierTarget[]? CaptureFirstSummaryGroups(SummaryRow[] selection,
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> native)
+    {
+        const int max = SqlProcurementFieldCommand.MaxPositions;
+        if (selection.Length is < 1 or > max / 2) return null;
+        var ids = new HashSet<long>();
+        var keys = new HashSet<(string Name, string Unit)>();
+        var members = new List<SummarySupplierTarget>();
+        foreach (var group in selection)
+        {
+            if (group.MemberIds.Length < 2 || group.MemberIds.Length > max - members.Count ||
+                !keys.Add(MaterialsMerge.IdentityKey(group.Name, group.Unit))) return null;
+            foreach (var id in group.MemberIds)
+            {
+                if (id <= 0 || !ids.Add(id) || !native.TryGetValue(id, out var member) ||
+                    !SameFirstSupplierMember(group, member)) return null;
+                members.Add(new(id, group, member));
+            }
+        }
+        return SqlMaterialSupplierCreateCommand.FitsSummaryCreation(members.Count) ? members.ToArray() : null;
+    }
+
     private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
     {
         if (_summaryMode == "same")
         {
-            if (selection is not [var group] || !ScopedSummaryUnfiltered || !SummarySupplierSelectionDocument ||
+            if (!ScopedSummaryUnfiltered || !SummarySupplierSelectionDocument ||
                 _summarySupplierReadPending || _scopedWritePending || _estimate is not { Locked: false } doc ||
                 !ScopedSummaryInputReady(doc) || _scopedSummarySuppliers is not { } native ||
                 _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) != true ||
-                !_summaryFeedKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) ||
-                !SqlMaterialSupplierCreateCommand.FitsSummaryCreation(group.MemberIds.Length) ||
-                group.MemberIds.Any(id => id <= 0) || group.MemberIds.Distinct().Count() != group.MemberIds.Length) return null;
-            var merged = new List<SummarySupplierTarget>(group.MemberIds.Length);
-            foreach (var id in group.MemberIds)
-            {
-                if (!native.TryGetValue(id, out var member) || !SameFirstSupplierMember(group, member)) return null;
-                merged.Add(new(id, group, member));
-            }
-            return merged.ToArray();
+                !_summaryFeedKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind)) return null;
+            return CaptureFirstSummaryGroups(selection, native);
         }
         if (_summaryMode is not ("kp" or "sup") || _scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
             _summaryMode == "sup" && !SqlMaterialSupplierCreateCommand.FitsSummaryCreation(selection.Length) ||
@@ -389,8 +403,11 @@ public partial class EstimateView
         var session = _scopedSession;
         var filter = _summaryTransportFilterVersion;
         var same = _summaryMode == "same";
-        SummaryRow[] rows = same ? [hit] : batch.Select(row => row.Row).ToArray();
-        var groupKey = MaterialsMerge.IdentityKey(hit.Name, hit.Unit);
+        var rows = batch.Select(t => t.Row).Distinct<SummaryRow>(ReferenceEqualityComparer.Instance).ToArray();
+        var groups = same ? batch.GroupBy<SummarySupplierTarget,SummaryRow>(t=>t.Row,ReferenceEqualityComparer.Instance)
+            .Select(g=>(Row:g.Key, Key:MaterialsMerge.IdentityKey(g.First().SelectedOriginal.PositionName,g.First().SelectedOriginal.Unit),
+                Ids:g.Select(t=>t.Id).ToArray())).ToArray() : [];
+        if (same && !groups.Any(g => ReferenceEquals(g.Row,hit))) return;
         var witnesses = batch.Select(row => (row.Id, row.SelectedOriginal)).ToArray();
         var ids = witnesses.Select(row => row.Id).ToArray();
         var missing = witnesses.Where(target => target.SelectedOriginal.IsProcurementAbsent).ToArray();
@@ -419,10 +436,10 @@ public partial class EstimateView
             _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) == true &&
             (!requiresCreation || _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true) &&
             menuOwnerCurrent() && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, rows, hit) &&
-            (!same || ScopedSummaryUnfiltered && hit.MemberIds.AsSpan().SequenceEqual(ids) &&
-                groupKey == MaterialsMerge.IdentityKey(hit.Name, hit.Unit)) &&
+            (!same || ScopedSummaryUnfiltered && groups.All(g => g.Row.MemberIds.AsSpan().SequenceEqual(g.Ids) &&
+                g.Key == MaterialsMerge.IdentityKey(g.Row.Name,g.Row.Unit))) &&
             batch.All(target => ReferenceEquals(originals.GetValueOrDefault(target.Id), target.SelectedOriginal) &&
-                (same ? ReferenceEquals(hit, target.Row) && SameFirstSupplierMember(hit, target.SelectedOriginal)
+                (same ? SameFirstSupplierMember(target.Row, target.SelectedOriginal)
                       : target.Row.PositionId == target.Id && SummarySupplierLeafMode(mode, true, target.Row, target.SelectedOriginal)));
         bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && !HasGridEdit(SummaryGrid) && OwnerCurrent();
         if (!Ready()) return;
@@ -433,6 +450,7 @@ public partial class EstimateView
         {
             var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
             var dialog = new PromptDialog("Поставщик",
+                same && groups.Length > 1 ? $"Назначить выбранным группам ({groups.Length} групп, {batch.Length} позиций). Введите точное имя из справочника." :
                 same ? $"Назначить всей группе «{hit.Name}» ({batch.Length} позиций). Введите точное имя из справочника." :
                 groupedSelection ? $"Первое назначение для {batch.Length} выбранных позиций. Введите новое имя или точное имя из справочника." :
                 mixedAssignment ? $"Поставщик для {batch.Length} позиций. Для {missing.Length} строк создастся закупка. Можно ввести новое имя." :
@@ -494,7 +512,7 @@ public partial class EstimateView
                                 creationTargets, exact, input, Guid.NewGuid(), session)
                             : SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce, creationTargets,
                                 exact, input, Guid.NewGuid(), session, exactFirstName: groupedSelection && exact is null,
-                                sameGroup: same ? groupKey : null);
+                                sameGroups: same ? groups.Select(g=>g.Key).ToArray() : null);
                         if (same) create.RequireFirstSummaryGroup(conn, tx);
                         return SqlWriteExecutor.Prepare(create.Intent, create);
                     }

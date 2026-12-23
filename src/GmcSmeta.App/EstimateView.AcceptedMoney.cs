@@ -62,15 +62,18 @@ public partial class EstimateView
         SqlFinancialGraphOriginal? checkedInverseBasis)
     {
         bool NativeOwner(SqlFinancialGraphCommand graph) => checkedInverseBasis is null
-            ? ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original) : graph.PriceDiscountSmrMode=="sum" &&
+            ? ReferenceEquals(graph.Original,_scopedEstimateFinancial?.Original) : graph.PriceDiscountSmrMode is ("sum" or "pos" or "systems") &&
               ReferenceEquals(checkedInverseBasis,_scopedEstimateFinancial?.Original);
         if (completion.IsCompleted || !OrdinaryEstimateMoneyOwner || _visibleEstimateMode != "estimate" ||
-            !EstimateTablePanel.IsVisible || _estimate is not {SmrMode:"sum" or "percent",RoundRows:true} doc ||
+            !EstimateTablePanel.IsVisible || _estimate is not {SmrMode:"sum" or "pos" or "systems" or "percent",RoundRows:true} doc ||
             _scopedCursor is not { IsPartial:false } owner || _scopedReadNonce is not {} nonce ||
             writer.Adapter is not SqlFinancialGraphCommand graph || doc.SmrMode!=graph.PriceDiscountSmrMode ||
             !ReferenceEquals(graph,projection.Command) || !ReferenceEquals(doc,projection.Source) ||
             !ReferenceEquals(writer.Intent,graph.Intent) || !NativeOwner(graph) ||
-            !ReferenceEquals(projection.Money,_paintedDiscountMoney) || projection.WorkPrices.Count != 0 ||
+            !ReferenceEquals(projection.Money,_paintedDiscountMoney) ||
+            (doc.SmrMode=="pos" ? projection.WorkPrices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
+                projection.WorkPrices.Keys.Any(id=>!projection.Prices.ContainsKey(id)) : projection.WorkPrices.Count!=0) ||
+            (doc.SmrMode=="systems" && projection.Sections is not { Count:>0 and <= SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers }) ||
             projection.Prices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
             projection.Money.ContractId != doc.ContractId) return;
         var mat=_materialsData; var matGrid=MaterialsGrid?.ItemsSource; var matBasis=_scopedMaterialsCursor; var matSeen=_materialsFeedObserved;
@@ -105,7 +108,7 @@ public partial class EstimateView
             {
                 var ready=await Task.Run(() =>
                 {
-                    var delta=doc.SmrMode=="sum" ? AcceptedMoneyImage.FromFixedDiscount(doc,graph,projection,token)
+                    var delta=doc.SmrMode!="percent" ? AcceptedMoneyImage.FromSmrDiscount(doc,graph,projection,token)
                         : AcceptedMoneyImage.Create(doc,projection.Money,[writer.Intent.Changes],token);
                     var material=warmMat ? delta?.Materials(mat!,token) : null;
                     var summary=warmSum && delta?.Summary(sum!.Data,token) is {} next

@@ -63,7 +63,7 @@ public partial class EstimateView
         displayReady?.Invoke(summary);
         // Only fields actually editable on this tab. The same Snapshot
         // supplies exact native values, including NULL, and the financial view.
-        var numbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
+        var stagedNumbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
             ? ReadScopedSummaryNumbers(conn, tx, nonce, contract,
                 summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), locked, cursor.ProtocolEpoch, token, plainProbe, document.Kind)
             : null;
@@ -107,16 +107,15 @@ public partial class EstimateView
                         native = keys.Length == 0 ? [] : SqlPlainPositionRead.ReadSummarySupplierWork(
                             conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);
                     }
-                    if (native.Any(row => row.ProtocolEpoch != cursor.ProtocolEpoch))
-                        throw new SqlWriteDependencyException("Summary supplier numeric epoch changed.");
-                    numbers ??= new(new Dictionary<long, SqlNoteWriteBaseline>(),
-                        new Dictionary<(long, string), SqlScopedNumericCell>(), new Dictionary<(long, string), SqlNoteWriteBaseline>());
-                    numbers = numbers with { Numbers = numbers.Numbers.Concat(native.Select(row =>
-                        KeyValuePair.Create((row.PositionId, SqlPositionNumericPolicy.Column(row.Field)), SqlScopedNumericCell.From(row))))
-                        .ToDictionary(pair => pair.Key, pair => pair.Value) };
+                    // Both readers write only into this invocation's private map.
+                    // Never enumerate/clone the entire ordinary projection for a supplier group.
+                    stagedNumbers ??= new();
+                    SqlServerCostSummary.AppendSupplierWorkNumbers(stagedNumbers, native, contract, cursor.ProtocolEpoch, token);
                 }
             }
         }
+        ScopedCells? numbers = stagedNumbers is null ? null : new(new Dictionary<long, SqlNoteWriteBaseline>(),
+            stagedNumbers, new Dictionary<(long, string), SqlNoteWriteBaseline>());
         var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);
         SqlSystemSmrTransferOriginal? transfer = null;
         if (!locked && enabledKinds.Contains(SqlSystemSmrTransferCommand.FixtureKind))
@@ -155,7 +154,7 @@ public partial class EstimateView
             (document.Kind is "main" or "dop" || financial?.Original.Identity.StageOf is not null ||
              financial is null || summary.PlanComponents.Count > 0 ||
              summary.Rows.Count > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-             financial.Original.Graph.Cells.Keys.Any(k => k.Entity == SqlWriteEntity.Contract && k.Id != contract)))
+             financial.Original.Graph.OwnerId != contract || financial.Original.Graph.HasOtherContract))
         {
             try
             {
@@ -184,7 +183,7 @@ public partial class EstimateView
         };
     }
 
-    private static ScopedCells? ReadScopedSummaryNumbers(SqlConnection conn, SqlTransaction tx, string nonce,
+    private static Dictionary<(long,string),SqlScopedNumericCell>? ReadScopedSummaryNumbers(SqlConnection conn, SqlTransaction tx, string nonce,
         int contract, IEnumerable<long> candidates, bool locked, Guid expectedEpoch, CancellationToken token,
         SqlServerCostSummary.PlainProbeExclusions? plainProbe, string documentKind)
     {
@@ -220,8 +219,7 @@ public partial class EstimateView
             }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication
-        return new(new Dictionary<long, SqlNoteWriteBaseline>(), numbers,
-            new Dictionary<(long, string), SqlNoteWriteBaseline>());
+        return numbers;
     }
 
     private static decimal? SummaryPlanDisplay(SqlWriteValue price) => price.Value switch

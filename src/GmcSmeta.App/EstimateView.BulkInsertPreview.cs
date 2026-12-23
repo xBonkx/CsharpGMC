@@ -205,7 +205,8 @@ public partial class EstimateView
             foreach (var child in row.Children ?? Array.Empty<CopiedChild>())
                 drafts.Add(new EditableEstimateRow(new EstimateRow(
                     RowKind.Position, section.Level + 2, section.SortKey, checked(id--),
-                    true, "", child.Name, child.Unit, nativeAmounts ? Money.FromDouble((double)child.Qty) : child.Qty, 0m, 0m, null, false, child.Note)
+                    true, "", child.Name, child.Unit, nativeAmounts ? Money.FromDouble((double)child.Qty) : child.Qty, 0m, 0m,
+                    firstChildMaps ? child.FormulaPurchasePrice : null, false, child.Note)
                 {
                     SystemId = section.SystemId,
                     ParentSystemId = section.ParentSystemId,

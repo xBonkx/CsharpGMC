@@ -198,7 +198,7 @@ public partial class EstimateView
         ++_summaryViewRestoreGeneration;
         _summaryLoading = false;
         _summaryLoadRequest.Cancel();
-        SummaryView?.ClearFirstPaint();
+        ClearSummaryOpening();
     }
 
     private void InvalidateCostSummary()
@@ -233,6 +233,23 @@ public partial class EstimateView
             if (grid.ItemsSource is not null) _summaryPendingView ??= CaptureSummaryView(grid);
             grid.ItemsSource = null;
         }
+    }
+
+    private sealed class SummaryOpening(CostSummaryData data, SqlWriteFeedCursor cursor)
+    {
+        internal readonly CostSummaryData Data = data;
+        internal readonly SqlWriteFeedCursor Cursor = cursor;
+        internal readonly Stack<Action> Undo = new();
+        internal object? Source;
+        internal IReadOnlyList<SummaryRow>? Rows;
+        internal bool Retain;
+    }
+    private SummaryOpening? _summaryOpening;
+    private void ClearSummaryOpening()
+    {
+        if (_summaryOpening is not { } opening) return;
+        _summaryOpening = null;
+        while (opening.Undo.TryPop(out var release)) release();
     }
 
     private async Task LoadCostSummaryAsync(bool force = false)
@@ -293,6 +310,7 @@ public partial class EstimateView
         var version = ++_summaryLoadVersion;
         using var request = _summaryLoadRequest.Begin();
         var token = request.Token;
+        Task? pendingRead = null;
         var previewView = !force && nonce is not null && SummaryGrid.ItemsSource is null &&
             _costSummaryData is null && _summaryPendingView is null ? SummaryView : null;
         bool ReadCurrent() => CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) &&
@@ -308,23 +326,20 @@ public partial class EstimateView
             if (nonce is not null) UpdateUndoButtons();
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
-            // The grid may not have been arranged yet on a cold click.
-            var firstPaintRows = previewView is null ? 0 : SummaryGrid.IsArrangeValid && SummaryGrid.ActualHeight > 0
-                ? EstimateRowViewIndex.OpeningViewportRowBudget(SummaryGrid.ActualHeight, chrome: 38)
-                : EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, chrome: 160);
-            var dispatcher = Dispatcher;
-            void PostFirstRows(SqlWriteFeedCursor cursor, SummaryFirstPaintRow[] rows, CancellationToken previewToken) =>
-                dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-                {
-                    if (previewToken.IsCancellationRequested || previewView is null || !ReadCurrent() || !ScopedReadCurrent(cursor) ||
-                        !ReferenceEquals(SummaryView, previewView) || !previewView.IsVisible ||
-                        SummaryGrid.ItemsSource is not null || _costSummaryData is not null ||
-                        !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
-                    previewView.ShowFirstPaint(rows);
-                    StartupTrace.Mark("embedded_summary_initial_rows_bound");
-                }));
+            var grid = SummaryGrid;
+            // A wrapped (variable-height) table cannot prove a visible row count before layout.
+            // Use the existing full publication in that case, not an estimated partial grid.
+            int MeasuredBudget() => grid.IsArrangeValid && grid.IsVisible && grid.RowHeight > 0 &&
+                GridViewportOffsets.FindViewport(GridViewportOffsets.FindScrollViewer(grid)) is { ActualHeight: > 0 } viewport
+                ? EstimateRowViewIndex.OpeningViewportRowBudget(viewport.ActualHeight, 0, grid.RowHeight) : 0;
+            var firstPaintRows = previewView is null || !(grid.RowHeight > 0) ? 0 : MeasuredBudget();
+            if (firstPaintRows == 0 && previewView is not null && grid.RowHeight > 0)
+                firstPaintRows = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, grid.RowHeight);
+            var offer = new TaskCompletionSource<(CostSummaryData Data, SqlWriteFeedCursor Cursor, SummaryRow[] Rows)>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var formatted = new TaskCompletionSource<IReadOnlyList<SummaryRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
             var identityReadback = CaptureCostTabIdentityReadback(materials: false);
-            var snapshot = await Task.Run(async () =>
+            var read = Task.Run(async () =>
             {
                 if (nonce is not null)
                 {
@@ -346,9 +361,14 @@ public partial class EstimateView
                             var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed);
                             void StartProjection(CostSummaryData data)
                             {
-                                if (data.Rows.Count <= firstPaintRows || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;
-                                early = Task.Run(() => PrepareSummaryProjection(data, options, previewToken, cache,
-                                    rows => PostFirstRows(checkpoint.Cursor, rows, previewToken), firstPaintRows), previewToken);
+                                if (data.Rows.Count <= firstPaintRows || checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;
+                                early = Task.Run(() =>
+                                {
+                                    var projection = PrepareSummaryProjection(data, options, previewToken, cache,
+                                        rows => offer.TrySetResult((data, checkpoint.Cursor, rows)), firstPaintRows);
+                                    formatted.TrySetResult(projection.Result.Rows);
+                                    return projection;
+                                }, previewToken);
                             }
                             var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,
                                 canPreview ? StartProjection : null, retainedTotals);
@@ -363,8 +383,9 @@ public partial class EstimateView
                             try { await early.ConfigureAwait(false); } catch { /* preserve the original SQL failure */ }
                         throw;
                     }
-                    var scopedPrepared = early is null ? PrepareSummaryProjection(scopedData.Data, options, token, cache)
-                        : await early.ConfigureAwait(false);
+                    var scopedPrepared = early is null ? null : await early.ConfigureAwait(false);
+                    if (scopedPrepared is null || !ReferenceEquals(scopedPrepared.Input.Data, scopedData.Data))
+                        scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache);
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
                         Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared,
@@ -390,6 +411,51 @@ public partial class EstimateView
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
                     Baseline: (CellWriteBaseline?)baseline, Prepared: (PreparedSummaryProjection?)prepared, Cursor: (SqlWriteFeedCursor?)null, Owned: (OwnedSummarySnapshot?)null, Kinds: (IReadOnlySet<string>?)null);
             }, token);
+            pendingRead = read;
+            SummaryOpening? opening = null;
+            if (firstPaintRows > 0) await Task.WhenAny(offer.Task, read);
+            if (previewView is not null && offer.Task.IsCompletedSuccessfully)
+            {
+                var offered = offer.Task.Result;
+                bool Current() => !token.IsCancellationRequested && !read.IsCanceled && !read.IsFaulted &&
+                    ReadCurrent() && ScopedReadCurrent(offered.Cursor) && ReferenceEquals(previewView, SummaryView) &&
+                    previewView.IsVisible && ReferenceEquals(grid, SummaryGrid) && _costSummaryData is null &&
+                    (!read.IsCompletedSuccessfully || ReferenceEquals(read.Result.Data, offered.Data));
+                async Task<IReadOnlyList<SummaryRow>> Full()
+                {
+                    await Task.WhenAny(formatted.Task, read);
+                    return formatted.Task.IsCompletedSuccessfully ? formatted.Task.Result : (await read).Prepared!.Result.Rows;
+                }
+                if (Current() && grid.ItemsSource is null &&
+                    SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options))
+                {
+                    if (MeasuredBudget() == 0) await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
+                    var budget = MeasuredBudget();
+                    if (budget > 0 && Current() && grid.ItemsSource is null &&
+                        SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options))
+                    {
+                        opening = _summaryOpening = new(offered.Data, offered.Cursor);
+                        var lease = opening;
+                        bool Live() => ReferenceEquals(_summaryOpening, lease) && Current();
+                        IReadOnlyList<SummaryRow> prefix = offered.Rows;
+                        if (budget > prefix.Count) prefix = await Full();
+                        if (Live() && grid.ItemsSource is null)
+                        {
+                            var visibility = previewView.SummaryOpeningTiles.Visibility;
+                            previewView.SummaryOpeningTiles.Visibility = Visibility.Hidden;
+                            lease.Undo.Push(() => previewView.SummaryOpeningTiles.Visibility = visibility);
+                            if (prefix.Count > budget) prefix = prefix.Take(budget).ToArray();
+                            var binding = BindOpeningRows(grid, prefix, Live, lease.Undo, Full, () => lease.Retain,
+                                static rows => new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows));
+                            lease.Source = grid.ItemsSource;
+                            StartupTrace.Mark("embedded_summary_initial_rows_bound");
+                            if (await binding && Live()) lease.Rows = await Full();
+                        }
+                        if (lease.Rows is null && ReferenceEquals(_summaryOpening, lease)) ClearSummaryOpening();
+                    }
+                }
+            }
+            var snapshot = await read;
             if (!ReadCurrent()) return;
             if (nonce is not null)
             {
@@ -403,8 +469,15 @@ public partial class EstimateView
                 StartupTrace.Mark("embedded_summary_revision_hit");
                 return;
             }
+            if (opening is not null && ReferenceEquals(opening, _summaryOpening) &&
+                (!ReferenceEquals(snapshot.Data, opening.Data) || !ReferenceEquals(snapshot.Cursor, opening.Cursor) ||
+                 !ReferenceEquals(snapshot.Prepared!.Result.Rows, opening.Rows) ||
+                 !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options))) ClearSummaryOpening();
             PublishLoadedSummary(snapshot.Data, snapshot.Prepared!, snapshot.Revision, snapshot.Baseline,
                 snapshot.Cursor, nonce is not null ? displayed : null, snapshot.Owned, snapshot.Kinds, identityReadback);
+            if (opening is not null && ReferenceEquals(opening, _summaryOpening))
+                opening.Retain = _summaryRevision == snapshot.Revision && ReferenceEquals(snapshot.Data, _costSummaryData) &&
+                    ReferenceEquals(snapshot.Cursor, _scopedSummaryCursor) && ReferenceEquals(grid.ItemsSource, opening.Source);
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -421,10 +494,13 @@ public partial class EstimateView
             {
                 request.Dispose(); // release ownership before updating UI state
                 _summaryLoading = false;
-                previewView?.ClearFirstPaint();
+                ClearSummaryOpening();
                 if (nonce is not null) UpdateUndoButtons();
                 SummaryUpdateTransferButton();
             }
+            // If binding threw or the visit was cancelled, still observe its native/formatter task.
+            if (pendingRead is not null)
+                try { await pendingRead; } catch { /* the original load/bind error was handled above */ }
         }
     }
 
@@ -569,6 +645,14 @@ public partial class EstimateView
         bool ContinueStructure() => continuePublication?.Invoke(ReferenceEquals(grid.ItemsSource, expectedSource)) != false &&
             (!orderOnly || !HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null);
         if (!ContinueStructure()) return;
+        if (!forceRebind && !orderOnly && _summaryPendingView is null && _summaryOpening is { } opening &&
+            ReferenceEquals(opening.Rows, built) && ReferenceEquals(expectedSource, opening.Source))
+        {
+            // The shared binder verified every prefix reference and appended this exact list.
+            // No reset, re-fit of selection, or loss of a scroll made during the native read.
+            TableColumnMenu.RequestSummaryFit(grid);
+            return;
+        }
         // Never skip an authoritative replacement or interfere with an active editor.
         if (SummarySnapshotReady && _summaryPendingView is null &&
             grid.ItemsSource is ObservableCollection<SummaryRow> current &&
@@ -840,7 +924,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ toolbar events
     internal void SummarySearch_TextChanged(object sender, TextChangedEventArgs e)
     {
-        SummaryView?.ClearFirstPaint();
+        ClearSummaryOpening();
         if (_costSummaryData is not { } data || _detached) return;
         ++_summaryTransportFilterVersion;
         // Preserve the command-owner fence above, including A→B→A. Skip only a
@@ -985,7 +1069,7 @@ public partial class EstimateView
     // choice. Dirty state blocks edits/exports against the old visible rows.
     private void SummaryRefreshExplicitView(bool forceRebind = true)
     {
-        SummaryView?.ClearFirstPaint();
+        ClearSummaryOpening();
         if (_costSummaryData is { } data && SummaryGrid is { } grid &&
             (_scopedReadNonce is null ? data.Rows.Count >= BackgroundSearchRowThreshold :
                 data.Rows.Count > EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, chrome: 38)) &&

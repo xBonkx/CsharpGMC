@@ -100,6 +100,30 @@ public static partial class SqlServerCostSummary
             SqlPositionNumericField.WorkSell => WorkSell, _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
     }
+    // The target belongs only to the caller's active Summary read, never to a published snapshot.
+    // Validate all supplier rows before appending. Cost or sell SQL NULL is still native evidence.
+    internal static void AppendSupplierWorkNumbers(IDictionary<(long,string),SqlScopedNumericCell> staged,
+        IReadOnlyList<SqlPurchasePriceOriginal> native,long contract,Guid epoch,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (native.Count == 0) return;
+        if (native.Count > 2 * SqlNoteWriteBaseline.MaxRefreshPositions)
+            throw new SqlWriteDependencyException("Summary supplier numeric budget exceeded.");
+        var additions = new Dictionary<(long,string),SqlScopedNumericCell>(native.Count);
+        foreach (var row in native)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!row.Identity.Schema32Fixture || row.ContractId != contract || row.ProtocolEpoch != epoch ||
+                row.Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell))
+                throw new SqlWriteDependencyException("Summary supplier numeric owner or epoch changed.");
+            var key = (row.PositionId, SqlPositionNumericPolicy.Column(row.Field));
+            if (staged.ContainsKey(key) || !additions.TryAdd(key,SqlScopedNumericCell.From(row)))
+                throw new SqlWriteDependencyException("Duplicate Summary supplier numeric original.");
+        }
+        token.ThrowIfCancellationRequested();
+        foreach (var (key,cell) in additions) staged.Add(key,cell);
+    }
+
     internal sealed class PlainProbeExclusions
     {
         private SqlTransaction? _tx;

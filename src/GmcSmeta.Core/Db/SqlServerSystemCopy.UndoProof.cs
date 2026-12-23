@@ -68,7 +68,9 @@ internal static partial class SqlKpCopyUndoSql
 
     // DELETE triggers can add a new dependent between the initial proof and a later
     // delete. Recheck the relevant locked edge ranges before each possible cascade.
-    internal static string SystemRemovalSql => SystemShapesSql + """
+    internal static string SystemRemovalSql => BuildSystemRemovalSql(flatRoots:false);
+
+    internal static string BuildSystemRemovalSql(bool flatRoots) => SystemShapesSql + """
         DELETE p FROM @expectedPositions m JOIN dbo.positions p
             ON p.id=m.id AND p.system_id=m.system_id AND p.parent_id=m.parent_id AND p.[order]=m.ord
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@doc
@@ -84,12 +86,18 @@ internal static partial class SqlKpCopyUndoSql
         DELETE sy FROM @expectedSections m JOIN dbo.systems sy
             ON sy.id=m.id AND sy.parent_id=m.parent_id AND sy.[order]=m.ord
             WHERE m.parent_id=@target AND sy.contract_id=@doc OPTION(FORCE ORDER,LOOP JOIN);
-        IF @@ROWCOUNT<>@systemCount-1 THROW 51007,N'Не подтверждено удаление собственных подразделов',1;
+        IF @@ROWCOUNT<>
+        """ + (flatRoots ? "0" : "@systemCount-1") + """
+         THROW 51007,N'Не подтверждено удаление собственных подразделов',1;
         """ + PositionsInCopiedSystemsSql(false) + IncomingSystemCopySql(Side.System, allowChildren: false) + """
         DELETE sy FROM @expectedSections m JOIN dbo.systems sy
             ON sy.id=m.id AND sy.[order]=m.ord AND (sy.parent_id=m.parent_id OR (sy.parent_id IS NULL AND m.parent_id IS NULL))
-            WHERE m.id=@target AND sy.contract_id=@doc OPTION(FORCE ORDER,LOOP JOIN);
-        IF @@ROWCOUNT<>1 THROW 51007,N'Не подтверждено удаление собственной системы',1;
+            WHERE
+        """ + (flatRoots ? " m.parent_id IS NULL" : " m.id=@target") + """
+         AND sy.contract_id=@doc OPTION(FORCE ORDER,LOOP JOIN);
+        IF @@ROWCOUNT<>
+        """ + (flatRoots ? "@systemCount" : "1") + """
+         THROW 51007,N'Не подтверждено удаление собственной системы',1;
         UPDATE dbo.systems SET [order]=[order]-@systemCount WHERE contract_id=@doc AND [order]>@lastOrder;
         IF @@ROWCOUNT<>@shifted THROW 51007,N'Не подтверждён восстановленный порядок',1;
         """;
@@ -107,35 +115,66 @@ internal static partial class SqlKpCopyUndoSql
         cmd.ExecuteNonQuery();
     }
 
-    // A created Excel section has no source graph. Never synthesize copy-map source IDs.
-    internal static void ProveAppendedSection(SqlConnection conn, SqlTransaction tx, long contract,
-        long section, int order, long[] positions, bool absent, bool remove, CancellationToken token)
+    // A set of appended roots has no source graph. The protected input order identifies
+    // every root and the exact positions beneath it, including coincident IDs across tables.
+    internal static (Section[] Sections, Position[] Rows) AppendedShape(long[] ids, int firstOrder, int[] rowCounts)
     {
-        if (section <= 0 || contract <= 0 || order < 0 || positions.Length == 0 ||
-            positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Length ||
-            !IsSystemSchemaEligible(conn, tx, token) ||
+        if (firstOrder < 0 || rowCounts.Length == 0 || rowCounts.Any(count => count <= 0) ||
+            ids.Length > SqlWriteGeneratedIds.MaxCount || (long)firstOrder + rowCounts.Length - 1 > int.MaxValue ||
+            rowCounts.Sum(count => (long)count) + rowCounts.Length != ids.Length || ids.Any(id => id is <= 0 or > int.MaxValue))
+            throw SqlSystemCopyCommand.Changed();
+        var sections = new Section[rowCounts.Length];
+        var rows = new Position[ids.Length - sections.Length];
+        var sectionIds = new HashSet<long>();
+        var positionIds = new HashSet<long>();
+        for (int section = 0, index = 0; section < sections.Length; section++)
+        {
+            long system = ids[section];
+            if (!sectionIds.Add(system)) throw SqlSystemCopyCommand.Changed();
+            sections[section] = new(system, null, checked(firstOrder + section));
+            for (int row = 0; row < rowCounts[section]; row++, index++)
+            {
+                long id = ids[sections.Length + index];
+                if (!positionIds.Add(id)) throw SqlSystemCopyCommand.Changed();
+                rows[index] = new(id, null, row, system);
+            }
+        }
+        return (sections,rows);
+    }
+
+    internal static void ProveAppendedSections(SqlConnection conn, SqlTransaction tx, long contract,
+        long[] ids, int firstOrder, int[] rowCounts, bool absent, bool remove, CancellationToken token)
+    {
+        if (contract <= 0 || !IsSystemSchemaEligible(conn, tx, token) ||
             remove && (absent || tx.IsolationLevel != IsolationLevel.ReadCommitted))
             throw SqlSystemCopyCommand.Changed();
-        var rows = positions.Select((id,i) => new Position(id,null,i,section)).ToArray();
+        var (sections,rows) = AppendedShape(ids, firstOrder, rowCounts);
         void Run(string sql, bool deleting)
         {
-            using var cmd = BindTargets(conn,tx,section,[section],positions,sql);
+            using var cmd = BindTargets(conn,tx,sections[0].Id,sections.Select(s=>s.Id),rows.Select(p=>p.Id),sql);
             cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value = contract;
             SqlSystemCopyCommand.BindPositionShape(cmd, rows);
-            SqlSystemCopyCommand.BindSectionShape(cmd, [new Section(section,null,order)]);
+            SqlSystemCopyCommand.BindSectionShape(cmd, sections);
             if (deleting)
             {
                 cmd.Parameters.Add("@childCount",SqlDbType.Int).Value=0;
                 cmd.Parameters.Add("@rootCount",SqlDbType.Int).Value=rows.Length;
-                cmd.Parameters.Add("@systemCount",SqlDbType.Int).Value=1;
-                cmd.Parameters.Add("@lastOrder",SqlDbType.Int).Value=order;
+                cmd.Parameters.Add("@systemCount",SqlDbType.Int).Value=sections.Length;
+                cmd.Parameters.Add("@lastOrder",SqlDbType.Int).Value=sections[^1].Order;
                 cmd.Parameters.Add("@shifted",SqlDbType.Int).Value=0;
             }
             using var cancel = SqlReadCancellation.Register(cmd,token);
             cmd.ExecuteNonQuery();
         }
-        Run(SystemDependencySql(absent),false);
-        if (remove) Run(SystemRemovalSql,true);
+        // The digest covers all native column values; also require the protected
+        // ordinal map itself to resolve to these ranks and owners, not only to a set.
+        var exact = absent ? "" :
+            Reject("SELECT 1 FROM @expectedSections e WHERE NOT EXISTS(SELECT 1 FROM dbo.systems s" + SystemCopyHint +
+                " WHERE s.id=e.id AND s.contract_id=@doc AND s.parent_id IS NULL AND s.stage_sys_src IS NULL AND s.[order]=e.ord)") +
+            Reject("SELECT 1 FROM @expectedPositions e WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p" + SystemCopyHint +
+                " WHERE p.id=e.id AND p.system_id=e.system_id AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.[order]=e.ord)");
+        Run(SystemDependencySql(absent) + exact,false);
+        if (remove) Run(BuildSystemRemovalSql(flatRoots:true),true);
     }
 
     private static SqlCommand BindSystemCopy(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,

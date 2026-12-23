@@ -12,6 +12,8 @@ namespace GmcSmeta.Core.Db;
 public sealed record CopiedChild(string Name, string Unit, decimal Qty, string Note)
 {
     internal string Formulas { get; init; } = "";
+    // Only the protected internal formula-family path may persist this native component plan.
+    internal decimal? FormulaPurchasePrice { get; init; }
 }
 
 /// <summary>Строка внутреннего буфера сметы (kp_clipboard._row_data): формулы и закупка сохраняются.</summary>
@@ -40,13 +42,13 @@ public static partial class SqlServerDatabase
             if (childCount > remaining)
                 return "Слишком много строк для вставки (лимит 5000).";
             remaining -= childCount;
-            if (r.Children?.Any(c=>c.Formulas.Length!=0)==true && !SqlRootPositionInsertCommand.VerifiedFirstChildMaps(r))
+            if (r.Children?.Any(c=>c.Formulas.Length!=0 || c.FormulaPurchasePrice.HasValue)==true && !SqlRootPositionInsertCommand.VerifiedFirstChildMaps(r))
                 return "Формула комплектующей не подтверждена исходной семьёй.";
             if (string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 2000 || r.Unit.Length > 32 ||
                 r.Note.Length > 10_000 || r.Formulas.Length > 10_000 ||
                 r.Qty < 0 || r.Price < 0 || r.PurchasePrice < 0 || r.WorkPrice < 0 ||
                 r.Children is { } kids && kids.Any(c => string.IsNullOrWhiteSpace(c.Name) ||
-                    c.Name.Length > 2000 || c.Unit.Length > 32 || c.Note.Length > 10_000 || c.Formulas.Length > 10_000 || c.Qty < 0 ||
+                    c.Name.Length > 2000 || c.Unit.Length > 32 || c.Note.Length > 10_000 || c.Formulas.Length > 10_000 || c.Qty < 0 || c.FormulaPurchasePrice < 0 ||
                     Catalog.Key(c.Name, c.Unit).Length > 600) ||
                 Catalog.Key(r.Name, r.Unit).Length > 600)
                 return "Данные вставки не прошли проверку. Проверь названия, единицы и цены.";
@@ -138,10 +140,10 @@ public static partial class SqlServerDatabase
             var childMapsProved=SqlRootPositionInsertCommand.VerifiedFirstChildMaps(r);
             foreach (var child in r.Children ?? Array.Empty<CopiedChild>())
             {
-                if (child.Formulas.Length!=0 && !childMapsProved)
+                if ((child.Formulas.Length!=0 || child.FormulaPurchasePrice.HasValue) && !childMapsProved)
                     throw new SqlWriteDependencyException("Формула комплектующей не подтверждена исходной семьёй.");
                 table.Rows.Add(idxSeq++, topIdx, Catalog.Key(child.Name, child.Unit), child.Name,
-                    child.Unit, (double)child.Qty, 0d, DBNull.Value, child.Note, child.Formulas, DBNull.Value);
+                    child.Unit, (double)child.Qty, 0d, (object?)(double?)child.FormulaPurchasePrice ?? DBNull.Value, child.Note, child.Formulas, DBNull.Value);
             }
         }
         using (var bulk = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx))
@@ -187,7 +189,7 @@ public static partial class SqlServerDatabase
             "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
             "work_price,cost_note,cost_color,work_sell,work_cost) " +
             "OUTPUT INSERTED.[order], INSERTED.id, INSERTED.catalog_item_id INTO #made_kids (idx,id,catalog_id) " +
-            "SELECT @section,m.id,ci.id,N'',N'',p.name,p.unit,p.qty,0,NULL,p.note,N'',NULL,@at+p.idx,0,p.formulas,NULL,NULL,NULL,N'',N'',NULL,NULL " +
+            "SELECT @section,m.id,ci.id,N'',N'',p.name,p.unit,p.qty,0,p.purchase_price,p.note,N'',NULL,@at+p.idx,0,p.formulas,NULL,NULL,NULL,N'',N'',NULL,NULL " +
             "FROM #copy_rows p JOIN #made m ON m.idx = p.parent_idx " +
             "JOIN dbo.catalog_items ci ON ci.[key]=p.[key]", conn, tx))
         {

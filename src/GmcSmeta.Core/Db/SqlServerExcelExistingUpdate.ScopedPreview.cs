@@ -82,7 +82,7 @@ public static partial class SqlServerExcelExistingUpdate
                         plan.Differences,origin.Projection.NativeSections,ct);
                     if (section is not null)
                     {
-                        summary=$"Новый раздел «{section.SectionName}»: {section.SectionRows} поз. Существующие разделы и строки КП сохранятся";
+                        summary=$"К добавлению: {section.SectionDescription}, позиций: {section.SectionRows}. Существующие разделы и строки КП сохранятся";
                         reason="";
                     }
                 }
@@ -171,7 +171,7 @@ public static partial class SqlServerExcelExistingUpdate
     internal static async Task<ScopedSpecificationWriteInput> PrepareScopedSectionWriteAsync(string connection,
         string file,ScopedSpecificationPreview result,Guid session,CancellationToken token)
     {
-        var section=result.NewSection ?? throw new InvalidOperationException("Не подтверждён новый раздел Excel.");
+        var section=result.NewSection ?? throw new InvalidOperationException("Не подтверждён состав новых разделов Excel.");
         var workbook=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read);
         try
         {

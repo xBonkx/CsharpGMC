@@ -72,6 +72,20 @@ internal sealed class SummaryKpGroupProjection
         return _templates.Skip(1).Count(before.Contains);
     }
 
+    internal static Row LiveRow(Row template, bool folded, ref int stripe, bool keepTemplate)
+    {
+        var odd = template.IsPositionRow && stripe++ % 2 == 1;
+        if (!keepTemplate)
+        {
+            // An uncached large section has just one live row; do not clone it.
+            template.IsOdd = odd;
+            if (folded) template.CollapseMark = "▸";
+            return template;
+        }
+        return template with { MemberIds = template.MemberIds.ToArray(), IsOdd = odd,
+            CollapseMark = folded ? "▸" : template.CollapseMark };
+    }
+
     internal void AppendRows(List<Row> rows, bool collapsed, ref int stripe, System.Threading.CancellationToken token)
     {
         var count = collapsed ? 1 : _templates.Count;
@@ -81,9 +95,7 @@ internal sealed class SummaryKpGroupProjection
             token.ThrowIfCancellationRequested();
             // The first row is the system header; only visible positions
             // participate in the alternating stripes, even after filtering.
-            var odd = template.IsPositionRow && stripe++ % 2 == 1;
-            rows.Add(template with { MemberIds = template.MemberIds.ToArray(), IsOdd = odd,
-                CollapseMark = i == 0 && collapsed ? "▸" : template.CollapseMark });
+            rows.Add(LiveRow(template, i == 0 && collapsed, ref stripe, keepTemplate: true));
         }
     }
 }

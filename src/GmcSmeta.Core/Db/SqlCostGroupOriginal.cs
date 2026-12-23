@@ -569,15 +569,32 @@ public sealed class SqlCostGroupOriginal
 
     internal static SqlCostGroupOriginal FromOwnedMaterialSupplierRoots(
         IReadOnlyList<SqlMaterialSupplierAbsence> rows, (string Name, string Unit) displayedGroup,
+        IReadOnlyList<SqlProcurementFieldOriginal>? existing = null) =>
+        FromOwnedMaterialSupplierGroups(rows, [displayedGroup], existing);
+
+    internal static SqlCostGroupOriginal FromOwnedMaterialSupplierGroups(
+        IReadOnlyList<SqlMaterialSupplierAbsence> rows, IReadOnlyList<(string Name, string Unit)> groups,
         IReadOnlyList<SqlProcurementFieldOriginal>? existing = null)
     {
         existing ??= [];
-        if (rows.Count == 0 || (long)rows.Count + existing.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions)
+        if (rows.Count == 0 || (long)rows.Count + existing.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions ||
+            groups.Count == 0 || groups.Count > 1 && existing.Count != 0)
             throw new SqlWriteDependencyException("Недоступен полный состав группы закупок.");
         var first = rows[0];
+        var keys = ExactMaterialSelectionKeys(groups, rows.Count + existing.Count);
+        var ids = rows.Select(row => row.PositionId).Concat(existing.Select(row => row.PositionId)).Order().ToArray();
+        // Keep the single-group identity/receipt unchanged. For multiple merged
+        // groups use the same normalized multi-key selector as the Materials grid.
+        var multiple = keys.Length > 1;
+        if (multiple)
+        {
+            var members = rows.ToLookup(row => MaterialsMerge.IdentityKey(row.Name, row.Unit));
+            if (members.Count != keys.Length || keys.Any(key => members[key].Count() < 2))
+                throw new SqlWriteDependencyException("Нет полного исходного состава выбранных групп.");
+        }
         var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.Same, null,
-            displayedGroup.Name, displayedGroup.Unit, null,
-            rows.Select(row => row.PositionId).Concat(existing.Select(row => row.PositionId)), ownedMaterials: true)
+            multiple ? null : keys[0].Name, multiple ? null : keys[0].Unit, null, ids, ownedMaterials: true,
+            selectedMaterialKeys:multiple ? keys : null, selectedGroupIds:multiple ? ids : null)
         { ProtocolEpoch = first.ProtocolEpoch };
         if (result.ProtocolEpoch == Guid.Empty || rows.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
             row.ProtocolEpoch != first.ProtocolEpoch || row.Locked || row.ParentId is not null ||
@@ -590,18 +607,24 @@ public sealed class SqlCostGroupOriginal
         return result;
     }
 
+    private static (string Name, string Unit)[] ExactMaterialSelectionKeys(IEnumerable<(string Name, string Unit)> groups, int count)
+    {
+        var keys = groups.Take(count / 2 + 1)
+            .Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit))
+            .OrderBy(key => key.Name, StringComparer.Ordinal).ThenBy(key => key.Unit, StringComparer.Ordinal).ToArray();
+        if (keys.Length == 0 || keys.Length > count / 2 || keys.Distinct().Count() != keys.Length ||
+            keys.Any(key => key.Name.Length > MaxKeyChars || key.Unit.Length > MaxKeyChars))
+            throw new ArgumentException("Exact material group keys required.");
+        return keys;
+    }
+
     private static SqlCostGroupOriginal FromOwnedMaterialSelection(IReadOnlyList<SqlNoteWriteBaseline> rows,
         IEnumerable<(string Name, string Unit)> groups, bool requiresUnsigned,
         int maxPositions = SqlPurchasePriceWriteCommand.MaxPositions)
     {
         if (rows.Count is < 2 || rows.Count > maxPositions)
             throw new ArgumentException("Exact bounded material selection required.");
-        var keys = groups.Take(rows.Count / 2 + 1)
-            .Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit))
-            .OrderBy(key => key.Name, StringComparer.Ordinal).ThenBy(key => key.Unit, StringComparer.Ordinal).ToArray();
-        if (keys.Length == 0 || keys.Length > rows.Count / 2 || keys.Distinct().Count() != keys.Length ||
-            keys.Any(key => key.Name.Length > MaxKeyChars || key.Unit.Length > MaxKeyChars))
-            throw new ArgumentException("Exact material group keys required.");
+        var keys = ExactMaterialSelectionKeys(groups, rows.Count);
         // The displayed aggregate contains roots only. A component with
         // the same name/unit is an explicit target, never a group member.
         var byKey = rows.Where(row => row.ParentId is null)

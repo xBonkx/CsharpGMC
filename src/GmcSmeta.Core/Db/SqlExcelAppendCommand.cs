@@ -158,10 +158,15 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
     }
 
     private static string ExistingDigest(SqlConnection conn, SqlTransaction tx, long id,
-        bool excludeAdded, CancellationToken token, long? retainedSection = null)
+        bool excludeAdded, CancellationToken token, string? retainedSections = null)
     {
-        var exclude = excludeAdded ? " AND NOT EXISTS(SELECT 1 FROM #excel_sections n WHERE n.id=s.id)" : retainedSection.HasValue ? " AND s.id<>@retained" : "";
-        using var cmd = new SqlCommand("""
+        var exclude = excludeAdded ? " AND NOT EXISTS(SELECT 1 FROM #excel_sections n WHERE n.id=s.id)" :
+            retainedSections is not null ? " AND NOT EXISTS(SELECT 1 FROM @skip n WHERE n.id=s.id)" : "";
+        var skipped = retainedSections is null ? "" : """
+            DECLARE @skip TABLE (id bigint PRIMARY KEY);
+            INSERT @skip SELECT id FROM OPENJSON(@retained) WITH (id bigint '$');
+            """;
+        using var cmd = new SqlCommand(skipped + "\n" + """
             SELECT c.* FROM dbo.contracts c WHERE c.id=@id;
             SELECT s.* FROM dbo.systems s WHERE s.contract_id=@id
             """ + exclude + " ORDER BY s.id; " + """
@@ -169,7 +174,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
             WHERE s.contract_id=@id
             """ + exclude + " ORDER BY p.id;", conn, tx) { CommandTimeout = 180 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        if (retainedSection.HasValue) cmd.Parameters.Add("@retained", SqlDbType.BigInt).Value=retainedSection.Value;
+        if (retainedSections is not null) cmd.Parameters.Add("@retained", SqlDbType.NVarChar, -1).Value=retainedSections;
         // The same witness checks the originals before DML and after the journal.
         // Do not let JSON replacement hide a change to an existing SQL text value.
         return DigestRows(cmd, token);

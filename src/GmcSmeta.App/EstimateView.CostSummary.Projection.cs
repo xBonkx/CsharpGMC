@@ -9,12 +9,17 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private readonly GridSearchRequestSlot _summarySearchProjection = new();
-    internal sealed record SummaryProjectionInput(CostSummaryData Data, CostSummarySearchIndex Index,
+    internal sealed record SummaryProjectionInput(CostSummaryData Data, CostSummarySearchIndex? SearchIndex,
         Dictionary<long, string> Labels, HashSet<long>? SystemIds, string Search, string Mode, string Sort,
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
         HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts.Snapshot? CachedAmounts = null,
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null,
-        CostSummaryAmounts.Snapshot? PreviousAmounts = null);
+        CostSummaryAmounts.Snapshot? PreviousAmounts = null)
+    {
+        // An unfiltered opening consumes native ranges before building the search index.
+        // Filtered projections and published inputs always have the actual index.
+        internal CostSummarySearchIndex Index => SearchIndex ?? throw new InvalidOperationException("Не подготовлен индекс поиска.");
+    }
     internal sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
         decimal WCost, decimal WSell, bool Filtered, int Shown, CostSummaryAmounts.Snapshot AmountSnapshot,
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? KpGroups = null)
@@ -53,7 +58,7 @@ public partial class EstimateView
     }
 
     private static SummaryProjectionInput MakeSummaryProjectionInput(CostSummaryData data,
-        CostSummarySearchIndex index, Dictionary<long, string> labels, SummaryProjectionOptions options) =>
+        CostSummarySearchIndex? index, Dictionary<long, string> labels, SummaryProjectionOptions options) =>
         new(data, index, labels, SummarySystemSelection.Expand(options.Systems, data.SystemParents),
             options.Search, options.Mode, options.Sort, options.MissingOnly, options.MissingMask,
             options.MarkKinds, options.CollapsedSystems, options.CollapsedSuppliers);
@@ -131,27 +136,26 @@ public partial class EstimateView
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
-        Action<SummaryFirstPaintRow[]>? firstRows = null, int firstPaintRows = 0)
+        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0)
     {
-        // Only the passive cold-open route supplies a callback. Reuse its exact labels
-        // before indexing/search flags or group money are computed for offscreen rows.
+        var previousAmounts = cache?.Amounts;
+        SummaryProjectionInput Input(CostSummarySearchIndex? index, Dictionary<long,string> labels) =>
+            MakeSummaryProjectionInput(data, index, labels, options) with
+            {
+                CachedAmounts = previousAmounts is { } cached && ReferenceEquals(cached.Data, data) ? cached : null,
+                CachedKpGroups = cache?.Groups,
+                PreviousAmounts = previousAmounts,
+            };
+        SummaryProjection? opening = null;
         var early = firstRows is not null && options is { Mode: "kp", Sort: "kp", MissingOnly: false } &&
-            options.Systems.Count == 0 && options.CollapsedSystems.Count == 0 &&
-            string.IsNullOrWhiteSpace(options.Search) && cache?.Groups is null;
+            options.Systems.Count == 0 && options.CollapsedSystems.Count == 0 && cache?.Groups is null &&
+            string.IsNullOrWhiteSpace(options.Search) && data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data);
         var indices = RefreshSummaryIndices(data, cache?.Indices, token, early ? labels =>
         {
-            if (OwnedSummaryFirstRows(data, labels, firstPaintRows, token) is not { } prefix) return;
-            firstRows!(prefix);
-            firstRows = null; // exact prefix posted: full formatter must not post a second one
+            opening = BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows);
         } : null);
-        var previousAmounts = cache?.Amounts;
-        var input = MakeSummaryProjectionInput(data, indices.Search, indices.Labels, options) with
-        {
-            CachedAmounts = previousAmounts is { } cached && ReferenceEquals(cached.Data, data) ? cached : null,
-            CachedKpGroups = cache?.Groups,
-            PreviousAmounts = previousAmounts,
-        };
-        return new(options, input, BuildSummaryProjection(input, token, firstRows, firstPaintRows), indices.Missing);
+        var input = Input(indices.Search, indices.Labels);
+        return new(options, input, opening ?? BuildSummaryProjection(input, token, firstRows, firstPaintRows), indices.Missing);
     }
 
     private static bool SameSummaryProjectionOptions(SummaryProjectionOptions options, SummaryProjectionOptions old) =>
@@ -247,39 +251,8 @@ public partial class EstimateView
         }
     }
 
-    // No IDs, write witnesses, financial totals or mutable SummaryRow models
-    // cross to the presentation-only loading surface.
-    internal sealed record SummaryFirstPaintRow(string Name, string Quantity, string Unit, bool IsSystem);
-
-    // The overlay shows no money, row IDs or write evidence. A system header needs its
-    // exact member count, not the financial projections of every member of that system.
-    internal static SummaryFirstPaintRow[]? OwnedSummaryFirstRows(CostSummaryData data,
-        IReadOnlyDictionary<long, string> labels, int budget, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (budget <= 0 || data.Rows.Count <= budget ||
-            data.Rows is not SqlServerCostSummary.OpeningRows rows || !rows.IsOwner(data)) return null;
-        var prefix = new SummaryFirstPaintRow[budget];
-        var n = 0;
-        foreach (var (id, label, _) in data.Systems)
-        {
-            token.ThrowIfCancellationRequested();
-            var (start, count) = rows.For(id);
-            if (count == 0) continue;
-            prefix[n++] = new(labels.GetValueOrDefault(id, label), SummaryGroupCountText(count), "", true);
-            for (var i = 0; i < count && n < budget; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                var row = rows[start + i];
-                prefix[n++] = new(row.Name, NumberText.QtyText(row.Qty), row.Unit, false);
-            }
-            if (n == budget) return prefix;
-        }
-        return null;
-    }
-
     internal static SummaryProjection BuildSummaryProjection(SummaryProjectionInput input, CancellationToken token,
-        Action<SummaryFirstPaintRow[]>? firstRows = null, int firstPaintRows = 0)
+        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0)
     {
         token.ThrowIfCancellationRequested();
         var data = input.Data;
@@ -303,7 +276,7 @@ public partial class EstimateView
         decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
         int stripe = 0;
         Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
-        List<SummaryFirstPaintRow>? prefix = firstRows is not null &&
+        List<SummaryRow>? prefix = firstRows is not null &&
             firstPaintRows > 0 && data.Rows.Count > firstPaintRows && input.Mode == "kp" && input.Sort == "kp" &&
             input.SystemIds is null && !input.MissingOnly && input.CollapsedSystems.Count == 0 &&
             string.IsNullOrWhiteSpace(input.Search) && input.CachedKpGroups is null
@@ -311,7 +284,7 @@ public partial class EstimateView
         void CollectFirstRow(SummaryRow row)
         {
             if (prefix is null) return;
-            prefix.Add(new(row.Name, row.QtyText, row.Unit, row.IsSystemHeader));
+            prefix.Add(row);
             if (prefix.Count != firstPaintRows) return;
             token.ThrowIfCancellationRequested();
             var ready = prefix.ToArray();
@@ -319,6 +292,13 @@ public partial class EstimateView
             firstRows!(ready);
         }
 
+        var cacheTemplates = input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000;
+        var ranges = prefix is not null && data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data)
+            ? owned : null;
+        IEnumerable<CostSummaryRow> RangeMembers(int start, int count)
+        {
+            for (var i = 0; i < count; i++) { token.ThrowIfCancellationRequested(); yield return ranges![start + i]; }
+        }
         if (input.Mode == "same")
         {
             // «Одинаковые вместе»: одна строка на (наименование + ед.), суммы количеств
@@ -333,34 +313,40 @@ public partial class EstimateView
                 totWCost += item.WCost; totWSell += item.WSell;
             }
         }
-        else if (input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000)
+        else if (cacheTemplates || ranges is not null)
         {
             // Only the ordinary document order can reuse exact group templates.
             // Retain one bounded set per published view, never live WPF rows.
-            kpGroups = new Dictionary<long, SummaryKpGroupProjection>();
-            var bySystem = rows.ToLookup(r => r.SystemId);
+            if (cacheTemplates) kpGroups = new Dictionary<long, SummaryKpGroupProjection>();
+            var bySystem = ranges is null ? rows.ToLookup(r => r.SystemId) : null;
             foreach (var (id, label, _) in data.Systems)
             {
                 token.ThrowIfCancellationRequested();
-                if (!bySystem.Contains(id)) continue;
-                var members = bySystem[id];
+                var bounds = ranges?.For(id) ?? default;
+                if (ranges is null ? !bySystem!.Contains(id) : bounds.Count == 0) continue;
+                var members = bySystem is not null ? bySystem[id] : RangeMembers(bounds.Start, bounds.Count);
                 var title = input.Labels.GetValueOrDefault(id, label);
                 var collapsed = id != 0 && input.CollapsedSystems.Contains(id);
                 var group = input.CachedKpGroups?.GetValueOrDefault(id);
                 if (group is null || !group.Matches(members, title, collapsed, markKinds, token))
                 {
-                    var memberArray = members.ToArray();
-                    var records = memberArray.Select(member =>
+                    var memberArray = cacheTemplates ? members.ToArray() : Array.Empty<CostSummaryRow>();
+                    var records = (cacheTemplates ? memberArray : members).Select(member =>
                     {
                         token.ThrowIfCancellationRequested();
                         return ToRec(member);
                     }).ToList();
                     var groupAmounts = AccumulateSummaryGroup(records);
-                    var templates = new List<SummaryRow>
+                    var templates = kpGroups is not null ? new List<SummaryRow>() : null;
+                    void AddRow(SummaryRow template)
                     {
-                        SummaryRowFromGroup(id, null, title, records, groupAmounts, collapsed)
-                    };
-                    CollectFirstRow(templates[0]);
+                        templates?.Add(template);
+                        var live = SummaryKpGroupProjection.LiveRow(template, collapsed && template.IsSystemHeader,
+                            ref stripe, keepTemplate: templates is not null);
+                        built.Add(live);
+                        if (prefix is not null) CollectFirstRow(live);
+                    }
+                    AddRow(SummaryRowFromGroup(id, null, title, records, groupAmounts, collapsed));
                     if (!collapsed)
                     {
                         var reusePositions = group?.CanReusePositionTemplates(markKinds) == true;
@@ -370,14 +356,16 @@ public partial class EstimateView
                             token.ThrowIfCancellationRequested();
                             var template = reusePositions ? group!.ReusePositionTemplate(memberArray[i], records.Count - i, ref prior, token) : null;
                             template ??= SummaryRowFromRec(records[i], markKinds, odd: false, indented: true);
-                            templates.Add(template);
-                            if (prefix is not null) CollectFirstRow(template);
+                            AddRow(template);
                         }
                     }
-                    // Templates remain detached; AppendRows copies each live row and its member IDs.
-                    group = new SummaryKpGroupProjection(memberArray, title, markKinds, groupAmounts, templates);
+                    if (templates is not null)
+                        kpGroups![id] = new SummaryKpGroupProjection(memberArray, title, markKinds, groupAmounts, templates);
+                    totMCost += groupAmounts.MaterialCost; totMSell += groupAmounts.MaterialSell;
+                    totWCost += groupAmounts.WorkCost; totWSell += groupAmounts.WorkSell;
+                    continue;
                 }
-                kpGroups[id] = group;
+                kpGroups![id] = group;
                 // Same system order and exact unrounded group amounts as the
                 // original implementation: no subtraction/addition delta.
                 totMCost += group.Amounts.MaterialCost; totMSell += group.Amounts.MaterialSell;

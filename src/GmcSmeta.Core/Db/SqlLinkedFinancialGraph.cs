@@ -20,15 +20,27 @@ internal static partial class SqlLinkedFinancialGraph
         private readonly WeakReference<SqlTransaction>? ordinaryRead;
         internal bool IsOrdinaryReadIn(SqlTransaction tx) => ordinaryRead is not null &&
             ordinaryRead.TryGetTarget(out var read) && ReferenceEquals(read, tx) && tx.Connection is not null;
-        internal Snapshot(long ownerId, IDictionary<SqlWriteTarget, SqlWriteValue> cells) : this(ownerId,cells,null) { }
-        private Snapshot(long ownerId, IDictionary<SqlWriteTarget, SqlWriteValue> cells, SqlTransaction? ordinaryReadIn)
+        private readonly bool? hasOtherContract;
+        internal bool HasOtherContract => hasOtherContract ?? Cells.Keys.Any(k => k.Entity == SqlWriteEntity.Contract && k.Id != OwnerId);
+
+        // All caller-supplied maps, including projected and inverse graphs, are defensively copied.
+        internal Snapshot(long ownerId, IDictionary<SqlWriteTarget, SqlWriteValue> cells)
+            : this(ownerId,new Dictionary<SqlWriteTarget,SqlWriteValue>(cells),null,null) { }
+        private Snapshot(long ownerId, Dictionary<SqlWriteTarget, SqlWriteValue> owned, SqlTransaction? ordinaryReadIn, bool? other)
         {
             OwnerId = ownerId;
+            hasOtherContract = other;
             if (ordinaryReadIn is not null) ordinaryRead = new(ordinaryReadIn);
-            Cells = new ReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>(new Dictionary<SqlWriteTarget, SqlWriteValue>(cells));
+            Cells = new ReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>(owned);
         }
-        internal static Snapshot FromNative(long ownerId, Dictionary<SqlWriteTarget,SqlWriteValue> cells, SqlTransaction? ordinaryReadIn) =>
-            new(ownerId,cells,ordinaryReadIn);
+
+        internal static Snapshot? Decode(long owner, DbDataReader reader, SharedBatch? shared, SqlTransaction? transaction)
+        {
+            // The decoder creates this map privately: shared callbacks receive reader rows, never
+            // the dictionary. No outside caller can seal an aliased dictionary as a native read.
+            var owned = ReadCells(owner, reader, shared, transaction, out var ordinary, out var other);
+            return owned is null ? null : new(owner,owned,ordinary ? transaction : null,other);
+        }
     }
 
     // One statement per result set, in decode order. BatchSql lets a caller supply
@@ -111,15 +123,20 @@ internal static partial class SqlLinkedFinancialGraph
     /// batch an exhausted graph limit only withholds the graph: the caller's rows, which do
     /// not depend on it, are still delivered in full.
     /// </summary>
-    internal static Snapshot? Read(long ownerId, DbDataReader reader, SharedBatch? shared, SqlTransaction? transaction = null)
+    internal static Snapshot? Read(long ownerId, DbDataReader reader, SharedBatch? shared, SqlTransaction? transaction = null) =>
+        Snapshot.Decode(ownerId,reader,shared,transaction);
+
+    private static Dictionary<SqlWriteTarget, SqlWriteValue>? ReadCells(long ownerId, DbDataReader reader,
+        SharedBatch? shared, SqlTransaction? transaction, out bool ordinary, out bool other)
     {
         // A shared batch without position ordinals wants only its rows: never return a
         // graph that would silently lack every position cell.
         var capture = shared is null || shared.PositionCellOrdinals is not null;
         var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        other = false;
         long nativeBytes = 0;
         var lost = false;
-        var ordinary = reader is SqlDataReader && transaction?.Connection is not null && transaction.IsolationLevel == IsolationLevel.Snapshot;
+        ordinary = reader is SqlDataReader && transaction?.Connection is not null && transaction.IsolationLevel == IsolationLevel.Snapshot;
         foreach (var entity in Entities)
         {
             var ordinals = entity == SqlWriteEntity.Position ? shared?.PositionCellOrdinals : null;
@@ -139,6 +156,7 @@ internal static partial class SqlLinkedFinancialGraph
                 try
                 {
                     var id = SqlInteger.ReadInt64(reader, ordinals?[0] ?? 0);
+                    if (entity == SqlWriteEntity.Contract && id != ownerId) other = true;
                     if (ordinary) ordinary = OrdinarySaleRows.IndependentMember(entity, ownerId, id, reader, ordinals);
                     // Bound native evidence, including dependencies, before allocating a receipt.
                     if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
@@ -172,7 +190,7 @@ internal static partial class SqlLinkedFinancialGraph
             if (entity != Entities[^1] && !reader.NextResult()) throw new InvalidDataException("Неполный финансовый граф.");
         }
         if (!capture || lost || !cells.ContainsKey(new(SqlWriteEntity.Contract, ownerId, "object_id"))) return null;
-        return Snapshot.FromNative(ownerId, cells, ordinary ? transaction : null);
+        return cells;
     }
 
     // Read-side transport only: an explicit false tag and the two exact native operands.

@@ -228,6 +228,44 @@ public sealed class ScopedSummarySupplierSelectionTests
         }
     }
 
+    [Fact]
+    public void MultipleFoldedVacantGroupsShareExactNativeSelectorAndOnlyOneOwnedUndo()
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var operation=Guid.NewGuid();
+        var choice=new SqlSupplierChoice(55,"Завод",epoch);
+        var a=new SqlMaterialSupplierAbsence(21,1,epoch,31,41,null,"А","шт",false,null,null){OrdinaryRootForm="kp"};
+        var roots=new[]{a,a with {PositionId=2,Name=" а "},a with {PositionId=3,Name="Б"},
+            a with {PositionId=4,Name=" б ",SystemId=32}};
+        (string Name,string Unit)[] keys=[("Б","шт"),("А","шт")];
+        SqlMaterialSupplierCreateCommand Build(SqlMaterialSupplierAbsence[] rows,(string Name,string Unit)[] names,SqlSupplierChoice? known) =>
+            SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,rows.Select(r=>(r,(long?)null)).ToArray(),
+                known,choice.Name,operation,session,sameGroups:names);
+        var cmd=Build(roots,keys,choice);
+        var grouped=SqlCostGroupOriginal.FromOwnedMaterialSupplierGroups(roots,keys);
+        Assert.True(grouped.Matches(31," б ","шт",null)); Assert.False(grouped.Matches(31,"В","шт",null));
+        Assert.False(grouped.Matches(31,"А","м",null)); Assert.Contains(grouped.Evidence,cmd.Intent.Expectations);
+        Assert.Equal(cmd.Intent.Expectations,Build(roots.Reverse().ToArray(),keys.Reverse().ToArray(),choice).Intent.Expectations);
+        Assert.Equal(new long[]{1,2,3,4},cmd.Intent.Changes.Select(c=>c.Target.Id));
+        Assert.Throws<SqlWriteDependencyException>(()=>Build(roots,keys,null));
+        Assert.Throws<SqlWriteDependencyException>(()=>Build([..roots[..3],roots[3] with {Name="В"}],keys,choice));
+        Assert.Throws<SqlWriteDependencyException>(()=>Build([..roots[..3],roots[3] with {ParentId=1}],keys,choice));
+        Assert.Throws<SqlWriteDependencyException>(()=>Build([..roots[..3],roots[3] with {Locked=true}],keys,choice));
+        var proofs=roots.Select(r=>new SqlMaterialSupplierCreateCommand.CreatedProof(100+r.PositionId,
+            new DateTime(123456+r.PositionId),"operator",new(55,choice.Name))).ToArray();
+        var bytes=cmd.EncodeBatchProof(proofs);
+        var records=cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)).ToArray();
+        Assert.Throws<InvalidOperationException>(()=>new SqlWriteReceipt(cmd.Intent,records[..3]));
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent,records){GeneratedIdentity=bytes});
+        var undo=cmd.CreateInverse(session,ack,Guid.NewGuid());
+        Assert.Contains(grouped.Evidence,undo.Intent.Expectations);
+        Assert.Equal(proofs,undo.DecodeBatchProof(bytes,new(cmd.Intent)));
+        Assert.All(undo.Intent.Changes,c=>Assert.Null(c.Desired.Value));
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

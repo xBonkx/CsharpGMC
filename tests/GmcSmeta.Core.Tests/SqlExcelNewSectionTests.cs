@@ -38,6 +38,63 @@ public sealed class SqlExcelNewSectionTests
         Assert.False(SqlExcelAppendCommand.IsNewOrdinarySection(b,Diff(b),[]));
     }
 
+    [Fact]
+    public void WholeBlockAdmitsRepeatedCatalogKeyAcrossRootsButRefusesAnyOccupiedSectionOrUnownedRow()
+    {
+        var b=Sample(); var second=new ExcelImportSection { Name="Щитовая" };
+        second.Positions.Add(new() { Name="Шкаф", Unit="шт.", Quantity=4, Price=200, SourceRow=6 });
+        b.Sections.Add(second);
+        Assert.True(SqlExcelAppendCommand.IsNewOrdinarySection(b,Diff(b),[]));
+        Assert.False(SqlExcelAppendCommand.IsNewOrdinarySection(b,Diff(b),[new(14,null," щитовая ",null)]));
+        second.Positions[0].SourceRow=3;
+        Assert.False(SqlExcelAppendCommand.IsNewOrdinarySection(b,Diff(b),[]));
+        second.Positions[0].SourceRow=6; second.Name="НОВЫЙ  РАЗДЕЛ";
+        Assert.False(SqlExcelAppendCommand.IsNewOrdinarySection(b,Diff(b),[]));
+        second.Name="Щитовая"; second.Parent="Другое";
+        Assert.False(SqlExcelAppendCommand.IsNewOrdinarySection(b,Diff(b),[]));
+        second.Parent=""; second.Positions[0].Extra["gmc_position_id"]="11";
+        Assert.False(SqlExcelAppendCommand.IsNewOrdinarySection(b,Diff(b),[]));
+    }
+
+    [Fact]
+    public void MultiRootReceiptBindsEverySectionBoundaryAndActualOrdinalWithoutConflatingTableIds()
+    {
+        var intent=Intent();var nonce=Guid.NewGuid().ToString("N");var request=new SqlWriteGeneratedIds.RequestIdentity(intent);
+        var proof=new SqlExcelAppendCommand.SectionProof([71,31,31,52,71,16],3,14,new string('C',64),new string('D',64));
+        var stored=SqlExcelAppendCommand.PackSection(intent,nonce,proof,[1,3]);
+        var read=SqlExcelAppendCommand.UnpackSection(stored,request,nonce,6,[1,3]);
+        Assert.Equal(proof.Ids,read.Ids);
+        Assert.Equal((proof.Order,proof.Audit,proof.Graph,proof.AuditDigest),(read.Order,read.Audit,read.Graph,read.AuditDigest));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(stored,request,nonce,6,[3,1]));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(stored,request,nonce,6));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.PackSection(intent,nonce,proof,[0,4]));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.PackSection(intent,nonce,proof with { Ids=[71,71,31,52,71,16] },[1,3]));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.PackSection(intent,nonce,proof with { Ids=[71,31,31,52,31,16] },[1,3]));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.PackSection(intent,nonce,proof with {Order=int.MaxValue},[1,3]));
+        // A single old artifact has identical bytes, even when its section ID matches a row ID.
+        var old=proof with { Ids=[71,31,71] };
+        Assert.Equal(SqlExcelAppendCommand.PackSection(intent,nonce,old),SqlExcelAppendCommand.PackSection(intent,nonce,old,[2]));
+        Assert.Equal(SqlWriteGeneratedIds.Encode(intent,nonce,old.Ids,independentParent:true),
+            SqlWriteGeneratedIds.Encode(intent,nonce,old.Ids,firstNamespaceCount:1));
+    }
+
+    [Fact]
+    public void NativeInverseBuildsAllOwnersAndRanksFromTheProtectedInputNotFromLiveSelection()
+    {
+        var shape=SqlKpCopyUndoSql.AppendedShape([71,31,31,52,71,16],4,[1,3]);
+        Assert.Equal(new[]{(71L,4),(31L,5)},shape.Sections.Select(x=>(x.Id,x.Order)));
+        Assert.Equal(new[]{(31L,71L,0),(52L,31L,0),(71L,31L,1),(16L,31L,2)},shape.Rows.Select(x=>(x.Id,x.SystemId,x.Order)));
+        Assert.All(shape.Rows,p=>Assert.Null(p.ParentId));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedShape([71,31,52,31],4,[2,1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedShape([71,31,52,52],4,[1,1]));
+        var sql=SqlKpCopyUndoSql.BuildSystemRemovalSql(flatRoots:true);
+        Assert.Contains("WHERE m.parent_id IS NULL AND sy.contract_id=@doc",sql);
+        Assert.Contains("IF @@ROWCOUNT<>@systemCount THROW",sql);
+        Assert.Contains("IF @@ROWCOUNT<>0 THROW",sql);
+        Assert.DoesNotContain("WHERE m.id=@target",sql);
+        Assert.Contains("WHERE m.id=@target",SqlKpCopyUndoSql.SystemRemovalSql);
+    }
+
     private static SqlWriteIntent Intent(Guid? session=null,Guid? epoch=null)=>new(Guid.NewGuid(),session??Guid.NewGuid(),
         SqlExcelAppendCommand.FixtureKind,[new(new(SqlWriteEntity.Contract,41,"excel_append_operation"),
             SqlWriteValue.From(null),SqlWriteValue.From("ordinary"))],protocolEpoch:epoch??Guid.NewGuid());

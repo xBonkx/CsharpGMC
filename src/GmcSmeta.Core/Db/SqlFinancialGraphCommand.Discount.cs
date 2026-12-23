@@ -23,13 +23,15 @@ internal sealed partial class SqlFinancialGraphCommand
     internal string? PriceDiscountSmrMode { get; private init; }
 
     internal sealed class DiscountPriceDisplay(SqlFinancialGraphCommand command, EstimateDocument source, EstimateDocument money,
-        IReadOnlyDictionary<int,decimal> prices, IReadOnlyDictionary<int,decimal> workPrices)
+        IReadOnlyDictionary<int,decimal> prices, IReadOnlyDictionary<int,decimal> workPrices,
+        IReadOnlyDictionary<int,(decimal Amount,string Note)>? sections)
     {
         internal SqlFinancialGraphCommand Command { get; } = command;
         internal EstimateDocument Source { get; } = source;
         internal EstimateDocument Money { get; } = money;
         internal IReadOnlyDictionary<int,decimal> Prices { get; } = prices;
         internal IReadOnlyDictionary<int,decimal> WorkPrices { get; } = workPrices;
+        internal IReadOnlyDictionary<int,(decimal Amount,string Note)>? Sections { get; } = sections;
     }
 
     // Only the ordinary, entirely represented KP: no formulas, linked financial
@@ -150,7 +152,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 ? r with {SystemSmrBasis=(s.Amount,r.ParentSystemId),Note=s.Note} : r).ToArray()};
         return money is not null && (PriceDiscountSmrMode is null || money.PositionsInOrder.All(r=>
             (!prices.TryGetValue(r.Id,out var planned) || r.Price==planned) &&
-            (!workPrices.TryGetValue(r.Id,out var work) || r.WorkPrice==work))) ? new(this,source,money,prices,workPrices) : null;
+            (!workPrices.TryGetValue(r.Id,out var work) || r.WorkPrice==work))) ? new(this,source,money,prices,workPrices,systemChanges) : null;
 
         static bool EmptyFormula(string? value) => string.IsNullOrWhiteSpace(value) || value.Trim() == "{}";
         static bool TryAmount(object? value, out decimal amount)

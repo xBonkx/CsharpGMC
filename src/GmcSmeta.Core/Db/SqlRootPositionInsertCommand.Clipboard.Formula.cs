@@ -25,11 +25,11 @@ internal sealed partial class SqlRootPositionInsertCommand
             bool childFormula=false;
             foreach (var child in Copy.Children??[])
             {
-                if (child.Formulas.Length==0) continue;
-                // Components carry only a quantity; never accept a price/reference key or re-evaluate into a replacement value.
-                if (child.Formulas.Length>10_000 || !SqlSystemCopyCommand.CopyFormulaValuesMatch(child.Formulas,true,(double)child.Qty,null,null) ||
-                    SqlFormulaKeyEvidence.ReadSelected(SqlWriteValue.From(child.Formulas),["qty"])["qty"].Value is null)
-                    throw new SqlWriteDependencyException("Исходная формула количества комплектующей не подтверждена.");
+                if (child.Formulas.Length==0 && !child.FormulaPurchasePrice.HasValue) continue;
+                // Native component editors admit quantity and planned purchase, never sale or SMR.
+                if (child.Formulas.Length>10_000 || !SqlSystemCopyCommand.CopyFormulaValuesMatch(child.Formulas,true,(double)child.Qty,null,(double?)child.FormulaPurchasePrice) ||
+                    SqlFormulaKeyEvidence.ReadSelected(SqlWriteValue.From(child.Formulas),["qty","purchase_price"]).Values.All(v=>v.Value is null))
+                    throw new SqlWriteDependencyException("Исходная формула количества или закупочной цены комплектующей не подтверждена.");
                 childFormula=true;
             }
             if(!childFormula && keys.Values.All(e=>e.Value is null)) throw new SqlWriteDependencyException("В строке нет исходной формулы.");
@@ -63,7 +63,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 {
                     var child=source.Rows[root.SortKey+1+i]; var copy=parts[i];
                     if(!ReferenceEquals(pub[start+i+1],child) || child.ParentPositionId!=id || child.SystemId!=system || child.Name!=copy.Name || child.Unit!=copy.Unit ||
-                        child.Qty!=copy.Qty || child.Note!=copy.Note ||
+                        child.Qty!=copy.Qty || child.Price!=0 || child.WorkPrice.HasValue || child.PurchasePrice!=copy.FormulaPurchasePrice || child.Note!=copy.Note ||
                         (string.IsNullOrWhiteSpace(child.Formulas) || child.Formulas.Trim()=="{}" ? "" : child.Formulas)!=copy.Formulas) return null;
                 }
                 return new(row with {Children=Array.AsReadOnly(parts.ToArray())},nonce,owner,null);
@@ -89,7 +89,7 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     // Flatten only behind a stamped family: this cannot be submitted independently as a root.
     private sealed record FirstChildFormulaCopy(CopiedChild Child)
-        : CopiedRow(Child.Name,Child.Unit,Child.Qty,0m,null,Child.Note,Child.Formulas,null);
+        : CopiedRow(Child.Name,Child.Unit,Child.Qty,0m,Child.FormulaPurchasePrice,Child.Note,Child.Formulas,null);
 
     private sealed record FirstFormulaCopy(CopiedRow Source,string Nonce,Guid Epoch)
         : CopiedRow(Source.Name,Source.Unit,Source.Qty,Source.Price,Source.PurchasePrice,Source.Note,Source.Formulas,Source.Children)
