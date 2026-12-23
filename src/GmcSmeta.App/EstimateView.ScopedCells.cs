@@ -340,6 +340,7 @@ public partial class EstimateView
     {
         // Recorded only after the actual FIFO admission and the existing row paint.
         internal Dictionary<long,(MaterialsRow Row,MaterialsSalePreview Paint)> Paints { get; } = new();
+        internal (int Count,EstimateDocument Image,Func<bool> Owns)? Prepared { get; set; }
         internal bool Contains(long id) => id==First.Id || Paints.ContainsKey(id);
         internal void Retain(EstimateView view,MaterialsRow row,MaterialDisplayCell? cell)
         {
@@ -358,7 +359,19 @@ public partial class EstimateView
         if (burst.CostTabOwner is null && burst.AdoptedPrefix is null && burst.Accepted is [var first] &&
             !first.Completion.IsCompleted && tab.InputPrefix is {} initial && mode==initial.Mode &&
             ReferenceEquals(first,initial.First) && initial.Basis() && initial.Owns()) return initial;
-        return WarmPaintPrefix(tab,mode,0);
+        return RunningWarmPaint(tab,mode);
+    }
+
+    private WarmInputPrefix? RunningWarmPaint(AcceptedCellTab tab,string mode)
+    {
+        var burst=tab.Burst;
+        int confirmed=_scopedCellReadbacks.Count;
+        if(!burst.Running || confirmed>=burst.Accepted.Count || _refreshing || _reloadCancellation is not null ||
+            !ReferenceEquals(tab,NavigableCellTab) || mode!=_visibleEstimateMode) return null;
+        // A superseded reader's proof is reserved for its own one-ticket continuation.
+        if(_saveAwaitingReadback && !(burst.SupersededOwnRead is {WarmTab:{} held} read &&
+            read.Count==confirmed && read.Count+1==burst.Accepted.Count && InputVisitCurrent(read) && held.ImageCurrent?.Invoke()==true)) return null;
+        return WarmPaintPrefix(tab,mode,confirmed);
     }
 
     private WarmInputPrefix? WarmPaintPrefix(AcceptedCellTab tab,string mode,int confirmed)
@@ -369,6 +382,8 @@ public partial class EstimateView
         if (burst.AdoptedPrefix is not {} prefix || mode!=prefix.Mode || tab.Mode!=mode ||
             burst.Accepted.Count is <2 or >SqlWriteQueueMode.MaxPendingCommands || confirmed<0 || confirmed>burst.Accepted.Count ||
             !ReferenceEquals(prefix.First,burst.Accepted[0]) || _scopedCellReadbacks.Count!=confirmed ||
+            confirmed!=0 && (_scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
+                _scopedAttachFloor is {} floor && !burst.Cursor.IsCompletedContinuationOf(floor)) ||
             prefix.Paints.Count!=burst.Accepted.Count || _materialsSalePreviews.Count!=prefix.Paints.Count ||
             !prefix.Basis() || burst.CostTabOwner?.Invoke()!=true) return null;
         var ordinal=0;

@@ -75,6 +75,7 @@ internal static class SqlRuntimeInstaller
         }
         SqlWriteSchemaReview.RequireRuntimeInstallShape(review, runtimeOptionsReady: true);
         SqlCatalogPurchaseIndexes.Ensure(conn, tx);
+        SqlEmptyKpFolderIndex.Ensure(conn, tx);
 
         Execute(SqlWriteProtocolSchema.JournalDdl + SqlWriteGeneratedIds.FixtureColumnDdl +
             "ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING WITH(TRACK_COLUMNS_UPDATED=OFF);", conn, tx);

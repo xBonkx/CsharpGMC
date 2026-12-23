@@ -19,9 +19,10 @@ internal static class MaterialsScopedEnterChecks
         Scenario(null); Scenario(false); Scenario(true); Scenario(false,3);
         Scenario(false,9); Scenario(true,9); Scenario(true,9,rejectMiddle:true);
         Scenario(false,2,resume:true); Scenario(false,9,resume:true); Scenario(true,9,resume:true);
+        Scenario(false,3,mixedAfter:1); Scenario(true,3,mixedAfter:1); Scenario(true,9,rejectMiddle:true,mixedAfter:2);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -139,15 +140,39 @@ internal static class MaterialsScopedEnterChecks
                     Enumerable.Range(1,count-1).All(i=>rows[i].PendingAmountText==Money.Format(2*(11+i))),
                     "Earlier ticket lost its display");
             }
-            int expected=rejectMiddle?(count+1)/2:count;
+            int expected=mixedAfter!=0 ? (rejectMiddle ? mixedAfter+1 : count+1) : rejectMiddle ? (count+1)/2 : count;
             for(var i=1;i<expected;i++)
             {
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==i+1,"next ordered native price "+i);
                 Check(h.Submitted[i].Intent.Changes.Any(d=>d.Target.Id==rows[i].PositionId && d.Target.Field=="price") &&
                     h.Submitted[i].Intent.ClientSessionId==h.Session && h.Submitted.Select(c=>c.Intent.OperationId).Distinct().Count()==i+1,
                     "Incorrect native operation/session/order");
-                if(i==1 && count>2) Check(ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту")) is null,
-                    "The first ACK must retire the strictly pending-prefix admission proof");
+                if(i==1 && count>2) Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,
+                    "First ACK must not grant an overlapping editor");
+                if(i==mixedAfter)
+                {
+                    var prefix=(System.Collections.IDictionary)h.Get("_scopedCellReadbacks")!;
+                    ScopedEnterHarness.Wait(()=>prefix.Count==i,"collector published exact ordered ACK head");
+                    var epoch=h.Get("_scopedCellReadbackEpoch");h.Set("_scopedCellReadbackEpoch",Guid.NewGuid());
+                    try { Check(ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту")) is null,"Foreign ACK epoch admitted D"); }
+                    finally { h.Set("_scopedCellReadbackEpoch",epoch); }
+                    var keys=prefix.Keys.Cast<object>().ToArray();var evidence=prefix[keys[0]];
+                    if(keys.Length>1) prefix[keys[0]]=prefix[keys[1]]; else prefix.Remove(keys[0]);
+                    try { Check(ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту")) is null,"Missing/substituted native ACK admitted D"); }
+                    finally { prefix[keys[0]]=evidence; }
+                    h.Set("_serverConflict",true);
+                    Check(ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту")) is null,"Conflicting mixed head admitted D");
+                    h.Set("_serverConflict",false);
+                    Edit(count,"Цена клиенту","31"); targetTotal+=42;
+                    Check(h.Submitted.Length==i+1 && rows[count].PendingAmountText==Money.Format(62),
+                        "Waiting for a pending SQL operation before painting the independent native price");
+                    ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(targetTotal) &&
+                        panel.MatContractPreview.Visibility==Visibility.Visible && panel.MatContractPreview.Text.Contains(Money.Format(targetTotal)),
+                        "Shared row/tile/contract projection of ACK head and pending tail");
+                    Check(prefix.Count==i && h.Submitted.Length==i+1 && ReferenceEquals(source,grid.ItemsSource) &&
+                        rows[0].PendingAmountText==Money.Format(30) && Enumerable.Range(1,count-1).All(j=>
+                            rows[j].PendingAmountText==Money.Format(2*(11+j))),"Mixed series lost native A, pending tail or receipt order");
+                }
             }
             if(resume)
             {
@@ -210,7 +235,7 @@ internal static class MaterialsScopedEnterChecks
                 catch(InvalidOperationException) { refused=true; }
                 Check(refused,"Foreign session acquired local Undo");
             }
-            Console.WriteLine($"PASS warm КП qty → Materials price: exact pending amounts, FIFO and receipt owner; tickets={count}, failure={unknown}, rejectMiddle={rejectMiddle}, resumed={resume}");
+            Console.WriteLine($"PASS warm КП qty → Materials price: exact pending amounts, FIFO and receipt owner; tickets={count}, failure={unknown}, rejectMiddle={rejectMiddle}, resumed={resume}, mixedAfter={mixedAfter}");
             return;
         }
         Edit(0,"Пометки","один"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first actual Materials note");

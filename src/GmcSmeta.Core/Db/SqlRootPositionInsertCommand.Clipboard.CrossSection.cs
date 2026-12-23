@@ -13,16 +13,20 @@ internal sealed partial class SqlRootPositionInsertCommand
         ILookup<int,int>? displayedChildren=null) =>
         TryClipboardCrossSectionSources(target,sections,rows,roots,anchor,displayedChildren,out _);
 
-    // A native order separates top-level sections. Nested sections need their ancestor order too.
+    // A sibling's native order is meaningful only inside its own parent. A move of the
+    // common parent cannot change the relative order or destination of these selected roots.
     internal static bool OrderedFormulaSections(Original target,IReadOnlyDictionary<long,Original> sections,
         IReadOnlyList<ClipboardDuplicateRoot> roots,Func<int,int?> orderAt)
     {
+        if(target.ParentSystemId is long parent && (parent<=0 || !sections.TryGetValue(parent,out var enclosing) ||
+            enclosing.SystemId!=parent || enclosing.ParentSystemId.HasValue || enclosing.Identity!=target.Identity ||
+            !enclosing.RequiresProtectedIdentity)) return false;
         int priorId=0,priorOrder=-1;
         for(int i=0;i<roots.Count;i++)
         {
             int id=roots[i].SystemId;
             if(orderAt(i) is not int order || !sections.TryGetValue(id,out var section) || section.SystemId!=id ||
-                section.Identity!=target.Identity || !section.RequiresProtectedIdentity || section.ParentSystemId.HasValue ||
+                section.Identity!=target.Identity || !section.RequiresProtectedIdentity || section.ParentSystemId!=target.ParentSystemId ||
                 (id==priorId ? order!=priorOrder : order<=priorOrder)) return false;
             priorId=id; priorOrder=order;
         }
@@ -67,7 +71,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 if(formula)
                 {
                     var origin=((FirstFormulaCopy)rows[ordinal]).Origin!;
-                    if(!MatchesFormulaDonor(origin,section,expected,direct,end,imageEnd)) return false;
+                    if(origin.SectionParent!=section.ParentSystemId || !MatchesFormulaDonor(origin,section,expected,direct,end,imageEnd)) return false;
                     end=expected.Order+1+direct.Length; imageEnd=origin.At+origin.Ids.Length;
                 }
                 family.Add(expected);
@@ -98,14 +102,20 @@ internal sealed partial class SqlRootPositionInsertCommand
             clipboardSources:sources);
     }
 
+    private IEnumerable<long> EnclosingClipboardSections() => (clipboardSources??[])
+        .Where(s=>s.SectionOrder.HasValue).Select(s=>s.Section.ParentSystemId).OfType<long>().Distinct();
+
     private IEnumerable<SqlWriteScopeRequest> ClipboardSourceScopes() =>
-        (clipboardSources??[]).SelectMany(s=>new SqlWriteScopeRequest[] {
-            new(new(SqlWriteEntity.System,s.Section.SystemId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.System,s.Section.SystemId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared)
-        });
+        (clipboardSources??[]).Select(s=>s.Section.SystemId).Concat(EnclosingClipboardSections()).Distinct().SelectMany(id=>
+            new SqlWriteScopeRequest[] {
+                new(new(SqlWriteEntity.System,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.System,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared)
+            });
 
     private IEnumerable<SqlWriteExpectation> ClipboardSourceDependencies()
     {
+        foreach(var parent in EnclosingClipboardSections())
+            yield return new(new(SqlWriteEntity.System,parent,"clipboard_enclosing_contract"),SqlWriteValue.From(original.Identity.ContractId));
         foreach(var source in clipboardSources??[])
         {
             yield return new(new(SqlWriteEntity.System,source.Section.SystemId,"clipboard_source_name"),SqlWriteValue.From(source.Section.Name));
@@ -153,7 +163,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                         (e.Order<=members[i-1].Order || e.ParentId.HasValue && e.Order!=members[i-1].Order+1)).Any())
                     throw new SqlWriteDependencyException("Изменился исходный состав дублирования.");
                 RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true,default,donors:members,first:first,
-                    donorSystem:source.Section.SystemId,sectionOrder:source.SectionOrder);
+                    donorSystem:source.Section.SystemId,sectionOrder:source.SectionOrder,sectionParent:source.Section.ParentSystemId);
             }
         }
     }

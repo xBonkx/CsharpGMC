@@ -76,9 +76,8 @@ public partial class EstimateView
             IReadOnlyList<MaterialsRow> prefix = first.Task.Result;
             // A resized window may exceed the original worker budget.
             if (prefix.Count == budget && measured > budget) prefix = await Full();
-            if (prefix.Count > measured) prefix = prefix.Take(measured).ToArray();
             if (!Live() || grid.ItemsSource is not null) return;
-            var paint = BindOpeningRows(grid, prefix, Live, visit.Undo, Full, () => visit.Retain);
+            var paint = BindOpeningRows(grid, prefix, Live, visit.Undo, Full, () => visit.Retain, measuredPrefix: measured);
             visit.Source = grid.ItemsSource;
             StartupTrace.Mark("embedded_materials_opening_viewport_bound");
             visit.Complete = await paint;

@@ -109,6 +109,15 @@ internal static class SqlRuntimeObjectCreateUpgrade
         return added;
     }
 
+    internal static bool PrepareEmptyKpFolder(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch)
+    {
+        RequireUpgrade(conn, tx, target, deployment, epoch);
+        var added = SqlEmptyKpFolderIndex.Ensure(conn, tx);
+        RequireExactInstallation(conn, tx, deployment, epoch);
+        return added;
+    }
+
     private static void RequireUpgrade(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch)
     {

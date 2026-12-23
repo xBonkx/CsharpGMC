@@ -90,14 +90,14 @@ public partial class EstimateView
 
     // A read-only native snapshot, common to Ctrl+C and live Ctrl+D. No Windows clipboard access.
     private Func<EditableEstimateRow,CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal?>? CaptureFormulaSource(
-        EstimateDocument document,EstimateClipboardProjection.FamilyShape familyShape)
+        EstimateDocument document,EstimateClipboardProjection.FamilyShape familyShape,long? expectedSectionParent=null)
     {
         if (_scopedReadNonce is { } nonce && familyShape!=EstimateClipboardProjection.FamilyShape.Unproven && _scopedStructureIdentity is { } sourceOwner &&
             _scopedCells is { } cells && ScopedStructureContextReady(document) && ScopedOrderViewReady &&
             _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages && sourceOwner.ObjectId==_doc.ObjectId &&
             _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
             return (root,copy)=>SqlRootPositionInsertCommand.FirstFormulaOriginal.Capture(nonce,sourceOwner,root.Id,root.Source.SystemId,copy,
-                cells.Numbers,familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source);
+                cells.Numbers,familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source,expectedSectionParent);
         return null;
     }
 

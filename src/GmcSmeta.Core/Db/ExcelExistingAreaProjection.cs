@@ -74,9 +74,20 @@ internal sealed class ExcelExistingAreaProjection
         // Lost origin metadata must not be interpreted as a fresh root position.
         if (raw.Any(r => AreaCollapsePlan.OriginalLocation(r.ExtraJson) is not null && !mapped.ContainsKey(r.Id)))
             throw new InvalidOperationException("Исходная деталь м² не связана с корректной сводной строкой.");
+        // A separate read-only proof for retaining (never editing) an imported family.
+        // Count every native child in the unfiltered projection, not just Excel matches.
+        long? OrdinaryFamilyPeer(ExcelExistingDbRow row)
+        {
+            if (mode!="" || row.HasDependencies || row.HasSignedAct || row.AreaMember || !row.IsImported || row.SourceRow is not >0) return null;
+            if (row.ParentId is long parent) return !row.HasChildren && parent>0 ? parent : null;
+            if (!row.HasChildren) return null;
+            var members=childrenByParent[row.Id];
+            return members.Count()==1 ? members.First().Id : null;
+        }
         Rows = raw.Where(r => !summaryIds.Contains(r.Id)).Select(r =>
             mapped.TryGetValue(r.Id, out var child) ? child : r with
-            { HasDependencies = r.HasDependencies || r.HasChildren || r.ParentId is not null }).ToArray();
+            { HasDependencies = r.HasDependencies || r.HasChildren || r.ParentId is not null,
+              OrdinaryFamilyPeerId = OrdinaryFamilyPeer(r) }).ToArray();
         _groupTargets = _groups.Values.GroupBy(g =>
             (Area.IsWholeCollapseMode(mode) ? 0L : g.Summary.SystemId, AreaCollapsePlan.ExistingKey(g.Summary.ExtraJson)))
             .ToDictionary(g => g.Key, g => g.ToArray());

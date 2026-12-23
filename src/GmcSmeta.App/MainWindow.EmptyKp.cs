@@ -171,7 +171,8 @@ public partial class MainWindow
         {
             LogError(ex);
             var reason = ex is Microsoft.Data.SqlClient.SqlException { Number: 8622 }
-                ? "SQL не смог адресно прочитать документы папки (8622). Нужно проверить индекс по объекту."
+                ? "SQL не смог построить адресный план (8622). Попросите администратора проверить индекс " +
+                  "dbo.contracts(object_id) в установке S-01: --empty-kp-folder-status."
                 : ex.Message;
             ReportEmptyKp(_emptyKpPending is null ? reason :
                 "Откройте «Новое КП» для сверки прежней операции без повторной записи. " + reason, show: !closeRecovery);

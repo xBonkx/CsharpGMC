@@ -387,7 +387,9 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("donors?[i].Order??(insertionOrder+i)",bulk);
         Assert.Contains("donorSystem:source.Section.SystemId,sectionOrder:source.SectionOrder",source);
         Assert.Contains("BatchCommand(conn,tx,operation,donorSystem)",bulk);
-        Assert.Contains("s.contract_id=@contract AND s.parent_id IS NULL AND s.stage_sys_src IS NULL AND s.[order]=@sectionOrder",bulk);
+        Assert.Contains("s.contract_id=@contract AND s.stage_sys_src IS NULL AND s.[order]=@sectionOrder",bulk);
+        Assert.Contains("s.parent_id=@sectionParent",bulk);
+        Assert.Contains("root.contract_id=@contract AND root.parent_id IS NULL AND root.stage_sys_src IS NULL",bulk);
     }
 
     [Fact]

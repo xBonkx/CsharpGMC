@@ -87,6 +87,8 @@ internal sealed partial class SqlExcelAppendCommand
         var oldKeys=new HashSet<(string,string,string)>();
         var duplicateKeys=new HashSet<(string,string,string)>();
         var oldIds=new HashSet<long>();
+        var hasKeptFamily=block.Sections.Any(s=>keptPaths.Contains(Normal(s.Name)) && s.Positions.Any(p=>p.Children.Count!=0));
+        Dictionary<(string,string),int>? rootLabels=hasKeptFamily ? new() : null;
         foreach(var diff in differences)
         {
             if (keptPaths.Count!=0 && diff.Existing is { } old && keptPaths.Contains(Normal(old.SectionPath)))
@@ -96,6 +98,13 @@ internal sealed partial class SqlExcelAppendCommand
                 {
                     var visible=Key(old.SectionPath,old.Name,old.Unit);
                     var matched=Key(old.SectionPath,ExcelSourceIdentity.MatchName(old.ExtraJson,old.Name),old.Unit);
+                    if(rootLabels is not null)
+                    {
+                        var label=(visible.Item1,visible.Item2);
+                        rootLabels[label]=1+rootLabels.GetValueOrDefault(label);
+                        if(matched.Item2!=visible.Item2)
+                            rootLabels[(matched.Item1,matched.Item2)]=1+rootLabels.GetValueOrDefault((matched.Item1,matched.Item2));
+                    }
                     if (!oldKeys.Add(visible))duplicateKeys.Add(visible);
                     if (matched!=visible && !oldKeys.Add(matched))duplicateKeys.Add(matched);
                 }
@@ -131,7 +140,7 @@ internal sealed partial class SqlExcelAppendCommand
                 .Any(group=>group.Skip(1).Any() && group.Any(p=>p.Children.Count!=0)))return null;
             foreach(var p in section.Positions)
             {
-                if (exists && p.Children.Count!=0 || p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
+                if (p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
                     at[index++] is not { Source:{ ParentOrdinal:null, ParentName:"" } source, Action:ExcelExistingAction.Skip } diff ||
                     !keys.Add(Key(section.Name,p.Name,p.Unit))) return null;
                 if (!exists)
@@ -152,16 +161,33 @@ internal sealed partial class SqlExcelAppendCommand
                     }
                     continue;
                 }
-                // A reference-only difference is still a difference: never implicitly omit
-                // a requested quantity, changed price/note, legacy mapping or component.
-                if (diff is not { Kind:ExcelExistingChangeKind.Unchanged, SafeToApply:false, SafeForBulk:false,
-                    CanConfirmLegacySource:false, ReferenceOnlyPriceNoteDifference:false,
-                    Existing:{ ParentId:null, ParentName:"", HasChildren:false, HasDependencies:false,
-                        HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old } ||
-                    old.SystemId!=owner!.Value.Id || old.SectionPath!=section.Name ||
-                    old.Number!=source.Number || old.Unit!=source.Unit ||
-                    // A manual display label is not an edit from Excel. Retain it only for a
-                    // real imported row with the exact original AND matched source name.
+                var family=p.Children.Count!=0;
+                if (p.Children.Count>1 || !Keep(p,diff,source,null,family))return null;
+                if (!family)continue;
+                // Prove the whole immutable direct family, not a subset selected by label.
+                var root=diff.Existing!;
+                var keptChild=p.Children[0];
+                if (rootLabels!.GetValueOrDefault((path,Normal(root.Name)))!=1 ||
+                    keptChild.Children.Count!=0 || keptChild.SourceRow<=0 || !sourceRows.Add(keptChild.SourceRow) ||
+                    at[index++] is not { Source:{ } keptMember, Existing:{ } nativeChild } childDiff ||
+                    root.OrdinaryFamilyPeerId!=nativeChild.Id || nativeChild.OrdinaryFamilyPeerId!=root.Id || keptMember.ParentOrdinal!=source.Ordinal ||
+                    keptMember.ParentName!=source.Name || !Keep(keptChild,childDiff,keptMember,root,true))return null;
+            }
+
+            // Reference-only price/note differences and legacy mappings cannot silently
+            // disappear. The same scalar/identity checks apply to ordinary and family rows.
+            bool Keep(ExcelImportPosition p,ExcelExistingDifference diff,ExcelExistingSourceRow source,
+                ExcelExistingDbRow? parent,bool family)
+            {
+                if (diff is not { Action:ExcelExistingAction.Skip, Kind:ExcelExistingChangeKind.Unchanged, SafeToApply:false,
+                    SafeForBulk:false, CanConfirmLegacySource:false, ReferenceOnlyPriceNoteDifference:false,
+                    Existing:{ HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old } ||
+                    old.ParentId!=parent?.Id || old.ParentName!=(parent?.Name??"") || old.HasChildren!=(p.Children.Count!=0) ||
+                    old.SystemId!=owner!.Value.Id || old.SectionPath!=section.Name || old.Number!=source.Number || old.Unit!=source.Unit ||
+                    (family ? old.OrdinaryFamilyPeerId is not >0 || !old.HasDependencies || !old.IsImported || old.SourceRow!=source.SourceRow ||
+                        old.Name!=source.Name || !PlainOrBasis(p) || source.StableId is not null ||
+                        ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name || !ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old)
+                        : old.HasDependencies) ||
                     old.Name!=source.Name && (!old.IsImported || old.SourceRow is not >0 ||
                         ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name ||
                         duplicateKeys.Contains(Key(section.Name,old.Name,old.Unit))) ||
@@ -171,8 +197,9 @@ internal sealed partial class SqlExcelAppendCommand
                         source.StableId!=old.Id)) ||
                     source.StableId is long stable && stable!=old.Id ||
                     !ExcelSourceIdentity.Valid(old.ExtraJson) || ExcelSourceIdentity.MatchName(old.ExtraJson,old.Name)!=source.Name ||
-                    duplicateKeys.Contains(Key(section.Name,source.Name,source.Unit)))return null;
+                    parent is null && duplicateKeys.Contains(Key(section.Name,source.Name,source.Unit)))return false;
                 keep.Add(new(source,old));
+                return true;
             }
             if (!exists)added.Sections.Add(section);
         }
@@ -196,13 +223,14 @@ internal sealed partial class SqlExcelAppendCommand
         var sorted=kept.OrderBy(m=>m.Existing.Id).ToArray();
         using var cmd=new SqlCommand("""
             SELECT p.id,p.system_id,p.qty,p.price,p.purchase_price,p.work_price,p.basis
-            FROM OPENJSON(@ids) WITH(id bigint '$') wanted JOIN dbo.positions p ON p.id=wanted.id
+            FROM OPENJSON(@ids) WITH(id bigint '$.id', parent bigint '$.parent') wanted JOIN dbo.positions p ON p.id=wanted.id
+              AND (p.parent_id=wanted.parent OR p.parent_id IS NULL AND wanted.parent IS NULL)
             JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND s.parent_id IS NULL
-              AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.area_manual IS NULL AND ISNULL(p.out_of_kp,0)=0
+              AND p.stage_src IS NULL AND p.area_manual IS NULL AND ISNULL(p.out_of_kp,0)=0
             ORDER BY p.id;
             """,conn,tx);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=doc;
-        cmd.Parameters.Add("@ids",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(sorted.Select(x=>x.Existing.Id));
+        cmd.Parameters.Add("@ids",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(sorted.Select(x=>new {id=x.Existing.Id,parent=x.Existing.ParentId}));
         using var cancel=SqlReadCancellation.Register(cmd,ct);
         using var rd=SqlReadCancellation.ExecuteReader(cmd,ct);
         object? Value(int i)=>rd.IsDBNull(i)?null:rd.GetValue(i);

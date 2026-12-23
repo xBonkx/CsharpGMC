@@ -329,7 +329,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             witnessed++;
             return rate.MatchesNative(current);
         }
-        var hasLiteral=false;
+        var hasFormula=false;
+        (long Dependent,string Formula)? localLink=null;
         for(var i=0;i<original.Rows.Length;i++)
         {
             var before=original.Rows[i];
@@ -339,11 +340,19 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 // Both complete SQL captures order by position id. Never infer absence or
                 // parse a displayed expression: witness every formula, including unchanged rows.
                 row=freshGraph!.Rows[i];
-                if(before.Formula.Contains('@') || row.Formula.Contains('@') || !row.Price.Equals(before.Price) ||
+                if(!row.Price.Equals(before.Price) ||
                     !row.WorkPrice.Equals(before.WorkPrice) || !row.Limit.Equals(before.Limit) ||
                     after is null || !after.TryGetValue(before.FormulaTarget,out var expression) ||
                     !expression.MatchesNative(row.Formula)) return false;
-                hasLiteral|=before.Formula.Length!=0 || row.Formula.Length!=0;
+                var wasLinked=before.Formula.Contains('@'); var nowLinked=row.Formula.Contains('@');
+                if(wasLinked || nowLinked)
+                {
+                    if(localLink is not null || wasLinked && nowLinked && before.Formula!=row.Formula) return false;
+                    var link=nowLinked ? row.Formula : before.Formula;
+                    if(link.IndexOf('@')!=link.LastIndexOf('@')) return false;
+                    localLink=(row.PositionId,link);
+                }
+                hasFormula|=before.Formula.Length!=0 || row.Formula.Length!=0;
                 witnessed++;
             }
             else
@@ -377,7 +386,18 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 rates.WorkPrice?.MatchesNative((object?)row.HistoricalWorkPrice ?? row.WorkPrice.Value)!=true)
                 return false;
         }
-        return witnessed==receipt.Changes.Count && (!formula || hasLiteral);
+        if(witnessed!=receipt.Changes.Count || formula && !hasFormula) return false;
+        if(localLink is { } edge)
+        {
+            // Every pair above is the same native ordinary root in both captures. Only
+            // an existing, retained line other than the dependent may supply this edge.
+            var sources=original.Rows.Zip(freshGraph!.Rows).Where(p=>p.First.PositionId!=edge.Dependent &&
+                p.First.Quantity.Value is double && p.Second.Quantity.Value is double)
+                .Select(p=>p.First.PositionId).ToHashSet();
+            try { ActQuantityFormulas.RequireAllowedStoredReferences(edge.Formula,sources); }
+            catch(Exception ex) when(ex is InvalidOperationException or FormatException or OverflowException) { return false; }
+        }
+        return true;
     }
 
     internal decimal? PreviewMaterials(SqlServerActs.ActInfo act,SqlServerActs.ActSheetData? sheet)

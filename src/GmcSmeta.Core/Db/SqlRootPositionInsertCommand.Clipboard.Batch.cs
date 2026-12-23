@@ -504,14 +504,18 @@ internal sealed partial class SqlRootPositionInsertCommand
     // One exact native predicate for receipt-owned copies and the limited live Ctrl+D
     // donor. Only created rows require this operation's creation journal markers.
     private void RequireBatchRowValues(SqlConnection conn,SqlTransaction tx,Guid operation,long[] ids,long[]? catalog,
-        bool pin,CancellationToken ct,SqlSectionOrderOriginal.Entry[]? donors=null,int first=0,long? donorSystem=null,int? sectionOrder=null)
+        bool pin,CancellationToken ct,SqlSectionOrderOriginal.Entry[]? donors=null,int first=0,long? donorSystem=null,int? sectionOrder=null,long? sectionParent=null)
     {
         var family=IsClipboardFamily;
         var fields=family?FamilyCopyFields:CopyFields;
         for(var offset=0;offset<ids.Length;offset+=ParameterChunk)
         {
             using var cmd=BatchCommand(conn,tx,operation,donorSystem);
-            if(sectionOrder.HasValue) cmd.Parameters.Add("@sectionOrder",SqlDbType.Int).Value=sectionOrder.Value;
+            if(sectionOrder.HasValue)
+            {
+                cmd.Parameters.Add("@sectionOrder",SqlDbType.Int).Value=sectionOrder.Value;
+                if(sectionParent.HasValue) cmd.Parameters.Add("@sectionParent",SqlDbType.BigInt).Value=sectionParent.Value;
+            }
             cmd.Parameters.Add("@action",SqlDbType.NVarChar,12).Value="create";
             var size=Math.Min(ParameterChunk,ids.Length-offset);
             var tuples=new string[size];
@@ -537,7 +541,8 @@ internal sealed partial class SqlRootPositionInsertCommand
                 " SELECT COUNT_BIG(*) FROM expected e JOIN dbo.positions p "+(pin?"WITH(UPDLOCK,HOLDLOCK) ":"")+
                 "ON p.id=e.id AND p.system_id=@system "+(donors is not null ? "" : "JOIN marks m ON m.entity_id=p.id ")+
                 "WHERE "+(family?FamilyPositionMatchesSql:BatchPositionMatchesSql)+
-                (sectionOrder.HasValue ? " AND EXISTS(SELECT 1 FROM dbo.systems s WITH(UPDLOCK,HOLDLOCK) WHERE s.id=@system AND s.contract_id=@contract AND s.parent_id IS NULL AND s.stage_sys_src IS NULL AND s.[order]=@sectionOrder)" : "")+
+                (sectionOrder.HasValue ? " AND EXISTS(SELECT 1 FROM dbo.systems s WITH(UPDLOCK,HOLDLOCK) WHERE s.id=@system AND s.contract_id=@contract AND s.stage_sys_src IS NULL AND s.[order]=@sectionOrder AND "+
+                    (sectionParent.HasValue ? "s.parent_id=@sectionParent AND EXISTS(SELECT 1 FROM dbo.systems root WITH(HOLDLOCK) WHERE root.id=@sectionParent AND root.contract_id=@contract AND root.parent_id IS NULL AND root.stage_sys_src IS NULL)" : "s.parent_id IS NULL")+")" : "")+
                 (donors is not null ? "" : " AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>m.id)");
             using var cancel=SqlReadCancellation.Register(cmd,ct);
             if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))!=size) throw new SqlWriteDependencyException("Скопированные строки были изменены.");

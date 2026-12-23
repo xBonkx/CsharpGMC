@@ -103,7 +103,8 @@ public partial class EstimateView
                     {
                         native = SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
                             factKeys.Length == 0 ? keys : keys.Concat(factKeys).ToArray(), token,
-                            new SqlFeedProjectionBudget(), allowIneligible: true, allowProcurementFact: factKeys.Length != 0);
+                            new SqlFeedProjectionBudget(), allowIneligible: true, allowProcurementFact: factKeys.Length != 0,
+                            strictOpeningPrefix: keys.Length != 0 && factKeys.Length != 0 ? keys.Length : null);
                     }
                     catch (SqlWriteDependencyException) when (factKeys.Length != 0)
                     {

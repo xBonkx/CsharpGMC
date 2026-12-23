@@ -10,12 +10,15 @@ internal static class OpeningGridRows
     // supply the first exact row objects before its worker finishes the rest.
     internal static async Task<bool> Bind<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,
         Func<Task<IReadOnlyList<T>>>? completed = null, Func<bool>? retained = null,
-        Func<IEnumerable<T>, ObservableCollection<T>>? collection = null, Func<bool>? stillOwned = null, Func<double>? height = null) where T : class
+        Func<IEnumerable<T>, ObservableCollection<T>>? collection = null, Func<bool>? stillOwned = null, Func<double>? height = null,
+        int? measuredPrefix = null) where T : class
     {
         if (!current() || grid.ItemsSource is not null) return false;
-        int count = completed is not null ? rows.Count : Math.Max(1, EstimateRowViewIndex.OpeningViewportRowBudget(
+        int count = completed is not null ? (measuredPrefix ?? rows.Count) : Math.Max(1, EstimateRowViewIndex.OpeningViewportRowBudget(
             height?.Invoke() ?? grid.ActualHeight, 64));
-        var slice = rows.Take(count);
+        // A checked producer may offer more canonical rows than fit after a resize. Clip
+        // only while creating the final UI collection, not into another prefix array.
+        IEnumerable<T> slice = count >= rows.Count ? rows : rows.Take(count);
         var visible = collection?.Invoke(slice) ?? new ObservableCollection<T>(slice);
         void BlockEdit(object? sender, DataGridBeginningEditEventArgs e) => e.Cancel = true;
         grid.BeginningEdit += BlockEdit;

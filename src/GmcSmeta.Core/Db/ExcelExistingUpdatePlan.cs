@@ -18,6 +18,8 @@ public sealed record ExcelExistingDbRow(
     bool IsImported)
 {
     public bool HasChildren { get; init; }
+    // Positive read-side proof only. Parented rows and parents remain HasDependencies to every writer.
+    internal long? OrdinaryFamilyPeerId { get; init; }
     public bool AreaMember { get; init; }
 }
 
@@ -306,7 +308,7 @@ public sealed class ExcelExistingUpdatePlan
         return unit ? s.TrimEnd('.').Replace("²", "2").Replace("³", "3") : s;
     }
 
-    private static bool HasUnchangedImportQuantity(ExcelExistingDbRow row)
+    internal static bool HasUnchangedImportQuantity(ExcelExistingDbRow row)
     {
         if (string.IsNullOrWhiteSpace(row.ExtraJson)) return false;
         try

@@ -42,6 +42,7 @@ internal static class MaterialsCheckedOpeningChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         try
         {
+            foreach (var resized in new[] { false, true })
             foreach (var replace in new[] { false, true })
             {
                 var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, SelectionUnit = DataGridSelectionUnit.Cell };
@@ -50,16 +51,25 @@ internal static class MaterialsCheckedOpeningChecks
                 var undo = new Stack<Action>();
                 var release = new TaskCompletionSource<IReadOnlyList<Row>>(TaskCreationOptions.RunContinuationsAsynchronously);
                 bool live = true, retain = false;
-                var painting = owner.BindOpeningRows(grid, first, () => live, undo, () => release.Task, () => retain);
-                if (grid.ItemsSource is not ObservableCollection<Row> source || source.Count != first.Length)
-                    throw new Exception("First frame did not use the actual grid");
+                var count = resized ? 8 : first.Length;
+                ObservableCollection<Row> Source(IEnumerable<Row> offered)
+                {
+                    if (!resized && !ReferenceEquals(offered, first))
+                        throw new Exception("The complete bounded first page was needlessly wrapped or copied");
+                    return new(offered);
+                }
+                var painting = owner.BindOpeningRows(grid, first, () => live, undo, () => release.Task, () => retain,
+                    Source, measuredPrefix: count);
+                if (grid.ItemsSource is not ObservableCollection<Row> source || source.Count != count ||
+                    source.Where((r,i) => !ReferenceEquals(r,first[i])).Any())
+                    throw new Exception("First frame did not use the measured prefix of the actual grid");
                 var selected = new DataGridCellInfo(first[1], column);
                 grid.CurrentCell = selected;
                 if (!grid.SelectedCells.Contains(selected)) grid.SelectedCells.Add(selected);
                 var newer = new ObservableCollection<Row>();
                 if (replace) source.CollectionChanged += (_, _) =>
                 {
-                    if (source.Count != first.Length + 3) return;
+                    if (source.Count != count + 3) return;
                     live = false;
                     grid.ItemsSource = newer;
                 };
@@ -70,7 +80,7 @@ internal static class MaterialsCheckedOpeningChecks
                 if (painting.GetAwaiter().GetResult() == replace) throw new Exception("Superseded grid lease");
                 retain = !replace;
                 while (undo.TryPop(out var close)) close();
-                if (replace ? !ReferenceEquals(grid.ItemsSource, newer) || source.Count != first.Length + 3 :
+                if (replace ? !ReferenceEquals(grid.ItemsSource, newer) || source.Count != count + 3 :
                     !ReferenceEquals(grid.ItemsSource, source) || !source.SequenceEqual(complete) ||
                     !grid.SelectedCells.Contains(selected) || !ReferenceEquals(grid.CurrentCell.Item, first[1]))
                     throw new Exception("Append or cleanup replaced the grid, its selection or a newer owner's rows");

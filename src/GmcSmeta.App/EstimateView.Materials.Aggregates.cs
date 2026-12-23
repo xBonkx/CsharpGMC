@@ -212,29 +212,26 @@ public partial class EstimateView
             }
             if (prefix is {} graph) batches=[graph.Sales,batches[0]];
             bool AllPending() => pending.All(v => v.SettledAfter == long.MaxValue);
-            // The held reader captured the complete previous image before being
-            // superseded by this one ticket. Reuse it for contract money only;
-            // the editor/writer still compares C with its own native original.
+            // The one actual FIFO may now have an exactly confirmed head and a
+            // still-running tail. Do not treat either display values or queue position as an ACK.
             var tab=_acceptedCellTab;
-            var continued=tab?.Burst.SupersededOwnRead;
-            var priorImage=continued?.WarmTab?.Image;
-            bool OwnContinuation() => continued is {WarmTab:{} frozen} && priorImage is not null &&
-                tab is {Mode:"materials"} && ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(tab.Burst,continued.Burst) &&
-                ReferenceEquals(continued,tab.Burst.SupersededOwnRead) && InputVisitCurrent(continued) &&
-                continued.Count+1==tab.Burst.Accepted.Count && ReferenceEquals(priorImage,frozen.Image) && frozen.ImageCurrent?.Invoke()==true &&
-                WarmPaintPrefix(tab,"materials",continued.Count) is not null;
-            var resumed=!AllPending() && OwnContinuation();
-            bool Publishable() => resumed ? OwnContinuation() : AllPending();
+            bool OwnWarm() => tab is {Mode:"materials",Burst.AdoptedPrefix:not null} && RunningWarmPaint(tab,"materials") is not null;
+            var warm=OwnWarm();
+            // The latest image was produced for this same admitted prefix. Apply
+            // only subsequent native operations; never re-project already prepared A…K.
+            var prepared=warm ? tab!.Burst.AdoptedPrefix!.Prepared : null;
+            var suffix=prepared is {} saved && saved.Count>0 && saved.Count<=tab!.Burst.Accepted.Count && saved.Owns()
+                ? tab.Burst.Accepted.Skip(saved.Count).Select(e=>e.Command.Intent.Changes).ToArray() : null;
+            bool Publishable() => (warm ? OwnWarm() : AllPending()) && (suffix is null || prepared is {} basis && basis.Owns());
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
-            var projectContract = (resumed || AllPending()) && SameContractBasis() && batches.All(b => b.Inputs is not null);
+            var projectContract = (warm || AllPending()) && SameContractBasis() && batches.All(b => b.Inputs is not null);
             var series = PendingRootMoneySeries("materials",batches.Length,out var seriesCurrent);
             var sale = pending is [{ Batch: { Before.Count: 1, After.Count: 1, Scalar: MaterialDisplayCell.Sale, NativeWriter: {} writerForSale } } onePrice] &&
                 SqlServerCostSummary.LiteralRootPrice(writerForSale) is { Target.Field: "price" } ? onePrice : null;
             if (sale is not null && projectContract)
                 sale.EstimateSale = (ready = BeginSaleCalculation(estimate!, sale.Batch!.Before.Keys.Single()))?.Result;
-            var tail=resumed ? tab!.Burst.Accepted[^1].Command : null;
             var groupInput = tab is { StandaloneCurrent:not null, Burst.Accepted:[var entry] } && batches is [var oneBatch] &&
                 ReferenceEquals(oneBatch.Inputs,entry.Command.Intent.Changes) ? entry.Command.Intent.Changes : null;
             EstimateDocument? image = null;
@@ -258,9 +255,11 @@ public partial class EstimateView
                         var (id, parent) = b.DirectComponent!.Value;
                         return new(id, parent, b.Inputs!, b.NativeWriter);
                     }
-                    if (resumed)
-                        total=SqlServerCostSummary.PreviewMaterialsContract(priorImage!,data,[tail!.Intent.Changes],request.Token,
-                            rootWriter:tail,share:Capture);
+                    if (suffix is not null && prepared is {} basis)
+                    {
+                        if(suffix.Length==0) { Capture(basis.Image); total=basis.Image.Totals; }
+                        else total=SqlServerCostSummary.PreviewMaterialsContract(basis.Image,data,suffix,request.Token,share:Capture);
+                    }
                     else if (componentFamily)
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,batches.Select(Component),request.Token,share: Capture);
                     else if (batches.Length == 2 && Array.Find(batches,b => b.DirectComponent.HasValue) is { } child &&
@@ -287,7 +286,7 @@ public partial class EstimateView
                     KeepAcceptedMoney(tab, image, () => SameContractBasis() && retained.All(p => !p.Value.Uncertain &&
                         _materialsSalePreviews.TryGetValue(p.Key,out var now) && ReferenceEquals(p.Value,now)));
             }
-            if (!Current() || resumed && !OwnContinuation() || prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
+            if (!Current() || warm && !Publishable() || prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
             Paint(projected);
             if (Current() && contract is not null && Publishable() && SameContractBasis() && seriesCurrent() && MaterialsView is { } view)
             {

@@ -232,6 +232,8 @@ public partial class EstimateView
         if (image is null || tab.Image is not null) return;
         tab.Image = image;
         tab.ImageCurrent = current;
+        if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)
+            warm.Prepared=(tab.Burst.Accepted.Count,image,current);
         tab.SummaryAmounts = summary;
         if (tab.Navigated) ShowAcceptedMoney(tab);
     }
@@ -464,7 +466,8 @@ public partial class EstimateView
                         ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
                         _publishedEstimateRevision==_serverRevision && Same(_scopedFeedCursor ?? burst.Cursor);
                     tab.InputPrefix=new(mode,input,source,original,money,batch,Basis,
-                        ()=>Current() && _materialsSalePreviews.Count==0 && ReferenceEquals(original.LinkedSaleSource,money.Source));
+                        ()=>Current() && _materialsSalePreviews.Count==0 && ReferenceEquals(original.LinkedSaleSource,money.Source))
+                        {Prepared=(1,image,Basis)};
                 }
                 if (painted && _discountNoteOffer is {} offer && ReferenceEquals(tab,offer.Tab))
                 { offer.Painted=lease; offer.Sales=discountBatch; }

@@ -1,0 +1,66 @@
+using System.Reflection;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class KsLocalReferenceReadbackTests
+{
+    private static readonly Guid Owner=Guid.NewGuid();
+    private static SqlWriteValue V(double n)=>SqlWriteValue.From(n);
+    private static SqlActQuantityCommand.Row Line(long id,double n,string formula="")=>
+        new(51,id,71,V(n),V(50),V(11),V(3),formula,HistoricalPrice:10.005,HistoricalWorkPrice:2.5);
+    private static SqlActQuantityCommand.Original Graph(params SqlActQuantityCommand.Row[] rows)
+    {
+        var date=new DateTime(2026,1,1);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",date,date,date,"sum","main",null,"7",null,false);
+        var ctor=typeof(SqlActChargeOriginal).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
+        var header=(SqlActChargeOriginal)ctor.Invoke([scope,51L,SqlActChargeField.Pnr,V(0),true,Array.Empty<SqlWriteValue>(),null,null]);
+        return new(header,rows,[],true);
+    }
+    private static SqlActQuantityCommand Prepare(SqlActQuantityCommand.Original graph,long id,decimal qty,string formula)=>
+        SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),graph,Guid.NewGuid(),Owner,
+            [new(id,qty,formula,false)],Guid.NewGuid());
+    private static SqlWriteReceipt Receipt(SqlActQuantityCommand c)=>
+        new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+    private static bool Matches(SqlActQuantityCommand c,SqlActQuantityCommand.Original g,SqlWriteReceipt? evidence=null)=>
+        c.ProvesPlainQuantityReadback(41,51,evidence??Receipt(c),new Dictionary<long,SqlActQuantityCommand.Original>(),g);
+
+    [Theory]
+    [InlineData(true)] // introduce a reference to an existing native line
+    [InlineData(false)] // edit its source; the existing dependent is recalculated by the normal graph planner
+    public void OneLocalReferenceBindsBothNativeOperandsAndOwnInverse(bool introduce)
+    {
+        var source=Line(61,2); var dependent=Line(62,introduce?3:4,introduce?"":"@61*2");
+        var before=Graph(source,dependent);
+        var c=introduce ? Prepare(before,62,0m,"@61*2") : Prepare(before,61,6m,"");
+        var a=source with {Quantity=V(introduce?2:6)}; var b=dependent with {Quantity=V(introduce?4:12),Formula="@61*2"};
+        var after=before with {Rows=[a,b]};
+        Assert.True(Matches(c,after));
+        Assert.False(Matches(c,after with {Rows=[a with {Quantity=V(Math.BitIncrement((double)a.Quantity.Value!))},b]}));
+        Assert.False(Matches(c,after with {Rows=[a with {HistoricalPrice=Math.BitIncrement(10.005)},b]}));
+        Assert.False(Matches(c,after with {Rows=[a,b with {HistoricalWorkPrice=Math.BitIncrement(2.5)}]}));
+        Assert.False(Matches(c,after with {Rows=[a,b with {Formula="@61+@61"}]}));
+        Assert.False(Matches(c,after with {Rows=[a,b with {Quantity=V(Math.BitIncrement((double)b.Quantity.Value!))}]}));
+        Assert.False(Matches(c,after with {OtherLines=[new(7,52,61,V(1))]}));
+        Assert.False(Matches(c,Graph(a,b))); // fresh epoch, even with identical native cells
+        var undo=c.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(c)),Guid.NewGuid());
+        Assert.True(Matches(undo,before));
+        Assert.False(Matches(undo,before,Receipt(c)));
+        Assert.True(Matches(undo.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid()),after));
+    }
+
+    [Fact]
+    public void AbsentSourceMultipleEdgesAndRebindingUseTheSeparateSqlWitness()
+    {
+        var a=Line(61,2); var b=Line(62,3); var other=Line(63,5);
+        var absent=a with {Quantity=SqlWriteValue.From(null),HistoricalPrice=null,HistoricalWorkPrice=null};
+        var g=Graph(absent,b);
+        Assert.False(Matches(Prepare(g,62,0,"@61+5"),g with {Rows=[absent,b with {Quantity=V(5),Formula="@61+5"}]}));
+        g=Graph(a,b,other);
+        Assert.False(Matches(Prepare(g,62,0,"@61+@63"),g with {Rows=[a,b with {Quantity=V(7),Formula="@61+@63"},other]}));
+        b=b with {Quantity=V(4),Formula="@61*2"};
+        g=g with {Rows=[a,b,other]};
+        Assert.False(Matches(Prepare(g,62,0,"@63*2"),g with {Rows=[a,b with {Quantity=V(10),Formula="@63*2"},other]}));
+        Assert.False(Matches(Prepare(g,63,0,"@62+1"),g with {Rows=[a,b,other with {Formula="@62+1"}]}));
+    }
+}

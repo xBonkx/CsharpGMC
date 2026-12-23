@@ -533,13 +533,14 @@ internal static class SqlPlainPositionRead
     // An explicitly selected, unsigned Summary supplier group can edit only
     // position work_cost or work_sell. Procurement identity is verified by its group proof.
     // The global plain eligibility and MaterialFactMarkup remain unchanged.
-    private static readonly string SummarySupplierWorkCostEligibility = PlainPositionEligibility.Replace(
-        NoProcurement, "AND EXISTS(SELECT 1 FROM dbo.procurement sg WHERE sg.position_id=p.id AND sg.cost_price IS NULL AND sg.supplier_id IS NOT NULL)",
-        StringComparison.Ordinal);
+    private static string SupplierWorkEligibility(string factGuard) => PlainPositionEligibility.Replace(
+        NoProcurement, "AND EXISTS(SELECT 1 FROM dbo.procurement sg WHERE sg.position_id=p.id" +
+        factGuard + " AND sg.supplier_id IS NOT NULL)", StringComparison.Ordinal);
 
-    private static readonly string SummarySupplierWorkSellWithFactEligibility = PlainPositionEligibility.Replace(
-        NoProcurement, "AND EXISTS(SELECT 1 FROM dbo.procurement sg WHERE sg.position_id=p.id AND sg.supplier_id IS NOT NULL)",
-        StringComparison.Ordinal);
+    private static readonly string SummarySupplierWorkCostEligibility = SupplierWorkEligibility(" AND sg.cost_price IS NULL");
+    private static readonly string SummarySupplierWorkSellWithFactEligibility = SupplierWorkEligibility("");
+    internal static readonly string MixedOpeningSupplierWorkEligibility =
+        SupplierWorkEligibility(" AND (requested.mask=1 OR sg.cost_price IS NULL)");
 
     internal static readonly string SummarySupplierWorkSellWithFactReceiptEligibility =
         SummarySupplierWorkSellWithFactEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
@@ -547,12 +548,32 @@ internal static class SqlPlainPositionRead
     internal static readonly string SummarySupplierWorkCostReceiptEligibility =
         SummarySupplierWorkCostEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
 
+    // ReadCore validates every ordinal, in order, even after an optional overflow.
+    // Count actual eligible prefix rows, not requested keys: SQL may omit ineligible rows.
+    internal sealed class SupplierOpeningPrefix(int required)
+    {
+        private int kept;
+        private bool overflow;
+        internal int Mask(int ordinal) => ordinal < required ? 0 : 1;
+        internal bool Charge(IDataRecord row, SqlFeedProjectionBudget budget)
+        {
+            if (overflow) return false;
+            bool optional = Mask(row.GetInt32(10)) == 1;
+            try { budget.ChargeIdentity(row); }
+            catch (SqlWriteDependencyException) when (optional) { overflow = true; return false; }
+            if (!optional) kept++;
+            return true;
+        }
+        internal IEnumerable<T> Complete<T>(IReadOnlyList<T> rows) => overflow ? rows.Take(kept) : rows;
+    }
+
     // One bounded query for the mounted feed; transaction/readback callers
     // request only their own field. Nullable SQL floats never pass through UI conversion.
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWork(
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
         CancellationToken token, SqlFeedProjectionBudget budget, SqlPositionNumericField? field = null,
-        bool allowIneligible = false, bool includeMarkupCost = false, bool allowProcurementFact = false)
+        bool allowIneligible = false, bool includeMarkupCost = false, bool allowProcurementFact = false,
+        int? strictOpeningPrefix = null)
     {
         if (allowProcurementFact && field == SqlPositionNumericField.WorkCost)
             throw new ArgumentException("Existing invoice fact is allowed only for a supplier work-sell write or its read operands.");
@@ -565,23 +586,36 @@ internal static class SqlPlainPositionRead
             allowIneligible && tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new ArgumentException("Active owned Summary transaction required.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
+        SupplierOpeningPrefix? prefix = null;
+        if (strictOpeningPrefix is int count)
+        {
+            if (!allowIneligible || !allowProcurementFact || field is not null || includeMarkupCost ||
+                count <= 0 || count >= targets.Count || targets.Count > SqlNoteWriteBaseline.MaxRefreshPositions ||
+                targets.Any(t => t.ContractId != targets[0].ContractId || t.ContractId <= 0 || t.PositionId <= 0) ||
+                targets.Distinct().Count() != targets.Count)
+                throw new ArgumentException("Expected one bounded mixed supplier opening.", nameof(strictOpeningPrefix));
+            prefix = new(count);
+        }
         var primary = field ?? SqlPositionNumericField.WorkCost;
         var sql = WithSchema32Eligibility(CandidateSql)
-            .Replace(PlainPositionEligibility, allowProcurementFact ? SummarySupplierWorkSellWithFactEligibility :
+            .Replace(PlainPositionEligibility, prefix is not null ? MixedOpeningSupplierWorkEligibility :
+                allowProcurementFact ? SummarySupplierWorkSellWithFactEligibility :
                 SummarySupplierWorkCostEligibility, StringComparison.Ordinal)
             .Replace("{{value}}", "p." + SqlPositionNumericPolicy.Column(primary), StringComparison.Ordinal)
             .Replace("{{extra}}", field is null ? ",p.work_sell" : includeMarkupCost ? ",p.work_cost" : "", StringComparison.Ordinal)
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
-        return ReadCore(conn, tx, targets, sql, (reader, contract, position) =>
+        var rows = ReadCore(conn, tx, targets, sql, (reader, contract, position) =>
         {
-            budget.ChargeIdentity(reader);
+            if (prefix is null) budget.ChargeIdentity(reader);
+            else if (!prefix.Charge(reader, budget)) return Array.Empty<SqlPurchasePriceOriginal>();
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture: true);
             SqlWriteValue Native(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
             SqlPurchasePriceOriginal Read(int ordinal, SqlPositionNumericField selected, SqlWriteValue? cost = null) =>
                 new(identity, Native(ordinal), SqlWriteValue.From(null), selected, cost);
             return field is null ? new[] { Read(6, primary), Read(11, SqlPositionNumericField.WorkSell) }
                 : new[] { Read(6, primary, includeMarkupCost ? Native(11) : null) };
-        }, null, token, allowIneligible).SelectMany(row => row).ToArray();
+        }, prefix is null ? null : Enumerable.Range(0,targets.Count).Select(prefix.Mask).ToArray(), token, allowIneligible);
+        return (prefix?.Complete(rows) ?? rows).SelectMany(row => row).ToArray();
     }
 
     internal static string WithSchema32Eligibility(string template)
