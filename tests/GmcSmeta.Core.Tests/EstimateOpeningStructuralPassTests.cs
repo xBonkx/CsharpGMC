@@ -41,4 +41,46 @@ public sealed class EstimateOpeningStructuralPassTests
         Assert.Equal(2601,counted.Indexed);    // existing position/section/drag map, now includes areas
         Assert.Equal(2601,counted.Enumerated); // visible projection only, no second enumeration for areas
     }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void FullColdProjectionSkipsOnlyProvedHiddenNativeChildren(bool area, bool ordinaryCollapsed, bool expanded)
+    {
+        const int children = 2500;
+        var source = new List<EstimateRow>();
+        var builder = new EstimateReader.OpeningRows.Builder(source);
+        void Add(int id, bool header = false, int? parent = null, bool areaRoot = false) =>
+            source.Add(new EstimateRow(header ? RowKind.System : RowKind.Position, header ? 0 : parent.HasValue ? 2 : 1,
+                source.Count, id, parent.HasValue, id.ToString(), $"P{id}", "шт", 1, 10, 10, null, false, "")
+                { SystemId = 1, ParentPositionId = parent, IsAreaSummary = areaRoot });
+        Add(0, header: true); Add(1, areaRoot: area);
+        for (var i = 0; i < children; i++) Add(2+i, parent: 1);
+        builder.FinishBranch(1);
+        Add(children+2);
+        var owned = Assert.IsType<EstimateReader.OpeningRows>(builder.Seal());
+        HashSet<int> open = expanded ? [1] : [];
+        var offered = new EstimateRowViewIndex.OpeningPrefix(owned,
+            EstimateRowViewIndex.PrepareInitialViewport(owned, new HashSet<int>(), open, ordinaryCollapsed, 12, default), false);
+        var models = EstimateRowViewIndex.PrepareUnpublished(owned, false, default, offered);
+        var counted = new CountedRows(models);
+        var plan = EstimateRowViewIndex.PrepareInitialProjection(counted, owned, [], open, ordinaryCollapsed, default, offered);
+        bool show = area ? expanded : !ordinaryCollapsed;
+        var expected = models.Where(row => show || !row.IsSub).ToList();
+        Assert.True(expected.SequenceEqual(plan.Visible, ReferenceEqualityComparer.Instance));
+        Assert.True(offered.Rows.SequenceEqual(plan.Visible.Take(offered.Rows.Length), ReferenceEqualityComparer.Instance));
+        Assert.Same(models[children], plan.Index.ByPositionId[children]); // hidden rows still indexed
+        Assert.Equal(0, counted.Enumerated);
+        Assert.Equal(owned.Count + expected.Count, counted.Indexed);
+
+        // A replaced model inside the run invalidates the owner, not just its start/end.
+        models[20] = new EditableEstimateRow(owned[20] with { IsSub = false, ParentPositionId = null });
+        counted = new CountedRows(models);
+        plan = EstimateRowViewIndex.PrepareInitialProjection(counted, owned, [], open, ordinaryCollapsed, default);
+        Assert.Contains(models[20], plan.Visible);
+        Assert.Equal(owned.Count, counted.Indexed);
+        Assert.Equal(owned.Count, counted.Enumerated);
+    }
 }

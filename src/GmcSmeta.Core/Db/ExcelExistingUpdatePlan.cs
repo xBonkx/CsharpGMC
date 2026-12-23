@@ -181,19 +181,38 @@ public sealed class ExcelExistingUpdatePlan
 
         internal IReadOnlyList<ExcelExistingDbRow> Available(ScopedMappingRow row,IReadOnlyList<ScopedMappingChoice> choices)
         {
-            var taken=choices.Where(c=>c.Ordinal!=row.Source.Ordinal).Select(c=>c.ExistingId).ToHashSet();
-            return Array.AsReadOnly(row.Candidates.Where(c=>!taken.Contains(c.Id)).ToArray());
+            if (!Rows.Any(r=>ReferenceEquals(r,row)) || PairRemaining(choices,row.Source.Ordinal) is not { } pair) return [];
+            // Other rows already have a trial match. A matched ID can be offered only
+            // if its row has an alternating path to a spare ID, never through a pinned ID.
+            var movable=new HashSet<long>();
+            bool CanSpare(long id)=>!pair.Pinned.Contains(id) && (!pair.Trial.ContainsKey(id) || movable.Contains(id));
+            int before;
+            do
+            {
+                before=movable.Count;
+                foreach(var (id,other) in pair.Trial)
+                    if(!movable.Contains(id) && other.Candidates.Any(c=>CanSpare(c.Id))) movable.Add(id);
+            } while(movable.Count!=before);
+            return Array.AsReadOnly(row.Candidates.Where(c=>CanSpare(c.Id)).ToArray());
         }
 
         // Test whether the remaining candidates can be paired, not which ones to use.
         // Discard the scratch pairing: even the last possible target requires a user click.
-        internal bool CanComplete(IReadOnlyCollection<ScopedMappingChoice> choices)
+        internal bool CanComplete(IReadOnlyCollection<ScopedMappingChoice> choices)=>PairRemaining(choices) is not null;
+
+        private (HashSet<long> Pinned,Dictionary<long,ScopedMappingRow> Trial)? PairRemaining(
+            IReadOnlyCollection<ScopedMappingChoice> choices,int? choosing=null)
         {
-            if(choices.Count>Rows.Count)return false;
+            if(choices.Count>Rows.Count)return null;
             var assigned=new HashSet<int>();var taken=new HashSet<long>();
             foreach(var c in choices)
                 if(c.PlanId!=PlanId || !assigned.Add(c.Ordinal) || !taken.Add(c.ExistingId) ||
-                    !Rows.Any(r=>r.Source.Ordinal==c.Ordinal && r.Candidates.Any(row=>row.Id==c.ExistingId)))return false;
+                    !Rows.Any(r=>r.Source.Ordinal==c.Ordinal && r.Candidates.Any(row=>row.Id==c.ExistingId)))return null;
+            if(choosing is int ordinal)
+            {
+                assigned.Add(ordinal); // temporarily unpin ONLY the row the user is choosing again
+                if(choices.FirstOrDefault(c=>c.Ordinal==ordinal) is { } own)taken.Remove(own.ExistingId);
+            }
             var trial=new Dictionary<long,ScopedMappingRow>();
             bool FreeTarget(ScopedMappingRow row,HashSet<long> visited)
             {
@@ -203,7 +222,7 @@ public sealed class ExcelExistingUpdatePlan
                     { trial[candidate.Id]=row;return true; }
                 return false;
             }
-            return Rows.All(r=>assigned.Contains(r.Source.Ordinal) || FreeTarget(r,[]));
+            return Rows.All(r=>assigned.Contains(r.Source.Ordinal) || FreeTarget(r,[])) ? (taken,trial) : null;
         }
 
         internal ScopedMappingChoice[] Choose(IReadOnlyList<ScopedMappingChoice> prior,int ordinal,long id)

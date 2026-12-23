@@ -369,15 +369,51 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Equal(new[]{11L,22L},offer.For(flexible)!.Candidates.Select(c=>c.Id));
         Assert.Equal(11L,Assert.Single(offer.For(narrow)!.Candidates).Id);
         Assert.Throws<SqlWriteDependencyException>(()=>offer.Choose([],1,11)); // would strand the other source
-        var one=offer.Choose([],1,22);var all=offer.Choose(one,2,11);
+        // The dialog used to offer 11 for the first row and reject it only after confirmation.
+        var firstId=Assert.Single(offer.Available(offer.For(flexible)!,[])).Id;
+        Assert.Equal(22L,firstId);
+        var one=offer.Choose([],1,firstId);
+        var secondId=Assert.Single(offer.Available(offer.For(narrow)!,one)).Id;
+        Assert.Equal(11L,secondId);
+        var all=offer.Choose(one,2,secondId);
+        Assert.Equal(firstId,Assert.Single(offer.Available(offer.For(flexible)!,all)).Id);
+        Assert.Empty(offer.Available(offer.For(flexible)!,[one[0] with {PlanId="other"}]));
         Assert.False(offer.CanComplete([all[0],all[1] with {ExistingId=22}]));
         Assert.False(offer.CanComplete([all[0],all[1] with {Ordinal=1}]));
         Assert.False(offer.CanComplete([all[0],all[1] with {PlanId="other"}]));
         var stale=Plan([a with {Price=101m},b],[flexible,narrow]);
         Assert.Throws<SqlWriteDependencyException>(()=>stale.ResolveScopedQuantityMapping(Owner,all));
         Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,[all[1],all[1]]));
-        Assert.NotNull(plan.ResolveScopedQuantityMapping(Owner,all));
+        var mapped=plan.ResolveScopedQuantityMapping(Owner,all);
+        var batch=Prepare(mapped,[Raw(a),Raw(b)],[1,2]);
+        Assert.Equal(new[]{(1,22L,4d),(2,11L,3d)},batch.Edits.OrderBy(e=>e.SourceOrdinal)
+            .Select(e=>(e.SourceOrdinal,e.Existing.Id,(double)e.NextQuantity.Value!)));
+        var session=Guid.NewGuid();
+        var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(batch,Guid.NewGuid(),session);
+        static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand command)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
+        Assert.Equal(writer.Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)),undo.Intent.Changes);
+        Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
         Assert.Null(Plan([a,b],[flexible,narrow with {SourceRow=flexible.SourceRow}]).ScopedQuantityMapping(Owner));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AvailableFollowsTheWholeAlternatingChainWithoutReassigningPinnedNativeIds(bool hasSpare)
+    {
+        var a=Existing(11);var b=Existing(22);var c=Existing(33);var spare=Existing(44);
+        ExcelExistingUpdatePlan.ScopedMappingRow Row(int ordinal,params ExcelExistingDbRow[] choices) =>
+            new(Incoming(a,ordinal) with {StableId=null},choices);
+        var first=Row(1,a,c);
+        var middle=Row(2,a,b);
+        var last=hasSpare ? Row(3,b,spare) : Row(3,b);
+        var offer=new ExcelExistingUpdatePlan.ScopedMappingOffer("current",[first,middle,last]);
+        Assert.Equal(hasSpare ? new[]{11L,33L} : new[]{33L},offer.Available(first,[]).Select(x=>x.Id));
+        var pins=offer.Choose([],3,b.Id);
+        Assert.Equal(33L,Assert.Single(offer.Available(first,pins)).Id);
+        Assert.Equal(3,Assert.Single(pins).Ordinal);
     }
 
     [Theory]

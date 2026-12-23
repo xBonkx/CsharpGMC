@@ -12,6 +12,24 @@ public sealed class ScopedCatalogRenameTests
     private SqlCatalogRenameCommand.Basis Original() => new(nonce,floor,new(27,"лист|шт","Лист","шт",2,new string('A',64)));
 
     [Fact]
+    public void OnlyTheCompleteUnusedManagementEntryCanReplaceItsSameSnapshotPointRead()
+    {
+        var before=Original();
+        var basis=before with { Item=before.Item with { Uses=0 } };
+        var row=new SqlServerWorkspaceNavigation.CatalogEntry(27,"Лист","шт",0m,0m,0);
+        Assert.True(basis.ConfirmsUnusedSelection(nonce,floor,row));
+        // Same cursor values do not entitle a witness from another read to this shortcut.
+        Assert.False(basis.ConfirmsUnusedSelection(nonce,new(floor.ProtocolEpoch,floor.Version,
+            floor.TrackingStartVersion,floor.JournalTableObjectId),row));
+        Assert.False(basis.ConfirmsUnusedSelection(Guid.NewGuid().ToString("N"),floor,row));
+        Assert.False(before.ConfirmsUnusedSelection(nonce,floor,row));
+        foreach(var other in new[]{row with { Id=32 },row with { Name=" Лист" },row with { Unit="кг" },
+            row with { Uses=1 },row with { Price=0.001m },row with { PurchasePrice=0.001m },
+            row with { EstimateOffer=(null,SqlWriteValue.From(0d),SqlWriteValue.From(null)) }})
+            Assert.False(basis.ConfirmsUnusedSelection(nonce,floor,other));
+    }
+
+    [Fact]
     public void OwnRenameAndUndoPreserveBothPricesAndLinksAndRequireTheNativeAfterImage()
     {
         var before=Original();

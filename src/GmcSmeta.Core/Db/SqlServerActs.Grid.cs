@@ -87,6 +87,7 @@ public static partial class SqlServerActs
 
         void ReadPositions(IDataReader r, IReadOnlyDictionary<long, decimal> closedByOthers)
         {
+            var selected = positionTotals is null ? null : new ClosedByOthersFromPositionTotals(positionTotals, positions);
             decimal D(int i) => r.IsDBNull(i) ? 0m :
                 Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
             string S(int i) => r.IsDBNull(i) ? "" :
@@ -95,7 +96,7 @@ public static partial class SqlServerActs
             {
                 token.ThrowIfCancellationRequested();
                 var positionId = SqlInteger.ReadInt64(r, 0);
-                positions.Add(new ActSheetRow(
+                var row = new ActSheetRow(
                     positionId,
                     SqlInteger.ReadInt64(r, 1),
                     S(2), S(3), S(4), D(5), D(6), D(7),
@@ -111,20 +112,10 @@ public static partial class SqlServerActs
                         ? (BitConverter.DoubleToInt64Bits(r.GetDouble(11)),
                            BitConverter.DoubleToInt64Bits(r.GetDouble(13)),
                            BitConverter.DoubleToInt64Bits(r.GetDouble(14))) : null
-                });
+                };
+                if (selected is null) positions.Add(row); else selected.Add(row);
             }
-        }
-
-        void ApplyClosedPositionTotals(IReadOnlyDictionary<long, decimal> totals)
-        {
-            var closed = ClosedByOthersFromPositionTotals(totals, positions);
-            for (var i = 0; i < positions.Count; i++)
-            {
-                var row = positions[i];
-                var value = closed.GetValueOrDefault(row.PositionId);
-                if (row.ClosedByOthers != value)
-                    positions[i] = row with { ClosedByOthers = value };
-            }
+            selected?.Finish();
         }
 
         // All three SELECTs observe the same transaction Snapshot. Keep
@@ -137,7 +128,7 @@ public static partial class SqlServerActs
                 // Act lines were already read with their position IDs for the
                 // financial list in the same Snapshot. Reuse them instead of
                 // reading act_lines.qty again. The selected act's own quantities
-                // are subtracted from the per-position totals below.
+                // are subtracted as each ordered position group is consumed.
                 using var read = new SqlCommand(systemsQuery + "; " + ActSheetPositionsQuery(),
                     conn, transaction);
                 read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
@@ -150,7 +141,6 @@ public static partial class SqlServerActs
                 ReadPositions(r, knownQuantities);
                 token.ThrowIfCancellationRequested();
                 if (r.NextResult()) throw new InvalidOperationException("Лишний набор строк акта КС.");
-                if (positionTotals is not null) ApplyClosedPositionTotals(positionTotals);
             }
             else
             {
@@ -195,7 +185,6 @@ public static partial class SqlServerActs
                 using var r = SqlReadCancellation.ExecuteReader(read, token);
                 ReadPositions(r, positionTotals);
             }
-            ApplyClosedPositionTotals(positionTotals);
         }
         else
         {
@@ -234,22 +223,39 @@ public static partial class SqlServerActs
         { NativeOwner=transaction?.IsolationLevel==IsolationLevel.Snapshot ? (contractId,actId) : null };
     }
 
-    // Already-read per-position totals include the selected act. Subtract its
-    // own line quantities, keeping the same per-line Money.FromDouble values.
-    internal static Dictionary<long, decimal> ClosedByOthersFromPositionTotals(
-        IReadOnlyDictionary<long, decimal> totals, IReadOnlyList<ActSheetRow> positions)
+    // ActSheetPositionsQuery orders by system and position keys. All selected lines
+    // of one position are contiguous, even when that position has duplicate lines.
+    // Finish only that group's rows; untouched grid rows and unrelated totals need no pass.
+    internal sealed class ClosedByOthersFromPositionTotals(
+        IReadOnlyDictionary<long, decimal> totals, List<ActSheetRow> rows)
     {
-        var own = new Dictionary<long, decimal>();
-        foreach (var row in positions)
-            if (row.LineId is not null)
-                own[row.PositionId] = own.GetValueOrDefault(row.PositionId) + row.LineQty;
-        var closed = new Dictionary<long, decimal>(totals.Count);
-        foreach (var (positionId, total) in totals)
-            closed[positionId] = total - own.GetValueOrDefault(positionId);
-        foreach (var (positionId, quantity) in own)
-            if (!closed.ContainsKey(positionId))
-                closed[positionId] = 0m;
-        return closed;
+        private long _position;
+        private int _first;
+        private decimal _own;
+
+        internal void Add(ActSheetRow row)
+        {
+            if (row.PositionId != _position)
+            {
+                Finish();
+                _position = row.PositionId;
+            }
+            if (row.LineId is not null) _own += row.LineQty;
+            rows.Add(row);
+        }
+
+        internal void Finish()
+        {
+            if (_own != 0m && totals.TryGetValue(_position, out var total))
+            {
+                var closed = total - _own;
+                if (closed != total)
+                    for (int i = _first; i < rows.Count; i++)
+                        rows[i] = rows[i] with { ClosedByOthers = closed };
+            }
+            _first = rows.Count;
+            _own = 0m;
+        }
     }
 
     // One scoped movement aggregate provides both the quantity and existence

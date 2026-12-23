@@ -301,6 +301,12 @@ public static class SqlServerWorkspaceNavigation
             var includeEstimateOffer = displayed.EstimateOffer is not null;
             if(!actual.IsCompletedContinuationOf(verifiedAt))
                 throw new DBConcurrencyException("Снимок справочника устарел.");
+            SqlCatalogRenameCommand.Basis? ReadRename() =>
+                SqlCatalogRenameCommand.ForSelection(conn,tx,nonce,actual,displayed,ct);
+            // An unused item's complete rename witness contains all selected-row inputs.
+            // Try it once, only on the unchanged management page; never use it for the picker.
+            var tryUnused = inspectRename && !includeEstimateOffer && displayed.Uses==0 && actual.Version==verifiedAt.Version;
+            var rename = tryUnused ? ReadRename() : null;
             if(actual.Version>verifiedAt.Version)
             {
                 // A selected row can remain unchanged while a peer changes another
@@ -311,13 +317,13 @@ public static class SqlServerWorkspaceNavigation
                 if(!page.Matches(current,displayed))
                     throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
             }
-            else
+            else if (rename?.ConfirmsUnusedSelection(nonce,actual,displayed)!=true)
             {
                 var current=ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id,includeEstimateOffer);
                 if(current.Count!=1 || current[0]!=displayed)
                     throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
             }
-            var rename = inspectRename ? SqlCatalogRenameCommand.ForSelection(conn,tx,nonce,actual,displayed,ct) : null;
+            if (inspectRename && !tryUnused) rename=ReadRename();
             return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual,rename);
         },token);
     }

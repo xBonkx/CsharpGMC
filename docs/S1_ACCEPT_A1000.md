@@ -439,3 +439,23 @@ Windows-проверка общего пакета A1089–A1094 на изоли
 - [ ] **№A1099 BUG 8622: точная диагностика target до допуска записи - CODE READY, live two-client acceptance NOT RUN.** При исключении именно folder Read(locked:false) до формы и _emptyKpPending, на exact owner/route/cursor/epoch ошибка может прочитать metadata status существующим schema/index probe. После await тот же owner обязателен. Только безопасные server/database name и Ready / missing reviewed seek / unknown, не connection string. На успехе или post-admission/unknown COMMIT никаких новых запросов/retries/DDL. Existing DEMO schema still pending user target.
 
 Windows-проверка общего пакета A1095–A1099 на изолированной копии main `278ccc4b8352b3d295795b6be134c64c76e6b90d`: Release 0 ошибок/486 предупреждений (20.37 с), адресные xUnit 118/118 PASS (244 ms). WPF materials PASS (15 сценариев including resumed/mixed), KS PASS (2500 строк). Первичный Summary тест ошибочно после serverConflict (правильно отозванный AcceptedCellTab) сбрасывал flag и ожидал возрождения прежней вкладки. Исправлен только тест: отдельный conflict fixture с проверкой физического отзыва/сохранности reader+квитанций и отказа после сброса flag; позитивные fresh fixtures сохраняют exact owner. App.Checks incremental 0 ошибок/16 предупреждений (1.65 с); Summary 15/15 PASS, включая полный ACK 2/2 и 9/9, mixed 1/2 и 2/9, unknown/reject/own Undo; conflict no new SQL/lease resurrection. WPF в итоге 3/3, без повторного полного прогона и изменений production. +141/−43 source lines без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты.
+
+<a id="s01-accept-a1100"></a>
+
+- [ ] **№A1100 Импорт 1:1: только продолжаемые неоднозначные варианты (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** ScopedMappingOffer.Available использует один допустимый остаточный matching PairRemaining и освобождаемые цепочки без замены закреплённых пар. A→{11,22}, B→{11}: раньше A 2 предложения, одно после подтверждения обязательно отвергалось; теперь только 22, B ручной 11. Не автоподтверждает даже единственный; Choose и native approval/write/typed Undo/Redo прежние, SQL +0.
+
+<a id="s01-accept-a1101"></a>
+
+- [ ] **№A1101 Справочник: неиспользуемый catalog entry из того же native basis (№10) - CODE READY, live two-client acceptance NOT RUN.** CatalogOwnedHistoryAsync при exact same cursor/nonce и полной rename native membership Uses==0 подтверждает ID/name/unit и обе цены 0. Не нужен повторный точечный ReadCatalogPage (1 SQL→0). При цене/used rows/другом checkpoint/missing proof/picker прежний путь; ReadPriceHistory, permissions и terminal guards отдельные.
+
+<a id="s01-accept-a1102"></a>
+
+- [ ] **№A1102 КС-2: Сдано ранее из уже упорядоченных native rows (№13/14) - CODE READY, live two-client acceptance NOT RUN.** При opening/readback с готовыми positionTotals SqlServerActs.Grid выполняет ту же C# decimal `Money.FromDouble`/вычитание в той же последовательности внутри группы SQL reader, равенство не меняет исходный object/scale. Убраны 2 полных обхода листа, 1 перебор totals, 2 промежуточных словаря. SQL/права/предикаты/receipt unchanged.
+
+<a id="s01-accept-a1103"></a>
+
+- [ ] **№A1103 Cold КП: общая граница свернутой ветки в полной проекции (№13) - CODE READY, live two-client acceptance NOT RUN.** Initial viewport и full projection используют общий LastHiddenOrdinal после подтверждения тех же исходных row objects обязательным структурным pass. Не посещаются 2500 скрытых детей позиции (3 кандидата вместо 2503); structural index по всем rows сохраняется. Скрытые заголовки разделов, раскрытые группы и changed/foreign identity остаются прежним проходом.
+
+Windows-проверка общего пакета A1100–A1103 на изолированной копии main `50e19e8643af3a399aed63fcf3562c637303b603`: Release 0 ошибок/486 предупреждений (20.46 с); xUnit 78/78 PASS (238 ms, 0 skipped); WPF 3/3 без БД: `--ks-opening-grid-check` (2601 canonical rows/viewport+4/selection/cursor/cancel), `--scoped-enter-check ks` (2500, held SQL/readback и чужой postimage), `--estimate-frame-reopen-check` (clip/group/labels, не полная cold КП WPF-приёмка). Cold KP счётчик 2503→3 проверен профильным xUnit. +121/−51 source lines без тестов/docs; git diff --check PASS.
+
+№17.1 отдельно повторно подтверждён blocker: Materials raw area_manual/terms отсутствуют, early callback до act_links/tags, sparse ACK теряет exact evidence неизменной B; ни одна денежная политика не изменена. №11 mixed Итоги→КП отсутствует общий image и receipt window: article-only ProvesCellWrites не допускает Position и наоборот, отдельный readback не заменяет common proof. №15 temporary color sort не превращён в запись без explicit native permutation+postjournal dependencies/own inverse. Рабочая БД/версия/релиз не затронуты.

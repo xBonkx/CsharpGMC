@@ -10,7 +10,14 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_catalog_rename";
     internal sealed record Row(long Id, string Key, string Name, string Unit, long Uses, string Links);
-    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item);
+    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item)
+    {
+        // ForSelection counted the complete physical position set, not just priced rows.
+        // Without any positions the management page's latest-price OUTER APPLY has no donor.
+        internal bool ConfirmsUnusedSelection(string nonce,SqlWriteFeedCursor snapshot,SqlServerWorkspaceNavigation.CatalogEntry displayed) =>
+            Nonce==nonce && ReferenceEquals(Cursor,snapshot) && !snapshot.IsPartial && Item.Uses==0 &&
+            displayed==new SqlServerWorkspaceNavigation.CatalogEntry(Item.Id,Item.Name,Item.Unit,0m,0m,0);
+    }
     internal Basis Original { get; }
     internal Row Desired { get; }
     internal string FixtureNonce => Original.Nonce;

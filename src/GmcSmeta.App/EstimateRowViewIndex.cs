@@ -29,9 +29,11 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     internal readonly record struct DragRoot(int RowIndex, int SystemId, int? Previous);
 
-    private void EnsurePositionIndex(CancellationToken token = default, bool prepareAreas = false)
+    private EstimateReader.OpeningRows? EnsurePositionIndex(CancellationToken token = default, bool prepareAreas = false,
+        EstimateReader.OpeningRows? bounds = null)
     {
-        if (_byPositionId is not null) return;
+        if (_byPositionId is not null) return null;
+        if (bounds?.Count != Rows.Count) bounds = null;
         // The cold projection needs every area parent before resolving folds, including
         // parents later in the source. Collect them on the existing structural pass.
         var areas = prepareAreas && _areaSummaryIds is null ? new HashSet<int>() : null;
@@ -43,6 +45,9 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         {
             token.ThrowIfCancellationRequested();
             var row = Rows[i];
+            // Only the reader's original order can use its branch ends. Verify it in the
+            // existing structural pass, including models that will be hidden on screen.
+            if (bounds is not null && !ReferenceEquals(row.Source, bounds[i])) bounds = null;
             if (areas is not null && row.IsAreaSummary) areas.Add(row.Id);
             var section = row.Source.SystemId;
             if (row.IsSystem) { sections.Add(section, row); continue; }
@@ -56,6 +61,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         _sections = sections;
         _dragRoots = roots;
         _byPositionId = positions;
+        return bounds;
     }
 
     // Keep only selected roots and their first unselected predecessor. The
@@ -138,11 +144,19 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         bool ordinaryComponentsCollapsed, bool honorFolds, bool flat,
         bool showPositionNumbers, CancellationToken token = default, OpeningPrefix? prefix = null)
     {
+        return BuildVisibleRows(Project(projected, documentRows), projected.Count, sectionCollapsed, expandedAreas,
+            ordinaryComponentsCollapsed, honorFolds, flat, showPositionNumbers, token, prefix);
+    }
+
+    private List<EditableEstimateRow> BuildVisibleRows(IEnumerable<EditableEstimateRow> candidates, int capacity,
+        Func<int, bool> sectionCollapsed, IReadOnlySet<int> expandedAreas, bool ordinaryComponentsCollapsed,
+        bool honorFolds, bool flat, bool showPositionNumbers, CancellationToken token, OpeningPrefix? prefix)
+    {
         var folds = new DocumentFolds();
-        var visible = new List<EditableEstimateRow>(projected.Count);
+        var visible = new List<EditableEstimateRow>(capacity);
         var areaSummaryIds = AreaSummaryIds;
         var placed = 0;
-        foreach (var row in Project(projected, documentRows))
+        foreach (var row in candidates)
         {
             token.ThrowIfCancellationRequested();
             var collapsed = row.IsSystem && honorFolds && sectionCollapsed(row.Source.SystemId);
@@ -221,15 +235,32 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
             if (row.IsAreaSummary) areaIds.Add(row.Id);
             var collapsed = row.IsSystem && collapsedSections.Contains(row.SystemId);
             var included = folds.Includes(row, collapsed, areaIds, expandedAreas, ordinaryComponentsCollapsed);
-            if (bounds is not null && bounds.TryLastInBranch(i, out var end) &&
-                (collapsed || !row.IsSystem && !EstimateNestedVisibility.ShowComponents(row.IsAreaSummary,
-                    expandedAreas.Contains(row.Id), ordinaryComponentsCollapsed)))
-                i = end;
+            if (bounds is not null) i = LastHiddenOrdinal(bounds, i, row, collapsed, expandedAreas, ordinaryComponentsCollapsed);
             if (!included) continue;
             visible.Add(new(row, collapsed || row.IsAreaSummary && !expandedAreas.Contains(row.Id), ordinal));
         }
         token.ThrowIfCancellationRequested();
         return visible;
+    }
+
+    private static int LastHiddenOrdinal(EstimateReader.OpeningRows bounds, int ordinal, EstimateRow row,
+        bool collapsed, IReadOnlySet<int> expandedAreas, bool ordinaryComponentsCollapsed) =>
+        bounds.TryLastInBranch(ordinal, out var end) && (collapsed || !row.IsSystem &&
+            !EstimateNestedVisibility.ShowComponents(row.IsAreaSummary, expandedAreas.Contains(row.Id), ordinaryComponentsCollapsed))
+            ? end : ordinal;
+
+    private IEnumerable<EditableEstimateRow> OpeningCandidates(EstimateReader.OpeningRows bounds,
+        IReadOnlySet<int> expandedAreas, bool ordinaryComponentsCollapsed)
+    {
+        for (var i = 0; i < Rows.Count; i++)
+        {
+            var row = Rows[i];
+            yield return row;
+            // Hidden section headers still need their own collapsed flags. Skip only a
+            // position's native children, which never change the section-fold state.
+            if (!row.IsSystem && !row.IsSub)
+                i = LastHiddenOrdinal(bounds, i, row.Source, false, expandedAreas, ordinaryComponentsCollapsed);
+        }
     }
 
     internal sealed class OpeningPrefix(IReadOnlyList<EstimateRow> sources, IReadOnlyList<InitialViewportRow> entries, bool area)
@@ -262,8 +293,9 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     {
         var index = new EstimateRowViewIndex(rows);
         // Prewarm the structural maps alongside the unpublished full view.
-        index.EnsurePositionIndex(token, prepareAreas: true);
-        var visible = index.BuildVisibleDocumentRows(sources, sources, collapsedSections.Contains,
+        var bounds = index.EnsurePositionIndex(token, prepareAreas: true, bounds: sources as EstimateReader.OpeningRows);
+        var visible = index.BuildVisibleRows(bounds is null ? rows : index.OpeningCandidates(bounds, expandedAreas, ordinaryComponentsCollapsed),
+            sources.Count, collapsedSections.Contains,
             expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
             showPositionNumbers: false, token: token, prefix: ReferenceEquals(prefix?.Sources, sources) ? prefix : null);
         return new InitialProjection(index, sources, collapsedSections, expandedAreas,

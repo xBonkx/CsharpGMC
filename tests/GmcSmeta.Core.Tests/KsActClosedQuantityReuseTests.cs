@@ -26,9 +26,18 @@ public sealed class KsActClosedQuantityReuseTests
         var totals = new Dictionary<long, decimal>();
         foreach (var line in lines)
             totals[line.PositionId] = totals.GetValueOrDefault(line.PositionId) + line.Qty;
-        var own = lines.Where(l => l.ActId == selectedActId)
-            .Select((line, index) => Row(line.PositionId, index + 1, line.Qty)).ToList();
-        return SqlServerActs.ClosedByOthersFromPositionTotals(totals, own);
+        var rows = new List<SqlServerActs.ActSheetRow>();
+        var projection = new SqlServerActs.ClosedByOthersFromPositionTotals(totals, rows);
+        foreach (var group in lines.GroupBy(l => l.PositionId))
+        {
+            var selected = group.Where(l => l.ActId == selectedActId).ToArray();
+            if (selected.Length == 0)
+                projection.Add(Row(group.Key, null, 0m) with { ClosedByOthers = totals[group.Key] });
+            for (int i = 0; i < selected.Length; i++)
+                projection.Add(Row(group.Key, i + 1, selected[i].Qty) with { ClosedByOthers = totals[group.Key] });
+        }
+        projection.Finish();
+        return rows.DistinctBy(r => r.PositionId).ToDictionary(r => r.PositionId, r => r.ClosedByOthers);
     }
 
     private static void AssertSameClosed(IReadOnlyList<(long ActId, long PositionId, decimal Qty)> lines,
@@ -134,6 +143,51 @@ public sealed class KsActClosedQuantityReuseTests
     }
 
     [Fact]
+    public void GroupedSheetPreservesOrderNativeLineBitsAndDecimalScaleWithoutScanningUnrelatedTotals()
+    {
+        var totals = new LookupOnlyTotals();
+        var result = new List<SqlServerActs.ActSheetRow>();
+        var group = new SqlServerActs.ClosedByOthersFromPositionTotals(totals, result);
+        var sparse = Enumerable.Range(100, 2000).Select(i => Row(i, null, 0m)).ToList();
+        foreach (var row in sparse) group.Add(row);
+        var a = Row(9, 31, 0.000123m) with { ClosedByOthers = 0.800123m, NativeLineBits = (11L,22L,33L) };
+        var b = Row(9, 30, 0.5m) with { ClosedByOthers = 0.800123m, LineFormula = "=1/2" };
+        var cancel = Row(8, 41, 1.25m) with { ClosedByOthers = 0.00m };
+        var inverse = Row(8, 40, -1.25m) with { ClosedByOthers = 0.00m };
+        var absent = Row(7, 42, 3m);
+        foreach (var row in new[] { a, b, cancel, inverse, absent }) group.Add(row);
+        group.Finish();
+
+        Assert.Equal(new long[] { 9, 7 }, totals.Reads);
+        Assert.Equal(sparse.Count + 5, result.Count);
+        for (int i = 0; i < sparse.Count; i++) Assert.Same(sparse[i], result[i]);
+        Assert.Equal(a with { ClosedByOthers = 0.300000m }, result[^5]);
+        Assert.Equal(b with { ClosedByOthers = 0.300000m }, result[^4]);
+        Assert.Equal(decimal.GetBits(0.300000m), decimal.GetBits(result[^4].ClosedByOthers));
+        Assert.Same(cancel, result[^3]);
+        Assert.Same(inverse, result[^2]);
+        Assert.Same(absent, result[^1]);
+    }
+
+    private sealed class LookupOnlyTotals : IReadOnlyDictionary<long, decimal>
+    {
+        internal List<long> Reads { get; } = new();
+        public bool TryGetValue(long key, out decimal value)
+        {
+            Reads.Add(key);
+            value = key == 9 ? 0.800123m : 0m;
+            return key == 9;
+        }
+        public decimal this[long key] => throw new NotSupportedException();
+        public IEnumerable<long> Keys => throw new NotSupportedException();
+        public IEnumerable<decimal> Values => throw new NotSupportedException();
+        public int Count => throw new NotSupportedException();
+        public bool ContainsKey(long key) => throw new NotSupportedException();
+        public IEnumerator<KeyValuePair<long, decimal>> GetEnumerator() => throw new NotSupportedException();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => throw new NotSupportedException();
+    }
+
+    [Fact]
     public void MainOpeningRouteReusesActQuantitiesAndKeepsLegacyFallback()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -148,6 +202,7 @@ public sealed class KsActClosedQuantityReuseTests
         Assert.Contains("al.act_id,al.qty,al.price", actList);
         var grid = File.ReadAllText(Path.Combine(db, "SqlServerActs.Grid.cs"));
         Assert.Contains("ClosedByOthersFromPositionTotals", grid);
+        Assert.Contains("ORDER BY sy.[order], sy.id, p.[order], p.id", SqlServerActs.ActSheetPositionsQuery());
         Assert.Contains("// Act lines were already read with their position IDs for the", grid);
         Assert.Contains("systemsQuery + \"; \" + ActSheetPositionsQuery()", grid);
         Assert.Contains("ClosedByActs(conn, contractId, actId, transaction, token)", grid);
