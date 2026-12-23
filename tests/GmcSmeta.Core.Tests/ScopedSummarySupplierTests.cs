@@ -30,7 +30,7 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("supplierWitnesses.Remove(parent)", reader);
 
         var snapshot = Source("GmcSmeta.App/EstimateView.ScopedSummaryFeed.cs");
-        Assert.Contains("transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers", snapshot);
+        Assert.Contains("transaction: tx, rehearsalSchema: 32, supplierWitnesses: capture", snapshot);
         Assert.Contains("_scopedSummarySuppliers = owned?.Suppliers;", snapshot);
         Assert.Contains("_scopedSummarySuppliers = null;", snapshot);
         Assert.DoesNotContain("ReadDirectory", snapshot);

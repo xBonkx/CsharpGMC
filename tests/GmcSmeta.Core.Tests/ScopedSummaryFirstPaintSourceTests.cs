@@ -24,7 +24,9 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("await early.ConfigureAwait(false)", worker);
         Assert.Contains("previewToken.IsCancellationRequested", posted);
         var shared = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
-        var data = shared.IndexOf("var summary = SqlServerCostSummary.Summary(", StringComparison.Ordinal);
+        var borrow = shared.IndexOf("retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint)", StringComparison.Ordinal);
+        var data = shared.IndexOf("var summary = source?.Data ?? SqlServerCostSummary.Summary(", StringComparison.Ordinal);
+        Assert.True(borrow >= 0 && data > borrow);
         var owner = shared.IndexOf("document.Id != contract", data, StringComparison.Ordinal);
         var ready = shared.IndexOf("displayReady?.Invoke(summary);", owner, StringComparison.Ordinal);
         var proof = shared.IndexOf("ReadScopedSummaryNumbers(conn, tx", ready, StringComparison.Ordinal);

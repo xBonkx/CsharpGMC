@@ -119,11 +119,42 @@ public partial class EstimateView
 
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
-        SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null);
+        SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
+        ScalarStructure? Structure = null);
+
+    private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
+        IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
+    {
+        // The extra native contract amounts and section titles in insert originals
+        // are not numeric-cell evidence. Compare this Snapshot's existing reads.
+        internal IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? ConfirmInserts(
+            SqlSectionCreateCommand.Original? tree, SqlTotalsArticleOriginal? money) =>
+            Inserts is not null && tree is not null && tree.Identity == Identity.Owner && money is not null &&
+            tree.Sections.Count == Inserts.Count && tree.Sections.All(s => Inserts.TryGetValue(s.Id,out var prior) &&
+                prior.RequiresProtectedIdentity && prior.Identity == tree.Identity && prior.ParentSystemId == s.ParentId &&
+                prior.Name == s.Native?.Name && prior.ContractName == tree.Title.Name &&
+                prior.Smr.Equals(money.Value(SqlTotalsArticle.SmrAmount)) &&
+                prior.Transport.Equals(money.Value(SqlTotalsArticle.TransportAmount)) &&
+                prior.Pnr.Equals(money.Value(SqlTotalsArticle.PnrAmount))) ? Inserts : null;
+    }
 
     // Freeze the displayed owner before leaving the dispatcher. Group edits,
     // paste and cost tabs use the single-command receipt rather than a burst.
     private CellReadback? CaptureCellReadback()
+    {
+        var read = CollectCellReadback();
+        if (read is { Journal: null, Expense: null, Writes: [(SqlPurchasePriceKeyCommand number, var own)] } &&
+            _scopedCursor is { IsPartial:false } cursor && ReferenceEquals(cursor,_scopedIdentityCursor) &&
+            _scopedEstimateIdentity is { EstimateCells:true } identity && identity.Owner == _scopedStructureIdentity &&
+            number.FixtureNonce == identity.Nonce && identity.Nonce == _scopedReadNonce &&
+            number.Intent.ProtocolEpoch == cursor.ProtocolEpoch && own.ClientSessionId == _scopedSession &&
+            own.RequestFingerprint == number.Intent.RequestFingerprint && own.OperationId == number.Intent.OperationId &&
+            number.ProjectLiteralEstimateNumber() is not null)
+            return read with { Structure = new(cursor,identity,_scopedPositionInsertOriginals) };
+        return read;
+    }
+
+    private CellReadback? CollectCellReadback()
     {
         if (_inlineStagesOn || _serverConflict || _saveError is not null || _scopedUnresolved is not null ||
             _publishedEstimateRevision.Length == 0 || _publishedEstimateRevision != _serverRevision ||
@@ -175,7 +206,7 @@ public partial class EstimateView
 
     private ScopedCells? ReadCellOriginals(SqlConnection conn, SqlTransaction tx, string nonce,
         CellReadback basis, Guid epoch, CancellationToken token, out HashSet<long> ids, out Guid? materialNoteReadback,
-        GroupPriceProjection? sale = null)
+        GroupPriceProjection? sale = null, Action<SqlPurchasePriceOriginal>? captureSingleNative = null)
     {
         ids = [];
         materialNoteReadback = null;
@@ -225,7 +256,7 @@ public partial class EstimateView
             }
         }
         if (ids.Count == 0 || ids.Count > SqlFeedSnapshot.MaxLargeRows) return null;
-        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch, manualAreaIds: plainAreaIds);
+        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch, manualAreaIds: plainAreaIds, captureSingleNative: captureSingleNative);
         if (fresh is null || sale is not null && !sale.Matches(fresh) ||
             !basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))) return null;
         return basis.Cells with
@@ -465,6 +496,22 @@ public partial class EstimateView
             source.Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && source.FormulaEvidence.Value is null &&
             a.Command.Adapter is SqlPurchasePriceKeyCommand { IsIndependentLiteralPrice: true } prior && prior.Field != source.Field);
+
+    // A row projection is display-only, for these immutable intents (including native
+    // before/desired), and only after their actual FIFO tickets belong to this publication.
+    private bool CostPricePaintCurrent(ScopedCellBurst burst, string mode, long id, IReadOnlyList<SqlWritePreparedCommand> commands)
+    {
+        if (!ScopedCellBurstCurrent(burst, mode)) return false;
+        var index = 0;
+        foreach (var item in burst.Accepted)
+        {
+            if (item.Id != id) continue;
+            if (index >= commands.Count || !ReferenceEquals(item.Command, commands[index++])) return false;
+            if (item.Completion.IsCompleted && (!item.Completion.IsCompletedSuccessfully ||
+                item.Completion.Result is not { Saved: true } ack || ack.RequiresScopedReconciliation(_scopedSession, item.Command.Intent))) return false;
+        }
+        return index == commands.Count;
+    }
 
     private static bool CostRowPriceIntentReady(ScopedCellBurst burst, long id, SqlWritePreparedCommand next, Func<bool> canPaint)
     {
@@ -843,7 +890,7 @@ public partial class EstimateView
         IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
         IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null,
         bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null,
-        IEnumerable<long>? materialNoteIds = null)
+        IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal>? captureSingleNative = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -916,6 +963,7 @@ public partial class EstimateView
                          projection.Notes.Any(n => n.ProtocolEpoch != epoch) ||
                          projection.AdditionalText.Any(n => n.ProtocolEpoch != epoch))))
                     throw new SqlWriteDependencyException("Недоступны точные исходные значения S-01.");
+                if (captureSingleNative is not null && projection.Numbers is [var scalar]) captureSingleNative(scalar);
                 foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
                 foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
                 foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))

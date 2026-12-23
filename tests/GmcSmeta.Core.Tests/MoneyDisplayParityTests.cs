@@ -1,4 +1,5 @@
 using GmcSmeta.Core;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -16,6 +17,40 @@ public sealed class MoneyDisplayParityTests
     [InlineData(178.015, "178,01")]
     [InlineData(2.675, "2,67")]
     public void MoneyTextFollowsPythonMoney(decimal value, string expected) => Assert.Equal(expected, Money.Format(value));
+
+    [Theory]
+    [InlineData("1.005", "1,00", "1,005")]
+    [InlineData("2.675", "2,67", "2,675")]
+    [InlineData("178.125", "178,12", "178,125")]
+    [InlineData("-2.675", "-2,67", "-2,675")]
+    [InlineData("-178.125", "-178,12", "-178,125")]
+    [InlineData("1.234567", "1,23", "1,234567")]
+    [InlineData("0.000001", "0,00", "0,000001")]
+    [InlineData("999999999999.125000", "999 999 999 999,12", "999999999999,125")]
+    [InlineData("1234.560000", "1 234,56", "1234,56")]
+    [InlineData("0", "0,00", "0")]
+    public void UnitPriceSharesPythonDisplayButEditorKeepsUnroundedValue(string literal, string display, string raw)
+    {
+        var value = decimal.Parse(literal, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(display, EstimateVisualPolicy.Money(value)); // КП
+        Assert.Equal(display, Money.Format(value));              // Материалы
+        var unit = SummaryMoneyDisplay.Unit(value, differs: false, isPrice: false);
+        Assert.Equal(display, unit.Text);                        // Сводная
+        Assert.Equal(raw, unit.Raw);
+        Assert.Equal(raw, Money.EditorText(value));
+        Assert.Equal(value, NumberText.Parse(raw));
+    }
+
+    [Fact]
+    public void RoundedUnitTextIsNotTheCalculationOrTheDocumentAmount()
+    {
+        Assert.Equal("", EstimateVisualPolicy.Money(null));
+        Assert.Equal("2,67", EstimateVisualPolicy.Money(2.675m));
+        Assert.Equal("2,68", EstimateVisualPolicy.AmountText(2.675m));
+        Assert.Equal(2.68m, Money.Round2(2.675m));
+        Assert.Equal("", SummaryMoneyDisplay.Unit(0m, false, isPrice: true).Raw);
+        Assert.Equal("", SummaryMoneyDisplay.Unit(2.675m, differs: true, isPrice: false).Raw);
+    }
 
     [Fact]
     public void LargeTieKeepsPythonHalfToEven() =>

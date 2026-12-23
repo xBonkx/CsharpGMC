@@ -487,11 +487,11 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         catch (OverflowException) { return Source.Amount; }
     }
 
-    private static string N2(decimal v) => EstimateVisualPolicy.Money(v);
+    private static string N2(decimal v) => EstimateVisualPolicy.AmountText(v);
 
     public string DisplayWorkAmountText => IsPendingInsert && !IsSub &&
         (_editAmountPending || IsAmountPending && !_editSectionAmount.HasValue) ? "…" :
-        EstimateVisualPolicy.Money(DisplayWorkAmount);
+        EstimateVisualPolicy.AmountText(DisplayWorkAmount);
 
     public bool HasNoPrice => IsGroup ? GroupHasNoPrice :
         !IsSystem && !IsSub &&

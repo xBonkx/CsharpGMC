@@ -16,7 +16,7 @@ public static class SummaryMoneyDisplay
         var visible = !differs && value is decimal v && (v != 0m || !isPrice);
         var marked = forceMissing || (markMissing && !visible);
         return new UnitCell(marked ? "—" : visible ? Money.Format(value!.Value) : "",
-            visible ? NumberText.QtyText(value!.Value) : "", marked);
+            visible ? Money.EditorText(value!.Value) : "", marked);
     }
 
     public static MarginCell Margin(decimal cost, decimal sell)

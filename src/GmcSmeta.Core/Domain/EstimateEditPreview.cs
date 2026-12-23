@@ -94,7 +94,7 @@ public static class EstimateEditPreview
                     Price = (decimal)(double)draft.Price,
                     WorkPrice = draft.WorkPrice is decimal work ? (decimal)(double)work : null
                 };
-                row = row with { Amount = Money.Round2(row.Qty * row.Price) };
+                row = row with { Amount = Money.Amount(row.Qty, row.Price) };
                 if (!byId.TryAdd(row.Id, row)) return null;
             }
             // Validate parent ownership after all drafts are indexed, independent
@@ -146,7 +146,7 @@ public static class EstimateEditPreview
                         _ => row with { WorkPrice = number }
                     };
                 }
-                byId[row.Id] = row with { Amount = Money.Round2(row.Qty * row.Price) };
+                byId[row.Id] = row with { Amount = Money.Amount(row.Qty, row.Price) };
             }
             if (deletedDraftIds is not null &&
                 (deletedDraftIds.Any(id => id >= 0 || !byId.ContainsKey(id)) ||

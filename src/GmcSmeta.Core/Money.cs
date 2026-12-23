@@ -13,7 +13,11 @@ public static class Money
     public static decimal Round2(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
 
     /// <summary>Сумма строки: количество × цена, округлённая до копеек.</summary>
-    public static decimal Amount(decimal qty, decimal price) => Round2(qty * price);
+    public static decimal Amount(decimal qty, decimal price) => Amount(qty, price, MidpointRounding.AwayFromZero);
+
+    // Explicit for the existing cost-summary projection; other callers retain the ordinary half-up policy.
+    internal static decimal Amount(decimal qty, decimal price, MidpointRounding midpoint) =>
+        decimal.Round(qty * price, 2, midpoint);
 
     /// <summary>НДС, уже включённый в сумму: total × ставка / (100 + ставка).</summary>
     public static decimal VatIncluded(decimal total, decimal rate) =>
@@ -29,6 +33,9 @@ public static class Money
     /// <summary>Число из базы (REAL) в decimal: без «хвостов» двоичной дроби, максимум 6 знаков.</summary>
     public static decimal FromDouble(double value) =>
         double.IsFinite(value) ? decimal.Round((decimal)value, 6, MidpointRounding.AwayFromZero) : 0m;
+
+    /// <summary>Неокруглённая цена из проекции для редактора; не заменяет native SQL evidence.</summary>
+    public static string EditorText(decimal value) => value.ToString("0.############################", NumberText.DisplayNumber);
 
     /// <summary>Деньги для текста и подсказок: 1 234 567,89 (русский формат).</summary>
     public static string Format(decimal value)

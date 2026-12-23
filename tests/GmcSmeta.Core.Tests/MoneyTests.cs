@@ -1,4 +1,6 @@
 using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -28,6 +30,30 @@ public class MoneyTests
     {
         Assert.Equal(1693.82m, Money.Amount(3m, 564.607597329m));
         Assert.Equal(0m, Money.Amount(0m, 999.99m));
+    }
+
+    [Theory]
+    [InlineData(1, 1005, 101, 100)]
+    [InlineData(-1, 1005, -101, -100)]
+    [InlineData(3, 335, 101, 100)]
+    [InlineData(1, 1015, 102, 102)]
+    [InlineData(0, 1005, 0, 0)]
+    public void RowAmountPreservesTheCurrentTabPolicy(int qty, int thousandths, int estimateCents, int summaryCents)
+    {
+        decimal price = thousandths / 1000m;
+        var material = new CostMaterialsPosition(1, 2, null, "Строка", "шт", qty, price, price, null, "", "", "", false);
+        var row = MaterialsProjection.Position(material);
+        Assert.Equal(estimateCents / 100m, row.Amount);
+        Assert.Equal(row.Amount, Money.Amount(qty, price));
+        Assert.Equal(row.Amount, row.CostSum);
+        Assert.Equal(row.Amount, MaterialsMerge.Summarize([material]).Sum);
+        var summary = new CostSummaryRow(1, 2, "", "", qty, "", .01m, 0, 0, 0, false, false, false, false,
+            price, price, price, price, false, price, true, false);
+        var projected = Assert.Single(SqlServerCostSummary.FinalizeRows([summary]));
+        Assert.Equal(summaryCents / 100m, projected.MSell);
+        Assert.Equal(projected.MSell, projected.WCost);
+        Assert.Equal(projected.MSell, projected.WSell);
+        Assert.Equal(decimal.Round(qty * price + .01m, 2, MidpointRounding.ToEven), projected.MCost);
     }
 
     [Fact]

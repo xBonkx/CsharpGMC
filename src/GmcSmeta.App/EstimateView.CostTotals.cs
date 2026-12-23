@@ -394,6 +394,17 @@ public partial class EstimateView
         }
     }
 
+    // Tabs share only a completed publication of this very editor and document.
+    // The consumer checks the actual SQL checkpoint before projecting even the first screen.
+    private SqlServerCostTotals.OwnedTotals? CaptureTotalsForFirstSummary(EstimateDocument? document, SqlWriteFeedCursor? owner) =>
+        document is not null && owner is not null && ScopedEstimateReady(document) &&
+        !HasUnsettledCacheWrites && !HasActiveCostGridEdit() && _totalsPendingDisplay is null &&
+        !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending && _totalsRevision == _serverRevision &&
+        ReferenceEquals(owner, _totalsFeedOwner) && _totalsPublishedRead is { Opening: not null } read &&
+        ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
+        read.Cursor.IsCompletedContinuationOf(owner) && _totalsFeedObserved?.IsCompletedContinuationOf(read.Cursor) == true
+            ? read : null;
+
     private void PublishScopedTotals(SqlServerCostTotals.OwnedTotals financial, SqlWriteFeedCursor owner, string revision,
         TotalsPendingDisplay? pendingDisplay = null, Func<bool>? parentCurrent = null)
     {
@@ -422,7 +433,7 @@ public partial class EstimateView
             if (!PublicationCurrent()) return;
             _scopedTotalsGridOriginal = original = financial.Original;
             _costTotalsData = data = financial.Totals;
-            _totalsSourceSummary = null;
+            _totalsSourceSummary = null; // legacy cache; S-01 retains the typed source on financial.Opening
             // A read that reproduces the shown figures keeps the bound row
             // instances and tiles as they are.
             if (!TotalsRowsCurrent(data))

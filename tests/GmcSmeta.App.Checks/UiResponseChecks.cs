@@ -234,14 +234,21 @@ internal static class UiResponseChecks
             rendered.PreparedMoneyBatch!.Scalar = cell;
             return rendered;
         }
+        var combined = row.ComposeScalarPrice(sale.PreparedMoneyBatch!, cost.PreparedMoneyBatch!);
+        Require(combined is not null && row.ComposeScalarPrice(sale.PreparedMoneyBatch!,sale.PreparedMoneyBatch!) is null,
+            "The pair must be two literal prices from one native source.");
         var a = row.BeginScalarPrice(sale.PriceText, EstimateView.MaterialDisplayCell.Sale, sale);
-        var b = row.BeginScalarPrice(cost.CostText, EstimateView.MaterialDisplayCell.Cost, cost);
+        var b = row.BeginScalarPrice(cost.CostText, EstimateView.MaterialDisplayCell.Cost, cost, combined);
         Require(row.PendingSaleText == "8,00" && row.PendingCostText == "2,50" && row.PendingAmountText == "16,00" &&
             row.PendingMarginText == "11,00" && row.PendingPurchaseAmount == "5,00", "A later purchase input lost the pending sale or used the old margin.");
         var posted = EstimateView.ProjectMaterialsAggregate(data, "kp", [], [cost.PreparedMoneyBatch!, sale.PreparedMoneyBatch!], totals, null, default);
         Require(posted?.Tiles.Cost == 5m && posted.Tiles.Rev == 16m && p.Price == 5m && p.Plan == 3m,
             "Reverse-order scalar contributions double-counted one shared root or changed the source.");
+        row.CompleteSalePreview(a, PendingCellOutcome.Confirmed);
+        Require(row.PendingMarginText == combined!.MarginText, "Earlier ACK replaced the accepted joint total.");
         row.CompleteSalePreview(b, PendingCellOutcome.Uncertain);
+        Require(row.PendingMarginText == row.MarginText && row.PendingSaleStatus == "Исход неизвестен",
+            "An uncertain receipt left a combined margin on screen.");
         row.CompleteSalePreview(a, PendingCellOutcome.Rejected);
         Require(row.PendingSaleText == "5,00" && row.PendingCostText == "2,50" && row.PendingMarginText == "5,00" &&
             row.PendingSaleStatus == "Исход неизвестен", "Rejecting the sale cleared or incorrectly confirmed a different, uncertain purchase.");

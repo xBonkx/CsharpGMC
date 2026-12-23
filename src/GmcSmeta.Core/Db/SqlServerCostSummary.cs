@@ -103,16 +103,17 @@ public static partial class SqlServerCostSummary
 
     private static CostSummaryRow FinalizeRow(CostSummaryRow row, decimal? componentSubtotal = null)
     {
-        var mSell = row.Qty * row.UPrice;
+        const MidpointRounding midpoint = MidpointRounding.ToEven;
         return row with
         {
-            MCost = decimal.Round((componentSubtotal ?? row.MCost) + (row.UCost is { } cu ? row.Qty * cu : 0m), 2),
+            // Include the raw parent product before rounding the combined procurement subtotal.
+            MCost = decimal.Round((componentSubtotal ?? row.MCost) + (row.UCost is { } cu ? row.Qty * cu : 0m), 2, midpoint),
             ComponentCost = componentSubtotal ?? row.ComponentCost,
             Kids = componentSubtotal.HasValue || row.Kids,
-            MSell = decimal.Round(mSell, 2),
-            WCost = row.UWcost is { } wc ? decimal.Round(wc * row.Qty, 2) : 0m,
-            WSell = row.UWsell is { } ws ? decimal.Round(ws * row.Qty, 2) : 0m,
-            NoCost = row.UCost is null && mSell != 0m,
+            MSell = Money.Amount(row.Qty, row.UPrice, midpoint),
+            WCost = row.UWcost is { } wc ? Money.Amount(row.Qty, wc, midpoint) : 0m,
+            WSell = row.UWsell is { } ws ? Money.Amount(row.Qty, ws, midpoint) : 0m,
+            NoCost = row.UCost is null && row.Qty * row.UPrice != 0m,
             NoPrice = row.UPrice == 0m,
             NowCost = row.UWcost is null,
             NowSell = row.UWsell is null,

@@ -63,16 +63,20 @@ public sealed class FinancialReadRoundtripTests
     [Fact]
     public void ColdTotalsUseOneCostAndClientBatchWithoutReadingSectionsTwice()
     {
-        var sql = SqlServerCostSummary.OwnedTotalsSummaryReadBatchSql;
-        Assert.EndsWith(Totals.OwnedContractBatchSql, sql);
-        Assert.DoesNotContain("SELECT id,name,parent_id", sql);
-        var statements = sql.Split(';', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(9, statements.Length); // costs ×4, canonical client projection ×5
-        Assert.All(statements.Where(q => !q.Contains("FROM tags")), q => Assert.Contains("@id", q));
-        Assert.Contains("ORDER BY p.system_id,p.[order],p.id", statements[^2]);
+        var sql = SqlServerCostSummary.OpeningSummaryBatch(true, true, totalsMetadata: true);
+        var sets = sql.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(7, sets.Length);
+        Assert.Contains("id,name,parent_id,smr_amount", sets[0]);
+        Assert.Contains("p.work_price", sets[1]);
+        Assert.Contains("pr.supplier_id, pr.source", sets[1]);
+        Assert.Contains("p.parent_id IS NULL", sets[1]);
+        Assert.Contains("p.parent_id IS NOT NULL", sets[2]);
+        Assert.Equal(SqlServerCostTotals.TotalsMetadataReadSql, sets[4]);
+        Assert.EndsWith(Totals.OwnedContractTermsSql, sql);
+        Assert.Equal(2, sets.Count(q => q.Contains("FROM dbo.positions")));
         var read = Source("Db/SqlServerCostSummary.Read.cs");
-        Assert.Contains("if (totalsMetadata is null && (!openingSummary || documentTotals is null) && contractId > 0)", read);
-        Assert.Contains("Totals.ReadSqlResultSets(r, out rules, schema31: true, token)", read);
+        Assert.Contains("if ((!openingSummary || documentTotals is null) && contractId > 0)", read);
+        Assert.Contains("Totals.ReadSqlBatch(conn", read);
     }
 
     [Fact]
@@ -81,9 +85,9 @@ public sealed class FinancialReadRoundtripTests
         var read = Source("Db/SqlServerCostSummary.Read.cs");
         Assert.Contains("openingSummary ? OpeningSummaryBatch(supplierWitnesses is not null", read);
         Assert.Contains("Totals.ReadOwnedContractTerms(r)", read);
-        Assert.Contains("else if (totalsMetadata is not null)", read);
+        Assert.Contains("if (totalsMetadata is not null && (!openingSummary || totalsMetadata.Value is not null))", read);
         Assert.Contains("if (openingSummary && (transaction is null || rehearsalSchema != 32 || contractId <= 0", read);
-        Assert.Contains("clientCapture is not null || totalsMetadata is not null", read);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, transaction!)", read);
     }
 
     [Theory]
@@ -147,7 +151,45 @@ public sealed class FinancialReadRoundtripTests
         Assert.True(probe > capture && floor > probe && fast > floor);
         Assert.Contains("retainedDisplayed: displayed", text[probe..floor]);
         Assert.Contains("checkedSummary.Unchanged", text[floor..fast]);
-        Assert.Contains(": ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct)", text[fast..]);
+        Assert.Contains(": ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce)", text[fast..]);
+    }
+
+    [Fact]
+    public void TotalsLendsOnlyTheFullOriginalAtItsExactSqlCheckpoint()
+    {
+        using var conn = new Microsoft.Data.SqlClient.SqlConnection("Server=A;Database=B;Integrated Security=true");
+        using var wrongDb = new Microsoft.Data.SqlClient.SqlConnection("Server=A;Database=X;Integrated Security=true");
+        using var wrongLogin = new Microsoft.Data.SqlClient.SqlConnection("Server=A;Database=B;User ID=other");
+        var header = new ContractTotals(7, "kp", "", 0, 0, 0, 0, 0, 0, 0);
+        List<CostSummaryRow> rows = [];
+        var raw = new CostSummaryData([], rows, [], [], 0) { Origin = CostSummaryOrigin.From(conn,7), DocumentTotals = header };
+        var data = SqlServerCostSummary.FinalizePrivateSummaryRows(rows,default,openingBounds:true)!.Attach(raw);
+        var kinds = new HashSet<string> { SqlProcurementFieldCommand.FixtureKind };
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 100, 1, 2);
+        var ck = new SqlFeedSnapshot.OwnedProjectionCheckpoint(cursor, kinds, false, false);
+        var rules = new TagRules();
+        var suppliers = new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>();
+        var opening = new SqlServerCostTotals.SummaryOpening("owner", data, rules, suppliers);
+        var publication = new SqlServerCostTotals.OwnedTotals(new([],0,false,0,0,0,false,true),null,cursor,kinds,false)
+            { Document = header, Opening = opening };
+        Assert.Same(opening,publication.BorrowSummary(conn,"owner",7,false,ck));
+        Assert.Null(publication.BorrowSummary(conn,"other",7,false,ck));
+        Assert.Null(publication.BorrowSummary(wrongDb,"owner",7,false,ck));
+        Assert.Null(publication.BorrowSummary(wrongLogin,"owner",7,false,ck));
+        Assert.Null(publication.BorrowSummary(conn,"owner",8,false,ck));
+        Assert.Null(publication.BorrowSummary(conn,"owner",7,true,ck));
+        var locked = publication with { Totals = publication.Totals with { Locked = true } };
+        Assert.Null(locked.BorrowSummary(conn,"owner",7,true,ck));
+        foreach (var cursor2 in new SqlWriteFeedCursor[] { new(cursor.ProtocolEpoch,101,1,2),
+            new(cursor.ProtocolEpoch,99,1,2), new(Guid.NewGuid(),100,1,2), new(cursor.ProtocolEpoch,100,2,2),
+            new(cursor.ProtocolEpoch,100,1,3), new(cursor.ProtocolEpoch,100,1,2,101,101,Guid.NewGuid()) })
+            Assert.Null(publication.BorrowSummary(conn,"owner",7,false,ck with { Cursor=cursor2 }));
+        Assert.Null(publication.BorrowSummary(conn,"owner",7,false,ck with { HistoryLost=true }));
+        Assert.Null(publication.BorrowSummary(conn,"owner",7,false,ck with { EnabledKinds=new HashSet<string>() }));
+        foreach (var invalid in new[] { publication with { HistoryLost=true }, publication with { Opening=null },
+            publication with { Document=header with {} }, publication with { Opening=opening with { Data=raw } },
+            publication with { Opening=opening with { Data=data with {} } } })
+            Assert.Null(invalid.BorrowSummary(conn,"owner",7,false,ck));
     }
 
     [Fact]

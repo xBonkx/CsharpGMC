@@ -48,9 +48,9 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity)", "source.FormulaEvidence.Equals(basis.FormulaEvidence)",
             "ScopedCellBurstCurrent(burst, \"summary\")", "CostRowPriceInputReady(burst, source)",
             "HasDisplayedGroup: false", "prepared.Intent.AtomicGroupId is null", "!ScopedSummaryInlineAdmissionCurrent(edit)",
-            "IsDirectCostBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "CanComposeSummaryBurstPrice(edit.Row, prepared)", "return EnqueueScopedBurstInput");
+            "IsDirectCostBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "composed = PrepareSummaryBurstPrice(edit, prepared)", "return EnqueueScopedBurstInput");
         Assert.Contains("number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency", gate);
-        AssertOrdered(gate, "return EnqueueScopedBurstInput", "BeginSummaryBurstPrice(burst, edit, prepared)",
+        AssertOrdered(gate, "return EnqueueScopedBurstInput", "BeginSummaryBurstPrice(burst, edit, prepared, composed)",
             "burst.SummaryPrices = first", "ReferenceEquals(token, _summarySalePreviewOwner)", "token.Cells.Add(complete)");
         var queue = Source("EstimateView.ScopedCells.cs");
         AssertOrdered(gate, "SingleSummaryWorkSupplier(row, column) is not null", "IsProcurementAbsent: false", "number.RequiresOwnedSummaryWorkJournalProof");
@@ -74,11 +74,33 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity)", "cell.FormulaEvidence.Equals(reference.FormulaEvidence)",
             """ScopedCellBurstCurrent(burst, "materials")""", "CostRowPriceInputReady(burst, cell)",
             "ReferenceEquals(editor, _scopedMaterialsEditor)", "ScopedQueueIntentCurrent(prepared,", "ReferenceEquals(editor.Snapshot, _materialsData)",
-            "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "CanComposeMaterialsPricePreview(row, prepared)", "return EnqueueScopedBurstInput",
+            "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)", "return EnqueueScopedBurstInput",
             "BeginPreparedCostTabQuantityPreview(", "BeginMaterialsPreparedPreview(", "CaptureCostGridIdleRow(grid, row",
             "private bool TrySubmitScopedMaterialsCell(", "ScopedMaterialsTargets(row, editor.Field, inline: true)",
             "IsDirectCostBurstScalarCommand(prepared, row.PositionId, field)", "return AcceptMaterialsScalar(editor, prepared, input)",
             "if (_scopedCellBurst?.CostTabOwner is not null) return false", "SubmitScalarCostTabQuantityAsync(prepared, ids");
+    }
+
+    [Fact]
+    public void SameRowPricesPublishTheirPreparedImageOnlyForThoseAcceptedImmutableCommands()
+    {
+        var guard = Source("EstimateView.ScopedCells.cs");
+        AssertOrdered(guard, "bool CostPricePaintCurrent(", "ScopedCellBurstCurrent(burst, mode)",
+            "ReferenceEquals(item.Command, commands[index++])", "item.Completion.IsCompleted", "ack.RequiresScopedReconciliation(",
+            "return index == commands.Count;");
+        var summary = Source("EstimateView.CostSummary.Aggregates.cs");
+        AssertOrdered(summary, "PrepareSummaryBurstPrice(", "ReferenceEquals(draft.Inputs, command.Intent.Changes)",
+            "ComposeSummaryPriceInputs(data, id, commands.Select", "ReferenceEquals(baseline, _summaryAggregateBaseline)",
+            "CostPricePaintCurrent(burst,", "commands.All(HasDraft)", "preparedPaint is null ?", ": preparedPaint())",
+            "uncertain with { Complete = false }", "UpdateSummaryCombinedPrice(owner, baseline.AmountSnapshot.Data)");
+        var materials = Source("EstimateView.Materials.PricePreview.cs");
+        AssertOrdered(materials, "PrepareMaterialsPricePair(", "active.Batch.NativeWriter is not {} prior",
+            "row.ComposeScalarPrice(active.Batch, incoming)", "commands = [prior, next]",
+            "owns() && CostPricePaintCurrent(", "ReferenceEquals(active,", "cell, display, combined)");
+        var paint = materials[materials.IndexOf("internal PendingCellDisplay.Edit BeginScalarPrice", StringComparison.Ordinal)..
+            materials.IndexOf("public string PendingAmountText", StringComparison.Ordinal)];
+        Assert.DoesNotContain("MaterialMoneyBatch.Join", paint);
+        Assert.Contains("_scalarSlots.Count == 1 ? money : combined", paint);
     }
 
     [Fact]

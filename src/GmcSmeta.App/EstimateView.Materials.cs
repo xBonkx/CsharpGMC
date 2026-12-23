@@ -508,11 +508,12 @@ public partial class EstimateView
             (!MaterialsMixedRootPriceSourceReady(active,row) || !SqlServerCostSummary.IndependentMaterialComponentPrice(active.Accepted[0].Command,prepared) ||
              row.Source is not { } native || !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,native))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
-        if (!CostRowPriceIntentReady(burst, id, prepared, () => CanComposeMaterialsPricePreview(row, prepared))) return false;
+        Func<Action<PendingCellOutcome>?>? pairPaint = null;
+        if (!CostRowPriceIntentReady(burst, id, prepared, () => (pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)) is not null)) return false;
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
             () => editor.Field is ("name" or "unit") ? BeginCostTabIdentityPreview(row, editor.Field, (string?)prepared.Intent.Changes[0].Desired.Value ?? "") :
                 editor.Field == "qty" ? BeginPreparedCostTabQuantityPreview(row, editor.Ids, prepared) :
-                BeginMaterialsPreparedPreview(editor, input, prepared, scalarPair: true), CaptureCostGridIdleRow(grid, row, () =>
+                pairPaint is null ? BeginMaterialsPreparedPreview(editor, input, prepared, scalarPair: true) : pairPaint(), CaptureCostGridIdleRow(grid, row, () =>
                     Owns() && ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
                     ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)));
     }
@@ -1566,13 +1567,13 @@ public partial class EstimateView
     }
 
     private static string MaterialsSaleInput(CostMaterialsPosition position) =>
-        position.ParentId is null && position.Price != 0m ? NumberText.QtyText(position.Price) : "";
+        position.ParentId is null && position.Price != 0m ? Money.EditorText(position.Price) : "";
 
     private static string MaterialsMergedPriceText(IReadOnlySet<decimal> prices) =>
         prices.Count == 1 ? MatMoney(prices.First()) : "разные";
 
     private static string MaterialsPlanInput(CostMaterialsPosition position) =>
-        position.Plan is decimal plan ? NumberText.QtyText(plan) : "";
+        position.Plan is decimal plan ? Money.EditorText(plan) : "";
 
     private static string MaterialsMergedCostText(IReadOnlySet<decimal?> costs) =>
         costs.Count == 1 ? costs.First() is decimal value ? MatMoney(value) : "" : "разные";

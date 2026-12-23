@@ -59,13 +59,6 @@ public static partial class SqlServerCostSummary
         SummarySystemsSql + ";" + SummaryPositionsSql + ";" +
         SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
 
-    // The seven-line Totals display never binds the Summary tree. Omit its
-    // section labels, not its financial rows. The remaining systems SELECT
-    // in the canonical batch still supplies the exact client SMR inputs.
-    internal static readonly string OwnedTotalsSummaryReadBatchSql =
-        SummaryPositionsSql + ";" + SummaryComponentsSql + ";" + SummaryExpensesSql + ";" +
-        SqlServerCostTotals.TotalsMetadataReadSql + ";" + Totals.OwnedContractBatchSql;
-
     private const string FinancialSummaryReadBatchSql =
         SummarySystemsSql + ";" + FinancialPositionsSelectSql + SummaryPositionsOrderSql + ";" +
         SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
@@ -77,13 +70,30 @@ public static partial class SqlServerCostSummary
     // Two unused display slots carry the original work price and physical component ID.
     // Supplier ordinals (including the plain shape's ABSENCE of procurement identity)
     // are unchanged. Only the complete owned opening uses these projections.
-    internal static string OpeningSummaryBatch(bool suppliers, bool procurement) =>
+    internal static string OpeningSummaryBatch(bool suppliers, bool procurement, bool totalsMetadata = false) =>
         "SELECT id,name,parent_id,smr_amount" + SummarySystemsFrom + ";" +
         SummaryPositionPrefix + "p.work_price" + SummaryPositionTail +
         (suppliers ? SupplierEvidenceColumns : procurement ? ", pr.id" : "") +
         SummaryPositionFromSql + SummaryPositionsOrderSql + ";" +
         SummaryComponentPrefix + "p.id" + SummaryComponentTail + SummaryComponentsOrderSql + ";" +
-        SummaryExpensesSql + ";" + SummaryTransportSql + ";" + Totals.OwnedContractTermsSql;
+        SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.TotalsMetadataReadSql : SummaryTransportSql) + ";" + Totals.OwnedContractTermsSql;
+
+    // Negative evidence only, from this opening's native SQL reader. It can remove an
+    // impossible plain probe, never mint a cell original or authorize a write.
+    internal sealed class PlainProbeExclusions
+    {
+        private HashSet<long>? _ids;
+        internal void Exclude(long id)
+        {
+            if (id > 0 && (_ids is null || _ids.Count < EstimateDragPlan.MaxPositions))
+                (_ids ??= []).Add(id);
+        }
+
+        internal long[] Remaining(long[] candidates, string? documentKind) =>
+            // The canonical plain-owner predicate requires c.kind=N'kp'.
+            documentKind is "main" or "dop" ? [] :
+            _ids is { Count: > 0 } excluded ? Array.FindAll(candidates, id => !excluded.Contains(id)) : candidates;
+    }
 
     internal sealed class OpeningClientInputs
     {
@@ -272,27 +282,26 @@ public static partial class SqlServerCostSummary
         Dictionary<long, long>? financialProcurements = null, Totals.ClientCapture? clientCapture = null,
         Dictionary<long, SummarySupplierWitness>? supplierWitnesses = null, bool includeSupplierAbsences = false,
         SqlServerCostTotals.DisplayMetadataCapture? totalsMetadata = null, bool includeProcurementIdentity = false,
-        bool openingSummary = false)
+        bool openingSummary = false, PlainProbeExclusions? plainProbe = null)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
+        if (plainProbe is not null && !openingSummary)
+            throw new InvalidOperationException("Plain probe filtering requires an owned Summary opening.");
         if ((supplierWitnesses is not null || includeProcurementIdentity) && (rehearsalSchema != 32 || transaction is null))
             throw new InvalidOperationException("Supplier evidence requires an owned Summary Snapshot.");
-        if (totalsMetadata is not null && (rehearsalSchema != 32 || transaction is null ||
-            supplierWitnesses is not null || financialProcurements is not null || clientCapture is not null ||
-            includeProcurementIdentity || totalsMetadata.Value is not null))
+        if (totalsMetadata is not null && (!openingSummary || totalsMetadata.Value is not null))
             throw new InvalidOperationException("Totals display metadata requires its own capture in an owned Summary Snapshot.");
         if (openingSummary && (transaction is null || rehearsalSchema != 32 || contractId <= 0 ||
-            clientCapture is not null || totalsMetadata is not null))
+            clientCapture is not null))
             throw new InvalidOperationException("Combined Summary opening requires an owned display Snapshot.");
         if (openingSummary || supplierWitnesses is not null || totalsMetadata is not null || includeProcurementIdentity)
             SqlFeedSnapshot.RequireSnapshot(conn, transaction!);
         var batch = supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
-            totalsMetadata is not null ? OwnedTotalsSummaryReadBatchSql :
             financialProcurements is null && !includeProcurementIdentity ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql;
         var client = openingSummary ? new OpeningClientInputs() : null;
         using var command = new SqlCommand(openingSummary ? OpeningSummaryBatch(supplierWitnesses is not null,
-            financialProcurements is not null || includeProcurementIdentity) : batch, conn);
+            financialProcurements is not null || includeProcurementIdentity, totalsMetadata is not null) : batch, conn);
         var supplierBudgetExceeded = false;
         // A large set of missing rows must not revoke previously admitted
         // existing-row edits. Budget the opt-in additional evidence separately.
@@ -314,7 +323,6 @@ public static partial class SqlServerCostSummary
 
         var systems = new List<(long Id, string Label, bool IsSub)>();
         var systemParents = new Dictionary<long, long>();
-        if (totalsMetadata is null)
         {
             while (r.Read())
             {
@@ -336,6 +344,9 @@ public static partial class SqlServerCostSummary
             {
                 token.ThrowIfCancellationRequested();
                 var row = MapSummaryPosition(r);
+                // pr.id is the joined SQL PK; unlike a displayed price, its presence
+                // directly contradicts the plain reader's NOT EXISTS procurement.
+                if (!row.Fact && row.NativeProcurementId is > 0) plainProbe?.Exclude(row.Id);
                 if (financialProcurements is not null && !r.IsDBNull(16))
                 {
                     var id = SqlInteger.ReadInt64(r, 16);
@@ -398,6 +409,13 @@ public static partial class SqlServerCostSummary
                 }
                 var cost = CostOf(r, 6, 4);
                 var qty = r.IsDBNull(2) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture));
+                // A priced in-KP child already marks its root as Kids. An outside or
+                // unpriced child does not, but still violates NOT EXISTS ch.parent_id=p.id.
+                if (plainProbe is not null && (isOutOfKp || cost is null) && !r.IsDBNull(0))
+                {
+                    var parent = SqlInteger.ReadInt64(r, 0);
+                    if (rootIds.Contains(parent)) plainProbe.Exclude(parent);
+                }
                 if (isOutOfKp)
                 {
                     if (cost is not null) outCost += qty * cost.Value;
@@ -470,12 +488,6 @@ public static partial class SqlServerCostSummary
             header = Totals.ReadOwnedContractTerms(r);
             documentTotals = null;
         }
-        else if (totalsMetadata is not null)
-        {
-            using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
-            Next();
-            documentTotals = Totals.ReadSqlResultSets(r, out rules, schema31: true, token).SingleOrDefault();
-        }
         else { documentTotals = null; rules = new TagRules(); }
         token.ThrowIfCancellationRequested();
         r.Close();
@@ -493,7 +505,7 @@ public static partial class SqlServerCostSummary
         using (StartupTrace.Measure("cost_summary_financial_projection"))
             openingBounds = FinalizePrivateSummaryRows(rows, token, components, openingSummary && documentTotals is not null);
         token.ThrowIfCancellationRequested();
-        if (totalsMetadata is null && (!openingSummary || documentTotals is null) && contractId > 0)
+        if ((!openingSummary || documentTotals is null) && contractId > 0)
         {
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
             documentTotals = Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules,

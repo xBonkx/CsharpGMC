@@ -57,7 +57,7 @@ public static class MaterialsMerge
         foreach (var p in positions)
         {
             qty += p.Qty;
-            var amount = Money.Round2(p.Qty * p.Price);
+            var amount = Money.Amount(p.Qty, p.Price);
             sum += amount;
             prices.Add(Money.Round2(p.Price));
             var cu = p.UnitCost;

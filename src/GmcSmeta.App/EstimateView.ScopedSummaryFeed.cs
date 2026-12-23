@@ -27,18 +27,24 @@ public partial class EstimateView
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token,
-        Action<CostSummaryData>? displayReady = null)
+        Action<CostSummaryData>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
-        var suppliers = !locked && enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
+        var source = retained?.BorrowSummary(conn, nonce, contract, locked, checkpoint);
+        var plainProbe = source is null && !cursor.IsPartial && !checkpoint.HistoryLost &&
+            enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) ? new SqlServerCostSummary.PlainProbeExclusions() : null;
+        var capture = source is null && !locked && enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
             ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;
-        var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out var rules, token,
-            transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers,
+        var suppliers = source?.Suppliers ?? capture;
+        var rules = source?.Rules;
+        var document = source?.Data.DocumentTotals;
+        var summary = source?.Data ?? SqlServerCostSummary.Summary(conn, contract, out document, out rules, token,
+            transaction: tx, rehearsalSchema: 32, supplierWitnesses: capture,
             includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
             includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind),
-            openingSummary: true);
-        if (document is null || document.Id != contract)
+            openingSummary: true, plainProbe: plainProbe);
+        if (document is null || document.Id != contract || rules is null)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // The display projection is now complete and immutable. Edit witnesses below are
         // read-only consumers of it; they (and COMMIT) still gate the editable grid.
@@ -47,7 +53,7 @@ public partial class EstimateView
         // supplies exact native values, including NULL, and the financial view.
         var numbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
             ? ReadScopedSummaryNumbers(conn, tx, nonce, contract,
-                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), locked, cursor.ProtocolEpoch, token)
+                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), locked, cursor.ProtocolEpoch, token, plainProbe, document.Kind)
             : null;
         // This narrow projection is opt-in. Track native work_cost and work_sell only for
         // standalone supplier groups, and only from this owned display Snapshot.
@@ -147,7 +153,8 @@ public partial class EstimateView
     }
 
     private static ScopedCells? ReadScopedSummaryNumbers(SqlConnection conn, SqlTransaction tx, string nonce,
-        int contract, IEnumerable<long> candidates, bool locked, Guid expectedEpoch, CancellationToken token)
+        int contract, IEnumerable<long> candidates, bool locked, Guid expectedEpoch, CancellationToken token,
+        SqlServerCostSummary.PlainProbeExclusions? plainProbe, string documentKind)
     {
         var ids = candidates.Distinct().Take(EstimateDragPlan.MaxPositions + 1).ToArray();
         if (ids.Length is < 1 or > EstimateDragPlan.MaxPositions) return null;
@@ -161,6 +168,9 @@ public partial class EstimateView
         try
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+            // Keep the original cap/ID validation, manifest and nonce checks above,
+            // even when ALL native candidates were already proved ineligible.
+            ids = plainProbe?.Remaining(ids, documentKind) ?? ids;
             // The same reviewed schema32 predicate both filters and projects
             // these uniform masks. Bind one parameter per position, not per
             // field, and keep the original total projection text budget.

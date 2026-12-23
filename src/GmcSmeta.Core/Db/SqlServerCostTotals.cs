@@ -114,7 +114,21 @@ public static class SqlServerCostTotals
     {
         internal ContractTotals? Document { get; init; }
         internal EstimateDocument? Parent { get; init; }
+        internal SummaryOpening? Opening { get; init; }
+
+        // This is the native root/supplier capture, not a reconstruction from the seven
+        // displayed figures. Require the exact full journal position, even for an unrelated write.
+        internal SummaryOpening? BorrowSummary(SqlConnection connection, string nonce, int contract, bool locked,
+            SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+            Opening is { } source && !HistoryLost && !current.HistoryLost && source.Nonce == nonce &&
+            current.Cursor.IsCompletedContinuationOf(Cursor) && current.Cursor.Version == Cursor.Version &&
+            EnabledKinds.SetEquals(current.EnabledKinds) && !locked && !Totals.Locked && Document?.Id == contract &&
+            ReferenceEquals(source.Data.DocumentTotals, Document) && source.Data.Rows is SqlServerCostSummary.OpeningRows rows &&
+            rows.IsOwner(source.Data) && CostSummaryOrigin.Matches(source.Data, connection, contract) ? source : null;
     }
+
+    internal sealed record SummaryOpening(string Nonce, CostSummaryData Data, TagRules Rules,
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers);
 
     internal sealed record OwnedSummarySource(CostSummaryAmounts.Snapshot Summary, TagRules Rules,
         SqlWriteFeedCursor Published, SqlWriteFeedCursor Observed, IReadOnlySet<string> EnabledKinds)
@@ -333,7 +347,7 @@ public static class SqlServerCostTotals
 
     private static (SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals Data) ReadOwnExpense(
         SqlConnection conn, SqlTransaction tx, int contract, SqlWriteFeedCursor owner, SqlWriteFeedCursor observed,
-        OwnExpense expense, CancellationToken ct)
+        OwnExpense expense, CancellationToken ct, string nonce)
     {
         // Start at the exact grid publication, not a newer parent/idle cursor. Even an
         // unrelated event, truncated window or changed admission uses the canonical full read.
@@ -343,7 +357,7 @@ public static class SqlServerCostTotals
         if (!checkpoint.Cursor.IsCompletedContinuationOf(owner) || !checkpoint.Cursor.IsCompletedContinuationOf(observed))
             throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
         return (checkpoint, TryReadOwnArticle(conn, tx, contract, expense, checkpoint, ct)
-            ?? ReadOwnedTotals(conn, tx, contract, checkpoint, ct));
+            ?? ReadOwnedTotals(conn, tx, contract, checkpoint, ct, nonce));
     }
 
     // Shared Snapshot-local readback. A missing proof is not an edit or a
@@ -366,7 +380,7 @@ public static class SqlServerCostTotals
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             if (expense?.CanProbe(nonce,contractId,published,observed) == true)
-                return ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct).Data;
+                return ReadOwnExpense(conn,tx,contractId,displayed,observed!,expense,ct,nonce).Data;
             if (observed is null && published is null && summary is { } cached && cached.Matches(conn, contractId, displayed))
             {
                 // Start at Summary's own observed watermark, not the current
@@ -377,7 +391,7 @@ public static class SqlServerCostTotals
                     throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
                 return checkedSummary.Unchanged && !checkedSummary.HistoryLost
                     ? ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct)
-                    : ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct);
+                    : ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct, nonce);
             }
             // The newer floor admits the snapshot, but either witness may
             // independently prove that local history must be retired.
@@ -385,7 +399,7 @@ public static class SqlServerCostTotals
                 displayed: displayed, probeCursor: observed, retainedDisplayed: published);
             if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
-            return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct);
+            return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce);
         }, token);
 
     internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)> PollOwnedTotalsAsync(
@@ -396,7 +410,7 @@ public static class SqlServerCostTotals
         {
             if (expense?.CanProbe(nonce,contractId,published,observed) == true)
             {
-                var read=ReadOwnExpense(conn,tx,contractId,owner,observed!,expense,ct);
+                var read=ReadOwnExpense(conn,tx,contractId,owner,observed!,expense,ct,nonce);
                 return (read.Checkpoint, (OwnedTotals?)read.Data);
             }
             var canProbe = kinds is not null && observed?.IsCompletedContinuationOf(owner) == true;
@@ -406,23 +420,30 @@ public static class SqlServerCostTotals
                 probeKinds: canProbe ? kinds : null, retainedDisplayed: published ?? owner);
             var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                 (observed is null || checkpoint.Cursor.IsCompletedContinuationOf(observed))
-                ? ReadOwnedTotals(conn, tx, contractId, checkpoint, ct) : null;
+                ? ReadOwnedTotals(conn, tx, contractId, checkpoint, ct, nonce) : null;
             return (Checkpoint: checkpoint, Data: data);
         }, token);
 
     private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
-        SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct)
+        SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct, string nonce)
     {
         var capture = new DisplayMetadataCapture();
+        var suppliers = checkpoint.EnabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
+            ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules, ct,
-            transaction: tx, rehearsalSchema: 32, totalsMetadata: capture);
+            transaction: tx, rehearsalSchema: 32, totalsMetadata: capture, openingSummary: true, supplierWitnesses: suppliers,
+            includeSupplierAbsences: checkpoint.EnabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
+            includeProcurementIdentity: checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind));
         if (document is null || document.Id != contractId || capture.Value is not { } metadata)
             throw new SqlWriteDependencyException("Документ итогов недоступен.");
         var totals = BuildTotalsFromMetadata(summary, document, rules, metadata, ct);
         // Keep the existing guard fast path for stages; neither route reuses
         // a writer original from a different tab or older SQL Snapshot.
         return CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
-            stageGroupHint: metadata.StageOf is not null || metadata.FromStages);
+            stageGroupHint: metadata.StageOf is not null || metadata.FromStages) with
+        {
+            Opening = checkpoint.HistoryLost || metadata.Locked ? null : new(nonce, summary, rules, suppliers)
+        };
     }
 
     private static OwnedTotals CompleteOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,

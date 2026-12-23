@@ -12,8 +12,8 @@ public static class MaterialsProjection
     {
         var sub = p.ParentId is not null;
         var cost = p.UnitCost;
-        var amount = Money.Round2(p.Qty * p.Price);
-        decimal? costSum = cost is decimal unit ? Money.Round2(unit * p.Qty) : null;
+        var amount = Money.Amount(p.Qty, p.Price);
+        decimal? costSum = cost is decimal unit ? Money.Amount(p.Qty, unit) : null;
         decimal? markup = !sub && p.Price != 0m && cost is decimal c && c != 0m
             ? (p.Price / c - 1m) * 100m : null;
         decimal? margin = markup is not null ? Money.Round2(amount - cost!.Value * p.Qty) : null;

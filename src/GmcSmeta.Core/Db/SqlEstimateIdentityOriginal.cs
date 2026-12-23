@@ -36,6 +36,34 @@ internal sealed class SqlEstimateIdentityOriginal
         Rows = new ReadOnlyDictionary<long, Row>(bounded.ToDictionary(r => r.Id));
     }
 
+    // Called after complete own-only feed and terminal native cell + visible row verification.
+    // The full identity capture never reads the price column. A direct unformulated
+    // price does not change it; quantity changes just this row's native FLOAT.
+    internal SqlEstimateIdentityOriginal? AfterOwnLiteral(string nonce, SqlSectionIdentity current,
+        SqlPurchasePriceOriginal native, SqlWriteReceipt own)
+    {
+        if (!EstimateCells || nonce != Nonce || current != Owner ||
+            current is not { Kind:"kp", Locked:false, StageOf:null, BaseContractId:null, CompanyId:null, AgreementId:null } ||
+            native.ContractId != current.ContractId || native.Identity.ObjectId != current.ObjectId ||
+            native.ProtocolEpoch != current.ProtocolEpoch || native.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+            native.Identity is not { Schema32Fixture:true, ComponentNumeric:false, ParentId:null, StageSourceId:null } ||
+            !Rows.TryGetValue(native.PositionId,out var row) || row.System != native.Identity.SystemId ||
+            row is not { Parent:null, StageSource:null, Outside:not true } || HasChildren(row.Id) ||
+            !row.Name.Equals(native.Identity.Name) || !row.Unit.Equals(native.Identity.Unit) || !native.Identity.Form.MatchesNative(current.Form) ||
+            !row.Formulas.Equals(native.Formulas) || row.Price.Value is not null ||
+            own.Changes is not [var formula,var value] || value.Target != native.Target(SqlPositionNumericPolicy.Column(native.Field)) ||
+            formula.Target != native.Target("formula_" + value.Target.Field) || formula.Before.Value is not null || formula.After.Value is not null ||
+            !value.After.Equals(native.Price) || value.Before.Equals(value.After)) return null;
+        if (native.Field == SqlPositionNumericField.SalePrice) return this;
+        return row.Quantity.Equals(value.Before) ? new(this, row with { Quantity = native.Price }) : null;
+    }
+
+    private SqlEstimateIdentityOriginal(SqlEstimateIdentityOriginal source, Row replaced)
+    {
+        Nonce = source.Nonce; Owner = source.Owner; EstimateCells = source.EstimateCells; parents = source.parents;
+        Rows = new ReadOnlyDictionary<long,Row>(new Dictionary<long,Row>(source.Rows) { [replaced.Id] = replaced });
+    }
+
     internal static SqlEstimateIdentityOriginal Capture(SqlConnection conn, SqlTransaction tx,
         string nonce, SqlSectionIdentity owner, CancellationToken token, bool estimateCells = false)
     {

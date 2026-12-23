@@ -278,6 +278,7 @@ public partial class EstimateView
             _summaryCellBaselineRevision == _summaryRevision ? _summaryRevision : "";
         var cachedSummary = !force && TotalsSnapshotReady ? _totalsSourceSummary : null;
         var cachedRevision = cachedSummary is null ? "" : _totalsRevision;
+        var retainedTotals = !force && summaryBasis is null && observed is null ? CaptureTotalsForFirstSummary(document, displayed) : null;
         CancelSummarySearchProjection();
         _summaryLoading = true;
         _summaryRevision = "";
@@ -350,7 +351,7 @@ public partial class EstimateView
                                     rows => PostFirstRows(checkpoint.Cursor, rows, previewToken), firstPaintRows), previewToken);
                             }
                             var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,
-                                canPreview ? StartProjection : null);
+                                canPreview ? StartProjection : null, retainedTotals);
                             return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                         }, token);
                     }
@@ -1249,18 +1250,19 @@ public partial class EstimateView
             CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
-        if (!CostRowPriceIntentReady(burst, id, prepared, () => CanComposeSummaryBurstPrice(edit.Row, prepared))) return false;
+        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed = null;
+        if (!CostRowPriceIntentReady(burst, id, prepared, () => (composed = PrepareSummaryBurstPrice(edit, prepared)) is not null)) return false;
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
             () => field is ("name" or "unit") ? WithSummaryText(BeginCostTabIdentityPreview(edit.Row, field, (string?)prepared.Intent.Changes[0].Desired.Value ?? ""), prepared) :
                 field == "qty" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) :
-                BeginSummaryBurstPrice(burst, edit, prepared),
+                BeginSummaryBurstPrice(burst, edit, prepared, composed),
             CaptureScopedSummaryAckIdleRow(document, edit.Owner, edit.MemberIds));
     }
 
     // Keep distinct row slots under one display owner so an older asynchronous
     // acknowledgement cannot clear the second preview. Publication clears the whole set.
     private Action<PendingCellOutcome>? BeginSummaryBurstPrice(ScopedCellBurst burst, ScopedSummaryInlineEdit edit,
-        SqlWritePreparedCommand prepared)
+        SqlWritePreparedCommand prepared, Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed)
     {
         if (!ScopedSummaryInlineAdmissionCurrent(edit)) return null;
         var native = prepared.Intent.Changes.Single(c => c.Target.Field == ScopedSummaryNumericField(edit.Field)).Desired.Value;
@@ -1272,7 +1274,7 @@ public partial class EstimateView
             if (BeginSummaryDisplay(edit, edit.Field, text, money) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
-            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row);
+            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row, composed);
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
         var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: SummaryMoneyForDisplay(edit.Row, money));
@@ -1282,7 +1284,7 @@ public partial class EstimateView
             return null;
         }
         token.Cells.Add(complete);
-        return WithSummaryAggregate(complete, prepared, money, edit.Row);
+        return WithSummaryAggregate(complete, prepared, money, edit.Row, composed);
     }
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)

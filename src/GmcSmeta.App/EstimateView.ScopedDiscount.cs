@@ -162,6 +162,7 @@ public partial class EstimateView
                     cursor, EnabledKinds: enabled);
             EstimateDocument? document = null;
             ScopedCells? sparseCells = null;
+            SqlPurchasePriceOriginal? literalNative = null;
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
             ParentTotalsRead? expenseReadback = null;
@@ -185,11 +186,12 @@ public partial class EstimateView
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
             {
-                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Projection);
+                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Projection,
+                    sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? native => literalNative = native : null);
                 if (sparseCells is not null)
                     document = EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
                         .GetAwaiter().GetResult();
-                if (document is null) { sparseCells = null; materialNoteReadback = null; }
+                if (document is null) { sparseCells = null; materialNoteReadback = null; literalNative = null; }
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");
             }
             if (document is null)
@@ -244,13 +246,17 @@ public partial class EstimateView
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
             SqlEstimateIdentityOriginal? identityCells = null;
+            bool retainedLiteralStructure = false;
             if (!document.Locked && !metadata.StageRest && !cursor.IsPartial &&
                 (enabled.Contains(SqlSchema32NoteCommand.CommandKind) || enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) &&
                 SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
                 try
                 {
                     var cellOwner = structureIdentity ?? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, _contractId, ct);
-                    identityCells = SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true);
+                    if (literalNative is not null && sparse?.Structure is { } held && structureIdentity is not null)
+                        identityCells = held.Identity.AfterOwnLiteral(nonce, structureIdentity, literalNative, sparse.Writes[0].Receipt);
+                    retainedLiteralStructure = identityCells is not null;
+                    identityCells ??= SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true);
                 }
                 catch (SqlWriteDependencyException) { /* incomplete native identity remains read-only */ }
             SqlSectionCreateCommand.Original? systemCreateOriginal = null;
@@ -286,7 +292,9 @@ public partial class EstimateView
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
                 document.NativePositionOrders is not null)
             {
-                try { positionInserts = SqlRootPositionInsertCommand.ReadDisplayedSections(conn, tx, document, ct); }
+                // Only a proved literal in the same fully published tree can carry section ordinals.
+                try { positionInserts = (retainedLiteralStructure ? sparse?.Structure?.ConfirmInserts(systemCreateOriginal, articles) : null) ??
+                    SqlRootPositionInsertCommand.ReadDisplayedSections(conn, tx, document, ct); }
                 catch (SqlWriteDependencyException) { /* ineligible insertion sections stay read-only */ }
             }
             SqlRootPositionInsertCommand.Original? firstSectionOriginal = null;

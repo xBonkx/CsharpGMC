@@ -69,7 +69,7 @@ public partial class EstimateView
         static (string Text, string Raw, bool Uniform) Price(SummaryGroupAccumulator.UniformPrice price)
         {
             if (price.Value is decimal v)
-                return (SummaryGroupRateText(v), NumberText.QtyText(v), true);
+                return (SummaryGroupRateText(v), Money.EditorText(v), true);
             return ("", "", price.IsUniform);
         }
 

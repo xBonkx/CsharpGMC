@@ -36,6 +36,9 @@ public static class EstimateVisualPolicy
     }
 
     public static string Money(decimal? value) =>
+        value is decimal price ? GmcSmeta.Core.Money.Format(price) : "";
+
+    public static string AmountText(decimal? value) =>
         value?.ToString("N2", NumberText.DisplayNumber) ?? "";
     public static string Quantity(decimal value) => value.ToString("0.###", NumberText.DisplayNumber);
 }

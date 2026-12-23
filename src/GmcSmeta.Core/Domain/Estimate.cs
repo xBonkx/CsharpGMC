@@ -427,8 +427,7 @@ public static partial class EstimateReader
             {
                 token.ThrowIfCancellationRequested();
                 if (p.OutOfKp) continue;
-                var amount = p.Qty * p.Price;
-                sum += roundRows ? Money.Round2(amount) : amount;
+                sum += roundRows ? Money.Amount(p.Qty, p.Price) : p.Qty * p.Price;
             }
             sumBySystem[key.SystemId] = sum;
         }
@@ -540,7 +539,7 @@ public static partial class EstimateReader
     private static EstimateRow MakeRow(PositionRow p, int level, bool roundRows, int sortKey, string num, bool workCodes = false)
     {
         // Показ всегда до копеек (как колонка «Сумма» в Python); итоги считает Totals — там точная сумма.
-        var amount = Money.Round2(p.Qty * p.Price);
+        var amount = Money.Amount(p.Qty, p.Price);
         var basis = p.Basis;
         bool summary;
         if (workCodes) basis = AreaCellPresentation.ReadWorkCode(basis, p.ExtraJson, true, out summary);

@@ -21,23 +21,21 @@ public partial class EstimateView
         private Dictionary<MaterialDisplayCell, ScalarSlot>? _scalarSlots;
         private MaterialsRow? _scalarMoney;
 
-        private void UpdateScalarMoney()
+        internal MaterialsRow? ComposeScalarPrice(MaterialMoneyBatch first, MaterialMoneyBatch second)
         {
-            _moneyChanged = true;
-            _scalarMoney = null;
-            if (_scalarSlots?.Count == 1) _scalarMoney = _scalarSlots.Values.First().Money;
-            else if (_scalarSlots?.Count == 2 &&
-                MaterialMoneyBatch.Join(PositionId, _scalarSlots[MaterialDisplayCell.Sale].Money.PreparedMoneyBatch!,
-                    _scalarSlots[MaterialDisplayCell.Cost].Money.PreparedMoneyBatch!) is {} joined)
-                _scalarMoney = MaterialsPositionRow(joined, Num);
+            if (MaterialMoneyBatch.Join(PositionId, first, second) is not {} joined) return null;
+            try { return MaterialsPositionRow(joined, Num); }
+            catch (OverflowException) { return null; }
         }
 
-        internal PendingCellDisplay.Edit BeginScalarPrice(string text, MaterialDisplayCell cell, MaterialsRow money)
+        internal PendingCellDisplay.Edit BeginScalarPrice(string text, MaterialDisplayCell cell, MaterialsRow money,
+            MaterialsRow? combined = null)
         {
             var state = new PendingCellDisplay();
             var token = state.Begin(text);
             (_scalarSlots ??= [])[cell] = new(state, money);
-            UpdateScalarMoney();
+            _moneyChanged = true;
+            _scalarMoney = _scalarSlots.Count == 1 ? money : combined;
             return token;
         }
         public string PendingAmountText => AggregateMoney?.AmountText ?? VisibleMoney?.AmountText ?? AmountText;
@@ -84,8 +82,15 @@ public partial class EstimateView
                 foreach (var (cell, slot) in slots)
                     if (slot.State.Complete(edit, outcome))
                     {
-                        if (outcome == PendingCellOutcome.Rejected) slots.Remove(cell);
-                        UpdateScalarMoney(); NotifySalePreview(); return;
+                        if (outcome == PendingCellOutcome.Rejected)
+                        {
+                            slots.Remove(cell);
+                            _scalarMoney = slots.Count == 1 ? slots.Values.First().Money : null;
+                        }
+                        else if (outcome == PendingCellOutcome.Uncertain && slots.Count > 1)
+                            _scalarMoney = null; // No joint money can be established until native readback.
+                        _moneyChanged = true;
+                        NotifySalePreview(); return;
                     }
             }
             if (_salePreview?.Complete(edit, outcome) != true) return;
@@ -255,21 +260,29 @@ public partial class EstimateView
 
     // Check both the admitted witness and the mounted row before reserving a second lane. A generic
     // pending input, a different visit, an invalid cross-field margin or a retired snapshot must wait.
-    private bool CanComposeMaterialsPricePreview(MaterialsRow row, SqlWritePreparedCommand next)
+    private Func<Action<PendingCellOutcome>?>? PrepareMaterialsPricePair(ScopedMaterialsEditor editor, SqlWritePreparedCommand next,
+        ScopedCellBurst burst, Func<bool> owns)
     {
+        var row = editor.Row;
         if (next.Adapter is not SqlPurchasePriceKeyCommand number || row.Source is not {} source ||
-            row.HasChildren || _materialsData is null || _materialsSalePreviews.ContainsKey((row, null))) return false;
+            row.HasChildren || _materialsData is null || _materialsSalePreviews.ContainsKey((row, null))) return null;
         var field = SqlPositionNumericPolicy.Column(number.Field);
         var cell = field == "price" ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
         var other = cell == MaterialDisplayCell.Sale ? MaterialDisplayCell.Cost : MaterialDisplayCell.Sale;
         if (!IsMaterialsLiteralPairCommand(next, source.Id, field) || _materialsSalePreviews.ContainsKey((row, cell)) ||
             !_materialsSalePreviews.TryGetValue((row, other), out var active) || active.Batch?.Scalar != other ||
-            active.Visit != _materialsFeedVisit || !ReferenceEquals(active.Snapshot, _materialsData) ||
-            PreparedMaterialMoneyRow(row, [source.Id], next, field)?.PreparedMoneyBatch is not {} incoming) return false;
+            active.Uncertain || active.Batch.NativeWriter is not {} prior || active.Visit != _materialsFeedVisit ||
+            !ReferenceEquals(active.Snapshot, _materialsData) ||
+            PreparedMaterialMoneyRow(row, [source.Id], next, field) is not { PreparedMoneyBatch: { } incoming } display) return null;
         incoming.Scalar = cell;
-        if (MaterialMoneyBatch.Join(source.Id, active.Batch!, incoming) is not {} joined) return false;
-        try { _ = MaterialsPositionRow(joined, row.Num); return true; }
-        catch (OverflowException) { return false; }
+        incoming.NativeWriter = next;
+        if (row.ComposeScalarPrice(active.Batch, incoming) is not {} combined) return null;
+        SqlWritePreparedCommand[] commands = [prior, next];
+        return () => owns() && CostPricePaintCurrent(burst, "materials", source.Id, commands) &&
+            !active.Uncertain && ReferenceEquals(active, _materialsSalePreviews.GetValueOrDefault((row, other))) &&
+            !_materialsSalePreviews.ContainsKey((row, null)) && !_materialsSalePreviews.ContainsKey((row, cell))
+            ? BeginMaterialsCellDisplay(editor, cell == MaterialDisplayCell.Sale ? display.PriceText : display.CostText, cell, display, combined)
+            : null;
     }
 
     private Action<PendingCellOutcome>? BeginMaterialsPreparedPreview(ScopedMaterialsEditor editor, string input,
@@ -313,13 +326,13 @@ public partial class EstimateView
         return text is null ? null : BeginMaterialsCellDisplay(editor, text, cell.Value);
     }
 
-    private Action<PendingCellOutcome>? BeginMaterialsCellDisplay(ScopedMaterialsEditor editor, string text, MaterialDisplayCell cell, MaterialsRow? markup = null)
+    private Action<PendingCellOutcome>? BeginMaterialsCellDisplay(ScopedMaterialsEditor editor, string text, MaterialDisplayCell cell, MaterialsRow? markup = null, MaterialsRow? combined = null)
     {
         var row = editor.Row;
         var owner = new MaterialPaintOwner(editor.Visit, editor.Contract, editor.Nonce, editor.Snapshot);
         if (!owner.Current(this) || row.IsSystemHeader || (row.IsGroup ? !row.MemberIds.Order().SequenceEqual(editor.Ids) :
             editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId) || !GridSelectionScope.IsCurrentRow(MaterialsGrid, row)) return null;
-        return PaintMaterialsCell(row, text, cell, owner, markup);
+        return PaintMaterialsCell(row, text, cell, owner, markup, combined);
     }
 
     private readonly record struct MaterialPaintOwner(int Visit, int Contract, string? Nonce, CostMaterialsData? Snapshot)
@@ -330,12 +343,12 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? PaintMaterialsCell(MaterialsRow row, string text, MaterialDisplayCell cell,
-        MaterialPaintOwner owner, MaterialsRow? markup = null)
+        MaterialPaintOwner owner, MaterialsRow? markup = null, MaterialsRow? combined = null)
     {
         if (!owner.Current(this)) return null;
         var scalar = markup?.PreparedMoneyBatch?.Scalar;
         var key = (row, scalar);
-        var token = scalar is not null ? row.BeginScalarPrice(text, cell, markup!) : row.BeginSalePreview(text, cell, markup);
+        var token = scalar is not null ? row.BeginScalarPrice(text, cell, markup!, combined) : row.BeginSalePreview(text, cell, markup);
         var wasFinancial = _materialsSalePreviews.TryGetValue(key, out var previous) && previous.Financial;
         var preview = new MaterialsSalePreview(token, owner.Visit) { Snapshot = owner.Snapshot, Batch = markup?.PreparedMoneyBatch,
             SupersededFinancial = wasFinancial, Financial = wasFinancial || cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or MaterialDisplayCell.Fact or MaterialDisplayCell.Markup };

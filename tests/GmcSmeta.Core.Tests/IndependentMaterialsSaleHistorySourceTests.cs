@@ -99,6 +99,42 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "")]
+    [InlineData(true, "{\"work_price\":\"=1+2\"}")]
+    public void OwnEstimateLiteralRetainsStructureOnlyWithExactNativeTerminalValueAndRawMap(bool quantity, string? rawMap)
+    {
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
+        var leaf = OrdinaryRoot(epoch,10);
+        var owner = new SqlSectionIdentity(12,13,epoch,"","kp",null,null,null,"",null,null,null,false,true);
+        var row = new SqlEstimateIdentityOriginal.Row(10,14,null,null,false,leaf.Name,leaf.Unit,leaf.CatalogId,
+            SqlWriteValue.From(12d),SqlWriteValue.From(null),SqlWriteValue.From(null),SqlWriteValue.From(rawMap));
+        var unrelated = row with { Id = 20 };
+        SqlEstimateIdentityOriginal Snapshot(params SqlEstimateIdentityOriginal.Row[] rows) =>
+            new(nonce,owner,rows) { EstimateCells = true };
+        var source = Snapshot(row,unrelated);
+        var field = quantity ? SqlPositionNumericField.Quantity : SqlPositionNumericField.SalePrice;
+        var cmd = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,new SqlScopedNumericCell(leaf,field,SqlWriteValue.From(12d),SqlWriteValue.From(null)),
+            Guid.NewGuid(),session,"27.1",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var receipt = new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(d => new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+        SqlPurchasePriceOriginal Read(double price, string? map) => new(leaf, SqlWriteValue.From(price),SqlWriteValue.From(map),field);
+        var fresh = Read(27.1d,rawMap);
+        var result = Assert.IsType<SqlEstimateIdentityOriginal>(source.AfterOwnLiteral(nonce,owner,fresh,receipt));
+        Assert.Same(unrelated,result.Rows[20]);
+        Assert.Same(row.Formulas,result.Rows[10].Formulas);
+        Assert.Equal(SqlWriteValue.From(quantity ? 27.1d : 12d),result.Rows[10].Quantity);
+        Assert.Equal(SqlWriteValue.From(12d),source.Rows[10].Quantity);
+        if (!quantity) Assert.Same(source,result);
+        Assert.Null(source.AfterOwnLiteral(nonce,owner,Read(Math.BitIncrement(27.1d),rawMap),receipt));
+        Assert.Null(source.AfterOwnLiteral(nonce,owner,Read(27.1d,rawMap is null ? "" : null),receipt));
+        Assert.Null(source.AfterOwnLiteral(nonce,owner with { Locked = true },fresh,receipt));
+        Assert.Null(source.AfterOwnLiteral(Guid.NewGuid().ToString("N"),owner,fresh,receipt));
+        Assert.Null(Snapshot(row,unrelated with { Parent = 10 }).AfterOwnLiteral(nonce,owner,fresh,receipt));
+        if (quantity) Assert.Null(Snapshot(row with { Quantity = SqlWriteValue.From(Math.BitIncrement(12d)) })
+            .AfterOwnLiteral(nonce,owner,fresh,receipt));
+    }
+
+    [Theory]
     [InlineData("applied",2,-1,false)]
     [InlineData("applied",SqlWriteQueueMode.MaxPendingCommands,-1,true)]
     [InlineData("unknown",5,2,true)]

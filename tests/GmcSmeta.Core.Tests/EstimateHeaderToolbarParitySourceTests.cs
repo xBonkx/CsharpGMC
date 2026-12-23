@@ -72,7 +72,7 @@ public sealed class EstimateHeaderToolbarParitySourceTests
         var app = Source("App.xaml");
         Assert.Contains("FontFamily, RelativeSource={RelativeSource AncestorType=DataGrid}", app);
         Assert.Contains("FontSize, RelativeSource={RelativeSource AncestorType=DataGrid}", app);
-        Assert.Contains("EstimateVisualPolicy.Money(DisplayWorkAmount)", Source("EditableEstimateRow.cs"));
+        Assert.Contains("EstimateVisualPolicy.AmountText(DisplayWorkAmount)", Source("EditableEstimateRow.cs"));
         Assert.Contains("{Binding DisplayWorkAmountText}", Source("EstimateView.xaml"));
     }
 }

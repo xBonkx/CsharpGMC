@@ -184,7 +184,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
     public void FirstScopedTotalsRequiresPublishedAuthoritativeSummaryAndKeepsExistingPublicationFence()
     {
         var summary = Read("EstimateView.ScopedSummaryFeed.cs");
-        Assert.Contains("out var document, out var rules, token", summary);
+        Assert.Contains("out document, out rules, token", summary);
         Assert.Contains("_scopedSummaryTotalsRules = owned?.Rules;", summary);
         var source = Read("EstimateView.CostTotals.cs");
         int candidate = source.IndexOf("var firstSummary =", StringComparison.Ordinal);
