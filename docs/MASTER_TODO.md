@@ -24,6 +24,8 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
+S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
+
 S‑01 · Закуп из справочника — [№885](S1_ACCEPT_662.md#s01-accept-885). R24 остаётся в работе.
 
 S‑01 · Копирование системы и первый экран КП — [№882–884](S1_ACCEPT_662.md#s01-accept-882). R38 остаётся в работе.
