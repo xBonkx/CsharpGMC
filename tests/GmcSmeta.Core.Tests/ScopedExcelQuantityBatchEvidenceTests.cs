@@ -31,6 +31,10 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
             Hash, existing, incoming, ["Раздел"], explicitMappings: map,
             composition: new(42, objectId, areaMode, [new(7, null, "Раздел", null)]));
 
+    private static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand command) =>
+        new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(command.Intent,
+            command.Intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired))));
+
     private static ScopedExcelQuantityBatchEvidence Prepare(ExcelExistingUpdatePlan plan,
         SqlEstimateIdentityOriginal.Row[] rows, int[] selected, SqlSectionIdentity? nativeOwner = null,
         SqlWriteFeedCursor? cursor = null, string? hash = null, CancellationToken token = default) =>
@@ -299,6 +303,47 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
+    public void ReplacingAnExplicitPairLeavesTheUnmatchedNewRootReadOnlyThroughNativeUndoAndRedo()
+    {
+        var a=Existing(45);var b=Existing(73);var c=Existing(81);
+        var first=Incoming(a) with {StableId=null,Quantity=5m};
+        var second=Incoming(a,2) with {StableId=null,Quantity=7m};
+        var extra=Incoming(a,3,"Отвод") with {StableId=null,Number="20"};
+        var plan=Plan([a,b,c],[first,second,extra]);
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+        Assert.Equal(2,offer.Rows.Count);
+        var chosen=offer.Choose([],1,a.Id);
+        Assert.Contains(offer.Available(offer.For(first)!,chosen),r=>r.Id==b.Id);
+        chosen=offer.Choose(chosen,1,b.Id);
+        Assert.Equal(b.Id,Assert.Single(chosen).ExistingId); // did not pair the other row
+        Assert.Equal(new[]{a.Id,c.Id},offer.Available(offer.For(second)!,chosen).Select(r=>r.Id));
+        var all=offer.Choose(chosen,2,c.Id);
+        var mapped=plan.ResolveScopedQuantityMapping(Owner,all);
+        var diff=Assert.Single(mapped.Differences,d=>d.Source?.Ordinal==extra.Ordinal);
+        Assert.True(ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(diff));
+        var shown=ScopedExcelQuantityBatchEvidence.ForScopedPreview(diff);
+        shown.Apply=true;
+        Assert.False(shown.Apply);
+        Assert.Contains("В КП не добавится",shown.Explanation);
+        var native=new[]{Raw(a),Raw(b),Raw(c)};
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(mapped,native,[1,2,3]));
+        var batch=Prepare(mapped,native,[1,2]);
+        Assert.Equal(new[]{(1,73L,5d),(2,81L,7d)},batch.Edits.OrderBy(e=>e.SourceOrdinal)
+            .Select(e=>(e.SourceOrdinal,e.Existing.Id,(double)e.NextQuantity.Value!)));
+        var session=Guid.NewGuid();
+        var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(batch,Guid.NewGuid(),session);
+        Assert.All(writer.Intent.Changes,change=>Assert.True((change.Target.Id==b.Id || change.Target.Id==c.Id) &&
+            (change.Target.Field is "qty" or "extra_json")));
+        var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
+        Assert.Equal(writer.Intent.Changes.Select(x=>new SqlWriteChange(x.Target,x.Desired,x.Expected)),undo.Intent.Changes);
+        Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
+
+        foreach(var unsafeRow in new[]{extra with {SectionPath="Новый раздел"},extra with {SectionPath="РАЗДЕЛ"},
+            extra with {Number=first.Number},extra with {StableId=987},extra with {ParentOrdinal=1,ParentName=first.Name}})
+            Assert.Null(Plan([a,b,c],[first,second,unsafeRow]).ScopedQuantityMapping(Owner));
+    }
+
+    [Fact]
     public void TwoExplicitTwinsAndAnOrdinaryMatchAreOneTypedUndoablePackageInUserChosenPhysicalOrder()
     {
         var a=Existing(45);var b=Existing(73) with {Name="Ручная вторая марка",Note="Оставить"};
@@ -322,8 +367,6 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         var session=Guid.NewGuid();var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),session);
         Assert.Equal(6,writer.Intent.Changes.Count);
         Assert.All(writer.Intent.Changes,c=>Assert.True(c.Target.Field is "qty" or "extra_json"));
-        static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand cmd)=>new(SqlWriteExecutionState.ConfirmedApplied,
-            new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
         var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
         var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
         Assert.Equal(writer.Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)),undo.Intent.Changes);
@@ -390,8 +433,6 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
             .Select(e=>(e.SourceOrdinal,e.Existing.Id,(double)e.NextQuantity.Value!)));
         var session=Guid.NewGuid();
         var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(batch,Guid.NewGuid(),session);
-        static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand command)=>new(SqlWriteExecutionState.ConfirmedApplied,
-            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
         var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
         Assert.Equal(writer.Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)),undo.Intent.Changes);
         Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
@@ -443,9 +484,6 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.True(writer.PrepareScope(writer.Intent).TryGetMode(
             new(SqlWriteEntity.Contract, 42, SqlWriteScopeRole.Membership), out var membership));
         Assert.Equal(SqlWriteLockMode.Exclusive, membership);
-        static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand step) =>
-            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(step.Intent,
-                step.Intent.Changes.Select(change => new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
         Assert.Throws<InvalidOperationException>(() => writer.CreateInverse(Guid.NewGuid(), Confirm(writer), Guid.NewGuid()));
         var undo = writer.CreateInverse(session, Confirm(writer), Guid.NewGuid());
         var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());

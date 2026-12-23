@@ -157,6 +157,47 @@ internal sealed class ScopedEnterHarness : IDisposable
         reload.GetAwaiter().GetResult();
     }
 
+    // Begin with a freshly published native original and an equal six-decimal row DTO.
+    // The following Enter must distinguish an untouched cell from intentionally shortening it.
+    internal void CheckCostSaleLiteral(DataGrid grid,object row,DataGridColumn column,string cursorField,string shown)
+    {
+        const double raw=2.67500049d;
+        TextBox Open()
+        {
+            var editor=Begin(grid,row,column);
+            if(editor?.Text!="2.67500049") throw new Exception($"Missing fresh SQL literal in {grid.Name}: {editor?.Text}");
+            return editor;
+        }
+        if(shown!="2,675") throw new Exception("Test requires a precision-losing display");
+        Open(); Enter(grid);
+        var second=Open(); second.Text="2,675000490"; Enter(grid);
+        var stale=Open(); stale.Text=shown;
+        Set(cursorField, new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7));
+        try
+        {
+            if(grid.CommitEdit(DataGridEditingUnit.Cell,true)) throw new Exception("Replaced owner accepted an obsolete price editor");
+            grid.CancelEdit(DataGridEditingUnit.Cell); grid.CancelEdit(DataGridEditingUnit.Row);
+        }
+        finally { Set(cursorField,Cursor); }
+        if(Submitted.Length!=0) throw new Exception("Unchanged or retired price wrote a SQL command");
+        var next=Open(); next.Text=shown; Enter(grid);
+        Wait(()=>Submitted.Length==1,$"{grid.Name} intentionally shortens client price");
+        var cmd=Submitted.Single();
+        var c=cmd.Intent.Changes.Single(d=>d.Target.Field=="price");
+        if(c.Target.Id!=1 || !c.Expected.MatchesNative(raw) || !c.Desired.MatchesNative(2.675d) ||
+            cmd.Intent.ProtocolEpoch!=Cursor.ProtocolEpoch || cmd.Intent.ClientSessionId!=Session)
+            throw new Exception("Wrong native before/desired pair or editor owner");
+        AckNext();
+        var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)Get("_scopedUndo")!;
+        Wait(()=>history.Count==1,"native price receipt");
+        var step=history.Single();
+        if(step.Result.Receipt?.OperationId!=cmd.Intent.OperationId ||
+            ((SqlPurchasePriceKeyCommand)step.Command.Adapter).CreateInverse(Session,step.Result,Guid.NewGuid()).Intent.Changes
+                .Single(x=>x.Target==c.Target) != new SqlWriteChange(c.Target,c.Desired,c.Expected))
+            throw new Exception("Own receipt cannot restore the original precision");
+        Console.WriteLine($"PASS {grid.Name}: exact native price, unchanged Enter, retired owner, deliberate precision change and own inverse.");
+    }
+
     internal static TextBox? Begin(DataGrid grid,object row,DataGridColumn column)
     {
         grid.ScrollIntoView(row,column); grid.UpdateLayout();

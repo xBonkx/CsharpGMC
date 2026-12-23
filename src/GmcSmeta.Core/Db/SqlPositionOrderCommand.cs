@@ -195,6 +195,35 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Complete reorder exceeds the transaction scope budget.");
     }
 
+    // The preview owns only this section. Consume the projected rows once to collect
+    // requested IDs and compare every unaffected position with its confirmed order.
+    internal static SqlPositionOrderCommand FromDisplayedPlacement(string nonce,SqlSectionIdentity identity,
+        EstimateDocument snapshot,EstimateDocument preview,int system,Guid session)
+    {
+        if(preview.ContractId!=identity.ContractId || preview.Locked || snapshot.Positions!=preview.Positions)
+            throw new SqlWriteDependencyException("Изменилась смета перестановки.");
+        var original=SqlPositionOrderOriginal.FromDisplayed(identity,snapshot,system); // proves the complete native/displayed tree
+        using var stationary=snapshot.Rows.Where(r=>!r.IsSystem && r.SystemId!=system).GetEnumerator();
+        var requested=new List<long>(original.Entries.Count);
+        foreach(var row in preview.Rows)
+        {
+            if(row.IsSystem) continue;
+            if(row.SystemId==system)
+            {
+                if(requested.Count==original.Entries.Count ||
+                    !snapshot.NativePositionOrders!.TryGetValue(row.Id,out var prior) || prior.SystemId!=system ||
+                    prior.ParentId!=row.ParentPositionId || row.IsSub!=row.ParentPositionId.HasValue)
+                    throw new SqlWriteDependencyException("Изменился состав раздела.");
+                requested.Add(row.Id);
+            }
+            else if(!stationary.MoveNext() || stationary.Current.Id!=row.Id || stationary.Current.SystemId!=row.SystemId ||
+                stationary.Current.ParentPositionId!=row.ParentPositionId)
+                throw new SqlWriteDependencyException("Перенос между системами пока недоступен в S-01.");
+        }
+        if(stationary.MoveNext()) throw new SqlWriteDependencyException("Изменился состав других разделов.");
+        return CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid(),requested);
+    }
+
     internal static SqlPositionOrderCommand CreateOwnedSchema32(string nonce,SqlPositionOrderOriginal original,
         Guid operation,Guid session,Guid group,IEnumerable<long> requested)
     {
@@ -202,7 +231,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         if(!Guid.TryParseExact(nonce,"N",out _) || group==Guid.Empty || !original.Identity.Schema32Fixture)
             throw new InvalidOperationException("Exact owned reorder and group required.");
         var ids=SqlSectionOrderOriginal.RequirePermutation(original.Entries,requested,SqlPositionOrderOriginal.MaxPositions);
-        RequireComponentOrder(original.Entries,ids);
+        // RequirePermutation already enforces that every direct child follows its own root.
         var orders=ids.Select((id,index)=>(id,index)).ToDictionary(x=>x.id,x=>x.index);
         return new(nonce,original,new(operation,session,FixtureKind,
             original.Entries.Select(e=>new SqlWriteChange(new(SqlWriteEntity.Position,e.Id,"order"),

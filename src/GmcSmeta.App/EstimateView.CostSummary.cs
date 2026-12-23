@@ -1712,6 +1712,7 @@ public partial class EstimateView
         bool Unfiltered, long? TransportFilterVersion, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? SupplierMarkupWitnesses,
         ScopedFinancialBasis? SingleSaleBasis, SqlMaterialMarkupOriginal? SinglePlanOriginal, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
+        internal string? SaleLiteral { get; set; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
         internal string? SingleWorkSupplier { get; init; }
         internal SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier { get; init; }
@@ -1950,6 +1951,11 @@ public partial class EstimateView
             SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _sqlConnectionString);
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
+        if (_scopedSummaryInlineEdit is { Mode:"kp", Field:"m_uprice", SingleSaleBasis:null, MemberIds:[var id] } edit &&
+            ReferenceEquals(edit.Row,e.Row.Item) && ReferenceEquals(edit.Column,e.Column) &&
+            edit.Row is { Kind:"pos", IsFact:false, IsWork:false, HasKids:false, SupplierRaw.Length:0 } row &&
+            id==row.PositionId && ReferenceEquals(edit.Data,_costSummaryData) && ScopedSummaryInlineAdmissionCurrent(edit))
+            OpenCostSaleLiteral(e,edit.NumericOriginals,edit.Cursor,id,row.SystemId,edit.OriginalText,text=>edit.SaleLiteral=text);
     }
 
     internal void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
@@ -1986,7 +1992,7 @@ public partial class EstimateView
         }
         if (!SummaryCellAllowed(row, column)) { e.Cancel = true; return; }
         var text = editor.Text;
-        if (text == SummaryInlineText(row, column))
+        if (CostEditorUnchanged(originalEdit?.SaleLiteral,SummaryInlineText(row,column),text))
         {
             _scopedSummaryInlineEdit = null;
             return;

@@ -241,15 +241,21 @@ public sealed class ExcelExistingUpdatePlan
             !SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(owner))return null;
         var unresolved=Differences.Where(d=>d.Kind==ExcelExistingChangeKind.Ambiguous).ToArray();
         if(unresolved.Length==0 || unresolved.Length+Differences.Count(d=>d.SafeForBulk && d.Kind==ExcelExistingChangeKind.Changed)>
-            ScopedExcelQuantityBatchEvidence.MaxSelected || Differences.Any(d=>d.Kind!=ExcelExistingChangeKind.Ambiguous &&
-                (d.Source is not null && d.Existing is null || !ScopedExcelQuantityBatchEvidence.SupportsDifference(d))))return null;
+            ScopedExcelQuantityBatchEvidence.MaxSelected)return null;
+        var roots=new Dictionary<string,long?>(StringComparer.Ordinal);
+        long? PhysicalRoot(string path)=>roots.TryGetValue(path,out var id) ? id : roots[path]=_composition!.SingleScopedRoot(path);
+        // As for automatic quantity matches, an independent new row in an exact existing
+        // root can be displayed, not inserted. An uncertain addition or a new section cannot.
+        if(Differences.Any(d=>d.Kind!=ExcelExistingChangeKind.Ambiguous && (d is {Source:{} source,Existing:null} ?
+            !ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(d) || PhysicalRoot(source.SectionPath) is null :
+            !ScopedExcelQuantityBatchEvidence.SupportsDifference(d))))return null;
         var physicalRows=new HashSet<int>();
         if(_sourceRows.Any(r=>r.SourceRow<=0 || !physicalRows.Add(r.SourceRow)))return null;
         var rows=new List<ScopedMappingRow>(unresolved.Length);
         foreach(var diff in unresolved)
         {
             if(diff is not {Existing:null,Source:{StableId:null,ParentOrdinal:null,ParentName:""} source} ||
-                _composition!.SingleScopedRoot(source.SectionPath) is not long system)return null;
+                PhysicalRoot(source.SectionPath) is not long system)return null;
             var candidates=MappingCandidates(source.Ordinal,ct);
             var safe=candidates.Where(row=>row is {Id:>0,IsImported:true,SourceRow:>0,ParentId:null,ParentName:"",
                     HasDependencies:false,HasSignedAct:false,HasChildren:false,AreaMember:false,Formulas:"" or "{}"} &&

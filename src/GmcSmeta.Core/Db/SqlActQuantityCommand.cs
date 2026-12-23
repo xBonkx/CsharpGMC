@@ -306,12 +306,12 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
     {
         var formula=original.FullFormulaScope;
         var positional=formula && original.Header.Identity.SmrMode=="pos";
-        bool PrivateFormulaScope(Original g) => g is { FullFormulaScope:true,OtherLines.Length:0,FixedExtras.Count:0,
+        bool PrivateScope(Original g) => g is { OtherLines.Length:0,FixedExtras.Count:0,
             LinkedExtraEvidence:null,HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,
             AllowChildStage:false, Header.Identity: {SmrMode:"sum" or "pos",BaseContractId:null,SpecialForm:null,ExplicitGroup:null,
                 GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0} } &&
             (positional ? g.PositionalSmr?.Value is double : g.PositionalSmr is null);
-        if(formula && (freshGraph is null || !PrivateFormulaScope(original) || !PrivateFormulaScope(freshGraph) ||
+        if(formula && (freshGraph is not {FullFormulaScope:true} || !PrivateScope(original) || !PrivateScope(freshGraph) ||
             freshGraph.Rows.Length!=original.Rows.Length || freshGraph.Header.ActId!=actId ||
             !freshGraph.Header.Identity.SameNative(original.Header.Identity))) return false;
         var perRow=formula ? 2 : 1;
@@ -336,11 +336,14 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 !receipt.Changes[i].After.Equals(freshGraph!.PositionalSmr)) return false;
             witnessed++;
         }
-        bool WitnessHistory(SqlWriteTarget target,double? previous,double? current)
+        var privateHistory=!formula && after is not null && PrivateScope(original);
+        bool WitnessHistory(SqlWriteTarget target,double? previous,double? current,SqlWriteValue source,bool presentPrivateLine)
         {
             if(after is null || !after.TryGetValue(target,out var rate)) return !previous.HasValue;
             witnessed++;
-            return rate.MatchesNative(current);
+            // ReadRows omits an override precisely when the physical line rate equals
+            // its source bit-for-bit. A non-NULL receipt still names that physical rate.
+            return rate.MatchesNative(presentPrivateLine && !current.HasValue && rate.Value is double ? source.Value : current);
         }
         var hasFormula=false;
         HashSet<string>? linkedExpressions=null;
@@ -352,6 +355,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         {
             var before=original.Rows[i];
             Row row;
+            var presentPrivateLine=false;
             if(formula)
             {
                 // Both complete SQL captures order by position id. Never infer absence or
@@ -372,6 +376,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                     !basis.Header.Identity.SameNative(original.Header.Identity) || basis.Rows is not [var single] ||
                     single.Formula.Length!=0) return false;
                 row=single;
+                presentPrivateLine=privateHistory && single.Quantity.Value is double && PrivateScope(basis);
             }
             if(before.ActId!=actId || row.Target!=before.Target || row.SystemId!=before.SystemId) return false;
             var index=SqlWriteReceipt.FindTarget(Intent,before.Target);
@@ -382,8 +387,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             {
                 if(before.HistoricalPrice.HasValue || before.HistoricalWorkPrice.HasValue) return false;
             }
-            else if(!WitnessHistory(before.HistoricalPriceTarget,before.HistoricalPrice,row.HistoricalPrice) ||
-                !WitnessHistory(before.HistoricalWorkTarget,before.HistoricalWorkPrice,row.HistoricalWorkPrice))
+            else if(!WitnessHistory(before.HistoricalPriceTarget,before.HistoricalPrice,row.HistoricalPrice,row.Price,presentPrivateLine) ||
+                !WitnessHistory(before.HistoricalWorkTarget,before.HistoricalWorkPrice,row.HistoricalWorkPrice,row.WorkPrice,presentPrivateLine))
                 return false;
             // A missing physical line has neither quantity nor historical rates. For a
             // present line prove both effective native rates, including non-written ones.

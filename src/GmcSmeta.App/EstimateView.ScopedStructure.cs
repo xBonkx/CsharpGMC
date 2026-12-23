@@ -245,7 +245,8 @@ public partial class EstimateView
     }
 
     private async Task ApplyScopedOrderAsync(EstimateDocument snapshot, EditableEstimateRow[] selection,
-        EstimateDocument preview, Func<bool>? ownerBeforeAdmission = null, bool moneyPending = false, long target = 0)
+        EstimateDocument? preview, Func<bool>? ownerBeforeAdmission = null, bool moneyPending = false, long target = 0,
+        Func<EstimateDocument?>? planPosition = null)
     {
         if (!ScopedStructureReady(snapshot, selection, reorder: true) || ownerBeforeAdmission?.Invoke() == false) return;
         var nonce = _scopedReadNonce!;
@@ -255,6 +256,7 @@ public partial class EstimateView
             SqlWritePreparedCommand prepared;
             if (row.IsSystem)
             {
+                if (preview is null) return;
                 var original = SqlSectionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot);
                 if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
                     !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Sections(snapshot)))
@@ -287,19 +289,33 @@ public partial class EstimateView
             {
                 if (!ScopedPositionOrderAdmitted)
                     throw new SqlWriteDependencyException("Перестановка позиций недоступна в текущем режиме S-01.");
+                var identity = _scopedStructureIdentity!;
+                if (identity.ProtocolEpoch != _scopedCursor?.ProtocolEpoch) return;
                 var systemId = row.Source.SystemId;
-                // Only reorder inside the same system; no ownership changes.
-                // Compare membership outside the selected system as well.
-                if (!snapshot.Rows.Where(r => !r.IsSystem && r.SystemId != systemId).Select(r => r.Id)
-                    .SequenceEqual(preview.Rows.Where(r => !r.IsSystem && r.SystemId != systemId).Select(r => r.Id)))
-                    throw new SqlWriteDependencyException("Перенос между системами пока недоступен в S-01.");
-                var original = SqlPositionOrderOriginal.FromDisplayed(_scopedStructureIdentity!, snapshot, systemId);
-                if (original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch ||
-                    !SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries, Positions(snapshot, systemId), SqlPositionOrderOriginal.MaxPositions))
-                    throw new SqlWriteDependencyException("Порядок позиций изменился. Обновите смету.");
-                var command = SqlPositionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(),
-                    _scopedSession, Guid.NewGuid(), Positions(preview, systemId).Select(x => x.Id));
-                prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                var owner = _scopedSession;
+                SqlWritePreparedCommand Prepare(EstimateDocument next)
+                {
+                    var command = SqlPositionOrderCommand.FromDisplayedPlacement(nonce, identity, snapshot, next, systemId, owner);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+                if (planPosition is not null)
+                {
+                    // Only the frozen pointer placement takes this worker path. The drag guard
+                    // watches the same layout/selection until FIFO admission; no UI gate is held.
+                    var planned = await Task.Run(() =>
+                    {
+                        var next = planPosition();
+                        return (Preview: next, Command: next is null ? null : Prepare(next));
+                    });
+                    if (planned.Command is null) return;
+                    preview = planned.Preview;
+                    prepared = planned.Command;
+                }
+                else
+                {
+                    if (preview is null) return;
+                    prepared = Prepare(preview);
+                }
             }
             if (!ScopedStructureReady(snapshot, selection, reorder: true) || ownerBeforeAdmission?.Invoke() == false)
                 throw new SqlWriteDependencyException("Выделение или смета изменились.");
@@ -312,8 +328,6 @@ public partial class EstimateView
 
         static IEnumerable<(long Id, long? ParentId)> Sections(EstimateDocument d) =>
             d.Rows.Where(r => r.IsSystem).Select(r => ((long)r.SystemId, (long?)r.ParentSystemId));
-        static IEnumerable<(long Id, long? ParentId)> Positions(EstimateDocument d, int systemId) =>
-            d.Rows.Where(r => !r.IsSystem && r.SystemId == systemId).Select(r => ((long)r.Id, (long?)r.ParentPositionId));
     }
 
     // One bounded native readback only for the confirmed structural operation.

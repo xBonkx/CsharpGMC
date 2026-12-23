@@ -40,6 +40,16 @@ public sealed class KsHistoricalQuantityReadbackTests
         Assert.True(Matches());
         Snapshot(absent,kept with {Price=V(15)}); // repricing the source does not reprice a saved line
         Assert.True(Matches());
+        // A later estimate edit made its source equal the stored line's historical tariff.
+        // The native row reader now omits that override; the SQL line still contains 11.5.
+        var converged=kept with {Price=V(11.5),HistoricalPrice=null};
+        Snapshot(absent,converged);
+        Assert.True(Matches());
+        Snapshot(absent,converged with {Price=V(Math.BitIncrement(11.5))});
+        Assert.False(Matches());
+        Snapshot(absent,converged);
+        fresh[61]=fresh[61] with {OtherLines=[new(7,52,61,V(1))]};
+        Assert.False(Matches()); // no extension to a different graph
         Snapshot(absent,kept with {HistoricalPrice=Math.BitIncrement(11.5)});
         Assert.False(Matches());
         Snapshot(absent,kept with {HistoricalWorkPrice=Math.BitIncrement(3d)});
@@ -54,6 +64,14 @@ public sealed class KsHistoricalQuantityReadbackTests
         Snapshot(remove,keep);
         Assert.True(Undone()); // inverse's old line was absent: both rates are supplied by its receipt
         Assert.False(undo.ProvesPlainQuantityReadback(41,51,receipt,fresh));
+        // After the own inverse is confirmed, both source rates may converge independently.
+        var restored=remove with {Price=V(11.5),WorkPrice=V(2.5),HistoricalPrice=null,HistoricalWorkPrice=null};
+        Snapshot(restored,converged with {Quantity=keep.Quantity});
+        Assert.True(Undone());
+        Snapshot(restored with {WorkPrice=V(Math.BitIncrement(2.5))},keep);
+        Assert.False(Undone());
+        Snapshot(restored with {Quantity=SqlWriteValue.From(null)},keep);
+        Assert.False(Undone());
         Snapshot(remove with {HistoricalWorkPrice=null},keep);
         Assert.False(Undone());
         Snapshot(remove with {HistoricalWorkPrice=Math.BitIncrement(2.5)},keep);

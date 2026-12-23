@@ -79,4 +79,44 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         Assert.Null(undo.PreviewOrder(moved with { Positions=3 },Owner));
         Assert.Throws<InvalidOperationException>(()=>forward.CreateInverse(Guid.NewGuid(),Confirm(forward),Guid.NewGuid()));
     }
+
+    private sealed class CountedRows(IReadOnlyList<EstimateRow> rows) : IReadOnlyList<EstimateRow>
+    {
+        internal int Walks { get; private set; }
+        public int Count => rows.Count;
+        public EstimateRow this[int index] => rows[index];
+        public IEnumerator<EstimateRow> GetEnumerator() { Walks++; return rows.GetEnumerator(); }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void FlatDragUsesOneProjectedWalkAndOneNativeDisplayedTreeFor2500Rows()
+    {
+        const int n=2500;
+        var seed=Document(false,manual:true);
+        var roots=Enumerable.Range(1,n).Select(i=>seed.Rows[1] with {Id=i,SortKey=i}).ToArray();
+        var rows=new[]{seed.Rows[0]}.Concat(roots).Append(seed.Rows[^2] with {SortKey=n+1})
+            .Append(seed.Rows[^1] with {Id=n+1,SortKey=n+2}).ToArray();
+        var all=rows.Where(r=>!r.IsSystem).ToArray();
+        var original=seed with {Positions=n+1,Rows=rows,PositionsInOrder=all,Totals=seed.Totals with {Positions=n+1},
+            NativePositionOrders=all.ToDictionary(r=>r.Id,r=>(r.SystemId,r.ParentPositionId,(int?)r.SortKey,(long?)null,(bool?)false))};
+        var next=EstimateMovePreview.TryPlanPositionPlacement(original,[1],7,n)!.Preview;
+        var sourceRows=new CountedRows(original.Rows); var projectedRows=new CountedRows(next.Rows);
+        SqlPositionOrderCommand Prepare(EstimateDocument basis,EstimateDocument result)=>
+            SqlPositionOrderCommand.FromDisplayedPlacement(Nonce,Owner,basis,result,7,Session);
+        var command=Prepare(original with {Rows=sourceRows},next with {Rows=projectedRows});
+        Assert.Equal(3,sourceRows.Walks); // section header, native/displayed proof, all unaffected members
+        Assert.Equal(1,projectedRows.Walks); // requested order and unaffected members together
+        Assert.Equal(n,command.Intent.Changes.Count);
+        Assert.Equal(n-1,command.Intent.Changes.Single(c=>c.Target.Id==1).Desired.Value);
+        Assert.DoesNotContain(command.Intent.Changes,c=>c.Target.Id==n+1);
+        Assert.Same(original.Totals,next.Totals);
+        var peers=next.Rows.ToArray(); peers[^1]=peers[^1] with {SystemId=99}; // same ID, changed ownership
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(original,next with {Rows=peers}));
+        var missing=original.Rows.Where(r=>r.IsSystem || r.Id!=17).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(original with {Rows=missing},next));
+        var parented=next.Rows.ToArray(); parented[1]=parented[1] with {ParentPositionId=8,IsSub=true};
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(original,next with {Rows=parented}));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+    }
 }

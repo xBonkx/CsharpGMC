@@ -477,3 +477,21 @@ Windows-проверка общего пакета A1100–A1103 на изоли
 - [ ] **№A1107 Сводная: общий measured budget первого экрана (№13) - CODE READY, live two-client acceptance NOT RUN.** Cold Summary отдаёт common BindOpeningRows измеренный prefix напрямую (без Take(budget).ToArray), та же точная публикация/identity/rollback/selection, visible+4 и tail; раннее редактирование не расширено.
 
 Windows-проверка общего пакета A1104–A1107 на изолированной копии main `ce43773129868db1328843d2a628dc444ff9b37c`: Release 0 ошибок/486 предупреждений (19.93 с), адресные xUnit 62/62 PASS (175 ms, 0 skipped); WPF 4/4: Totals Enter (ПНР 13, тёплый итог 127 до SQL), prewarm Summary 2601→20 / selection+rollback & Materials 10/324 +5, KS Enter 2500/KS opening 2601+4/selection/cancel. +204/−78 source lines без тестов/docs; git diff --check PASS. Без БД в этих проверках. Mixed writer/readback Итоги→КП не открыт; 17.1 late getters не являются активным денежным путём, не добавляли SQL-поля без полного end-to-end. Версия/релиз не затронуты.
+
+<a id="s01-accept-a1108"></a>
+
+- [ ] **№A1108 Точная цена редактора и native no-op во всех трёх представлениях (№17.1 partial) - CODE READY, live two-client acceptance NOT RUN.** При exact confirmed ordinary sale cell/owner/epoch обе cost-вкладки используют общий SqlScopedNumericCell.InputText + SamePlainLiteral, как КП. При SQL 2.67500049 F2 открывает exact значение; неизменённый Enter 0 записей, явное 2.675 отправляет exact before/desired FLOAT и проверяемый собственный inverse. Дополнительного SQL/новых прав нет, display price/row amount/contract rounding не изменены; чужой cursor fallback. Сквозная native row amount policy ещё не активирована.
+
+<a id="s01-accept-a1109"></a>
+
+- [ ] **№A1109 Excel 1:1: независимый reference-only root не мешает qty-мэппингу (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Общий IsReferenceOnlyNewRoot позволяет независимую новую строку для сравнения в точно существующей корневой секции рядом с явным 1:1 matching, нулевые вставки. Прежний повторный выбор SQL ID проверен 45→73 и новое освобождение 45, ручной выбор 81; native receipt/Undo/Redo только подтверждённые 73/81, новая строка не добавляется. New section/component/similar/wrong owner reject. SQL +0.
+
+<a id="s01-accept-a1110"></a>
+
+- [ ] **№A1110 Обычный drag внутри раздела: план и fingerprint вне UI (№13/15) - CODE READY, live two-client acceptance NOT RUN.** Same snapshot, display pure placement + native order intent строятся одним worker, source tree passes 4→3/provisional preview 2→1; дублирующий MatchesDisplayedTree на тех же (ID,parent) устранён. До FIFO проверяются frozen owner, оба cursor, selection/layout/reselect; fresh SQL membership/CAS/terminal/receipt/Undo сохранены. No changed order semantics; exact refusal.
+
+<a id="s01-accept-a1111"></a>
+
+- [ ] **№A1111 КС-2: исторический тариф физически равен текущему (№14) - CODE READY, live two-client acceptance NOT RUN.** Ordinary private existing row, физические price/work bits совпали с актуальным тарифом КП. ReadRows обнуляет view override только после exact SqlWriteValue.Equals; common own receipt proof сверяет raw native value вместо display-null. Повторный packet/3 SELECT→0; отсутствие физической строки, 1 ULP, иной owner/peer/linked/allocated fallback. Direct/own Undo; SQL and permissions unchanged.
+
+Windows-проверка общего пакета A1108–A1111 на изолированной копии main `018bdc1e655deee4586cc330050fc4de09de03fc`: Release 0 ошибок/486 предупреждений (20.01 s); xUnit 52/54 PASS (209 ms, 0 skipped); два source assertions `EstimateDocumentActionsSourceTests.ScopedContractDiscountUsesOneOwnedSnapshotFifoAndReadback` (:350) и `.DocumentActionsDoNotDuplicateRefreshOrContractCardTools` (:204) проверяют unchanged base файлы MainWindow.xaml.cs/EstimateView.xaml.cs, новый diff test в другом методе. WPF 3/3 без БД: MaterialsGrid и SummaryGrid exact native price, unchanged Enter, retired owner, deliberate precision change and own inverse; прежние FIFO и KS 2500 PASS. Нет отдельного существующего KP drag WPF switch; 2500-row drag proof проверен адресным xUnit, не выдаём за live WPF move acceptance. +139/−30 source lines без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты. Сквозная смена row amounts 17.1 ещё требует общего raw frame до first displayReady и same proof A/B через ACK/Undo.

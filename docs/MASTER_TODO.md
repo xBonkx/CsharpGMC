@@ -24,7 +24,7 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S-01 · Тёплые Итоги и общие снимки — [№A1104–A1107](S1_ACCEPT_A1000.md#s01-accept-a1104). Release 0 ошибок, 62/62 xUnit, 4/4 WPF. №17.1 и mixed Итоги→КП требуют полного общего proof; 8622 actual DEMO target pending. №01–17 открыты. S-1 остаётся IN PROGRESS.
+S-01 · Exact price input и интерактивные сценарии — [№A1108–A1111](S1_ACCEPT_A1000.md#s01-accept-a1108). Release 0 ошибок, 52/54 xUnit (2 прежних source checks), WPF 3/3 (exact native entry). Row amounts 17.1 и mixed Итоги→КП ещё требуют общего proof; 8622 actual DEMO target pending. №01–17 открыты. S-1 остаётся IN PROGRESS.
 
 S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
 

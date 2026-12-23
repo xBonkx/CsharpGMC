@@ -530,8 +530,20 @@ public partial class EstimateView
             if (!ScopedPositionOrderBasisCurrent(basis) ||
                 selected.Any(r => r.IsSystem || r.Source.SystemId != destination.SystemId) ||
                 !selected.Select(r => (long)(r.Source.ParentPositionId ?? r.Id)).ToHashSet().SetEquals(source.Ids)) return;
-            step = EstimateMovePreview.TryPlanPositionPlacement(snapshot, source.Ids,
-                destination.SystemId, destination.AfterId, allowCrossSystem: false);
+            // The routed drag watch ends when DoDragDrop returns. Keep a second watch
+            // across off-dispatcher planning, including reset/reselect of the same rows.
+            using var watch = new ScopedTransferSelectionWatch(EstimateGrid, watchItems: true);
+            var cursor = _scopedCursor;
+            var observed = _scopedFeedCursor;
+            var ids = source.Ids;
+            var system = destination.SystemId;
+            var after = destination.AfterId;
+            await ApplyScopedOrderAsync(snapshot, selected, null, target: system,
+                ownerBeforeAdmission: () => OwnerCurrent() && !watch.Changed && ScopedPositionOrderAdmitted &&
+                    ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(observed, _scopedFeedCursor),
+                planPosition: () => EstimateMovePreview.TryPlanPositionPlacement(snapshot, ids, system, after,
+                    allowCrossSystem: false)?.Preview);
+            return;
         }
         else
         {

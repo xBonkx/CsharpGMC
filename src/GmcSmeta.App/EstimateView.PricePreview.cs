@@ -20,6 +20,35 @@ public partial class EstimateView
         _scopedCellBurst is null && !_cellMoneyPreviewActive && !HasActiveEstimateEdit()
             ? row.ConfirmedSaleEvidence(doc,cursor,sales) : null;
 
+    // A six-decimal view is not the original text of a SQL FLOAT. Open only the admitted
+    // ordinary sale editor against its published scalar. Never change a row DTO or a writer.
+    private void OpenCostSaleLiteral(DataGridPreparingCellForEditEventArgs e, ScopedCells? cells,
+        SqlWriteFeedCursor floor, long id, long system, string? shown, Action<string> remember)
+    {
+        if (!OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || _serverConflict || _scopedWritePending ||
+            _scopedCellBurst is not null || _saveAwaitingReadback || floor.IsPartial ||
+            _scopedCursor is not {} owner || floor.Version!=owner.Version || !floor.IsCompletedContinuationOf(owner) ||
+            cells?.Numbers.GetValueOrDefault((id,"price")) is not {} cell ||
+            cell.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
+            cell.ContractId!=_contractId || cell.Identity.ObjectId!=_objectId || cell.Identity.SystemId!=system ||
+            cell.PositionId!=id || cell.Identity.ProtocolEpoch!=floor.ProtocolEpoch || cell.Field!=SqlPositionNumericField.SalePrice ||
+            cell.FormulaEvidence.Value is not null || cell.Value.Value is not double raw || !(raw>0 && raw<=(double)NumberText.MaxNumber) ||
+            _scopedCells?.Numbers.GetValueOrDefault((id,"price")) is not {} parent || !cell.Value.Equals(parent.Value) ||
+            !SqlPlainPositionRead.SameIdentity(cell.Identity,parent.Identity) || parent.FormulaEvidence.Value is not null ||
+            Money.EditorText(Money.FromDouble(raw))!=shown || GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box) return;
+        var literal=cell.InputText;
+        if (NumberText.Parse(literal) is null || NumberText.SamePlainLiteral(literal,shown!)) return;
+        remember(literal); // pin the exact comparison BEFORE a TextChanged callback can commit.
+        if (e.EditingEventArgs is not System.Windows.Input.TextCompositionEventArgs)
+        {
+            box.SetCurrentValue(TextBox.TextProperty,literal);
+            if (ReferenceEquals(GridEditInteraction.FindTextEditor(e.EditingElement),box)) box.SelectAll();
+        }
+    }
+
+    private static bool CostEditorUnchanged(string? literal,string? displayed,string input) =>
+        literal is null ? input==displayed : NumberText.SamePlainLiteral(literal,input);
+
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
