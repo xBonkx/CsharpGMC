@@ -1190,6 +1190,7 @@ public partial class EstimateView
     // graphs, grouped rows and a second edit of the same target retain their fence.
     private bool SummaryBurstScalarReady(SummaryRow row, string column)
     {
+        if (_scopedCellBurst is { } held && _firstSupplierPeers.TryGetValue(held, out _)) return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
             _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
         if (column is "name" or "unit")
@@ -2113,6 +2114,7 @@ public partial class EstimateView
 
     internal void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
+        if (OpenFirstSupplierContinuation(e)) return;
         bool MenuReady() => _scopedReadNonce is null ? SummaryWriteReady :
             _estimate is { } estimate && ScopedSummaryInputReady(estimate);
         if (!MenuReady() ||

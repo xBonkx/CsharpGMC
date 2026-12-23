@@ -175,6 +175,66 @@ internal static partial class SqlLinkedFinancialGraph
     internal static bool Same(Snapshot expected, Snapshot actual) => expected.OwnerId == actual.OwnerId &&
         expected.Cells.Count == actual.Cells.Count && expected.Cells.All(p => actual.Cells.TryGetValue(p.Key, out var v) && p.Value.Equals(v));
 
+    // Direct unformulated native scalar on a leaf, not a financial graph writer.
+    // The full guarded journal fences every other cell, but neither a cursor nor
+    // a rounded display value is a native pre/postimage. Keep the old snapshot immutable.
+    internal static Snapshot? AfterOwnLiteral(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor,
+        SqlWriteFeedPage page, SqlPurchasePriceOriginal native, SqlWriteReceipt own, Func<bool> termsCurrent)
+    {
+        if (owner is not { Schema32Fixture: true, Kind: "kp", Locked: false, StageOf: null, AgreementId: null,
+                BaseContractId: null, CompanyId: null } || owner.ProtocolEpoch != floor.ProtocolEpoch ||
+            native.ProtocolEpoch != floor.ProtocolEpoch || graph.OwnerId != owner.ContractId || native.ContractId != graph.OwnerId ||
+            native.Identity is not { Schema32Fixture: true, ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
+            native.Identity.ObjectId != owner.ObjectId || !native.Identity.Form.MatchesNative(owner.Form) ||
+            native.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.Quantity) ||
+            own.Changes is not [var formula, var amount] || amount.Target != native.Target(SqlPositionNumericPolicy.Column(native.Field)) ||
+            formula.Target != native.Target("formula_" + amount.Target.Field) || formula.Before.Value is not null ||
+            formula.After.Value is not null || amount.Before.Value is not double || amount.After.Value is not double ||
+            amount.Before.Equals(amount.After) || !amount.After.Equals(native.Price) || !page.ProvesCellWrites(floor, [own])) return null;
+
+        bool Is(SqlWriteEntity entity, long id, string field, object? value) =>
+            graph.Cells.TryGetValue(new(entity, id, field), out var old) && old.MatchesNative(value);
+        bool Row(string field, object? value) => Is(SqlWriteEntity.Position, native.PositionId, field, value);
+        if (!Row(amount.Target.Field, amount.Before.Value) || !Row("formulas", native.Formulas.Value) ||
+            !Row("system_id", native.Identity.SystemId) || !Row("parent_id", null) || !Row("stage_src", null) ||
+            !Row("out_of_kp", false) || !Row("name", native.Identity.Name.Value) || !Row("unit", native.Identity.Unit.Value) ||
+            !Is(SqlWriteEntity.System, native.Identity.SystemId, "contract_id", graph.OwnerId) ||
+            !Is(SqlWriteEntity.Object, owner.ObjectId, "archived", false) ||
+            graph.Cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
+                k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId) || !termsCurrent()) return null;
+
+        return Project(graph, [new(amount.Target, amount.Before, amount.After)], false, false, []);
+    }
+
+    // Reuse the canonical native contract/tag projections, including the raw rules
+    // and exact tag identity. Never query positions here. A changed term, extra
+    // owner/tag or a missing row returns to the ordinary full reader.
+    internal static readonly string LiteralTermsSql = OwnersSql + "\n" + ContractsSql + "\n" + TagsSql;
+    internal static bool LiteralTermsCurrent(SqlConnection conn, SqlTransaction tx, Snapshot graph, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        using var cmd = new SqlCommand(LiteralTermsSql, conn, tx);
+        cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = graph.OwnerId;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        bool MatchesRow(SqlWriteEntity entity, long id)
+        {
+            if (!r.Read() || SqlInteger.ReadInt64(r, 0) != id) return false;
+            for (var i = 1; i < r.FieldCount; i++)
+            {
+                if (!graph.Cells.TryGetValue(new(entity, id, r.GetName(i)), out var old)) return false;
+                if (!r.IsDBNull(i) && r.GetFieldType(i) == typeof(string) &&
+                    (old.Value is not string text || r.GetChars(i, 0, null, 0, 0) != text.Length)) return false;
+                if (!old.MatchesNative(r.IsDBNull(i) ? null : r.GetValue(i))) return false;
+            }
+            return !r.Read();
+        }
+        token.ThrowIfCancellationRequested();
+        return MatchesRow(SqlWriteEntity.Contract, graph.OwnerId) && r.NextResult() &&
+            graph.Cells.TryGetValue(new(SqlWriteEntity.Contract, graph.OwnerId, "material_tag_id"), out var tag) &&
+            (tag.Value is null ? !r.Read() : tag.Value is long id && MatchesRow(SqlWriteEntity.Tag, id)) && !r.NextResult();
+    }
+
     // Direct changes include the caller's exact formulas. Single-cell null price
     // writes 0 to acts; price-like mass copy writes SQL NULL. Keep that distinction.
     internal static Snapshot Project(Snapshot before, IReadOnlyList<SqlWriteChange> direct,

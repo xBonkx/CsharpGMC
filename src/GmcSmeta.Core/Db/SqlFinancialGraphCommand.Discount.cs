@@ -20,12 +20,12 @@ internal sealed partial class SqlFinancialGraphCommand
             o.Graph.Cells.ContainsKey(new(contract, o.Identity.ContractId, "name"));
     }
 
-    internal bool IsFixedSmrPriceDiscount { get; private init; }
+    internal string? PriceDiscountSmrMode { get; private init; }
 
-    internal sealed record DiscountPriceDisplay(EstimateDocument Money, IReadOnlyDictionary<int,decimal> Prices);
+    internal sealed record DiscountPriceDisplay(EstimateDocument Money, IReadOnlyDictionary<int,decimal> Prices, IReadOnlyDictionary<int,decimal> WorkPrices);
 
     // Only the ordinary, entirely represented KP: no formulas, linked financial
-    // graph or area. Only a fixed header SMR can join price edits. Project prepared FLOATs, never reapply
+    // graph or area. In pos mode the hidden fixed article is NOT the displayed SMR. Project prepared FLOATs, never reapply
     // the percentage or use the approximation displayed by the discount dialog.
     internal DiscountPriceDisplay? PreviewEstimatePriceDiscount(EstimateDocument source)
     {
@@ -38,24 +38,24 @@ internal sealed partial class SqlFinancialGraphCommand
         if (cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
                 k.Entity == SqlWriteEntity.Contract && k.Id != source.ContractId)) return null;
         decimal? fixedSmr=null;
-        if (IsFixedSmrPriceDiscount)
+        if (PriceDiscountSmrMode is {} mode)
         {
             var owner=source.ContractId;
             bool Is(SqlWriteEntity entity,long id,string field,object? value) =>
                 cells.TryGetValue(new(entity,id,field),out var n) && n.MatchesNative(value);
             bool Header(string field,decimal shown) => cells.TryGetValue(new(SqlWriteEntity.Contract,owner,field),out var n) &&
                 TryAmount(n.Value,out var value) && value==shown;
-            if (source.SmrMode!="sum" || !Is(SqlWriteEntity.Contract,owner,"smr_mode","sum") ||
+            if (source.SmrMode!=mode || !Is(SqlWriteEntity.Contract,owner,"smr_mode",mode) ||
                 !Is(SqlWriteEntity.Contract,owner,"locked",false) || !Is(SqlWriteEntity.Contract,owner,"stage_of",null) ||
                 !Is(SqlWriteEntity.Contract,owner,"stage_rest",false) || !Is(SqlWriteEntity.Object,original.Identity.ObjectId,"archived",false) ||
                 !Is(SqlWriteEntity.Contract,owner,"kind","kp") || !Is(SqlWriteEntity.Contract,owner,"form",source.Form) ||
-                !Header("smr_amount",source.Totals.Smr) || !Header("transport_amount",source.Totals.Transport) ||
+                (mode=="sum" && !Header("smr_amount",source.Totals.Smr)) || !Header("transport_amount",source.Totals.Transport) ||
                 !Header("pnr_amount",source.Totals.Pnr) || source.Form!=source.Totals.Form || source.VatRate!=source.Totals.VatRate ||
                 !SqlRootPositionInsertCommand.BatchMoneyBasis(source) ||
                 !expected.Cells.TryGetValue(new(SqlWriteEntity.Contract,owner,"smr_amount"),out var next) ||
                 !TryAmount(next.Value,out var exactSmr) ||
                 source.Rows.Where(r=>r.IsSystem).Any(r=>!Is(SqlWriteEntity.System,r.SystemId,"stage_sys_src",null))) return null;
-            fixedSmr=exactSmr;
+            if (mode=="sum") fixedSmr=exactSmr;
         }
         var nativeSystems = cells.Where(p => p.Key.Entity == SqlWriteEntity.System && p.Key.Field == "contract_id" &&
                 p.Value.MatchesNative((long)source.ContractId)).Select(p => p.Key.Id).ToHashSet();
@@ -69,32 +69,38 @@ internal sealed partial class SqlFinancialGraphCommand
                 out var native) && native.MatchesNative(value);
             if (!ids.Remove(row.Id) || !rows.TryAdd(row.Id, row) || row.IsSub || row.IsAreaSummary ||
                 row.OutOfKp || row.ParentPositionId is not null || !EmptyFormula(row.Formulas) ||
-                fixedSmr.HasValue && (!Match("stage_src",null) || !Match("name",row.Name)) ||
+                PriceDiscountSmrMode is not null && (!Match("stage_src",null) || !Match("name",row.Name)) ||
+                PriceDiscountSmrMode=="pos" && (!cells.TryGetValue(new(SqlWriteEntity.Position,row.Id,"work_price"),out var work) ||
+                    !TryAmount(work.Value,out var workAmount) || (work.Value is null ? (decimal?)null : workAmount)!=row.WorkPrice) ||
                 !Match("parent_id", null) || !Match("out_of_kp", false) || !Match("system_id", (long)row.SystemId) ||
                 !cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, "formulas"), out var formula) ||
                 formula.Value is not (null or string) || !EmptyFormula(formula.Value as string) ||
                 !cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, "qty"), out var qty) ||
                 !TryAmount(qty.Value, out var quantity) || quantity != row.Qty ||
                 !cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, "price"), out var price) ||
-                !TryAmount(price.Value, out var amount) || amount != row.Price) return null;
+                !TryAmount(price.Value, out var amount) || amount != row.Price ||
+                PriceDiscountSmrMode=="pos" && row.Amount!=Money.Amount(quantity,amount)) return null;
         }
         if (ids.Count != 0) return null;
         var prices = new Dictionary<int, decimal>();
+        var workPrices = new Dictionary<int, decimal>();
         var edits = new List<EstimateEditPreview.Edit>();
         foreach (var change in Intent.Changes)
         {
             if (change.Expected.Equals(change.Desired)) continue;
-            if (fixedSmr.HasValue && change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,source.ContractId,"smr_amount")) continue;
-            if (change.Target is not { Entity: SqlWriteEntity.Position, Field: "price" } ||
+            if (PriceDiscountSmrMode is not null && change.Target==new SqlWriteTarget(SqlWriteEntity.Contract,source.ContractId,"smr_amount")) continue;
+            var field=change.Target.Field;
+            if (change.Target.Entity!=SqlWriteEntity.Position || (field!="price" && !(field=="work_price" && PriceDiscountSmrMode=="pos")) ||
                 !rows.TryGetValue(change.Target.Id, out var row) ||
-                !TryAmount(change.Desired.Value, out var price) || !prices.TryAdd(row.Id, price)) return null;
-            edits.Add(new(row.Id, "price", price.ToString(CultureInfo.InvariantCulture)));
+                !TryAmount(change.Desired.Value, out var price) || !(field=="price" ? prices : workPrices).TryAdd(row.Id, price)) return null;
+            edits.Add(new(row.Id, field, price.ToString(CultureInfo.InvariantCulture)));
         }
         if (edits.Count==0 && (fixedSmr is null || fixedSmr==source.Totals.Smr)) return null;
-        var money=fixedSmr is decimal smr ? EstimateEditPreview.TryFixedPriceDiscount(source,edits,smr) :
+        var money=PriceDiscountSmrMode is not null ? EstimateEditPreview.TrySmrPriceDiscount(source,edits,fixedSmr) :
             EstimateEditPreview.TryCreate(source,edits);
-        return money is not null && (!fixedSmr.HasValue ||
-            money.PositionsInOrder.All(r=>!prices.TryGetValue(r.Id,out var planned) || r.Price==planned)) ? new(money,prices) : null;
+        return money is not null && (PriceDiscountSmrMode is null || money.PositionsInOrder.All(r=>
+            (!prices.TryGetValue(r.Id,out var planned) || r.Price==planned) &&
+            (!workPrices.TryGetValue(r.Id,out var work) || r.WorkPrice==work))) ? new(money,prices,workPrices) : null;
 
         static bool EmptyFormula(string? value) => string.IsNullOrWhiteSpace(value) || value.Trim() == "{}";
         static bool TryAmount(object? value, out decimal amount)
@@ -238,7 +244,7 @@ internal sealed partial class SqlFinancialGraphCommand
         return new(o, expected, operation, session,
             (conn, tx, _) => SqlEstimatePriceDiscount.ApplyCore(conn, tx, owner, objectId, title, smrMode,
                 percent, smr, wholeRubles),
-            externalGuard: Guard, witnesses: witnesses) {IsFixedSmrPriceDiscount=smr && modeValue is "sum" &&
-                o.Identity is { Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null }};
+            externalGuard: Guard, witnesses: witnesses) {PriceDiscountSmrMode=smr && modeValue is ("sum" or "pos") &&
+                o.Identity is { Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null } ? smrMode : null};
     }
 }

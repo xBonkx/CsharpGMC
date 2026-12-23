@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
@@ -64,6 +66,85 @@ public partial class EstimateView
                 ? row with { Supplier = name, ProcurementIdentityKnown = false } : null, token);
     }
 
+    private sealed record FirstSupplierPeers(SqlSupplierChoice Choice, IReadOnlyDictionary<long, SummarySupplierTarget> Rows,
+        IReadOnlyDictionary<long, SqlMaterialSupplierAbsence> Absences, SummarySalePreviewOwner Display);
+    private readonly ConditionalWeakTable<ScopedCellBurst, FirstSupplierPeers> _firstSupplierPeers = new();
+
+    internal static bool FirstSupplierPeer(SummaryRow row, SqlServerCostSummary.SummarySupplierWitness witness) =>
+        row is { IsFact: false, IsTransport: false, SupplierRaw.Length: 0, SupplierGroupKey: null } &&
+        witness is { CatalogId: null, Source.Length: 0 } && VacantSummarySupplier(witness) &&
+        MatchesScopedSummarySupplierRow(row, witness);
+
+    // Witnesses, not a selection. Only a later, explicit single-row command may use one.
+    private Dictionary<long, SummarySupplierTarget> CaptureFirstSupplierPeers(ScopedSummaryInlineEdit edit)
+    {
+        var result = new Dictionary<long, SummarySupplierTarget>();
+        if (edit.Mode != "kp" || !edit.Unfiltered || !SummarySupplierSelectionDocument || _inlineStagesOn ||
+            _scopedCellBurst is not null || _summaryReadOnlyShape || edit.SupplierOriginal is not { } first ||
+            !FirstSupplierPeer(edit.Row, first) || _scopedSummarySuppliers is not { } originals) return result;
+        foreach (var row in GridViewportOffsets.VisibleItems(SummaryGrid).OfType<SummaryRow>())
+        {
+            if (row.PositionId == edit.Row.PositionId || !originals.TryGetValue(row.PositionId, out var witness) ||
+                !FirstSupplierPeer(row, witness)) continue;
+            result.TryAdd(row.PositionId, new(row.PositionId, row, witness));
+            if (result.Count == 31) break;
+        }
+        return result;
+    }
+
+    // Only expose the cached canonical choice. No asynchronous lookup, new directory name,
+    // implicit selection expansion or rebase while the first INSERT is still unacknowledged.
+    private bool OpenFirstSupplierContinuation(ContextMenuEventArgs e)
+    {
+        if (!_scopedWritePending || _scopedCellBurst is not { } burst || !_firstSupplierPeers.TryGetValue(burst, out var peers))
+            return false;
+        e.Handled = true;
+        if (!ScopedCellBurstCurrent(burst, "summary") ||
+            ContextMenuTarget.SelectCellRow<SummaryRow>(SummaryGrid, e) is not { } hit ||
+            !peers.Rows.TryGetValue(hit.PositionId, out var target) || !ReferenceEquals(target.Row, hit) ||
+            !peers.Absences.TryGetValue(target.Id, out var absence) || _costSummaryData is not { } data ||
+            burst.Accepted is not [var prior] || prior.Command.Adapter is not SqlMaterialSupplierCreateCommand first) return true;
+        var witness = target.SelectedOriginal;
+        bool Current() => burst.Running && !prior.Completion.IsCompleted && ScopedCellBurstCurrent(burst, "summary") &&
+            burst.Accepted is [var only] && ReferenceEquals(only, prior) && !HasGridEdit(SummaryGrid) &&
+            ContextMenuTarget.MenuScopeCurrent(SummaryGrid, [hit], hit) && ReferenceEquals(peers.Display, _summarySalePreviewOwner) &&
+            ReferenceEquals(data, _costSummaryData) && FirstSupplierPeer(hit, witness) &&
+            ReferenceEquals(_scopedSummarySuppliers?.GetValueOrDefault(target.Id), witness) &&
+            SummaryGrid.ItemContainerGenerator.ContainerFromItem(hit) is DataGridRow { IsVisible: true };
+        if (!Current()) return true;
+        var choice = peers.Choice;
+        var menu = new ContextMenu();
+        var item = new MenuItem { Header = $"Назначить поставщика «{choice.Name}»" };
+        item.Click += (_, _) =>
+        {
+            try { Assign(); }
+            catch (Exception ex) { SetStatus("Не удалось завершить назначение поставщика: " + ex.Message, true); }
+        };
+        void Assign()
+        {
+            if (!Current()) { SetStatus("Выбор или запись изменились. Откройте меню снова.", true); return; }
+            var next = SqlMaterialSupplierCreateCommand.CreateSummary(burst.Nonce, absence, witness.CatalogId,
+                choice, choice.Name, Guid.NewGuid(), _scopedSession);
+            var prepared = SqlWriteExecutor.Prepare(next.Intent, next);
+            if (!first.IndependentFirstSummaryRoot(next) || !ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce,
+                burst.Cursor.ProtocolEpoch) || !Current()) return;
+            var draft = FirstSummarySupplierDraft(data, prepared,
+                new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness> { [target.Id] = witness });
+            EnqueueScopedBurstInput(burst, target.Id, "supplier", choice.Name, hit.Name, prepared, () =>
+            {
+                if (!ReferenceEquals(peers.Display, _summarySalePreviewOwner)) return null;
+                var label = hit.BeginSalePricePreview(choice.Name, "supplier");
+                if (!ReferenceEquals(peers.Display, _summarySalePreviewOwner))
+                { label(PendingCellOutcome.Rejected); return null; }
+                peers.Display.Cells.Add(label);
+                return WithSummaryDraft(label, prepared, draft);
+            }, CaptureScopedSummaryAckIdleRow(burst.Document, burst.Cursor, [target.Id]));
+        }
+        menu.Items.Add(item);
+        ContextMenuTarget.OpenRowMenu(SummaryGrid, e, menu);
+        return true;
+    }
+
     private async Task SubmitScopedSummarySupplierAsync(ScopedSummaryInlineEdit edit, string input,
         Func<bool>? selectionCurrent = null)
     {
@@ -81,6 +162,7 @@ public partial class EstimateView
         var proposedName = input.Trim();
         if (frozen.IsProcurementAbsent && proposedName.Length == 0) return;
         var creationAdmitted = _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
+        var peers = CaptureFirstSupplierPeers(edit);
         _summarySupplierReadPending = true;
         Action<PendingCellOutcome>? pending = null;
         try
@@ -95,10 +177,17 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Изменился допуск поставщика S-01.");
                 SqlProcurementFieldOriginal? original = null;
                 SqlMaterialSupplierAbsence? absence = null;
+                var others = new Dictionary<long, SqlMaterialSupplierAbsence>();
                 if (frozen.IsProcurementAbsent)
                 {
-                    absence = SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, edit.Contract, [position],
-                        token, projectFirstAssignment: true).SingleOrDefault();
+                    foreach (var candidate in SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, edit.Contract,
+                        [position, .. peers.Keys], token, projectFirstAssignment: true))
+                    {
+                        if (candidate.PositionId == position) absence = candidate;
+                        else if (peers.TryGetValue(candidate.PositionId, out var peer) &&
+                            peer.SelectedOriginal.MatchesAbsence(candidate, edit.Cursor.ProtocolEpoch, edit.Contract, peer.Id))
+                            others.Add(peer.Id, candidate);
+                    }
                     if (absence is null || !frozen.MatchesAbsence(absence, edit.Cursor.ProtocolEpoch, edit.Contract, position))
                         throw new SqlWriteDependencyException("Позиция или отсутствие закупки изменились. Обновите сводную.");
                 }
@@ -117,7 +206,7 @@ public partial class EstimateView
                     throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Проверьте справочник.");
                 if (edit.Mode == "sup" && (absence is null || !createByName && choice?.Name != proposedName))
                     throw new InvalidOperationException("Введите новое имя или точное имя существующего поставщика.");
-                return (Original: original, Absence: absence, Choice: choice, CreateByName: createByName);
+                return (Original: original, Absence: absence, Choice: choice, CreateByName: createByName, Peers: others);
             }, CancellationToken.None);
 
             if (!Current()) return;
@@ -149,6 +238,28 @@ public partial class EstimateView
             }
             if (edit.Mode == "sup" && firstLabels is null)
                 throw new SqlWriteDependencyException("Не подтверждён исходный состав закупок. Обновите Сводную.");
+            if (result.Peers.Count != 0 && result.Choice is { } known && prepared.Adapter is SqlMaterialSupplierCreateCommand
+                { IsKnownFirstSummaryRoot: true } && pending is not null && _summarySalePreviewOwner is { Cells.Count: 1 } labels &&
+                draft is not null && _estimate is { Locked: false } document && _scopedCellBurst is null && Current() &&
+                ScopedSummaryInlineAdmissionCurrent(edit) && ScopedQueueIntentCurrent(prepared, edit.Connection, edit.Nonce, edit.Owner.ProtocolEpoch))
+            {
+                var source = SummaryGrid.ItemsSource; var filter = _summaryTransportFilterVersion;
+                var burst = new ScopedCellBurst(document, edit.Owner, edit.Nonce, edit.Connection, null)
+                {
+                    CostTabOwner = () => SummaryDisplayCurrent && SummarySupplierSelectionDocument && !_inlineStagesOn &&
+                        window is { IsLoaded: true, IsActive: true } && ReferenceEquals(window, Window.GetWindow(this)) &&
+                        session == _scopedSession && filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
+                        ReferenceEquals(edit.Data, _costSummaryData) && ScopedSummaryInlineAdmissionCurrent(edit) &&
+                        ReferenceEquals(_scopedSummarySuppliers?.GetValueOrDefault(position), frozen) &&
+                        _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true &&
+                        _summaryFeedKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
+                };
+                _firstSupplierPeers.Add(burst, new(known, peers, result.Peers, labels));
+                if (EnqueueScopedBurstInput(burst, position, "supplier", known.Name, row.Name, prepared,
+                    () => WithSummaryDraft(labels.Cells[0], prepared, draft), CaptureScopedSummaryAckIdleRow(document, edit.Owner, [position])))
+                    pending = null;
+                return;
+            }
             var cellOutcome = pending;
             pending = null; // From handoff on, only the FIFO/readback may settle this display.
             await SubmitScopedCellAsync(prepared, [position], row.Name, "supplier", input,

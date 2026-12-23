@@ -17,14 +17,7 @@ public partial class ActsEditorView
         SqlServerActs.ActSheetData sheet, SqlServerActs.ActDetails? details, bool positional, bool roundRows,
         out KsActSheetProjection.SectionRows positionsBySystem, CancellationToken token)
     {
-        var manual = details is not null && !string.IsNullOrEmpty(details.SectionAmountsJson)
-            ? KsActAllocation.Resolve(
-                sheet.Positions.Where(p => p.LineId is not null)
-                    .Select(p => new KsActAllocation.Line(p.SystemId, p.LineQty, p.LinePrice, p.LineWorkPrice)).ToList(),
-                sheet.Systems.Select(s => s.SystemId).ToHashSet(),
-                details.Smr, details.Transport, positional, details.SmrBySystem,
-                details.SectionAmountsJson, roundRows)
-            : null;
+        var manual = KsActSheetProjection.ManualSectionAmounts(sheet, details, positional, roundRows, token);
         return KsActSheetProjection.Sections(sheet, manual, positional, roundRows, out positionsBySystem, token);
     }
 

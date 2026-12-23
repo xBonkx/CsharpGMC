@@ -59,6 +59,55 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         Assert.Equal(after,KsQuantityPreview.PendingTotals(act,SqlWriteExecutor.Prepare(command.Intent,command)));
     }
 
+    [Theory]
+    [InlineData(7L,false,false)]
+    [InlineData(13L,true,true)]
+    [InlineData(7L,true,true)]
+    public void MultiplePrivateExtrasDeleteOnlyChosenIdentityAndRenumberSurvivor(long chosen,bool top,bool manualNumbers)
+    {
+        var o=Basis(top);
+        var added=o.Positions[0] with {Id=13,Order=2,Qty=1,Price=12};
+        var extraLine=new SqlActExtraCommand.Line(14,13,1,"",12,0);
+        var before=KsFinancialPolicy.Calculate(93m,3,5,7,20,top,manualTotalCents:12345);
+        var act=o.PayableAct! with { Lines=3,Materials=before.Materials,Total=before.Gross,Vat=before.Vat,Ks3Net=before.Ks3Net };
+        o=o with {Positions=[..o.Positions,added],Lines=[..o.Lines,extraLine],PayableAct=act,
+            ProvedPrivatePayableIds=new HashSet<long>{7,13}};
+        Assert.Null(o.ForPrivatePayable(11));
+        Assert.Null((o with {ProtectedDeletion=new(1,"peer")}).ForPrivatePayable(13));
+        Assert.Null((o with {ProvedPrivatePayableIds=null}).ForPrivatePayable(13));
+        var target=o.ForPrivatePayable(chosen)!;
+        var cmd=SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),target,chosen,Guid.NewGuid(),Guid.NewGuid());
+        var left=chosen==7 ? 13 : 7;
+        var line=o.Lines.Single(l=>l.PositionId==chosen);
+        Assert.Equal(KsFinancialPolicy.Calculate(chosen==7 ? 62.99m : 81m,3,5,7,20,top,manualTotalCents:12345),cmd.PayableAfter);
+        Assert.False(cmd.SupportsStructuralHistory);
+        Assert.Equal(2,cmd.Intent.Changes.Count);
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,chosen,"extra_exists"));
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,line.Id,"extra_exists"));
+        var anchor=manualNumbers ? "КП-4" : "2";
+        SqlServerActs.ActSheetRow Row(long id,string num)
+        {
+            var p=o.Positions.Single(p=>p.Id==id); var l=o.Lines.Single(l=>l.PositionId==id);
+            return new(id,p.SystemId,num,p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,p.Extra,"",l.Id,(decimal)l.Qty,"",
+                (decimal)l.Price,0,0,0,false) {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),0)};
+        }
+        var sheet=new SqlServerActs.ActSheetData([new(5,"Раздел",false,0)],
+            [Row(11,anchor),Row(7,anchor+".1"),Row(13,anchor+".2")],new Dictionary<long,string>(),new Dictionary<long,string>(),
+            manualNumbers,top ? "dns" : "") {NativeOwner=(2,4)};
+        var projected=cmd.PrivatePayableSheetAfter(sheet);
+        Assert.Equal(new long[]{11,left},projected.Positions.Select(p=>p.PositionId));
+        Assert.Equal(anchor+".1",projected.Positions[1].NumText);
+        Assert.Equal(o.Lines.Single(l=>l.PositionId==left).Id,projected.Positions[1].LineId);
+        Assert.Equal(anchor+".2",sheet.Positions[2].NumText);
+        var section=Assert.Single(KsActSheetProjection.Sections(projected,null,false,false));
+        Assert.Equal(chosen==7 ? 62.98m : 81m,section.Amount); // section rounds displayed rows; act uses native exact total
+        Assert.True(cmd.MatchesPayableAfter(act with {Lines=2,Materials=cmd.PayableAfter!.Materials,
+            Vat=cmd.PayableAfter.Vat,Ks3Net=cmd.PayableAfter.Ks3Net}));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {NativeOwner=(2,99)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
+            Positions=[sheet.Positions[0],sheet.Positions[1],sheet.Positions[2] with {NativeLineBits=(0,0,0)}]}));
+    }
+
     [Fact]
     public void MissingPeerMoneyTagOrPrivateGraphNeverGrantsCapability()
     {

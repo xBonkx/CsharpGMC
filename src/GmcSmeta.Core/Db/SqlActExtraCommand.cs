@@ -51,6 +51,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     {
         internal SqlStageTargetCommand.TagWitness? PayableTag {get;init;}
         internal SqlServerActs.ActInfo? PayableAct {get;init;}
+        internal IReadOnlySet<long>? ProvedPrivatePayableIds {get;init;}
+        internal Original? ForPrivatePayable(long id) =>
+            LinkedDeletionTarget==id ? this :
+            PayableAct is not null && ProtectedDeletion is {Count:0} && ProvedPrivatePayableIds?.Contains(id)==true
+                ? this with { LinkedDeletionTarget=id } : null;
         internal bool HasLinkedExtras {get;init;}
         internal bool AllowDeletionFinancialMetadata {get;init;}
         internal bool AllowDeletionChildStage {get;init;}
@@ -70,6 +75,20 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal bool MatchesPayableAfter(SqlServerActs.ActInfo? current) =>
         original.PayableAct is { } before && PayableAfter is { } a && current==
             (before with {Lines=before.Lines-1,Materials=a.Materials,Vat=a.Vat,Ks3Net=a.Ks3Net,Total=a.Gross});
+    internal SqlServerActs.ActSheetData PrivatePayableSheetAfter(SqlServerActs.ActSheetData sheet)
+    {
+        if(PayableAfter is null || sheet.NativeOwner!=(original.Header.Identity.ContractId,original.Header.ActId))
+            throw new SqlWriteDependencyException("Изменился владелец листа КС-2.");
+        SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,original);
+        var rows=sheet.Positions.Where(p=>p.PositionId!=positionId).ToArray();
+        if(!rows.Any(p=>p.OutOfKp && p.LineId.HasValue)) return sheet with {Positions=rows};
+        if(sheet.Systems.Any(s=>s.IsSub) || rows.Any(p=>p.OutOfKp && p.LineId.HasValue && p.SystemId!=original.SystemId))
+            throw new SqlWriteDependencyException("Для перенумерации нужен один плоский раздел доппозиций.");
+        var numbered=KsActSheetProjection.NumberRows(sheet.Systems.Select(s=>(s.SystemId,s.Label,s.ParentId)).ToArray(),
+            rows,sheet.NumManual);
+        return sheet with { Positions=numbered.Rows,RefNumbers=numbered.RefNumbers,RefDisplay=numbered.RefDisplay };
+    }
+
     internal bool IsMoveInverse { get; }
     private readonly Action action;
     private readonly long positionId;
@@ -729,7 +748,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
     }
 
-    private const int MaxDeletionExtras=256;
+    internal const int MaxDeletionExtras=256;
     internal static DeletionCascade ReadDeletionCascade(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IReadOnlyList<long>? confirmedIds=null,CancellationToken token=default)
     {
@@ -889,8 +908,15 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         bool captureFormulaEffects=false,string deletionInputFormula="",long? protectedEditTarget=null,
         long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null,
         bool allowDeletionFinancialMetadata=false,bool allowDeletionChildStage=false,bool captureSpecialEmptyHeader=false,
-        bool capturePayableTag=false)
+        bool capturePayableTag=false,IReadOnlyList<long>? privatePayableIds=null)
     {
+        // A displayed Snapshot can prove the absence of links for a bounded set once.
+        // Each eventual write still re-reads only its selected target before DML and after the journal.
+        if(privatePayableIds is not null && (!capturePayableTag || tx.IsolationLevel!=IsolationLevel.Snapshot ||
+            privatePayableIds.Count is <2 or >MaxDeletionExtras || !linkedDeletionTarget.HasValue ||
+            !privatePayableIds.Contains(linkedDeletionTarget.Value) || privatePayableIds.Any(id=>id<=0) ||
+            privatePayableIds.Distinct().Count()!=privatePayableIds.Count))
+            throw new SqlWriteDependencyException("Недостоверный состав личных доппозиций КС-2.");
         if(capturePayableTag && (!captureSpecialEmptyHeader || !allowDeletionFinancialMetadata))
             throw new SqlWriteDependencyException("Нет полного исходного ручного итога.");
         if(captureSpecialEmptyHeader && (!linkedDeletionTarget.HasValue || protectedEditTarget.HasValue ||
@@ -1009,8 +1035,17 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         if(protectedTarget.HasValue)
         {
-            cmd.CommandText+=ProtectedDeletionQueries("@retainedPosition");
-            cmd.Parameters.Add("@retainedPosition",SqlDbType.BigInt).Value=protectedTarget.Value;
+            if(privatePayableIds is null)
+            {
+                cmd.CommandText+=ProtectedDeletionQueries("@retainedPosition");
+                cmd.Parameters.Add("@retainedPosition",SqlDbType.BigInt).Value=protectedTarget.Value;
+            }
+            else
+            {
+                var keys=privatePayableIds.Select((id,i)=>cmd.Parameters.Add("@payable"+i,SqlDbType.BigInt)).ToArray();
+                for(var i=0;i<keys.Length;i++) keys[i].Value=privatePayableIds[i];
+                cmd.CommandText+=ProtectedDeletionQueries(string.Join(",",keys.Select(p=>p.ParameterName)));
+            }
         }
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
@@ -1051,7 +1086,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 throw new InvalidDataException("Глобальное отсутствие удалённой строки или состав оставшихся ссылок не подтверждены.");
         }
         var protectedDeletion=protectedTarget.HasValue?ReadProtectedDeletion(r,
-            new Dictionary<long,long>{{protectedTarget.Value,systemId}},h.Identity.ObjectId,token):null;
+            privatePayableIds?.ToDictionary(id=>id,_=>systemId) ?? new Dictionary<long,long>{{protectedTarget.Value,systemId}},
+            h.Identity.ObjectId,token):null;
+        if(privatePayableIds is not null && (protectedDeletion is not {Count:0} ||
+            !privatePayableIds.ToHashSet().SetEquals(positions.Where(p=>p.Extra && p.Root && !p.Shared &&
+                !p.Unsafe && !p.RetainOnDelete && p.CanonicalNew).Select(p=>p.Id).Intersect(lines.Select(l=>l.PositionId)))))
+            throw new SqlWriteDependencyException("Не подтверждён состав личных доппозиций без защищённых ссылок.");
         if(protectedDeletion is not null)
         {
             var target=positions.SingleOrDefault(p=>p.Id==protectedTarget.Value);
@@ -1105,7 +1145,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula,protectedEditTarget,positiveQuantityTarget)
             {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId)),
                 SpecialRequisites=specialRequisites,AllowDeletionFinancialMetadata=allowDeletionFinancialMetadata,
-                AllowDeletionChildStage=allowDeletionChildStage,PayableTag=payableTag};
+                AllowDeletionChildStage=allowDeletionChildStage,PayableTag=payableTag,ProvedPrivatePayableIds=privatePayableIds?.ToHashSet()};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,

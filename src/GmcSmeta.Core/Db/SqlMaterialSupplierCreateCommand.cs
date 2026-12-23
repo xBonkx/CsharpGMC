@@ -753,11 +753,49 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             string.Equals(pair.Second.SupplierName, pair.Third?.Name, StringComparison.Ordinal));
     }
 
-    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
-        SqlConnection conn, SqlTransaction tx, long contract, CancellationToken token)
+    // Two explicit, unrelated empty KP roots may share the FIFO, never an intent or Undo.
+    // Reassignment/by-name/group/inverse commands retain their existing single-owner route.
+    internal bool IsKnownFirstSummaryRoot => summaryLeaves && previous is null && !delete &&
+        selected is { Id: > 0 } supplier && summaryFirstName == supplier.Name && requestedName is null &&
+        summaryCatalogId is null && materialGroup is null && rows.Length == 0 && createTargets.Length == 0 &&
+        original.ParentId is null && original.OrdinaryRootForm is ("" or "kp") &&
+        Intent.Changes is [{ Target.Field: "material_supplier_creation" }];
+
+    internal bool IndependentFirstSummaryRoot(SqlMaterialSupplierCreateCommand next) =>
+        IsKnownFirstSummaryRoot && next.IsKnownFirstSummaryRoot && selected == next.selected &&
+        FixtureNonce == next.FixtureNonce && original.ContractId == next.original.ContractId &&
+        original.ObjectId == next.original.ObjectId && original.OrdinaryRootForm == next.original.OrdinaryRootForm &&
+        Intent.ProtocolEpoch == next.Intent.ProtocolEpoch && Intent.ClientSessionId == next.Intent.ClientSessionId &&
+        Intent.OperationId != next.Intent.OperationId && original.PositionId != next.original.PositionId;
+
+    internal static IReadOnlySet<Guid> VerifyKnownFirstSummaryReceipts(SqlConnection conn, SqlTransaction tx,
+        long contract, string nonce, Guid epoch, Guid session,
+        (SqlMaterialSupplierCreateCommand Command, SqlWriteReceipt Receipt)[] writes, CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (contract != original.ContractId) return null;
+        var verified = new HashSet<Guid>();
+        if (writes.Length is < 1 or > 2 || writes.Length == 2 && !writes[0].Command.IndependentFirstSummaryRoot(writes[1].Command))
+            return verified;
+        foreach (var (command, receipt) in writes)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!command.IsKnownFirstSummaryRoot || command.FixtureNonce != nonce || command.original.ContractId != contract ||
+                command.Intent.ProtocolEpoch != epoch || command.Intent.ClientSessionId != session ||
+                receipt.ClientSessionId != session || receipt.OperationId != command.Intent.OperationId ||
+                receipt.RequestFingerprint != command.Intent.RequestFingerprint ||
+                receipt.Changes is not [var delta] ||
+                command.ReadReceiptValues(conn, tx, contract, token, receipt.GeneratedIdentity) is not { } native ||
+                !native.TryGetValue(delta.Target, out var value) || !value.Equals(delta.After)) return new HashSet<Guid>();
+            verified.Add(receipt.OperationId);
+        }
+        return verified;
+    }
+
+    internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(
+        SqlConnection conn, SqlTransaction tx, long contract, CancellationToken token, byte[]? expectedFirstProof = null)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        if (contract != original.ContractId || expectedFirstProof is not null && !IsKnownFirstSummaryRoot) return null;
         if (IsSummaryMixed)
         {
             var mixed = ReadBatchProof(conn, tx, new(Intent), token);
@@ -771,7 +809,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             return ReadNativeBatch(conn, tx, delete ? null : proofs, token, proofs[0].Supplier)
                 ? Intent.Changes.ToDictionary(c => c.Target, c => c.Desired) : null;
         }
-        var proof = ReadProtectedProof(conn, tx, new(Intent), token);
+        var request = new SqlWriteGeneratedIds.RequestIdentity(Intent);
+        var payload = ReadProofPayload(conn, tx, request, token, ProofBytes);
+        if (expectedFirstProof is not null && !expectedFirstProof.AsSpan().SequenceEqual(payload)) return null;
+        var proof = DecodeProof(payload, request);
         if (reassignment is { } row)
         {
             RequireSummaryLeaf(conn, tx, token);

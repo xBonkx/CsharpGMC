@@ -14,11 +14,11 @@ public partial class EstimateView
         _scopedCellBurst is null && !_cellMoneyPreviewActive && _clearScopedDiscountDisplay is null &&
         !HasActiveEstimateEdit() && !HasNestedCacheActivity;
 
-    private async Task<bool> TryRunFixedPriceDiscountHistoryAsync(bool undo,
+    private async Task<bool> TryRunSmrPriceDiscountHistoryAsync(bool undo,
         (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
     {
-        if (previous.Command.Adapter is not SqlFinancialGraphCommand {IsFixedSmrPriceDiscount:true} discount ||
-            _estimate is not {SmrMode:"sum"} document || !CanShowScopedPriceDiscount || !ScopedPriceDiscountReady(document) ||
+        if (previous.Command.Adapter is not SqlFinancialGraphCommand {PriceDiscountSmrMode:not null} discount ||
+            _estimate is not {} document || document.SmrMode!=discount.PriceDiscountSmrMode || !CanShowScopedPriceDiscount || !ScopedPriceDiscountReady(document) ||
             _scopedEstimateFinancial is not { } basis || _scopedCursor is not { } cursor ||
             Window.GetWindow(this) is not MainWindow shell || !shell.IsCurrentEstimatePage(_contractId,_objectId,this)) return false;
         var session=_scopedSession; var visit=_scopedEstimateVisit; var connection=_sqlConnectionString;
@@ -49,13 +49,13 @@ public partial class EstimateView
         {
             var section = projection!.Money.Rows[row.SortKey];
             return section.IsSystem && section.SystemId == row.Source.SystemId ? section.Amount : null;
-        }, projection?.Prices);
+        }, projection?.Prices, projection?.WorkPrices);
 
     // One lifecycle for confirmed-base financial projections. Structural commands
     // supply only a changed existing section; draft rows never acquire real IDs.
     private (Action Begin, Action<PendingCellOutcome> Complete) ScopedDocumentMoneyDisplay(EstimateDocument source,
         EstimateDocument? money, Func<bool> owner, Func<EditableEstimateRow, decimal?> sectionAmount,
-        IReadOnlyDictionary<int, decimal>? prices = null)
+        IReadOnlyDictionary<int, decimal>? prices = null, IReadOnlyDictionary<int, decimal>? workPrices = null)
     {
         var tokens = new Dictionary<DataGridRow, (EditableEstimateRow Row, Action<PendingCellOutcome> Settle)>();
         var confirmed = false;
@@ -76,13 +76,22 @@ public partial class EstimateView
                 tokens.Add(container, (row, outcome => { if (outcome != PendingCellOutcome.Confirmed) row.SetEditAmountPreview(false); }));
                 row.SetEditAmountPreview(false, amount);
             }
-            else if (prices is not null && prices.TryGetValue(row.Id, out var price))
+            else if (prices is not null)
             {
-                var token = row.BeginPricePreview(price == 0m ? "—" : EstimateVisualPolicy.Money(price), price);
-                // A notification can synchronously hide the tab or recycle this row.
-                if (!active || !owner() || !ReferenceEquals(row, container.Item) || !tokens.TryAdd(container, (row, token)))
-                { NotifyPendingCellOutcome(token, PendingCellOutcome.Rejected); return; }
-                if (confirmed) NotifyPendingCellOutcome(token, PendingCellOutcome.Confirmed);
+                bool Current() => active && owner() && ReferenceEquals(row, container.Item);
+                static string Display(decimal amount) => amount == 0m ? "—" : EstimateVisualPolicy.Money(amount);
+                var sale = prices.TryGetValue(row.Id, out var price) ? row.BeginPricePreview(Display(price), price) : null;
+                // Either notification may synchronously detach the page or recycle the container.
+                var work = Current() && workPrices is not null && workPrices.TryGetValue(row.Id, out var value) ?
+                    row.BeginNumericPreview("work_price", Display(value), value) : null;
+                if (sale is null && work is null) return;
+                void Settle(PendingCellOutcome outcome)
+                {
+                    NotifyPendingCellOutcome(sale, outcome);
+                    NotifyPendingCellOutcome(work, outcome);
+                }
+                if (!Current() || !tokens.TryAdd(container, (row, Settle))) { Settle(PendingCellOutcome.Rejected); return; }
+                if (confirmed) Settle(PendingCellOutcome.Confirmed);
             }
         }
         void Loading(object? sender, DataGridRowEventArgs e) => Paint(e.Row);

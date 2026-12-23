@@ -9,7 +9,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
     private const int Contract=42,SystemId=7,Position=19;
     private static readonly SqlSectionIdentity Owner=new(Contract,8,Guid.NewGuid(),"kp","kp",null,null,null,"",null,null,null,false,true);
 
-    private static (SqlFinancialGraphOriginal Native,EstimateDocument Source) Basis(bool vatTop=true,double sale=123.45d,
+    internal static (SqlFinancialGraphOriginal Native,EstimateDocument Source) Basis(bool vatTop=true,double sale=123.45d,
         string mode="sum",string name="Труба",double smr=34.57d)
     {
         var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
@@ -48,7 +48,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
     {
         var (native,source)=Basis(vatTop:vatTop,name:name);
         var cmd=Discount(native);
-        Assert.True(cmd.IsFixedSmrPriceDiscount);
+        Assert.Equal("sum",cmd.PriceDiscountSmrMode);
         var displayed=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(cmd.PreviewEstimatePriceDiscount(source));
         Assert.Equal(111m,displayed.Prices[Position]);Assert.Equal(333m,displayed.Money.Rows[0].Amount);
         Assert.Equal(333m,displayed.Money.PositionsInOrder[0].Amount);
@@ -64,7 +64,7 @@ public sealed class FixedSmrPriceDiscountPreviewTests
         Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
         Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         var undo=cmd.CreateInverse(Session,ack,Guid.NewGuid());
-        Assert.True(undo.IsFixedSmrPriceDiscount);
+        Assert.Equal("sum",undo.PriceDiscountSmrMode);
         var restored=Assert.IsType<SqlFinancialGraphCommand.DiscountPriceDisplay>(undo.PreviewEstimatePriceDiscount(displayed.Money));
         Assert.Equal(source.Totals,restored.Money.Totals);Assert.Equal(source.Statistics,restored.Money.Statistics);
         Assert.Equal(123.45m,restored.Prices[Position]);
@@ -127,15 +127,15 @@ public sealed class FixedSmrPriceDiscountPreviewTests
     public void OtherSmrModesCannotReceiveFixedArticleProvenance(string mode)
     {
         var (native,_)=Basis(mode:mode);
-        Assert.False(Discount(native).IsFixedSmrPriceDiscount);
+        Assert.NotEqual("sum",Discount(native).PriceDiscountSmrMode);
     }
 
     [Fact]
     public void WpfDispatchRechecksOwnerAndDisplaysOnlyAfterAdmissionInBothDirections()
     {
         var submit=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
-        Assert.Contains("if (await TryRunFixedPriceDiscountHistoryAsync(undo,previous)) return;",submit);
-        Assert.Contains("paint && (!result.Smr || command.IsFixedSmrPriceDiscount)",submit);
+        Assert.Contains("if (await TryRunSmrPriceDiscountHistoryAsync(undo,previous)) return;",submit);
+        Assert.Contains("paint && (!result.Smr || command.PriceDiscountSmrMode==estimate.SmrMode)",submit);
         var history=AppResourceSource.ReadSource("EstimateView.PriceDiscountPreview.cs");
         Assert.Contains("discount.CreateInverse(session,previous.Result,Guid.NewGuid())",history);
         Assert.Contains("discount.MatchesReadback(basis.Original) ? inverse.PreviewEstimatePriceDiscount(document) : null",history);

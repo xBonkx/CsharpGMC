@@ -108,11 +108,37 @@ public partial class EstimateView
         return prepared;
     }
 
+    // The #956 native/display route already checked the complete journal window,
+    // the terminal row, structural identity and the displayed totals in this Snapshot.
+    private static ScopedFinancialBasis? TryReadOwnLiteralFinancial(SqlConnection connection, SqlTransaction transaction,
+        string nonce, int contract, SqlWriteFeedCursor cursor, CancellationToken token,
+        (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
+        ScopedFinancialBasis? displayed, SqlWriteFeedCursor? floor, SqlWriteFeedPage? page,
+        SqlSectionIdentity? owner, SqlPurchasePriceOriginal? native, CellReadback? sparse, EstimateDocument document)
+    {
+        if (floor is null || page is null || owner is null || native is null || displayed is null ||
+            !ReferenceEquals(displayed.Cursor, floor) || !ReferenceEquals(page.Cursor, cursor) ||
+            sparse is not { Structure: { } structure, Journal: null, Writes: [(SqlPurchasePriceKeyCommand number, var own)] } ||
+            !ReferenceEquals(structure.Cursor, floor) || structure.Identity.Owner != owner ||
+            pending is { } single && (!ReferenceEquals(single.Command.Adapter, number) || !ReferenceEquals(single.Receipt, own)) ||
+            displayed.Original is not { EstimateCells: true, SummaryLink: null, IndependentCompanyQuantities: null } original ||
+            original.FixtureNonce != nonce || number.FixtureNonce != nonce || original.Identity != owner ||
+            owner.ContractId != contract || document.ContractId != contract || document.Locked || document.MoneyFromStages ||
+            document.Form != owner.Form || document.SmrMode is not ("sum" or "pos" or "percent")) return null;
+        token.ThrowIfCancellationRequested();
+        var graph = SqlLinkedFinancialGraph.AfterOwnLiteral(original.Graph, owner, floor, page, native, own,
+            () => SqlLinkedFinancialGraph.LiteralTermsCurrent(connection, transaction, original.Graph, token));
+        return graph is not null ? new(cursor, original with { Graph = graph }) : null;
+    }
+
     private static ScopedFinancialBasis? ReadScopedFinancialBasisForMarkupPublication(SqlConnection connection,
         SqlTransaction transaction, string nonce, int contract, SqlWriteFeedCursor cursor,
         IReadOnlySet<string> enabledKinds, CancellationToken token,
-        (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending)
+        (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
+        Func<ScopedFinancialBasis?> tryOwnLiteral)
     {
+        if (!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            (pending is null || pending.Value.Command.Adapter is SqlPurchasePriceKeyCommand) && tryOwnLiteral() is { } own) return own;
         if (pending is { Command.Adapter: SqlFinancialGraphCommand { Original.SummaryLink: not null } family })
         {
             if (cursor.IsPartial || !enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;

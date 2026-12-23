@@ -37,15 +37,16 @@ public static class EstimateEditPreview
         return TryCreateCore(source, [], [qty, independentSale], null, token, owners, independentSale.PositionId);
     }
 
-    // A prepared discount changes unit prices and a single fixed header article together.
+    // A prepared discount changes sale units together with either work units or one fixed header article.
     // Validate the OLD header first; apply its exact SQL postimage only in the final calculation.
-    internal static EstimateDocument? TryFixedPriceDiscount(EstimateDocument source,IReadOnlyList<Edit> prices,decimal smr) =>
-        source.SmrMode=="sum" && smr>=0m && prices.All(e=>e.Field=="price") ?
-            TryCreateCore(source,[],prices,null,default,null,fixedSmr:smr) : null;
+    internal static EstimateDocument? TrySmrPriceDiscount(EstimateDocument source,IReadOnlyList<Edit> edits,decimal? fixedSmr) =>
+        (source.SmrMode=="sum" && fixedSmr is >=0m && edits.All(e=>e.Field=="price") ||
+         source.SmrMode=="pos" && fixedSmr is null && edits.All(e=>e.Field is "price" or "work_price")) ?
+            TryCreateCore(source,[],edits,null,default,null,fixedSmr:fixedSmr,smrDiscount:true) : null;
 
     private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,
         IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, IReadOnlyDictionary<int, int>? componentParents,
-        int? independentSale = null,decimal? fixedSmr = null)
+        int? independentSale = null,decimal? fixedSmr = null,bool smrDiscount = false)
     {
         token.ThrowIfCancellationRequested();
         if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
@@ -77,9 +78,9 @@ public static class EstimateEditPreview
         {
             // Validate confirmed money independently of all local drafts.
             var before = EstimateDeletePreview.Calculate(source, source.Rows, roundRows, token);
-            var statistics=fixedSmr.HasValue ? EstimateReader.Statistics(before.Totals) : before.Statistics;
+            var statistics=smrDiscount ? EstimateReader.Statistics(before.Totals) : before.Statistics;
             if (before.Totals != source.Totals || statistics != source.Statistics ||
-                fixedSmr.HasValue && !before.Rows.SequenceEqual(source.Rows)) return null;
+                smrDiscount && !before.Rows.SequenceEqual(source.Rows)) return null;
             foreach (var draft in drafts)
             {
                 token.ThrowIfCancellationRequested();
@@ -167,7 +168,7 @@ public static class EstimateEditPreview
             }
             if (fixedSmr is decimal next) source=source with {Totals=source.Totals with {Smr=next}};
             var result=EstimateDeletePreview.Calculate(source, projected, roundRows, token);
-            return fixedSmr.HasValue ? result with {Statistics=EstimateReader.Statistics(result.Totals)} : result;
+            return smrDiscount ? result with {Statistics=EstimateReader.Statistics(result.Totals)} : result;
         }
         catch (OverflowException) { return null; }
     }

@@ -200,6 +200,38 @@ public static class KsActSheetProjection
         }
     }
 
+    internal static KsActAllocation.SectionAmounts? ManualSectionAmounts(SqlServerActs.ActSheetData sheet,
+        SqlServerActs.ActDetails? details, bool positional, bool roundRows, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (details is null || string.IsNullOrEmpty(details.SectionAmountsJson)) return null;
+
+        // Explicit non-positional allocations come from JSON, including the empty
+        // map. Only positional SMR consumes the act's native line operands.
+        IReadOnlyList<KsActAllocation.Line> lines = Array.Empty<KsActAllocation.Line>();
+        if (positional)
+        {
+            var active = new List<KsActAllocation.Line>();
+            foreach (var row in sheet.Positions)
+            {
+                token.ThrowIfCancellationRequested();
+                if (row.LineId is not null)
+                    active.Add(new(row.SystemId, row.LineQty, row.LinePrice, row.LineWorkPrice));
+            }
+            lines = active;
+        }
+        var systems = new HashSet<long>();
+        foreach (var system in sheet.Systems)
+        {
+            token.ThrowIfCancellationRequested();
+            systems.Add(system.SystemId);
+        }
+        var result = KsActAllocation.Resolve(lines, systems, details.Smr, details.Transport,
+            positional, details.SmrBySystem, details.SectionAmountsJson, roundRows);
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
     /// <summary>Same section presentation for opening and quantity readback.
     /// Include manual allocations and negative material amounts, never alter SQL totals.</summary>
     public static IReadOnlyList<SectionDisplay> Sections(SqlServerActs.ActSheetData sheet,

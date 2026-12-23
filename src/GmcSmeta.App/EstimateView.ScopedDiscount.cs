@@ -103,7 +103,7 @@ public partial class EstimateView
         Guid? RateTransferReadbackOperation = null,
         ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null,
         ParentTotalsRead? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null,
-        SqlTotalsArticleOriginal? VerifiedHeaderSeries = null);
+        SqlTotalsArticleOriginal? VerifiedHeaderSeries = null, IReadOnlySet<Guid>? FirstSupplierBurstProof = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -113,6 +113,7 @@ public partial class EstimateView
         SqlWriteFeedCursor? attachFloor = null, CellReadback? sparse = null,
         Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null)
     {
+        var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
         var pendingReadback = _scopedConfirmedReadback;
         var pending = pendingReadback?.Command;
         var areaUndo = CaptureScopedAreaHistoryProbe(undo: true);
@@ -127,6 +128,9 @@ public partial class EstimateView
         var planningReceipts = _scopedCellReadbacks.Values.Where(w =>
             w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
         var componentReadbacks = MaterialsComponentReadbackIds(_scopedCellReadbacks.Values);
+        var firstSupplierReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlMaterialSupplierCreateCommand)
+            .Select(w => ((SqlMaterialSupplierCreateCommand)w.Adapter, w.Receipt)).ToArray();
+        var supplierSession = _scopedSession;
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
             // Even a confirmed no-op cell has native evidence to reconcile.
@@ -449,9 +453,13 @@ public partial class EstimateView
                 PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
-                Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
+                Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
+                    () => TryReadOwnLiteralFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
+                        requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document)),
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
+                FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(
+                    conn, tx, _contractId, nonce, cursor.ProtocolEpoch, supplierSession, firstSupplierReceipts, ct),
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
                 ParentExpenseReadback: expenseReadback, VerifiedHeaderSeries: verifiedHeader,
@@ -771,7 +779,7 @@ public partial class EstimateView
                 await RunMaterialGroupNoteHistoryAsync(undo, previous, materialNote);
                 return;
             }
-            if (await TryRunFixedPriceDiscountHistoryAsync(undo,previous)) return;
+            if (await TryRunSmrPriceDiscountHistoryAsync(undo,previous)) return;
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             if (await TryRunScopedPositionToSectionHistoryAsync(undo,previous)) return;
             if (await TryRunScopedSystemCopyHistoryAsync(undo, previous)) return;
@@ -1086,13 +1094,13 @@ public partial class EstimateView
                 ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(basis, _scopedEstimateFinancial) &&
                 ReferenceEquals(estimate, _estimate) && connectionString == _sqlConnectionString &&
                 !_serverConflict && _publishedEstimateRevision == _serverRevision;
-            var paint = CanShowScopedPriceDiscount && (!result.Smr || estimate.SmrMode=="sum");
+            var paint = CanShowScopedPriceDiscount && (!result.Smr || estimate.SmrMode is "sum" or "pos");
             var (prepared, projection) = await Task.Run(() =>
             {
                 var command = SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis.Original,
                     result.Percent, result.Smr, result.WholeRubles, Guid.NewGuid(), session);
                 return (SqlWriteExecutor.Prepare(command.Intent, command),
-                    paint && (!result.Smr || command.IsFixedSmrPriceDiscount) ? command.PreviewEstimatePriceDiscount(estimate) : null);
+                    paint && (!result.Smr || command.PriceDiscountSmrMode==estimate.SmrMode) ? command.PreviewEstimatePriceDiscount(estimate) : null);
             });
             if (!Current() || !ScopedPriceDiscountReady(estimate))
                 throw new SqlWriteDependencyException("Смета изменилась во время подготовки скидки. Обновите смету.");
@@ -1351,6 +1359,7 @@ public partial class EstimateView
                         ReferenceEquals(w.Adapter,cell.Adapter) && ReferenceEquals(w.Receipt,cell.Receipt))) &&
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
+                    : cell.Adapter is SqlMaterialSupplierCreateCommand ? loaded.FirstSupplierBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
                     ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||

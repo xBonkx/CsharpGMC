@@ -162,7 +162,9 @@ public sealed class ScopedSummarySupplierTests
     {
         var route = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
         Assert.Contains("frozen.IsProcurementAbsent && proposedName.Length == 0", route);
-        Assert.Contains("ReadMaterialSupplierAbsence(conn, tx, edit.Contract, [position]", route);
+        Assert.Contains("ReadMaterialSupplierAbsence(conn, tx, edit.Contract,", route);
+        Assert.Contains("[position, .. peers.Keys], token, projectFirstAssignment: true)", route);
+        Assert.Contains("peer.SelectedOriginal.MatchesAbsence(candidate, edit.Cursor.ProtocolEpoch, edit.Contract, peer.Id)", route);
         Assert.Contains("frozen.MatchesAbsence(", route);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateSummary(", route);
         var reader = Source("GmcSmeta.Core/Db/SqlServerCostSummary.Read.cs");
@@ -223,6 +225,79 @@ public sealed class ScopedSummarySupplierTests
         var inverse = summary.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
         Assert.Null(Assert.Single(inverse.Intent.Changes).Desired.Value);
         Assert.Equal(proof, inverse.DecodeProof(payload, new(summary.Intent)));
+    }
+
+    [Fact]
+    public void TwoIndependentFirstSupplierReceiptsRetainSeparateExactOwnersAndUndo()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var a = Guid.NewGuid(); var b = Guid.NewGuid();
+        var row = new SqlMaterialSupplierAbsence(1, 21, epoch, 3, 4, null, "А", "шт.", false, null, null)
+            { OrdinaryRootForm = "kp" };
+        var other = row with { PositionId = 22, Name = "Б" };
+        var supplier = new SqlSupplierChoice(88, "Завод", epoch);
+        SqlMaterialSupplierCreateCommand Make(SqlMaterialSupplierAbsence r, Guid op, SqlSupplierChoice? c, long? catalog = null,
+            Guid? owner = null, string scope = nonce) => SqlMaterialSupplierCreateCommand.CreateSummary(scope, r, catalog,
+                c, c?.Name ?? "Завод", op, owner ?? session);
+        var first = Make(row, a, supplier);
+        var second = Make(other, b, supplier);
+        Assert.True(first.IndependentFirstSummaryRoot(second));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(row, b, supplier)));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other, a, supplier)));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other, b, null)));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other, b, supplier, 19)));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other, b, new(89, supplier.Name, epoch))));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other, b, new(88, "Другой", epoch))));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other with { ContractId = 2 }, b, supplier)));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other with { ObjectId = 5 }, b, supplier)));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other, b, supplier, owner: Guid.NewGuid())));
+        Assert.False(first.IndependentFirstSummaryRoot(Make(other, b, supplier, scope: "feedface0123456789abcdef01234567")));
+        Assert.False(first.IndependentFirstSummaryRoot(SqlMaterialSupplierCreateCommand.Create(nonce, other, supplier, b, session)));
+        var target = Assert.Single(second.Intent.Changes);
+        var receipt = new SqlWriteReceipt(second.Intent, [new(target.Target, target.Expected, target.Desired)]);
+        Assert.Throws<InvalidOperationException>(() => first.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid()));
+        var undo = second.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.False(first.IndependentFirstSummaryRoot(undo));
+        var inverse = Assert.Single(undo.Intent.Changes);
+        Assert.Equal(22L, inverse.Target.Id);
+        Assert.Null(inverse.Desired.Value);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task KnownFirstSuppliersAcceptSecondBeforeAckAndNeverReplayUnknown(bool applied)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid(); var session = Guid.NewGuid();
+        var known = new SqlSupplierChoice(88, "Завод", epoch);
+        var original = new SqlMaterialSupplierAbsence(1, 21, epoch, 3, 4, null, "А", "шт.", false, null, null)
+            { OrdinaryRootForm = "kp" };
+        SqlWritePreparedCommand Prepare(long id)
+        {
+            var c = SqlMaterialSupplierCreateCommand.CreateSummary(nonce, original with { PositionId = id },
+                null, known, known.Name, Guid.NewGuid(), session);
+            return SqlWriteExecutor.Prepare(c.Intent, c);
+        }
+        var a = Prepare(21); var b = Prepare(22); var dispatched = new List<Guid>();
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, c =>
+        {
+            dispatched.Add(c.Intent.OperationId);
+            var change = c.Intent.Changes.Single();
+            return Task.FromResult(applied ? new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+                new SqlWriteReceipt(c.Intent, [new(change.Target, change.Expected, change.Desired)])) :
+                new SqlWriteExecutionResult(SqlWriteExecutionState.Unconfirmed));
+        }));
+        var gate = new OrderedWriteGate(); using var blocked = gate.Reserve();
+        var first = queue.EnqueueScoped(a, gate.Reserve());
+        var second = queue.EnqueueScoped(b, gate.Reserve());
+        Assert.False(first.IsCompleted); Assert.False(second.IsCompleted);
+        blocked.Dispose();
+        var receipts = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Same(a.Intent, receipts[0].ScopedIntent); Assert.Same(b.Intent, receipts[1].ScopedIntent);
+        Assert.Equal(applied, receipts[0].Saved); Assert.Equal(applied, receipts[1].Saved);
+        Assert.Equal(!applied, receipts[0].UnknownCommit); Assert.False(receipts[1].UnknownCommit);
+        Assert.Equal(applied ? new[] { a.Intent.OperationId, b.Intent.OperationId } : new[] { a.Intent.OperationId }, dispatched);
     }
 
     private static string Source(string file)
