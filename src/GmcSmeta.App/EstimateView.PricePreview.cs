@@ -61,6 +61,11 @@ public partial class EstimateView
         _temporarySort == EstimateViewProjection.DocumentOrder && !_flatTemporaryView &&
         !_noPriceTemporaryView && string.IsNullOrWhiteSpace(EstimateSearch.Text);
 
+    private SaleCalculation? BeginSaleCalculation(EstimateDocument basis, long id) =>
+        id is > 0 and <= int.MaxValue && _rowViewIndex is { } index && ReferenceEquals(index.Rows, _rows) &&
+        index.MountedPosition((int)id)?.Source is { } row && index.FindSection(row.SystemId)?.Source is { } section
+            ? new(basis, row, section) : null;
+
     // Reuse the accepted cost token; a sale additionally needs its exact line, section and contract. No SQL or writer.
     private void ShareCostPriceWithEstimate(AcceptedCellTab tab)
     {
@@ -81,7 +86,7 @@ public partial class EstimateView
         if (change?.Desired.Value is not double desired || change.Target.Id != item.Id || change.Target.Field != item.Field ||
             desired is not (>= 0 and <= (double)NumberText.MaxNumber) || !basis.Value.Equals(change.Expected) ||
             change.Expected.Value is not (null or (double and >= 0 and <= (double)NumberText.MaxNumber)) ||
-            (sale ? tab.Mode != "materials" || !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing ||
+            (sale ? !SharedSaleLayout || !PreparedGroupMoneyReady || _estimateProjectionPublishing ||
                 target.PreviewPriceText != target.DisplayPriceText || target.PriceText != EstimateVisualPolicy.Money(target.Source.Price) ||
                 target.QtyText != EstimateVisualPolicy.Quantity(target.Source.Qty) :
                 target.PreviewPurchaseText != target.PurchaseText || target.PurchaseText != EstimateVisualPolicy.Money(target.Source.PurchasePrice)) ||
@@ -92,6 +97,7 @@ public partial class EstimateView
         Func<bool> sourceCurrent;
         SqlWriteFeedCursor? sourceCursor;
         Task<SharedSaleFrame?>? calculation = null;
+        decimal? summaryAmount = null;
         EditableEstimateRow? section = null;
         if (tab.Row is MaterialsRow m && tab.Mode == "materials" && _materialsSalePreviews.TryGetValue((m, scalar), out var material) &&
             CurrentMaterialMoneyPair(material, m, item, out var before, out var after) && (sale ? after.Price : after.Plan) == value &&
@@ -106,16 +112,22 @@ public partial class EstimateView
                 ReferenceEquals(material, _materialsSalePreviews.GetValueOrDefault((m, scalar)));
         }
         else if (tab.Row is SummaryRow s && tab.Mode == "summary" && s.MemberIds is [var id] && id == item.Id &&
-            s.DisplayedPurchase is {} shown && _summaryMoneyDrafts.TryGetValue(item.Command.Intent.OperationId, out var draft) &&
+            s.DisplayedPrice(sale) is {} shown && _summaryMoneyDrafts.TryGetValue(item.Command.Intent.OperationId, out var draft) &&
             draft.Complete && ReferenceEquals(draft.RootWriter, item.Command) && ReferenceEquals(draft.PriceOwner, s) && ReferenceEquals(draft.Inputs, item.Command.Intent.Changes) &&
             draft.Rows.GetValueOrDefault(id) is { ProcurementIdentityKnown: true, NativeProcurementId: null,
-                Fact: false, Kids: false, Work: false, FactPrice: null } summary && summary.Plan == value && summary.UCost == value)
+                Fact: false, Kids: false, Work: false, FactPrice: null } summary &&
+            (sale ? summary.UPrice == value && summary.Qty == target.Source.Qty && summary.SystemId == target.Source.SystemId :
+                summary.Plan == value && summary.UCost == value))
         {
+            if (sale && ((calculation = draft.EstimateSale) is null ||
+                (section = index.FindSection(target.Source.SystemId)) is null)) return;
+            if (sale) summaryAmount = summary.MSell;
             token = shown;
             sourceCursor = _scopedSummaryCursor;
             var data = _costSummaryData;
             sourceCurrent = () => ReferenceEquals(sourceCursor, _scopedSummaryCursor) && SameFloor(_summaryFeedObserved) &&
-                ReferenceEquals(data, _costSummaryData) && ReferenceEquals(token, s.DisplayedPurchase) &&
+                ReferenceEquals(data, _costSummaryData) && (!sale || ReferenceEquals(calculation, draft.EstimateSale)) &&
+                ReferenceEquals(token, s.DisplayedPrice(sale)) &&
                 ReferenceEquals(draft, _summaryMoneyDrafts.GetValueOrDefault(item.Command.Intent.OperationId));
         }
         else return;
@@ -146,7 +158,8 @@ public partial class EstimateView
         void Paint(SharedSaleFrame? frame)
         {
             if (sale && (frame is null || !ReferenceEquals(frame.Basis, burst.Document) || frame.Before != target.Source ||
-                frame.After.Price != value || section?.Source != frame.SectionBefore)) return;
+                frame.After.Price != value || summaryAmount.HasValue && frame.After.Amount != summaryAmount ||
+                section?.Source != frame.SectionBefore)) return;
             var release = target.ShareCostPrice(token, Current, frame?.After);
             if (!Current()) { release(); return; }
             if (frame is not null && section is not null)

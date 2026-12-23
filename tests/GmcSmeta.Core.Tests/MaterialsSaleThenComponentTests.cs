@@ -256,7 +256,7 @@ public sealed class MaterialsSaleThenComponentTests
     }
 
     [Fact]
-    public void SecondPaintKeepsTheWholeFirstSaleAndAddsOnlyTheIndependentChildCost()
+    public async Task SecondPaintKeepsTheWholeFirstSaleAndAddsOnlyTheIndependentChildCost()
     {
         var sale = Prepare(1,null,SqlPositionNumericField.SalePrice,5.25,"7.35");
         var qty = Prepare(3,2,SqlPositionNumericField.Quantity,2,"3.5");
@@ -279,6 +279,35 @@ public sealed class MaterialsSaleThenComponentTests
         var first = SqlServerCostSummary.PreviewMaterialsContract(e,m,[sale.Intent.Changes],default,
             share: image => frame = SharedSaleFrame.Capture(e, image, e.Rows[1], e.Rows[0]));
         Assert.NotNull(frame);
+        var original = positions[0];
+        var rec = new CostSummaryRow(1,14,original.Name,original.Unit,5,"",10,26.25m,0,0,false,false,true,true,
+            2,5.25m,null,null,false,2,false,false) { ProcurementIdentityKnown = true };
+        var summary = new CostSummaryData([], [rec], [], [], e.Totals.Smr) { DocumentTotals=e.Totals };
+        var prepared = SqlServerCostSummary.PreparedMoneyRows(summary,[1],sale.Intent.Changes);
+        Assert.True(SqlServerCostSummary.CompleteSummaryMoneyScope(sale.Intent.Changes,prepared,out var fixedDocument));
+        Assert.False(fixedDocument);
+        var shared = new SaleCalculation(e,e.Rows[1],e.Rows[0]);
+        var waiting = shared.Result;
+        var summaryTotal = SqlServerCostSummary.PreviewContract(e,summary,[sale.Intent.Changes],default,sale,share:shared.Capture);
+        Assert.False(waiting.IsCompleted);
+        shared.Complete(true);
+        shared.Complete(false);
+        Assert.True(waiting.IsCompletedSuccessfully);
+        var fromSummary = await waiting;
+        Assert.NotNull(fromSummary);
+        Assert.Same(e,fromSummary.Basis);
+        Assert.Equal(frame.After,fromSummary.After);
+        Assert.Equal(frame.SectionAfter,fromSummary.SectionAfter);
+        Assert.Equal(frame.Header.Totals,fromSummary.Header.Totals);
+        Assert.Equal(first,summaryTotal);
+        Assert.Equal(prepared[1].MSell,frame.After.Amount);
+        var stale = new SaleCalculation(e,e.Rows[1],e.Rows[0]);
+        stale.Complete(false);
+        SqlServerCostSummary.PreviewContract(e,summary,[sale.Intent.Changes],default,sale,share:stale.Capture);
+        stale.Complete(true);
+        Assert.Null(await stale.Result);
+        Assert.Null(SqlServerCostSummary.PreviewContract(e,summary with {DocumentTotals=null},[sale.Intent.Changes],
+            default,sale,share:_ => Assert.Fail("Unmatched totals must not publish a frame.")));
         Assert.Equal(36.75m, frame.After.Amount);
         Assert.Equal(first, frame.Header.Totals);
         Assert.Equal(frame.SectionBefore.Amount + 10.50m, frame.SectionAfter.Amount);

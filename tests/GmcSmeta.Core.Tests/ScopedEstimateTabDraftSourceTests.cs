@@ -19,7 +19,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var share = Read("EstimateView.PricePreview.cs").Split("private void ShareCostPriceWithEstimate(")[1]
             .Split("private Action? _clearPreparedGroupPricePreview")[0];
         foreach (var guard in new[] { "CostPricePaintCurrent(", "LiteralRootPrice(item.Command)", "basis.Value.Equals(change.Expected)",
-            "CurrentMaterialMoneyPair(", "ReferenceEquals(draft.RootWriter, item.Command)", "ReferenceEquals(token, s.DisplayedPurchase)",
+            "CurrentMaterialMoneyPair(", "ReferenceEquals(draft.RootWriter, item.Command)", "ReferenceEquals(token, s.DisplayedPrice(sale))",
             "PendingOrConfirmedPrice(item)", "SameFloor(sourceCursor)", "target.ShareCostPrice(token, Current, frame?.After)" })
             Assert.Contains(guard, share);
         foreach (var prohibited in new[] { "Enqueue", "BeginNumericPreview", "LoadMaterialsAsync", "SetDocument(", "ComposeSummaryPriceInputs" })
@@ -29,12 +29,19 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
-    public void SharedSaleReusesTheInFlightMaterialsCalculationAndPublishesOnlyItsCurrentFrame()
+    public void SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame()
     {
         var materials = Read("EstimateView.Materials.Aggregates.cs");
-        Assert.Contains("SharedSaleFrame.Capture(estimate!, image, row, section)", materials);
+        var summary = Read("EstimateView.CostSummary.Aggregates.cs");
+        foreach (var adapter in new[] { materials, summary })
+        {
+            Assert.Contains("BeginSaleCalculation(estimate!", adapter);
+            Assert.Contains("share: ready is null ? null : ready.Capture", adapter);
+            Assert.Contains("finally { ready?.Complete(false); }", adapter);
+        }
+        Assert.Contains("ready?.Complete(computed.Contract is not null && SameContractBasis()", summary);
         Assert.Contains("request.IsCurrent && SameContractBasis() && AllPending()", materials);
-        Assert.Contains("finally { ready?.TrySetResult(null); }", materials);
+        Assert.Contains("ReferenceEquals(calculation, draft.EstimateSale)", Read("EstimateView.PricePreview.cs"));
         var share = Read("EstimateView.PricePreview.cs").Split("private void ShareCostPriceWithEstimate(")[1]
             .Split("private Action? _clearPreparedGroupPricePreview")[0];
         Assert.Contains("var image = await calculation;", share);

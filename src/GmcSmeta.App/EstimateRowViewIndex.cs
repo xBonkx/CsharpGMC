@@ -351,3 +351,13 @@ internal sealed record SharedSaleFrame(EstimateDocument Basis, EstimateDocument 
         return new(basis, basis with { Totals = image.Totals, Statistics = image.Statistics }, row, after, section, nextSection);
     }
 }
+
+// Capture mounted sources on the dispatcher. The worker borrows only the immutable rows.
+internal sealed class SaleCalculation(EstimateDocument basis, EstimateRow row, EstimateRow section)
+{
+    private readonly TaskCompletionSource<SharedSaleFrame?> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private SharedSaleFrame? _frame;
+    internal Task<SharedSaleFrame?> Result => _ready.Task;
+    internal void Capture(EstimateDocument image) => _frame = SharedSaleFrame.Capture(basis, image, row, section);
+    internal void Complete(bool current) => _ready.TrySetResult(current ? _frame : null);
+}

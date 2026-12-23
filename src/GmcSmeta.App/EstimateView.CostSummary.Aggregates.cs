@@ -19,7 +19,10 @@ public partial class EstimateView
         return amounts;
     }
     private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null, SummaryRow? PriceOwner = null, IReadOnlyList<SqlWriteChange>? Inputs = null,
-        Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null, SqlWritePreparedCommand? RootWriter = null);
+        Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null, SqlWritePreparedCommand? RootWriter = null)
+    {
+        internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
+    }
     private static SummaryMoneyDraft DeferredSummaryText(Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?> resolve,
         IReadOnlyList<SqlWriteChange>? inputs = null) =>
         new(System.Collections.Frozen.FrozenDictionary<long, CostSummaryRow>.Empty, true, true, Text: true, Inputs: inputs, TextRows: resolve);
@@ -323,6 +326,7 @@ public partial class EstimateView
         }
 
         if (!Current()) return;
+        SaleCalculation? ready = null;
         try
         {
             var drafts = _summaryMoneyDrafts.Values.ToArray();
@@ -339,6 +343,10 @@ public partial class EstimateView
             var stableDocument = drafts.All(d => d.FixedDocument);
             var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null);
             var series = PendingRootMoneySeries("summary",drafts.Length,out var seriesCurrent);
+            var writer = CurrentMoneyWriter(drafts is [var one] ? one.RootWriter : null, summaryCursor);
+            if (projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
+                SqlServerCostSummary.LiteralRootPrice(writer) is { Target.Field: "price" } price && price.Target.Id == id)
+                drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id))?.Result;
             var held = options.Mode == "kp" && options.CollapsedSystems.Count != 0
                 ? _scopedCellBurst?.Accepted.Select(c => c.Id).ToHashSet() : null;
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
@@ -356,7 +364,8 @@ public partial class EstimateView
                     out var sameMembers, token);
                 if (next is null) return default;
                 var contract = projectContract ? SqlServerCostSummary.PreviewContract(estimate!, data,
-                    drafts.Select(d => d.Inputs!), token, CurrentMoneyWriter(drafts is [var one] ? one.RootWriter : null, summaryCursor), fifo: series) : null;
+                    drafts.Select(d => d.Inputs!), token, writer, fifo: series,
+                    share: ready is null ? null : ready.Capture) : null;
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
                 var projected = PrepareSummaryProjection(next, options, token, cache);
@@ -371,6 +380,7 @@ public partial class EstimateView
                 return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract, OutsideFolded: outside);
             }, token);
             if (!request.IsCurrent) return;
+            ready?.Complete(computed.Contract is not null && SameContractBasis() && ReferenceEquals(data, _costSummaryData));
             Apply(afterIdle: false);
             void Apply(bool afterIdle)
             {
@@ -439,6 +449,7 @@ public partial class EstimateView
             System.Diagnostics.Trace.WriteLine(ex);
             RestoreFrame(retryOnIdle: true);
         }
+        finally { ready?.Complete(false); }
     }
 
     public sealed partial record SummaryRow

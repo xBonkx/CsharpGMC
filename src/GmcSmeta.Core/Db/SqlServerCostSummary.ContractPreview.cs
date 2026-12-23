@@ -9,11 +9,11 @@ public static partial class SqlServerCostSummary
     // checkpoint as the estimate. A display-only calculation, never receipt evidence.
     internal static ContractTotals? PreviewContract(EstimateDocument estimate, CostSummaryData source,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, SqlWritePreparedCommand? rootWriter = null,
-        IReadOnlyList<SqlWritePreparedCommand>? fifo = null)
+        IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null)
     {
         token.ThrowIfCancellationRequested();
         if (source.DocumentTotals != estimate.Totals || source.SmrContract != estimate.Totals.Smr) return null;
-        return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source, fifo: fifo);
+        return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source, fifo: fifo, share: share);
     }
 
     // Materials has no independent document-total field. Its caller has matched the
