@@ -13,6 +13,40 @@ public sealed class KsHistoricalQuantityReadbackTests
         return (SqlActChargeOriginal)ctor.Invoke([scope,51L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),false,Array.Empty<SqlWriteValue>(),null,null]);
     }
 
+    [Theory]
+    [InlineData(2.67500049d,"2,675","2.67500049")]
+    [InlineData(2.675d,"2,67500049","2.675")]
+    [InlineData(0.00000267500049d,"0,000003","0.00000267500049")]
+    public void OrdinaryQuantityEditorUsesRoundTripNativeAndOwnUndo(double saved,string edit,string shown)
+    {
+        static SqlWriteValue V(double n)=>SqlWriteValue.From(n);
+        var row=new SqlActQuantityCommand.Row(51,80,71,V(saved),V(50),V(13),V(3),HistoricalPrice:11.5);
+        var display=Money.FromDouble(saved);
+        var text=row.ExactEditorLiteral(display);
+        Assert.Equal(shown,text);
+        Assert.True(NumberText.SamePlainLiteral(text!,shown.Replace('.',',')+"0"));
+        Assert.False(NumberText.SamePlainLiteral(text!,edit));
+        Assert.Null((row with {Formula="=1+1"}).ExactEditorLiteral(display));
+        Assert.Null((row with {Quantity=SqlWriteValue.From(null)}).ExactEditorLiteral(display));
+        Assert.Null(row.ExactEditorLiteral(display+1m));
+        var input=Domain.ActQuantityInput.Parse(edit,new Dictionary<long,string>());
+        var owner=Guid.NewGuid();
+        var op=SqlActQuantityCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),new(Header(),[row],[]),
+            Guid.NewGuid(),owner,new Dictionary<long,decimal>{[80]=input.Quantity});
+        SqlWriteReceipt Receipt(SqlActQuantityCommand c)=>new(c.Intent,c.Intent.Changes
+            .Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+        var actual=Receipt(op);
+        var after=actual.Changes.Single(c=>c.Target==row.Target);
+        Assert.True(after.Before.MatchesNative(saved));
+        Assert.True(after.After.MatchesNative((double)input.Quantity));
+        var inverse=op.CreateInverse(owner,new(SqlWriteExecutionState.ConfirmedApplied,actual),Guid.NewGuid());
+        var back=Receipt(inverse).Changes.Single(c=>c.Target==row.Target);
+        Assert.Equal(after.After,back.Before);
+        Assert.Equal(after.Before,back.After);
+        Assert.Equal(actual.Changes.Single(c=>c.Target==row.HistoricalPriceTarget).Before,
+            Receipt(inverse).Changes.Single(c=>c.Target==row.HistoricalPriceTarget).After);
+    }
+
     [Fact]
     public void MixedHistoryIsProvedForEveryLineIncludingDeletionAndOwnUndo()
     {

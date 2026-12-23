@@ -50,6 +50,7 @@ public partial class ActsEditorView
 
     private void DetachQuantityEditor()
     {
+        _scopedQuantityLiteral = null;
         if (_qtyEditor is { } editor)
         {
             editor.PreviewKeyDown -= QtyEditor_KeyDown;

@@ -7,6 +7,21 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     IReadOnlyDictionary<long, (EstimateRow Before, EstimateRow After)> Positions,
     IReadOnlyList<(EstimateRow Before, EstimateRow After)> Sections, SqlWriteChange[] Changes)
 {
+    // Composition retains the actual first postimage. Project the seven header fields once and
+    // the addressed row once: do not infer a mixed change from equal display decimals.
+    private AcceptedMoneyImage? Prefix { get; init; }
+    internal AcceptedMoneyImage? WithRootQuantity(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token)
+    {
+        if (Changes is not [{ Target:{Entity:SqlWriteEntity.Contract,Field:"pnr_amount"} }] || !HasArticles ||
+            Positions.Count!=0 || Document.SmrMode!="sum" || !ReferenceEquals(Basis.Rows,Document.Rows) ||
+            input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
+            number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty"}] ||
+            result.Totals.Pnr!=Document.Totals.Pnr || result.Totals.Transport!=Document.Totals.Transport ||
+            Create(Document,result,[input.Intent.Changes],token) is not {} rows || rows.Positions.Count!=1 ||
+            !rows.Positions.ContainsKey(scalar.PositionId)) return null;
+        return rows with {Prefix=this,Basis=this.Basis};
+    }
+
     private SqlTotalsArticleOriginal? ArticleSource { get; init; }
     private decimal?[]? ArticleValues { get; init; }
     private Dictionary<long,(string Name,int? Parent)>? SmrSections { get; init; }
@@ -27,7 +42,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         return true;
     }
 
-    internal bool HasArticles => ArticleValues is not null;
+    internal bool HasArticles => ArticleValues is not null || Prefix is not null;
 
     private SqlFinancialGraphCommand? DiscountWriter { get; init; }
     // A cold display is not a new edit basis. Even an unrelated commit at the same
@@ -336,6 +351,8 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     internal CostMaterialsData? Materials(CostMaterialsData source, CancellationToken token)
     {
+        if (Prefix is {} prefix)
+            return prefix.Materials(source,token) is {} after ? (this with {Prefix=null,Basis=prefix.Document}).Materials(after,token) : null;
         if (source.Locked || source.TransportAmount != Basis.Totals.Transport ||
             !MatchesSections(source.Systems,static s=>s,token)) return null;
         if (ArticleValues is { } values)
@@ -357,6 +374,8 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     internal CostSummaryData? Summary(CostSummaryData source, CancellationToken token, CostMaterialsData? materials = null)
     {
+        if (Prefix is {} prefix)
+            return prefix.Summary(source,token) is {} after ? (this with {Prefix=null,Basis=prefix.Document}).Summary(after,token) : null;
         if (source.DocumentTotals != Basis.Totals || source.SmrContract != Basis.Totals.Smr ||
             (SmrSections is { } tree && (source.SystemParents.Count!=tree.Values.Count(s=>s.Parent.HasValue) ||
                 !MatchesSections(source.Systems,s=>(s.Id,s.Label,s.IsSub,source.SystemParents.TryGetValue(s.Id,out var p) ? p : null),token)))) return null;

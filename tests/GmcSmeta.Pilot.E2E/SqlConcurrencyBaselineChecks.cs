@@ -14,6 +14,22 @@ internal static class SqlConcurrencyBaselineChecks
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
         double Ms, long AllocatedBytes);
 
+    // Before installation of any writer, in the explicitly requested new, empty private instance only.
+    private static void SeedMixedPnrQuantity(SqlConnection connection, SqlTransaction transaction)
+    {
+        using var seed = new SqlCommand("""
+            IF NOT EXISTS(SELECT 1 FROM dbo.tags WHERE [key]=N'kp')
+                INSERT dbo.tags([key],name,rules) VALUES(N'kp',N'PNR quantity fixture',N'{"round_rows":true}');
+            ELSE UPDATE dbo.tags SET rules=N'{"round_rows":true}' WHERE [key]=N'kp';
+            IF (SELECT COUNT(*) FROM dbo.tags WHERE [key]=N'kp' AND rules=N'{"round_rows":true}')<>1
+                THROW 51007,'Missing exact ordinary KP rounding tag',1;
+            UPDATE dbo.contracts SET form=N'kp',smr_mode=N'sum',vat_rate=0
+            WHERE number=N'R66 isolated draft 0' AND kind=N'kp' AND stage_of IS NULL AND agreement_id IS NULL AND locked=0;
+            IF @@ROWCOUNT<>1 THROW 51007,'Missing exact standalone mixed target',1;
+            """,connection,transaction);
+        seed.ExecuteNonQuery();
+    }
+
     internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false)
     {
         if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote))
@@ -81,15 +97,16 @@ internal static class SqlConcurrencyBaselineChecks
             if (strictFixtureOnly || financialGraphOnly)
             {
                 phase = "strict_fixture_setup";
+                var mixed = strictFixtureOnly && Environment.GetEnvironmentVariable("GMC_S01_MIXED_FIXTURE") == "PNR_QTY";
                 var targets = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true,
-                    prepareExtra: financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null);
+                    prepareExtra: mixed ? SeedMixedPnrQuantity : financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null);
                 using var proof = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME)", seed);
                 var identity = proof.ExecuteScalar() as string;
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
                     throw new InvalidOperationException("Incomplete synthetic fixture proof.");
                 var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
                     Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity,
-                    FixtureProfile = "strict-full-v2" };
+                    FixtureProfile = mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
                 File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
                     new JsonSerializerOptions { WriteIndented = true }));
                 if (financialGraphOnly)

@@ -26,7 +26,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var end = source.IndexOf("\n    private ", start + 20, StringComparison.Ordinal);
         Assert.True(end > start);
         var load = source[start..end];
-        var worker = load.IndexOf("await Task.Run(async () =>", StringComparison.Ordinal);
+        var worker = load.IndexOf(tab == "summary" ? "var read = Task.Run(async () =>" : "await Task.Run(async () =>", StringComparison.Ordinal);
         Assert.True(worker >= 0);
         var legacyOpen = load.IndexOf("SqlServerDatabase.OpenAsync(connection, token)", worker, StringComparison.Ordinal);
         Assert.True(legacyOpen > worker);
@@ -39,6 +39,15 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var publication = load.IndexOf(tab == "summary" ? "if (!ReadCurrent()) return;" : "!" + ownership,
             workerEnd, StringComparison.Ordinal);
         Assert.True(worker >= 0 && workerEnd > worker && publication > workerEnd);
+        if (tab == "summary")
+        {
+            // A read-only viewport may paint while SQL is pending. The authoritative
+            // publication still waits for the same worker before testing the owner.
+            var pending = load.IndexOf("pendingRead = read;",workerEnd,StringComparison.Ordinal);
+            var waited = load.IndexOf("var snapshot = await read;",workerEnd,StringComparison.Ordinal);
+            Assert.True(pending > workerEnd && waited > pending && publication > waited);
+            Assert.Contains("if (!ScopedReadCurrent(snapshot.Cursor)) return;",load[publication..]);
+        }
         Assert.Contains("var contract = _contractId;", load[..worker]);
         Assert.Contains("var connection = _sqlConnectionString;", load[..worker]);
         Assert.Contains("using var request = _" + tab + "LoadRequest.Begin();", load[..worker]);
@@ -120,8 +129,22 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         // A failed first load or invalidated view has no usable rows. It must
         // take the existing full read next time, not leave the visible tab blank.
         Assert.Contains("var previous = _costTotalsData;", source[poll..]);
-        Assert.Contains("var canReuse = previous is not null && published is not null", source[poll..]);
+        Assert.Contains("var canReuse = pendingDisplay is null && previous is not null && published is not null", source[poll..]);
         Assert.DoesNotContain("_costTotalsData is not { } previous) return;", source[poll..]);
+    }
+
+    [Fact]
+    public void MixedTerminalUsesAlreadyCapturedWindowAndOnlyPublishesAfterBothNativeReadbacks()
+    {
+        var source=Read("EstimateView.ScopedDiscount.cs");
+        var proof=source.IndexOf("checkpoint.Window?.ProvesPnrQuantityWrites(",StringComparison.Ordinal);
+        var native=source.IndexOf("ReadCellOriginals(conn,tx,nonce",proof,StringComparison.Ordinal);
+        var financial=source.IndexOf("SqlServerCostTotals.TryReadPnrQuantity(",native,StringComparison.Ordinal);
+        var parent=source.IndexOf("row.WithTotals(",financial,StringComparison.Ordinal);
+        var ready=source.IndexOf("mixedFinancial=mixedRead with { Parent=mixedParent }",parent,StringComparison.Ordinal);
+        Assert.True(proof>=0 && native>proof && financial>native && parent>financial && ready>parent);
+        Assert.DoesNotContain("ReadCompleteWindow(",source[proof..ready]);
+        Assert.DoesNotContain("CaptureOwnedTotalsAsync(",source[proof..ready]);
     }
 
     [Fact]
@@ -198,9 +221,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("ReferenceEquals(summaryPublished, _summaryFeedBasis)", cache);
         Assert.Contains("ReferenceEquals(amounts.Data, cachedSummary)", cache);
         Assert.Contains("ReferenceEquals(displayed, _scopedSummaryOwner)", cache);
-        int read = source.IndexOf("published, firstSummary)", start, StringComparison.Ordinal);
+        int read = source.IndexOf("published, firstSummary, expense)", start, StringComparison.Ordinal);
         int fence = source.IndexOf("!ScopedContextCurrent()", read < 0 ? 0 : read, StringComparison.Ordinal);
-        int publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected);", StringComparison.Ordinal);
+        int publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected, pendingDisplay);", StringComparison.Ordinal);
         Assert.True(read > start && fence > read && publish > fence);
     }
 
@@ -212,13 +235,13 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor)", source);
         var guard = source.IndexOf("if (!ScopedContextCurrent() || displayed is null) return;", StringComparison.Ordinal);
         var read = source.IndexOf("await SqlServerCostTotals.CaptureOwnedTotalsAsync", guard, StringComparison.Ordinal);
-        var publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected);", read, StringComparison.Ordinal);
+        var publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected, pendingDisplay);", read, StringComparison.Ordinal);
         Assert.True(guard >= 0 && read > guard && publish > read);
         Assert.Contains("!financial.Cursor.IsCompletedContinuationOf(displayed)", source[read..publish]);
-        Assert.Contains("displayed, token, observedHistory, published, firstSummary)", source[read..publish]);
+        Assert.Contains("displayed, token, observedHistory, published, firstSummary, expense)", source[read..publish]);
         Assert.Contains("visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved)", source);
         Assert.DoesNotContain("_totalsFeedObserved = null", source);
-        Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token, published)", source);
+        Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token, published, expense)", source);
         Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(observed)", source);
         Assert.Contains("if (nonce is not null ? ScopedContextCurrent() :", source);
         Assert.Contains("ReferenceEquals(_totalsFeedOwner, _scopedCursor)", source);
@@ -229,7 +252,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("ReferenceEquals(original, _scopedTotalsGridOriginal)", poll);
         Assert.Contains("ReferenceEquals(observed, _totalsFeedObserved)", poll);
         Assert.Contains("if (!Current()) return;", poll);
-        Assert.Contains("PublishScopedTotals(financial, owner, revision)", poll);
+        Assert.Contains("ReferenceEquals(pendingDisplay, _totalsPendingDisplay)", poll);
+        Assert.Contains("ReferenceEquals(expense,OwnExpenseReadback(pendingDisplay))", poll);
+        Assert.Contains("PublishScopedTotals(financial, owner, revision, pendingDisplay)", poll);
         Assert.Contains("_totalsFeedObserved = result.Checkpoint.Cursor;", poll);
         Assert.Contains("_scopedTotalsGridOriginal = null;", poll);
         var publication = source[source.IndexOf("private void PublishScopedTotals(", StringComparison.Ordinal)..
@@ -271,11 +296,18 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("Baseline: (CellWriteBaseline?)null", scoped);
         Assert.DoesNotContain("RevisionAsync", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
-        var projection = scoped.IndexOf("early = Task.Run(() => PrepareSummaryProjection", StringComparison.Ordinal);
-        var completed = scoped.IndexOf("}, token);", projection, StringComparison.Ordinal);
+        var projection = scoped.IndexOf("early = Task.Run(() =>", StringComparison.Ordinal);
+        Assert.True(projection >= 0);
+        var native = scoped.IndexOf("var owned = ReadScopedSummarySnapshot(", projection, StringComparison.Ordinal);
+        Assert.True(native > projection);
+        Assert.Contains("PrepareSummaryProjection(data, options, previewToken, cache,",scoped[projection..native]);
+        Assert.Contains("offer.TrySetResult((data, checkpoint.Cursor, rows))",scoped[projection..native]);
+        Assert.Contains("formatted.TrySetResult(projection.Result.Rows)",scoped[projection..native]);
+        var completed = scoped.IndexOf("}, token);", native, StringComparison.Ordinal);
         var settled = scoped.IndexOf("var scopedPrepared = early is null ?", completed, StringComparison.Ordinal);
         Assert.True(projection >= 0 && completed > projection && settled > completed);
         Assert.Contains("await early.ConfigureAwait(false)", scoped[settled..]);
+        Assert.Contains("!ReferenceEquals(scopedPrepared.Input.Data, scopedData.Data)",scoped[settled..]);
         Assert.Contains("if (!ScopedReadCurrent(snapshot.Cursor)) return;", summary);
         Assert.Contains("result?.IsCompletedContinuationOf(displayed) == true", admission);
         Assert.Contains("ReferenceEquals(_scopedSummaryOwner, _scopedCursor)", summary);

@@ -121,6 +121,29 @@ public sealed record SqlWriteFeedPage
         return true;
     }
 
+    // This two-command route does not admit a third journal operation, even an
+    // invisible no-op/fence. Neither receipt substitutes for the native cell read.
+    internal bool ProvesPnrQuantityWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
+        SqlWriteReceipt pnr,SqlWriteReceipt qty)
+    {
+        if (session==Guid.Empty || contractId<=0 || positionId<=0 || basis.IsPartial || MoreInWindow ||
+            HasSilentJournalEntries || !HasValidContinuationFrom(basis) || Notifications is not [var a,var b] ||
+            a.CommitVersion>=b.CommitVersion || pnr.OperationId==qty.OperationId ||
+            pnr.GeneratedIdentity is not null || qty.GeneratedIdentity is not null ||
+            pnr.ClientSessionId!=session || qty.ClientSessionId!=session ||
+            pnr.Changes is not [{ Target:{ Entity:SqlWriteEntity.Contract,Field:"pnr_amount" } p,
+                Before.Value:null or double,After.Value:double } amount] || p.Id!=contractId || amount.Before.Equals(amount.After) ||
+            qty.Changes is not [{ Target:{ Entity:SqlWriteEntity.Position,Field:"formula_qty" } f,Before.Value:null,After.Value:null },
+                { Target:{ Entity:SqlWriteEntity.Position,Field:"qty" } q,Before.Value:null or double,After.Value:double } number] ||
+            f.Id!=positionId || q.Id!=positionId || number.Before.Equals(number.After)) return false;
+        bool Exact(SqlWriteNotification n,SqlWriteReceipt r,SqlWriteTarget changed) =>
+            ContainsNotificationAfter(basis,n) && n.OperationId==r.OperationId && n.ClientSessionId==session &&
+            n.RequestFingerprint==r.RequestFingerprint && n.Targets is [var target] && target==changed;
+        return Exact(a,pnr,p) && Exact(b,qty,q);
+    }
+
+    private bool HasSilentJournalEntries { get; }
+
     internal bool HasValidContinuationFrom(SqlWriteFeedCursor basis) =>
         !RequiresResync && MoreInWindow == Cursor.IsPartial && Cursor.IsPageContinuationOf(basis);
 
@@ -134,8 +157,8 @@ public sealed record SqlWriteFeedPage
             : notification.CommitVersion <= Cursor.Version);
 
     internal SqlWriteFeedPage(SqlWriteFeedCursor cursor, IEnumerable<SqlWriteNotification> notifications,
-        bool more = false, string? reason = null)
-    { Cursor = cursor; Notifications = Array.AsReadOnly(notifications.ToArray()); MoreInWindow = more; RequiresResync = reason is not null; Reason = reason; }
+        bool more = false, string? reason = null, bool silentJournalEntries = false)
+    { HasSilentJournalEntries = silentJournalEntries; Cursor = cursor; Notifications = Array.AsReadOnly(notifications.ToArray()); MoreInWindow = more; RequiresResync = reason is not null; Reason = reason; }
 }
 
 /// <summary>
@@ -320,7 +343,7 @@ public static class SqlWriteNotificationFeed
         // Never advance to a partially consumed commit version: SQL may commit many journal rows together.
         var next = more ? new SqlWriteFeedCursor(metadata.Epoch, cursor.Version, metadata.Begin, metadata.Table, upper, afterVersion, afterOperation)
             : new SqlWriteFeedCursor(metadata.Epoch, upper, metadata.Begin, metadata.Table);
-        var page = new SqlWriteFeedPage(next, events, more);
+        var page = new SqlWriteFeedPage(next, events, more, silentJournalEntries: processed != events.Count);
         if (!page.HasValidContinuationFrom(cursor) || events.Any(e => !page.ContainsNotificationAfter(cursor, e)))
             return new(cursor, [], reason: "InvalidFeedContinuation");
         return page;

@@ -872,7 +872,8 @@ public partial class ActsEditorView : UserControl
         if (GridEditInteraction.FindTextEditor(e.EditingElement) is not { } editor) return;
         DetachQuantityEditor();
         _qtyEditor = editor;
-        var raw = ((KsRowVm)e.Row.Item).NowRaw;
+        var row = (KsRowVm)e.Row.Item;
+        var raw = OpenScopedQuantityLiteral(row) ?? row.NowRaw;
         editor.Text = !raw.StartsWith('=') &&
             QuantityReferenceIndex().EditingReferences("="+raw).Count>0 ? "="+raw : raw;
         editor.TextChanged += QuantityEditor_TextChanged;

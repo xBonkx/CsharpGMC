@@ -14,7 +14,7 @@ namespace GmcSmeta.App.Checks;
 internal static class OwnedS01TabChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
-    internal static int Run()
+    internal static int Run(Action<EstimateView>? afterTab = null)
     {
         var cs = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION") ?? "";
         var nonce = Environment.GetEnvironmentVariable("GMC_S01_TAB_NONCE") ?? "";
@@ -116,6 +116,7 @@ internal static class OwnedS01TabChecks
                     page.UpdateLayout();
                     if (selectedDocument is not null || documents[0] == document)
                         ShipmentLiveSupport.Render((FrameworkElement)window.Content, Path.Combine(output, tab + ".png"));
+                    afterTab?.Invoke(page);
                     steps.Add(new { Document = document, Tab = tab, Result = "PASS" });
                     Console.WriteLine("PASS owned WPF tab " + tab);
                 }
@@ -151,7 +152,9 @@ internal static class OwnedS01TabChecks
                 Status = blocked > 0 ? "META_REV_BLOCKED" : failure.Length == 0 ? "PASS" :
                     unavailable ? "FUNCTION_UNAVAILABLE" : "OTHER_FAILURE", Failure = failure, Steps = steps,
                 Blocked = blocked, StrictReportPath = guard.ReportPath,
-                Scope = "Real WPF RadioButton.Checked navigation, read-only synthetic owned fixture, hidden desktop; not physical pointer/DPI or writer acceptance"
+                Scope = afterTab is null
+                    ? "Real WPF RadioButton.Checked navigation, read-only synthetic owned fixture, hidden desktop; not physical pointer/DPI or writer acceptance"
+                    : "Private LocalDB WPF mixed PNR/quantity with actual writer, receipts and own inverse; not physical pointer/DPI or throughput acceptance"
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
         return failure.Length == 0 ? 0 : 1;

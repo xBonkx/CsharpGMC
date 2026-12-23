@@ -29,6 +29,24 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
             SameNativeAmount(HistoricalPrice,other.HistoricalPrice) &&
             SameNativeAmount(HistoricalWorkPrice,other.HistoricalWorkPrice);
 
+        // A displayed six-decimal quantity is not the literal of a saved SQL FLOAT.
+        // Only a present plain line can supply it. Formula editors retain their own text.
+        internal string? ExactEditorLiteral(decimal displayed)
+        {
+            if (Formula.Length != 0 || Quantity.Value is not double qty || !(qty>0 && qty<=(double)NumberText.MaxNumber) ||
+                Money.FromDouble(qty) != displayed) return null;
+            var text = SqlScopedNumericCell.DisplayEvidence(Quantity, null);
+            // The KS editor accepts decimal notation, not an exponent. NativeAmount is
+            // already checked by ReadRows before an ordinary line can become editable.
+            if (text.Contains('E'))
+            {
+                try { text = NumberText.Normalize(KsQuantityDisplay.Editor(NativeAmount(Quantity), true)); }
+                catch (SqlWriteDependencyException) { return null; }
+            }
+            return NumberText.SamePlainLiteral(text,text) && NumberText.Parse(text) is decimal exact &&
+                Quantity.MatchesNative((double)exact) ? text : null;
+        }
+
         internal SqlWriteTarget Target => LogicalQuantity(ActId,PositionId);
         internal SqlWriteTarget FormulaTarget => LogicalField("formula");
         internal SqlWriteTarget HistoricalPriceTarget => LogicalField("historical_price");

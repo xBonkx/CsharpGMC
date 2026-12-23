@@ -141,6 +141,8 @@ public static partial class Totals
 
         internal bool MatchesRoots(IReadOnlySet<long> ids) => ids.Count == rows.Count && ids.All(rows.ContainsKey);
 
+        internal bool MatchesRow(ClientRow row) => rows.TryGetValue(row.Id, out var source) && source == row;
+
         internal bool MatchesDisplayed(IReadOnlyList<CostSummaryRow> displayed) =>
             displayed.Count == rows.Count && displayed.All(row => rows.TryGetValue(row.Id, out var value) &&
                 value.SystemId == row.SystemId && value.Qty == row.Qty && value.Price == row.UPrice);

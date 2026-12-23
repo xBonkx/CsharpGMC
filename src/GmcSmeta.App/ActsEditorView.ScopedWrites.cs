@@ -592,6 +592,22 @@ public partial class ActsEditorView
     }
 
 
+    private (SqlActQuantityCommand.Original Basis, string Text)? _scopedQuantityLiteral;
+    private string? OpenScopedQuantityLiteral(KsRowVm row)
+    {
+        if (_scopedReadNonce is null || row.OutOfKp || row.IsSection || !row.InAct || !CanOpenScopedQuantity(row) ||
+            NeedsScopedQuantityGraph(1,false) || _ownedLinkedAct is not null ||
+            _sheet?.NativeOwner != ((long)_contractId,_actId) || ScopedReadCursor is not {IsPartial:false} cursor ||
+            _scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true || basis is null ||
+            !PlainActCellHeader(basis.Header) || basis.HasManualFinancialSettings ||
+            basis.Header.Identity.ContractId!=_contractId || basis.Header.Identity.Epoch!=cursor.ProtocolEpoch ||
+            basis.Header.ActId!=_actId || basis.Rows is not [var native] || native.ActId!=_actId ||
+            native.SystemId!=row.SystemId || native.PositionId!=row.PositionId ||
+            native.ExactEditorLiteral(row.NowValue) is not { } text) return null;
+        _scopedQuantityLiteral=(basis,text);
+        return NumberText.SamePlainLiteral(text,row.NowRaw) ? row.NowRaw : text;
+    }
+
     private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e)
     {
         if(e.Row.Item is not KsRowVm row || !CanOpenScopedQuantity(row) || GridEditInteraction.FindTextEditor(e.EditingElement) is not { } box ||
@@ -620,13 +636,17 @@ public partial class ActsEditorView
             ScopedWriteCompletion=CommitScopedExtraQuantityAsync(sheet,row,input,SameView);
             return;
         }
-        if(_scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true)
+        if(_scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true || basis is null)
         { e.Cancel=true; return; }
         var raw=box.Text;
         try
         {
+            var literal=_scopedQuantityLiteral;
+            if(literal is { } opened && (!ReferenceEquals(opened.Basis,basis) || !ReferenceEquals(_qtyEditor,box)))
+                throw new SqlWriteDependencyException("Исходный объём КС-2 изменился. Откройте ячейку заново.");
             var parsed=ActQuantityInput.Parse(raw,RefNumbers());
-            if(parsed.Quantity==row.NowValue && parsed.Formula==basis.Rows.Single().Formula)
+            if(literal is { } exact ? NumberText.SamePlainLiteral(exact.Text,raw) :
+                parsed.Quantity==row.NowValue && parsed.Formula==basis.Rows.Single().Formula)
             {
                 var advance=_moveAfter;
                 box.Text=row.Now; DetachQuantityEditor(); _moveAfter=0;

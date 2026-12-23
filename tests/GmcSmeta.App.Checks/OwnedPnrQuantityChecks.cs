@@ -1,0 +1,213 @@
+using System.Collections;
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// A fresh provenance-checked schema32 fixture, actual WPF events, normal command executor and terminal reader.
+// Hold only the first physical writer; no fabricated native originals, ACK, cursor or screen data.
+internal static class OwnedPnrQuantityChecks
+{
+    internal static int Run(string path, bool refuse = false)
+    {
+        using var manifest = JsonDocument.Parse(File.ReadAllText(path));
+        string Get(string name) => manifest.RootElement.GetProperty(name).GetString() ?? "";
+        var nonce=Get("Nonce"); var epoch=Get("Epoch"); var instance=Get("Instance");
+        if (Get("FixtureProfile")!="strict-pnr-quantity-v1" || Get("Status")!="PASS" ||
+            !Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z") ||
+            !Guid.TryParseExact(nonce,"N",out var ng) || ng==Guid.Empty || ng.ToString("N")!=nonce ||
+            !Guid.TryParseExact(epoch,"N",out var eg) || eg==Guid.Empty || Get("Database")!="GmcSmetaPilot_SqlConcur_"+nonce[..12] ||
+            string.IsNullOrWhiteSpace(Get("ServerIdentity"))) throw new InvalidDataException("A fresh mixed-check LocalDB manifest is required.");
+        var cs=new SqlConnectionStringBuilder { DataSource=@"(localdb)\"+instance, InitialCatalog=Get("Database"),
+            IntegratedSecurity=true, Encrypt=false, Pooling=false, ConnectRetryCount=0, Enlist=false }.ConnectionString;
+        var output=Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,
+            "mixed-wpf-"+Guid.NewGuid().ToString("N"))).FullName;
+        void Set(string key,string value) => Environment.SetEnvironmentVariable(key,value);
+        Set("GMC_SMETA_SQL_CONNECTION",cs); Set("GMC_S01_TAB_NONCE",nonce); Set("GMC_S01_TAB_EPOCH",epoch);
+        Set("GMC_S01_TAB_OUTPUT",output); Set("GMC_S01_TAB_ONLY","Totals"); Set("GMC_S01_TAB_DOCUMENT_INDEX","0");
+        Set("GMC_S01_STRICT_META_REV","1"); Set("GMC_SMETA_NO_UPDATE","1"); Set("GMC_SMETA_AUTO_RESTART","0");
+        Set("GMC_SMETA_STARTUP_TRACE_DIR",output); Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
+        var old=EstimateUiSettings.CheckProfileDirectory;
+        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse)); }
+        finally { EstimateUiSettings.CheckProfileDirectory=old; }
+    }
+
+    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse)
+    {
+        const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
+        object? Field(string key)=>typeof(EstimateView).GetField(key,priv)!.GetValue(page);
+        T Control<T>(string name) where T:FrameworkElement => (T)page.FindName(name);
+        static void Check(bool ok,string why) { if (!ok) throw new InvalidOperationException("Mixed PNR/qty: "+why); }
+        var grid=Control<DataGrid>("EstimateGrid");
+        var panel=(EstimateTotalsPanel)Control<Border>("TotalsPanel").Child; var tg=panel.TotalsGrid;
+        var read=Field("_totalsPublishedRead") as SqlServerCostTotals.OwnedTotals;
+        var doc=(EstimateDocument)Field("_estimate")!;
+        var target=doc.PositionsInOrder.Single(r=>r.Name=="Row 1"); // not a row number in the rendered table
+        Check(doc.PositionsInOrder.Count==2500 && doc.RoundRows==true && !doc.Locked && doc.SmrMode=="sum" &&
+            doc.Totals.Total==87500m && doc.Totals.Pnr==0m && target.Qty==2m && target.Price==17.5m,
+            "fixture is not exact 2500 ordinary rows, PNR 0, total 87500");
+        Check(read?.Opening?.Nonce==nonce && read.MixedFinancial is {HasExactClientBasis:true} f &&
+            ReferenceEquals(f.Cursor,read.Cursor) && f.MatchesMixedRoot(target), "production cold opening has no exact client basis for B");
+        var session=(Guid)Field("_scopedSession")!;
+        var commands=new ConcurrentQueue<SqlWritePreparedCommand>();
+        var results=new ConcurrentQueue<SqlWriteExecutionResult>();
+        var gate=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Only substitute the transport scheduling point before any command. The worker, admission, executor and journal stay real.
+        Check(Field("_scopedQueue") is null,"unexpected prior writer");
+        var fifo=new ContractCellSaveQueue(new SqlWriteQueueMode(session,read!.Cursor.ProtocolEpoch,async cmd=>
+        {
+            commands.Enqueue(cmd);
+            if(commands.Count==1 && !await gate.Task.ConfigureAwait(false)) return new(SqlWriteExecutionState.Rejected,errorType:"CheckAbortedBeforeSQL");
+            var result=SqlWriteExecutor.ExecutePrepared(cs,cmd);
+            results.Enqueue(result); return result;
+        }));
+        typeof(EstimateView).GetField("_scopedQueue",priv)!.SetValue(page,fifo);
+        DataGridColumn Col(DataGrid g,string name)=>g.Columns.Single(c=>c.SortMemberPath==name);
+        EditableEstimateRow Row()=>grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Source.Id==target.Id && !r.IsSystem);
+        void Edit(DataGrid g,object row,string field,string value)
+        {
+            var editor=ScopedEnterHarness.Begin(g,row,Col(g,field)) ?? throw new Exception("Unavailable native editor: "+field);
+            editor.Text=value; ScopedEnterHarness.Enter(g);
+        }
+        bool Shown(string text,decimal wanted)=>decimal.TryParse(text,NumberStyles.Number,CultureInfo.GetCultureInfo("ru-RU"),out var value) && value==wanted;
+        bool Footer(decimal pnr,decimal total)=>Shown(Control<TextBox>("PnrEdit").Text,pnr) && Shown(Control<TextBlock>("TotalText").Text,total);
+        void Native(double pnr,double qty,Guid? operation=null)
+        {
+            using var connection=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=connection.BeginTransaction(System.Data.IsolationLevel.Snapshot);
+            SqlWriteClientAdmission.RequireOwnedFixture(connection,tx,nonce);
+            using var cmd=new SqlCommand("SELECT c.pnr_amount,p.qty FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id "+
+                "JOIN dbo.positions p ON p.system_id=s.id WHERE c.id=@c AND p.id=@p",connection,tx);
+            cmd.Parameters.Add("@c",System.Data.SqlDbType.BigInt).Value=doc.ContractId;
+            cmd.Parameters.Add("@p",System.Data.SqlDbType.BigInt).Value=target.Id;
+            using(var rows=cmd.ExecuteReader()) Check(rows.Read()&&rows.GetDouble(0)==pnr&&rows.GetDouble(1)==qty&&!rows.Read(),"native readback");
+            if (operation is Guid op)
+            {
+                using var journal=new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@op AND client_session_id=@session AND outcome=1 AND receipt IS NOT NULL AND notification IS NOT NULL",connection,tx);
+                journal.Parameters.Add("@op",System.Data.SqlDbType.UniqueIdentifier).Value=op;
+                journal.Parameters.Add("@session",System.Data.SqlDbType.UniqueIdentifier).Value=session;
+                Check((int)journal.ExecuteScalar()! == 1,"durable own inverse journal");
+            }
+            tx.Commit();
+        }
+        void Wait(Func<bool> done,string name)=>Program.PumpUntil(done,name);
+        int History()=>((IList)Field("_scopedUndo")!).Count;
+        var undo=Control<Button>("UndoButton");
+        try
+        {
+            Native(0,2);
+            Window.GetWindow(page)!.Activate();
+            Edit(tg,tg.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.Key=="pnr"),"sell","13");
+            Wait(()=>commands.Count==1,"real first writer parked");
+            Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
+            Wait(()=>Footer(13,87513),"A not painted on warm КП");
+            Edit(grid,Row(),"qty","4");
+            Wait(()=>Row().DisplayAmount==70 && Footer(13,87548),"B and A+B must paint before first SQL ACK");
+            Check(commands.Count==1 && results.IsEmpty && History()==0,"B escaped FIFO or premature own Undo"); Native(0,2);
+            if(!refuse)
+            {
+                Control<RadioButton>("TotalsModeTab").IsChecked=true; page.UpdateLayout();
+                Wait(()=>panel.TotalsTileSellValue.Text==Money.Format(87548m) &&
+                    tg.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.Key=="pnr").SellDisplay==Money.Format(13m),
+                    "warm Totals must show A+B before SQL");
+                Check(ReferenceEquals(Field("_totalsPublishedRead"),read) && results.IsEmpty,"warm A+B requested another SQL opening");
+                Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
+            }
+            if(refuse)
+            {
+                var other=Guid.NewGuid();
+                var peer=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,read.Original!,Guid.NewGuid(),other,
+                    new Dictionary<SqlTotalsArticle,decimal?>{{SqlTotalsArticle.PnrAmount,5m}});
+                var won=SqlWriteExecutor.Execute(cs,peer.Intent,peer);
+                Check(won.State==SqlWriteExecutionState.ConfirmedApplied && won.Receipt?.ClientSessionId==other,"independent PNR winner");
+                gate.SetResult(true);
+                Wait(()=>!results.IsEmpty && Field("_scopedWritePending") is false,"real CAS refusal");
+                var rejected=results.First(); var ledger=((CellEditRecoveryLedger)Field("_cellRecovery")!).Snapshot();
+                Check(rejected.State==SqlWriteExecutionState.Rejected && rejected.Conflict is not null &&
+                    ledger.Any(f=>!f.UnknownCommit && f.Edit.ContractId==doc.ContractId && f.Edit.Field=="pnr_amount" && f.Edit.Input=="13") &&
+                    !Footer(13,87548),"definitive conflict lost A or left its predicted total");
+                if(commands.Count==1)
+                {
+                    Check(History()==0 && ledger.Any(f=>!f.UnknownCommit && f.Edit.Field=="qty" &&
+                        f.Edit.Input=="4" && f.Edit.PositionIds.SequenceEqual(new long[]{target.Id})),"unsent B missing from exact recovery ledger");
+                    Native(5,2); Console.WriteLine("Conflict suffix: skipped B preserved in recovery ledger");
+                }
+                else
+                {
+                    Check(commands.Count==2 && results.Count==2 && results.Last().State==SqlWriteExecutionState.ConfirmedApplied &&
+                        results.Last().Receipt?.ClientSessionId==session && History()==1,"isolated conflict drained B without its own receipt");
+                    Native(5,4);
+                    var own=((SqlPurchasePriceKeyCommand)commands.Last().Adapter).CreateInverse(session,results.Last(),Guid.NewGuid());
+                    Check(SqlWriteExecutor.Execute(cs,own.Intent,own).State==SqlWriteExecutionState.ConfirmedApplied,"confirmed B own inverse");
+                    Native(5,2); Console.WriteLine("Conflict suffix: independently confirmed B, own inverse preserved peer PNR");
+                }
+                var inverse=peer.CreateInverse(other,won,Guid.NewGuid());
+                Check(SqlWriteExecutor.Execute(cs,inverse.Intent,inverse).State==SqlWriteExecutionState.ConfirmedApplied,"peer's own inverse");
+                Native(0,2); Console.WriteLine("PASS mixed refusal: competing owner won PNR=5; exact B disposition, peer own inverse restored fixture."); return;
+            }
+            gate.SetResult(true);
+            Wait(()=>results.Count==2 && Field("_saveAwaitingReadback") is false && History()==2 && undo.IsEnabled,"mixed durable readback and history");
+            var entries=commands.ToArray(); var ack=results.ToArray();
+            Check(entries.Select(e=>e.Intent.Changes.Single(c=>!c.Expected.Equals(c.Desired)).Target.Field).SequenceEqual(new[]{"pnr_amount","qty"}) &&
+                entries.Zip(ack).All(pair=>SqlWriteReceipt.IsConfirmed(session,pair.First.Intent,pair.Second)) &&
+                entries[0].Intent.OperationId!=entries[1].Intent.OperationId &&
+                entries.Select(e=>e.Intent.OperationId).SequenceEqual(ack.Select(r=>r.Receipt!.OperationId)) &&
+                Footer(13,87548) && Row().Source.Qty==4m,"terminal FIFO proof or screen differs from preview");
+            Native(13,4);
+            // Owned startup intentionally disables the external trace file. The actual
+            // retained terminal read exists only after the mixed native receipt proof.
+            var terminal=Field("_pnrTerminal") ?? throw new Exception("Mixed terminal read not retained for next Totals visit");
+            var fresh=(SqlServerCostTotals.OwnedTotals)terminal.GetType().GetProperty("Read")!.GetValue(terminal)!;
+            Control<RadioButton>("TotalsModeTab").IsChecked=true; page.UpdateLayout();
+            Check(ReferenceEquals(Field("_totalsPublishedRead"),fresh) && ReferenceEquals(Field("_scopedTotalsGridOriginal"),fresh.Original) &&
+                ReferenceEquals(Field("_estimate"),fresh.Parent) && fresh.Document?.Total==87548m,
+                "warm Totals did not reuse the actual mixed terminal read");
+            Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
+            var ownOperations=entries.Select(e=>e.Intent.OperationId).ToHashSet();
+            bool ActiveEditor()=>typeof(EstimateView).GetMethod("HasActiveEstimateEdit",priv)!.Invoke(page,null) is true;
+            void Undo(int remaining,SqlWriteReceipt forward,double pnr,double qty,decimal total)
+            {
+                // A fresh authoritative snapshot retires the initial held transport. The
+                // normal Undo creates a new queue; observe the confirmed redo step, not the old counter.
+                var redo=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)Field("_scopedRedo")!;
+                try
+                {
+                    undo.Focus();
+                    Wait(()=>undo.IsEnabled && !page.HasNestedCacheActivity && !page.CacheReadOrWriteInProgress &&
+                        !page.HasUnsettledCacheWrites && !ActiveEditor(),"idle before own Undo");
+                    undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Wait(()=>History()==remaining && redo.Count==2-remaining && Field("_saveAwaitingReadback") is false &&
+                        Footer((decimal)pnr,total) && Row().Source.Qty==(decimal)qty,"own inverse #"+(2-remaining));
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException($"Undo remaining={remaining}; history={History()}; redo={redo.Count}; " +
+                        $"pending={Field("_saveAwaitingReadback")}; conflict={Field("_serverConflict")}; saveError={Field("_saveError")}; " +
+                        $"pnr={Control<TextBox>("PnrEdit").Text}; total={Control<TextBlock>("TotalText").Text}; qty={Row().Source.Qty}; " +
+                        $"nested={page.HasNestedCacheActivity}; busy={page.CacheReadOrWriteInProgress}; editor={ActiveEditor()}",ex);
+                }
+                var inverse=redo[^1];
+                var receipt=inverse.Result.Receipt;
+                Check(SqlWriteReceipt.IsConfirmed(session,inverse.Command.Intent,inverse.Result) && receipt is not null &&
+                    ownOperations.Add(receipt.OperationId) && receipt.Changes.Count==forward.Changes.Count &&
+                    forward.Changes.All(old=>receipt.Changes.Any(delta=>delta.Target==old.Target &&
+                        delta.Before.Equals(old.After) && delta.After.Equals(old.Before))),"exact own inverse receipt");
+                Native(pnr,qty,receipt!.OperationId);
+            }
+            Undo(1,ack[1].Receipt!,13,2,87513); Undo(0,ack[0].Receipt!,0,2,87500);
+            Console.WriteLine("PASS mixed SQL/WPF: 2500 native rows, 87500 → 87513 → 87548 before ACK, two own receipts, sparse readback, both own Undo.");
+        }
+        finally { gate.TrySetResult(false); }
+    }
+}

@@ -115,6 +115,7 @@ public static class SqlServerCostTotals
         internal ContractTotals? Document { get; init; }
         internal EstimateDocument? Parent { get; init; }
         internal SummaryOpening? Opening { get; init; }
+        internal SqlFinancialArticleSnapshot? MixedFinancial { get; init; }
 
         // This is the native root/supplier capture, not a reconstruction from the seven
         // displayed figures. Require the exact full journal position, even for an unrelated write.
@@ -451,7 +452,13 @@ public static class SqlServerCostTotals
     private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct, string nonce)
     {
-        var capture = new DisplayMetadataCapture();
+        var capture = new DisplayMetadataCapture
+        {
+            Client = !checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial &&
+                checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) &&
+                checkpoint.EnabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ? new() : null
+        };
         var suppliers = checkpoint.EnabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
             ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules, ct,
@@ -460,14 +467,41 @@ public static class SqlServerCostTotals
             includeProcurementIdentity: checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind));
         if (document is null || document.Id != contractId || capture.Value is not { } metadata)
             throw new SqlWriteDependencyException("Документ итогов недоступен.");
-        var totals = BuildTotalsFromMetadata(summary, document, rules, metadata, ct);
+        // A single planning-amount pass serves both the opening tiles and the retained
+        // financial projection. Its private row index permits sparse post-ACK updates.
+        var prepared = capture.Client?.Basis is not null && !metadata.Locked && metadata.StageOf is null &&
+            !metadata.FromStages && summary.Rows is SqlServerCostSummary.OpeningRows rows && rows.IsOwner(summary)
+            ? CostSummaryAmounts.PrepareSnapshot(summary with
+                { Rows = SqlServerCostSummary.OwnFinancialRows(summary.Rows, ct) }, ct) : null;
+        var totals = prepared is null ? BuildTotalsFromMetadata(summary, document, rules, metadata, ct)
+            : BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared);
+        if (prepared is not null && totals.Lines is List<CostTotalsLine> lines) totals = totals with { Lines = lines.AsReadOnly() };
         // Keep the existing guard fast path for stages; neither route reuses
         // a writer original from a different tab or older SQL Snapshot.
-        return CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
+        var result = CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
             stageGroupHint: metadata.StageOf is not null || metadata.FromStages) with
         {
             Opening = checkpoint.HistoryLost || metadata.Locked ? null : new(nonce, summary, rules, suppliers)
         };
+        return prepared is not { Exact: true } || capture.Client?.Basis is not { } basis ? result :
+            result with { MixedFinancial = SqlFinancialArticleSnapshot.FromOpening(result, prepared, basis, nonce, ct) };
+    }
+
+    // The calling mixed FIFO verifier has proved its two exact receipts (including their
+    // before/after images) in THIS checkpoint's window. Never reuse this as write admission.
+    internal static OwnedTotals? TryReadPnrQuantity(SqlConnection conn, SqlTransaction tx, string nonce,
+        OwnedTotals before, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, long position, CancellationToken token)
+    {
+        if (before.MixedFinancial is not { } source || before.Opening?.Nonce != nonce || !source.OwnsOpening(before.Opening) ||
+            !ReferenceEquals(before.Original,source.Original) || !ReferenceEquals(before.Cursor,source.Cursor) ||
+            !ReferenceEquals(before.Totals,source.Totals) || !ReferenceEquals(before.Document,source.Summary.DocumentTotals) ||
+            before.HistoryLost || checkpoint.HistoryLost || !checkpoint.EnabledKinds.SetEquals(before.EnabledKinds) ||
+            checkpoint.Window is not { } page || !ReferenceEquals(page.Cursor,checkpoint.Cursor) ||
+            !CostSummaryOrigin.Matches(source.Summary,conn,checked((int)source.View.ContractId))) return null;
+        var refresh = source.ReadPnrQuantityWindow(conn,tx,nonce,page,position,token);
+        if (refresh?.Next is not { } next || refresh.ClientCalculation != SqlClientCalculation.ExactDelta ||
+            refresh.Readback.ArticleOriginal is not { } fresh || !ReferenceEquals(next.Cursor,checkpoint.Cursor)) return null;
+        return new(next.Totals,fresh,checkpoint.Cursor,checkpoint.EnabledKinds,false) { Document = next.Summary.DocumentTotals };
     }
 
     private static OwnedTotals CompleteOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
@@ -587,6 +621,7 @@ public static class SqlServerCostTotals
     internal sealed class DisplayMetadataCapture
     {
         internal DisplayMetadata? Value { get; set; }
+        internal GmcSmeta.Core.Domain.Totals.ClientCapture? Client { get; init; }
     }
 
     internal static DisplayMetadata ReadDisplayMetadata(IDataRecord r, CancellationToken token)

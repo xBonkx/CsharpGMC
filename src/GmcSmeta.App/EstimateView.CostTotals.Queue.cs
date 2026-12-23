@@ -22,6 +22,7 @@ public partial class EstimateView
     {
         internal PendingCellOutcome? Outcome { get; set; }
         internal Func<bool>? ExactFiguresCurrent { get; set; }
+        internal Func<bool>? HiddenPnrFrameCurrent { get; set; }
         internal Action? ClearFigures { get; set; }
         internal Action? RestoreTiles { get; set; }
         internal List<TotalsBatchCell>? Batch { get; init; }
@@ -48,7 +49,27 @@ public partial class EstimateView
         ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
         ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
         ReferenceEquals(read,_totalsPublishedRead) && read.Totals.SameTotals(_totalsShownData) &&
-        batch.Count == burst.Accepted.Count && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
+        (batch.Count == burst.Accepted.Count || burst.PnrPrefix is {} pnr && ReferenceEquals(read,pnr.Read) &&
+            burst.Accepted is [var first,{Field:"qty",Command.Adapter:SqlPurchasePriceKeyCommand}] && ReferenceEquals(first,pnr.Input) &&
+            batch is [{Row.Key:"pnr",Column:"sell"}]) && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
+
+    private bool OwnsPnrPublication(ScopedCellBurst burst, SqlServerCostTotals.OwnedTotals read) =>
+        ReferenceEquals(read,burst.TotalsBasis) && ReferenceEquals(read,_totalsPublishedRead) &&
+        ReferenceEquals(read.Cursor,_totalsPublishedCursor) && ReferenceEquals(read.Original,_scopedTotalsGridOriginal) &&
+        ReferenceEquals(read.Totals,_costTotalsData) && read.Totals.SameTotals(_totalsShownData) && !read.HistoryLost &&
+        read.Cursor.Version==burst.Cursor.Version && read.Cursor.IsCompletedContinuationOf(burst.Cursor) &&
+        _totalsFeedObserved is {} seen && seen.Version==read.Cursor.Version && seen.IsCompletedContinuationOf(read.Cursor) &&
+        ReferenceEquals(burst.Cursor,_totalsFeedOwner) && _totalsRevision==_serverRevision &&
+        _scopedFeedKinds is {} kinds && read.EnabledKinds.SetEquals(kinds) && read.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+        _totalsPendingDisplay is {Batch:[{Row.Key:"pnr",Column:"sell",Outcome:null or PendingCellOutcome.Confirmed} cell]} pending &&
+        ReferenceEquals(pending.Writer,burst) &&
+        (pending.ExactFiguresCurrent?.Invoke()==true || pending.HiddenPnrFrameCurrent?.Invoke()==true) &&
+        read.Original is {Locked.Value:false,StageGroup:false,LegalOwner:null} original && original.ObjectId==_objectId &&
+        burst.Accepted.Count>=1 && burst.Accepted[0].Command is {Adapter:SqlTotalsArticleCommand article} cmd &&
+        ReferenceEquals(article.Intent,cmd.Intent) && article.IsIndependentArticle("pnr_amount") &&
+        cmd.Intent.Changes is [{Target.Field:"pnr_amount",Desired.Value:double amount} c] &&
+        original.Target(SqlTotalsArticle.PnrAmount)==c.Target && original.Value(SqlTotalsArticle.PnrAmount).Equals(c.Expected) &&
+        cell.NativeDisplay==GmcSmeta.Core.Money.FromDouble(amount) && cell.Row.SellDisplay==GmcSmeta.Core.Money.Format(cell.NativeDisplay!.Value);
 
     private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
     {
@@ -210,7 +231,7 @@ public partial class EstimateView
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
         TotalsPendingDisplay pending, Func<bool> isOwned)
     {
-        pending.ExactFiguresCurrent = null;
+        pending.ExactFiguresCurrent = pending.HiddenPnrFrameCurrent = null;
         if (_costTotalsData is not { } data ||
             _totalsShownData is not { } shown || !shown.SameTotals(data) || TotalsView is not { } view) return;
         var source = view.TotalsGrid.ItemsSource;
@@ -264,8 +285,11 @@ public partial class EstimateView
                 data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))
             {
                 var visit = _totalsFeedVisit; var owner = _scopedCursor; var nonce = _scopedReadNonce;
-                pending.ExactFiguresCurrent = () => isOwned() && SameDisplay() && (pending.Writer is null ? visit : pending.Visit) == _totalsFeedVisit &&
-                    ReferenceEquals(owner,_scopedCursor) && nonce == _scopedReadNonce && !_detached;
+                bool SameFrame() => isOwned() && SameDisplay() && ReferenceEquals(owner,_scopedCursor) && nonce==_scopedReadNonce && !_detached;
+                pending.ExactFiguresCurrent = () => SameFrame() && (pending.Writer is null ? visit : pending.Visit) == _totalsFeedVisit;
+                if (pending.Batch is [{Row.Key:"pnr",Column:"sell"}] && pending.Writer is {} writer)
+                    pending.HiddenPnrFrameCurrent = () => SameFrame() && !TotalsPanel.IsVisible && _visibleEstimateMode=="estimate" &&
+                        pending.Visit+1==_totalsFeedVisit && ReferenceEquals(writer,_scopedCellBurst);
             }
         }
         catch (OverflowException)

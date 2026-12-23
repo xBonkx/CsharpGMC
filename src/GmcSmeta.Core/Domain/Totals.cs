@@ -246,9 +246,11 @@ public static partial class Totals
         IReadOnlyList<TPosition> positions, Func<TPosition, int> systemId,
         Func<TPosition, bool> included, Func<TPosition, TotalsPosition> project,
         int positionCount, CancellationToken token = default, Dictionary<int, decimal>? systemMaterials = null,
-        Func<int, List<TPosition>?>? ownedCandidates = null)
+        Func<int, List<TPosition>?>? ownedCandidates = null, ClientCapture? clientCapture = null,
+        Func<TPosition, long>? captureId = null)
     {
         token.ThrowIfCancellationRequested();
+        if (clientCapture is not null && captureId is null) throw new ArgumentNullException(nameof(captureId));
         var contractRow = new ContractRow
         {
             Id = contract.Id,
@@ -296,23 +298,28 @@ public static partial class Totals
                 if (ownedCandidates is not null && !included(row)) continue;
                 hasIncluded = true;
                 var p = project(row);
-                AccumulatePosition(ref systemSum, ref workSum, p.Qty, p.Price, p.WorkPrice, roundRows);
+                var (material, work) = AccumulatePosition(ref systemSum, ref workSum, p.Qty, p.Price, p.WorkPrice, roundRows);
+                if (clientCapture is not null)
+                    clientCapture.Add(new(captureId!(row), sys.Id, p.Qty, p.Price, p.WorkPrice), material, work);
             }
             if (!hasIncluded) continue; // all roots outside KP: no subtotal entry, as before
             if (systemMaterials is not null) systemMaterials[sys.Id] = systemSum;
             materials += systemSum;
         }
         token.ThrowIfCancellationRequested();
-        return FinishContract(contractRow, tags.Has(contract.Form, "vat_top"),
-            materials, workSum, systemsSmr, positionCount);
+        var vatTop = tags.Has(contract.Form, "vat_top");
+        var canonical = FinishContract(contractRow, vatTop, materials, workSum, systemsSmr, positionCount);
+        clientCapture?.Finish(contract, roundRows, vatTop, systemsSmr, positionCount, materials, workSum, canonical);
+        return canonical;
     }
 
-    private static void AccumulatePosition(ref decimal systemSum, ref decimal workSum,
+    private static (decimal Material, decimal Work) AccumulatePosition(ref decimal systemSum, ref decimal workSum,
         decimal qty, decimal price, decimal workPrice, bool roundRows)
     {
         var (material, work) = PositionContribution(qty, price, workPrice, roundRows);
         systemSum += material;
         workSum += work;
+        return (material, work);
     }
 
     private static (decimal Material, decimal Work) PositionContribution(decimal qty, decimal price,

@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -24,6 +25,7 @@ internal static class KsScopedEnterChecks
     {
         foreach(var superseded in new[]{false,true}) Exercise(superseded);
         Exercise(false,exact:true);
+        Exercise(false,precision:true);
         Console.WriteLine("КС-2: 2500 точных строк, независимый ПНР без повторного обхода; Enter A→B при удержанном SQL, C при удержанной сверке; точный общий снимок и чужой постобраз (без БД).");
     }
 
@@ -61,7 +63,7 @@ internal static class KsScopedEnterChecks
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private static void Exercise(bool superseded,bool exact=false)
+    private static void Exercise(bool superseded,bool exact=false,bool precision=false)
     {
         var view=new ActsEditorView(); var win=new Window{Content=view,Width=1250,Height=820,ShowInTaskbar=false};
         var c=new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7); var day=new DateTime(2026,1,1);
@@ -87,19 +89,19 @@ internal static class KsScopedEnterChecks
         }
         var grid=(DataGrid)view.FindName("ActGrid"); var col=grid.Columns.Single(c=>Equals(c.Header,"В этом акте"));
         (SqlServerActs.ActSheetData Sheet,SqlServerActs.ActInfo Act,SqlServerActs.ActDetails Details,
-            ObservableCollection<KsRowVm> Rows,object Inputs) Data(params int[] quantities)
+            ObservableCollection<KsRowVm> Rows,object Inputs) Data(int[] quantities,double? firstQty=null)
         {
             var positions=quantities.Select((q,i)=>new SqlServerActs.ActSheetRow(31+i,3,(i+1).ToString(),"Позиция "+i,
-                "шт",10,10,0,false,"",31+i,q,"",10,0,0,0,false){NativeLineBits=(BitConverter.DoubleToInt64Bits(q),
+                "шт",10,10,0,false,"",31+i,Money.FromDouble(i==0 ? firstQty??q : q),"",10,0,0,0,false){NativeLineBits=(BitConverter.DoubleToInt64Bits(i==0 ? firstQty??q : q),
                     BitConverter.DoubleToInt64Bits(10d),0)}).ToArray();
             var sheet=new SqlServerActs.ActSheetData([new(3,"Раздел",false,0)],positions,new Dictionary<long,string>(),
                 new Dictionary<long,string>(),false,""){NativeOwner=(2,10)};
             var data=new SqlServerActs.ActDetails(10,2,"1",day,day,day,false,false,0,0,0,false,"sum");
-            var sum=quantities.Sum()*10m;
+            var sum=positions.Sum(p=>p.LineQty)*10m;
             var act=new SqlServerActs.ActInfo(10,"1",day,day,day,false,quantities.Length,sum,2,Materials:sum,RowsExact:exact);
             var plain=positions.ToDictionary(p=>p.PositionId,p=>new SqlActQuantityCommand.Original(head,
-                [new(10,p.PositionId,3,SqlWriteValue.From((double)p.LineQty),SqlWriteValue.From(10d),
-                    SqlWriteValue.From(10d),SqlWriteValue.From(0d),"",10d,0d)],[]));
+                [new(10,p.PositionId,3,SqlWriteValue.From(BitConverter.Int64BitsToDouble(p.NativeLineBits!.Value.Qty)),SqlWriteValue.From(10d),
+                    SqlWriteValue.From(10d),SqlWriteValue.From(0d),"",precision ? null : 10d,precision ? null : 0d)],[]));
             var inputType=Page.GetNestedType("ScopedActInputs",BindingFlags.NonPublic)!;
             var type=inputType.GetProperty("Charges")!.PropertyType;
             var charges=(IDictionary)Activator.CreateInstance(type)!;
@@ -108,16 +110,19 @@ internal static class KsScopedEnterChecks
             return (sheet,act,data,new(ActsEditorView.PrepareActGridRows(sheet,data,false,default)),inputs);
         }
         var quantities=Enumerable.Repeat(1,exact?2500:4).ToArray();
-        var start=Data(quantities);
+        var start=Data(quantities,precision ? 2.67500049d : null);
         var source=new CountedRows<SqlServerActs.ActSheetRow>(start.Sheet.Positions);
         start.Sheet=start.Sheet with {Positions=source};
         var initial=start.Act.Materials;
-        quantities[0]=superseded?9:2; quantities[1]=3; quantities[2]=4;
-        var after=Data(quantities);
-        after.Act=after.Act with {Pnr=5m,Total=after.Act.Total+5m};
-        after.Details=after.Details with {Pnr=5m};
-        var freshCharges=(IDictionary)after.Inputs.GetType().GetProperty("Charges")!.GetValue(after.Inputs)!;
-        freshCharges[freshCharges.Keys.Cast<object>().Single()]=head.Advance(SqlWriteValue.From(5d));
+        if(!precision) { quantities[0]=superseded?9:2; quantities[1]=3; quantities[2]=4; }
+        var after=Data(quantities,precision ? 2.675d : null);
+        if(!precision)
+        {
+            after.Act=after.Act with {Pnr=5m,Total=after.Act.Total+5m};
+            after.Details=after.Details with {Pnr=5m};
+            var freshCharges=(IDictionary)after.Inputs.GetType().GetProperty("Charges")!.GetValue(after.Inputs)!;
+            freshCharges[freshCharges.Keys.Cast<object>().Single()]=head.Advance(SqlWriteValue.From(5d));
+        }
         var reader=new Reader(()=>Record(Page.GetNestedType("ActLoadSnapshot",BindingFlags.NonPublic)!,
             ("Acts",new List<SqlServerActs.ActInfo>{after.Act}),("ActId",10L),("Revision",""),("Sheet",after.Sheet),
             ("Details",after.Details),("SharedExtraIds",new HashSet<long>()),("Rules",new TagRules()),("ScopedCursor",c),
@@ -141,6 +146,40 @@ internal static class KsScopedEnterChecks
             win.UpdateLayout();
             var rows=start.Rows.Where(x=>!x.IsSection).ToArray();
             var first=ScopedEnterHarness.Begin(grid,rows[0],col)??throw new Exception("КС: first WPF editor refused.");
+            if(precision)
+            {
+                if(first.Text!="2.67500049") throw new Exception("КС: F2 открыл округлённый объём.");
+                first.Focus();ScopedEnterHarness.Enter(grid);grid.UpdateLayout();
+                if(fifo.PendingCount!=0 || !held.IsEmpty || ((IList)Get("_scopedUndo")!).Count!=0)
+                    throw new Exception("КС: Enter без правки отправил объём или записал Undo.");
+
+                grid.CurrentCell=new(rows[0],col);
+                DependencyObject? target=col.GetCellContent(rows[0]);
+                while(target is not null && target is not DataGridCell) target=VisualTreeHelper.GetParent(target);
+                if(target is not DataGridCell cell || !cell.Focus()) throw new Exception("КС: нет фокуса на ячейке.");
+                var input=new TextCompositionEventArgs(Keyboard.PrimaryDevice,new TextComposition(InputManager.Current,cell,"2,675"))
+                    { RoutedEvent=TextCompositionManager.PreviewTextInputEvent };
+                cell.RaiseEvent(input);grid.UpdateLayout();
+                if(!input.Handled || GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))?.Text!="2,675")
+                    throw new Exception("КС: начало ввода потеряло текст.");
+                ScopedEnterHarness.Enter(grid);
+                Program.PumpUntil(()=>!held.IsEmpty,"КС: намеренное округление не отправлено");
+                if(!held.TryPeek(out var posted) || fifo.PendingCount!=1 || posted.Command.Adapter is not SqlActQuantityCommand qty)
+                    throw new Exception("КС: число вызовов или маршрут изменения объёма.");
+                var receipt=new SqlWriteReceipt(qty.Intent,qty.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+                var forward=receipt.Changes.Single(x=>x.Target.Field=="position_31_qty");
+                var undo=qty.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+                var inverse=undo.Intent.Changes.Single(x=>x.Target==forward.Target);
+                if(!forward.Before.MatchesNative(2.67500049d) || !forward.After.MatchesNative(2.675d) ||
+                    !inverse.Expected.Equals(forward.After) || !inverse.Desired.Equals(forward.Before))
+                    throw new Exception("КС: ввод или собственный Undo потерял точный FLOAT.");
+                Ack("position_31_qty");
+                Program.PumpUntil(()=>reader.Calls==1,"КС: сверка точного объёма");
+                reader.Open.SetResult();
+                Program.PumpUntil(()=>view.ScopedWriteCompletion?.IsCompleted==true,"КС: завершение точной сверки");
+                if(((IList)Get("_scopedUndo")!).Count!=1) throw new Exception("КС: нет собственного Undo после сверки.");
+                return;
+            }
             first.Focus();first.Text="2";ScopedEnterHarness.Enter(grid);
             TextBox Active(KsRowVm row)
             {

@@ -94,6 +94,7 @@ public partial class EstimateView
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? CostTabOwner { get; set; }
         internal WarmQtyArrival? Arrival { get; set; }
+        internal WarmEstimatePnr? PnrPrefix { get; set; }
         internal WarmInputPrefix? AdoptedPrefix => Arrival as WarmInputPrefix;
         internal Func<bool>? CostTabReadOwner { get; init; }
         internal SqlTotalsArticleOriginal? HeaderOriginal { get; init; }
@@ -126,7 +127,7 @@ public partial class EstimateView
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
         SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
-        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null);
+        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -185,6 +186,20 @@ public partial class EstimateView
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
+        if (burst.PnrPrefix is {} pnr && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
+            ReferenceEquals(read,pnr.Read) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
+            burst.Accepted is [var a,var b] && ReferenceEquals(a,pnr.Input) && a.Command.Adapter is SqlTotalsArticleCommand &&
+            a.ConfirmedReceipt is { Changes:[{Target.Field:"pnr_amount"}] } ra && b.ConfirmedReceipt is {} rb &&
+            b.Command.Adapter is SqlPurchasePriceKeyCommand bn && bn.ProjectLiteralEstimateNumber() is { } scalar &&
+            scalar.PositionId==b.Id && b.Field=="qty" && latest.Length==2 &&
+            _scopedIdentityCursor is {} treeFloor && ReferenceEquals(treeFloor,cursor) &&
+            _scopedEstimateIdentity is { EstimateCells:true } tree && tree.Owner==_scopedStructureIdentity && tree.Nonce==burst.Nonce &&
+            new[]{a,b}.All(item=>item.ConfirmedReceipt is {} own && own.ClientSessionId==_scopedSession &&
+                own.OperationId==item.Command.Intent.OperationId && own.RequestFingerprint==item.Command.Intent.RequestFingerprint &&
+                _scopedCellReadbacks.TryGetValue(own.Changes[0].Target,out var held) &&
+                ReferenceEquals(held.Receipt,own) && ReferenceEquals(held.Adapter,item.Command.Adapter)))
+            return new(document,cells,[(a.Command.Adapter,ra),(b.Command.Adapter,rb)],MixedTotals:read,
+                Structure:new(cursor,tree,_scopedPositionInsertOriginals));
         // The parent collector indexes terminal targets, not FIFO positions.
         // Match every accepted adapter/receipt by its target, then freeze them
         // in submission order alongside the unchanged displayed parent cells.
@@ -337,13 +352,17 @@ public partial class EstimateView
     // Bound a sibling handoff to the actual warm display, not just its selected tab.
     // These are display values only. B always uses its target editor's native original.
     private interface IWarmInput { }
+    private abstract record WarmEstimateArrival(ScopedCellInput Input, EstimateDocument Image, Func<bool> Basis,
+        Func<bool> Owner, Func<EstimateRow,bool> SamePeer):IWarmInput;
     private sealed record WarmEstimateSale(ScopedCellInput Input,EditableEstimateRow Source,decimal Price,EstimateDocument Image,
-        Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):IWarmInput;
+        Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):WarmEstimateArrival(Input,Image,Basis,Owner,SamePeer);
+    private sealed record WarmEstimatePnr(ScopedCellInput Input,AcceptedMoneyImage Articles,SqlServerCostTotals.OwnedTotals Read,
+        Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):WarmEstimateArrival(Input,Articles.Document,Basis,Owner,SamePeer);
     private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode=="estimate" ? WarmEstimateInput(burst) : WarmSiblingInput(burst,mode);
-    private WarmEstimateSale? WarmEstimateInput(ScopedCellBurst burst) =>
+    private WarmEstimateArrival? WarmEstimateInput(ScopedCellBurst burst) =>
         !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && PreparedGroupMoneyReady && !_estimateProjectionPublishing &&
         _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && burst is {Running:true,PurchasePair:null,Accepted:[var first]} &&
-        !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,InputPrefix:WarmEstimateSale input} tab &&
+        !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,InputPrefix:WarmEstimateArrival input} tab &&
         ReferenceEquals(tab.Burst,burst) && ReferenceEquals(input.Input,first) && input.Basis() && input.Owner() ? input : null;
 
     private abstract record WarmQtyArrival(string Mode,ScopedCellInput First,EditableEstimateRow Source,Func<bool> Basis,Func<bool> Owns):IWarmInput
@@ -599,8 +618,8 @@ public partial class EstimateView
             CanProjectIndependentLeaf(row.Source,entry.Field,basis) ? command : null;
     }
 
-    private WarmEstimateSale? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field) =>
-        field=="qty" && WarmEstimateInput(burst) is {} prefix && prefix.Input.Id!=row.Id &&
+    private WarmEstimateArrival? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field) =>
+        field=="qty" && WarmEstimateInput(burst) is {} prefix && (prefix is WarmEstimatePnr || prefix.Input.Id!=row.Id) &&
         row is { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } &&
         ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&
         _scopedCells is {} kp && CanProjectIndependentLeaf(row.Source,field,kp) && !NeedsFinancialEditorGraph([row.Id],field) &&
@@ -635,6 +654,10 @@ public partial class EstimateView
             _inlineStagesOn ? _inlineStagesData : null);
         var afterPurchase = burst.CostTabOwner is not null;
         var reverse=afterPurchase ? WarmEstimateTarget(burst,row,field) : null;
+        if(reverse is WarmEstimatePnr && (field!="qty" || prepared.Adapter is not SqlPurchasePriceKeyCommand qty ||
+            qty.ProjectLiteralEstimateNumber() is not {} actual || actual.PositionId!=row.Id ||
+            prepared.Intent.Changes is not [_,{Target.Field:"qty",Expected.Value:double before,Desired.Value:double after}] ||
+            !double.IsFinite(after) || after<0 || before==after || !ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row))) return false;
         if (afterPurchase && reverse is null && (PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not { } purchase ||
             prepared.Adapter is not SqlPurchasePriceKeyCommand sale || !purchase.AllowsEstimatePriceAfterMaterialPurchase(sale)))
             return false;
@@ -794,7 +817,7 @@ public partial class EstimateView
     private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,
         SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null,
         EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false,
-        ScopedCellInput? predecessor = null,(WarmQtyArrival Prefix,Func<bool> Owner)? handoff = null,WarmEstimateSale? reverse=null,Action? afterPreview=null)
+        ScopedCellInput? predecessor = null,(WarmQtyArrival Prefix,Func<bool> Owner)? handoff = null,WarmEstimateArrival? reverse=null,Action? afterPreview=null)
     {
         var required=(IWarmInput?)reverse ?? handoff?.Prefix;
         if (handoff is {} transfer && !transfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
@@ -864,6 +887,7 @@ public partial class EstimateView
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
         if (predecessor is not null) predecessor.NumericSuccessor = accepted;
+        if (reverse is WarmEstimatePnr joined) burst.PnrPrefix=joined;
         burst.HasCrossTabSale |= afterMaterialPurchase || handoff is not null;
         if (handoff is {} acceptedTransfer)
         {
@@ -890,15 +914,20 @@ public partial class EstimateView
         }
         try
         {
-            if(reverse is not null)
+            if(reverse is WarmEstimatePnr article)
+            {
+                if (article.Basis() && PreparedGroupMoneyReady && ReferenceEquals(burst.Document,_estimate)) _bulkMoneyBasis=article.Image;
+                else burst.CanProjectEstimateMoney=false;
+            }
+            if(reverse is WarmEstimateSale salePrefix)
             {
                 // CaptureAcceptedCellTab released the temporary cross-tab paint. Keep A
                 // with its real receipt and run the canonical КП preview only for B.
-                var settle=reverse.Basis() && PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner && SharedSaleLayout &&
-                    ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(reverse.Source,RowViewIndex.MountedPosition(reverse.Source.Id))
-                    ? BeginScopedPricePreview(reverse.Source,"price",reverse.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),preparedPrice:reverse.Price) : null;
+                var settle=salePrefix.Basis() && PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner && SharedSaleLayout &&
+                    ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(salePrefix.Source,RowViewIndex.MountedPosition(salePrefix.Source.Id))
+                    ? BeginScopedPricePreview(salePrefix.Source,"price",salePrefix.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),preparedPrice:salePrefix.Price) : null;
                 if(settle is null) burst.CanProjectEstimateMoney=false;
-                else { reverse.Input.PricePreview+=settle; _bulkMoneyBasis=reverse.Image; }
+                else { salePrefix.Input.PricePreview+=settle; _bulkMoneyBasis=salePrefix.Image; }
             }
             if ((burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
             {
@@ -937,6 +966,8 @@ public partial class EstimateView
     private void InvalidateScopedBurstMoney(ScopedCellBurst burst)
     {
         _acceptedCellTab?.RetireSharedPrice();
+        if (_serverConflict && burst.PnrPrefix is not null && _totalsPendingDisplay is {} pending && ReferenceEquals(pending.Writer,burst))
+            ClearTotalsPendingDisplay(pending);
         InvalidateMaterialsComponentBurstMoney(burst);
         if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedGroupPricePreview?.Invoke();
         if ((burst.CostTabOwner is null || burst.HasCrossTabSale) && ReferenceEquals(burst.Document, _estimate) && !_detached &&

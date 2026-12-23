@@ -65,6 +65,10 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _totalsFeedOwner, _totalsPublishedCursor, _totalsFeedObserved;
     private IReadOnlySet<string>? _totalsFeedKinds;
     private SqlServerCostTotals.OwnedTotals? _totalsPublishedRead;
+    // A terminal mixed read may finish while КП is visible. Keep only that verified
+    // immutable result; normal refresh/invalidation or a changed owner drops it.
+    private sealed record VerifiedPnrFrame(SqlServerCostTotals.OwnedTotals Read, string Revision, string Connection, string Nonce, Guid Session);
+    private VerifiedPnrFrame? _pnrTerminal;
     private int _totalsFeedVisit;
     private bool _totalsBindingIncomplete;
     private readonly SemaphoreSlim _totalsReadGate = new(1, 1);
@@ -170,6 +174,7 @@ public partial class EstimateView
     private void InvalidateCostTotals()
     {
         SupersedeTotalsRead();
+        _pnrTerminal = null;
         _costTotalsData = null;
         _totalsPublishedRead = null;
         _totalsTransportInput = null;
@@ -213,6 +218,7 @@ public partial class EstimateView
     {
         if (_estimate is null || TotalsPanel is null || _detached) return;
         if (_totalsLoading || _costTabSavingMode == "totals") return;
+        if (TryPublishPnrTerminal()) return;
         // A return before the parent settles must not replace the source receipt window.
         // SetDocument requests the authoritative tab read again after resetting this FIFO.
         if (_totalsPendingDisplay is null && _scopedCellBurst?.TotalsBasis is not null &&
@@ -365,6 +371,38 @@ public partial class EstimateView
                 if (nonce is not null) UpdateUndoButtons();
             }
         }
+    }
+
+    private VerifiedPnrFrame? CapturePnrTerminal(EstimateLoad? loaded) =>
+        loaded is {FeedHistoryLost:false, VerifiedPnrQuantityRead:{} read, PnrQuantitySource:{} before} &&
+        _scopedReadNonce is {} nonce && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+        ReferenceEquals(before,_totalsPublishedRead) && ReferenceEquals(before.Cursor,_totalsPublishedCursor) &&
+        ReferenceEquals(_costTotalsData,before.Totals) && ReferenceEquals(before.Original,_scopedTotalsGridOriginal) &&
+        !read.HistoryLost && ReferenceEquals(read.Cursor,loaded.ScopedCursor) && ReferenceEquals(read.Parent,loaded.Estimate) &&
+        ReferenceEquals(read.Cursor,_scopedCursor) && read.Cursor.IsCompletedContinuationOf(_totalsFeedObserved) &&
+        read.EnabledKinds.SetEquals(before.EnabledKinds) && _scopedFeedKinds is {} kinds && read.EnabledKinds.SetEquals(kinds) &&
+        loaded.Revision==_serverRevision ? new(read,loaded.Revision,_sqlConnectionString,nonce,_scopedSession) : null;
+
+    private bool TryPublishPnrTerminal(Func<bool>? parentCurrent=null)
+    {
+        if (_pnrTerminal is not {} frame || _visibleEstimateMode!="totals" || !TotalsPanel.IsVisible) return false;
+        _pnrTerminal=null;
+        var read=frame.Read;
+        bool Owner() => parentCurrent?.Invoke()!=false && !_detached && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+            _contractId==read.Original?.ContractId && frame.Connection==_sqlConnectionString && frame.Nonce==_scopedReadNonce &&
+            frame.Session==_scopedSession && frame.Revision==_serverRevision && ReferenceEquals(read.Parent,_estimate) &&
+            ReferenceEquals(read.Cursor,_scopedCursor) && MeetsScopedEstimateReadFloor(read.Cursor) &&
+            _scopedFeedKinds is {} kinds && read.EnabledKinds.SetEquals(kinds);
+        if (!Owner() || _totalsLoading || _totalsProjection.IsPending || _totalsBindingIncomplete || _scopedWritePending ||
+            Volatile.Read(ref _pendingWrites)!=0 || _costTabSavingMode is not null || HasGridEdit(TotalsGrid) ||
+            _totalsPublishedRead is not null || !read.Cursor.IsCompletedContinuationOf(_totalsFeedObserved) ||
+            _totalsPendingDisplay is {Outcome:not PendingCellOutcome.Confirmed}) return false;
+        try
+        {
+            PublishScopedTotals(read,read.Cursor,frame.Revision,CaptureTotalsPendingReadback(),Owner);
+            return ReferenceEquals(_totalsPublishedRead,read);
+        }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); return false; }
     }
 
     // The parent already read the native article and proved the complete receipt window in

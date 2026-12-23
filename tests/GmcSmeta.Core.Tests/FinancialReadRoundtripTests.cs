@@ -52,6 +52,9 @@ public sealed class FinancialReadRoundtripTests
             totals.IndexOf("// Caller supplies the summary", StringComparison.Ordinal)];
         Assert.Contains("totalsMetadata: capture", owned);
         Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct)", owned);
+        Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct, prepared)", owned);
+        Assert.Contains("client.Finish(contractId, header, rules, rows, token, totalsMetadata?.Client)", summary);
+        Assert.DoesNotContain("CaptureOwnedSchema32InSnapshot", owned);
         Assert.DoesNotContain("BuildTotals(conn, contractId", owned);
         Assert.Contains("stageGroupHint: metadata.StageOf is not null || metadata.FromStages", owned);
         Assert.Contains("SqlServerCostTotals.OpeningMetadataAndTermsSql", summary);
@@ -123,6 +126,40 @@ public sealed class FinancialReadRoundtripTests
         Assert.Throws<InvalidOperationException>(() => Totals.ReadSqlResultSets(missing, out _, true, default));
         using var canceled = new DataTableReader(sets);
         Assert.Throws<OperationCanceledException>(() => Totals.ReadSqlResultSets(canceled, out _, true, new CancellationToken(true)));
+    }
+
+    [Theory]
+    [InlineData(true,"systems")]
+    [InlineData(false,"pos")]
+    [InlineData(true,"percent")]
+    public void ExactOpeningContributionsAdvanceOneQtyAndPnrWithCanonicalCents(bool round,string mode)
+    {
+        using var table=new DataTable(); table.Columns.Add("key"); table.Columns.Add("rules");
+        table.Rows.Add("test",round?"{\"round_rows\":true,\"vat_top\":true}":"{}");
+        using var tagReader=table.CreateDataReader(); var rules=TagRules.Read(tagReader);
+        var terms=new TotalsContract(7,"kp","test",20,mode,1.05m,15m,2.50m,0,3.125m);
+        var open=new SqlServerCostSummary.OpeningClientInputs();
+        TotalsSystem[] systems=[new(7,11m),new(9,4m)];
+        foreach(var sys in systems) open.System(sys.Id,sys.SmrAmount);
+        static CostSummaryRow Row(long id,int system,decimal qty,decimal price) =>
+            new(id,system,"","",qty,"",0,0,0,0,false,false,false,false,null,price,null,999m,false,null,false,false);
+        List<CostSummaryRow> roots=[Row(27,9,-2m,1.125m),Row(29,7,3m,2.005m)];
+        open.Root(roots[0],.125m); open.Root(roots[1],1.234m); open.Component(31);
+        var capture=new Totals.ClientCapture();
+        var document=open.Finish(7,terms,rules,roots,default,capture);
+        var basis=Assert.IsType<Totals.ClientBasis>(capture.Basis);
+        Assert.Same(document,basis.Document);
+        Assert.True(basis.MatchesRow(new(29,7,3m,2.005m,1.234m)));
+        Assert.False(basis.MatchesRow(new(29,7,3m,2.005m,999m))); // planning value is not native work_price
+        Assert.Null(basis.TryAdvance(new Dictionary<long,SqlPositionFeedFields>{{29,SqlPositionFeedFields.Quantity}},
+            new Dictionary<long,Totals.ClientRow>{{29,new(29,9,7m,2.005m,1.234m)}},default));
+        var advanced=basis.TryAdvance(new Dictionary<long,SqlPositionFeedFields>{{29,SqlPositionFeedFields.Quantity}},
+            new Dictionary<long,Totals.ClientRow>{{29,new(29,7,7m,2.005m,1.234m)}},default);
+        Assert.NotNull(advanced);
+        var mixed=advanced!.TryReprice(mode,10.01m,terms.Transport,terms.SmrAmount,terms.SmrPercent);
+        var canonical=Totals.CalculateOne(rules,terms with { Pnr=10.01m },systems,
+            [new(7,7m,2.005m,1.234m,false,false),new(9,-2m,1.125m,.125m,false,false)],3);
+        Assert.Equal(canonical,mixed?.Document);
     }
 
     [Fact]

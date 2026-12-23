@@ -223,7 +223,7 @@ public static partial class SqlServerCostSummary
         }
 
         internal ContractTotals? Finish(int contract, TotalsContract? header, TagRules rules,
-            IReadOnlyList<CostSummaryRow> roots, CancellationToken token)
+            IReadOnlyList<CostSummaryRow> roots, CancellationToken token, Totals.ClientCapture? capture = null)
         {
             token.ThrowIfCancellationRequested();
             if (_incomplete || header is not { } terms || terms.Id != contract) return null;
@@ -246,7 +246,9 @@ public static partial class SqlServerCostSummary
                 roots, static r => checked((int)r.SystemId), included,
                 r => new TotalsPosition(checked((int)r.SystemId), r.Qty, r.UPrice,
                     _workPrices?.GetValueOrDefault(r.Id) ?? 0m, false, false),
-                checked(roots.Count + _componentCount), token, ownedCandidates: candidates);
+                checked(roots.Count + _componentCount), token, ownedCandidates: candidates,
+                clientCapture: terms.Kind == "kp" && roots.Count <= SqlFeedSnapshot.MaxLargeRows ? capture : null,
+                captureId: static r => r.Id);
         }
     }
 
@@ -608,7 +610,7 @@ public static partial class SqlServerCostSummary
         if (client is not null)
         {
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
-            documentTotals = client.Finish(contractId, header, rules, rows, token);
+            documentTotals = client.Finish(contractId, header, rules, rows, token, totalsMetadata?.Client);
         }
         bool openingHasBounds = openingSummary && documentTotals is not null;
         token.ThrowIfCancellationRequested();
@@ -629,7 +631,7 @@ public static partial class SqlServerCostSummary
         using (StartupTrace.Measure("cost_summary_financial_projection"))
             openingBounds = FinalizePrivateSummaryRows(rows, token, components, openingHasBounds, roundClientRows);
         var data = new CostSummaryData(openingBounds is null ? systems : systems.AsReadOnly(),
-            rows, extra, notes, documentTotals?.Smr ?? 0m)
+            rows, openingBounds is null ? extra : extra.AsReadOnly(), openingBounds is null ? notes : notes.AsReadOnly(), documentTotals?.Smr ?? 0m)
         {
             PlanComponents = planComponents.AsReadOnly(),
             SystemParents = openingBounds is null ? systemParents :
