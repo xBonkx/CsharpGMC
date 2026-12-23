@@ -99,9 +99,10 @@ public static partial class SqlServerExcelExistingUpdate
                 new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
                     Explanation=row.Source.ParentOrdinal is not null ? $"Комплектующая будет добавлена к позиции «{row.Source.ParentName}»." :
                         "Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
-                section is not null && row is { Source:not null,Existing:not null,Kind:ExcelExistingChangeKind.Unchanged } ?
-                new ExcelExistingDifference { Kind=row.Kind,Source=row.Source,Existing=row.Existing,
-                    Explanation="Точное совпадение. Строка КП останется без записи." } :
+                section is not null && row is { Source:{} keptSource,Existing:{} keptRow,Kind:ExcelExistingChangeKind.Unchanged } ?
+                new ExcelExistingDifference { Kind=row.Kind,Source=keptSource,Existing=keptRow,
+                    Explanation=keptRow.Name==keptSource.Name ? "Точное совпадение. Строка КП останется без записи." :
+                        "Совпадает исходное имя из Excel. Маркировка КП сохранится без изменений." } :
                 ScopedExcelQuantityBatchEvidence.ForScopedPreview(row)).ToArray();
             var mapping=choices is null && section is null && apply is null &&
                 origin.Projection.NativeSections.Count+origin.Projection.Rows.Count+1<=SqlEstimateIdentityCommand.MaxExcelPreservedRows

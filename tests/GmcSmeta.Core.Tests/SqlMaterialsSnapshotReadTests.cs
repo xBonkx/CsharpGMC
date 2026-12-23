@@ -48,8 +48,8 @@ public sealed class SqlMaterialsSnapshotReadTests
     // Systems by [order], id; positions by sy.[order], sy.id, p.[order] (NULL first), p.id.
     private static readonly long[] TableOrder = [107, 104, 102, 105, 101];
 
-    private static readonly string[] DocumentColumns =
-        ["transport_amount", "transport_cost", "transport_note", "locked", "a", "b", "c", "d"];
+    private static readonly string[] HeaderExtras =
+        ["material_transport_cost","material_transport_note","material_active_object","material_protocol","material_schema","material_archived"];
     private static readonly string[] GraphContractColumns =
         ["id", "name", "object_id", "kind", "stage_of", "stage_rest", "stage_sum", "locked", "form",
          "smr_mode", "smr_percent", "smr_amount", "transport_amount", "pnr_amount", "material_tag_id"];
@@ -88,10 +88,20 @@ public sealed class SqlMaterialsSnapshotReadTests
         (GraphPositionColumns, positions.Select(GraphPosition).ToArray()), (GraphActColumns, []),
         (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []));
 
-    // The display header, then the seven graph result sets. There is only one systems set.
+    // Transport/lock come from the physical contract in the graph. Use different
+    // foreign header cells to prove that even their presence cannot lend ownership.
+    private static object?[] MaterialContract(long id, object?[] document)
+    {
+        var native = GraphContract(id);
+        if (id!=Owner) return [..native, null, null, false, false, false, false];
+        native[12] = document[0]; native[7] = document[3];
+        return [..native, document[1], document[2], ..document[4..]];
+    }
+
+    // Seven result sets. A single physical contract header feeds both readers.
     private static ScriptedReader Batch(Pos[] positions, object?[] document, long[]? contracts = null, Sec[]? sections = null) =>
-        ScriptedReader.Of((DocumentColumns, [document]),
-        (GraphContractColumns, (contracts ?? [Owner, StageContract]).Select(GraphContract).ToArray()),
+        ScriptedReader.Of(
+        ([..GraphContractColumns, ..HeaderExtras], (contracts ?? [Owner, StageContract]).Select(id=>MaterialContract(id,document)).ToArray()),
         ([.. GraphSystemColumns, "parent_id", "order"], (sections ?? Sections).OrderBy(s => s.Id)
             .Select(s => (object?[])[s.Id, s.Name, s.Contract, null, null, s.Parent, s.Order]).ToArray()),
         (MaterialsPositionColumns, positions.Select(MaterialsPosition).ToArray()),
@@ -135,6 +145,50 @@ public sealed class SqlMaterialsSnapshotReadTests
         // Cells of the caller's extra columns never enter the graph.
         Assert.DoesNotContain(shared.Graph.Cells, c => c.Key.Entity == SqlWriteEntity.Position &&
             c.Key.Field is ("cost_color" or "cost_note" or "extra_json" or "order" or "contract_id" or "catalog_item_id" or "cost_price"));
+    }
+
+    [Fact]
+    public void OnePhysicalOwnerHeaderSuppliesNativeGraphAndMaterialDisplay()
+    {
+        var statements = SqlMaterialsSnapshotRead.BatchSql.Split(';',StringSplitOptions.RemoveEmptyEntries)
+            .Select(s=>s.Trim()).Where(s=>s.StartsWith("SELECT ",StringComparison.Ordinal)).ToArray();
+        Assert.Equal(7,statements.Length);
+        var header = Assert.Single(statements.Where(s=>s.Contains(" AS material_transport_cost")));
+        Assert.Contains("FROM dbo.contracts c JOIN @owners o ON o.id=c.id",header);
+        Assert.Contains("c.id=@owner AND mo.id=c.object_id",header);
+        Assert.Contains("c.id=@owner AND pm.id=1 AND pm.protocol_version=2",header);
+        Assert.Contains("mo.archived=0",header); Assert.Contains("pm.epoch IS NOT NULL",header);
+        Assert.Contains("N'schema_version' AND [value]=N'32'",header);
+        Assert.Contains("N'gmc_kp_archived:'",header);
+        Assert.DoesNotContain(statements,s=>s.StartsWith("SELECT c.transport_amount,c.transport_cost",StringComparison.Ordinal));
+        var doc=Document();
+        doc[0]=-17.235d; doc[1]=0d; doc[2]="owner note"; doc[3]=true;
+        var result=Read(document:doc);
+        Assert.Equal(-17.235m,result.Data.TransportAmount);
+        Assert.Equal(0m,result.Data.TransportCost);
+        Assert.Equal("owner note",result.Data.TransportNoteJson); Assert.True(result.Data.Locked);
+        Assert.NotNull(result.Graph);
+        Assert.True(result.Graph.Cells[new(SqlWriteEntity.Contract,Owner,"locked")].MatchesNative(true));
+        Assert.True(result.Graph.Cells[new(SqlWriteEntity.Contract,Owner,"transport_amount")].MatchesNative(-17.235d));
+        Assert.DoesNotContain(result.Graph.Cells.Keys,k=>k.Field.StartsWith("material_transport_",StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MissingOwnerOrUnprovedHeaderShapeCannotPublishAnyMaterialFrame()
+    {
+        using var missing=Batch(Positions,Document(),[StageContract]);
+        using var plain=Graph(Positions,[Owner,StageContract]);
+        var published=false;
+        foreach (var reader in new[] { missing,plain })
+            Assert.Throws<SqlMaterialsSnapshotRead.IncompleteHeader>(()=>
+                SqlMaterialsSnapshotRead.Read(reader,(int)Owner,true,default,_=>published=true));
+        Assert.False(published);
+        using var duplicate=Batch(Positions,Document(),[Owner,Owner]);
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlMaterialsSnapshotRead.Read(duplicate,(int)Owner,true,default,_=>published=true));
+        Assert.False(published);
+        using var unbound=Batch(Positions,Document());
+        Assert.Throws<SqlMaterialsSnapshotRead.IncompleteHeader>(()=>SqlLinkedFinancialGraph.Read(Owner,unbound,null));
     }
 
     [Fact]
@@ -434,13 +488,11 @@ public sealed class SqlMaterialsSnapshotReadTests
     public void MissingOwnerWithholdsTheGraphAndLeavesTheReaderOnTheLastGraphSet()
     {
         var reader = Batch(Positions, Document(), [StageContract]);
-        // Only the header precedes the graph; the graph leaves the reader on tags.
-        Assert.True(reader.Read());
-        Assert.True(reader.NextResult());
         var rows = 0;
 
         var graph = SqlLinkedFinancialGraph.Read(Owner, reader,
-            new(_ => rows++, SqlMaterialsSnapshotRead.PositionGraphOrdinals) { MaterialSystemRow = _ => { } });
+            new(_ => rows++, SqlMaterialsSnapshotRead.PositionGraphOrdinals)
+            { MaterialContractRow = _ => { }, MaterialSystemRow = _ => { } });
 
         Assert.Null(graph);
         Assert.Equal(Positions.Length, rows);

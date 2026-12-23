@@ -122,8 +122,18 @@ public static class CostRowPreview
         return new OwnedRows<T>(buffer, null, null, index);
     }
 
+    private static IdIndex<T>? MatchingIndex<T>(IReadOnlyList<T> rows, Func<T, long> identity) where T : class =>
+        rows is OwnedRows<T> { Index: { } index } && index.Matches(identity) ? index : null;
+
     internal static bool HasMatchingIndex<T>(IReadOnlyList<T> rows, Func<T, long> identity) where T : class =>
-        rows is OwnedRows<T> { Index: { } index } && index.Matches(identity);
+        MatchingIndex(rows, identity) is not null;
+
+    // An upper bound, not a uniqueness or membership proof. The caller still checks its
+    // targets. The same sparse selector as MapSelectedById preserves every duplicate in
+    // source order. Never retain or build another index for an unowned/large selection.
+    internal static IEnumerable<T> IndexedCandidatesOrAll<T>(IReadOnlyList<T> rows, IReadOnlySet<long> ids,
+        Func<T, long> identity) where T : class =>
+        MatchingIndex(rows, identity)?.Select(ids) is { } selected ? selected.Select(i => rows[i]) : rows;
 
     // A SQL readback must reject ambiguous identities, unlike a preview that
     // deliberately maps every duplicate. Reuse an existing stable index only
@@ -133,7 +143,7 @@ public static class CostRowPreview
     {
         token.ThrowIfCancellationRequested();
         row = null;
-        if (rows is OwnedRows<T> owned && owned.Index is { } cached && cached.Matches(identity))
+        if (MatchingIndex(rows, identity) is { } cached)
         {
             if (!cached.TryFindUnique(id, out var index)) return false;
             row = rows[index];
@@ -156,7 +166,7 @@ public static class CostRowPreview
         GridSnapshotBuffer<T>.Editor? next = null;
         var owned = rows as OwnedRows<T>;
         List<int>? changed = owned is null ? null : new();
-        var index = indexStableIds && owned?.Index is { } cached && cached.Matches(identity) ? cached : null;
+        var index = indexStableIds ? MatchingIndex(rows, identity) : null;
         var selected = index?.Select(ids);
         var buildIndex = indexStableIds && index is null && ids.Count <= SparseLimit &&
             rows.Count >= MinIndexedRows && rows.Count <= MaxIndexedRows;

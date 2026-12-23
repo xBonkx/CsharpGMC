@@ -16,19 +16,21 @@ internal static class MaterialsScopedEnterChecks
 {
     internal static void Run()
     {
-        Scenario(null); Scenario(false); Scenario(true); Scenario(false,third:true); Scenario(true,third:true); Scenario(true,third:true,rejectMiddle:true);
+        Scenario(null); Scenario(false); Scenario(true); Scenario(false,3);
+        Scenario(false,9); Scenario(true,9); Scenario(true,9,rejectMiddle:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,bool third=false,bool rejectMiddle=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false)
     {
         const int contract=41, obj=14, system=7;
-        var roots=Enumerable.Range(1,4).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
+        var n=Math.Max(4,count+1); var start=20m*n;
+        var roots=Enumerable.Range(1,n).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),"Материал "+id,"шт",2,10,20,3,false,""){ SystemId=system }).ToArray();
-        var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,4,roots,roots,
-            new(contract,"kp","",0,80,0,80,80,0,4)){RoundRows=true,SmrMode="sum",Statistics=new(80,0,0)};
+        var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
+            new(contract,"kp","",0,start,0,start,start,0,n)){RoundRows=true,SmrMode="sum",Statistics=new(start,0,0)};
         if(siblingUnknown.HasValue)
         {
-            var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,80,null,false,""){SystemId=system};
+            var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,start,null,false,""){SystemId=system};
             doc=doc with { Rows=[head,..roots],NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
                 NativeSectionSources=new Dictionary<int,long?>{[system]=null},
                 NativePositionOrders=roots.ToDictionary(r=>r.Id,r=>(system,(int?)null,(int?)(r.Id-1),(long?)null,(bool?)false)) };
@@ -84,49 +86,68 @@ internal static class MaterialsScopedEnterChecks
             h.Window.Activate();
             var box=ScopedEnterHarness.Begin(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="qty"))??throw new Exception("КП qty A unavailable");
             box.Text="3"; ScopedEnterHarness.Enter(kp);
-            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(90),"КП A before held writer");
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+10),"КП A before held writer");
             ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
-            ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(90) && rows[0].LinkedSaleSource?.Qty==3,"warm Materials exact A");
+            ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+10) && rows[0].LinkedSaleSource?.Qty==3,"warm Materials exact A");
             Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,"Sibling must not admit same A");
             h.Set("_serverConflict",true);
             Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Цена клиенту")) is null,"Conflict must not borrow a warm visit");
             h.Set("_serverConflict",false);
             Edit(1,"Цена клиенту","12");
-            ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(94),"A+B exact total before either SQL ACK");
+            ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+14),"A+B exact total before either SQL ACK");
             Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
                 rows[0].PendingAmountText==Money.Format(30) && rows[1].PendingAmountText==Money.Format(24),"Both real entered values/amounts must survive the handoff");
-            if(third)
+            var targetTotal=start+14;
+            for(var i=2;i<count;i++)
             {
-                Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Цена клиенту")) is null &&
-                    ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,"C must not overwrite A or B");
-                h.Set("_serverConflict",true);
-                Check(ScopedEnterHarness.Begin(grid,rows[2],Column("Цена клиенту")) is null,"Conflicting page admits C");
-                h.Set("_serverConflict",false);
-                var visit=(int)h.Get("_materialsFeedVisit")!;
-                h.Set("_materialsFeedVisit",visit+1);
-                Check(ScopedEnterHarness.Begin(grid,rows[2],Column("Цена клиенту")) is null,"Another visit borrowed A+B");
-                h.Set("_materialsFeedVisit",visit);
-                Edit(2,"Цена клиенту","13");
-                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(100) &&
-                    panel.MatContractPreview.Visibility==Visibility.Visible && panel.MatContractPreview.Text.Contains("100"),
-                    "A+B+C row, tile and contract money before first SQL receipt");
-                Check(h.Submitted.Length==1 && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
-                    rows[0].PendingAmountText==Money.Format(30) && rows[1].PendingAmountText==Money.Format(24) &&
-                    rows[2].PendingAmountText==Money.Format(26) && ReferenceEquals(source,grid.ItemsSource),
-                    "Third ticket repainted/lost its already accepted prefix or synchronously dispatched a writer");
+                if(i==2)
+                {
+                    Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Цена клиенту")) is null &&
+                        ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,"Tail must not overwrite A or B");
+                    h.Set("_serverConflict",true);
+                    Check(ScopedEnterHarness.Begin(grid,rows[i],Column("Цена клиенту")) is null,"Conflicting page admits tail");
+                    h.Set("_serverConflict",false);
+                    var visit=(int)h.Get("_materialsFeedVisit")!;
+                    h.Set("_materialsFeedVisit",visit+1);
+                    Check(ScopedEnterHarness.Begin(grid,rows[i],Column("Цена клиенту")) is null,"Another visit borrowed prefix");
+                    h.Set("_materialsFeedVisit",visit);
+                }
+                if(i==count-1 && i>3)
+                {
+                    // Same count and same grid, but one middle paint no longer
+                    // belongs to its ticket. Do not silently drop it from the proof.
+                    var paints=(System.Collections.IDictionary)h.Get("_materialsSalePreviews")!;
+                    object Key(int k)=>paints.Keys.Cast<object>().Single(o=>o is System.Runtime.CompilerServices.ITuple t && ReferenceEquals(t[0],rows[k]));
+                    var key=Key(2);var keep=paints[key];paints[key]=paints[Key(3)];
+                    try { Check(ScopedEnterHarness.Begin(grid,rows[i],Column("Цена клиенту")) is null,"Substituted middle paint admitted a new price"); }
+                    finally { paints[key]=keep; }
+                    Check(ScopedEnterHarness.Begin(grid,rows[3],Column("Цена клиенту")) is null,"Previously admitted middle root reopened");
+                }
+                Edit(i,"Цена клиенту",(11+i).ToString());
+                targetTotal+=2*(i+1);
+                Check(h.Submitted.Length==1 && rows[i].PendingAmountText==Money.Format(2*(11+i)),
+                    "Real input waited for the held writer or did not immediately paint its amount "+i);
             }
-            h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"native Materials B after КП A");
-            Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==rows[1].PositionId && d.Target.Field=="price") &&
-                h.Submitted.All(c=>c.Intent.ClientSessionId==h.Session) && h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId,
-                "Distinct native B ticket and exact session");
-            if(third && !rejectMiddle)
+            if(count>2)
             {
-                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"native C behind B");
-                Check(h.Submitted[2].Intent.Changes.Any(d=>d.Target.Id==rows[2].PositionId && d.Target.Field=="price") &&
-                    h.Submitted.Select(c=>c.Intent.OperationId).Distinct().Count()==3 && h.Submitted[2].Intent.ClientSessionId==h.Session,
-                    "C did not get its own native ticket");
+                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(targetTotal) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible && panel.MatContractPreview.Text.Contains(Money.Format(targetTotal)),
+                    "Complete row, tile and contract money before first SQL receipt");
+                Check(ReferenceEquals(source,grid.ItemsSource) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
+                    rows[0].PendingAmountText==Money.Format(30) &&
+                    Enumerable.Range(1,count-1).All(i=>rows[i].PendingAmountText==Money.Format(2*(11+i))),
+                    "Earlier ticket lost its display");
             }
-            int expected=third && !rejectMiddle?3:2;
+            int expected=rejectMiddle?(count+1)/2:count;
+            for(var i=1;i<expected;i++)
+            {
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==i+1,"next ordered native price "+i);
+                Check(h.Submitted[i].Intent.Changes.Any(d=>d.Target.Id==rows[i].PositionId && d.Target.Field=="price") &&
+                    h.Submitted[i].Intent.ClientSessionId==h.Session && h.Submitted.Select(c=>c.Intent.OperationId).Distinct().Count()==i+1,
+                    "Incorrect native operation/session/order");
+                if(i==1 && count>2) Check(ScopedEnterHarness.Begin(grid,rows[count],Column("Цена клиенту")) is null,
+                    "The first ACK must retire the strictly pending-prefix admission proof");
+            }
             var history=(List<(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)>)h.Get("_scopedUndo")!;
             if(unknown)
             {
@@ -157,7 +178,7 @@ internal static class MaterialsScopedEnterChecks
                 catch(InvalidOperationException) { refused=true; }
                 Check(refused,"Foreign session acquired local Undo");
             }
-            Console.WriteLine($"PASS warm КП qty → Materials price: exact pending amounts, FIFO and receipt owner; third={third}, failure={unknown}, rejectMiddle={rejectMiddle}");
+            Console.WriteLine($"PASS warm КП qty → Materials price: exact pending amounts, FIFO and receipt owner; tickets={count}, failure={unknown}, rejectMiddle={rejectMiddle}");
             return;
         }
         Edit(0,"Пометки","один"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first actual Materials note");

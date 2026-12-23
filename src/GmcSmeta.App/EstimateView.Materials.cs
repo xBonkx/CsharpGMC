@@ -327,7 +327,7 @@ public partial class EstimateView
         if (_estimate is not { } estimate ||
             !(ScopedEstimateReady(estimate) || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
-                _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" && WarmSiblingInput(active,"materials") is not null) &&
+                _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price") &&
                 MaterialsBurstScalarReady(row, field)) ||
                 probeReadback && MaterialsBurstScalarReady(row,field,probeReadback:true)) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
@@ -532,8 +532,8 @@ public partial class EstimateView
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
             !held.Accepted.Any(a=>a.Id==source.Id);
         return _scopedCellBurst is { } burst
-            ? (ScopedCellBurstCurrent(burst, "materials") || field=="price" && WarmSiblingInput(burst,"materials") is not null &&
-                    !burst.Accepted.Any(a=>a.Id==source.Id) && cell.FormulaEvidence.Value is null &&
+            ? (ScopedCellBurstCurrent(burst, "materials") || field=="price" && WarmSiblingInput(burst,"materials") is {} prefix &&
+                    !prefix.Contains(source.Id) && cell.FormulaEvidence.Value is null &&
                     HasPublishedIndependentLeaf(source.Id,owner,burst.Nonce) && RowViewIndex.ByPositionId.TryGetValue((int)source.Id,out var other) &&
                     CanProjectIndependentLeaf(other.Source,field,basis) && other.Source.Qty==source.Qty &&
                     other.Source.Price==source.Price && other.Source.SystemId==source.SystemId) &&
@@ -570,8 +570,8 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
-            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not {} prefix || burst.Accepted.Any(a=>a.Id==id) ||
-                !ScopedInputLaneAllows(burst,prepared) || source is null || row.Source is not {} targetNative ||
+            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not {} prefix || prefix.Contains(id) ||
+                source is null || row.Source is not {} targetNative ||
                 PreparedMaterialMoneyRow(row,editor.Ids,prepared,"price") is not {PreparedMoneyBatch:{} incoming} price ||
                 !incoming.After.TryGetValue(id,out var after) || !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after))
                 return false;
@@ -587,11 +587,14 @@ public partial class EstimateView
                     prefix.Money.PreparedMoneyBatch=prefix.Batch;
                     var first=PaintMaterialsCell(prefix.Row,prefix.Money.MarkupText,MaterialDisplayCell.Markup,paintOwner,prefix.Money);
                     if(first is null) { InvalidateScopedBurstMoney(burst); return null; }
+                    prefix.Retain(this,prefix.Row,null);
                     prefix.First.PricePreview+=first;
                     prefix.First.PricePreview+=BeginCostTabIdentityPreview(prefix.Row,"qty",prefix.Money.QtyText);
                 }
                 incoming.Scalar=MaterialDisplayCell.Sale; incoming.NativeWriter=prepared;
-                return BeginMaterialsCellDisplay(editor,price.PriceText,MaterialDisplayCell.Sale,price);
+                var settle=BeginMaterialsCellDisplay(editor,price.PriceText,MaterialDisplayCell.Sale,price);
+                if(settle is not null) prefix.Retain(this,row,MaterialDisplayCell.Sale);
+                return settle;
             },CaptureCostGridIdleRow(grid,row,Owns),handoff:(prefix,Owns));
         }
         if (burst.Accepted.Count != 0 && (editor.Field=="cost_note" ||

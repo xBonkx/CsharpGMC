@@ -325,17 +325,28 @@ public partial class EstimateView
 
     // The four grids share one FIFO. Readiness is an ownership fence, never
     // permission to edit a field: each editor still requires its native original.
-    private bool ScopedInputLaneReady(EstimateDocument document,string mode) =>
+    private bool ScopedInputLaneReady(EstimateDocument document,string mode,WarmInputPrefix? requiredPrefix=null) =>
         mode == _visibleEstimateMode && ReferenceEquals(document,_estimate) && !document.Locked &&
         (_scopedCellBurst is { } burst
             ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                (ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode) || WarmSiblingInput(burst,mode) is not null)
-            : ScopedEstimateReady(document));
+                (requiredPrefix is null && ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode) ||
+                 WarmSiblingInput(burst,mode) is {} owner && (requiredPrefix is null || ReferenceEquals(owner,requiredPrefix)))
+            : requiredPrefix is null && ScopedEstimateReady(document));
 
     // Bound a sibling handoff to the actual warm display, not just its selected tab.
     // These are display values only. B always uses its target editor's native original.
     private sealed record WarmInputPrefix(string Mode,ScopedCellInput First,EditableEstimateRow Source,
-        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,Func<bool> Basis,Func<bool> Owns);
+        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,Func<bool> Basis,Func<bool> Owns)
+    {
+        // Recorded only after the actual FIFO admission and the existing row paint.
+        internal Dictionary<long,(MaterialsRow Row,MaterialsSalePreview Paint)> Paints { get; } = new();
+        internal bool Contains(long id) => id==First.Id || Paints.ContainsKey(id);
+        internal void Retain(EstimateView view,MaterialsRow row,MaterialDisplayCell? cell)
+        {
+            if(view._materialsSalePreviews.TryGetValue((row,cell),out var paint))
+                Paints.TryAdd(row.PositionId,(row,paint));
+        }
+    }
     private WarmInputPrefix? WarmSiblingInput(ScopedCellBurst burst,string mode)
     {
         if (_refreshing || _reloadCancellation is not null || _saveAwaitingReadback || !burst.Running ||
@@ -344,17 +355,25 @@ public partial class EstimateView
         if (burst.CostTabOwner is null && burst.AdoptedPrefix is null && burst.Accepted is [var first] &&
             !first.Completion.IsCompleted && tab.InputPrefix is {} initial && mode==initial.Mode &&
             ReferenceEquals(first,initial.First) && initial.Basis() && initial.Owns()) return initial;
-        // Exact transferred A+B, while neither native result has arrived. A+B stay
-        // painted by their original tickets. No implied right to admit overlapping edits.
-        if (burst.AdoptedPrefix is not {} pair || mode!=pair.Mode || tab.Mode!=mode ||
-            burst.Accepted is not [var a,{Field:"price",PricePreview:not null} b] || !ReferenceEquals(a,pair.First) ||
-            a.Completion.IsCompleted || b.Completion.IsCompleted || !pair.Basis() || burst.CostTabOwner?.Invoke()!=true ||
-            tab.Row is not MaterialsRow row || b.Id!=row.PositionId || _materialsSalePreviews.Count!=2) return null;
-        bool Held(MaterialsRow target,MaterialDisplayCell? cell,ScopedCellInput entry) =>
-            _materialsSalePreviews.TryGetValue((target,cell),out var paint) && paint.Visit==_materialsFeedVisit &&
-            ReferenceEquals(paint.Snapshot,_materialsData) && paint is { Uncertain:false, SupersededFinancial:false, SettledAfter:long.MaxValue, Batch:{} batch } &&
-            ReferenceEquals(batch.NativeWriter,entry.Command) && ReferenceEquals(batch.Inputs,entry.Command.Intent.Changes);
-        return Held(pair.Row,null,a) && Held(row,MaterialDisplayCell.Sale,b) ? pair : null;
+        // A single proof for the whole bounded, strictly pending prefix. Never
+        // advance a paint token, native editor basis or receipt on behalf of a peer.
+        if (burst.AdoptedPrefix is not {} prefix || mode!=prefix.Mode || tab.Mode!=mode ||
+            burst.Accepted.Count is <2 or >=SqlWriteQueueMode.MaxPendingCommands || !ReferenceEquals(prefix.First,burst.Accepted[0]) ||
+            prefix.Paints.Count!=burst.Accepted.Count || _materialsSalePreviews.Count!=prefix.Paints.Count ||
+            !prefix.Basis() || burst.CostTabOwner?.Invoke()!=true) return null;
+        foreach(var entry in burst.Accepted)
+        {
+            var firstQty=ReferenceEquals(entry,prefix.First);
+            var cell=firstQty ? (MaterialDisplayCell?)null : MaterialDisplayCell.Sale;
+            if(entry.Completion.IsCompleted || entry.ConfirmedReceipt is not null || entry.PricePreview is null ||
+                entry.Field!=(firstQty ? "qty" : "price") || !prefix.Paints.TryGetValue(entry.Id,out var own) ||
+                !_materialsSalePreviews.TryGetValue((own.Row,cell),out var paint) || !ReferenceEquals(own.Paint,paint) ||
+                paint.Visit!=_materialsFeedVisit || !ReferenceEquals(paint.Snapshot,_materialsData) ||
+                paint is not {Uncertain:false,SupersededFinancial:false,SettledAfter:long.MaxValue,Batch:{} batch} ||
+                !ReferenceEquals(batch.NativeWriter,entry.Command) || !ReferenceEquals(batch.Inputs,entry.Command.Intent.Changes) ||
+                !ReferenceEquals(batch.Before.GetValueOrDefault(entry.Id),own.Row.Source)) return null;
+        }
+        return ReferenceEquals(tab.Row,prefix.Paints[burst.Accepted[^1].Id].Row) ? prefix : null;
     }
 
     // Only direct immutable edits enter this widened lane. Use the actual prepared
@@ -370,8 +389,8 @@ public partial class EstimateView
             _ => false
         };
 
-    private bool ScopedInputLaneAllows(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
-        ScopedInputLaneReady(burst.Document,_visibleEstimateMode) && ReferenceEquals(burst,_scopedCellBurst) &&
+    private bool ScopedInputLaneAllows(ScopedCellBurst burst,SqlWritePreparedCommand next,WarmInputPrefix? requiredPrefix=null) =>
+        ScopedInputLaneReady(burst.Document,_visibleEstimateMode,requiredPrefix) && ReferenceEquals(burst,_scopedCellBurst) &&
         next.FixtureNonce==burst.Nonce && ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
         DirectInput(next) && burst.Accepted.All(a => a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
@@ -666,8 +685,7 @@ public partial class EstimateView
         EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false,
         ScopedCellInput? predecessor = null,(WarmInputPrefix Prefix,Func<bool> Owner)? handoff = null)
     {
-        if (handoff is {} transfer && (!ReferenceEquals(WarmSiblingInput(burst,_visibleEstimateMode),transfer.Prefix) ||
-            !transfer.Owner() || !ScopedInputLaneAllows(burst,prepared))) return false;
+        if (handoff is {} transfer && (!transfer.Owner() || !ScopedInputLaneAllows(burst,prepared,transfer.Prefix))) return false;
         if (burst.SupersededOwnRead is { } heldRead && (!InputVisitCurrent(heldRead) || !ScopedInputLaneAllows(burst,prepared))) return false;
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {

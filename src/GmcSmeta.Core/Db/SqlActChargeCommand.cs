@@ -946,17 +946,18 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
 
     // ReadEditable already captured each eligible charge in the publication Snapshot.
     // The quantity graph's single PNR header remains a fallback when that editor is absent.
-    internal bool ProvesPlainChargeReadback(long contractId,long actId,SqlWriteReceipt receipt,
+    // null requires the existing SQL proof; false is a proved mismatch for this exact field.
+    internal bool? MatchPlainChargeReadback(long contractId,long actId,SqlWriteReceipt receipt,
         IReadOnlyCollection<SqlActChargeOriginal>? freshCharges,SqlActChargeOriginal? quantityHeader=null)
     {
         if(originals is not [var before] || before.SpecialFinancialCharge || RequiresTerminalGraph ||
             before.Identity is not {Signed:false,Form:"",DocumentKind:"main",LinkedInitialNet:null,
                 GrossAdjustmentCents:0,ExplicitGroup:null,GroupFingerprint:null} ||
-            before.ActId!=actId || before.Identity.ContractId!=contractId) return false;
+            before.ActId!=actId || before.Identity.ContractId!=contractId) return null;
         // Non-PNR reuse is restricted to ordinary independent editor fields, never a section allocation.
         if(before.Field!=SqlActChargeField.Pnr && (before.Identity is not
             {SmrBySystem:false,SectionJson:"",ManualTotalCents:-1} ||
-            !SqlActChargeOriginal.SupportsMode(before.Field,before.Identity.SmrMode))) return false;
+            !SqlActChargeOriginal.SupportsMode(before.Field,before.Identity.SmrMode))) return null;
         var observed=freshCharges?.FirstOrDefault(x=>x.Field==before.Field) ??
             (before.Field==SqlActChargeField.Pnr ? quantityHeader : null);
         return observed is { FullRestOnly:false,SpecialFinancialCharge:false,DisplayedOpeningGraph:null,
@@ -964,7 +965,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             observed.Field==before.Field && observed.ActId==actId && observed.Identity.SameNative(before.Identity) &&
             receipt.OperationId==Intent.OperationId && receipt.ClientSessionId==Intent.ClientSessionId &&
             receipt.RequestFingerprint==Intent.RequestFingerprint && receipt.Changes is [var change] &&
-            change.Target==Target(before) && change.Before.Equals(before.Value) && change.After.Equals(observed.Value);
+            change.Target==Target(before) && change.Before.Equals(before.Value) ? change.After.Equals(observed.Value) : null;
     }
 
     internal SqlActChargeCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)

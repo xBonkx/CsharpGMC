@@ -89,19 +89,31 @@ internal static class SqlMaterialsSnapshotRead
                 .Select(i => _rows[i]);
     }
 
-    // Строка документа: транспорт и блокировка таблицы, затем предикаты владельца наценки —
-    // объект не в архиве, протокол записи v2, схема 32, КП не в архиве.
-    private const string DocumentSql = """
-        SELECT c.transport_amount,c.transport_cost,c.transport_note,c.locked,
-               CASE WHEN o.archived=0 THEN 1 ELSE 0 END,
-               CASE WHEN pm.epoch IS NOT NULL THEN 1 ELSE 0 END,
-               CASE WHEN EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') THEN 1 ELSE 0 END,
-               CASE WHEN EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL) THEN 1 ELSE 0 END
-        FROM dbo.contracts c
-        LEFT JOIN dbo.objects o ON o.id=c.object_id
-        LEFT JOIN dbo.gmc_write_protocol pm ON pm.id=1 AND pm.protocol_version=2
-        WHERE c.id=@owner;
+    // locked and transport_amount are already native graph columns. Append only
+    // the displayed owner's other values; none of them are graph/write evidence.
+    internal const string HeaderColumns = """
+        ,CASE WHEN c.id=@owner THEN c.transport_cost END AS material_transport_cost,
+         CASE WHEN c.id=@owner THEN c.transport_note END AS material_transport_note,
+         CASE WHEN mo.archived=0 THEN 1 ELSE 0 END AS material_active_object,
+         CASE WHEN pm.epoch IS NOT NULL THEN 1 ELSE 0 END AS material_protocol,
+         CASE WHEN c.id=@owner AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
+             THEN 1 ELSE 0 END AS material_schema,
+         CASE WHEN c.id=@owner AND EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
+             THEN 1 ELSE 0 END AS material_archived
         """;
+    internal const string HeaderJoins = " LEFT JOIN dbo.objects mo ON c.id=@owner AND mo.id=c.object_id" +
+        " LEFT JOIN dbo.gmc_write_protocol pm ON c.id=@owner AND pm.id=1 AND pm.protocol_version=2";
+    internal const int NativeContractColumns = 15;
+    internal sealed class IncompleteHeader() : InvalidOperationException("Не подтверждён заголовок материалов.");
+    internal static void RequireHeaderShape(DbDataReader row)
+    {
+        bool Is(int ordinal,string name) => name.Equals(row.GetName(ordinal),StringComparison.OrdinalIgnoreCase);
+        if (row.FieldCount != NativeContractColumns + 6 || !Is(0,"id") || !Is(7,"locked") ||
+            !Is(12,"transport_amount") || !Is(14,"material_tag_id") || !Is(15,"material_transport_cost") ||
+            !Is(16,"material_transport_note") || !Is(17,"material_active_object") || !Is(18,"material_protocol") ||
+            !Is(19,"material_schema") || !Is(20,"material_archived"))
+            throw new IncompleteHeader();
+    }
 
     // Позиции всех владельцев графа в порядке p.id. Первые пятнадцать колонок — в точности
     // родной запрос операндов наценки (SqlMaterialMarkupOriginal), затем native-колонки графа
@@ -121,8 +133,7 @@ internal static class SqlMaterialsSnapshotRead
         ORDER BY p.id;
         """;
 
-    internal static readonly string BatchSql = DocumentSql + "\n" +
-        SqlLinkedFinancialGraph.BatchSql(PositionsSql, materialSystems: true);
+    internal static readonly string BatchSql = SqlLinkedFinancialGraph.BatchSql(PositionsSql, materialSystems: true);
 
     private const int OutOfKp = 17;
     private const int PositionOrder = 26;
@@ -158,6 +169,7 @@ internal static class SqlMaterialsSnapshotRead
             using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(read, token);
             return Read(r, contractId, captureProcurementIdentity, token, displayReady, tx);
         }
+        catch (IncompleteHeader) { return DisplayOnly(); }
         catch (SqlLinkedFinancialGraph.IncompleteMaterialSystems)
         {
             // The first reader has been disposed. Re-read the authoritative table in the
@@ -171,26 +183,29 @@ internal static class SqlMaterialsSnapshotRead
         Action<CostMaterialsData>? displayReady = null, SqlTransaction? transaction = null)
     {
         var owner = (long)contractId;
-        var document = default(DocumentRow);
+        DocumentRow? document = null;
         var systems = new Dictionary<long, (string Name, long? Parent, long? Order)>();
         var bands = new Dictionary<long, DisplayBand>();
         var positionCount = 0;
         static bool Flag(IDataRecord row, int i) => !row.IsDBNull(i) && SqlFlag.Read(row, i);
         static long? Order(IDataRecord row, int ordinal) => row.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(row, ordinal);
-        if (r.Read())
-            document = new(
-                r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture)),
-                r.IsDBNull(1) ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture)),
-                r.IsDBNull(2) ? "" : r.GetString(2),
-                Flag(r, 3),
-                Flag(r, 4) && Flag(r, 5) && Flag(r, 6) && !Flag(r, 7));
         token.ThrowIfCancellationRequested();
         // A missing/failed selection has no usable partial markup proof. Do not retain
         // origins or decode optional operands for the remainder of an inadmissible table.
-        var roots = document.MarkupOwner ? new List<SqlMaterialMarkupOriginal.RootCoordinate>() : null;
-        var operands = document.MarkupOwner ? new Dictionary<long, SqlMaterialMarkupOriginal>() : null;
+        List<SqlMaterialMarkupOriginal.RootCoordinate>? roots = null;
+        Dictionary<long, SqlMaterialMarkupOriginal>? operands = null;
         var operandReader = new SqlMaterialMarkupOriginal.OperandReader(owner);
         void DropMarkup() { roots = null; operands = null; }
+        void CaptureHeader(DbDataReader row)
+        {
+            token.ThrowIfCancellationRequested();
+            if (SqlInteger.ReadInt64(row, 0) != owner) return;
+            if (document.HasValue) throw new SqlWriteDependencyException("Неоднозначный договор материалов.");
+            document = new(row.IsDBNull(12) ? 0m : Money.FromDouble(Convert.ToDouble(row.GetValue(12), CultureInfo.InvariantCulture)),
+                row.IsDBNull(15) ? null : Money.FromDouble(Convert.ToDouble(row.GetValue(15), CultureInfo.InvariantCulture)),
+                row.IsDBNull(16) ? "" : row.GetString(16), Flag(row,7), Flag(row,17) && Flag(row,18) && Flag(row,19) && !Flag(row,20));
+            if (document.Value.MarkupOwner) { roots = []; operands = []; }
+        }
 
         // The graph reads every owner's systems once in native ID order. Keep the
         // displayed owner's rows, including empty sections; never use linked-stage rows.
@@ -238,6 +253,7 @@ internal static class SqlMaterialsSnapshotRead
         CostMaterialsData BuildDisplay()
         {
             token.ThrowIfCancellationRequested();
+            var header = document ?? throw new IncompleteHeader();
             var sections = systems.OrderBy(s => s.Value.Order).ThenBy(s => s.Key)
                 .Select(s => (Id: s.Key, s.Value.Name, s.Value.Parent.HasValue, s.Value.Parent)).ToArray();
             // The first two position sort keys are exactly the section order above. Empty
@@ -258,12 +274,12 @@ internal static class SqlMaterialsSnapshotRead
                 }
             }
             token.ThrowIfCancellationRequested();
-            return new(sections, ordered.AsReadOnly(), document.TransportAmount, document.TransportCost, document.Locked)
-                { TransportNoteJson = document.NoteJson };
+            return new(sections, ordered.AsReadOnly(), header.TransportAmount, header.TransportCost, header.Locked)
+                { TransportNoteJson = header.NoteJson };
         }
-        if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
         var graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals,
-            displayReady is null ? null : () => displayReady(display = BuildDisplay())) { MaterialSystemRow = CaptureSystem }, transaction);
+            displayReady is null ? null : () => displayReady(display = BuildDisplay()))
+            { MaterialContractRow = CaptureHeader, MaterialSystemRow = CaptureSystem }, transaction);
         token.ThrowIfCancellationRequested();
 
         var markup = default(Markup);

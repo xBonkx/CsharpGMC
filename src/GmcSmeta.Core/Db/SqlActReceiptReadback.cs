@@ -26,8 +26,8 @@ internal static class SqlActReceiptReadback
             command.Adapter is SqlActQuantityCommand plain && plain.ProvesPlainQuantityReadback(contractId,actId,receipt,freshQuantities))
             return true;
         if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActChargeCommand chargeReadback &&
-            chargeReadback.ProvesPlainChargeReadback(contractId,actId,receipt,freshCharges,freshQuantities?.Values.FirstOrDefault()?.Header))
-            return true;
+            chargeReadback.MatchPlainChargeReadback(contractId,actId,receipt,freshCharges,freshQuantities?.Values.FirstOrDefault()?.Header) is bool match)
+            return match;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;
         // A linked charge can still match its exact amount after the annex is

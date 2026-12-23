@@ -233,3 +233,25 @@ Windows-проверка общего пакета A1042–A1047 на изоли
 Windows-проверка общего пакета A1048–A1052 на изолированной копии main `d40291741c73b116c4db8f68405f29dff1208cab`: Release 0 ошибок / 485 предупреждений (21.87 с); xUnit 115/115 PASS (0 пропусков); WPF `--scoped-enter-check materials` PASS (5 вариантов: native notes/qty/price, warm КП→Материалы 2/3 правки, early receipt, unknown и reject среднего ввода), `--scoped-enter-check ks` PASS (2500 строк/ПНР/held readback), `--grid-paste-ownership-check` PASS (range, однократная вставка в active editor, смена владельца — отказ); тем самым отдельный прежний paste runtime воспроизведён в адресном проверяемом маршруте и прошёл. Git diff --check PASS; код +130/−75 без тестов/док.
 
 Отдельный живой SQL timing (предыдущий SHA d402917, `tools/local-qa/Invoke-F61Timing.ps1`, `--f61-timing`): PASS, 2 синтетических документа по 2501 строке, 8 операций на клиента, private LocalDB harness, временный созданный instance очищен/удалён. Медианы baseline/save/full EstimateReader readback, мс: один клиент 22.79/32.58/23.19; два разных документа 25.48/36.46/16.50; два разных row одного документа 21.76/35.78/13.38; максимумы save 68.05/59.39, независимые записи подтверждены, устаревшая запись той же ячейки отклонена. Это SQL API, не WPF Enter latency, не UI FIFO ACK и не офисная сеть; живые два WPF-клиента отдельно. Рабочая БД/версия/релиз не затронуты.
+
+<a id="s01-accept-a1053"></a>
+
+- [ ] **№A1053 Единая тёплая bounded серия цен после КП qty (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Один stable индекс active paint tokens + общий FIFO proof вместо особой ветки на 2 предшественника. От 2 до 128 tickets (A qty + до 127 независимых price Материалов) в existing queue при том же owner/visit и до первого ACK, 0 дополнительных SELECT, общий агрегат, прежний byte budget. После ACK и при несовпадении/пересечении требуется штатная сверка. WPF 9 вводов, 10 строк 200→298, проверка invalid/unknown/own history.
+
+<a id="s01-accept-a1054"></a>
+
+- [ ] **№A1054 Materials graph+markup: общий физический owner header (№17.2) - CODE READY, live two-client acceptance NOT RUN.** SqlMaterialsSnapshotRead и SqlLinkedFinancialGraph.BatchSql повторно не читают dbo.contracts(@owner): общий набор точных transport_amount+locked, display cost/note/четыре старых predicates. Отдельный DocumentSql 1→0, batch 8→7 sets, command 1→1; owner-only fields не попадают в native graph. Неизвестный shape/пропавший owner→авторитетный display-only в той же tx без частичной публикации; duplicate owner отклонён.
+
+<a id="s01-accept-a1055"></a>
+
+- [ ] **№A1055 PreparedMoneyRows: прежний индекс вместо обхода sparse (№16/17.2) - CODE READY, live two-client acceptance NOT RUN.** При двух независимых qty/price в подтверждённом индексированном снимке stable IdIndex.Select из CostRowPreview выбирает 2 кандидата вместо 10000. Исходный порядок/отказ для дублей, stale before/complex сохраняются; другой source/selector/budget прежний полный проход, 0 новых индексов/SQL.
+
+<a id="s01-accept-a1056"></a>
+
+- [ ] **№A1056 КС-2: доказанное расхождение own receipt не требует повторного SQL (№14) - CODE READY, live two-client acceptance NOT RUN.** Точный актуальный native FLOAT уже доказывает чужой overwrite раннего accepted Transport→ПНР; общий proof false немедленно, дополнительный пакет 2 SELECT→0. null = недостаточное свидетельство и старый SQL; собственная история не восстанавливается по чужому значению. Правила Undo/readback сохранены.
+
+<a id="s01-accept-a1057"></a>
+
+- [ ] **№A1057 Повторный импорт: ручная маркировка КП остаётся неизменной (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Штатный matcher уже различает закреплённое Excel имя и видимое КП имя. Новый append допускает только ранее импортированную неизменную строку с sourceRow, точным original Excel name и без alias collision, где physical numerics/metadata прежние. Новый раздел через native append/receipt/Undo; ручная маркировка не записывается. Alias/real qty/price/note/signature/genuine mixed reject. SQL +0.
+
+Windows-проверка общего пакета A1053–A1057 на изолированной копии main `349a90c6505c600b9ae39bcc3e343427b41bbbd2`: Release 0 ошибок/486 предупреждений (20.63 с), адресные xUnit 176/176 PASS, 0 пропусков. WPF 3/3 PASS: `--scoped-enter-check materials` (native Enter + warm 2/3/9 tickets, 9 success/unknown/reject-middle, FIFO/own receipt), `--materials-prewarm-check` (10/324 скрытых строк, те же containers, +5 при открытии), `--scoped-enter-check ks` (2500 строк, Enter A→B/C при удержанных SQL/readback и чужой postimage). 2–128 native budget доказан кодом, фактически WPF 9 вводов. Код +136/−71 без тестов/док. Git diff --check PASS. Без живого SQL в этих проверках; live two WPF client acceptance отдельно. Версия и релиз не менялись.

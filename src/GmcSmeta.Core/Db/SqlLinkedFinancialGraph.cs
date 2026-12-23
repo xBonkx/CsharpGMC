@@ -49,11 +49,13 @@ internal static partial class SqlLinkedFinancialGraph
         DECLARE @owners TABLE(id BIGINT PRIMARY KEY);
         INSERT @owners SELECT id FROM dbo.contracts WHERE id=@owner OR stage_of=@owner;
         """;
-    private const string ContractsSql = """
+    private const string ContractColumns = """
         SELECT c.id,c.name,c.object_id,c.kind,c.stage_of,c.stage_rest,c.stage_sum,c.locked,c.form,
             c.smr_mode,c.smr_percent,c.smr_amount,c.transport_amount,c.pnr_amount,t.id AS material_tag_id
-        FROM dbo.contracts c JOIN @owners o ON o.id=c.id LEFT JOIN dbo.tags t ON t.[key]=c.form ORDER BY c.id;
         """;
+    private const string ContractFrom = " FROM dbo.contracts c JOIN @owners o ON o.id=c.id LEFT JOIN dbo.tags t ON t.[key]=c.form";
+    private const string ContractOrder = " ORDER BY c.id;";
+    private const string ContractsSql = ContractColumns + ContractFrom + ContractOrder;
     private const string SystemGraphColumns = "SELECT s.id,s.name,s.contract_id,s.stage_sys_src,s.smr_amount";
     private const string SystemsFrom = " FROM dbo.systems s JOIN @owners o ON o.id=s.contract_id ORDER BY s.id;";
     private const string ActsSql = """
@@ -82,7 +84,8 @@ internal static partial class SqlLinkedFinancialGraph
 
     // The graph statements around a caller's positions statement. Every parameter is @owner.
     internal static string BatchSql(string positionsSql, string appended = "", bool materialSystems = false) =>
-        OwnersSql + "\n" + ContractsSql + "\n" + SystemGraphColumns +
+        OwnersSql + "\n" + (materialSystems ? ContractColumns + SqlMaterialsSnapshotRead.HeaderColumns +
+            ContractFrom + SqlMaterialsSnapshotRead.HeaderJoins + ContractOrder : ContractsSql) + "\n" + SystemGraphColumns +
         (materialSystems ? ",s.parent_id,s.[order]" : "") + SystemsFrom + "\n" + positionsSql + "\n" +
         ActsSql + "\n" + ActLinesSql + "\n" + ObjectsSql + "\n" + TagsSql + appended;
 
@@ -111,6 +114,7 @@ internal static partial class SqlLinkedFinancialGraph
         internal Action<DbDataReader>? PositionRow { get; } = positionRow;
         internal Action? PositionsReady { get; } = positionsReady;
         internal int[]? PositionCellOrdinals { get; } = positionCellOrdinals;
+        internal Action<DbDataReader>? MaterialContractRow { get; init; }
         // Only the Materials batch appends two display-only columns to the System result.
         internal Action<DbDataReader>? MaterialSystemRow { get; init; }
     }
@@ -141,6 +145,11 @@ internal static partial class SqlLinkedFinancialGraph
         {
             var ordinals = entity == SqlWriteEntity.Position ? shared?.PositionCellOrdinals : null;
             var systemRow = entity == SqlWriteEntity.System ? shared?.MaterialSystemRow : null;
+            var contractRow = entity == SqlWriteEntity.Contract ? shared?.MaterialContractRow : null;
+            if (contractRow is not null) SqlMaterialsSnapshotRead.RequireHeaderShape(reader);
+            else if (entity == SqlWriteEntity.Contract && reader.FieldCount > SqlMaterialsSnapshotRead.NativeContractColumns &&
+                reader.GetName(SqlMaterialsSnapshotRead.NativeContractColumns).Equals("material_transport_cost", StringComparison.OrdinalIgnoreCase))
+                throw new SqlMaterialsSnapshotRead.IncompleteHeader(); // display columns must never enter a plain native graph
             // Do not truncate native evidence if a caller accidentally supplies a plain
             // systems set. Check the two trailing display-only columns once, even if empty.
             if (systemRow is not null && (reader.FieldCount != 7 ||
@@ -149,6 +158,7 @@ internal static partial class SqlLinkedFinancialGraph
                 throw new IncompleteMaterialSystems();
             while (reader.Read())
             {
+                contractRow?.Invoke(reader);
                 systemRow?.Invoke(reader); // independent of graph byte limits
                 if (entity == SqlWriteEntity.Position && shared?.PositionRow is { } row) row(reader);
                 if (!capture) continue;
@@ -160,7 +170,8 @@ internal static partial class SqlLinkedFinancialGraph
                     if (ordinary) ordinary = OrdinarySaleRows.IndependentMember(entity, ownerId, id, reader, ordinals);
                     // Bound native evidence, including dependencies, before allocating a receipt.
                     if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
-                    var count = ordinals?.Length ?? (systemRow is null ? reader.FieldCount : reader.FieldCount - 2);
+                    var count = ordinals?.Length ?? (contractRow is not null ? SqlMaterialsSnapshotRead.NativeContractColumns :
+                        systemRow is null ? reader.FieldCount : reader.FieldCount - 2);
                     for (var k = 1; k < count; k++)
                     {
                         var i = ordinals?[k] ?? k;

@@ -159,7 +159,12 @@ internal sealed partial class SqlExcelAppendCommand
                     Existing:{ ParentId:null, ParentName:"", HasChildren:false, HasDependencies:false,
                         HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old } ||
                     old.SystemId!=owner!.Value.Id || old.SectionPath!=section.Name ||
-                    old.Number!=source.Number || old.Name!=source.Name || old.Unit!=source.Unit ||
+                    old.Number!=source.Number || old.Unit!=source.Unit ||
+                    // A manual display label is not an edit from Excel. Retain it only for a
+                    // real imported row with the exact original AND matched source name.
+                    old.Name!=source.Name && (!old.IsImported || old.SourceRow is not >0 ||
+                        ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name ||
+                        duplicateKeys.Contains(Key(section.Name,old.Name,old.Unit))) ||
                     old.Quantity!=source.Quantity || old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice ||
                     old.WorkPrice!=source.WorkPrice || old.Note!=source.Note ||
                     (!PlainOrBasis(p) && (p.Extra.Count!=1 || !p.Extra.ContainsKey("position_id") && !p.Extra.ContainsKey("gmc_position_id") ||

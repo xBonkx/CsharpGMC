@@ -129,7 +129,7 @@ public static partial class SqlServerCostSummary
         else
         {
             var seen = new HashSet<long>();
-            foreach (var row in data.Rows)
+            foreach (var row in CostRowPreview.IndexedCandidatesOrAll(data.Rows, selected, PreviewRowId))
                 if (numeric.Contains(row.Id))
                 {
                     if (seen.Add(row.Id)) Project(row); else found.Remove(row.Id);
