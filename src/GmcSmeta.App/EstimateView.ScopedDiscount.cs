@@ -166,6 +166,7 @@ public partial class EstimateView
             if (mayReuse && checkpoint.Unchanged)
                 return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
                     cursor, EnabledKinds: enabled);
+            var saleRead = new EstimateReader.OrdinarySalesRead(tx);
             EstimateDocument? document = null;
             ScopedCells? sparseCells = null;
             SqlPurchasePriceOriginal? literalNative = null;
@@ -220,14 +221,14 @@ public partial class EstimateView
                     sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? (native,line) => { literalNative = native; display = line; } : null, pairNative);
                 if (sparseCells is not null)
                     document = display is not null ? display.Complete(conn,tx,sparse.Document,ids,
-                        sparse.Structure!.Identity.Owner,requiredDisplayed!,checkpoint.Window!,ct) : EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
+                        sparse.Structure!.Identity.Owner,requiredDisplayed!,checkpoint.Window!,ct,saleRead) : EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx,saleRead)
                         .GetAwaiter().GetResult();
                 if (document is null) { sparseCells = null; materialNoteReadback = null; literalNative = null; }
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");
             }
             if (document is null)
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
-                    includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true).GetAwaiter().GetResult();
+                    includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead).GetAwaiter().GetResult();
             else
                 metadata ??= Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
             if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
@@ -449,16 +450,20 @@ public partial class EstimateView
             Guid? rateTransferReadback = pendingReadback is { Command.Adapter: SqlServerRateTransfer.OwnedCommand rates } confirmedRates &&
                 rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
                 ? confirmedRates.Receipt.OperationId : null;
+            var financialBasis = ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
+                () => TryReadOwnLiteralFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
+                    requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
+                    sparseCells is not null && identityCells?.Owner == structureIdentity ? identityCells : null, pairNative, literalSession));
+            if (financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) &&
+                saleRead.Complete(tx,document,metadata,financialBasis.Original,cursor,ct) is { } sales)
+                financialBasis = financialBasis with { EstimateSales = sales };
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
                 PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
-                Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
-                    () => TryReadOwnLiteralFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
-                        requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
-                        sparseCells is not null && identityCells?.Owner == structureIdentity ? identityCells : null, pairNative, literalSession)),
+                Financial: financialBasis,
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
                 FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(

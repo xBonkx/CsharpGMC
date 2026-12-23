@@ -19,6 +19,29 @@ public static class Money
     internal static decimal Amount(decimal qty, decimal price, MidpointRounding midpoint) =>
         decimal.Round(qty * price, 2, midpoint);
 
+    // Display cents only for an explicitly unrounded ordinary native sale.
+    // Modern .NET fixed formatting rounds the actual IEEE product to nearest/even;
+    // converting either input/product to decimal or calling Math.Round(double,2)
+    // first loses which side of a half-kopeck it was on (e.g. 1 * 2.675).
+    internal static bool TryNativeSaleProduct(double qty,double price,out double product)
+    {
+        product=qty*price;
+        // Both existing display operands must fit in decimal. Bound the product so its
+        // integer and fractional digits can be parsed without losing either kopeck.
+        return double.IsFinite(product) && Math.Abs(qty)<=1e27 && Math.Abs(price)<=1e27 && Math.Abs(product)<=1e25;
+    }
+
+    // Do the cent conversion only when the exact amount is actually requested.
+    // Merely retaining native inputs for an off-screen row must not format it.
+    internal static decimal NativeSaleCents(double provenProduct)
+    {
+        Span<char> text=stackalloc char[32];
+        if (provenProduct.TryFormat(text,out int written,"F2",CultureInfo.InvariantCulture) &&
+            decimal.TryParse(text[..written],NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture,out var amount)) return amount;
+        throw new ArgumentOutOfRangeException(nameof(provenProduct));
+    }
+
     /// <summary>НДС, уже включённый в сумму: total × ставка / (100 + ставка).</summary>
     public static decimal VatIncluded(decimal total, decimal rate) =>
         rate == 0m ? 0m : total * rate / (100m + rate);

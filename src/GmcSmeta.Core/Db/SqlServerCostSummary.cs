@@ -108,6 +108,50 @@ public static partial class SqlServerCostSummary
     internal static bool ClientRowHalfUp(int contractId, ContractTotals? terms, TagRules rules) =>
         contractId > 0 && terms is { Kind: "kp" } && terms.Id == contractId && rules.Has(terms.Form, "round_rows");
 
+    // Late, display-only evidence. Keep it separate from record equality and never
+    // attach a native proof to a projected 'with' row or an earlier first-paint image.
+    internal static OrdinarySalePublication<CostSummaryRow>? BindOrdinarySalePublication(
+        CostSummaryData data,string nonce,SqlWriteFeedCursor cursor,
+        Func<CostSummaryRow,(object? Qty,object? Price,OrdinarySaleEvidence? Proof)> capture,CancellationToken token=default)
+    {
+        if (cursor.IsPartial || cursor.ProtocolEpoch==Guid.Empty || !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
+            data.RoundClientRows || data.Rows.Count is 0 or > EstimateDragPlan.MaxPositions ||
+            data.Origin is not { ContractId:>0, Server.Length:>0, Database.Length:>0 } origin ||
+            data.DocumentTotals is not { Kind:"kp", Form.Length:>0, VatRate:0m, Vat:0m, DiscountPercent:0m, DiscountAmount:0m } terms ||
+            terms.Id!=origin.ContractId) return null;
+        List<(CostSummaryRow,OrdinarySaleEvidence)>? result=null;
+        foreach (var row in data.Rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row is not { Id:>0, SystemId:>0, Work:false, Kids:false, Fact:false, ProcurementIdentityKnown:true,
+                NativeProcurementId:null, FactPrice:null, ComponentCost:0m, Supplier.Length:0 } ||
+                string.IsNullOrWhiteSpace(row.Name) || EstimateStatistics.IsWorkName(row.Name)) continue;
+            var (q,p,e)=capture(row);
+            if (e is null || q is not double qty || p is not double price ||
+                !e.MatchesRaw(origin.ContractId,row.SystemId,row.Id,q,p) ||
+                Money.FromDouble(qty)!=row.Qty || Money.FromDouble(price)!=row.UPrice) continue;
+            (result??=[]).Add((row,e));
+        }
+        return result is null ? null : new(data,cursor,result);
+    }
+
+    internal static OrdinarySalePublication<CostSummaryRow>? CaptureOrdinarySales(SqlConnection conn,SqlTransaction tx,int contract,
+        string nonce,SqlWriteFeedCursor cursor,CostSummaryData data,TagRules rules,PlainProbeExclusions roots,
+        SqlFinancialGraphOriginal financial,CancellationToken token)
+    {
+        if (!CostSummaryOrigin.Matches(data,conn,contract) || financial.Identity.ContractId!=contract ||
+            data.DocumentTotals?.Form!=financial.Identity.Form || financial.FixtureNonce!=nonce ||
+            financial.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || rules.Has(financial.Identity.Form,"vat_top") ||
+            rules.ExplicitRoundRows(financial.Identity.Form) is not false ||
+            SqlLinkedFinancialGraph.OrdinarySaleSource(tx,financial) is not { } source) return null;
+        return BindOrdinarySalePublication(data,nonce,cursor,row =>
+        {
+            if (!roots.TrySaleRoot(conn,tx,contract,row.Id,out var raw) || !raw.TryLiteralSale(out var qty, out var price))
+                return default;
+            return (qty,price,source.Capture(tx,row.SystemId,row.Id,qty,price));
+        },token);
+    }
+
     internal static CostSummaryRow FinalizeRow(CostSummaryRow row, decimal? componentSubtotal = null, bool roundClientRows = false)
     {
         const MidpointRounding midpoint = MidpointRounding.ToEven;

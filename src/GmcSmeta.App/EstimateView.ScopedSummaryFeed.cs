@@ -15,12 +15,24 @@ public partial class EstimateView
     private TagRules? _scopedSummaryTotalsRules;
     private IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? _scopedSummaryPlans;
     private ScopedFinancialBasis? _scopedSummaryNumberedPlan;
+    private (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? _summaryOrdinarySales;
+
+    // Not a calculation source: the early frame and pending overlays deliberately
+    // retain their established arithmetic. Never borrow a tag from an older row or cursor.
+    internal OrdinarySaleEvidence? ConfirmedSummarySale(CostSummaryRow row) =>
+        _summaryOrdinarySales is { } held && held.Nonce==_scopedReadNonce && SummarySnapshotReady &&
+        ReferenceEquals(_scopedSummaryCursor,_summaryFeedObserved) && _scopedUnresolved is null && _saveError is null
+            ? held.Publication.For(_costSummaryData,_scopedSummaryCursor,row,
+                pending:_scopedWritePending || _saveAwaitingReadback || _summaryCellWorkerActive ||
+                    _summaryMoneyDrafts.Count!=0 || _summarySalePreviewOwner is not null || _scopedSummaryInlineEdit is not null)
+            : null;
 
     private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers,
         SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer, bool HistoryLost,
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, TagRules Rules)
     {
         internal ScopedFinancialBasis? Financial { get; init; }
+        internal (string Nonce, OrdinarySalePublication<CostSummaryRow> Publication)? OrdinarySales { get; init; }
         internal ScopedFinancialBasis? NumberedPlan { get; init; }
         internal IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? Plans { get; init; }
     }
@@ -163,6 +175,10 @@ public partial class EstimateView
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
             Financial = financial,
+            OrdinarySales = source is null && !locked && !checkpoint.HistoryLost && plainProbe is not null &&
+                financial is not null && ReferenceEquals(financial.Cursor,cursor) &&
+                SqlServerCostSummary.CaptureOrdinarySales(conn,tx,contract,nonce,cursor,summary,rules,plainProbe,financial.Original,token) is { } sales
+                ? (nonce,sales) : null,
             NumberedPlan = numberedPlan,
             Plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, token)
         };
@@ -343,6 +359,7 @@ public partial class EstimateView
         _scopedSummaryTotalsRules = owned?.Rules;
         _scopedSummaryNumbers = owned?.Numbers;
         _scopedSummaryFinancial = owned?.Financial;
+        _summaryOrdinarySales = owned?.OrdinarySales;
         _scopedSummaryNumberedPlan = owned?.NumberedPlan;
         _scopedSummaryPlans = owned?.Plans;
         _scopedSummarySuppliers = owned?.Suppliers;
@@ -433,6 +450,7 @@ public partial class EstimateView
     private void RevokeScopedSummaryRead()
     {
         _summaryRevision = "";
+        _summaryOrdinarySales = null;
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryTotalsRules = null;
         _scopedSummaryNumbers = null;

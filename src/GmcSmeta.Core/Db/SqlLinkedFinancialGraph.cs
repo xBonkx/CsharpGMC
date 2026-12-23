@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Data;
 using System.Data.Common;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -14,11 +15,20 @@ internal static partial class SqlLinkedFinancialGraph
     {
         internal long OwnerId { get; }
         internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Cells { get; }
-        internal Snapshot(long ownerId, IDictionary<SqlWriteTarget, SqlWriteValue> cells)
+        // Set only by decoding a native, fully independent graph inside its live SQL Snapshot.
+        // Projected, detached and Undo graphs never gain this read-side provenance.
+        private readonly WeakReference<SqlTransaction>? ordinaryRead;
+        internal bool IsOrdinaryReadIn(SqlTransaction tx) => ordinaryRead is not null &&
+            ordinaryRead.TryGetTarget(out var read) && ReferenceEquals(read, tx) && tx.Connection is not null;
+        internal Snapshot(long ownerId, IDictionary<SqlWriteTarget, SqlWriteValue> cells) : this(ownerId,cells,null) { }
+        private Snapshot(long ownerId, IDictionary<SqlWriteTarget, SqlWriteValue> cells, SqlTransaction? ordinaryReadIn)
         {
             OwnerId = ownerId;
+            if (ordinaryReadIn is not null) ordinaryRead = new(ordinaryReadIn);
             Cells = new ReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>(new Dictionary<SqlWriteTarget, SqlWriteValue>(cells));
         }
+        internal static Snapshot FromNative(long ownerId, Dictionary<SqlWriteTarget,SqlWriteValue> cells, SqlTransaction? ordinaryReadIn) =>
+            new(ownerId,cells,ordinaryReadIn);
     }
 
     // One statement per result set, in decode order. BatchSql lets a caller supply
@@ -75,7 +85,7 @@ internal static partial class SqlLinkedFinancialGraph
         using var cmd = new SqlCommand(Sql, conn, tx);
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = ownerId;
         using var reader = cmd.ExecuteReader();
-        return Read(ownerId, reader, null) ?? throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
+        return Read(ownerId, reader, null, tx) ?? throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
     }
 
     /// <summary>
@@ -101,7 +111,7 @@ internal static partial class SqlLinkedFinancialGraph
     /// batch an exhausted graph limit only withholds the graph: the caller's rows, which do
     /// not depend on it, are still delivered in full.
     /// </summary>
-    internal static Snapshot? Read(long ownerId, DbDataReader reader, SharedBatch? shared)
+    internal static Snapshot? Read(long ownerId, DbDataReader reader, SharedBatch? shared, SqlTransaction? transaction = null)
     {
         // A shared batch without position ordinals wants only its rows: never return a
         // graph that would silently lack every position cell.
@@ -109,6 +119,7 @@ internal static partial class SqlLinkedFinancialGraph
         var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
         long nativeBytes = 0;
         var lost = false;
+        var ordinary = reader is SqlDataReader && transaction?.Connection is not null && transaction.IsolationLevel == IsolationLevel.Snapshot;
         foreach (var entity in Entities)
         {
             var ordinals = entity == SqlWriteEntity.Position ? shared?.PositionCellOrdinals : null;
@@ -128,6 +139,7 @@ internal static partial class SqlLinkedFinancialGraph
                 try
                 {
                     var id = SqlInteger.ReadInt64(reader, ordinals?[0] ?? 0);
+                    if (ordinary) ordinary = OrdinarySaleRows.IndependentMember(entity, ownerId, id, reader, ordinals);
                     // Bound native evidence, including dependencies, before allocating a receipt.
                     if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
                     var count = ordinals?.Length ?? (systemRow is null ? reader.FieldCount : reader.FieldCount - 2);
@@ -160,7 +172,72 @@ internal static partial class SqlLinkedFinancialGraph
             if (entity != Entities[^1] && !reader.NextResult()) throw new InvalidDataException("Неполный финансовый граф.");
         }
         if (!capture || lost || !cells.ContainsKey(new(SqlWriteEntity.Contract, ownerId, "object_id"))) return null;
-        return new(ownerId, cells);
+        return Snapshot.FromNative(ownerId, cells, ordinary ? transaction : null);
+    }
+
+    // Read-side transport only: an explicit false tag and the two exact native operands.
+    // VAT, discounts, area rows, publication and pending edits are NOT authorized by this source.
+    internal static OrdinarySaleRows? OrdinarySaleSource(SqlTransaction tx, SqlFinancialGraphOriginal original) =>
+        OrdinarySaleRows.Open(tx, original);
+
+    internal sealed class OrdinarySaleRows
+    {
+        private readonly Snapshot graph;
+        private OrdinarySaleRows(Snapshot graph) => this.graph = graph;
+        internal static OrdinarySaleRows? Open(SqlTransaction tx, SqlFinancialGraphOriginal original) =>
+            original.Graph.IsOrdinaryReadIn(tx) && MatchesOwner(original) ? new(original.Graph) : null;
+
+        // Position ordinals refer to the unmodified graph projection even inside
+        // the wider Materials read. Fold membership while decoding, not once per row at bind time.
+        internal static bool IndependentMember(SqlWriteEntity entity,long contract,long id,DbDataReader r,int[]? ordinals) =>
+            entity switch
+            {
+                SqlWriteEntity.Contract => id == contract,
+                SqlWriteEntity.Position => (ordinals?.Length ?? r.FieldCount) > 5 &&
+                    r.IsDBNull(ordinals?[4] ?? 4) && r.IsDBNull(ordinals?[5] ?? 5),
+                SqlWriteEntity.System => r.FieldCount > 3 && r.IsDBNull(3),
+                SqlWriteEntity.Act or SqlWriteEntity.ActLine => false,
+                _ => true
+            };
+
+        internal static bool MatchesOwner(SqlFinancialGraphOriginal original)
+        {
+            var owner = original.Identity; var graph = original.Graph;
+            bool Is(SqlWriteEntity e, long id, string f, object? value) =>
+                graph.Cells.TryGetValue(new(e,id,f), out var old) && old.MatchesNative(value);
+            return SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(original.FixtureNonce) &&
+                owner is { Schema32Fixture:true, Kind:"kp", Locked:false, StageOf:null, CompanyId:null, AgreementId:null,
+                    BaseContractId:null, AnnexNumber:"", Form.Length: > 0 } && owner.ProtocolEpoch != Guid.Empty &&
+                original.SummaryLink is null && graph.OwnerId == owner.ContractId && owner.ObjectId > 0 &&
+                Is(SqlWriteEntity.Object,owner.ObjectId,"archived",false) &&
+                Is(SqlWriteEntity.Contract,graph.OwnerId,"object_id",owner.ObjectId) &&
+                Is(SqlWriteEntity.Contract,graph.OwnerId,"kind","kp") && Is(SqlWriteEntity.Contract,graph.OwnerId,"locked",false) &&
+                Is(SqlWriteEntity.Contract,graph.OwnerId,"stage_rest",false) && Is(SqlWriteEntity.Contract,graph.OwnerId,"stage_of",null) &&
+                Is(SqlWriteEntity.Contract,graph.OwnerId,"stage_sum",null) && Is(SqlWriteEntity.Contract,graph.OwnerId,"form",owner.Form) &&
+                Is(SqlWriteEntity.Contract,graph.OwnerId,"smr_mode","sum") &&
+                graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,graph.OwnerId,"material_tag_id"),out var tag) &&
+                tag.Value is long id && id > 0 && Is(SqlWriteEntity.Tag,id,"key",owner.Form) &&
+                graph.Cells.TryGetValue(new(SqlWriteEntity.Tag,id,"rules"),out var rules) &&
+                rules.Value is string raw && TagRules.ParseExplicitRoundRows(raw) is false;
+        }
+
+        internal OrdinarySaleEvidence? Capture(SqlTransaction tx,long systemId,long positionId,object? rawQty,object? rawPrice) =>
+            graph.IsOrdinaryReadIn(tx) && MatchesRow(graph,systemId,positionId,rawQty,rawPrice)
+                ? OrdinarySaleEvidence.Capture(graph.OwnerId,systemId,positionId,false,rawQty,rawPrice) : null;
+
+        internal static bool MatchesRow(Snapshot graph,long systemId,long positionId,object? qty,object? price)
+        {
+            if (systemId <= 0 || positionId <= 0 || qty is not double || price is not double) return false;
+            bool Row(string field,object? expected) => graph.Cells.TryGetValue(new(SqlWriteEntity.Position,positionId,field),
+                out var actual) && actual.MatchesNative(expected);
+            // The common case needs no JSON parse. Reject any other raw formula map;
+            // this immutable evidence describes only an ordinary literal material row.
+            return graph.Cells.TryGetValue(new(SqlWriteEntity.System,systemId,"contract_id"),out var owner) &&
+                owner.MatchesNative(graph.OwnerId) && Row("system_id",systemId) && Row("parent_id",null) &&
+                Row("stage_src",null) && Row("out_of_kp",false) && (Row("formulas",null) || Row("formulas","{}")) &&
+                graph.Cells.TryGetValue(new(SqlWriteEntity.Position,positionId,"name"),out var name) &&
+                name.Value is string text && !EstimateStatistics.IsWorkName(text) && Row("qty",qty) && Row("price",price);
+        }
     }
 
     internal static string Digest(Snapshot graph)=>SqlWriteFingerprint.ComputeEvidence(writer=>

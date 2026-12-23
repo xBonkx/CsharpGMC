@@ -191,6 +191,65 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         }
     }
 
+    private static SqlActExtraCommand.Original LastZero(bool top=false)
+    {
+        var o=Basis(top); var p=o.Positions[0] with {Qty=0};
+        var a=KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345);
+        return o with {Positions=[p],Lines=[o.Lines[0] with {Qty=0}],FlatPayableSystem=true,
+            PayableAct=o.PayableAct! with {Lines=1,Materials=0,Vat=a.Vat,Ks3Net=a.Ks3Net,Total=a.Gross}};
+    }
+
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void LastSavedPrivateZeroLeavesNoNativeActLinesButKeepsActualManualMoney(bool top,bool unselectedKp)
+    {
+        var o=LastZero(top); var p=o.Positions[0]; var l=Assert.Single(o.Lines);
+        if(unselectedKp) o=o with {Positions=[p,p with {Id=11,Extra=false,Qty=9}]};
+        Assert.False(SqlActExtraCommand.CanDeleteSavedManualEmpty(o,7)); // the older sibling-only grant is still closed
+        var admitted=Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value;
+        var cmd=Delete(admitted);
+        var a=o.PayableAct!;
+        Assert.Equal(KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345),cmd.PayableAfter);
+        Assert.True(cmd.MatchesPayableAfter(a with {Lines=0}));
+        Assert.False(cmd.MatchesPayableAfter(a));
+        Assert.False(cmd.MatchesPayableAfter(a with {Lines=0,ManualTotalCents=12344}));
+        Assert.False(cmd.MatchesPayableAfter(a with {Lines=0,Ks3Net=a.Ks3Net+.01m}));
+        Assert.False(cmd.SupportsStructuralHistory);
+        Assert.Equal(2,cmd.Intent.Changes.Count);
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,p.Id,"extra_exists"));
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,l.Id,"extra_exists"));
+
+        var row=new SqlServerActs.ActSheetRow(p.Id,p.SystemId,".1",p.Name,p.Unit,0,(decimal)p.Price,0,true,"",
+            l.Id,0,"",(decimal)l.Price,0,0,0,false) {NativeLineBits=(0,BitConverter.DoubleToInt64Bits(l.Price),0)};
+        var sheet=new SqlServerActs.ActSheetData([new(5,"Раздел",false,0)],
+            unselectedKp ? [row,row with {PositionId=11,OutOfKp=false,NumText="2",LineId=null,NativeLineBits=null}] : [row],
+            new Dictionary<long,string>(),new Dictionary<long,string>(),false,top ? "dns" : "") {NativeOwner=(2,4)};
+        var after=cmd.PrivatePayableSheetAfter(sheet);
+        Assert.DoesNotContain(after.Positions,r=>r.LineId.HasValue);
+        Assert.Equal(unselectedKp ? 1 : 0,KsActSheetProjection.Sections(after,null,false,false).Count);
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
+            Systems=[sheet.Systems[0] with {ParentId=3,IsSub=true}]}));
+    }
+
+    [Fact]
+    public void LastPrivateZeroCannotBeInferredFromRoundedMoneyOrPartialMembership()
+    {
+        var o=LastZero(); var p=o.Positions[0]; var l=o.Lines[0]; var a=o.PayableAct!;
+        foreach(var changed in new[]{o with {FlatPayableSystem=false},o with {Positions=[p with {Qty=-.0000001}]},
+            o with {Lines=[l with {Qty=BitConverter.Int64BitsToDouble(long.MinValue)}]},o with {PayableAct=a with {Lines=0}},
+            o with {PayableAct=a with {ManualTotalCents=0}},o with {PayableAct=a with {Signed=true}},
+            o with {PayableAct=a with {Materials=.01m}},o with {Lines=[l,l with {Id=99,PositionId=11}]},
+            o with {PayableSystems=new HashSet<long>{5,6}},o with {ProtectedDeletion=new(1,"procurement")},
+            o with {Positions=[p with {RetainOnDelete=true}]},o with {PeerLines=[new(77,2,false,l with {Id=99})]},
+            o with {Lines=[l with {Formula="@11"}]},o with {AllowDeletionChildStage=true},o with {PayableTag=null}})
+        {
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(changed,7));
+            Assert.Throws<SqlWriteDependencyException>(()=>Delete(changed));
+        }
+    }
+
     [Fact]
     public void MalformedZeroOrSiblingCannotBecomeGroupEvidence()
     {

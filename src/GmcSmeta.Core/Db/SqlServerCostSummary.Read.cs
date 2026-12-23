@@ -70,10 +70,13 @@ public static partial class SqlServerCostSummary
     // Two unused display slots carry the original work price and physical component ID.
     // Supplier ordinals (including the plain shape's ABSENCE of procurement identity)
     // are unchanged. Only the complete owned opening uses these projections.
-    internal static string OpeningSummaryBatch(bool suppliers, bool procurement, bool totalsMetadata = false) =>
+    internal static string OpeningSummaryBatch(bool suppliers, bool procurement, bool totalsMetadata = false, bool saleOperands = false) =>
         "SELECT id,name,parent_id,smr_amount" + SummarySystemsFrom + ";" +
         SummaryPositionPrefix + "p.work_price" + SummaryPositionTail +
         (suppliers ? SupplierEvidenceColumns : procurement ? ", pr.id" : "") +
+        (saleOperands && (suppliers || procurement) ? ", CAST(CASE WHEN p.area_manual IS NULL AND (p.extra_json IS NULL OR " +
+            "DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=DATALENGTH(N'{}') AND p.extra_json COLLATE Latin1_General_100_BIN2=N'{}')) " +
+            "THEN 1 ELSE 0 END AS bit) AS literal_sale_no_area" : "") +
         SummaryPositionFromSql + SummaryPositionsOrderSql + ";" +
         SummaryComponentPrefix + "p.id" + (procurement || suppliers
             ? SummaryComponentTail.Replace("pr.cost_price ", "pr.cost_price, pr.id ", StringComparison.Ordinal)
@@ -82,8 +85,14 @@ public static partial class SqlServerCostSummary
 
     // Display and original share native FLOAT values, not the rounded/conflated display.
     // No eligibility is implied: a separate query must confirm every original in the same Snapshot.
-    internal readonly record struct NativeRoot(double? Qty, double? Sale, double? Plan, double? WorkCost, double? WorkSell)
+    internal readonly record struct NativeRoot(double? Qty, double? Sale, double? Plan, double? WorkCost, double? WorkSell, bool NoArea = false)
     {
+        internal bool TryLiteralSale(out double qty, out double price)
+        {
+            qty = Qty.GetValueOrDefault(); price = Sale.GetValueOrDefault();
+            return NoArea && Qty.HasValue && Sale.HasValue;
+        }
+
         internal double? Value(SqlPositionNumericField field) => field switch
         {
             SqlPositionNumericField.Quantity => Qty, SqlPositionNumericField.SalePrice => Sale,
@@ -103,17 +112,24 @@ public static partial class SqlServerCostSummary
             _tx = tx; _contract = contract;
         }
 
-        internal void Capture(long id, object? qty, object? sale, object? plan, object? workCost, object? workSell)
+        internal void Capture(long id, object? qty, object? sale, object? plan, object? workCost, object? workSell, bool noArea = false)
         {
             if (_tx is null || (_roots?.Count ?? 0) >= EstimateDragPlan.MaxPositions ||
                 qty is not (null or double) || sale is not (null or double) || plan is not (null or double) ||
                 workCost is not (null or double) || workSell is not (null or double)) return;
-            (_roots ??= []).Add(id, new((double?)qty, (double?)sale, (double?)plan, (double?)workCost, (double?)workSell));
+            (_roots ??= []).Add(id, new((double?)qty, (double?)sale, (double?)plan, (double?)workCost, (double?)workSell, noArea));
         }
 
         internal IReadOnlyDictionary<long, NativeRoot>? For(SqlConnection conn, SqlTransaction tx, int contract, long[] ids) =>
             ReferenceEquals(tx, _tx) && ReferenceEquals(tx.Connection, conn) && tx.IsolationLevel == IsolationLevel.Snapshot &&
             contract == _contract && _roots is { } rows && Covers(rows, ids) ? rows : null;
+
+        internal bool TrySaleRoot(SqlConnection conn, SqlTransaction tx, int contract, long id, out NativeRoot root)
+        {
+            root = default;
+            return ReferenceEquals(tx,_tx) && ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Snapshot &&
+                contract==_contract && _ids?.Contains(id)!=true && _roots?.TryGetValue(id,out root)==true;
+        }
 
         internal static bool Covers(IReadOnlyDictionary<long, NativeRoot> raw, long[] ids) =>
             ids.Length is > SqlNoteWriteBaseline.MaxRefreshPositions and <= EstimateDragPlan.MaxPositions &&
@@ -211,7 +227,7 @@ public static partial class SqlServerCostSummary
             string.Equals(SupplierName, name, StringComparison.Ordinal);
     }
 
-    private static CostSummaryRow MapSummaryPosition(SqlDataReader r, PlainProbeExclusions? plainProbe = null)
+    private static CostSummaryRow MapSummaryPosition(SqlDataReader r, PlainProbeExclusions? plainProbe = null, bool saleOperands = false)
     {
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
         object? Raw(int i) => r.IsDBNull(i) ? null : r.GetValue(i);
@@ -222,7 +238,7 @@ public static partial class SqlServerCostSummary
         var rawWorkCost = Raw(7); var workSell = Raw(8);
         var plan = Dec(rawPlan); var fact = Dec(Raw(11));
         if (plainProbe is not null && fact is null && (r.FieldCount <= 16 || r.IsDBNull(16)))
-            plainProbe.Capture(id, qty, sale, rawPlan, rawWorkCost, workSell);
+            plainProbe.Capture(id, qty, sale, rawPlan, rawWorkCost, workSell, saleOperands && r.GetBoolean(r.FieldCount-1));
         // Keep both the displayed Money value and the writer's native conversion
         // from one read of the same column.
         var workCost = Dec(rawWorkCost);
@@ -341,8 +357,11 @@ public static partial class SqlServerCostSummary
         var batch = supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
             financialProcurements is null && !includeProcurementIdentity ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql;
         var client = openingSummary ? new OpeningClientInputs() : null;
+        // Append one native bit AFTER all established ordinals, only in the owned
+        // opening which explicitly requested pr.id and already captures the raw FLOAT pair.
+        var saleOperands = openingSummary && plainProbe is not null && includeProcurementIdentity;
         using var command = new SqlCommand(openingSummary ? OpeningSummaryBatch(supplierWitnesses is not null,
-            financialProcurements is not null || includeProcurementIdentity, totalsMetadata is not null) : batch, conn);
+            financialProcurements is not null || includeProcurementIdentity, totalsMetadata is not null, saleOperands) : batch, conn);
         var supplierBudgetExceeded = false;
         // A large set of missing rows must not revoke previously admitted
         // existing-row edits. Budget the opt-in additional evidence separately.
@@ -384,7 +403,7 @@ public static partial class SqlServerCostSummary
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
-                var row = MapSummaryPosition(r, plainProbe);
+                var row = MapSummaryPosition(r, plainProbe, saleOperands);
                 // pr.id is the joined SQL PK; unlike a displayed price, its presence
                 // directly contradicts the plain reader's NOT EXISTS procurement.
                 if (!row.Fact && row.NativeProcurementId is > 0) plainProbe?.Exclude(row.Id);

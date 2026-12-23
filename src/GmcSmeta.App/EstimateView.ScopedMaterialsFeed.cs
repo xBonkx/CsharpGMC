@@ -25,6 +25,7 @@ public partial class EstimateView
     {
         internal ScopedMaterialsMarkupBasis? Markup { get; init; }
         internal ScopedFinancialBasis? Financial { get; init; }
+        internal OrdinarySalePublication<CostMaterialsPosition>? OrdinarySales { get; init; }
         internal MaterialsPalette? Palette { get; init; }
         internal SqlServerCostSummary.MaterialPlanLeaf? PlanLeaf { get; init; }
     }
@@ -49,7 +50,7 @@ public partial class EstimateView
         var materialNoteFallback = !cursor.IsPartial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
             MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages);
         var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token, materialNoteFallback, out var planLeaf);
-        return new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
+        var snapshot = new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
         {
             PlanLeaf = planLeaf,
@@ -57,6 +58,13 @@ public partial class EstimateView
             Markup = ReadScopedMaterialsMarkup(common, data, cursor),
             Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)
         };
+        if (snapshot.HistoryLost || snapshot.Financial is not { } financialBasis ||
+            !ReferenceEquals(financialBasis.Original.Graph, common.Graph) ||
+            SqlLinkedFinancialGraph.OrdinarySaleSource(tx, financialBasis.Original) is not { } source)
+            return snapshot;
+        var proofs = data.CaptureOrdinarySales(contract, cursor, (system, id, qty, price) =>
+            source.Capture(tx, system, id, qty, price), token);
+        return snapshot with { OrdinarySales = proofs };
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
@@ -126,6 +134,14 @@ public partial class EstimateView
         }
     }
 
+    private OrdinarySalePublication<CostMaterialsPosition>? _publishedMaterialsOrdinarySales;
+
+    // Read-side transport for the eventual joint projection, never an editor baseline.
+    private OrdinarySaleEvidence? ConfirmedMaterialsOrdinarySale(CostMaterialsPosition row) =>
+        _publishedMaterialsOrdinarySales?.For(_materialsData, _scopedMaterialsCursor, row,
+            pending: !MaterialsRevisionReady || HasUnsettledCacheWrites || _scopedWritePending ||
+                _scopedCellBurst is not null || HasGridEdit(MaterialsGrid));
+
     private void PublishScopedMaterialsEvidence(ScopedMaterialsSnapshot scoped)
     {
         // A complete reread restores the projection, not the expired journal history.
@@ -137,6 +153,7 @@ public partial class EstimateView
         _scopedMaterialsMarkup = scoped.Markup;
         _scopedMaterialsPalette = scoped.Palette;
         _scopedMaterialsFinancial = scoped.Financial;
+        _publishedMaterialsOrdinarySales = scoped.OrdinarySales;
         _scopedMaterialsSupplier = scoped.Suppliers;
         _scopedMaterialsInvoiceFact = scoped.Suppliers?.InvoiceFact;
         _scopedMaterialsArticles = scoped.Articles;

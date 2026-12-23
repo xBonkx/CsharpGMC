@@ -1,4 +1,7 @@
+using System.Data;
 using System.Globalization;
+using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -23,7 +26,9 @@ public class OrdinarySalePythonReferenceTests
     [InlineData(1, 45035996273705.125, "45035996273705.12")]
     public void UntaggedNonworkSaleUsesTheOriginalBinaryProduct(double qty, double price, string expected)
     {
-        Assert.Equal(expected, (qty * price).ToString("F2", CultureInfo.InvariantCulture));
+        var proof=Assert.IsType<OrdinarySaleEvidence>(OrdinarySaleEvidence.Capture(2,3,7,false,qty,price));
+        Assert.Equal(decimal.Parse(expected,CultureInfo.InvariantCulture),proof.Amount);
+        Assert.True(proof.MatchesRaw(2,3,7,qty,price));
     }
 
     [Fact]
@@ -31,7 +36,107 @@ public class OrdinarySalePythonReferenceTests
     {
         const double lower = 2.67499951, higher = 2.67500049;
         Assert.Equal(Money.FromDouble(lower), Money.FromDouble(higher));
-        Assert.Equal("2.67", lower.ToString("F2", CultureInfo.InvariantCulture));
-        Assert.Equal("2.68", higher.ToString("F2", CultureInfo.InvariantCulture));
+        var first=OrdinarySaleEvidence.Capture(2,3,7,false,1d,lower)!;
+        var second=OrdinarySaleEvidence.Capture(2,3,7,false,1d,higher)!;
+        Assert.False(first.MatchesRaw(2,3,7,1d,higher));
+        Assert.Equal(2.67m,first.Amount);Assert.Equal(2.68m,second.Amount);
+        Assert.Equal(2.68m,Money.Amount(1m,Money.FromDouble(lower)));  // no change to default display rules
+    }
+
+    [Theory]
+    [InlineData(null,null)]
+    [InlineData("",null)]
+    [InlineData("broken",null)]
+    [InlineData("[]",null)]
+    [InlineData("{}",null)]
+    [InlineData("{\"other\":false}",null)]
+    [InlineData("{\"round_rows\":\"false\"}",null)]
+    [InlineData("{\"round_rows\":null}",null)]
+    [InlineData("{\"round_rows\":false,\"round_rows\":true}",null)]
+    [InlineData("{\"round_rows\":false,\"round_rows\":false}",null)]
+    [InlineData("{\"round_rows\":false}",false)]
+    [InlineData("{\"round_rows\":true}",true)]
+    public void OnlyOneBooleanPropertyProvesTheRule(string? json,bool? proof)
+    {
+        Assert.Equal(proof,TagRules.ParseExplicitRoundRows(json));
+        using var table=new DataTable();table.Columns.Add("key",typeof(string));table.Columns.Add("rules",typeof(string));
+        table.Rows.Add("A",(object?)json??DBNull.Value);
+        using var reader=table.CreateDataReader();var tags=TagRules.Read(reader);
+        Assert.Equal(proof,tags.ExplicitRoundRows("A"));Assert.Null(tags.ExplicitRoundRows("a"));
+        Assert.Equal(proof is false,OrdinarySaleEvidence.Capture(2,3,7,tags.ExplicitRoundRows("A"),1d,2.675d) is not null);
+    }
+
+    [Fact]
+    public void DuplicateTagRowsAndMissingInputsDoNotActivateTheRule()
+    {
+        using var table=new DataTable();table.Columns.Add("key",typeof(string));table.Columns.Add("rules",typeof(string));
+        table.Rows.Add("A","{}");table.Rows.Add("A","{\"round_rows\":false}");
+        using var reader=table.CreateDataReader();Assert.Null(TagRules.Read(reader).ExplicitRoundRows("A"));
+        foreach(var value in new object?[]{null,DBNull.Value,1,1m,"1",float.NaN,double.NaN,double.PositiveInfinity})
+            Assert.Null(OrdinarySaleEvidence.Capture(2,3,7,false,value,2.675d));
+        Assert.Null(OrdinarySaleEvidence.Capture(2,3,7,false,double.MaxValue,2d));
+        Assert.Null(OrdinarySaleEvidence.Capture(2,3,7,false,double.MaxValue,0d));
+        Assert.Null(OrdinarySaleEvidence.Capture(2,3,7,false,1e15,1e15));
+        Assert.Null(OrdinarySaleEvidence.Capture(2,0,7,false,1d,2.675d));
+        var zero=OrdinarySaleEvidence.Capture(2,3,7,false,0d,2.675d)!;
+        Assert.False(zero.MatchesRaw(2,3,7,BitConverter.Int64BitsToDouble(long.MinValue),2.675d)); // bit identity, not display equality
+        Assert.False(zero.MatchesRaw(2,3,8,0d,2.675d));
+    }
+
+    private sealed record SourceRow(int Id);
+
+    [Fact]
+    public void PublicationRequiresOriginalImageCursorAndRowEvenForDisplayIdenticalClone()
+    {
+        var image=new object();var cursor=new object();var row=new SourceRow(7);
+        var proof=OrdinarySaleEvidence.Capture(2,3,7,false,1d,2.675d)!;
+        var pub=new OrdinarySalePublication<SourceRow>(image,cursor,[(row,proof)]);
+        Assert.Same(proof,pub.For(image,cursor,row));
+        Assert.Null(pub.For(new object(),cursor,row));Assert.Null(pub.For(image,new object(),row));
+        Assert.Null(pub.For(image,cursor,row with {}));Assert.Null(pub.For(image,cursor,row,pending:true));
+        Assert.Null(new OrdinarySalePublication<SourceRow>(image,cursor,[(row,proof),(row with {},proof)])
+            .For(image,cursor,row));
+    }
+
+    [Theory]
+    [InlineData(2.67499951d,"2.67")]
+    [InlineData(2.67500049d,"2.68")]
+    public void ThreeConfirmedRowBindersKeepExactCentsAndRejectPendingOrRecycledRows(double rawPrice,string cents)
+    {
+        const long contract=42,system=7,id=19;const double rawQty=1d;
+        var nonce=Guid.NewGuid().ToString("N");var epoch=Guid.NewGuid();var cursor=new SqlWriteFeedCursor(epoch,7,1,19);
+        var expected=decimal.Parse(cents,CultureInfo.InvariantCulture);
+        var price=Money.FromDouble(rawPrice);var oldAmount=Money.Amount(1m,price);
+        Assert.Equal(2.675m,price);
+        OrdinarySaleEvidence? Capture(long sys,long row,object? qty,object? sale) =>
+            OrdinarySaleEvidence.Capture(contract,sys,row,false,qty,sale);
+        var totals=new ContractTotals((int)contract,"kp","kp",0,oldAmount,0,oldAmount,oldAmount,0,1);
+        var estimateRow=new EstimateRow(RowKind.Position,1,0,(int)id,false,"1","Труба","шт",1,price,oldAmount,null,false,"")
+            {SystemId=(int)system};
+        var estimate=new EstimateDocument((int)contract,"КП","","","","kp",0,false,false,"",1,1,[estimateRow],[estimateRow],totals)
+            {RoundRows=false,SmrMode="sum"};
+        var kp=EstimateReader.OrdinarySalesRead.Freeze(estimate,cursor,[(estimateRow,rawQty,rawPrice)],
+            (r,q,v)=>Capture(r.SystemId,r.Id,q,v),default);
+        var material=new CostMaterialsPosition(id,system,null,"Труба","шт",1,price,null,null,"","","",false);
+        material.CaptureNativeSaleInputs(rawQty,rawPrice);
+        var materials=new CostMaterialsData([(system,"Раздел",false,null)],[material],0,null,false);
+        var mat=materials.CaptureOrdinarySales(contract,cursor,Capture);
+        var summaryRow=new CostSummaryRow(id,system,"Труба","шт",1,"",0,oldAmount,0,0,
+            true,false,true,true,null,price,null,null,false,null,false,false){ProcurementIdentityKnown=true};
+        var summary=new CostSummaryData([(system,"Раздел",false)],[summaryRow],[],[],0)
+            {Origin=new((int)contract,"server","db","",true),DocumentTotals=totals,RoundClientRows=false};
+        var sum=SqlServerCostSummary.BindOrdinarySalePublication(summary,nonce,cursor,
+            r=>((object?)rawQty,(object?)rawPrice,Capture(r.SystemId,r.Id,rawQty,rawPrice)));
+
+        Assert.Equal(expected,kp.For(estimate,cursor,estimateRow)!.Amount);
+        Assert.Equal(expected,mat!.For(materials,cursor,material)!.Amount);
+        Assert.Equal(expected,sum!.For(summary,cursor,summaryRow)!.Amount);
+        Assert.Equal(oldAmount,estimateRow.Amount);Assert.Equal(oldAmount,summaryRow.MSell); // no one-tab switch
+        Assert.Null(kp.For(estimate,cursor,estimateRow with {}));
+        Assert.Null(mat.For(materials,cursor,material with {}));
+        Assert.Null(sum.For(summary,cursor,summaryRow with {}));
+        Assert.Null(kp.For(estimate,cursor,estimateRow,true));
+        Assert.Null(mat.For(materials,cursor,material,true));
+        Assert.Null(sum.For(summary,cursor,summaryRow,true));
     }
 }

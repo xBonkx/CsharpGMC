@@ -511,6 +511,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     public string WorkDisplayText => IsSystem || IsSub || IsTypeHeader ? "" :
         string.IsNullOrWhiteSpace(_work) || _parsedWork.Get(_work) == 0m ? "—" : _work;
 
+    // Evidence only; no amount changes until all three grids can publish the native frame together.
+    internal OrdinarySaleEvidence? ConfirmedSaleEvidence(EstimateDocument document, GmcSmeta.Core.Db.SqlWriteFeedCursor? cursor,
+        OrdinarySalePublication<EstimateRow>? sales) => sales?.For(document,cursor,Source,
+            IsVirtual || IsAmountPending || _editAmountPending || _editSectionAmount.HasValue ||
+            (_dirtyText & (DirtyText.Qty | DirtyText.Price)) != 0 || _sharedPrice is not null ||
+            _pricePreview?.Current is not null || _numericPreviews?.Values.Any(slot => slot.Current is not null) == true);
+
     private decimal OptimisticAmount()
     {
         var pendingQty = PendingNumber("qty");

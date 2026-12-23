@@ -15,6 +15,33 @@ public sealed record CostMaterialsPosition(
     public decimal? UnitCost => SqlServerCostSummary.EffectiveUnitCost(Fact, Plan);
     public bool IsAreaSummary { get; init; }
     internal long? NativeProcurementId { get; init; }
+
+    // Raw FLOATs belong only to the actual SQL row. A record "with" copy
+    // inherits display fields, not the right to attest to those operands.
+    private readonly struct RawInputs(CostMaterialsPosition row, long qtyBits, long priceBits) : IEquatable<RawInputs>
+    {
+        internal readonly CostMaterialsPosition? Source = row;
+        internal readonly long QtyBits = qtyBits, PriceBits = priceBits;
+        // A non-value member: preserve the existing record equality used by
+        // workbook and readback guards. Raw provenance is tested only by
+        // the exact image/cursor/row publication and MatchesRaw, never Equals.
+        public bool Equals(RawInputs other) => true;
+        public override bool Equals(object? obj) => obj is RawInputs;
+        public override int GetHashCode() => 0;
+    }
+    private RawInputs _native;
+    internal (double Qty, double Price)? NativeSaleInputs => ReferenceEquals(this, _native.Source)
+        ? (BitConverter.Int64BitsToDouble(_native.QtyBits), BitConverter.Int64BitsToDouble(_native.PriceBits)) : null;
+
+    // Called only during construction, before the row can leave the decoder.
+    internal CostMaterialsPosition CaptureNativeSaleInputs(object? qty, object? price)
+    {
+        if (_native.Source is null && ParentId is null && !Work && !IsAreaSummary &&
+            qty is double q && price is double p && double.IsFinite(q) && double.IsFinite(p))
+            _native = new(this, BitConverter.DoubleToInt64Bits(q), BitConverter.DoubleToInt64Bits(p));
+        return this;
+    }
+
 }
 
 /// <summary>Данные вкладки «Материалы» КП (cost_view.load): системы в порядке КП, все строки, транспорт.</summary>
@@ -24,6 +51,31 @@ public sealed record CostMaterialsData(
     decimal TransportAmount, decimal? TransportCost, bool Locked)
 {
     public string TransportNoteJson { get; init; } = "";
+
+    // Late native evidence only. The early grid and this data stay immutable;
+    // no formatted value, grouping, aggregate or write admission consults the proof.
+    internal OrdinarySalePublication<CostMaterialsPosition>? CaptureOrdinarySales(long contractId, SqlWriteFeedCursor cursor,
+        Func<long, long, object?, object?, OrdinarySaleEvidence?> capture, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (contractId <= 0 || cursor.IsPartial || Locked) return null;
+        IEnumerable<(CostMaterialsPosition, OrdinarySaleEvidence)> Proofs()
+        {
+            foreach (var row in Positions)
+            {
+                token.ThrowIfCancellationRequested();
+                if (row.NativeSaleInputs is not { } pair || row.ParentId is not null || row.Work || row.IsAreaSummary) continue;
+                var proof = capture(row.SystemId, row.Id, pair.Qty, pair.Price);
+                if (proof is not null && proof.MatchesRaw(contractId, row.SystemId, row.Id, pair.Qty, pair.Price) &&
+                    Money.FromDouble(pair.Qty) == row.Qty && Money.FromDouble(pair.Price) == row.Price)
+                    yield return (row, proof);
+            }
+        }
+        var result = new OrdinarySalePublication<CostMaterialsPosition>(this, cursor, Proofs());
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
 }
 
 internal sealed record MaterialsExportOwner(int ContractId, int ObjectId, string ObjectName,
@@ -193,20 +245,22 @@ public static partial class SqlServerCostSummary
         decimal? Dec(int i) => r.IsDBNull(i)
             ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
         var name = Text(o.Name);
+        var qty = r.IsDBNull(o.Qty) ? null : r.GetValue(o.Qty);
+        var price = r.IsDBNull(o.Price) ? null : r.GetValue(o.Price);
         return new CostMaterialsPosition(
             SqlInteger.ReadInt64(r, o.Id),
             SqlInteger.ReadInt64(r, o.SystemId),
             r.IsDBNull(o.ParentId) ? null : SqlInteger.ReadInt64(r, o.ParentId),
             name, Text(o.Unit),
-            r.IsDBNull(o.Qty) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(o.Qty), CultureInfo.InvariantCulture)),
-            r.IsDBNull(o.Price) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(o.Price), CultureInfo.InvariantCulture)),
+            qty is null ? 0m : Money.FromDouble(Convert.ToDouble(qty, CultureInfo.InvariantCulture)),
+            price is null ? 0m : Money.FromDouble(Convert.ToDouble(price, CultureInfo.InvariantCulture)),
             Dec(o.Plan), Dec(o.Fact), Text(o.Supplier), Text(o.CostColor), Text(o.CostNote),
             EstimateStatistics.IsWorkName(name))
         {
             IsAreaSummary = Area.IsSummary(Text(o.ExtraJson)),
             NativeProcurementId = captureProcurementIdentity && !r.IsDBNull(o.ProcurementId)
                 ? SqlInteger.ReadInt64(r, o.ProcurementId) : null,
-        };
+        }.CaptureNativeSaleInputs(qty, price);
     }
 
     private static MaterialsExportOwner ReadMaterialsExportOwner(IDataRecord row)

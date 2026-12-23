@@ -356,7 +356,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         var checkpoint = read.IndexOf("var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint", StringComparison.Ordinal);
         var required = read.IndexOf("!cursor.IsCompletedContinuationOf(requiredObserved)", checkpoint, StringComparison.Ordinal);
         var reuse = read.IndexOf("if (mayReuse && checkpoint.Unchanged)", checkpoint, StringComparison.Ordinal);
-        var full = read.IndexOf("EstimateReader.LoadSqlAsync", checkpoint, StringComparison.Ordinal);
+        var full = read.IndexOf("EstimateReader.ReadSqlDocumentAsync", checkpoint, StringComparison.Ordinal);
         Assert.True(checkpoint >= 0 && required > checkpoint && reuse > required && full > reuse);
         Assert.Contains("var cachedBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;", read[..checkpoint]);
         Assert.Contains("ReferenceEquals(probeCursor, cachedBasis) && probeKinds is not null", read[..checkpoint]);
@@ -364,7 +364,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("requiredDisplayed.IsCompletedContinuationOf(recoveryBasis)", read[..checkpoint]);
         Assert.Contains("!checkpoint.HistoryLost && enabled.SetEquals", read[reuse..full]);
         Assert.Contains("checkpoint.Window?.ProvesCellWrites", read[reuse..full]);
-        Assert.Contains("ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)", read[reuse..full]);
+        Assert.Contains("ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx,saleRead)", read[reuse..full]);
         Assert.Contains("sparseCells ?? ReadScopedCells", read[full..]);
         Assert.Contains("probeKinds: mayReuse || checkCells ? probeKinds : null", read[checkpoint..reuse]);
         Assert.Contains("retainedDisplayed: requiredDisplayed", read[checkpoint..required]);

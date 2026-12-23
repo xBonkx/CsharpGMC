@@ -53,6 +53,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         internal SqlServerActs.ActInfo? PayableAct {get;init;}
         internal IReadOnlyDictionary<long,long>? PrivatePayableOwners {get;init;}
         internal IReadOnlySet<long>? PayableSystems {get;init;}
+        internal bool FlatPayableSystem {get;init;}
         internal Original? ForPrivatePayable(long id) =>
             LinkedDeletionTarget==id ? this :
             PayableAct is not null && ProtectedDeletion is {Count:0} && PrivatePayableOwners?.TryGetValue(id,out var system)==true
@@ -81,6 +82,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(PayableAfter is null || sheet.NativeOwner!=(original.Header.Identity.ContractId,original.Header.ActId))
             throw new SqlWriteDependencyException("Изменился владелец листа КС-2.");
         SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,original);
+        if(original.Lines is [var only] && LeavesProvedEmptyAct(original,only) &&
+            (!sheet.Systems.Any(s=>s.SystemId==original.SystemId && !s.IsSub && s.ParentId==0) ||
+             !sheet.Positions.Any(p=>p.PositionId==positionId && p.SystemId==original.SystemId && p.OutOfKp)))
+            throw new SqlWriteDependencyException("Изменился исходный раздел последней пустой строки КС-2.");
         var rows=sheet.Positions.Where(p=>p.PositionId!=positionId).ToArray();
         if(!rows.Any(p=>p.OutOfKp && p.LineId.HasValue)) return sheet with {Positions=rows};
         if(sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) || sheet.Positions.Any(p=>p.OutOfKp && p.LineId.HasValue &&
@@ -618,6 +623,13 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return admitted;
     }
 
+    // Only the whole native act, not an empty visible filter, can stand in for
+    // the absent sibling. The captured financial header/tag and exact zero guards still apply.
+    private static bool LeavesProvedEmptyAct(Original o,Line own) =>
+        o.FlatPayableSystem && o.PrivatePayableOwners is null && o.PayableSystems is null &&
+        o.PayableAct is {Signed:false,Lines:1,Materials:0m,ManualTotalCents:>0} &&
+        o.Lines is [var only] && SameNative(only,own) && o.LinkedDeletionTarget==own.PositionId && SameFloat(own.Qty,0d);
+
     private static bool CanDeleteSavedManualPrivate(Original original,long positionId,bool payable,PayableIndex? index=null)
     {
         if(!original.AllowDeletionFinancialMetadata || !IsManualEmptyOwner(original.Header.Identity) ||
@@ -638,7 +650,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(payable)
             {
                 if(position.SystemId!=original.SystemId || original.HasLinkedExtras) return false;
-                if(index?.CompletePrivateGroup!=true)
+                if(index?.CompletePrivateGroup!=true && !LeavesProvedEmptyAct(original,own))
                 {
                     if(own.Price<=0d) return false;
                     RequireExactDeletionQuantity(position,own,original.PeerLines,linkedReferencesVerified:true);
@@ -669,8 +681,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             !original.RemainingFormulaValuesExact || original.FormulaDeletion is not null ||
             (index?.HasFormula ?? original.Lines.Any(line=>line.Formula.Contains('@'))))
             throw new SqlWriteDependencyException("Нулевая доппозиция не подтверждена как своя строка без зависимостей.");
-        bool KeepsProvedSibling()
+        bool ProvesRemainingAct()
         {
+            if(payable && LeavesProvedEmptyAct(original,own)) return true;
             if(payable && original.PrivatePayableOwners?.ContainsKey(position.Id)==true &&
                 (index ?? new PayableIndex(original)).CompletePrivateGroup) return true;
             return index?.PaidOrdinarySystems.Contains(position.SystemId) ?? original.Positions.Any(p=>p.Root && !p.Extra &&
@@ -679,7 +692,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if((original.Header.Identity.Form.Length!=0 || manual) &&
             (!CanDeleteSpecialEmpty(original.Header) || !original.Header.UnselectedAmounts[0].MatchesNative(original.Transport) ||
                 !original.Header.UnselectedAmounts[1].MatchesNative(original.Smr) ||
-                original.Header.Identity.Form.Length!=0 && original.SpecialRequisites is null || !KeepsProvedSibling()))
+                original.Header.Identity.Form.Length!=0 && original.SpecialRequisites is null || !ProvesRemainingAct()))
             throw new SqlWriteDependencyException("Не подтверждены реквизиты или неизменная оплачиваемая часть особой формы.");
     }
 
@@ -1154,8 +1167,14 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(!r.Read()) throw new SqlWriteDependencyException("Раздел не принадлежит договору.");
         var columns=Enumerable.Range(0,r.FieldCount).ToArray();
         string systemDigest;
+        var flatPayableSystem=false;
         if(payableSystems is null)
         {
+            if(capturePayableTag)
+            {
+                var parent=r.GetOrdinal("parent_id");
+                flatPayableSystem=r.IsDBNull(parent) || SqlInteger.ReadInt64(r,parent)==0;
+            }
             systemDigest=DigestFields(r,columns);
             if(r.Read()) throw new InvalidDataException("Неоднозначный владелец раздела КС.");
         }
@@ -1272,7 +1291,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             stableRemaining,protectedDeletion,formulaDeletion,deletionInputFormula,protectedEditTarget,positiveQuantityTarget)
             {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId)),
                 SpecialRequisites=specialRequisites,AllowDeletionFinancialMetadata=allowDeletionFinancialMetadata,
-                AllowDeletionChildStage=allowDeletionChildStage,PayableTag=payableTag,PrivatePayableOwners=privatePayableOwners,PayableSystems=payableSystems};
+                AllowDeletionChildStage=allowDeletionChildStage,PayableTag=payableTag,PrivatePayableOwners=privatePayableOwners,PayableSystems=payableSystems,FlatPayableSystem=flatPayableSystem};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,

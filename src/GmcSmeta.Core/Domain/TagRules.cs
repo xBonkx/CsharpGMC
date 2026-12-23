@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.Json;
 
 namespace GmcSmeta.Core.Domain;
 
@@ -10,6 +11,7 @@ namespace GmcSmeta.Core.Domain;
 public sealed class TagRules
 {
     private readonly Dictionary<string, HashSet<string>> _rules = new(StringComparer.Ordinal);
+    private readonly Dictionary<string,bool?> _roundRows = new(StringComparer.Ordinal);
 
     public static TagRules Load(DbConnection conn)
     {
@@ -84,22 +86,48 @@ public sealed class TagRules
         if (key.Length == 0) return;
         var json = r.IsDBNull(1) ? "" : r.GetString(1);
         var set = new HashSet<string>(StringComparer.Ordinal);
+        bool? roundRows=null;
         if (json.Length > 0)
         {
             try
             {
-                using var doc = System.Text.Json.JsonDocument.Parse(json);
-                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
-                    foreach (var p in doc.RootElement.EnumerateObject())
-                        if (p.Value.ValueKind == System.Text.Json.JsonValueKind.True)
-                            set.Add(p.Name);
+                using var doc = JsonDocument.Parse(json);
+                roundRows=ExplicitRoundRows(doc.RootElement,set);
             }
             catch (System.Text.Json.JsonException)
             {
                 // битые правила = нет правил; так же ведёт себя Python-версия
             }
         }
+        // Duplicate rows for a form do not prove a rule, even when the last
+        // row has valid JSON. Preserve Has()'s historical behaviour for all other paths.
+        _roundRows[key]=_rules.ContainsKey(key) ? null : roundRows;
         _rules[key] = set;
+    }
+
+    // Unlike Has(), false means that this exact form explicitly supplied false.
+    internal bool? ExplicitRoundRows(string form) => string.IsNullOrEmpty(form) ? null : _roundRows.GetValueOrDefault(form);
+
+    internal static bool? ParseExplicitRoundRows(string? rulesJson)
+    {
+        if (string.IsNullOrWhiteSpace(rulesJson)) return null;
+        try { using var doc=JsonDocument.Parse(rulesJson); return ExplicitRoundRows(doc.RootElement); }
+        catch (JsonException) { return null; }
+    }
+
+    private static bool? ExplicitRoundRows(JsonElement rules,HashSet<string>? enabled=null)
+    {
+        if (rules.ValueKind!=JsonValueKind.Object) return null;
+        bool? exact=null;
+        bool ambiguous=false;
+        foreach (var p in rules.EnumerateObject())
+        {
+            if (p.Value.ValueKind==JsonValueKind.True) enabled?.Add(p.Name);
+            if (!p.NameEquals("round_rows")) continue;
+            if (exact.HasValue || p.Value.ValueKind is not (JsonValueKind.False or JsonValueKind.True)) ambiguous=true;
+            else exact=p.Value.GetBoolean();
+        }
+        return ambiguous ? null : exact;
     }
 
     /// <summary>Включено ли правило у формы документа («vat_top», «round_rows», «num_manual»…).</summary>

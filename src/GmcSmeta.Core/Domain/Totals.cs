@@ -86,7 +86,7 @@ public static partial class Totals
     internal static IReadOnlyList<ContractTotals> ReadSqlBatch(DbConnection conn,
         ContractReadScope? scope, out TagRules rules, int? rehearsalSchema = null,
         CancellationToken token = default, DbTransaction? transaction = null, ClientCapture? clientCapture = null,
-        TagRules? knownSnapshotRules = null)
+        TagRules? knownSnapshotRules = null, Action<int,object?,object?>? observedTerms = null)
     {
         token.ThrowIfCancellationRequested();
         if (transaction is not null && (!ReferenceEquals(transaction.Connection, conn) || rehearsalSchema is null))
@@ -103,7 +103,7 @@ public static partial class Totals
         scope?.Bind(cmd);
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        return ReadSqlResultSets(r, out rules, schema31, token, clientCapture, knownSnapshotRules);
+        return ReadSqlResultSets(r, out rules, schema31, token, clientCapture, knownSnapshotRules,observedTerms);
     }
 
     // Ordinary S-01 Totals can append this same canonical, single-document
@@ -118,9 +118,9 @@ public static partial class Totals
 
     internal static readonly string OwnedContractTermsSql = TagsSql(null) + ContractTermsSql(" WHERE id=@id", true);
 
-    internal static TotalsContract? ReadOwnedContractTerms(DbDataReader reader)
+    internal static TotalsContract? ReadOwnedContractTerms(DbDataReader reader, Action<int,object?,object?>? observedTerms = null)
     {
-        if (ReadContractRows(reader, schema31: true) is not [var h]) return null;
+        if (ReadContractRows(reader, schema31: true,observedTerms:observedTerms) is not [var h]) return null;
         return new(h.Id, h.Kind, h.Form, h.VatRate, h.SmrMode, h.SmrAmount, h.SmrPercent,
             h.Transport, h.Pnr, h.DiscountPercent);
     }
@@ -143,7 +143,8 @@ public static partial class Totals
     }
 
     internal static IReadOnlyList<ContractTotals> ReadSqlResultSets(DbDataReader r, out TagRules rules,
-        bool schema31, CancellationToken token, ClientCapture? clientCapture = null, TagRules? knownSnapshotRules = null)
+        bool schema31, CancellationToken token, ClientCapture? clientCapture = null, TagRules? knownSnapshotRules = null,
+        Action<int,object?,object?>? observedTerms = null)
     {
         token.ThrowIfCancellationRequested();
         void Next()
@@ -155,7 +156,7 @@ public static partial class Totals
         }
         rules = knownSnapshotRules ?? TagRules.Read(r);
         if (knownSnapshotRules is null) Next();
-        var contracts = ReadContractRows(r, schema31);
+        var contracts = ReadContractRows(r, schema31,observedTerms);
         if (clientCapture is not null && contracts.Count != 1)
             throw new InvalidOperationException("Exact client capture requires one contract.");
         Next();
@@ -184,12 +185,17 @@ public static partial class Totals
     // revision fence and may reuse them only for the same document/revision.
     public static (ContractTotals? Totals, TagRules Rules) ReadOneWithRules(
         Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token = default,
-        Microsoft.Data.SqlClient.SqlTransaction? transaction = null, int? rehearsalSchema = null)
+        Microsoft.Data.SqlClient.SqlTransaction? transaction = null, int? rehearsalSchema = null) =>
+        ReadOneWithRules(conn,contractId,token,transaction,rehearsalSchema,null);
+
+    internal static (ContractTotals? Totals, TagRules Rules) ReadOneWithRules(
+        Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction, int? rehearsalSchema, Action<int,object?,object?>? observedTerms)
     {
         token.ThrowIfCancellationRequested();
         if (contractId <= 0) return (null, new TagRules());
         var totals = ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out var rules,
-            rehearsalSchema: rehearsalSchema, token: token, transaction: transaction).SingleOrDefault();
+            rehearsalSchema: rehearsalSchema, token: token, transaction: transaction,observedTerms:observedTerms).SingleOrDefault();
         return (totals, rules);
     }
 
@@ -403,7 +409,7 @@ public static partial class Totals
         return ReadContractRows(r, schema31);
     }
 
-    private static List<ContractRow> ReadContractRows(DbDataReader r, bool schema31)
+    private static List<ContractRow> ReadContractRows(DbDataReader r, bool schema31, Action<int,object?,object?>? observedTerms = null)
     {
         var list = new List<ContractRow>();
         while (r.Read())
@@ -421,6 +427,7 @@ public static partial class Totals
                 Pnr = Dec(r, 8),
                 DiscountPercent = schema31 ? DiscountPolicy.ReadPercent(r, 9) : 0m,
             });
+            observedTerms?.Invoke(list[^1].Id,r.GetValue(3),schema31 ? r.GetValue(9) : null);
         }
         return list;
     }

@@ -475,17 +475,21 @@ public partial class ActsEditorView
             Dictionary<long,SqlActExtraCommand.Original>? Capture(SqlServerActs.ActSheetRow[] rows)
             {
                 var first=rows[0];
-                if(rows.Length==1 && !sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp &&
+                var act=acts.Single(a=>a.Id==actId);
+                var lastZero=rows.Length==1 && IsSavedEmptyExtra(first) &&
+                    act is {Signed:false,Lines:1,Materials:0m,ManualTotalCents:>0} &&
+                    sheet.Systems.Any(s=>s.SystemId==first.SystemId && !s.IsSub && s.ParentId==0);
+                if(rows.Length==1 && !lastZero && !sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp &&
                     p.LineId>0 && p.LineQty>0m && p.LinePrice>0m)) return null;
                 try
                 {
-                    var payable=rows.Length>1 || !IsSavedEmptyExtra(first);
+                    var payable=lastZero || rows.Length>1 || !IsSavedEmptyExtra(first);
                     if(payable && sheet.NativeOwner!=(contractId,actId))
                         throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
                     var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,first.SystemId,token,
                         linkedDeletionTarget:first.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true,
                         capturePayableTag:payable,privatePayableOwners:rows.Length>1 ? rows.ToDictionary(r=>r.PositionId,r=>r.SystemId) : null);
-                    if(payable) native=native with {PayableAct=acts.Single(a=>a.Id==actId)};
+                    if(payable) native=native with {PayableAct=act};
                     if(native.Header.Identity.Form!=sheet.Form || native.Header.Identity.ActNumber!=details.Number ||
                         native.Header.Identity.ManualTotalCents!=details.ManualTotalCents) return null;
                     SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,native);

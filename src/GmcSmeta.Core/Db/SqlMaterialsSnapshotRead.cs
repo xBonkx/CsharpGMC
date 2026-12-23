@@ -128,7 +128,7 @@ internal static class SqlMaterialsSnapshotRead
         {
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(read, token);
-            return Read(r, contractId, captureProcurementIdentity, token, displayReady);
+            return Read(r, contractId, captureProcurementIdentity, token, displayReady, tx);
         }
         catch (SqlLinkedFinancialGraph.IncompleteMaterialSystems)
         {
@@ -140,7 +140,7 @@ internal static class SqlMaterialsSnapshotRead
 
     /// <summary>Разбор уже выполняющегося пакета приведённой формы; SQL здесь не выполняется.</summary>
     internal static Result Read(DbDataReader r, int contractId, bool captureProcurementIdentity, CancellationToken token,
-        Action<CostMaterialsData>? displayReady = null)
+        Action<CostMaterialsData>? displayReady = null, SqlTransaction? transaction = null)
     {
         var owner = (long)contractId;
         var document = default(DocumentRow);
@@ -235,7 +235,7 @@ internal static class SqlMaterialsSnapshotRead
         }
         if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
         var graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals,
-            displayReady is null ? null : () => displayReady(display = BuildDisplay())) { MaterialSystemRow = CaptureSystem });
+            displayReady is null ? null : () => displayReady(display = BuildDisplay())) { MaterialSystemRow = CaptureSystem }, transaction);
         token.ThrowIfCancellationRequested();
 
         var markup = default(Markup);

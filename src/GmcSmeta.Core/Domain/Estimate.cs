@@ -208,6 +208,7 @@ public static partial class EstimateReader
         public bool OrderWasNull;
         public long? StageSource;
         public bool ClipboardExact;
+        public NativeSale? Sale;
         public decimal? WorkPrice;
         public double? AreaManual;
         public string Basis = "";
@@ -247,7 +248,7 @@ public static partial class EstimateReader
     internal static async Task<(EstimateDocument Document, DocRow? Metadata)> ReadSqlDocumentAsync(
         Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
         Microsoft.Data.SqlClient.SqlTransaction? transaction, bool? includeDiscount,
-        bool captureNativeSectionOrders, bool withMetadata)
+        bool captureNativeSectionOrders, bool withMetadata, OrdinarySalesRead? saleRead = null)
     {
         token.ThrowIfCancellationRequested();
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
@@ -267,6 +268,8 @@ public static partial class EstimateReader
         if (!await r.ReadAsync(token).ConfigureAwait(false))
             throw new InvalidOperationException($"нет документа {contractId}");
         var head = ReadHeadCurrent(r);
+        if (saleRead?.In(transaction) == true) saleRead.Terms(head.ContractId,r.GetValue(9),
+            r.FieldCount > 19 && r.GetName(19) == "discount_percent" ? r.GetValue(19) : null);
         if (!await r.NextResultAsync(token).ConfigureAwait(false))
             throw new InvalidOperationException("Батч сметы: нет правил тегов.");
         var rules = await TagRules.ReadSqlAsync(r, token).ConfigureAwait(false);
@@ -277,10 +280,13 @@ public static partial class EstimateReader
             systems.Add(ReadSystemCurrent(r));
         if (!await r.NextResultAsync(token).ConfigureAwait(false))
             throw new InvalidOperationException("Батч сметы: нет позиций.");
+        if (saleRead?.In(transaction) != true || !withMetadata || !captureNativeSectionOrders || head.Kind != "kp" ||
+            head.Locked || head.MoneyFromStages || head.VatRate != 0m || head.DiscountPercent != 0m ||
+            rules.ExplicitRoundRows(head.Form) is not false) saleRead = null;
         var positions = new List<PositionRow>();
         while (await r.ReadAsync(token).ConfigureAwait(false))
         {
-            var p=ReadPositionCurrent(r);
+            var p=ReadPositionCurrent(r, saleRead is not null);
             if(withMetadata && captureNativeSectionOrders && head.Kind=="kp" && !p.OutOfKp && !p.StageSource.HasValue &&
                 !p.AreaManual.HasValue && (p.ParentId.HasValue
                     ? p.Price==0 && p.WorkPrice is null && p.PurchasePrice is null && (string.IsNullOrWhiteSpace(p.Formulas) || p.Formulas.Trim()=="{}")
@@ -303,7 +309,7 @@ public static partial class EstimateReader
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_worker_dto_projection");
         var scopedOpening = withMetadata && captureNativeSectionOrders && head.Kind == "kp" &&
             transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot;
-        return (BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders, scopedOpening), metadata);
+        return (BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders, scopedOpening,saleRead), metadata);
     }
 
     private static DbCommand CreateLoadCommand(DbConnection conn, int contractId, bool? includeDiscount = null)
@@ -365,7 +371,7 @@ public static partial class EstimateReader
 
     private static EstimateDocument BuildDocument(int contractId, Head head, TagRules rules,
         List<SystemRow> systems, List<PositionRow> positions, CancellationToken token = default,
-        bool captureNativeSectionOrders = false, bool openingBounds = false)
+        bool captureNativeSectionOrders = false, bool openingBounds = false, OrdinarySalesRead? saleRead = null)
     {
         token.ThrowIfCancellationRequested();
         var roundRows = rules.Has(head.Form, "round_rows");
@@ -464,7 +470,7 @@ public static partial class EstimateReader
             {
                 token.ThrowIfCancellationRequested();
                 var rowNum = numManual ? p.Num : p.OutOfKp ? "" : (num++).ToString();
-                var row = MakeRow(p, level, roundRows, sort++, rowNum, workCodes);
+                var row = MakeRow(p, level, roundRows, sort++, rowNum, workCodes, saleRead);
                 rows.Add(row);
                 inOrder.Add(row);
                 hasRootPurchase |= row.PurchasePrice.HasValue;
@@ -538,7 +544,7 @@ public static partial class EstimateReader
         children is decimal group && own==0m ? group!=0m ? $"СМР раздела {Money.Format(group)}" : "СМР раздела —" :
         own!=0m ? $"СМР {Money.Format(own)}" : "СМР —";
 
-    private static EstimateRow MakeRow(PositionRow p, int level, bool roundRows, int sortKey, string num, bool workCodes = false)
+    private static EstimateRow MakeRow(PositionRow p, int level, bool roundRows, int sortKey, string num, bool workCodes = false, OrdinarySalesRead? saleRead = null)
     {
         // Показ всегда до копеек (как колонка «Сумма» в Python); итоги считает Totals — там точная сумма.
         var amount = Money.Amount(p.Qty, p.Price);
@@ -546,13 +552,15 @@ public static partial class EstimateReader
         bool summary;
         if (workCodes) basis = AreaCellPresentation.ReadWorkCode(basis, p.ExtraJson, true, out summary);
         else summary = Area.IsSummary(p.ExtraJson);
-        return new EstimateRow(RowKind.Position, level, sortKey, p.Id, p.ParentId is not null,
+        var row = new EstimateRow(RowKind.Position, level, sortKey, p.Id, p.ParentId is not null,
             num, p.Name, p.Unit, p.Qty, p.Price, amount, p.PurchasePrice, p.OutOfKp, p.Note)
         {
             SystemId = p.SystemId, ParentPositionId = p.ParentId, WorkPrice = p.WorkPrice,
             AreaManual = p.AreaManual, IsAreaSummary = summary,
             Basis = basis, Formulas = p.Formulas, CostColor = p.CostColor
         };
+        if (saleRead is not null && p.Sale is { } native) saleRead.Observe(row,native.Qty,native.Price);
+        return row;
     }
 
     private sealed class Head
@@ -646,22 +654,28 @@ public static partial class EstimateReader
     private readonly record struct PositionColumns(int Id, int System, int Parent, int Number, int Name, int Unit, int Qty,
         int Price, int Purchase, int Outside, int Note, int Order, int Work, int Manual, int Basis, int Extra, int Formulas, int Color);
     private static readonly PositionColumns DocumentColumns = new(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17);
-    private static PositionRow ReadPositionCurrent(DbDataReader r) =>
-        ReadPositionCurrent(r,DocumentColumns, r.FieldCount > 18 ? 18 : -1);
+    private static PositionRow ReadPositionCurrent(DbDataReader r, bool rawSale = false) =>
+        ReadPositionCurrent(r,DocumentColumns, r.FieldCount > 18 ? 18 : -1, rawSale);
 
-    private static PositionRow ReadPositionCurrent(DbDataReader r, in PositionColumns c, int stage) => new()
+    private static PositionRow ReadPositionCurrent(DbDataReader r, in PositionColumns c, int stage, bool rawSale = false)
     {
-        Id = SqlInteger.ReadInt32(r,c.Id), SystemId = SqlInteger.ReadInt32(r,c.System),
-        ParentId = r.IsDBNull(c.Parent) ? null : SqlInteger.ReadInt32(r,c.Parent),
-        Num = Str(r,c.Number), Name = Str(r,c.Name), Unit = Str(r,c.Unit),
-        Qty = Dec(r,c.Qty), Price = Dec(r,c.Price), PurchasePrice = r.IsDBNull(c.Purchase) ? null : Dec(r,c.Purchase),
-        OutOfKp = !r.IsDBNull(c.Outside) && Convert.ToBoolean(r.GetValue(c.Outside)), OutOfKpWasNull = r.IsDBNull(c.Outside),
-        Note = Str(r,c.Note), Order = r.IsDBNull(c.Order) ? 0 : SqlInteger.ReadInt32(r,c.Order), OrderWasNull = r.IsDBNull(c.Order),
-        WorkPrice = r.IsDBNull(c.Work) ? null : Dec(r,c.Work),
-        AreaManual = r.IsDBNull(c.Manual) ? null : Convert.ToDouble(r.GetValue(c.Manual), CultureInfo.InvariantCulture),
-        Basis = Str(r,c.Basis), ExtraJson = Str(r,c.Extra), Formulas = Str(r,c.Formulas), CostColor = Str(r,c.Color),
-        StageSource = stage >= 0 && !r.IsDBNull(stage) ? SqlInteger.ReadInt64(r,stage) : null,
-    };
+        // Read each native scalar once: both the legacy decimal and the optional proof use this very value.
+        var qty = r.GetValue(c.Qty); var price = r.GetValue(c.Price);
+        return new PositionRow
+        {
+            Id = SqlInteger.ReadInt32(r,c.Id), SystemId = SqlInteger.ReadInt32(r,c.System),
+            ParentId = r.IsDBNull(c.Parent) ? null : SqlInteger.ReadInt32(r,c.Parent),
+            Num = Str(r,c.Number), Name = Str(r,c.Name), Unit = Str(r,c.Unit),
+            Sale = rawSale && r.IsDBNull(c.Parent) && qty is double q && price is double p ? new(q,p) : null,
+            Qty = Dec(qty), Price = Dec(price), PurchasePrice = r.IsDBNull(c.Purchase) ? null : Dec(r,c.Purchase),
+            OutOfKp = !r.IsDBNull(c.Outside) && Convert.ToBoolean(r.GetValue(c.Outside)), OutOfKpWasNull = r.IsDBNull(c.Outside),
+            Note = Str(r,c.Note), Order = r.IsDBNull(c.Order) ? 0 : SqlInteger.ReadInt32(r,c.Order), OrderWasNull = r.IsDBNull(c.Order),
+            WorkPrice = r.IsDBNull(c.Work) ? null : Dec(r,c.Work),
+            AreaManual = r.IsDBNull(c.Manual) ? null : Convert.ToDouble(r.GetValue(c.Manual), CultureInfo.InvariantCulture),
+            Basis = Str(r,c.Basis), ExtraJson = Str(r,c.Extra), Formulas = Str(r,c.Formulas), CostColor = Str(r,c.Color),
+            StageSource = stage >= 0 && !r.IsDBNull(stage) ? SqlInteger.ReadInt64(r,stage) : null,
+        };
+    }
 
     private static string Str(DbDataReader r, int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i)) ?? "";
 
@@ -672,5 +686,6 @@ public static partial class EstimateReader
             BitConverter.DoubleToInt64Bits(native)==BitConverter.DoubleToInt64Bits((double)value.Value);
 
     private static decimal Dec(DbDataReader r, int i) =>
-        r.IsDBNull(i) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(i)));
+        Dec(r.GetValue(i));
+    private static decimal Dec(object? value) => value is null or DBNull ? 0m : Money.FromDouble(Convert.ToDouble(value));
 }

@@ -52,10 +52,15 @@ public static partial class EstimateReader
     /// запросами плюс авторитетные итоги через ReadOneWithRules. null — полный
     /// reload (структура сдвинулась, позиция исчезла или итоги недоступны).
     /// </summary>
-    public static async Task<EstimateDocument?> ReadSparseSqlAsync(SqlConnection conn, int contractId,
+    public static Task<EstimateDocument?> ReadSparseSqlAsync(SqlConnection conn, int contractId,
         EstimateDocument current, IReadOnlyCollection<long> positionIds, CancellationToken token = default,
-        SqlTransaction? schema32Snapshot = null)
+        SqlTransaction? schema32Snapshot = null) => ReadSparseSqlAsync(conn,contractId,current,positionIds,token,schema32Snapshot,null);
+
+    internal static async Task<EstimateDocument?> ReadSparseSqlAsync(SqlConnection conn, int contractId,
+        EstimateDocument current, IReadOnlyCollection<long> positionIds, CancellationToken token,
+        SqlTransaction? schema32Snapshot, OrdinarySalesRead? saleRead)
     {
+        if (saleRead?.In(schema32Snapshot) != true) saleRead = null;
         token.ThrowIfCancellationRequested();
         var ids = NormalizeSparseIds(contractId, current, positionIds);
         if (ids is null) return null;
@@ -68,16 +73,17 @@ public static partial class EstimateReader
             cmd.Transaction = schema32Snapshot;
             using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             while (await r.ReadAsync(token).ConfigureAwait(false))
-                fresh[SqlInteger.ReadInt32(r, 0)] = ReadPositionCurrent(r);
+                fresh[SqlInteger.ReadInt32(r, 0)] = ReadPositionCurrent(r, saleRead is not null);
         }
         return WithSparseSqlTotals(conn,contractId,token,schema32Snapshot,
-            (totals,rules) => TryBuildSparse(current,fresh,totals,rules,ids.Count,token));
+            (totals,rules) => TryBuildSparse(current,fresh,totals,rules,ids.Count,token,saleRead:saleRead),saleRead);
     }
 
     private static EstimateDocument? WithSparseSqlTotals(SqlConnection conn, int contractId, CancellationToken token,
-        SqlTransaction? snapshot, Func<ContractTotals,TagRules,EstimateDocument?> apply)
+        SqlTransaction? snapshot, Func<ContractTotals,TagRules,EstimateDocument?> apply, OrdinarySalesRead? saleRead = null)
     {
-        var (totals,rules) = Totals.ReadOneWithRules(conn,contractId,token,snapshot,rehearsalSchema:snapshot is null ? null : 32);
+        var (totals,rules) = Totals.ReadOneWithRules(conn,contractId,token,snapshot,rehearsalSchema:snapshot is null ? null : 32,
+            observedTerms: saleRead?.In(snapshot) == true ? saleRead.Terms : null);
         return totals is null ? null : apply(totals,rules);
     }
 
@@ -99,7 +105,7 @@ public static partial class EstimateReader
                 (SqlPositionFeedFields)r.GetInt32(16) is not (SqlPositionFeedFields.SalePrice or SqlPositionFeedFields.Quantity))
                 throw new InvalidDataException("Unexpected literal estimate row or owner.");
             mask = (SqlPositionFeedFields)r.GetInt32(16); objectId = SqlInteger.ReadInt64(r,2);
-            row = ReadPositionCurrent(r,Columns,-1);
+            row = ReadPositionCurrent(r,Columns,-1, snapshot is not null);
         }
 
         private bool Matches(EstimateDocument current,IReadOnlyCollection<long> ids) =>
@@ -117,7 +123,7 @@ public static partial class EstimateReader
         }
 
         internal EstimateDocument? Complete(SqlConnection conn,SqlTransaction tx,EstimateDocument current,
-            IReadOnlyCollection<long> ids,SqlSectionIdentity owner,SqlWriteFeedCursor floor,SqlWriteFeedPage page,CancellationToken token)
+            IReadOnlyCollection<long> ids,SqlSectionIdentity owner,SqlWriteFeedCursor floor,SqlWriteFeedPage page,CancellationToken token, OrdinarySalesRead? saleRead = null)
         {
             SqlFeedSnapshot.RequireSnapshot(conn,tx);
             if (!ReferenceEquals(tx,capture) || !Matches(current,ids)) return null;
@@ -131,17 +137,18 @@ public static partial class EstimateReader
                 page.MoreInWindow || !page.HasValidContinuationFrom(floor) ||
                 page.Notifications is not [{ Targets:[{ Entity:SqlWriteEntity.Position } target] }] ||
                 target.Id != row.Id || target.Field != field || current.Totals.Positions > SqlFeedSnapshot.MaxLargeRows)
-                return WithSparseSqlTotals(conn,current.ContractId,token,tx,(totals,rules) => WithTotals(current,ids,totals,rules,token));
+                return WithSparseSqlTotals(conn,current.ContractId,token,tx,(totals,rules) => WithTotals(current,ids,totals,rules,token,saleRead),saleRead);
 
-            return CompleteTotals(conn,tx,current,owner,floor,page.Cursor,token);
+            return CompleteTotals(conn,tx,current,owner,floor,page.Cursor,token,saleRead);
         }
 
         // Separate entry for strict-Snapshot callers above and offline SQL arithmetic tests below.
         internal EstimateDocument? CompleteTotals(DbConnection conn,DbTransaction? tx,EstimateDocument current,
-            SqlSectionIdentity owner,SqlWriteFeedCursor floor,SqlWriteFeedCursor next,CancellationToken token)
+            SqlSectionIdentity owner,SqlWriteFeedCursor floor,SqlWriteFeedCursor next,CancellationToken token, OrdinarySalesRead? saleRead = null)
         {
             if (current.ContractId != contract || owner.ContractId != contract || owner.ObjectId != objectId ||
                 !next.IsCompletedContinuationOf(floor) || owner.ProtocolEpoch != floor.ProtocolEpoch) return null;
+            if (saleRead?.In(capture) != true || !ReferenceEquals(capture,tx)) saleRead = null;
             Totals.ClientBasis? advanced = null;
             ContractTotals? totals;
             TagRules? rules = null;
@@ -155,7 +162,7 @@ public static partial class EstimateReader
                 using var cancel = SqlReadCancellation.Register(cmd,token);
                 using var r = SqlReadCancellation.ExecuteReader(cmd,token);
                 rules = TagRules.Read(r);
-                if (!r.NextResult() || Totals.ReadOwnedContractTerms(r) is not { } terms ||
+                if (!r.NextResult() || Totals.ReadOwnedContractTerms(r,saleRead is null ? null : saleRead.Terms) is not { } terms ||
                     !basis.MatchesTerms(terms,rules)) return null;
                 var fields = new Dictionary<long,SqlPositionFeedFields> { [row.Id] = mask };
                 var observed = new Dictionary<long,Totals.ClientRow> { [row.Id] = new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m) };
@@ -168,18 +175,18 @@ public static partial class EstimateReader
                 // during the canonical scan already needed, without a second positions query.
                 var capture = new Totals.ClientCapture();
                 totals = Totals.ReadSqlBatch(conn,new ContractReadScope([current.ContractId]),out rules,
-                    rehearsalSchema:32,token:token,transaction:tx,clientCapture:capture).SingleOrDefault();
+                    rehearsalSchema:32,token:token,transaction:tx,clientCapture:capture,observedTerms:saleRead is null ? null : saleRead.Terms).SingleOrDefault();
                 advanced = capture.Basis;
             }
             else totals = advanced.Document;
             if (totals is null) return null;
             return TryBuildSparse(current,new() { [row.Id] = row },totals,rules!,1,token,
-                advanced is null ? null : (positions,rows) => new LiteralPositions(positions,rows,owner,next,advanced));
+                advanced is null ? null : (positions,rows) => new LiteralPositions(positions,rows,owner,next,advanced),saleRead: saleRead?.In(capture) == true ? saleRead : null);
         }
 
         internal EstimateDocument? WithTotals(EstimateDocument current,IReadOnlyCollection<long> ids, ContractTotals totals,
-            TagRules rules,CancellationToken token = default) =>
-            Matches(current,ids) ? TryBuildSparse(current,new() { [row.Id] = row },totals,rules,1,token) : null;
+            TagRules rules,CancellationToken token = default, OrdinarySalesRead? saleRead = null) =>
+            Matches(current,ids) ? TryBuildSparse(current,new() { [row.Id] = row },totals,rules,1,token,saleRead: saleRead?.In(capture) == true ? saleRead : null) : null;
     }
 
     private static List<long>? NormalizeSparseIds(int contractId,
@@ -220,11 +227,12 @@ public static partial class EstimateReader
     private static EstimateDocument? TryBuildSparse(EstimateDocument current,
         Dictionary<int, PositionRow> fresh, ContractTotals totals, TagRules rules,
         int expectedCount, CancellationToken token,
-        Func<List<EstimateRow>,List<EstimateRow>,IReadOnlyList<EstimateRow>>? ownPositions = null)
+        Func<List<EstimateRow>,List<EstimateRow>,IReadOnlyList<EstimateRow>>? ownPositions = null, OrdinarySalesRead? saleRead = null)
     {
         token.ThrowIfCancellationRequested();
         if (fresh.Count != expectedCount) return null;
         var roundRows = rules.Has(current.Form, "round_rows");
+        if (saleRead is not null && rules.ExplicitRoundRows(current.Form) is not false) saleRead = null;
         var rows = new List<EstimateRow>(current.Rows.Count);
         var replaced = 0;
         foreach (var row in current.Rows)
@@ -233,7 +241,7 @@ public static partial class EstimateReader
             {
                 // Сдвиг структуры не подставляется точечно — только полный reload.
                 if (p.SystemId != row.SystemId || p.ParentId != row.ParentPositionId) return null;
-                rows.Add(MakeRow(p, row.Level, roundRows, row.SortKey, row.Num));
+                rows.Add(MakeRow(p, row.Level, roundRows, row.SortKey, row.Num,saleRead:saleRead));
                 replaced++;
             }
             else rows.Add(row);
