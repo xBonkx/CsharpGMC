@@ -29,9 +29,32 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal bool HasArticles => ArticleValues is not null;
 
     private SqlFinancialGraphCommand? DiscountWriter { get; init; }
+    // The Materials row actually linked by the accepted fixed-discount frame. A cost_note
+    // is not a price dependency; this does not authorize an edit to either monetary field.
+    internal bool IsDiscountedMaterialSale(CostMaterialsPosition source,CostMaterialsPosition? shown)
+    {
+        if (shown is null || DiscountWriter is not {PriceDiscountSmrMode:"sum"} graph ||
+            graph.Original.Identity is not {Kind:"kp",Schema32Fixture:true,Locked:false,StageOf:null,CompanyId:null,AgreementId:null,BaseContractId:null} ||
+            source is not {ParentId:null,Work:false,IsAreaSummary:false,NativeSaleInputs:{} raw} ||
+            !Positions.TryGetValue(source.Id,out var pos) || pos.Before.IsSub || pos.Before.OutOfKp ||
+            pos.Before.ParentPositionId.HasValue || pos.Before.IsAreaSummary || pos.Before.SystemId!=source.SystemId ||
+            pos.Before.Name!=source.Name || pos.Before.Unit!=source.Unit || pos.Before.Price!=source.Price ||
+            pos.Before.Qty!=source.Qty || pos.Before.PurchasePrice!=source.Plan || pos.Before.Price==pos.After.Price ||
+            pos.After!=(pos.Before with {Price=pos.After.Price,Amount=pos.After.Amount}) ||
+            shown!=(source with {Price=pos.After.Price})) return false;
+        var price=new SqlWriteTarget(SqlWriteEntity.Position,source.Id,"price");
+        var qty=new SqlWriteTarget(SqlWriteEntity.Position,source.Id,"qty");
+        return graph.Original.Graph.Cells.TryGetValue(qty,out var count) && count.MatchesNative(raw.Qty) &&
+            graph.ExpectedGraph.Cells.TryGetValue(qty,out var terminal) && count.Equals(terminal) &&
+            Changes.Any(c=>c.Target==price && c.Expected.MatchesNative(raw.Price) &&
+                graph.ExpectedGraph.Cells.TryGetValue(price,out var actual) && actual.Equals(c.Desired) &&
+                Decode(actual,out var value) && value==shown.Price);
+    }
+
     // A price-discount digest contains every financial cell, not cost_note. Do not
     // grant the next admission by comparing displayed text or disjoint row numbers alone.
-    internal bool AllowsMaterialNote(SqlWritePreparedCommand prefix,SqlWritePreparedCommand next,SqlNoteWriteBaseline original)
+    internal bool AllowsMaterialNote(SqlWritePreparedCommand prefix,SqlWritePreparedCommand next,SqlNoteWriteBaseline original,
+        CostMaterialsPosition? source=null,CostMaterialsPosition? shown=null)
     {
         if (DiscountWriter is not {PriceDiscountSmrMode:"sum"} graph || !ReferenceEquals(graph,prefix.Adapter) ||
             !ReferenceEquals(graph.Intent,prefix.Intent) || next.Adapter is not SqlSchema32NoteCommand {IsSingleMaterialNote:true} note ||
@@ -39,10 +62,16 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             next.Intent.ClientSessionId!=prefix.Intent.ClientSessionId || next.Intent.ProtocolEpoch!=prefix.Intent.ProtocolEpoch ||
             original is not {Schema32Fixture:true,Field:"cost_note",NoteOwner:null,StageSourceId:null,ParentId:null,ComponentNumeric:false} ||
             original.ProtocolEpoch!=prefix.Intent.ProtocolEpoch || original.ContractId!=Basis.ContractId ||
-            original.ObjectId!=graph.Original.Identity.ObjectId || Positions.ContainsKey(original.PositionId) ||
+            original.ObjectId!=graph.Original.Identity.ObjectId ||
+            (Positions.ContainsKey(original.PositionId) ? source is null || source.Id!=original.PositionId ||
+                source.CostNote!=(original.OriginalNote.Value as string ?? "") || !IsDiscountedMaterialSale(source,shown) : shown is not null) ||
             next.Intent.Changes is not [var change] || change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,original.PositionId,"cost_note") ||
             !original.OriginalNote.Equals(change.Expected) || change.Expected.Equals(change.Desired) ||
             graph.Original.Graph.Cells.ContainsKey(change.Target) || graph.ExpectedGraph.Cells.ContainsKey(change.Target)) return false;
+        // A shared owner is fine. No actual exclusive guard of the graph may intersect
+        // the note (or vice versa). Probe from the small single-note plan, not the entire KP.
+        if (shown is not null && next.DomainScope.Requests.Any(request=>prefix.DomainScope.TryGetMode(request.Key,out var mode) &&
+            (request.Mode==SqlWriteLockMode.Exclusive || mode==SqlWriteLockMode.Exclusive))) return false;
         var before=graph.Original.Graph.Cells; var after=graph.ExpectedGraph.Cells;
         var fields=original.Dependencies(requireInEstimate:true).Append(new(change.Target,change.Expected)).ToArray();
         if (fields.Length!=next.Intent.Expectations.Count || !fields.All(f=>next.Intent.Expectations.Contains(f))) return false;

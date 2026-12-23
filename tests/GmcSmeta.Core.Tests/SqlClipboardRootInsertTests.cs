@@ -362,6 +362,25 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void FormulaDuplicatePinsLiveNativeDonorOnBothSidesOfTheExistingBulkWrite()
+    {
+        var route=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
+        Assert.Contains("CaptureFormulaSource(source,shape)?.Invoke(root,picked[0])",route);
+        Assert.Contains("duplicateFormula:formula",route);
+        Assert.Contains("var proof=duplicateFormula",route);
+        Assert.Contains("row=proof.Verify(nonce,section.Identity)",route);
+        var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.CrossSection.cs");
+        Assert.Contains("RequireBatchRowValues(conn,tx,Intent.OperationId,Array.ConvertAll(origin.Ids,id=>(long)id),null,true",source);
+        var bulk=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
+        var gate=bulk.IndexOf("RequireClipboardSourceFamilies(conn,tx);",StringComparison.Ordinal);
+        var write=bulk.IndexOf("ids=SqlServerDatabase.InsertCopiedRootsInScopedTransaction",StringComparison.Ordinal);
+        var terminal=bulk.IndexOf("RequireClipboardSourceFamilies(conn,tx);",write,StringComparison.Ordinal);
+        Assert.True(gate>=0 && write>gate && terminal>write);
+        Assert.Contains("pin?\"WITH(UPDLOCK,HOLDLOCK)",bulk);
+        Assert.Contains("family?FamilyPositionMatchesSql:BatchPositionMatchesSql",bulk);
+    }
+
+    [Fact]
     public void ActualDuplicateUsesScopedRootRouteWithoutClipboardMutation()
     {
         var ui=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");

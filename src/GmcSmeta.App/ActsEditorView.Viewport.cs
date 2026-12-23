@@ -1,3 +1,6 @@
+using System.Collections.ObjectModel;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -22,6 +25,116 @@ public partial class ActsEditorView
     };
 
     private ScrollViewer? ActScroll() => GridViewportOffsets.FindScrollViewer(ActGrid);
+
+    private sealed class ActGridOpening(long generation, SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor cursor)
+    {
+        internal readonly long Generation = generation;
+        internal readonly SqlServerActs.ActSheetData Sheet = sheet;
+        internal readonly SqlWriteFeedCursor Cursor = cursor;
+        internal readonly Stack<Action> Undo = new();
+        internal ObservableCollection<KsRowVm>? Source;
+        internal bool Retain, Closing;
+    }
+
+    private ActGridOpening? _openingGrid;
+
+    private void ClearOpeningActRows()
+    {
+        if (_openingGrid is not { Closing: false } opening) return;
+        opening.Closing = true;
+        try
+        {
+            if (!opening.Retain && _sheet is null)
+            {
+                EditorRoot.Visibility = Visibility.Collapsed;
+                EditorRoot.IsEnabled = false;
+                if (_loadingAct) ActLoadingPanel.Visibility = Visibility.Visible;
+            }
+            while (opening.Undo.TryPop(out var release)) release();
+        }
+        finally { _openingGrid = null; }
+    }
+
+    internal void CompleteOpeningActRows(long generation, SqlServerActs.ActSheetData? sheet, SqlWriteFeedCursor? cursor,
+        ObservableCollection<KsRowVm>? source)
+    {
+        if (_openingGrid is not { } opening || opening.Generation != generation) return;
+        opening.Retain = ReferenceEquals(opening.Sheet, sheet) && ReferenceEquals(opening.Cursor, cursor) &&
+            source is not null && ReferenceEquals(opening.Source, source) && ReferenceEquals(source, ActGrid.ItemsSource);
+        ClearOpeningActRows();
+    }
+
+    internal async Task<ObservableCollection<KsRowVm>?> OfferActGridAsync(long generation,
+        SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor cursor, KsRowVm[] prefix,
+        Func<bool> current, Func<bool> visitCurrent, Func<Task<IReadOnlyList<KsRowVm>>> complete)
+    {
+        if (prefix.Length == 0 || !current() || ActGrid.ItemsSource is not null || _openingGrid is not null) return null;
+        // Only the real table is interactive. The chrome still represents an unpublished
+        // act: neither display old labels/tiles nor allow commands through the parent.
+        var chrome = EditorRoot.Children.Cast<UIElement>().Where(child => !ReferenceEquals(child, ActGrid)).ToArray();
+        if (chrome.Any(child => child.ReadLocalValue(IsEnabledProperty) != DependencyProperty.UnsetValue)) return null;
+        var opening = _openingGrid = new ActGridOpening(generation, sheet, cursor);
+        bool Active() => ReferenceEquals(opening, _openingGrid) && !opening.Closing;
+        try
+        {
+            foreach (var child in chrome)
+            {
+                if (!Active()) return null;
+                var wasVisible = child.Visibility == Visibility.Visible;
+                opening.Undo.Push(() =>
+                {
+                    if (wasVisible && child.Visibility == Visibility.Hidden) child.SetCurrentValue(VisibilityProperty, Visibility.Visible);
+                    child.ClearValue(IsEnabledProperty);
+                });
+                child.SetCurrentValue(IsEnabledProperty, false);
+                if (!Active()) return null;
+                if (wasVisible) child.SetCurrentValue(VisibilityProperty, Visibility.Hidden);
+            }
+            if (!Active()) return null;
+            var readOnly = ActGrid.IsReadOnly;
+            var sort = ActGrid.CanUserSortColumns;
+            opening.Undo.Push(() =>
+            {
+                ActGrid.SetCurrentValue(DataGrid.IsReadOnlyProperty, readOnly);
+                ActGrid.SetCurrentValue(DataGrid.CanUserSortColumnsProperty, sort);
+            });
+            ActGrid.SetCurrentValue(DataGrid.IsReadOnlyProperty, true);
+            if (!Active()) return null;
+            ActGrid.SetCurrentValue(DataGrid.CanUserSortColumnsProperty, false);
+            if (!Active()) return null;
+            EditorRoot.IsEnabled = true;
+            async Task<IReadOnlyList<KsRowVm>> Complete()
+            {
+                opening.Source = (ObservableCollection<KsRowVm>)ActGrid.ItemsSource;
+                if (Active() && current())
+                {
+                    EditorRoot.Visibility = Visibility.Visible;
+                    if (!Active()) return await complete();
+                    ActLoadingPanel.Visibility = Visibility.Collapsed;
+                    if (!Active()) return await complete();
+                    ActGrid.UpdateLayout();
+                    // Before the first render, trim the cold upper bound to actual visible
+                    // containers + four (including wrapped names / partial bottom row).
+                    int shown = GridViewportOffsets.VisibleItems(ActGrid).Count();
+                    if (!Active()) return await complete();
+                    if (shown == 0 || !current() || ActScroll()?.VerticalOffset != 0) ClearOpeningActRows();
+                    else while (Active() && opening.Source.Count > shown + 4)
+                        opening.Source.RemoveAt(opening.Source.Count - 1);
+                }
+                return await complete();
+            }
+            if (await OpeningGridRows.Bind(ActGrid, prefix, () => Active() && current(), opening.Undo,
+                Complete, () => opening.Retain, stillOwned: () => Active() && visitCurrent()))
+                return opening.Source;
+        }
+        catch
+        {
+            if (Active()) ClearOpeningActRows();
+            throw;
+        }
+        if (Active()) ClearOpeningActRows();
+        return null;
+    }
 
     private void ClearActViewports() => _actViewports.Clear();
 

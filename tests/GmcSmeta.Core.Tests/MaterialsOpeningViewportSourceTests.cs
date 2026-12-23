@@ -32,10 +32,12 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("ReferenceEquals(visit, _checkedMaterialsOpening) && Visible() && Eligible()", handoff);
         Assert.Contains("BindOpeningRows(grid, prefix, Live", handoff);
         Assert.DoesNotContain("PublishScopedMaterialsEvidence", handoff);
-        var grid = AppResourceSource.ReadSource("EstimateView.OpeningViewport.cs");
+        Assert.Contains("=> OpeningGridRows.Bind(grid, rows, current, undo", AppResourceSource.ReadSource("EstimateView.OpeningViewport.cs"));
+        var grid = AppResourceSource.ReadSource("OpeningGridRows.cs");
         Assert.Contains("grid.BeginningEdit += BlockEdit;", grid);
         Assert.Contains("if (!ReferenceEquals(visible[i], rows[i])) return false;", grid);
-        Assert.Contains("while (visible.Count < end && Owns()) visible.Add", grid);
+        Assert.Contains("while (visible.Count < end && (stillOwned is null ? Owns()", grid);
+        Assert.Contains("stillOwned() && ReferenceEquals(grid.ItemsSource, visible))) visible.Add", grid);
         Assert.Contains("ReferenceEquals(grid.ItemsSource, visible) && retained?.Invoke() != true", grid);
     }
 

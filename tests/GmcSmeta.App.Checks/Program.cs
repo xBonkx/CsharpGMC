@@ -608,6 +608,13 @@ internal static class Program
                 finally { supplierApp.Shutdown(); }
                 return 0;
             }
+            if (args is ["--ks-opening-grid-check"])
+            {
+                var ksOpeningApp = CreateApplication();
+                try { KsActGridOpeningChecks.Run(); }
+                finally { ksOpeningApp.Shutdown(); }
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--ks-reference-check")
             {
                 var ksApp = CreateApplication();

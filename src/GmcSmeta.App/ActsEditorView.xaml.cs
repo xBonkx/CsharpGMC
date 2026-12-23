@@ -552,7 +552,7 @@ public partial class ActsEditorView : UserControl
 
     private void BuildGrid() => BuildGrid(null);
 
-    private static ObservableCollection<KsRowVm> PrepareActGridRows(SqlServerActs.ActSheetData? sheet,
+    internal static List<KsRowVm> PrepareActGridRows(SqlServerActs.ActSheetData? sheet,
         SqlServerActs.ActDetails? details, bool roundRows, CancellationToken token,
         int limit = 0, Action<KsRowVm[]>? opening = null)
     {
@@ -587,7 +587,7 @@ public partial class ActsEditorView : UserControl
                 }
             }
         }
-        return new ObservableCollection<KsRowVm>(items);
+        return items;
     }
 
     private bool BuildGrid(Func<bool>? isCurrent, ObservableCollection<KsRowVm>? prepared = null)
@@ -595,7 +595,7 @@ public partial class ActsEditorView : UserControl
         if (isCurrent is not null && (!isCurrent() || GridEditInteraction.HasLayoutBlockingEdit(ActGrid)))
             return false;
         DetachQuantityEditor();
-        var items = prepared ?? PrepareActGridRows(_sheet, _details, _roundRows, default);
+        var items = prepared ?? new ObservableCollection<KsRowVm>(PrepareActGridRows(_sheet, _details, _roundRows, default));
         _rows = items;
         _referenceHighlights = null;
         // ItemsSource and Filter each raise synchronous WPF notifications.
@@ -603,7 +603,7 @@ public partial class ActsEditorView : UserControl
         bool CurrentGrid() => isCurrent is null || isCurrent() &&
             ReferenceEquals(_rows, items) && ReferenceEquals(ActGrid.ItemsSource, items) &&
             !GridEditInteraction.HasLayoutBlockingEdit(ActGrid);
-        ActGrid.ItemsSource = items;
+        if (!ReferenceEquals(ActGrid.ItemsSource, items)) ActGrid.ItemsSource = items;
         if (!CurrentGrid()) return false;
         FilterRows(isCurrent is null ? null : CurrentGrid);
         return CurrentGrid();
@@ -1178,6 +1178,7 @@ public partial class ActsEditorView : UserControl
 
     private void ActGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
+        if (_openingGrid is not null) { e.Handled = true; return; }
         if (_actSearchPending)
         {
             // Applying the query can move a different row under this click.

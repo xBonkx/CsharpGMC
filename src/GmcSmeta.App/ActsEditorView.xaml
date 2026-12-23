@@ -403,21 +403,6 @@
             </StackPanel>
         </Border>
 
-        <!-- Passive prefix only: no ActGrid, commands, selection or partial footer. -->
-        <ItemsControl x:Name="OpeningActRows" Visibility="Collapsed" IsHitTestVisible="False"
-                      Focusable="False" ClipToBounds="True" Margin="8" Background="White">
-            <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                    <DockPanel Height="27" Background="{Binding RowBack}" LastChildFill="True">
-                        <TextBlock DockPanel.Dock="Left" Width="62" Text="{Binding Num}" VerticalAlignment="Center"/>
-                        <TextBlock DockPanel.Dock="Right" Width="92" Text="{Binding Now}" VerticalAlignment="Center"/>
-                        <TextBlock DockPanel.Dock="Right" Width="65" Text="{Binding Unit}" VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                    </DockPanel>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
-
         <!-- «Актов по этому документу ещё нет» -->
         <Border x:Name="EmptyPanel" Background="#FFFFFF" BorderBrush="#E4E8EF" BorderThickness="1"
                 CornerRadius="12" Visibility="Collapsed">

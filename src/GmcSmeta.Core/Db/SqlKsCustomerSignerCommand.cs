@@ -52,6 +52,8 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
 
     private readonly Basis original;
     private readonly Field field;
+    internal Field SelectedField => this.field;
+    internal string FieldLabel => Address(this.field).Label;
     private Basis? witnessed;
     private readonly SqlOwnedAgreementSubjectCommand.Original? card;
     public string Kind => FixtureKind;
@@ -69,8 +71,8 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         original = basis;
         this.field = field;
         this.card = card;
-        if (card is not null && (field!=Field.Organization || !MatchesCard(basis,card)))
-            throw new SqlWriteDependencyException("Не подтверждён общий владелец организации и юридической карточки.");
+        if (card is not null && !MatchesCard(basis,card))
+            throw new SqlWriteDependencyException("Не подтверждён общий владелец подписанта и юридической карточки.");
         var target = new SqlWriteTarget(SqlWriteEntity.Agreement, basis.AgreementId, Address(field).Column);
         // Keep the existing owner evidence shape for deployed journal/admission entries.
         var owner = new { basis.Epoch, basis.DocumentId, basis.ObjectId, basis.AgreementId,
@@ -97,16 +99,17 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     }
 
     internal static bool MatchesCard(Basis? basis,SqlOwnedAgreementSubjectCommand.Original? card) =>
-        basis is { Organization:not null } && card is {Address:true,RowVersion:not null} &&
+        basis is {AnnexNumber:""} && card is {Address:true,RowVersion:not null} &&
         basis.Epoch==card.Epoch && basis.AgreementId==card.AgreementId && basis.ObjectId==card.ObjectId &&
         basis.DocumentId==card.MainId && basis.Number==card.MainNumber && basis.LegalVersion==card.RowVersion;
 
-    internal static SqlKsCustomerSignerCommand CreateCardOrganization(string nonce,Basis basis,
-        SqlOwnedAgreementSubjectCommand.Original card,string wanted,Guid operation,Guid session)
+    internal static SqlKsCustomerSignerCommand CreateCardSigner(string nonce,Basis basis,
+        SqlOwnedAgreementSubjectCommand.Original card,Field field,string wanted,Guid operation,Guid session)
     {
-        if (!MatchesCard(basis,card) || wanted.Length>basis.Organization!.MaxLength || wanted==basis.Organization.Value)
-            throw new SqlWriteDependencyException("Нет допустимого изменения организации подписанта.");
-        return new(nonce,basis,Field.Organization,wanted,operation,session,card);
+        if (!MatchesCard(basis,card) || basis.Get(field) is not { } native || wanted is null ||
+            wanted.Length>native.MaxLength || wanted==native.Value)
+            throw new SqlWriteDependencyException("Нет допустимого изменения поля подписанта.");
+        return new(nonce,basis,field,wanted,operation,session,card);
     }
 
     internal bool MatchesCardReadback(Guid session,SqlWriteExecutionResult result,Basis? current,
@@ -276,7 +279,7 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     {
         RequireExact(intent);
         witnessed = null;
-        if (card is not null) SqlOwnedAgreementSubjectCommand.RequireOrganizationCard(conn,tx,card,original.LegalVersion);
+        if (card is not null) SqlOwnedAgreementSubjectCommand.RequireSignerCard(conn,tx,card,original.LegalVersion);
         var shape = ReviewShape(conn, tx, default);
         Native? Current() => Read(conn, tx, original.Epoch, original.DocumentId, original.ObjectId, original.AgreementId, shape, true);
         if (shape.Reason != ReadOnlyReason.None || Current() is not { } before || before.Basis != original)
@@ -313,7 +316,7 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         // same exact owner/absence assumptions. Never derive success from OUTPUT.
         var expectedLegalValues = before.LegalValues.ToArray();
         expectedLegalValues[nativeOrdinal] = change.Desired; // Address uses SqlEmptyObjectAgreementCreate.NativeColumns order.
-        if (card is not null) SqlOwnedAgreementSubjectCommand.RequireOrganizationCard(conn,tx,card,newVersion);
+        if (card is not null) SqlOwnedAgreementSubjectCommand.RequireSignerCard(conn,tx,card,newVersion);
         var after = Current();
         if (after is null || after.Basis != expected || !after.LegalValues.SequenceEqual(expectedLegalValues))
             throw new DBConcurrencyException("После сохранения изменились подписант или договор.");

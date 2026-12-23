@@ -214,8 +214,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             return new(o,o.Graph,operation,session,(_,_,_)=>{},witnesses:direct);
         var refresh=field=="price" && (old.Value is null?(decimal?)null:Convert.ToDecimal(old.Value,CultureInfo.InvariantCulture)) !=
             (next.Price.Value is null?(decimal?)null:Convert.ToDecimal(next.Price.Value,CultureInfo.InvariantCulture));
-        var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,true,refresh,[]);
-        var expected=SqlLinkedFinancialGraph.Project(o.Graph,direct,true,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[]);
+        var expected=SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,true,refresh);
         return new(o,expected,operation,session,(conn,tx,money)=>
         {
             var error=SqlServerDatabase.ValidateCellInput(field,input,out var numeric,out var trimmed,out var value);
@@ -307,8 +306,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         var linkedIds=direct.Where(c=>c.Target.Field=="price" &&
             (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
-        var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,nullActPriceIsZero,refresh,[],linkedIds);
-        var expected=refresh ? SqlLinkedFinancialGraph.Project(o.Graph,direct,nullActPriceIsZero,true,SqlLinkedFinancialGraph.PlanMoney(projected),linkedIds) : projected;
+        var expected=SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
         return new(o,expected,operation,session,(conn,tx,money)=>
         {
             SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,o.Identity.ContractId,o.Identity.ObjectId,field,direct,o.Graph,expected,
@@ -354,8 +352,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             direct.Add(new(ft,raw,normalized));formulas.Add(id,(string)normalized.Value!);
         }
         var refresh=field=="price";
-        var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,false,refresh,[]);
-        var expected=SqlLinkedFinancialGraph.Project(o.Graph,direct,false,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[]);
+        var expected=SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,false,refresh);
         return new(o,expected,operation,session,(conn,tx,money)=>SqlServerPriceLike.ApplyPriceLikeCore(conn,tx,o.Identity.ContractId,
             o.Identity.ObjectId,"",field,plan,money,formulas),group);
     }
@@ -483,8 +480,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         // historical unsigned act prices. Preserve those direct no-op witnesses.
         var effective=direct.Where(c=>!c.Expected.Equals(c.Desired)).ToArray();
         var refresh=false;
-        var projected=SqlLinkedFinancialGraph.Project(o.Graph,effective,false,refresh,[]);
-        var expected=SqlLinkedFinancialGraph.Project(o.Graph,effective,false,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[]);
+        var expected=SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,effective,false,refresh);
         void Guard(SqlConnection conn,SqlTransaction tx)
         {
             key.RequireMaterialMarkupMembership(conn,tx);

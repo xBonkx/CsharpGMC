@@ -96,7 +96,7 @@ public partial class AgreementCardView
         _scopedNonce is not null && (snapshot.OwnedSubjectBasis is { } basis &&
         !StringComparer.Ordinal.Equals(LegalSubjectBox.Text,basis.Subject) ||
         snapshot.OwnedAddressBasis is { } address && !StringComparer.Ordinal.Equals(LegalCustomerAddressBox.Text,address.Subject) ||
-        snapshot.OwnedOrganization?.Organization is {} org && !StringComparer.Ordinal.Equals(CustOrgBox.Text,org.Value));
+        ChangedSignerEditors(snapshot).Length!=0);
 
     private async void LegalPdf_Add(object sender, RoutedEventArgs e)
     {
@@ -253,7 +253,7 @@ public partial class AgreementCardView
             if (!Current()) return;
             LegalCustomerAddressBox.IsReadOnly = true;
             if (!Current()) return;
-            CustOrgBox.IsReadOnly=true;
+            if (!PaintSignerEditors(null,Current)) return;
             if (!Current()) return;
             SaveButton.IsEnabled = false;
             if (!Current()) return;
@@ -323,7 +323,7 @@ public partial class AgreementCardView
         if (!Current()) return false;
         LegalCustomerAddressBox.IsReadOnly = !CanEditOwnedAddress(snapshot,pending);
         if (!Current()) return false;
-        CustOrgBox.IsReadOnly = !CanEditCardOrganization(snapshot,pending);
+        if (!PaintSignerEditors(snapshot,Current,pending)) return false;
         if (!Current()) return false;
         SaveButton.IsEnabled = CanEditOwnedSubject(snapshot, pending) || CanEditOwnedAddress(snapshot,pending);
         if (!Current()) return false;

@@ -134,6 +134,18 @@ internal static class UiResponseChecks
         Require(selected.PendingNoteText == "" && selected.NoteText == "ещё здесь", "Old menu reply erased the pending note clear");
         selected.CompleteSalePreview(clear, PendingCellOutcome.Rejected);
         Require(selected.PendingNoteText == "ещё здесь", "Rejected menu clear lost its original");
+        var priced=new EstimateView.MaterialsRow {PriceText="123,45",AmountText="370,35",NoteText="старая"};
+        priced.LinkMoney(new EstimateView.MaterialsRow {PriceText="111",AmountText="333"});
+        var annotation=priced.BeginSalePreview("заказать",EstimateView.MaterialDisplayCell.Note);
+        Require(priced.PendingSaleText=="111" && priced.PendingAmountText=="333" && priced.PendingNoteText=="заказать" &&
+            priced.PriceText=="123,45" && priced.NoteText=="старая","A same-row note displaced the admitted graph price or its source");
+        priced.LinkMoney(null);
+        Require(priced.PendingSaleText=="123,45" && priced.PendingAmountText=="370,35" && priced.PendingNoteText=="заказать",
+            "Withdrawing the graph discarded the independently accepted note");
+        priced.CompleteSalePreview(annotation,PendingCellOutcome.Uncertain);
+        Require(priced.PendingNoteText=="заказать" && priced.PendingSaleStatus=="Исход неизвестен","Unknown note replayed the graph");
+        priced.CompleteSalePreview(annotation,PendingCellOutcome.Rejected);
+        Require(priced.PendingNoteText=="старая" && priced.PendingSaleText=="123,45","Independent note refusal lost either original");
         CheckOrder();
         Console.WriteLine("PASS UI response: numeric/KS/SMR display, unchanged originals, late rollback and one-row Move/rollback without Reset");
     }

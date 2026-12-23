@@ -37,10 +37,16 @@ public sealed class FixedSmrPriceDiscountPreviewTests
     }
 
     [Theory]
-    [InlineData(SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(SqlWriteExecutionState.Rejected)]
-    [InlineData(SqlWriteExecutionState.Unconfirmed)]
-    public async Task WarmMaterialsNoteHasItsOwnFifoAdmissionAndCannotSurviveFailedDiscount(SqlWriteExecutionState firstResult)
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,false,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlWriteExecutionState.Rejected,false,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed,false,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlWriteExecutionState.Rejected,true,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlWriteExecutionState.Unconfirmed,true,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlWriteExecutionState.ConfirmedApplied,true,SqlWriteExecutionState.Unconfirmed)]
+    public async Task WarmMaterialsNoteHasItsOwnFifoAdmissionAndCannotSurviveFailedDiscount(
+        SqlWriteExecutionState firstResult,bool samePriceRow,SqlWriteExecutionState noteResult)
     {
         const int other=Position+1;
         var (native,doc)=Basis();
@@ -73,20 +79,46 @@ public sealed class FixedSmrPriceDiscountPreviewTests
             var n=SqlSchema32NoteCommand.Create(native.FixtureNonce,row,Guid.NewGuid(),session??Session,"Заказать");
             return SqlWriteExecutor.Prepare(n.Intent,n);
         }
-        var original=Original(other,"Без цены");
+        var id=samePriceRow ? Position : other;
+        var name=samePriceRow ? "Труба" : "Без цены";
+        var original=Original(id,name);
         var note=Prepare(original);
-        Assert.True(image.AllowsMaterialNote(prefix,note,original));
-        var wrong=Original(Position,"Труба");
-        Assert.False(image.AllowsMaterialNote(prefix,Prepare(wrong),wrong));
-        Assert.False(image.AllowsMaterialNote(prefix,Prepare(original,Guid.NewGuid()),original));
-        Assert.False(image.AllowsMaterialNote(prefix,note,Original(other,"переименовано")));
-        Assert.False(image.AllowsMaterialNote(prefix,note,Original(other,"Без цены","чужая")));
+        CostMaterialsPosition Priced(double raw)=>new CostMaterialsPosition(Position,SystemId,null,"Труба","шт",3,123.45m,null,null,"","","",false)
+            .CaptureNativeSaleInputs(3d,raw);
+        var source=samePriceRow ? Priced(123.45d) : null;
+        var shown=source is null ? null : image.Materials(new CostMaterialsData([], [source],doc.Totals.Transport,null,false),default)!.Positions.Single();
+        Assert.True(image.AllowsMaterialNote(prefix,note,original,source,shown));
+        Assert.DoesNotContain(note.Intent.Expectations,e=>graph.Intent.Changes.Any(c=>c.Target==e.Target && !c.Expected.Equals(c.Desired)));
+        var priceOriginal=Original(Position,"Труба");
+        Assert.False(image.AllowsMaterialNote(prefix,Prepare(priceOriginal),priceOriginal)); // no published price witness
+        Assert.False(image.AllowsMaterialNote(prefix,Prepare(original,Guid.NewGuid()),original,source,shown));
+        Assert.False(image.AllowsMaterialNote(prefix,note,Original(id,"переименовано"),source,shown));
+        Assert.False(image.AllowsMaterialNote(prefix,note,Original(id,name,"чужая"),source,shown));
+        if (source is not null && shown is not null)
+        {
+            Assert.False(image.AllowsMaterialNote(prefix,note,original,Priced(Math.BitIncrement(123.45d)),shown));
+            Assert.False(image.AllowsMaterialNote(prefix,note,original,source with {},shown));
+            Assert.False(image.AllowsMaterialNote(prefix,note,original,source,shown with {CostNote="чужая"}));
+            Assert.False(image.AllowsMaterialNote(prefix,note,original,source,shown with {Price=source.Price}));
+            Assert.False(image.AllowsMaterialNote(prefix,note,original,source,shown with {SystemId=99}));
+            var dependsOnPrice=new SqlWriteScopePlan(note.DomainScope.Requests.Append(
+                new(new SqlWriteScopeKey(SqlWriteEntity.Position,id,SqlWriteScopeRole.Field,"price"),SqlWriteLockMode.Shared)));
+            var conflict=new SqlWritePreparedCommand(note.Intent,note.Adapter,dependsOnPrice,note.ExecutionScope,note.FixtureNonce);
+            Assert.False(image.AllowsMaterialNote(prefix,conflict,original,source,shown));
+            var linked=Discount(native with {Identity=native.Identity with {CompanyId=52}});
+            var projected=linked.PreviewEstimatePriceDiscount(doc);
+            var held=projected is null ? null : AcceptedMoneyImage.FromSmrDiscount(doc,linked,projected,default);
+            Assert.False(held?.IsDiscountedMaterialSale(source,shown)==true);
+            var signed=cells.ToDictionary(p=>p.Key,p=>p.Value);
+            signed[new(SqlWriteEntity.Act,7,"signed")]=SqlWriteValue.From(true);
+            Assert.Null(Discount(native with {Graph=new(Contract,signed)}).PreviewEstimatePriceDiscount(doc));
+        }
         var gate=new OrderedWriteGate();using var hold=gate.Reserve();await hold.WaitAsync();
         var calls=new List<SqlWritePreparedCommand>();
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(Session,native.Identity.ProtocolEpoch,c=>
         {
             calls.Add(c);
-            var outcome=ReferenceEquals(c,prefix) ? firstResult : SqlWriteExecutionState.ConfirmedApplied;
+            var outcome=ReferenceEquals(c,prefix) ? firstResult : noteResult;
             return Task.FromResult(outcome==SqlWriteExecutionState.ConfirmedApplied ? new SqlWriteExecutionResult(outcome,
                 new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)))) :
                 new SqlWriteExecutionResult(outcome,errorType:"fixture"));
@@ -101,12 +133,20 @@ public sealed class FixedSmrPriceDiscountPreviewTests
             Assert.Equal(firstResult==SqlWriteExecutionState.Unconfirmed,head.RequiresScopedReconciliation(Session,prefix.Intent));
             return;
         }
-        Assert.Equal(new[]{prefix,note},calls);Assert.True(head.Saved);Assert.True(tail.Saved);
+        Assert.Equal(new[]{prefix,note},calls);Assert.True(head.Saved);
+        if (noteResult!=SqlWriteExecutionState.ConfirmedApplied)
+        {
+            Assert.False(tail.Saved);Assert.Equal(noteResult==SqlWriteExecutionState.Unconfirmed,tail.RequiresScopedReconciliation(Session,note.Intent));
+            Assert.True(graph.MatchesReadback(graph.Advance(Session,head.ScopedResult!)));
+            Assert.Throws<InvalidOperationException>(()=>((SqlSchema32NoteCommand)note.Adapter).CreateInverse(Session,tail.ScopedResult!,Guid.NewGuid()));
+            return;
+        }
+        Assert.True(tail.Saved);
         Assert.False(head.RequiresScopedReconciliation(Session,prefix.Intent));Assert.False(tail.RequiresScopedReconciliation(Session,note.Intent));
         var command=(SqlSchema32NoteCommand)note.Adapter;var receipt=tail.ScopedResult!.Receipt!;
         var after=command.AdvanceConfirmed(tail.ScopedResult).Single();
-        Assert.True(command.MatchesSingleMaterialNoteReadback(receipt,new Dictionary<(long,string),SqlNoteWriteBaseline>{{(other,"cost_note"),after}}));
-        Assert.False(command.MatchesSingleMaterialNoteReadback(receipt,new Dictionary<(long,string),SqlNoteWriteBaseline>{{(other,"cost_note"),Original(other,"Без цены","Заказать",99)}}));
+        Assert.True(command.MatchesSingleMaterialNoteReadback(receipt,new Dictionary<(long,string),SqlNoteWriteBaseline>{{(id,"cost_note"),after}}));
+        Assert.False(command.MatchesSingleMaterialNoteReadback(receipt,new Dictionary<(long,string),SqlNoteWriteBaseline>{{(id,"cost_note"),Original(id,name,"Заказать",99)}}));
         var inverse=command.CreateInverse(Session,tail.ScopedResult,Guid.NewGuid());
         Assert.Equal(original.OriginalNote,inverse.Intent.Changes.Single().Desired);
         Assert.True(graph.MatchesReadback(graph.Advance(Session,head.ScopedResult!)));

@@ -83,6 +83,7 @@ public static partial class SqlServerExcelExistingUpdate
                     if (section is not null)
                     {
                         summary=$"К добавлению: {section.SectionDescription}, позиций: {section.SectionRows}. Существующие разделы и строки КП сохранятся";
+                        if (section.ComponentRows>0)summary+=$". В том числе прямых комплектующих: {section.ComponentRows}";
                         if (section.UnchangedRows>0)summary+=$". Точных совпадений без записи: {section.UnchangedRows}";
                         reason="";
                     }
@@ -92,7 +93,8 @@ public static partial class SqlServerExcelExistingUpdate
             }
             var published = plan.Differences.Select(row => section is not null && row is { Source:not null, Existing:null } ?
                 new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
-                    Explanation="Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
+                    Explanation=row.Source.ParentOrdinal is not null ? $"Комплектующая будет добавлена к позиции «{row.Source.ParentName}»." :
+                        "Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
                 section is not null && row is { Source:not null,Existing:not null,Kind:ExcelExistingChangeKind.Unchanged } ?
                 new ExcelExistingDifference { Kind=row.Kind,Source=row.Source,Existing=row.Existing,
                     Explanation="Точное совпадение. Строка КП останется без записи." } :

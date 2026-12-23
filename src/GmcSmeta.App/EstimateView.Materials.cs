@@ -28,6 +28,7 @@ public partial class EstimateView
     /// <summary>Строка таблицы «Материалов» (cost_view._pos_item или шапка системы/группы).</summary>
     public sealed partial class MaterialsRow : INotifyPropertyChanged
     {
+        internal CostMaterialsPosition? LinkedSaleSource => _linkedMoney?.Source;
         internal MaterialsRow? Parent { get; set; }
         public string? SupplierBranch { get; init; }
         public bool HasChildren { get; internal set; }
@@ -170,6 +171,7 @@ public partial class EstimateView
         (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)? FinancialPlan, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
         internal DiscountNoteOffer? DiscountNote { get; init; }
+        internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
     }
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
@@ -541,7 +543,19 @@ public partial class EstimateView
             !offer.Tab.Navigated || row.IsSub || row.IsGroup || row.IsSystemHeader || row.HasChildren ||
             row.Source is not { ParentId:null, Work:false, IsAreaSummary:false } source || source.Id!=row.PositionId ||
             !_materialsById.TryGetValue(row.PositionId,out var own) || !ReferenceEquals(own,source) ||
-            offer.Image.Positions.ContainsKey(row.PositionId) || !PendingOrConfirmedPrice(offer.Prefix)) return null;
+            !PendingOrConfirmedPrice(offer.Prefix)) return null;
+        if (offer.Image.Positions.ContainsKey(row.PositionId))
+        {
+            var linked=row.LinkedSaleSource;
+            if (editing is not null)
+            {
+                if (_scopedMaterialsEditor is not {OpenedSale:{} opened} edit || !ReferenceEquals(row,edit.Row) ||
+                    !ReferenceEquals(edit.DiscountNote,editing) || (linked is null ? !offer.Prefix.Completion.IsCompleted :
+                        !ReferenceEquals(linked,opened))) return null;
+                linked=opened; // only the exact captured editor may outlive withdrawal of the graph frame
+            }
+            if (!offer.Image.IsDiscountedMaterialSale(source,linked)) return null;
+        }
         if (editing is null && (!ReferenceEquals(offer.Tab,NavigableCellTab) || offer.Prefix.Completion.IsCompleted ||
             offer.Painted is null || !ReferenceEquals(offer.Painted,offer.Tab.Display))) return null;
         if (_scopedWritePending && Volatile.Read(ref _pendingWrites)==1 && _scopedConfirmedReadback is null && !_saveAwaitingReadback)
@@ -558,7 +572,7 @@ public partial class EstimateView
         if (!ReferenceEquals(offer,MaterialNoteAfterDiscount(editor.Row,editor.Field,offer)) ||
             !ReferenceEquals(editor,_scopedMaterialsEditor) || !GridSelectionScope.IsCurrentRow(MaterialsGrid,editor.Row) ||
             editor.Ids is not [var id] || editor.Originals is not {} cells || !cells.AdditionalText.TryGetValue((id,"cost_note"),out var original) ||
-            !offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original) ||
+            !offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original,editor.Row.Source,editor.OpenedSale) ||
             !ScopedQueueIntentCurrent(note,offer.Tab.Burst.Connection,offer.Tab.Burst.Nonce,offer.Tab.Burst.Cursor.ProtocolEpoch)) return false;
         var lead=offer.Tab.Burst;
         var tail=new ScopedCellBurst(lead.Document,lead.Cursor,lead.Nonce,lead.Connection,null);
@@ -1921,7 +1935,7 @@ public partial class EstimateView
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
                 ScopedMaterialsFinancialPlan(scopedRow, field, cursor), MaterialsCostTabIdentity(scopedRow, field, cursor))
             { CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
-                DiscountNote = MaterialNoteAfterDiscount(scopedRow,field) };
+                DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;

@@ -88,6 +88,19 @@ public partial class EstimateView
         return EstimateClipboardProjection.Build(_rows, row => row.Source, members.Contains);
     }
 
+    // A read-only native snapshot, common to Ctrl+C and live Ctrl+D. No Windows clipboard access.
+    private Func<EditableEstimateRow,CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal?>? CaptureFormulaSource(
+        EstimateDocument document,EstimateClipboardProjection.FamilyShape familyShape)
+    {
+        if (_scopedReadNonce is { } nonce && familyShape!=EstimateClipboardProjection.FamilyShape.Unproven && _scopedStructureIdentity is { } sourceOwner &&
+            _scopedCells is { } cells && ScopedStructureContextReady(document) && ScopedOrderViewReady &&
+            _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages && sourceOwner.ObjectId==_doc.ObjectId &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
+            return (root,copy)=>SqlRootPositionInsertCommand.FirstFormulaOriginal.Capture(nonce,sourceOwner,root.Id,root.Source.SystemId,copy,
+                cells.Numbers,familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source);
+        return null;
+    }
+
     /// <summary>Ctrl+C: запомнить строки и положить таблицу в буфер Windows для Excel.</summary>
     private void CopySelectedRows()
     {
@@ -126,18 +139,12 @@ public partial class EstimateView
                         picked[i]=picked[i] with {Children=Array.AsReadOnly(children.ToArray())};
             // Capture the exact native cells at Ctrl+C, not at paste time. Parse/evaluate on
             // the paste worker. A partial selection or child projected as a root cannot opt in.
-            if (familyShape!=EstimateClipboardProjection.FamilyShape.Unproven && _scopedStructureIdentity is { } sourceOwner &&
-                _scopedCells is { } cells && ScopedStructureContextReady(document) && ScopedOrderViewReady &&
-                _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages && sourceOwner.ObjectId==_doc.ObjectId &&
-                _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
-            {
+            if (CaptureFormulaSource(document,familyShape) is { } capture)
                 for (int i=0;i<ordered.Length;i++)
                 {
-                    if (SqlRootPositionInsertCommand.FirstFormulaOriginal.Capture(_scopedReadNonce,sourceOwner,ordered[i].Id,
-                        ordered[i].Source.SystemId,picked[i],cells.Numbers, familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,ordered[i].Source) is not { } native) continue;
+                    if (capture(ordered[i],picked[i]) is not { } native) continue;
                     (formulas??=new(ReferenceEqualityComparer.Instance)).Add(picked[i],native);
                 }
-            }
         }
         // Prepare the Windows payload without disturbing the current token/rows.
         string exported;

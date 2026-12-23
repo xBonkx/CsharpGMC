@@ -352,7 +352,18 @@ internal static partial class SqlLinkedFinancialGraph
     // writes 0 to acts; price-like mass copy writes SQL NULL. Keep that distinction.
     internal static Snapshot Project(Snapshot before, IReadOnlyList<SqlWriteChange> direct,
         bool nullActPriceIsZero, bool refreshLinked,
-        IReadOnlyList<SqlServerStages.StageMoneyRefresh> money, IReadOnlySet<long>? linkedSourceIds=null)
+        IReadOnlyList<SqlServerStages.StageMoneyRefresh> money, IReadOnlySet<long>? linkedSourceIds=null) =>
+        ProjectCore(before,direct,nullActPriceIsZero,refreshLinked,linkedSourceIds,money);
+
+    // In command preparation the money planner must see the exact postimage of the direct
+    // and linked writes. Those writes need run only once, in this call's private map.
+    internal static Snapshot ProjectPlanned(Snapshot before, IReadOnlyList<SqlWriteChange> direct,
+        bool nullActPriceIsZero, bool refreshLinked, IReadOnlySet<long>? linkedSourceIds=null) =>
+        ProjectCore(before,direct,nullActPriceIsZero,refreshLinked,linkedSourceIds,refreshLinked ? null : []);
+
+    private static Snapshot ProjectCore(Snapshot before, IReadOnlyList<SqlWriteChange> direct,
+        bool nullActPriceIsZero, bool refreshLinked, IReadOnlySet<long>? linkedSourceIds,
+        IReadOnlyList<SqlServerStages.StageMoneyRefresh>? money)
     {
         var result = before.Cells.ToDictionary(p => p.Key, p => p.Value);
         object? Value(SqlWriteEntity e, long id, string f) => before.Cells[new(e, id, f)].Value;
@@ -413,6 +424,11 @@ internal static partial class SqlLinkedFinancialGraph
                 Lines(position, price, stage);
             }
         }
+        if (money is null)
+        {
+            RequireSameMembershipCount(); // same check as the former intermediate projection
+            money = PlanMoney(before.OwnerId,result); // fully materialized before touching any planned amount
+        }
         foreach (var plan in money)
         {
             if (plan.Smr is double smr) result[new(SqlWriteEntity.Contract, plan.StageId, "smr_amount")] = SqlWriteValue.From(smr);
@@ -421,8 +437,13 @@ internal static partial class SqlLinkedFinancialGraph
             if (plan.TerminalSystems is not null)
                 foreach (var s in plan.TerminalSystems) result[new(SqlWriteEntity.System, s.Key, "smr_amount")] = s.Value.Amount;
         }
-        if (result.Count != before.Cells.Count) throw new SqlWriteDependencyException("Изменился состав финансового графа.");
+        RequireSameMembershipCount();
         return new(before.OwnerId, result);
+
+        void RequireSameMembershipCount()
+        {
+            if (result.Count != before.Cells.Count) throw new SqlWriteDependencyException("Изменился состав финансового графа.");
+        }
     }
 
     internal static IReadOnlyList<SqlWriteChange> Changes(Snapshot before, Snapshot after)

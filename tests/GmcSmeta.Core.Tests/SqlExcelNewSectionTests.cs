@@ -132,6 +132,84 @@ public sealed class SqlExcelNewSectionTests
     }
 
     [Fact]
+    public void ParsedComponentsUseTheSameOrdinalsInComparisonStagingAndNativeOwnInverse()
+    {
+        IReadOnlyList<IReadOnlyList<object?>> rows=[
+            ["№","Наименование","Ед.","Кол-во","Цена","Всего"],
+            [null,"П1",null,null,null,null],
+            [1,"Установка","шт",1,100,100],
+            [null,"Крепёж","компл",2,null,null],
+            [2,"Насос","шт",1,50,50],
+            [null,"Крепёж","компл",3,null,null],
+            [null,"Итого",null,null,null,150]];
+        var b=Assert.Single(ExcelImportParser.ParseWorkbook("спецификация.xlsx",[("Лист1",rows)]).Blocks);
+        var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[],ExcelExistingUpdatePlan.Flatten([b]),[]);
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(b,plan.Differences,[]));
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+        Assert.Equal(2,layout.Components);Assert.Equal(new[]{4},layout.RowsPerSection);
+        Assert.Equal(new[]{0,1,0,3},layout.ParentOrdinals);
+        Assert.Equal(3,SqlExcelAppendCommand.SpecificationCatalogKeys(selected.Added).Length);
+        Assert.Contains(Catalog.Key("Крепёж","компл"),SqlExcelAppendCommand.SpecificationCatalogKeys(selected.Added));
+
+        using var stage=SqlServerExcelPositionBatch.NewTable();
+        int index=0;long chars=0;
+        Assert.Equal(2,SqlServerExcelPositionBatch.AddSectionRows(stage,71,selected.Added.Sections.Single(),ref index,ref chars,
+            _=>throw new InvalidOperationException("unneeded flush"),default));
+        Assert.Equal(new[]{0,1,0,3},stage.Rows.Cast<System.Data.DataRow>().Select(r=>r.IsNull("parent_idx")?0:(int)r["parent_idx"]+1));
+        Assert.Equal(new[]{0,1,2,3},stage.Rows.Cast<System.Data.DataRow>().Select(r=>(int)r["row_order"]));
+        var shape=SqlKpCopyUndoSql.AppendedShape([71,100,230,221,17],6,layout.RowsPerSection,layout.ParentOrdinals);
+        Assert.Equal(new long?[]{null,100,null,221},shape.Rows.Select(r=>r.ParentId));
+        Assert.All(shape.Rows,r=>Assert.Equal(71L,r.SystemId));
+    }
+
+    [Fact]
+    public void MixedManualAndFamilyRebasesOnlyNewOrdinalsAndRefusesNestedOrAmbiguousChildren()
+    {
+        var (b,old)=MixedBlock(); var root=b.Sections[1].Positions[0];
+        var child=new ExcelImportPosition { Name="Регулятор",Unit="шт.",SourceRow=4,Quantity=2m };
+        root.Children.Add(child);
+        var selection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(b,old));
+        Assert.Equal(120L,Assert.Single(selection.Kept).Existing.Id);
+        Assert.Equal(new[]{0,1,0},SqlExcelAppendCommand.DescribeFamilies(selection.Added).ParentOrdinals);
+        child.Children.Add(new() {Name="Внук",SourceRow=7});
+        Assert.Null(SelectMixed(b,old));
+        child.Children.Clear();child.Extra["gmc_position_id"]="120";
+        Assert.Null(SelectMixed(b,old));child.Extra.Clear();
+        root.Children.Add(new() { Name=" РЕГУЛЯТОР ",Unit="шт",SourceRow=6 });
+        Assert.Null(SelectMixed(b,old));root.Children.RemoveAt(1);
+        b.Sections[1].Positions[1].Name=root.Name;b.Sections[1].Positions[1].Unit="компл";
+        Assert.Null(SelectMixed(b,old)); // parent labels ambiguous even though root units differ
+    }
+
+    [Fact]
+    public void ProtectedFamiliesRejectCrossParentCrossSectionAndDifferentOwnerOrIntent()
+    {
+        var intent=Intent();var nonce=Guid.NewGuid().ToString("N");var request=new SqlWriteGeneratedIds.RequestIdentity(intent);
+        var p=new SqlExcelAppendCommand.SectionProof([71,31,31,52,71,16],3,14,new string('C',64),new string('D',64));
+        int[] counts=[2,2],owners=[0,1,0,3];var wire=SqlExcelAppendCommand.PackSection(intent,nonce,p,counts,owners);
+        Assert.Equal(p.Ids,SqlExcelAppendCommand.UnpackSection(wire,request,nonce,6,counts,owners).Ids);
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(wire,request,nonce,6,counts,[0,0,0,3]));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(wire,request,nonce,6,counts));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(wire,request with {ClientSessionId=Guid.NewGuid()},nonce,6,counts,owners));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(wire,request with {RequestFingerprint=new string('E',64)},nonce,6,counts,owners));
+        foreach(int[] bad in new int[][]{[0,1,1,1],[0,2,0,3],[0,0,0,0],[0,1,0]})
+            Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.PackSection(intent,nonce,p,counts,bad));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.PackSection(intent,nonce,p,[5],[0,1,2,0,4]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedShape(p.Ids,p.Order,counts,[0,1,1,1]));
+    }
+
+    [Theory]
+    [InlineData(0,null,null,0,null,true)]
+    [InlineData(1,71L,0,1,71L,true)]
+    [InlineData(1,71L,0,1,72L,false)] // same section, wrong physical parent
+    [InlineData(1,71L,1,1,71L,false)] // source order names another root
+    [InlineData(1,71L,0,0,71L,false)] // wrong SQL OUTPUT map
+    [InlineData(0,null,null,0,71L,false)] // root silently reparented
+    [InlineData(1,71L,0,1,null,false)] // child silently detached
+    public void PhysicalOutputMustMatchTheTypedParent(int ordinal,long? parent,int? staged,int kind,long? native,bool matches) =>
+        Assert.Equal(matches,SqlExcelAppendCommand.MatchesGeneratedParent(ordinal,parent,staged,kind,native));
+
+    [Fact]
     public void MultiRootReceiptBindsEverySectionBoundaryAndActualOrdinalWithoutConflatingTableIds()
     {
         var intent=Intent();var nonce=Guid.NewGuid().ToString("N");var request=new SqlWriteGeneratedIds.RequestIdentity(intent);

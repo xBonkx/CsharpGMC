@@ -117,11 +117,32 @@ internal static partial class SqlKpCopyUndoSql
 
     // A set of appended roots has no source graph. The protected input order identifies
     // every root and the exact positions beneath it, including coincident IDs across tables.
-    internal static (Section[] Sections, Position[] Rows) AppendedShape(long[] ids, int firstOrder, int[] rowCounts)
+    // Parent ordinals are 1-based in imported-position order; zero means root.
+    // The writer stages each root followed immediately by its own direct children.
+    internal static bool IsAppendedFamilyLayout(int[] counts,int[]? parents)
+    {
+        if (parents is null) return true;
+        if (counts.Length==0 || counts.Any(n=>n<1) || counts.Sum(n=>(long)n)!=parents.Length) return false;
+        bool hasChild=false;
+        for (int section=0,index=0; section<counts.Length; section++)
+        {
+            int root=0;
+            for (int row=0; row<counts[section]; row++,index++)
+            {
+                if (parents[index]==0) root=index+1;
+                else if (root!=0 && parents[index]==root) hasChild=true;
+                else return false; // another section, child of child, forward or stale root
+            }
+        }
+        return hasChild; // an all-root packet always uses its existing encoding
+    }
+
+    internal static (Section[] Sections, Position[] Rows) AppendedShape(long[] ids, int firstOrder, int[] rowCounts, int[]? parents=null)
     {
         if (firstOrder < 0 || rowCounts.Length == 0 || rowCounts.Any(count => count <= 0) ||
             ids.Length > SqlWriteGeneratedIds.MaxCount || (long)firstOrder + rowCounts.Length - 1 > int.MaxValue ||
-            rowCounts.Sum(count => (long)count) + rowCounts.Length != ids.Length || ids.Any(id => id is <= 0 or > int.MaxValue))
+            rowCounts.Sum(count => (long)count) + rowCounts.Length != ids.Length || ids.Any(id => id is <= 0 or > int.MaxValue) ||
+            !IsAppendedFamilyLayout(rowCounts,parents))
             throw SqlSystemCopyCommand.Changed();
         var sections = new Section[rowCounts.Length];
         var rows = new Position[ids.Length - sections.Length];
@@ -136,19 +157,20 @@ internal static partial class SqlKpCopyUndoSql
             {
                 long id = ids[sections.Length + index];
                 if (!positionIds.Add(id)) throw SqlSystemCopyCommand.Changed();
-                rows[index] = new(id, null, row, system);
+                int parent=parents?[index] ?? 0;
+                rows[index] = new(id, parent==0 ? null : ids[sections.Length+parent-1], row, system);
             }
         }
         return (sections,rows);
     }
 
     internal static void ProveAppendedSections(SqlConnection conn, SqlTransaction tx, long contract,
-        long[] ids, int firstOrder, int[] rowCounts, bool absent, bool remove, CancellationToken token)
+        long[] ids, int firstOrder, int[] rowCounts, bool absent, bool remove, CancellationToken token, int[]? parents=null)
     {
         if (contract <= 0 || !IsSystemSchemaEligible(conn, tx, token) ||
             remove && (absent || tx.IsolationLevel != IsolationLevel.ReadCommitted))
             throw SqlSystemCopyCommand.Changed();
-        var (sections,rows) = AppendedShape(ids, firstOrder, rowCounts);
+        var (sections,rows) = AppendedShape(ids, firstOrder, rowCounts, parents);
         void Run(string sql, bool deleting)
         {
             using var cmd = BindTargets(conn,tx,sections[0].Id,sections.Select(s=>s.Id),rows.Select(p=>p.Id),sql);
@@ -157,8 +179,9 @@ internal static partial class SqlKpCopyUndoSql
             SqlSystemCopyCommand.BindSectionShape(cmd, sections);
             if (deleting)
             {
-                cmd.Parameters.Add("@childCount",SqlDbType.Int).Value=0;
-                cmd.Parameters.Add("@rootCount",SqlDbType.Int).Value=rows.Length;
+                int children=parents?.Count(n=>n!=0) ?? 0;
+                cmd.Parameters.Add("@childCount",SqlDbType.Int).Value=children;
+                cmd.Parameters.Add("@rootCount",SqlDbType.Int).Value=rows.Length-children;
                 cmd.Parameters.Add("@systemCount",SqlDbType.Int).Value=sections.Length;
                 cmd.Parameters.Add("@lastOrder",SqlDbType.Int).Value=sections[^1].Order;
                 cmd.Parameters.Add("@shifted",SqlDbType.Int).Value=0;
@@ -172,7 +195,7 @@ internal static partial class SqlKpCopyUndoSql
             Reject("SELECT 1 FROM @expectedSections e WHERE NOT EXISTS(SELECT 1 FROM dbo.systems s" + SystemCopyHint +
                 " WHERE s.id=e.id AND s.contract_id=@doc AND s.parent_id IS NULL AND s.stage_sys_src IS NULL AND s.[order]=e.ord)") +
             Reject("SELECT 1 FROM @expectedPositions e WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p" + SystemCopyHint +
-                " WHERE p.id=e.id AND p.system_id=e.system_id AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.[order]=e.ord)");
+                " WHERE p.id=e.id AND p.system_id=e.system_id AND (p.parent_id=e.parent_id OR p.parent_id IS NULL AND e.parent_id IS NULL) AND p.stage_src IS NULL AND p.[order]=e.ord)");
         Run(SystemDependencySql(absent) + exact,false);
         if (remove) Run(BuildSystemRemovalSql(flatRoots:true),true);
     }

@@ -96,6 +96,17 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         foreach(var source in clipboardSources??[])
         {
+            // Same-section live formula Ctrl+D: SameOriginal already checked the complete
+            // target/donor tree. Recheck and pin the selected native cells before shifting or inserting.
+            if(source.Section.SystemId==original.SystemId)
+            {
+                if(batch?[0].Row is not FirstFormulaCopy {Origin:{ } origin} || origin.Ids.Length!=batch.Length ||
+                    source.Roots is not [(var root,0)] || root!=origin.Ids[0])
+                    throw new SqlWriteDependencyException("Изменился исходный состав дублирования.");
+                RequireBatchRowValues(conn,tx,Intent.OperationId,Array.ConvertAll(origin.Ids,id=>(long)id),null,true,default,
+                    donorOrder:source.Family.Single(e=>e.Id==root).Order);
+                continue;
+            }
             // Read() rejects foreign or deeper parent edges. Only selected
             // source families are bound; an unrelated edit is not this copy.
             var current=Read(conn,tx,source.Section.Identity.ContractId,source.Section.SystemId,false);

@@ -22,7 +22,7 @@ public static partial class SqlServerWorkspace
         internal SqlWriteFeedCursor? ScopedCursor { get; init; }
         internal SqlOwnedEmptyAgreementCreate.Original? OwnedLegalCreateBasis { get; init; }
         internal SqlOwnedAgreementSubjectCommand.Original? OwnedSubjectBasis { get; init; }
-        internal SqlKsCustomerSignerCommand.Basis? OwnedOrganization { get; init; }
+        internal SqlKsCustomerSignerCommand.Basis? OwnedSigner { get; init; }
         internal SqlOwnedAgreementSubjectCommand.Original? OwnedAddressBasis { get; init; }
         internal SqlServerAgreementFiles.ScopedHistory? ScopedPdfHistory { get; init; }
     }
@@ -68,10 +68,10 @@ public static partial class SqlServerWorkspace
             {
                 var fields=SqlOwnedAgreementSubjectCommand.CaptureForCard(conn,tx,card,cursor,ct);
                 // Do not probe a signer on common read-only schemas or a shared/linked card.
-                var signer=fields.Address is { } guard ? SqlKsCustomerSignerCommand.Capture(conn,tx,cursor.ProtocolEpoch,
+                var signer=fields.SignerEnabled && fields.Address is { } guard ? SqlKsCustomerSignerCommand.Capture(conn,tx,cursor.ProtocolEpoch,
                     guard.MainId,guard.ObjectId,guard.AgreementId,card.Print,ct).Editable : null;
                 card=card with { OwnedSubjectBasis=fields.Subject,OwnedAddressBasis=fields.Address,
-                    OwnedOrganization=SqlKsCustomerSignerCommand.MatchesCard(signer,fields.Address) ? signer : null };
+                    OwnedSigner=SqlKsCustomerSignerCommand.MatchesCard(signer,fields.Address) ? signer : null };
             }
             return card;
         }, token);

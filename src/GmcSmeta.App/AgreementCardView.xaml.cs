@@ -204,6 +204,7 @@ public partial class AgreementCardView : UserControl
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
                 : _scopedNonce is not null ? (_ownedLegalCreateBasis is not null
                     ? "Тестовый режим S-01: можно создать первый юридический договор."
+                    : snapshot.OwnedSigner is not null ? "Доступные поля договора и подписанта сохраняются по одному."
                     : CanEditOwnedAddress(snapshot) ? (CanEditOwnedSubject(snapshot) ? "Предмет и адрес заказчика сохраняются по одному полю." : "Можно изменить адрес заказчика.")
                     : CanEditOwnedSubject(snapshot) ? "Можно изменить предмет договора."
                     : "Тестовый режим S-01: регистрация и открытие PDF; реквизиты только для чтения.")
@@ -258,9 +259,25 @@ public partial class AgreementCardView : UserControl
         CanEditOwnedField(snapshot,snapshot.OwnedAddressBasis,resolvedPdf) &&
         Equals(LegalSelector.SelectedValue,snapshot.SelectedLegal?.Id) &&
         snapshot.ScopedCursor?.IsCompletedContinuationOf(_scopedShellFloor?.Invoke())==true;
-    private bool CanEditCardOrganization(SqlServerWorkspace.AgreementCardSnapshot snapshot,
-        SqlAgreementPdfRegisterCommand? resolvedPdf=null) =>
-        CanEditOwnedAddress(snapshot,resolvedPdf) && SqlKsCustomerSignerCommand.MatchesCard(snapshot.OwnedOrganization,snapshot.OwnedAddressBasis);
+    private (TextBox Box,SqlKsCustomerSignerCommand.Field Field)[] SignerEditors() =>
+        [(CustOrgBox,SqlKsCustomerSignerCommand.Field.Organization),(CustPostBox,SqlKsCustomerSignerCommand.Field.Position),
+            (CustNameBox,SqlKsCustomerSignerCommand.Field.Name)];
+    private bool CanEditCardSigner(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlKsCustomerSignerCommand.Field field,SqlAgreementPdfRegisterCommand? resolvedPdf=null) =>
+        CanEditOwnedAddress(snapshot,resolvedPdf) && SqlKsCustomerSignerCommand.MatchesCard(snapshot.OwnedSigner,snapshot.OwnedAddressBasis) &&
+        snapshot.OwnedSigner!.Get(field) is not null;
+    private (TextBox Box,SqlKsCustomerSignerCommand.Field Field)[] ChangedSignerEditors(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
+        SignerEditors().Where(e=>snapshot.OwnedSigner?.Get(e.Field) is { } original && e.Box.Text!=original.Value).ToArray();
+    private bool PaintSignerEditors(SqlServerWorkspace.AgreementCardSnapshot? editable,Func<bool> current,
+        SqlAgreementPdfRegisterCommand? resolvedPdf=null)
+    {
+        foreach(var (box,field) in SignerEditors())
+        {
+            if(!current()) return false;
+            box.IsReadOnly=editable is null || !CanEditCardSigner(editable,field,resolvedPdf);
+        }
+        return current();
+    }
     private bool CanEditOwnedField(SqlServerWorkspace.AgreementCardSnapshot snapshot,SqlOwnedAgreementSubjectCommand.Original? field,
         SqlAgreementPdfRegisterCommand? resolvedPdf) =>
         _scopedNonce is not null && CardVisitCurrent(_cardVisit) && !_ownedLegalCreateDraft &&
@@ -293,7 +310,9 @@ public partial class AgreementCardView : UserControl
                 field.IsReadOnly = true;
             LegalSubjectBox.IsReadOnly = _snapshot is not { } snapshot || !CanEditOwnedSubject(snapshot);
             LegalCustomerAddressBox.IsReadOnly = _snapshot is not { } current || !CanEditOwnedAddress(current);
-            CustOrgBox.IsReadOnly = _snapshot is not { } card || !CanEditCardOrganization(card);
+            var card=_snapshot;
+            var visit=_cardVisit;
+            PaintSignerEditors(card,()=>CardVisitCurrent(visit) && ReferenceEquals(card,_snapshot));
         }
         if (selectionOnly)
         {

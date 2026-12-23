@@ -213,8 +213,16 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     internal static bool SupportsClipboardFamily(Original section,CopiedRow row,long anchor,IReadOnlyList<int>? displayedChildren=null)
     {
-        if(!SupportsClipboardFamilyTarget(section,row,anchor)) return false;
+        if(row is not FirstFormulaCopy && !SupportsClipboardFamilyTarget(section,row,anchor)) return false;
         var native=Members(section).Where(m=>m.ParentId==anchor).OrderBy(m=>m.Order).ToArray();
+        if(row is FirstFormulaCopy f)
+        {
+            if(f.Origin is not { } origin || origin.Contract!=section.Identity.ContractId || origin.System!=section.SystemId ||
+                origin.Ids[0]!=anchor || !SupportsPastedClipboardFamilies(f.Nonce,section,[f],anchor) ||
+                !native.Select(m=>m.Id).SequenceEqual(origin.Ids.Skip(1).Select(id=>(long)id))) return false;
+            var at=Members(section).Single(m=>m.Id==anchor).Order;
+            if(native.Where((m,i)=>m.Order!=at+1+i).Any()) return false;
+        }
         return native.Length==row.Children!.Count && native.All(m=>m.StageSource is null && m.Outside==false) &&
             (displayedChildren is null || native.Select(m=>m.Id).SequenceEqual(displayedChildren.Select(id=>(long)id)));
     }
@@ -244,6 +252,14 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         if(!SupportsClipboardFamily(section,row,anchor))
             throw new SqlWriteDependencyException("Изменился исходный состав комплектующих. Копирование отменено.");
+        if(row is FirstFormulaCopy)
+        {
+            // Ctrl+D binds the live source, unlike immutable Ctrl+V. Target membership
+            // already protects the section; use the established native donor declarations.
+            var members=Members(section).Where(m=>m.Id==anchor || m.ParentId==anchor).OrderBy(m=>m.Id).ToArray();
+            return CreateOwnedClipboardGraph(nonce,section,[row],catalog,anchor,operation,owner,
+                [new(section with {Members=null},[(anchor,0)],members)],pasted:true);
+        }
         return CreateOwnedPastedClipboardFamily(nonce,section,row,catalog,anchor,operation,owner);
     }
 
@@ -380,6 +396,9 @@ internal sealed partial class SqlRootPositionInsertCommand
             throw new InvalidDataException("Состав записанного пакета изменился.");
         if(createsCatalog) VerifyNewExcelCatalogRows(conn,tx,catalog!);
         if(!removing) RequireCatalogBatchPicks(conn,tx,ids);
+        // The copy's triggers must not have changed its live Ctrl+D donor either.
+        if(clipboardSources is [var donor] && donor.Section.SystemId==original.SystemId)
+            RequireClipboardSourceFamilies(conn,tx);
         return receipt;
     }
 
@@ -438,11 +457,21 @@ internal sealed partial class SqlRootPositionInsertCommand
         var (ids,catalog)=ReadClipboardBatchIdentity(conn,tx,source,emitted,ct);
         RequireRetainedExcelCatalog(conn,tx,catalog,pin,ct);
         RequireBatchMarkers(conn,tx,source.OperationId,false,ids,ct);
+        RequireBatchRowValues(conn,tx,source.OperationId,ids,catalog,pin,ct);
+        RequireInsertedTree(conn,tx,ids,ct);
+        return (ids,catalog);
+    }
+
+    // One exact native predicate for receipt-owned copies and the limited live Ctrl+D
+    // donor. Only created rows require this operation's creation journal markers.
+    private void RequireBatchRowValues(SqlConnection conn,SqlTransaction tx,Guid operation,long[] ids,long[]? catalog,
+        bool pin,CancellationToken ct,int? donorOrder=null)
+    {
         var family=IsClipboardFamily;
         var fields=family?FamilyCopyFields:CopyFields;
         for(var offset=0;offset<ids.Length;offset+=ParameterChunk)
         {
-            using var cmd=BatchCommand(conn,tx,source.OperationId);
+            using var cmd=BatchCommand(conn,tx,operation);
             cmd.Parameters.Add("@action",SqlDbType.NVarChar,12).Value="create";
             var size=Math.Min(ParameterChunk,ids.Length-offset);
             var tuples=new string[size];
@@ -450,7 +479,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             {
                 int i=offset+j; var suffix=j.ToString(CultureInfo.InvariantCulture);
                 using var row=new SqlCommand();
-                row.Parameters.Add("@order",SqlDbType.Int).Value=insertionOrder+i;
+                row.Parameters.Add("@order",SqlDbType.Int).Value=(donorOrder??insertionOrder)+i;
                 BindClipboardRoot(row,catalog is null?batch![i]:batch![i] with { CatalogId=catalog[i] });
                 if(family)
                     row.Parameters.Add("@expectedParent",SqlDbType.BigInt).Value=(object?)ExpectedClipboardParent(ids,i)??DBNull.Value;
@@ -463,15 +492,15 @@ internal sealed partial class SqlRootPositionInsertCommand
                 tuples[j]="(@id"+suffix+","+string.Join(",",fields.Select(f=>"@"+f+suffix))+")";
             }
             cmd.CommandText="WITH expected AS (SELECT * FROM (VALUES "+string.Join(",",tuples)+") x(id,"+
-                string.Join(",",fields.Select(f=>"["+f+"]"))+")), marks AS (SELECT l.id,l.entity_id"+MarkerRows+") "+
-                "SELECT COUNT_BIG(*) FROM expected e JOIN dbo.positions p "+(pin?"WITH(UPDLOCK,HOLDLOCK) ":"")+
-                "ON p.id=e.id AND p.system_id=@system JOIN marks m ON m.entity_id=p.id WHERE "+(family?FamilyPositionMatchesSql:BatchPositionMatchesSql)+
-                " AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>m.id)";
+                string.Join(",",fields.Select(f=>"["+f+"]"))+"))"+
+                (donorOrder.HasValue ? "" : ", marks AS (SELECT l.id,l.entity_id"+MarkerRows+")")+
+                " SELECT COUNT_BIG(*) FROM expected e JOIN dbo.positions p "+(pin?"WITH(UPDLOCK,HOLDLOCK) ":"")+
+                "ON p.id=e.id AND p.system_id=@system "+(donorOrder.HasValue ? "" : "JOIN marks m ON m.entity_id=p.id ")+
+                "WHERE "+(family?FamilyPositionMatchesSql:BatchPositionMatchesSql)+
+                (donorOrder.HasValue ? "" : " AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>m.id)");
             using var cancel=SqlReadCancellation.Register(cmd,ct);
             if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))!=size) throw new SqlWriteDependencyException("Скопированные строки были изменены.");
         }
-        RequireInsertedTree(conn,tx,ids,ct);
-        return (ids,catalog);
     }
 
     private const string NoReferences="""

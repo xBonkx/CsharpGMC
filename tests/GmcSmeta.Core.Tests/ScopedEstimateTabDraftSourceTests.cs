@@ -210,7 +210,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var mat=Read("EstimateView.Materials.cs");
         Assert.Contains("DiscountNote = MaterialNoteAfterDiscount(scopedRow,field)",mat);
         Assert.Contains("ReferenceEquals(ack.Receipt,offer.Prefix.Completion.Result.ScopedResult?.Receipt)",mat);
-        Assert.Contains("!offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original)",mat);
+        Assert.Contains("!offer.Image.AllowsMaterialNote(offer.Prefix.Command,note,original,editor.Row.Source,editor.OpenedSale)",mat);
+        Assert.Contains("OpenedSale = field==\"cost_note\" ? scopedRow.LinkedSaleSource : null",mat);
+        Assert.Contains("!ReferenceEquals(linked,opened)",mat);
         var write=mat.Split("private bool SubmitDiscountMaterialNote(")[1].Split("private bool TrySubmitScopedMaterialsCell(")[0];
         Assert.True(write.IndexOf("offer.Queue.EnqueueScoped(note,ticket)",StringComparison.Ordinal) <
             write.IndexOf("entry.PricePreview=BeginMaterialsPreparedPreview(editor,input,note)",StringComparison.Ordinal));

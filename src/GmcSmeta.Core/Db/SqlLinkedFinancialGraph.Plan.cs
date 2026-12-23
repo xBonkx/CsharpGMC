@@ -10,12 +10,15 @@ internal static partial class SqlLinkedFinancialGraph
     // Uses the same material reader and allocation policies as the SQL core.
     // These plans provide desired values; the execution core still returns its
     // own deferred witness and VerifyLinkedPriceMoney verifies it after journal.
-    internal static IReadOnlyList<SqlServerStages.StageMoneyRefresh> PlanMoney(Snapshot projected)
+    internal static IReadOnlyList<SqlServerStages.StageMoneyRefresh> PlanMoney(Snapshot projected) =>
+        PlanMoney(projected.OwnerId, projected.Cells);
+
+    private static IReadOnlyList<SqlServerStages.StageMoneyRefresh> PlanMoney(long full,
+        IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> cells)
     {
-        object? V(SqlWriteEntity e, long id, string f) => projected.Cells[new(e,id,f)].Value;
-        SqlWriteValue W(SqlWriteEntity e, long id, string f) => projected.Cells[new(e,id,f)];
-        long[] Rows(SqlWriteEntity e, string f) => projected.Cells.Keys.Where(k=>k.Entity==e && k.Field==f).Select(k=>k.Id).Order().ToArray();
-        var full=projected.OwnerId;
+        object? V(SqlWriteEntity e, long id, string f) => cells[new(e,id,f)].Value;
+        SqlWriteValue W(SqlWriteEntity e, long id, string f) => cells[new(e,id,f)];
+        long[] Rows(SqlWriteEntity e, string f) => cells.Keys.Where(k=>k.Entity==e && k.Field==f).Select(k=>k.Id).Order().ToArray();
         var contracts=Rows(SqlWriteEntity.Contract,"object_id");
         var obj=Convert.ToInt64(V(SqlWriteEntity.Contract,full,"object_id"));
         bool IsFalse(SqlWriteEntity e,long id,string f)=>Equals(V(e,id,f),false);

@@ -22,12 +22,30 @@ internal sealed partial class SqlExcelAppendCommand
     internal string SectionDescription => sectionCount == 1
         ? $"раздел «{blocks[0].Sections[0].Name}»" : $"разделы ({sectionCount})";
     internal int UnchangedRows => spec?.Kept?.Count ?? 0;
-    internal int SectionRows => blocks[0].PositionCount;
-    private int[] RowCounts => blocks[0].Sections.Select(section => section.Positions.Count).ToArray();
+    internal sealed record FamilyLayout(int[] RowsPerSection, int[]? ParentOrdinals, int Rows,int Components);
+    private FamilyLayout? familyLayout;
+    private FamilyLayout Layout => LazyInitializer.EnsureInitialized(ref familyLayout,()=>DescribeFamilies(blocks[0]));
+    internal static FamilyLayout DescribeFamilies(ExcelImportBlock b)
+    {
+        var counts=b.Sections.Select(s=>s.Positions.Sum(p=>checked(1+p.Children.Count))).ToArray();
+        int rows=counts.Sum(),children=rows-b.Sections.Sum(s=>s.Positions.Count);
+        if (children==0)return new(counts,null,rows,0);
+        var parents=new int[rows];int index=0;
+        foreach (var section in b.Sections)
+        foreach (var p in section.Positions)
+        {
+            int root=++index;
+            foreach (var _ in p.Children) parents[index++]=root;
+        }
+        return new(counts,parents,rows,children);
+    }
+    internal int ComponentRows => Layout.Components;
+    internal int SectionRows => Layout.Rows;
+    private int[] RowCounts => Layout.RowsPerSection;
     private int IdCount => SectionRows + sectionCount;
-    private static int SectionBytes(int count,int sections) => checked(SqlWriteGeneratedIds.PayloadBytes(count) +
-        sizeof(int) + sizeof(long) + 2 * Sha256Bytes + (sections > 1 ? sections * sizeof(int) : 0));
-    private int ProofBytes => SectionBytes(IdCount, sectionCount);
+    private static int SectionBytes(int count,int sections,int edges=0) => checked(SqlWriteGeneratedIds.PayloadBytes(count) +
+        sizeof(int) + sizeof(long) + 2 * Sha256Bytes + (sections > 1 ? sections * sizeof(int) : 0) + edges * sizeof(int));
+    private int ProofBytes => SectionBytes(IdCount, sectionCount,Layout.ParentOrdinals?.Length ?? 0);
     private string MarkerSections(SectionProof p) => JsonSerializer.Serialize(p.Ids.Take(sectionCount).Order());
     private static SqlWriteDependencyException Stale() => new("Не подтверждены исходный состав КП, каталог или собственная квитанция Excel. Обновите КП.");
 
@@ -45,7 +63,7 @@ internal sealed partial class SqlExcelAppendCommand
             (Normal(section),Normal(name),ExcelExistingUpdatePlan.Normalize(unit,true));
         if (block.Sections.Count is 0 or > MaxSections || block.Warnings.Count != 0 || block.Checks.Any(x=>!x.Passed) ||
             block.Sections.Any(s=>s.Parent.Length!=0 || s.Smr.HasValue || s.Positions.Count==0 || string.IsNullOrWhiteSpace(s.Name)) ||
-            block.Sections.Sum(s=>(long)s.Positions.Count) + block.Sections.Count > SqlWriteGeneratedIds.MaxCount) return null;
+            block.Sections.Sum(s=>s.Positions.Sum(p=>1L+p.Children.Count)) + block.Sections.Count > SqlWriteGeneratedIds.MaxCount) return null;
         var rooms=new Dictionary<string,ExcelExistingSectionIdentity?>(StringComparer.Ordinal);
         void Register(string name,ExcelExistingSectionIdentity section)
         {
@@ -100,15 +118,31 @@ internal sealed partial class SqlExcelAppendCommand
             bool exists=rooms.TryGetValue(path,out var owner);
             if(exists && (owner is not { Id:>0,ParentId:null,ParentName:null or "" } || owner.Value.Name!=section.Name))
                 return null;
+            // The comparison grid identifies a component family by its parent label as
+            // well as ordinal. Do not approve two indistinguishable parent labels.
+            if (section.Positions.Any(p=>p.Children.Count!=0) && section.Positions.GroupBy(p=>Normal(p.Name))
+                .Any(group=>group.Skip(1).Any() && group.Any(p=>p.Children.Count!=0)))return null;
             foreach(var p in section.Positions)
             {
-                if (p.Children.Count!=0 || p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
+                if (exists && p.Children.Count!=0 || p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
                     at[index++] is not { Source:{ ParentOrdinal:null, ParentName:"" } source, Action:ExcelExistingAction.Skip } diff ||
                     !keys.Add(Key(section.Name,p.Name,p.Unit))) return null;
                 if (!exists)
                 {
                     if (p.Extra.Count!=0 || source.StableId is not null || diff.Existing is not null ||
                         diff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
+                    if (p.Children.Count!=0)
+                    {
+                        var siblingKeys=new HashSet<(string,string,string)>();
+                        foreach(var child in p.Children)
+                        {
+                            if (child.Children.Count!=0 || child.Extra.Count!=0 || child.SourceRow<=0 ||
+                                !sourceRows.Add(child.SourceRow) || !siblingKeys.Add(Key(section.Name,child.Name,child.Unit)) ||
+                                at[index++] is not { Source:{StableId:null} member, Existing:null,Action:ExcelExistingAction.Skip,
+                                    Kind:ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added } ||
+                                member.ParentOrdinal!=source.Ordinal || member.ParentName!=source.Name)return null;
+                        }
+                    }
                     continue;
                 }
                 // A reference-only difference is still a difference: never implicitly omit
@@ -204,9 +238,21 @@ internal sealed partial class SqlExcelAppendCommand
                 acknowledgement.GeneratedIdentity is { } bytes ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) : null,spec.Kept));
     }
 
+    internal static string[] SpecificationCatalogKeys(ExcelImportBlock block)
+    {
+        var keys=new HashSet<string>(StringComparer.Ordinal);
+        foreach (var section in block.Sections)
+        foreach (var root in section.Positions)
+        {
+            keys.Add(Catalog.Key(root.Name,root.Unit));
+            foreach(var child in root.Children)keys.Add(Catalog.Key(child.Name,child.Unit));
+        }
+        return keys.ToArray();
+    }
+
     private static string CatalogWitness(SqlConnection conn,SqlTransaction tx,ExcelImportBlock b,CancellationToken ct)
     {
-        var keys=b.Sections.SelectMany(s=>s.Positions).Select(p=>Catalog.Key(p.Name,p.Unit)).Distinct(StringComparer.Ordinal).ToArray();
+        var keys=SpecificationCatalogKeys(b);
         using var cmd=new SqlCommand("""
             DECLARE @k table(k nvarchar(600) NOT NULL);
             INSERT @k SELECT value FROM OPENJSON(@keys);
@@ -238,9 +284,26 @@ internal sealed partial class SqlExcelAppendCommand
         return DigestRows(cmd,ct);
     }
 
+    internal static bool MatchesGeneratedParent(int parentOrdinal,long? expectedId,int? stagedIndex,int outputKind,long? nativeId) =>
+        parentOrdinal==0 ? expectedId is null && stagedIndex is null && outputKind==0 && nativeId is null :
+        parentOrdinal>0 && expectedId is >0 && stagedIndex==parentOrdinal-1 && outputKind==1 && nativeId==expectedId;
+
     private SectionProof GeneratedSection(SqlConnection conn,SqlTransaction tx,long? ownAudit)
     {
-        using var cmd=new SqlCommand("SELECT id,row_order FROM #excel_sections ORDER BY row_order; SELECT i.idx,i.id,r.system_id,r.row_order FROM #excel_ids i JOIN #excel_rows r ON r.idx=i.idx ORDER BY i.idx; "+
+        var parents=Layout.ParentOrdinals;
+        var rows=parents is null ?
+            "SELECT i.idx,i.id,r.system_id,r.row_order FROM #excel_ids i JOIN #excel_rows r ON r.idx=i.idx ORDER BY i.idx;" :
+            """
+            SELECT i.idx,i.id,r.system_id,r.row_order,r.parent_idx,i.child,p.parent_id FROM
+              (SELECT idx,id,0 AS child FROM #excel_ids UNION ALL SELECT idx,id,1 FROM #excel_child_ids) i
+              JOIN #excel_rows r ON r.idx=i.idx JOIN dbo.positions p ON p.id=i.id
+              WHERE NOT EXISTS (SELECT CONVERT(binary(8),p.qty),CONVERT(binary(8),p.price),
+                CONVERT(binary(8),p.purchase_price),CONVERT(binary(8),p.work_price)
+                EXCEPT SELECT CONVERT(binary(8),r.qty),CONVERT(binary(8),r.price),
+                CONVERT(binary(8),r.purchase_price),CONVERT(binary(8),r.work_price))
+              ORDER BY i.idx;
+            """;
+        using var cmd=new SqlCommand("SELECT id,row_order FROM #excel_sections ORDER BY row_order; "+rows+" "+
             (ownAudit.HasValue ? "SELECT @audit;" : """
                 SELECT a.id FROM #excel_append_audit a JOIN dbo.change_log l ON l.id=a.id
                 WHERE NOT EXISTS (SELECT a.ts,CONVERT(varbinary(max),a.[user]),CONVERT(varbinary(max),a.entity),
@@ -266,6 +329,13 @@ internal sealed partial class SqlExcelAppendCommand
                 {
                     if (!rd.Read() || SqlInteger.ReadInt32(rd,0)!=index ||
                         SqlInteger.ReadInt64(rd,2)!=ids[section] || SqlInteger.ReadInt32(rd,3)!=row)throw Stale();
+                    if (parents is not null)
+                    {
+                        int parent=parents[index];
+                        if (!MatchesGeneratedParent(parent,parent==0 ? null : ids[sectionCount+parent-1],
+                            rd.IsDBNull(4) ? null : SqlInteger.ReadInt32(rd,4),SqlInteger.ReadInt32(rd,5),
+                            rd.IsDBNull(6) ? null : SqlInteger.ReadInt64(rd,6)))throw Stale();
+                    }
                     ids[sectionCount+index]=SqlInteger.ReadInt64(rd,1);
                 }
             if (rd.Read() || !rd.NextResult() || !rd.Read()) throw Stale();
@@ -276,23 +346,24 @@ internal sealed partial class SqlExcelAppendCommand
         return new(ids,order,audit,graph,AuditWitness(conn,tx,audit,default));
     }
 
-    private static int CheckedPartition(int idCount,int[]? rows)
+    private static int CheckedPartition(int idCount,int[]? rows,int[]? parents)
     {
         if(idCount<2 || rows is not null && (rows.Length==0 || rows.Length>MaxSections || rows.Any(n=>n<1) ||
-            rows.Sum(n=>(long)n)+rows.Length!=idCount))throw new InvalidDataException("Invalid Excel section boundaries.");
+            rows.Sum(n=>(long)n)+rows.Length!=idCount) || parents is not null &&
+            !SqlKpCopyUndoSql.IsAppendedFamilyLayout(rows ?? [idCount-1],parents))throw new InvalidDataException("Invalid Excel section boundaries.");
         return rows?.Length ?? 1;
     }
 
-    internal static byte[] PackSection(SqlWriteIntent intent,string nonce,SectionProof p,int[]? rowCounts=null)
+    internal static byte[] PackSection(SqlWriteIntent intent,string nonce,SectionProof p,int[]? rowCounts=null,int[]? parents=null)
     {
         if (p.Ids.Length<2 || p.Ids.Any(id=>id is <=0 or >int.MaxValue) || p.Order<0 || p.Audit<=0 ||
             p.Graph.Length!=2*Sha256Bytes || p.AuditDigest.Length!=2*Sha256Bytes)
             throw new InvalidDataException("Invalid generated Excel section proof.");
-        int sections=CheckedPartition(p.Ids.Length,rowCounts);
+        int sections=CheckedPartition(p.Ids.Length,rowCounts,parents);
         if ((long)p.Order+sections-1>int.MaxValue)throw new InvalidDataException("Invalid Excel section ranks.");
         var bytes=SqlWriteGeneratedIds.Encode(intent,nonce,p.Ids,firstNamespaceCount:sections);
         int start=bytes.Length;
-        Array.Resize(ref bytes,SectionBytes(p.Ids.Length,sections));
+        Array.Resize(ref bytes,SectionBytes(p.Ids.Length,sections,parents?.Length ?? 0));
         var tail=bytes.AsSpan(start);
         BinaryPrimitives.WriteInt32LittleEndian(tail,p.Order);
         BinaryPrimitives.WriteInt64LittleEndian(tail[4..],p.Audit);
@@ -303,6 +374,11 @@ internal sealed partial class SqlExcelAppendCommand
         if (sections>1)
             for(int i=0;i<sections;i++)
                 BinaryPrimitives.WriteInt32LittleEndian(tail[(12+2*Sha256Bytes+i*sizeof(int))..],rowCounts![i]);
+        if (parents is not null)
+        {
+            var family=tail[(12+2*Sha256Bytes+(sections>1 ? sections*sizeof(int) : 0))..];
+            for(int i=0;i<parents.Length;i++)BinaryPrimitives.WriteInt32LittleEndian(family[(i*sizeof(int))..],parents[i]);
+        }
         return bytes;
     }
 
@@ -311,13 +387,13 @@ internal sealed partial class SqlExcelAppendCommand
         var bytes=SqlWriteGeneratedIds.ReadPayload(conn,tx,identity,ProofBytes,ct);
         if (bytes is null || acknowledged is not null && !bytes.AsSpan().SequenceEqual(acknowledged) ||
             sourceHash is not null && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))!=sourceHash)throw Stale();
-        return UnpackSection(bytes,identity,FixtureNonce,IdCount,RowCounts);
+        return UnpackSection(bytes,identity,FixtureNonce,IdCount,RowCounts,Layout.ParentOrdinals);
     }
 
-    internal static SectionProof UnpackSection(byte[] bytes,SqlWriteGeneratedIds.RequestIdentity identity,string nonce,int count,int[]? rowCounts=null)
+    internal static SectionProof UnpackSection(byte[] bytes,SqlWriteGeneratedIds.RequestIdentity identity,string nonce,int count,int[]? rowCounts=null,int[]? parents=null)
     {
-        int sections=CheckedPartition(count,rowCounts);
-        if (bytes.Length!=SectionBytes(count,sections))throw new InvalidDataException("Invalid generated Excel section proof.");
+        int sections=CheckedPartition(count,rowCounts,parents);
+        if (bytes.Length!=SectionBytes(count,sections,parents?.Length ?? 0))throw new InvalidDataException("Invalid generated Excel section proof.");
 
         int n=SqlWriteGeneratedIds.PayloadBytes(count);
         var ids=SqlWriteGeneratedIds.Decode(bytes[..n],identity,nonce,count,firstNamespaceCount:sections);
@@ -329,12 +405,19 @@ internal sealed partial class SqlExcelAppendCommand
             for(int i=0;i<sections;i++)
                 if (BinaryPrimitives.ReadInt32LittleEndian(tail[(12+2*Sha256Bytes+i*sizeof(int))..])!=rowCounts![i])
                     throw new InvalidDataException("Excel section membership differs from protected input.");
+        if (parents is not null)
+        {
+            var family=tail[(12+2*Sha256Bytes+(sections>1 ? sections*sizeof(int) : 0))..];
+            for(int i=0;i<parents.Length;i++)
+                if(BinaryPrimitives.ReadInt32LittleEndian(family[(i*sizeof(int))..])!=parents[i])
+                    throw new InvalidDataException("Excel component ownership differs from protected input.");
+        }
         if (p.Order<0 || (long)p.Order+sections-1>int.MaxValue || p.Audit<=0 || p.Ids.Any(id=>id>int.MaxValue))throw new InvalidDataException("Invalid generated Excel section proof.");
         return p;
     }
 
     private void ProveEdges(SqlConnection conn,SqlTransaction tx,SectionProof p,bool absent,bool remove,CancellationToken ct) =>
-        SqlKpCopyUndoSql.ProveAppendedSections(conn,tx,original.Identity.ContractId,p.Ids,p.Order,RowCounts,absent,remove,ct);
+        SqlKpCopyUndoSql.ProveAppendedSections(conn,tx,original.Identity.ContractId,p.Ids,p.Order,RowCounts,absent,remove,ct,Layout.ParentOrdinals);
 
     private void VerifySectionContents(SqlConnection conn,SqlTransaction tx,Guid marker,SectionProof p,bool absent,CancellationToken ct)
     {
@@ -402,7 +485,7 @@ internal sealed partial class SqlExcelAppendCommand
         }
         WriteMarker(conn,tx,MarkerSections(p),p.Graph);
         var c=intent.Changes.Single();
-        var bytes=PackSection(Intent,FixtureNonce,p,RowCounts);
+        var bytes=PackSection(Intent,FixtureNonce,p,RowCounts,Layout.ParentOrdinals);
         var receipt=new SqlWriteReceipt(intent,[new(c.Target,c.Expected,c.Desired)]) { GeneratedIdentity=bytes };
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         if (!step.Removing)SqlServerExcelPositionBatch.Verify(conn,tx,default);

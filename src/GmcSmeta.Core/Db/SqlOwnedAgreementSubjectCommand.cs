@@ -89,6 +89,11 @@ internal sealed class SqlOwnedAgreementSubjectCommand : ISqlWriteAdapter
                 AND EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U') AND name=N'row_version'
                     AND user_type_id=TYPE_ID(N'timestamp') AND system_type_id=user_type_id AND max_length=8 AND is_nullable=0)))),0);
         IF @fields=0 BEGIN SELECT 0; RETURN; END;
+        -- A card signer reuses the address guard but also requires its own admission.
+        IF (@fields & 2)<>0 AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters
+            WHERE protocol_version=2 AND enabled=1 AND DATALENGTH(kind)=DATALENGTH(@signerKind)
+              AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@signerKind))
+            SET @fields=@fields|4;
         SELECT CASE WHEN EXISTS(
             SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U')
               AND name=N'subject' AND user_type_id=TYPE_ID(N'nvarchar')
@@ -122,10 +127,11 @@ internal sealed class SqlOwnedAgreementSubjectCommand : ISqlWriteAdapter
         using var cmd=new SqlCommand(Shape,conn,tx);
         cmd.Parameters.Add("@subjectKind",SqlDbType.NVarChar,64).Value=FixtureKind;
         cmd.Parameters.Add("@addressKind",SqlDbType.NVarChar,64).Value=AddressKind;
+        cmd.Parameters.Add("@signerKind",SqlDbType.NVarChar,64).Value=SqlKsCustomerSignerCommand.FixtureKind;
         return SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd,token));
     }
 
-    internal static (Original? Subject,Original? Address) CaptureForCard(SqlConnection conn, SqlTransaction tx,
+    internal static (Original? Subject,Original? Address,bool SignerEnabled) CaptureForCard(SqlConnection conn, SqlTransaction tx,
         SqlServerWorkspace.AgreementCardSnapshot card, SqlWriteFeedCursor cursor, CancellationToken token)
     {
         if (cursor.IsPartial || card.LegalCards.Count != 1 || card.Documents.Count != 1 ||
@@ -141,15 +147,15 @@ internal sealed class SqlOwnedAgreementSubjectCommand : ISqlWriteAdapter
             return native is not null && native.Subject==text && (!address || Version(native.Version))
                 ? basis with { RowVersion=native.Version } : null;
         }
-        return (Capture(false),Capture(true));
+        return (Capture(false),Capture(true),(fields&4)!=0);
     }
 
     // The card has a stricter scope than the KS print editor: no attached files,
     // downstream forms or acts. Reuse its reviewed indexed ranges inside the
     // actual signer transaction; a prior Snapshot cannot authorize a write.
-    internal static void RequireOrganizationCard(SqlConnection conn, SqlTransaction tx, Original card, string version)
+    internal static void RequireSignerCard(SqlConnection conn, SqlTransaction tx, Original card, string version)
     {
-        if (!card.Address || (ReviewedFields(conn,tx,default)&2)==0 ||
+        if (!card.Address || (ReviewedFields(conn,tx,default)&6)!=6 ||
             Read(conn,tx,card,card.Subject,write:true) is not { } native || native.Version!=version)
             throw new SqlWriteDependencyException("Изменились версия, реквизиты или связи юридической карточки.");
     }

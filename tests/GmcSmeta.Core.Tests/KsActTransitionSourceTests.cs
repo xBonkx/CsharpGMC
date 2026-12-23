@@ -59,28 +59,26 @@ public sealed class KsActTransitionSourceTests
     }
 
     [Fact]
-    public void ScopedActFormatsOneGridOffDispatcherAndNeverEnablesItsPrefix()
+    public void CheckedUnsignedActFormatsOnceAndHandsOffOnlyTheSameRealGrid()
     {
-        DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
-            root = root.Parent;
-        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-        var load = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
-        var start = load.IndexOf("bool MayShowPrefix()", StringComparison.Ordinal);
+        var load = AppResourceSource.ReadSource("ActsEditorView.Loading.cs");
+        var start = load.IndexOf("var ordinary = !loaded.FeedHistoryLost", StringComparison.Ordinal);
         Assert.True(start > load.IndexOf("!loaded.LinkedReportLinesConfirmed", StringComparison.Ordinal));
         var setup = load[start..load.IndexOf("acceptedCursor = loaded.ScopedCursor", start, StringComparison.Ordinal)];
+        Assert.Contains("sheet.NativeOwner == ((long)contractId, loaded.ActId)", setup);
+        Assert.Contains("loaded.Details is { Signed: false }", setup);
         Assert.Contains("LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null", setup);
-        Assert.Contains("!EditorRoot.IsEnabled && attachment == _exportAttachmentGeneration", setup);
+        Assert.Contains("attachment == _exportAttachmentGeneration", setup);
         Assert.Contains("EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight", setup);
-        Assert.Contains("Task.Run(() => PrepareActGridRows", setup);
-        Assert.Contains("PreparedRows = await preparation", setup);
+        Assert.Contains("Task.Run<IReadOnlyList<KsRowVm>>", setup);
+        Assert.Contains("var all = PrepareActGridRows", setup);
+        Assert.Contains("PreparedRows = mounted ?? formatted", setup);
         Assert.Contains("if (!LoadOwnerCurrent()) return null;", setup);
-        Assert.DoesNotContain("ActGrid.ItemsSource =", setup);
-        var xaml = XDocument.Load(Path.Combine(app, "ActsEditorView.xaml"));
-        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var prefix = xaml.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "OpeningActRows");
-        Assert.Equal("False", (string?)prefix.Attribute("IsHitTestVisible"));
-        Assert.Equal("Collapsed", (string?)prefix.Attribute("Visibility"));
+        var viewport = AppResourceSource.ReadSource("ActsEditorView.Viewport.cs");
+        Assert.Contains("OpeningGridRows.Bind(ActGrid, prefix", viewport);
+        Assert.Contains("opening.Source.Count > shown + 4", viewport);
+        Assert.Contains("ReferenceEquals(opening.Sheet, sheet) && ReferenceEquals(opening.Cursor, cursor)", viewport);
+        Assert.DoesNotContain("OpeningActRows", AppResourceSource.ReadSource("ActsEditorView.xaml"));
     }
 
     [Fact]

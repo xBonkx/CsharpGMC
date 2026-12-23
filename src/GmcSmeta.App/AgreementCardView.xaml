@@ -102,8 +102,8 @@
       <Grid Margin="0,0,0,12">
        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
        <StackPanel Margin="0,0,8,0"><TextBlock Text="Организация"/><TextBox x:Name="CustOrgBox" TextChanged="AddressEditor_Changed" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,0"/></StackPanel>
-       <StackPanel Grid.Column="1" Margin="0,0,8,0"><TextBlock Text="Должность"/><TextBox x:Name="CustPostBox" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,0"/></StackPanel>
-       <StackPanel Grid.Column="2"><TextBlock Text="ФИО"/><TextBox x:Name="CustNameBox" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,0"/></StackPanel>
+       <StackPanel Grid.Column="1" Margin="0,0,8,0"><TextBlock Text="Должность"/><TextBox x:Name="CustPostBox" TextChanged="AddressEditor_Changed" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,0"/></StackPanel>
+       <StackPanel Grid.Column="2"><TextBlock Text="ФИО"/><TextBox x:Name="CustNameBox" TextChanged="AddressEditor_Changed" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,0"/></StackPanel>
       </Grid>
       <TextBlock Text="Второй подписант (при необходимости)" FontWeight="SemiBold" Margin="0,0,0,8"/>
       <TextBlock Text="Роль"/>

@@ -414,12 +414,6 @@ public partial class ActsEditorView
         SetStatus("Загрузка КС-2 из SQL Server…");
     }
 
-    private void ClearOpeningActRows()
-    {
-        OpeningActRows.Visibility = Visibility.Collapsed;
-        OpeningActRows.ItemsSource = null;
-    }
-
     private void EndActLoadingPresentation()
     {
         ClearOpeningActRows();
@@ -570,32 +564,46 @@ public partial class ActsEditorView
             }
             if (scopedNonce is not null && loaded.Sheet is { } sheet && loaded.Rules is { } rules)
             {
-                // SQL (including linked report and agreement proof) has completed. Format the same
-                // unpublished rows once, off the dispatcher. A cold, unfiltered view may show a
-                // passive prefix; neither selection, write admission nor totals use that prefix.
-                bool MayShowPrefix() => LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null &&
-                    _loadingAct && !EditorRoot.IsEnabled && attachment == _exportAttachmentGeneration &&
-                    ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor) &&
+                // The full native SQL read (including rights, selection and linked report)
+                // already finished. Only presentation may proceed in parallel with formatting.
+                var ordinary = !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null &&
+                    linked is null && loaded.Details is { Signed: false } detail && detail.Id == loaded.ActId &&
+                    detail.ContractId == contractId && sheet.NativeOwner == ((long)contractId, loaded.ActId) &&
+                    loaded.Acts.Any(act => act.Id == loaded.ActId && !act.Signed);
+                bool SameVisit() => LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null &&
+                    _loadingAct && attachment == _exportAttachmentGeneration &&
+                    ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor);
+                bool MayShowPrefix() => ordinary && SameVisit() && (_openingGrid is not null || !EditorRoot.IsEnabled) &&
                     string.IsNullOrWhiteSpace(SearchBox.Text) && OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
                     !ActGrid.Columns.Any(column => column.SortDirection.HasValue) &&
                     !_actViewports.ContainsKey(new ViewportKey(connectionString, contractId, loaded.ActId));
-                var limit = MayShowPrefix() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight, chrome: 16) : 0;
+                var limit = MayShowPrefix() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight, chrome: 0,
+                    rowHeight: TableRowHeightPolicy.Minimum(ActGrid.FontSize)) : 0;
                 var prefix = limit > 0 && (long)sheet.Positions.Count + sheet.Systems.Count > limit
                     ? new TaskCompletionSource<KsRowVm[]>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
                 var roundRows = rules.Has(sheet.Form, "round_rows");
                 var details = loaded.Details;
-                var preparation = Task.Run(() => PrepareActGridRows(sheet, details, roundRows, token, limit,
-                    prefix is null ? null : rows => prefix.TrySetResult(rows)), token);
+                var preparation = Task.Run<IReadOnlyList<KsRowVm>>(() =>
+                {
+                    var all = PrepareActGridRows(sheet, details, roundRows, token, limit,
+                        prefix is null ? null : rows => prefix.TrySetResult(rows));
+                    return prefix is null ? new ObservableCollection<KsRowVm>(all) : all;
+                }, token);
+                ObservableCollection<KsRowVm>? mounted = null;
                 if (prefix is not null)
                 {
                     await Task.WhenAny(prefix.Task, preparation);
-                    if (!preparation.IsCompleted && prefix.Task.IsCompletedSuccessfully && MayShowPrefix())
+                    if (prefix.Task.IsCompletedSuccessfully && MayShowPrefix())
                     {
-                        OpeningActRows.ItemsSource = await prefix.Task;
-                        if (MayShowPrefix()) OpeningActRows.Visibility = Visibility.Visible;
+                        var paint = OfferActGridAsync(generation, sheet, loaded.ScopedCursor!, await prefix.Task,
+                            MayShowPrefix, SameVisit, () => preparation);
+                        await Task.WhenAll(paint, preparation);
+                        mounted = await paint;
                     }
                 }
-                loaded = loaded with { PreparedRows = await preparation };
+                var formatted = await preparation;
+                loaded = loaded with { PreparedRows = mounted ?? formatted as ObservableCollection<KsRowVm> ??
+                    await Task.Run(() => new ObservableCollection<KsRowVm>(formatted), token) };
                 if (RetryAttachmentOnly()) goto ReadAttached;
                 if (!LoadOwnerCurrent()) return null;
                 if (!ReferenceEquals(observedCursor, _scopedActFeedCursor) || !ReferenceEquals(launchCursor, _scopedActLaunchCursor))
@@ -638,6 +646,7 @@ public partial class ActsEditorView
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;
+            CompleteOpeningActRows(generation, _sheet, ScopedReadCursor, _rows);
             EndActLoadingPresentation();
             if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
