@@ -110,6 +110,8 @@ public partial class EstimateView
         internal string Nonce { get; } = nonce;
         internal string Connection { get; } = connection;
         internal List<ScopedCellInput> Accepted { get; } = new();
+        internal HashSet<long>? CompanyRows;
+        internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
         internal Dictionary<(long Id, string Field), SqlNoteWriteBaseline> Text { get; } = new();
         internal Dictionary<(long Id, string Field), SqlScopedNumericCell> Numbers { get; } = new();
@@ -326,15 +328,15 @@ public partial class EstimateView
          !_stageReadbackRequired && _stageCellConfirmation is null &&
          stages.Revision == _serverRevision && stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch);
 
-    private bool ScopedCellBurstCurrent(ScopedCellBurst burst, string? costMode = null, bool readingOwn = false) =>
+    private bool ScopedCellBurstCurrent(ScopedCellBurst burst, string? costMode = null, bool readingOwn = false, bool reserved = false) =>
         ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
         burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
         (readingOwn || !_refreshing && _reloadCancellation is null && burst.Arrival is null) &&
-        (costMode is not null ? _visibleEstimateMode == costMode &&
+        (costMode is not null ? (reserved || _visibleEstimateMode == costMode) &&
             (readingOwn ? burst.CostTabReadOwner ?? burst.CostTabOwner : burst.CostTabOwner)?.Invoke() == true
-                              : _visibleEstimateMode == "estimate" && burst.CostTabOwner is null) &&
+                              : (reserved || _visibleEstimateMode == "estimate") && burst.CostTabOwner is null) &&
         ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
@@ -537,7 +539,10 @@ public partial class EstimateView
             WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
 
     private bool ExactInputReceipt(ScopedCellBurst burst,ScopedCellInput a) =>
-            DirectInput(a.Command) && a.Command.FixtureNonce==burst.Nonce &&
+            DirectInput(a.Command) && OwnCellReceipt(burst,a);
+
+    private bool OwnCellReceipt(ScopedCellBurst burst,ScopedCellInput a) =>
+            a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
             a.Completion.IsCompletedSuccessfully && PendingOrConfirmedPrice(a) && a.ConfirmedReceipt is { } own &&
             ReferenceEquals(own,a.Completion.Result.ScopedResult?.Receipt) &&
@@ -627,6 +632,7 @@ public partial class EstimateView
         prefix.SamePeer(row.Source) ? prefix : null;
 
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
+        _scopedCellBurst?.CompanyRows is null &&
         (!_inlineStagesOn || field is ("note" or "basis") && ScopedInlineNoteReady) &&
         (_scopedCellBurst is { } burst
             ? (ScopedCellBurstCurrent(burst) || PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not null || WarmEstimateTarget(burst,row,field) is not null) &&
@@ -899,19 +905,7 @@ public partial class EstimateView
         burst.FinishCostRow = finishIdleRow;
         burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
-        if (!burst.Running)
-        {
-            // An editor can own the next input while the previous receipt finishes.
-            // Retain every receipt; the renewed FIFO will request one combined proof.
-            if (prepared.Adapter is SqlTotalsArticleCommand) _saveAwaitingReadback = false;
-            _reloadTimer.Stop();
-            AttachSaveCloseGuard();
-            burst.Running = true;
-            _scopedWritePending = true;
-            Interlocked.Increment(ref _pendingWrites);
-            InvalidateSparseReadback();
-            _ = CollectScopedCellReceiptsAsync(burst, queue);
-        }
+        if (!burst.Running) StartCellBurst(burst, queue, prepared.Adapter is SqlTotalsArticleCommand);
         try
         {
             if(reverse is WarmEstimatePnr article)
@@ -973,6 +967,18 @@ public partial class EstimateView
         if ((burst.CostTabOwner is null || burst.HasCrossTabSale) && ReferenceEquals(burst.Document, _estimate) && !_detached &&
             (_visibleEstimateMode == "estimate" || burst.HasCrossTabSale) && _cellMoneyPreviewActive && !_cellMoneyUnknown)
             InvalidateCellMoneyPreview();
+    }
+
+    private void StartCellBurst(ScopedCellBurst burst, ContractCellSaveQueue queue, bool article = false)
+    {
+        if (article || burst.CompanyRows is not null) _saveAwaitingReadback = false;
+        _reloadTimer.Stop();
+        AttachSaveCloseGuard();
+        burst.Running = true;
+        _scopedWritePending = true;
+        Interlocked.Increment(ref _pendingWrites);
+        InvalidateSparseReadback();
+        _ = CollectScopedCellReceiptsAsync(burst, queue);
     }
 
     private async Task CollectScopedCellReceiptsAsync(ScopedCellBurst burst, ContractCellSaveQueue queue)
@@ -1044,8 +1050,9 @@ public partial class EstimateView
                     NotifyPendingCellOutcome(item.PricePreview, unknown ? PendingCellOutcome.Uncertain :
                         saved ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
                 }
+                await burst.Preparation;
                 await queue.WhenIdleAsync();
-            } while (burst.Next < burst.Accepted.Count);
+            } while (!burst.Preparation.IsCompleted || burst.Next < burst.Accepted.Count);
         }
         finally
         {
@@ -1675,6 +1682,11 @@ public partial class EstimateView
             var ids = row.IsGroup ? row.GroupMemberIds as long[] ?? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
             if (CanEditIdentityCell(row, field))
             {
+                if (field == "qty" && CompanyEstimateQuantity(row))
+                {
+                    if (ownerBeforeAdmission?.Invoke() == false) return false;
+                    return QueueCompanyQuantity(row, row.Id, row.Source.Name, input, null);
+                }
                 if (!row.IsGroup && field is ("name" or "unit") && IdentityBurstReady(_scopedEstimateIdentity, row.Id, field, "estimate"))
                 {
                     if (ownerBeforeAdmission?.Invoke() == false || _estimate is not { } document ||

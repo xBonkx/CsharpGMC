@@ -484,6 +484,9 @@ public partial class EstimateView
     // FIFO. The ordinary target planner still proves the displayed value and ID.
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
+        if (_scopedCellBurst?.CompanyRows is not null)
+            return !probeReadback && CompanyQuantityAvailable(row.PositionId, "materials") &&
+                _scopedMaterialsCursor is { } cursorForQuantity && ScopedMaterialsCompanyQuantityBasis(row, field, cursorForQuantity) is not null;
         if (field == "cost_note")
         {
             // The note itself comes from its own typed, immutable Materials original. A

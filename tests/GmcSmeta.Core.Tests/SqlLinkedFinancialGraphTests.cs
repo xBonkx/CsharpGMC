@@ -194,6 +194,35 @@ public sealed class SqlLinkedFinancialGraphTests
     }
 
     [Fact]
+    public void CompanyQuantityFifoRequiresBothOwnReceiptsAndTheCompleteTerminalGraph()
+    {
+        var source = CompanyRootQuantity();
+        var cells = source.Graph.Cells.ToDictionary();
+        foreach (var (key,value) in source.Graph.Cells.Where(p => p.Key.Entity == SqlWriteEntity.Position))
+            cells[new(SqlWriteEntity.Position,4,key.Field)] = value;
+        source = source with { Graph=new(1,cells), IndependentCompanyQuantities=new HashSet<long>{3,4} };
+        var session = Guid.NewGuid();
+        SqlFinancialGraphCommand Edit(SqlFinancialGraphOriginal basis,long id) =>
+            SqlFinancialGraphCommand.CreateDirectCompanyQuantity(basis,id,"7",Guid.NewGuid(),session);
+        static SqlWriteReceipt Receipt(SqlFinancialGraphCommand command) =>
+            new(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var first = Edit(source,3);
+        var a = Receipt(first);
+        var middle = first.Advance(session,new(SqlWriteExecutionState.ConfirmedApplied,a));
+        var second = Edit(middle,4);
+        var b = Receipt(second);
+        var final = middle with {Graph=second.ExpectedGraph};
+        Assert.True(SqlFinancialGraphCommand.MatchesCompanyQuantities([(first,a),(second,b)],final));
+        Assert.False(SqlFinancialGraphCommand.MatchesCompanyQuantities([(first,a),(second,a)],final));
+        Assert.False(SqlFinancialGraphCommand.MatchesCompanyQuantities([(second,b),(first,a)],final));
+        Assert.False(SqlFinancialGraphCommand.MatchesCompanyQuantities([(first,a),(second,b)],middle));
+        Assert.False(SqlFinancialGraphCommand.MatchesCompanyQuantities([(first,a),(second,b)],
+            WithCompanyQuantityCell(final,P("qty"),8d)));
+        Assert.False(SqlFinancialGraphCommand.MatchesCompanyQuantities([(first,a),(second,b)],
+            final with {IndependentCompanyQuantities=new HashSet<long>{4}}));
+    }
+
+    [Fact]
     public void CompanyQuantityRefusesMissingWitnessOrProtectedOrDependentRow()
     {
         var original=CompanyRootQuantity();

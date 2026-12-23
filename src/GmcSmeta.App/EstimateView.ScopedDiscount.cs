@@ -135,6 +135,8 @@ public partial class EstimateView
             ? (bulk,single.Receipt) : _scopedCellReadbacks.Values.FirstOrDefault(w => w.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true });
         var identityReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlEstimateIdentityCommand)
             .Select(w => ((SqlEstimateIdentityCommand)w.Adapter, w.Receipt)).ToArray();
+        var companyGraphs = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlFinancialGraphCommand)
+            .Select(w => ((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
         var planningReceipts = _scopedCellReadbacks.Values.Where(w =>
             w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
         var componentReadbacks = MaterialsComponentReadbackIds(_scopedCellReadbacks.Values);
@@ -416,8 +418,12 @@ public partial class EstimateView
                 try { firstSectionOriginal = SqlRootPositionInsertCommand.ReadDisplayedFirstSection(conn, tx, document, emptyOwner, ct); }
                 catch (SqlWriteDependencyException) { /* non-empty or ineligible documents stay read-only */ }
             }
-            var identityBurstProof = identityReceipts.Length != 0 && identityCells is not null
-                ? SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct) : null;
+            IReadOnlySet<Guid>? identityBurstProof = identityReceipts.Length != 0 && identityCells is not null
+                ? identityReceipts.All(w => w.Receipt.Changes.Any(c => c.Target.Field == "qty"))
+                    ? identityReceipts.Where(w => w.Item1.ReadReceiptValues(conn,tx,_contractId,ct) is { } values &&
+                        w.Receipt.Changes.All(c => values.TryGetValue(c.Target,out var value) && value.Equals(c.After)))
+                        .Select(w => w.Receipt.OperationId).ToHashSet()
+                    : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct) : null;
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (sparseCells is null && cells is not null && planningReceipts.Length != 0)
@@ -554,6 +560,9 @@ public partial class EstimateView
                 () => TryReadOwnLiteralFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
                     requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
                     sparseCells is not null && identityCells?.Owner == structureIdentity ? identityCells : null, pairNative, literalSession));
+            if (companyGraphs.Length > 0 && financialBasis is not null &&
+                SqlFinancialGraphCommand.MatchesCompanyQuantities(companyGraphs,financialBasis.Original))
+                identityBurstProof = companyGraphs.Select(w=>w.Receipt.OperationId).ToHashSet();
             if (financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) &&
                 saleRead.Complete(tx,document,metadata,financialBasis.Original,cursor,ct) is { } sales)
                 financialBasis = financialBasis with { EstimateSales = sales };
@@ -1486,7 +1495,7 @@ public partial class EstimateView
                     parent.Writes.All(w => w.Receipt.Changes is [var delta] &&
                         _scopedCellReadbacks.TryGetValue(delta.Target,out var cell) &&
                         ReferenceEquals(w.Adapter,cell.Adapter) && ReferenceEquals(w.Receipt,cell.Receipt))) &&
-                _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
+                _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand or SqlFinancialGraphCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}
                     ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId || loaded.MaterialNoteBurstProof?.Contains(cell.Receipt.OperationId)==true

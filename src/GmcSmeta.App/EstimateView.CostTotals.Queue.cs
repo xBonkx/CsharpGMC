@@ -149,7 +149,7 @@ public partial class EstimateView
     private bool TotalsArticleBurstField(TotalsRow row, string column) => (column is "cost" or "sell") &&
         _doc is { Kind: "kp", IsStage: false } && !_inlineStagesOn &&
         _estimate is { Locked: false, MoneyFromStages: false } && _scopedTotalsGridOriginal is
-            { LegalOwner: null, StageGroup: false, Locked.Value: false } original &&
+            { StageGroup: false, Locked.Value: false } original &&
         PlainTotalsArticle(row, column) is { } article && ScopedArticleAvailable(original, article) &&
         _costTotalsData?.MatchesShownArticle(row.Key, column, original.Value(article)) == true &&
         _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
@@ -170,7 +170,7 @@ public partial class EstimateView
         var command = PrepareFifoArticle(nonce,transport.Original,transport.Article,field,value,previous);
         if (previous is not null && command.Intent.Changes[0].Expected.Equals(command.Intent.Changes[0].Desired)) return true;
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
-        if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
+        if (!command.CanQueueArticle(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             return false;
         // Capture the exact native pre-edit publication, not the visual overlay. The document
         // still needs every own receipt if its Totals grid is hidden before SQL acknowledges.
@@ -328,7 +328,8 @@ public partial class EstimateView
 
     private SqlTotalsArticle? PlainTotalsArticle(TotalsRow row, string column) =>
         _scopedReadNonce is not null && _doc is { Kind: "kp", IsStage: false } &&
-        _scopedTotalsGridOriginal is { LegalOwner: null, StageGroup: false } ? PlainTotalsArticle(row.Key, column) : null;
+        _scopedTotalsGridOriginal is { StageGroup: false } owner && PlainTotalsArticle(row.Key,column) is { } article &&
+        (owner.LegalOwner is null || SqlTotalsArticleCommand.CompanyArticle(owner,article)) ? article : null;
 
     private TotalsTransportInput? CaptureTotalsTransportInput(DataGrid grid, TotalsRow row, DataGridColumn column)
     {

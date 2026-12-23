@@ -121,6 +121,22 @@ internal sealed partial class SqlFinancialGraphCommand
         catch(SqlWriteDependencyException) { return null; } // optional admission does not revoke unrelated prices
     }
 
+    internal static bool MatchesCompanyQuantities((SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] writes,
+        SqlFinancialGraphOriginal current)
+    {
+        SqlFinancialGraphCommand? prior = null;
+        foreach (var (command,receipt) in writes)
+        {
+            if (!command.directCompanyQuantity || command.inverse || command.estimateRootQuantity is not long id ||
+                receipt.OperationId != command.Intent.OperationId || receipt.ClientSessionId != command.Intent.ClientSessionId ||
+                receipt.RequestFingerprint != command.Intent.RequestFingerprint ||
+                prior is not null && !ReferenceEquals(prior.expected,command.original.Graph) ||
+                !SupportsDirectCompanyQuantity(current,id)) return false;
+            prior = command;
+        }
+        return prior?.MatchesReadback(current) == true;
+    }
+
     internal static bool SupportsDirectCompanyQuantity(SqlFinancialGraphOriginal o,long position)
     {
         if(position<=0 || !IsIndependentCompanyQuantityOwner(o.Identity) || o.Graph.OwnerId!=o.Identity.ContractId ||

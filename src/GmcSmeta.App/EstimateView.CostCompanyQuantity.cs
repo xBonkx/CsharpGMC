@@ -44,7 +44,10 @@ public partial class EstimateView
         if(column!="qty" || _summaryMode!="kp" || estimate.Locked || row.Kind!="pos" ||
             row.IsTransport || row.IsWork || row.HasKids || row.IsFact || row.SupplierGroupKey is not null ||
             row.PositionId<=0 || row.MemberIds.Length!=1 || row.MemberIds[0]!=row.PositionId ||
-            !ScopedSummaryInputReady(estimate) || _scopedSummaryCursor is not { IsPartial:false } cursor ||
+            !(ScopedSummaryInputReady(estimate) || _scopedCellBurst?.CompanyRows is not null &&
+                CompanyQuantityAvailable(row.PositionId,"summary") && !_summaryReadOnlyShape && SummaryDisplayCurrent &&
+                !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null) ||
+            _scopedSummaryCursor is not { IsPartial:false } cursor ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)!=true ||
             _scopedSummaryNumbers?.Numbers.ContainsKey((row.PositionId,"qty"))==true ||
             _scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis,cursor))
@@ -144,6 +147,13 @@ public partial class EstimateView
         try
         {
             if(!Current()) throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
+            if (OrdinaryEstimateMoneyOwner && ids is [var root])
+            {
+                var literal = preserveEmptyAsZero && string.IsNullOrWhiteSpace(input) ? "0" : input;
+                if (!QueueCompanyQuantity(row, root, name, literal, basis))
+                    throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
+                return;
+            }
             _scopedWritePending=true;
             preparing=true;
             SetStatus("Подготовка изменения количества…",false);

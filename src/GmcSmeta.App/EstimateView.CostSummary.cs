@@ -1348,6 +1348,8 @@ public partial class EstimateView
     // graphs, grouped rows and a second edit of the same target retain their fence.
     private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
     {
+        if (_scopedCellBurst?.CompanyRows is not null)
+            return !resumingRead && _estimate is { } estimate && ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null;
         // A confirmed but unpublished read can be relinquished only for an exact new row
         // of this same burst. This preflight alone never authorizes editing or enqueue.
         if (resumingRead && (_scopedCellBurst is not { Running: false, CostTabOwner: not null } previous ||

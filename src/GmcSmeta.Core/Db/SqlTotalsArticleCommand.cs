@@ -669,10 +669,19 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     internal bool MatchesReadbackOwner(SqlTotalsArticleOriginal observed) =>
         original.SameIdentity(observed);
 
-    internal bool IsIndependentArticle(string field) =>
-        FixtureNonce is not null && original is { LegalOwner: null, StageGroup: false, Locked.Value: false } &&
+    internal static bool CompanyArticle(SqlTotalsArticleOriginal owner, SqlTotalsArticle article) =>
+        article is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount &&
+        owner is { Schema32Fixture:true, StageGroup:false, Locked.Value:false,
+            LegalOwner:{ Kind:"kp", CompanyId:>0, StageOf:null, AgreementId:null, BaseContractId:null, Locked:false } } &&
+        !owner.CanUseParentMoneyArticle(article) && !owner.CanUseStageMoneyArticle(article);
+
+    internal bool IsIndependentArticle(string field) => original.LegalOwner is null && CanQueueArticle(field);
+
+    internal bool CanQueueArticle(string field) =>
+        FixtureNonce is not null && original is { StageGroup: false, Locked.Value: false } &&
         Intent.AtomicGroupId is null && Intent.Changes is [var change] &&
         SqlTotalsArticlePolicy.TryFind(field, out var article) && change.Target == original.Target(article) &&
+        (original.LegalOwner is null || CompanyArticle(original,article)) &&
         (article is SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
             SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount ||
          article == SqlTotalsArticle.SmrAmount && original.SmrMode.Value is "sum" ||
@@ -681,7 +690,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     internal bool MatchesIndependentArticle(SqlWriteReceipt receipt, SqlTotalsArticleOriginal observed) =>
         receipt.OperationId == Intent.OperationId && receipt.ClientSessionId == Intent.ClientSessionId &&
         receipt.RequestFingerprint == Intent.RequestFingerprint && MatchesReadbackOwner(observed) &&
-        receipt.Changes is [var change] && IsIndependentArticle(change.Target.Field) &&
+        receipt.Changes is [var change] && CanQueueArticle(change.Target.Field) &&
         Intent.Changes[0].Expected.Equals(change.Before) && Intent.Changes[0].Desired.Equals(change.After) &&
         SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
         (!SqlTotalsArticlePolicy.IsClient(article) || observed.Locked.Value is false) &&

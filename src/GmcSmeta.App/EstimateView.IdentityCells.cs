@@ -16,7 +16,8 @@ public partial class EstimateView
     private bool CanEditIdentityCell(EditableEstimateRow row, string? field)
     {
         var independent = !row.IsGroup && !row.IsAreaSummary &&
-            IdentityBurstReady(_scopedEstimateIdentity, row.Id, field, "estimate");
+            (field == "qty" && _scopedCellBurst is not null ? CompanyEstimateQuantity(row) :
+                IdentityBurstReady(_scopedEstimateIdentity, row.Id, field, "estimate"));
         if (field is not ("name" or "unit" or "area_manual" or "qty") || _estimate is not { } document ||
             field == "qty" && (row.IsGroup || !NeedsIdentityQuantity(row.Id)) ||
             _scopedEstimateIdentity is not { } original || original.Owner.ContractId != _contractId ||

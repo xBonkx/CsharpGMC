@@ -468,6 +468,7 @@
 - <a id="s01-accept-a1117"></a>[№A1117 Итоги ПНР → КП qty → Итоги: одна смешанная пара (№11/16/17.2–4)](S1_ACCEPT_A1000.md#s01-accept-a1117)
 - <a id="s01-accept-a1118"></a>[№A1118 КС-2: точный native quantity editor (№17.1 partial/11)](S1_ACCEPT_A1000.md#s01-accept-a1118)
 - <a id="s01-accept-a1119"></a>[№A1119 Повторный показ Итогов той же пары ПНР→количество (№17.3)](S1_ACCEPT_A1000.md#s01-accept-a1119)
+- <a id="s01-accept-a1120"></a>[№A1120 · №11 · Следующий ввод в КП с компанией](S1_ACCEPT_A1000.md#s01-accept-a1120)
 - <a id="s01-accept-882"></a>[№882 · Копия дерева системы и м²](S1_ACCEPT_662.md#s01-accept-882)
 - <a id="s01-accept-883"></a>[№883 · Столбцы первого экрана КП](S1_ACCEPT_662.md#s01-accept-883)
 - <a id="s01-accept-884"></a>[№884 · Копирование системы с этапами, м² и формулами](S1_ACCEPT_662.md#s01-accept-884)

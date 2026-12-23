@@ -189,7 +189,10 @@ public partial class EstimateView
                 // CellEditEnding precedes WPF rollback. Only reset a clean,
                 // published model whose editor cannot update the source again.
                 if (e.EditAction == DataGridEditAction.Cancel && !_refreshing && !_detached &&
-                    !_serverConflict && !HasUnsettledCacheWrites && _scopedCellBurst is null &&
+                    !_serverConflict &&
+                    (!HasUnsettledCacheWrites && _scopedCellBurst is null ||
+                     _scopedCellBurst?.CompanyRows is not null && Field(e.Column) == "qty" &&
+                     e.Row.Item is EditableEstimateRow other && CompanyEstimateQuantity(other)) &&
                     _publishedEstimateRevision.Length != 0 && _publishedEstimateRevision == _serverRevision &&
                     e.Row.Item is EditableEstimateRow { IsSystem: false, IsVirtual: false } cancelled &&
                     Field(e.Column) is ("price" or "qty" or "purchase_price" or "work_price" or "note" or "basis") &&
