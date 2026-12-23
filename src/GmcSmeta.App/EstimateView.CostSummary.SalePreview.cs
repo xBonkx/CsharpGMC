@@ -139,6 +139,7 @@ public partial class EstimateView
         }
         private sealed record PreviewField(PendingCellDisplay Display, string? Markup, bool? Marked, Lazy<SummaryRow?>? Money);
         private PriceSlots? Prices => SalePreviews.TryGetValue(this, out var fields) ? fields : null;
+        internal PendingCellDisplay.Edit? DisplayedPurchase => Prices?.GetValueOrDefault("m_ucost")?.Display.Current;
         private string PreviewText(string field, string fallback) => Prices?.GetValueOrDefault(field)?.Display.Text ?? fallback;
         internal decimal? MarkupUnitCost { get; init; }
         public string PreviewMarkupText => Prices?.Burst?.MarkupText ??

@@ -220,7 +220,7 @@ public sealed class SqlFinancialArticleSnapshot
             try
             {
                 var observedRows = SqlServerCostSummary.ReadFinancialRootRows(conn, tx, View,
-                    rows.Keys.OrderBy(id => id), token, clientRows);
+                    rows.Keys.OrderBy(id => id), token, clientRows, summary.RoundClientRows);
                 var patched = SqlServerCostSummary.TryPatchPlanningRows(summary, rows, observedRows,
                     out missingCostDelta, token);
                 if (patched is null) return Resync("UnexpectedFinancialRowChange");

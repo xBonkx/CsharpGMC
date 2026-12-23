@@ -367,7 +367,22 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     private Dictionary<string, PendingCellDisplay>? _numericPreviews;
     public string PreviewQtyText => PreviewNumber("qty", QtyText);
-    public string PreviewPurchaseText => PreviewNumber("purchase_price", PurchaseText);
+    private Func<string?>? _sharedPurchase;
+    public string PreviewPurchaseText => PreviewNumber("purchase_price", _sharedPurchase?.Invoke() ?? PurchaseText);
+
+    // Share the already formatted source token, not another pending edit (or a writable value).
+    internal Action SharePurchase(PendingCellDisplay.Edit token, Func<bool> current)
+    {
+        Func<string?> display = () => current() ? token.Text : null;
+        _sharedPurchase = display;
+        OnPropertyChanged(nameof(PreviewPurchaseText));
+        return () =>
+        {
+            if (!ReferenceEquals(display, _sharedPurchase)) return;
+            _sharedPurchase = null;
+            OnPropertyChanged(nameof(PreviewPurchaseText));
+        };
+    }
     public string PreviewWorkText => PreviewNumber("work_price", WorkDisplayText);
     private string PreviewNumber(string field, string fallback) =>
         _numericPreviews?.TryGetValue(field, out var slot) == true ? slot.Text ?? fallback : fallback;
@@ -418,6 +433,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     internal void ClearPricePreview()
     {
+        if (_sharedPurchase is not null) { _sharedPurchase = null; OnPropertyChanged(nameof(PreviewPurchaseText)); }
         if (_pricePreview?.Clear() == true) NotifyPricePreview();
         if (_numericPreviews is null) return;
         var cleared = false;

@@ -171,18 +171,20 @@ public partial class EstimateView
             // Keep the original cap/ID validation, manifest and nonce checks above,
             // even when ALL native candidates were already proved ineligible.
             ids = plainProbe?.Remaining(ids, documentKind) ?? ids;
-            // The same reviewed schema32 predicate both filters and projects
-            // these uniform masks. Bind one parameter per position, not per
-            // field, and keep the original total projection text budget.
-            foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            void Copy(SqlPositionFeedProjection.Result projection)
             {
-                var projection = SqlPositionFeedProjection.Read(conn, tx, contract,
-                    chunk.Select(id => (id, fields)).ToArray(), token, budget,
-                    schema32Fixture: true, allowOwnedSummaryIneligible: true);
                 if (projection.Numbers.Any(n => n.ProtocolEpoch != expectedEpoch))
                     throw new SqlWriteDependencyException("Недоступны точные исходные значения Сводной S-01.");
                 foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
                     numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
+            }
+            if (!SqlPositionFeedProjection.TryReadOpeningNumbers(conn, tx, contract, fields, ids, plainProbe, token, Copy))
+            {
+                numbers.Clear(); // a mismatching large pass is never partially published
+                foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    Copy(SqlPositionFeedProjection.Read(conn, tx, contract,
+                        chunk.Select(id => (id, fields)).ToArray(), token, budget,
+                        schema32Fixture: true, allowOwnedSummaryIneligible: true));
             }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication

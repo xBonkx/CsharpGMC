@@ -95,7 +95,7 @@ public partial class EstimateView
         _estimate is { Locked: false, MoneyFromStages: false } &&
         row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null } &&
         (_doc.Kind == "main" && FinancialBasisCurrent(_scopedSummaryNumberedPlan, _scopedSummaryCursor) ||
-         _doc.Kind == "dop" && ScopedSummaryUnfiltered &&
+         _doc.Kind == "dop" &&
             _scopedSummaryFinancial is { LegalAddendumSummaryPlanProven: true } addendum &&
             FinancialBasisCurrent(addendum, _scopedSummaryCursor));
 
@@ -103,15 +103,17 @@ public partial class EstimateView
         SqlFinancialGraphOriginal original, long system, IReadOnlyList<CostSummaryRow> rows,
         IReadOnlyList<SqlFinancialGraphCommand.SummaryPlanClearTarget> targets, bool unfiltered)
     {
-        var addendum = original.Identity.Kind == "dop";
-        if (targets.Count == 0 || addendum && !unfiltered) return null;
+        if (targets.Count == 0) return null;
         var full = rows.Where(r => r.SystemId == system).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
         if (full.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             full.Any(r => r is not { ProcurementIdentityKnown: true, Fact: false, Kids: false, FactPrice: null })) return null;
         var members = full.Select(r => new SqlFinancialGraphCommand.SummaryPlanClearTarget(
             new(r.Id, r.SystemId, r.Name, r.Unit), r.NativeProcurementId)).ToArray();
         var selected = targets.ToHashSet();
-        return selected.Count == targets.Count && (!addendum || selected.Count == members.Length) &&
+        // Only a filtered heading may omit a ДС row. The writer reserves every native
+        // member; the frozen heading, not that reservation, determines which rows change.
+        return selected.Count == targets.Count &&
+            (!unfiltered || original.Identity.Kind != "dop" || selected.Count == members.Length) &&
             selected.IsSubsetOf(members) && SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original, system, members)
             ? members : null;
     }

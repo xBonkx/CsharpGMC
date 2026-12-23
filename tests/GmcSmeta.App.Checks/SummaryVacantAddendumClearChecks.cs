@@ -39,16 +39,20 @@ internal static class SummaryVacantAddendumClearChecks
             new(new(r.Id, r.SystemId, r.Name, r.Unit), r.NativeProcurementId);
         var targets = new[] { Target(second), Target(first) };
         var full = EstimateView.LinkedSummaryPlanMembers(basis, system, data.Rows, targets, true);
-        if (full is null || !full.SequenceEqual(targets.Reverse()) ||
-            EstimateView.LinkedSummaryPlanMembers(basis, system, data.Rows, targets, false) is not null ||
+        var filtered = EstimateView.LinkedSummaryPlanMembers(basis, system, data.Rows, [targets[0]], false);
+        if (full is null || !full.SequenceEqual(targets.Reverse()) || filtered is null || !full.SequenceEqual(filtered) ||
             EstimateView.LinkedSummaryPlanMembers(basis, system, data.Rows, [targets[0]], true) is not null ||
-            EstimateView.LinkedSummaryPlanMembers(basis, system, [second, other], [targets[0]], true) is not null ||
-            EstimateView.LinkedSummaryPlanMembers(basis with { Identity = identity with { Locked = true } }, system, data.Rows, targets, true) is not null)
-            throw new Exception("Only a complete unfiltered, unsigned addendum system may use the clear command.");
+            EstimateView.LinkedSummaryPlanMembers(basis, system, [second, other], [targets[0]], false) is not null ||
+            EstimateView.LinkedSummaryPlanMembers(basis, system, data.Rows, [Target(other)], false) is not null ||
+            EstimateView.LinkedSummaryPlanMembers(basis, system, data.Rows, [targets[0], targets[0]], false) is not null ||
+            EstimateView.LinkedSummaryPlanMembers(basis with { Identity = identity with { Locked = true } }, system, data.Rows, targets, false) is not null)
+            throw new Exception("A filtered addendum selection needs a complete native system and unique visible targets.");
         foreach (var opaque in new[] { first with { Kids = true }, first with { ProcurementIdentityKnown = false },
-            first with { Fact = true, FactPrice = 0m }, first with { FactPrice = 0m }, first with { NativeProcurementId = 5 } })
-            if (EstimateView.LinkedSummaryPlanMembers(basis, system, [opaque, second, other], targets, true) is not null)
-                throw new Exception("A stale or incomplete procurement witness enabled an addendum clear.");
+            first with { Fact = true, FactPrice = 0m }, first with { FactPrice = 0m } })
+            if (EstimateView.LinkedSummaryPlanMembers(basis, system, [opaque, second, other], [targets[0]], false) is not null)
+                throw new Exception("An opaque hidden row enabled a filtered addendum clear.");
+        if (EstimateView.LinkedSummaryPlanMembers(basis, system, [first with { NativeProcurementId = 5 }, second, other], targets, true) is not null)
+            throw new Exception("A stale selected procurement witness enabled an addendum clear.");
 
         var session = Guid.NewGuid();
         var cmd = SqlFinancialGraphCommand.CreateSummaryPlanClear(basis, targets, Guid.NewGuid(), session, system, full);

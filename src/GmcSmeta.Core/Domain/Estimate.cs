@@ -641,29 +641,24 @@ public static partial class EstimateReader
         return list;
     }
 
-    private static PositionRow ReadPositionCurrent(DbDataReader r) => new PositionRow
+    private readonly record struct PositionColumns(int Id, int System, int Parent, int Number, int Name, int Unit, int Qty,
+        int Price, int Purchase, int Outside, int Note, int Order, int Work, int Manual, int Basis, int Extra, int Formulas, int Color);
+    private static readonly PositionColumns DocumentColumns = new(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17);
+    private static PositionRow ReadPositionCurrent(DbDataReader r) =>
+        ReadPositionCurrent(r,DocumentColumns, r.FieldCount > 18 ? 18 : -1);
+
+    private static PositionRow ReadPositionCurrent(DbDataReader r, in PositionColumns c, int stage) => new()
     {
-        Id = SqlInteger.ReadInt32(r, 0),
-        SystemId = SqlInteger.ReadInt32(r, 1),
-        ParentId = r.IsDBNull(2) ? null : SqlInteger.ReadInt32(r, 2),
-        Num = Str(r, 3),
-        Name = Str(r, 4),
-        Unit = Str(r, 5),
-        Qty = Dec(r, 6),
-        Price = Dec(r, 7),
-        PurchasePrice = r.IsDBNull(8) ? null : Dec(r, 8),
-        OutOfKp = !r.IsDBNull(9) && Convert.ToBoolean(r.GetValue(9)),
-        OutOfKpWasNull = r.IsDBNull(9),
-        Note = Str(r, 10),
-        Order = r.IsDBNull(11) ? 0 : SqlInteger.ReadInt32(r, 11),
-        OrderWasNull = r.IsDBNull(11),
-        WorkPrice = r.IsDBNull(12) ? null : Dec(r, 12),
-        AreaManual = r.IsDBNull(13) ? null : Convert.ToDouble(r.GetValue(13), CultureInfo.InvariantCulture),
-        Basis = Str(r, 14),
-        ExtraJson = Str(r, 15),
-        Formulas = Str(r, 16),
-        CostColor = Str(r, 17),
-        StageSource = r.FieldCount > 18 && !r.IsDBNull(18) ? SqlInteger.ReadInt64(r, 18) : null,
+        Id = SqlInteger.ReadInt32(r,c.Id), SystemId = SqlInteger.ReadInt32(r,c.System),
+        ParentId = r.IsDBNull(c.Parent) ? null : SqlInteger.ReadInt32(r,c.Parent),
+        Num = Str(r,c.Number), Name = Str(r,c.Name), Unit = Str(r,c.Unit),
+        Qty = Dec(r,c.Qty), Price = Dec(r,c.Price), PurchasePrice = r.IsDBNull(c.Purchase) ? null : Dec(r,c.Purchase),
+        OutOfKp = !r.IsDBNull(c.Outside) && Convert.ToBoolean(r.GetValue(c.Outside)), OutOfKpWasNull = r.IsDBNull(c.Outside),
+        Note = Str(r,c.Note), Order = r.IsDBNull(c.Order) ? 0 : SqlInteger.ReadInt32(r,c.Order), OrderWasNull = r.IsDBNull(c.Order),
+        WorkPrice = r.IsDBNull(c.Work) ? null : Dec(r,c.Work),
+        AreaManual = r.IsDBNull(c.Manual) ? null : Convert.ToDouble(r.GetValue(c.Manual), CultureInfo.InvariantCulture),
+        Basis = Str(r,c.Basis), ExtraJson = Str(r,c.Extra), Formulas = Str(r,c.Formulas), CostColor = Str(r,c.Color),
+        StageSource = stage >= 0 && !r.IsDBNull(stage) ? SqlInteger.ReadInt64(r,stage) : null,
     };
 
     private static string Str(DbDataReader r, int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i)) ?? "";

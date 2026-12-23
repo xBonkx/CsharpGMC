@@ -25,6 +25,8 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         get { EnsurePositionIndex(); return _byPositionId!; }
     }
 
+    internal EditableEstimateRow? MountedPosition(int id) => _byPositionId?.GetValueOrDefault(id);
+
     internal readonly record struct DragRoot(int RowIndex, int SystemId, int? Previous);
 
     private void EnsurePositionIndex(CancellationToken token = default)

@@ -54,6 +54,35 @@ public class MoneyTests
         Assert.Equal(projected.MSell, projected.WCost);
         Assert.Equal(projected.MSell, projected.WSell);
         Assert.Equal(decimal.Round(qty * price + .01m, 2, MidpointRounding.ToEven), projected.MCost);
+
+        List<CostSummaryRow> tagged = [summary, summary with { Id = 2, Work = true }];
+        SqlServerCostSummary.FinalizePrivateSummaryRows(tagged, default, roundClientRows: true);
+        Assert.Equal(projected with { MSell = row.Amount }, tagged[0]); // all expenses and component costs unchanged
+        Assert.Equal(projected with { Id = 2, Work = true }, tagged[1]); // no change to «Монтаж»
+        var data = new CostSummaryData([], tagged, [], [], 0) { RoundClientRows = true };
+        var next = price + .01m;
+        SqlWriteChange change = new(new(SqlWriteEntity.Position,1,"price"),SqlWriteValue.From((double)price),SqlWriteValue.From((double)next));
+        var pending = SqlServerCostSummary.PreparedMoneyRows(data,[1],[change])[1];
+        Assert.Equal(MaterialsProjection.Position(material with { Price = next }).Amount, pending.MSell);
+        Assert.Equal(row.Amount, data.Rows[0].MSell); // draft never changes the confirmed row
+    }
+
+    [Fact]
+    public void ClientRowPolicyRequiresTheActualDocumentAndItsTag()
+    {
+        using var tags = new System.Data.DataTable();
+        tags.Columns.Add("key"); tags.Columns.Add("rules");
+        tags.Rows.Add("A","""{"round_rows":true}""");
+        tags.Rows.Add("B","""{"round_rows":false}""");
+        using var reader = tags.CreateDataReader();
+        var rules = TagRules.Read(reader);
+        var terms = new ContractTotals(4,"kp","A",20,0,0,0,0,0,0);
+        Assert.True(SqlServerCostSummary.ClientRowHalfUp(4,terms,rules));
+        Assert.False(SqlServerCostSummary.ClientRowHalfUp(4,terms with { Form = "B" },rules));
+        Assert.False(SqlServerCostSummary.ClientRowHalfUp(4,terms with { Form = "unlisted" },rules));
+        Assert.False(SqlServerCostSummary.ClientRowHalfUp(5,terms,rules));
+        Assert.False(SqlServerCostSummary.ClientRowHalfUp(4,terms with { Kind = "main" },rules));
+        Assert.False(SqlServerCostSummary.ClientRowHalfUp(4,null,rules));
     }
 
     [Fact]

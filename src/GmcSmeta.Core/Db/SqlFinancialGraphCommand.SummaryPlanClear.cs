@@ -70,7 +70,6 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             factProof = linkedMembers?.OrderBy(member => member.Row.Position).ToArray() ?? targets;
             if (!MatchesLinkedSummaryPlanSystem(original, system, factProof) ||
-                original.Identity.Kind == "dop" && targets.Length != factProof.Length ||
                 !targets.ToHashSet().IsSubsetOf(factProof))
                 throw new SqlWriteDependencyException("Не подтверждён полный состав системы приложения или ДС.");
         }

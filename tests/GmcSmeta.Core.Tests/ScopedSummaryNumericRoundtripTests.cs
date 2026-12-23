@@ -82,6 +82,83 @@ public sealed class ScopedSummaryNumericRoundtripTests
         Assert.Contains("allowIneligible: allowOwnedSummaryIneligible", read);
     }
 
+    [Theory]
+    [InlineData(255, false)]
+    [InlineData(256, false)]
+    [InlineData(257, true)]
+    [InlineData(10000, true)]
+    [InlineData(10001, false)]
+    public void WholeOwnerReadRequiresAllNativeCandidatesWithinTheOriginalBound(int count, bool expected)
+    {
+        var ids = Enumerable.Range(1, count).Select(i => (long)i).ToArray();
+        var raw = ids.ToDictionary(id => id, _ => default(SqlServerCostSummary.NativeRoot));
+        Assert.Equal(expected, SqlServerCostSummary.PlainProbeExclusions.Covers(raw, ids));
+        raw.Remove(ids[^1]);
+        Assert.False(SqlServerCostSummary.PlainProbeExclusions.Covers(raw, ids));
+    }
+
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 5)]
+    public void OnlyProvenRootsGetTheirExactStoredFloats(bool locked, int count)
+    {
+        var raw = new Dictionary<long, SqlServerCostSummary.NativeRoot> {
+            [8] = new(-0.0d, Math.BitIncrement(1d), null, 0d, 8.5d), [19] = default };
+        var sql = SqlPlainPositionRead.SummaryRootProofSql;
+        Assert.Contains("p.formulas", sql);
+        Assert.Contains("WHERE c.id=@contract", sql);
+        Assert.Contains("ISNULL(p.out_of_kp,0)=0", sql);
+        Assert.Contains("c.locked=0", sql);
+        Assert.Contains("FROM dbo.procurement pr WHERE pr.position_id=p.id", sql);
+        Assert.Contains("JOIN dbo.objects o", sql);
+        Assert.Contains("pm.protocol_version=2", sql);
+        Assert.Contains("dbo.agreement_migration_links", sql);
+        Assert.DoesNotContain("requested.", sql);
+        Assert.DoesNotContain("{{", sql);
+        Assert.DoesNotContain("p.purchase_price", sql);
+        Assert.DoesNotContain("p.work_cost", sql);
+        using var rows = ProofRows(8); // id 19 filtered by the reviewed SQL eligibility
+        using var reader = rows.CreateDataReader();
+        var originals = new List<SqlPurchasePriceOriginal>();
+        var fields = locked ? SqlPositionFeedProjection.SummaryPrivateCostFields : SqlPositionFeedProjection.SummaryDraftFields;
+        Assert.True(SqlPositionFeedProjection.DecodeOpeningNumbers(reader, 7, fields, raw.Keys.ToHashSet(), raw,
+            default, r => originals.AddRange(r.Numbers)));
+        Assert.Equal(count, originals.Count);
+        Assert.All(originals, o => { Assert.Equal(8L, o.PositionId); Assert.Equal(7L, o.ContractId); });
+        Assert.Null(originals.Single(o => o.Field == SqlPositionNumericField.PurchasePrice).Price.Value);
+        Assert.True(originals.Single(o => o.Field == SqlPositionNumericField.WorkCost).Price.MatchesNative(0d));
+        if (!locked)
+        {
+            Assert.True(originals.Single(o => o.Field == SqlPositionNumericField.Quantity).Price.MatchesNative(-0.0d));
+            Assert.True(originals.Single(o => o.Field == SqlPositionNumericField.SalePrice).Price.MatchesNative(Math.BitIncrement(1d)));
+        }
+    }
+
+    [Theory]
+    [InlineData(8, 8)] // duplicate
+    [InlineData(8, 7)] // wrong order
+    [InlineData(8, 20)] // foreign key
+    public void AContradictoryProofReturnsToTheKeyedPath(long first, long second)
+    {
+        using var rows = ProofRows(first, second);
+        using var reader = rows.CreateDataReader();
+        var raw = new Dictionary<long, SqlServerCostSummary.NativeRoot> { [7] = default, [8] = default };
+        Assert.False(SqlPositionFeedProjection.DecodeOpeningNumbers(reader, 7, SqlPositionFeedProjection.SummaryDraftFields,
+            raw.Keys.ToHashSet(), raw, default, _ => Assert.Fail("Unexpected publication.")));
+    }
+
+    private static System.Data.DataTable ProofRows(params long[] ids)
+    {
+        var rows = new System.Data.DataTable();
+        Type[] types = [typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
+            typeof(string),typeof(string),typeof(string),typeof(string),typeof(long),typeof(string)];
+        for (var i = 0; i < types.Length; i++) rows.Columns.Add("c" + i, types[i]);
+        var epoch = Guid.NewGuid();
+        foreach (var id in ids)
+            rows.Rows.Add(epoch, 1L, 2L, null, null, null, null, null, null, null, id, null);
+        return rows;
+    }
+
     private static string Source(string project, string path)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

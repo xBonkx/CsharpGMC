@@ -186,10 +186,11 @@ public partial class EstimateView
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
             {
+                EstimateReader.LiteralDisplayRow? display = null;
                 sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Projection,
-                    sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? native => literalNative = native : null);
+                    sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? (native,line) => { literalNative = native; display = line; } : null);
                 if (sparseCells is not null)
-                    document = EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
+                    document = display is not null ? display.Complete(conn,tx,sparse.Document,ids,ct) : EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
                         .GetAwaiter().GetResult();
                 if (document is null) { sparseCells = null; materialNoteReadback = null; literalNative = null; }
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");

@@ -57,6 +57,67 @@ public partial class EstimateView
         };
     }
 
+    // A unit purchase does not alter КП sale/work totals. Its existing native projection
+    // and display token are enough for the warm КП row: no SQL, new writer, or third model.
+    private void ShareCostPurchaseWithEstimate(AcceptedCellTab tab)
+    {
+        var burst = tab.Burst;
+        if (!OrdinaryEstimateMoneyOwner || tab.Mode != _visibleEstimateMode || tab.Mode is not ("materials" or "summary") ||
+            burst.Accepted is not [{ Field: "purchase_price", PricePreview: not null } item] ||
+            item.Id is <= 0 or > int.MaxValue || !CostPricePaintCurrent(burst, tab.Mode, item.Id, [item.Command]) ||
+            !SqlServerCostSummary.UnsignedMaterialOwner(item.Command, _contractId) ||
+            !HasPublishedIndependentLeaf(item.Id, burst.Cursor, burst.Nonce) ||
+            _scopedCells is not { } cells || !cells.Numbers.TryGetValue((item.Id, item.Field), out var basis) ||
+            basis.ContractId != _contractId || basis.Identity.ProtocolEpoch != burst.Cursor.ProtocolEpoch ||
+            basis.FormulaEvidence.Value is not null || _rowViewIndex is not { } index || !ReferenceEquals(index.Rows, _rows) ||
+            index.MountedPosition((int)item.Id) is not { IsVirtual: false, IsGroup: false, IsSystem: false, IsSub: false,
+                IsAreaSummary: false, OutOfKp: false } target) return;
+        var change = SqlServerCostSummary.LiteralRootPrice(item.Command);
+        if (change?.Desired.Value is not double desired || change.Target.Id != item.Id || change.Target.Field != item.Field ||
+            desired is not (>= 0 and <= (double)NumberText.MaxNumber) || !basis.Value.Equals(change.Expected) ||
+            change.Expected.Value is not (null or (double and >= 0 and <= (double)NumberText.MaxNumber)) ||
+            target.PreviewPurchaseText != target.PurchaseText || target.PurchaseText != EstimateVisualPolicy.Money(target.Source.PurchasePrice) ||
+            (change.Expected.Value is double old ? Money.FromDouble(old) : (decimal?)null) != target.Source.PurchasePrice) return;
+        var value = Money.FromDouble(desired);
+        PendingCellDisplay.Edit token;
+        Func<bool> sourceCurrent;
+        SqlWriteFeedCursor? sourceCursor;
+        if (tab.Row is MaterialsRow m && tab.Mode == "materials" && _materialsSalePreviews.TryGetValue((m, MaterialDisplayCell.Cost), out var material) &&
+            CurrentMaterialMoneyPair(material, m, item, out var before, out var after) && after.Plan == value &&
+            SqlServerCostSummary.MatchesRootPriceSnapshot(item.Command, before, after))
+        {
+            token = material.Token;
+            sourceCursor = _scopedMaterialsCursor;
+            sourceCurrent = () => !material.Uncertain && ReferenceEquals(material.Snapshot, _materialsData) &&
+                ReferenceEquals(sourceCursor, _scopedMaterialsCursor) && SameFloor(_materialsFeedObserved) &&
+                ReferenceEquals(material, _materialsSalePreviews.GetValueOrDefault((m, MaterialDisplayCell.Cost)));
+        }
+        else if (tab.Row is SummaryRow s && tab.Mode == "summary" && s.MemberIds is [var id] && id == item.Id &&
+            s.DisplayedPurchase is {} shown && _summaryMoneyDrafts.TryGetValue(item.Command.Intent.OperationId, out var draft) &&
+            draft.Complete && ReferenceEquals(draft.RootWriter, item.Command) && ReferenceEquals(draft.PriceOwner, s) && ReferenceEquals(draft.Inputs, item.Command.Intent.Changes) &&
+            draft.Rows.GetValueOrDefault(id) is { ProcurementIdentityKnown: true, NativeProcurementId: null,
+                Fact: false, Kids: false, Work: false, FactPrice: null } summary && summary.Plan == value && summary.UCost == value)
+        {
+            token = shown;
+            sourceCursor = _scopedSummaryCursor;
+            var data = _costSummaryData;
+            sourceCurrent = () => ReferenceEquals(sourceCursor, _scopedSummaryCursor) && SameFloor(_summaryFeedObserved) &&
+                ReferenceEquals(data, _costSummaryData) && ReferenceEquals(token, s.DisplayedPurchase) &&
+                ReferenceEquals(draft, _summaryMoneyDrafts.GetValueOrDefault(item.Command.Intent.OperationId));
+        }
+        else return;
+
+        bool SameFloor(SqlWriteFeedCursor? cursor) => cursor is not null && cursor.Version == burst.Cursor.Version &&
+            cursor.IsCompletedContinuationOf(burst.Cursor);
+        bool Current() => ReferenceEquals(tab, NavigableCellTab) && burst.Accepted.Count == 1 && PendingOrConfirmedPrice(item) &&
+            ReferenceEquals(tab.Rows, tab.Grid.ItemsSource) && ReferenceEquals(_scopedCells, cells) && ReferenceEquals(_rowViewIndex, index) &&
+            ReferenceEquals(index.Rows, _rows) && ReferenceEquals(index.MountedPosition((int)item.Id), target) && SameFloor(_scopedFeedCursor ?? burst.Cursor) && sourceCurrent();
+        if (!SameFloor(sourceCursor) || token.Text != EstimateVisualPolicy.Money(value) || !Current()) return;
+        var release = target.SharePurchase(token, Current);
+        if (Current()) tab.SharedPurchase = release;
+        else release(); // A PropertyChanged handler may already have retired this publication.
+    }
+
     private Action? _clearPreparedGroupPricePreview;
     private Action<PendingCellOutcome> BeginPreparedGroupPricePreview(EditableEstimateRow header, ScopedCellBurst burst, string field, SqlPurchasePriceKeyCommand.PreparedEstimateGroup witness)
     {

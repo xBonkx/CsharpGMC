@@ -181,11 +181,13 @@ public static class SqlServerCostTotals
             if (submitted.Count != ReceiptCount || Data.Locked || nonce != Command.FixtureNonce ||
                 Before.ProtocolEpoch != floor.ProtocolEpoch || Command.Intent.ProtocolEpoch != floor.ProtocolEpoch ||
                 Published.Version != floor.Version || !Published.IsCompletedContinuationOf(floor) ||
-                parent.ContractId != Before.ContractId || parent is not { Locked: false, MoneyFromStages: false, SmrMode: "sum", RoundRows: not null } ||
-                Before.SmrMode.Value is not "sum" || Before.Form.Value is not string form || parent.Form != form ||
+                parent.ContractId != Before.ContractId || parent is not { Locked: false, MoneyFromStages: false, RoundRows: not null } ||
+                !SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) || !Before.SmrMode.MatchesNative(parent.SmrMode) || Before.Form.Value is not string form || parent.Form != form ||
                 Document is not { Kind: "kp" } client || client.Id != parent.ContractId || client.Form != form ||
                 parent.VatTop != Data.VatTop || parent.VatRate != client.VatRate || client != parent.Totals ||
                 Reviewed() is not { } steps) return false;
+            if (parent.SmrMode == "percent" && (steps.Any(s => s.Article is SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent) ||
+                !MatchesPublishedPercent(parent, client))) return false;
             if (steps.Any(s => SqlTotalsArticlePolicy.IsClient(s.Article)) &&
                 (parent.Statistics.Materials != client.Materials || parent.Statistics.Smr != client.Smr)) return false;
             for (var i = 0; i < steps.Length; i++)
@@ -193,6 +195,24 @@ public static class SqlServerCostTotals
                     !ReferenceEquals(steps[i].Step.Result.Receipt, submitted[i].Receipt)) return false;
             return true;
         }
+
+        // A percent-mode parent is retained only for OTHER scalars. Its displayed input
+        // is the reader's projection of native SQL FLOAT (NULL displays zero); the
+        // terminal row check in Project still compares the original native value exactly.
+        private bool MatchesPublishedPercent(EstimateDocument parent, ContractTotals client)
+        {
+            var raw = Before.Value(SqlTotalsArticle.SmrPercent).Value;
+            if (raw is not (null or double) || raw is double number && !double.IsFinite(number) || Data.SmrEditable ||
+                parent.Statistics.Materials != client.Materials || parent.Statistics.Smr != client.Smr) return false;
+            try
+            {
+                return parent.SmrPercent == (raw is double n ? Money.FromDouble(n) : 0m) &&
+                    client.Smr == PercentSmr(client.Materials, parent.SmrPercent);
+            }
+            catch (OverflowException) { return false; }
+        }
+
+        private static decimal PercentSmr(decimal materials, decimal percent) => Money.Round2(materials * percent / 100m);
 
         // The domain limit is the distinct, explicitly supported native fields,
         // not an arbitrary number of successful acknowledgements.
@@ -209,7 +229,7 @@ public static class SqlServerCostTotals
                 if (step.Command.RequiresParentSeriesProof)
                 {
                     if (!last.TryGetValue(a,out var j) || i-j != step.Command.PredecessorSpan ||
-                        last.Count > 1 && !step.Command.BindsRepeatToSum || SqlTotalsArticlePolicy.RepeatLink(a) is null) return null;
+                        last.Count > 1 && !step.Command.BindsRepeatToMode || SqlTotalsArticlePolicy.RepeatLink(a) is null) return null;
                     for (int k=j; k<i; k++)
                         if (!step.Command.FollowsArticle(k-j,result[k].Item2.Command,result[k].Item2.Result.Receipt!)) return null;
                 }
@@ -327,9 +347,9 @@ public static class SqlServerCostTotals
                 basis.Smr != NativeBefore(SqlTotalsArticle.SmrAmount) || !smr.SellEditable)) return null;
             if (percentChanged && (Before.SmrMode.Value is not "percent" ||
                 Before.Value(SqlTotalsArticle.SmrPercent).Value is not (null or double) ||
-                basis.Smr != Money.Round2(basis.Materials * NativeBefore(SqlTotalsArticle.SmrPercent) / 100m))) return null;
+                basis.Smr != PercentSmr(basis.Materials, NativeBefore(SqlTotalsArticle.SmrPercent)))) return null;
             var clientBasis = smrChanged ? basis with { Smr = Native(SqlTotalsArticle.SmrAmount) ?? 0m } :
-                percentChanged ? basis with { Smr = Money.Round2(basis.Materials * (Native(SqlTotalsArticle.SmrPercent) ?? 0m) / 100m) } : basis;
+                percentChanged ? basis with { Smr = PercentSmr(basis.Materials, Native(SqlTotalsArticle.SmrPercent) ?? 0m) } : basis;
             var header = document = GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
                 transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
                 pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);

@@ -59,7 +59,7 @@ public static partial class SqlServerCostSummary
     internal static bool IndependentMaterialComponents(SqlWritePreparedCommand a, SqlWritePreparedCommand b) =>
         IndependentMaterialFamilies([a,b]);
 
-    private static SqlWriteChange? LiteralRootPrice(SqlWritePreparedCommand cmd) =>
+    internal static SqlWriteChange? LiteralRootPrice(SqlWritePreparedCommand cmd) =>
         cmd.Adapter is SqlPurchasePriceKeyCommand price && ReferenceEquals(price.Intent,cmd.Intent) ? LiteralRootPrice(price) : null;
 
     // A choice of the first plan writer only, never admission for a future edit.

@@ -6,6 +6,36 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class PendingEstimatePriceTests
 {
+    [Theory]
+    [InlineData((int)PendingCellOutcome.Rejected)]
+    [InlineData((int)PendingCellOutcome.Uncertain)]
+    public void SharedPurchaseReadsOnlyItsSourceTicketNeverChangesEditorOrKpMoney(int refused)
+    {
+        var native = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 3m, 6m, 1m, false, "") { WorkPrice = 4m };
+        var row = new EditableEstimateRow(native);
+        var source = new PendingCellDisplay();
+        var ticket = source.Begin("8,25");
+        bool valid = true;
+        var retire = row.SharePurchase(ticket, () => valid && ReferenceEquals(source.Current, ticket));
+        Assert.Equal("8,25", row.PreviewPurchaseText);
+        Assert.Equal(EstimateVisualPolicy.Money(1m), row.PurchaseText);
+        Assert.Equal(6m, row.DisplayAmount);
+        Assert.Same(native, row.Source);
+        Assert.True(source.Complete(ticket, (PendingCellOutcome)refused));
+        valid = false; // unknown retains the source token, but may not masquerade as confirmed.
+        Assert.Equal(row.PurchaseText, row.PreviewPurchaseText);
+
+        var next = source.Begin("9,50");
+        row.SharePurchase(next, () => ReferenceEquals(next, source.Current));
+        retire(); // stale owner must not clear a newer publication
+        Assert.Equal("9,50", row.PreviewPurchaseText);
+        Assert.True(source.Complete(next, PendingCellOutcome.Confirmed));
+        Assert.Equal("9,50", row.PreviewPurchaseText);
+        row.ClearPricePreview(); // real publication, not a second local commit
+        Assert.Equal(row.PurchaseText, row.PreviewPurchaseText);
+    }
+
     [Fact]
     public void EstimateColorPreviewDoesNotChangeSourceAndRestoresOnUncertainty()
     {

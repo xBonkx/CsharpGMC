@@ -113,8 +113,8 @@ public partial class EstimateView
             !visible.All(i => ReferenceEquals(i.Row,row) && i.Column == column) &&
                 (!CanRetainTotalsDisplay(pending) || !visible.Zip(inputs).All(p => p.Second.Id == original.ContractId &&
                     p.Second.Command.Adapter is SqlTotalsArticleCommand && p.Second.Field == TotalsField(p.First.Row.Key,p.First.Column))) ||
-            (inputs.Count > 1 || article != SqlTotalsArticle.PnrAmount) && (!OrdinaryEstimateMoneyOwner || _estimate?.SmrMode != "sum" ||
-                original.SmrMode.Value is not "sum" || _doc.CompanyId is not null)) return null;
+            (inputs.Count > 1 || article != SqlTotalsArticle.PnrAmount) && (!OrdinaryEstimateMoneyOwner || !SqlTotalsArticlePolicy.DirectFifoMode(_estimate?.SmrMode) ||
+                !original.SmrMode.MatchesNative(_estimate!.SmrMode) || _doc.CompanyId is not null)) return null;
         var index = inputs.FindLastIndex(i => i.Field == SqlTotalsArticlePolicy.Column(article));
         if (index < 0 || !ReferenceEquals(visible[index].Row,row) || visible[index].Column != column) return null;
         var last = inputs[index];

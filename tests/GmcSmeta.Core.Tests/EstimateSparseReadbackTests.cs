@@ -95,6 +95,37 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         Assert.Equal(2498, before.PositionsInOrder.Zip(edited.PositionsInOrder).Count(p => ReferenceEquals(p.First, p.Second)));
     }
 
+    [Theory]
+    [InlineData(SqlPositionFeedFields.Quantity)]
+    [InlineData(SqlPositionFeedFields.SalePrice)]
+    public void OwnLiteralUsesTheSameCapturedRowForNativeAndPassiveResults(SqlPositionFeedFields mask)
+    {
+        var before = EstimateReader.Load(_conn,_contract);
+        Database.Exec(_conn, """
+            UPDATE positions SET qty=2.125,price=32.125,purchase_price=NULL,work_price=4.375,
+                area_manual=1.5,basis='основа',cost_color='orange',note='пометка',formulas='{}' WHERE id=
+            """ + _otherSystemRow);
+        var actual = EstimateReader.Load(_conn,_contract);
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT NULL,p.system_id,0,p.name,p.unit,p.catalog_item_id,p.note,'КП','Раздел','',0" +
+            SqlPlainPositionRead.LiteralDisplayExtra +
+            $" FROM positions p CROSS JOIN (SELECT {(int)mask} AS mask) requested WHERE p.id={_otherSystemRow}";
+        EstimateReader.LiteralDisplayRow captured;
+        using (var r = cmd.ExecuteReader())
+        {
+            Assert.True(r.Read());
+            Assert.Equal(mask == SqlPositionFeedFields.Quantity ? 2.125d : 32.125d,r.GetDouble(mask == SqlPositionFeedFields.Quantity ? 12 : 13));
+            Assert.Equal("{}",r.GetString(15));
+            Assert.Throws<InvalidDataException>(() => new EstimateReader.LiteralDisplayRow(r,_contract,_top));
+            captured = new(r,_contract,_otherSystemRow);
+        }
+        var rules = TagRules.Load(_conn);
+        AssertDocumentsEqual(actual,Assert.IsType<EstimateDocument>(captured.WithTotals(before,[_otherSystemRow],actual.Totals,rules)));
+        Assert.Null(captured.WithTotals(before,[_top],actual.Totals,rules));
+        Assert.Null(captured.WithTotals(before,[_otherSystemRow,_top],actual.Totals,rules));
+        Assert.Null(captured.WithTotals(before with { ContractId = _contract + 1 },[_otherSystemRow],actual.Totals,rules));
+    }
+
     [Fact]
     public void SinglePriceRefreshUpdatesNestedAmountsAndPreservesUnrelatedRows()
     {

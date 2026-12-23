@@ -127,9 +127,25 @@ public sealed class RepeatedTotalsPnrReadbackTests
     [InlineData(SqlTotalsArticle.ReserveCost,SqlWriteExecutionState.ConfirmedApplied)]
     [InlineData(SqlTotalsArticle.OtherCost,SqlWriteExecutionState.Rejected)]
     [InlineData(SqlTotalsArticle.ReserveCost,SqlWriteExecutionState.Unconfirmed)]
-    public async Task ContinuousEditsUseEveryOwnReceiptAndOneTerminalRead(SqlTotalsArticle article,SqlWriteExecutionState secondState)
+    public Task ContinuousEditsUseEveryOwnReceiptAndOneTerminalRead(SqlTotalsArticle article,SqlWriteExecutionState secondState) =>
+        Continuous(article,secondState,"sum");
+
+    [Theory]
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.PnrCost,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.TransportCost,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.ConsumablesCost,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.OtherCost,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.ReserveCost,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(SqlTotalsArticle.ReserveCost,SqlWriteExecutionState.Rejected)]
+    public Task ContinuousRubleArticlesInPercentModeKeepExactUnchangedSmr(SqlTotalsArticle article,SqlWriteExecutionState secondState) =>
+        Continuous(article,secondState,"percent");
+
+    private static async Task Continuous(SqlTotalsArticle article,SqlWriteExecutionState secondState,string mode)
     {
-        var f = OwnTotalsBothClientReadbackTests.Publish(true,"sum",4);
+        var f = OwnTotalsBothClientReadbackTests.Publish(true,mode,4);
         var first = f.Write(article,45.125875m);
         var gate = new OrderedWriteGate(); using var hold = gate.Reserve(); await hold.WaitAsync();
         var calls = 0;
@@ -187,7 +203,7 @@ public sealed class RepeatedTotalsPnrReadbackTests
         var final = f.Before.ToArray(); final[(int)article] = commands[^1].Intent.Changes[0].Desired;
         var parent = new EstimateDocument(10,"КП","КП","","",first.Document!.Form,first.Document.VatRate,true,false,"",
             0,first.Document.Positions,[],[],first.Document)
-            { SmrMode="sum",RoundRows=true,Statistics=new(first.Document.Materials,first.Document.Smr,0m) };
+            { SmrMode=mode,SmrPercent=4.015m,RoundRows=true,Statistics=new(first.Document.Materials,first.Document.Smr,0m) };
         var basis = new SqlServerCostTotals.ParentBasis(parent,first.Published,first.Command.FixtureNonce!,
             steps.Select(s => ((ISqlWriteAdapter)s.Command,s.Result.Receipt!)).ToArray());
         var reads = 0;
@@ -200,6 +216,18 @@ public sealed class RepeatedTotalsPnrReadbackTests
         Assert.Null(batch.ProjectPublication(f.Window(events[0],events[2],events[1],events[3]),Fresh,basis));
         Assert.Null(batch.ProjectPublication(f.Window(events[0],events[1],events[3]),Fresh,basis));
         Assert.Equal(1,reads);
+        if (mode == "percent")
+        {
+            Assert.True(commands[2].BindsRepeatToMode);
+            Assert.False(commands[2].MatchesRepeatOwner(first.Before.Locked,SqlWriteValue.From("sum")));
+            Assert.Equal(parent.SmrPercent,result.Parent.SmrPercent);
+            Assert.Same(parent.PositionsInOrder,result.Parent.PositionsInOrder);
+            Assert.Null(batch.ProjectPublication(f.Window(events),Fresh,basis with { Document=parent with { SmrPercent=4.016m } }));
+            var drift=final.ToArray(); drift[(int)SqlTotalsArticle.SmrPercent]=SqlWriteValue.From(Math.BitIncrement(4.015d));
+            Assert.Equal(f.Full(final).Document,f.Full(drift).Document); // same visible kopecks, foreign native preimage
+            Assert.Null(batch.ProjectPublication(f.Window(events),()=>f.Capture(drift),basis));
+            Assert.Null(batch.ProjectPublication(f.Window(events),Fresh,basis with { Document=parent with { MoneyFromStages=true } }));
+        }
         if (article == SqlTotalsArticle.SmrAmount || !SqlTotalsArticlePolicy.IsClient(article))
         {
             var cleared=final.ToArray(); cleared[(int)article]=SqlWriteValue.From(null);
@@ -230,10 +258,20 @@ public sealed class RepeatedTotalsPnrReadbackTests
     [InlineData(SqlTotalsArticle.TransportCost,SqlWriteExecutionState.ConfirmedApplied,true)]
     [InlineData(SqlTotalsArticle.OtherCost,SqlWriteExecutionState.Unconfirmed,true)]
     [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.Rejected,true)]
-    public async Task MixedPrefixRepeatsOnlyFromLastOwnReceiptForThatCell(SqlTotalsArticle a, SqlWriteExecutionState middle, bool returning)
+    public Task MixedPrefixRepeatsOnlyFromLastOwnReceiptForThatCell(SqlTotalsArticle a, SqlWriteExecutionState middle, bool returning) =>
+        Mixed(a,middle,returning,"sum");
+
+    [Theory]
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.ConfirmedApplied,false)]
+    [InlineData(SqlTotalsArticle.OtherCost,SqlWriteExecutionState.ConfirmedApplied,true)]
+    [InlineData(SqlTotalsArticle.OtherCost,SqlWriteExecutionState.Unconfirmed,true)]
+    public Task MixedPercentModeQueueDoesNotReplayOrHidePeerWrites(SqlTotalsArticle a, SqlWriteExecutionState middle, bool returning) =>
+        Mixed(a,middle,returning,"percent");
+
+    private static async Task Mixed(SqlTotalsArticle a, SqlWriteExecutionState middle, bool returning,string mode)
     {
         const SqlTotalsArticle prefixField = SqlTotalsArticle.ConsumablesCost;
-        var f = OwnTotalsBothClientReadbackTests.Publish(true,"sum",3);
+        var f = OwnTotalsBothClientReadbackTests.Publish(true,mode,3);
         var prefix=f.Write(prefixField,19.255285m); var first=f.Write(a,51.354255m);
         var gate=new OrderedWriteGate(); using var hold=gate.Reserve(); await hold.WaitAsync();
         var hits=0;
@@ -246,10 +284,10 @@ public sealed class RepeatedTotalsPnrReadbackTests
             Guid.NewGuid(),f.Session,73.125485m,mixedPrefix:true,intervening:returning ? [new(prefix.Command,two)] : null);
         var three=Put(cmd);
         Assert.False(one.IsCompleted); Assert.False(two.IsCompleted); Assert.False(three.IsCompleted);
-        Assert.True(cmd.BindsRepeatToSum);
-        Assert.Contains(cmd.Intent.Expectations,x=>x.Target==first.Before.SmrModeTarget && x.Expected.MatchesNative("sum"));
+        Assert.True(cmd.BindsRepeatToMode);
+        Assert.Contains(cmd.Intent.Expectations,x=>x.Target==first.Before.SmrModeTarget && x.Expected.MatchesNative(mode));
         Assert.False(cmd.MatchesRepeatOwner(SqlWriteValue.From(true),first.Before.SmrMode));
-        Assert.False(cmd.MatchesRepeatOwner(first.Before.Locked,SqlWriteValue.From("percent")));
+        Assert.False(cmd.MatchesRepeatOwner(first.Before.Locked,SqlWriteValue.From(mode=="sum" ? "percent" : "sum")));
         var value=cmd.Intent.Changes[0].Desired; var after=f.Before.ToArray();
         after[(int)prefixField]=prefix.Command.Intent.Changes[0].Desired; after[(int)a]=value;
         var key=a switch { SqlTotalsArticle.PnrAmount => "pnr", SqlTotalsArticle.SmrAmount => "smr",
@@ -291,7 +329,7 @@ public sealed class RepeatedTotalsPnrReadbackTests
                 first.Before,a,first.Command,one,Guid.NewGuid(),f.Session,75m,intervening:[new(first.Command,one)]));
         }
         var parent=new EstimateDocument(10,"КП","КП","","",first.Document!.Form,first.Document.VatRate,true,false,"",0,
-            first.Document.Positions,[],[],first.Document) { SmrMode="sum",RoundRows=true,Statistics=new(first.Document.Materials,first.Document.Smr,0m) };
+            first.Document.Positions,[],[],first.Document) { SmrMode=mode,SmrPercent=4.015m,RoundRows=true,Statistics=new(first.Document.Materials,first.Document.Smr,0m) };
         var basis=new SqlServerCostTotals.ParentBasis(parent,first.Published,first.Command.FixtureNonce!,
             steps.Select(x=>((ISqlWriteAdapter)x.Command,x.Result.Receipt!)).ToArray());
         var events=steps.Select((s,i)=>f.Event(s,11+i)).ToArray(); var reads=0;
@@ -338,11 +376,13 @@ public sealed class RepeatedTotalsPnrReadbackTests
         Assert.Null(all.ProvenField(f.Window(events[0],events[2],events[1],events[3])));
     }
 
-    [Fact]
-    public void PercentModeDoesNotAdmitExtendedRepeat()
+    [Theory]
+    [InlineData("systems")]
+    [InlineData("pos")]
+    public void PositionAndSystemModesDoNotAdmitExtendedRepeat(string mode)
     {
         const SqlTotalsArticle article = SqlTotalsArticle.PnrAmount;
-        var f = OwnTotalsBothClientReadbackTests.Publish(false,"percent",1);
+        var f = OwnTotalsBothClientReadbackTests.Publish(false,mode,1);
         var first=f.Write(article,45m);
         var pending=new TaskCompletionSource<ContractCellSaveQueue.Receipt>();
         var second=SqlTotalsArticleCommand.FollowingArticle(first.Command.FixtureNonce!,first.Before,article,first.Command,pending.Task,

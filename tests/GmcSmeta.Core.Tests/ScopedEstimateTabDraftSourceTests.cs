@@ -12,6 +12,23 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void SharedPurchaseAcquiresOwnerBeforeSwitchAndRetiresWithoutAnotherWriteOrRecalculation()
+    {
+        var nav = Read("EstimateView.xaml.cs").Split("private void ApplyEstimateMode(string mode)")[1];
+        Assert.Contains("ShareCostPurchaseWithEstimate(accepted)", nav.Split("CancelInactiveCostReads(mode);")[0]);
+        var share = Read("EstimateView.PricePreview.cs").Split("private void ShareCostPurchaseWithEstimate(")[1]
+            .Split("private Action? _clearPreparedGroupPricePreview")[0];
+        foreach (var guard in new[] { "CostPricePaintCurrent(", "LiteralRootPrice(item.Command)", "basis.Value.Equals(change.Expected)",
+            "CurrentMaterialMoneyPair(", "ReferenceEquals(draft.RootWriter, item.Command)", "ReferenceEquals(token, s.DisplayedPurchase)",
+            "PendingOrConfirmedPrice(item)", "SameFloor(sourceCursor)", "target.SharePurchase(token, Current)" })
+            Assert.Contains(guard, share);
+        foreach (var prohibited in new[] { "Enqueue", "BeginNumericPreview", "LoadMaterialsAsync", "SetDocument(", "ComposeSummaryPriceInputs" })
+            Assert.DoesNotContain(prohibited, share);
+        Assert.Contains("_acceptedCellTab?.RetireSharedPurchase();",
+            Read("EstimateView.ScopedCells.cs").Split("private void InvalidateScopedBurstMoney(")[1].Split("InvalidateMaterialsComponentBurstMoney(burst);")[0]);
+    }
+
+    [Fact]
     public void FailedActsEntryRestoresOnlyTheSameWorkspaceAndLeavesActsRetryable()
     {
         var entry = Read("EstimateView.xaml.cs").Split("private void SetContractWorkspace(string page)")[1]

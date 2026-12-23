@@ -1225,3 +1225,29 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
 - [ ] **№952 · Итоги → Сводная, первый переход (прежний №20.7).** OpeningSummaryBatch собирает display roots/комплектующие, OpeningClientInputs/Totals.CalculateOneFromRows и metadata; совместный snapshot сохранён в OwnedTotals.Opening. BorrowSummary использует только незаблокированный документ, полный тот же owner/nonce/epoch/журнал/version/kinds/provenance, без потери истории. При переходе Сводная не читает корни/комплектующие повторно при точном свежем SQL checkpoint, штатные numeric/financial/transfer witnesses проверяются. При смене owner/history/документа или sparse readback полный fallback; первый viewport ранее допусков для больших пассивных таблиц; не универсально. Проверить WPF/SQL на двух клиентах.
 
 Общие проверки №947–952: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 376/383 PASS, 0 пропусков. Один source-assertion ScopedSummaryFirstPaintSourceTests уточнён по новой ветке borrow и проходит, пересобран только тестовый проект. Семь прежних source-сбоев воспроизведены на src b5a009e: SharedCostTabReadLifecycleSourceTests.TotalsOnlyAdvancesPublishedHistoryBasisAfterBindingRealRows, FirstScopedTotalsRequiresPublishedAuthoritativeSummaryAndKeepsExistingPublicationFence (baseline падает раньше на обновлённом assertion out document; прежний downstream read/publish-текст отсутствует в обеих версиях), ScopedTotalsDoesNotReadOrPublishForRetiredDocumentOwner; EstimateMutationGateCompletionSourceTests.CostTabsOnlyWriteTheirOwnCurrentPublishedRows, StageCellBurstUsesProjectedPredecessorsAndStopsOnFirstFailure, QueuedMovePickersPinPreviewUntilMenuOrDialogFinishes, FailedCellInputSurvivesReadbackAndCacheReplacementWithoutReplay. CODE DONE только для описанных сценариев, живая WPF/SQL и фактическая задержка NOT RUN.
+
+<a id="s01-accept-953"></a>
+
+- [ ] **№953 · №20.1, совпадение строки с round_rows.** В штатном S-01 полном открытии Сводной и защищённом financial capture для ordinary nonwork КП с точным тегом round_rows=true применяется Money.Amount как КП/Материалы; тот же RoundClientRows передаётся в preview/точечный финансовый readback. Проверить ±1,005, 1,015, 3×0,335, неполные/чужие формы, «Монтаж»/комплектующие. Старый маршрут/Excel и закуп/СМР/договорные НДС/скидки/подписанные КС не менялись. False/неизвестный тег и Python float parity отдельно.
+
+<a id="s01-accept-954"></a>
+
+- [ ] **№954 · №20.2, один запрос numeric phase Сводной.** Для полного opening snapshot и >256 подходящих IDs общий native RAW qty/price/purchase/work_cost/work_sell взят из исходного ридера. SqlPositionFeedProjection.TryReadOpeningNumbers использует один owner-scoped SQL за identity/формулами с прежним предикатом/без повторной передачи пяти FLOAT. Число пакетов по коду 255/256:1→1; 257:2→1; 10 000:40→1. Дальнейший financial graph остаётся, это не полный счётчик SQL открытия и не живой замер. Проверить exact double, NULL, signed zero, неожиданный/дублированный ID, cap, partial/history/owner, retained/source fallback, budget и отсутствие повышения admission.
+
+<a id="s01-accept-955"></a>
+
+- [ ] **№955 · №20.3, закуп из расходных вкладок в тёплый КП.** При одной обычной literal ручной закупочной цене Материалы/Сводная передают тот же pending display token при переходе в КП, native before/after/owner проверены. Продажа и суммы КП, редактор и Undo не меняются. Проверить замену/отказ/unknown исходного токена и смену подписи/owner, не повторять write. Продажа/qty, группы, холодный экран и переход между расходными вкладками отдельно.
+
+<a id="s01-accept-956"></a>
+
+- [ ] **№956 · №20.4, один SELECT цены/количества КП.** SqlPlainPositionRead.ReadProjection + SqlPositionFeedProjection.Read для одиночной собственной ordinary literal price/qty получают native exact FLOAT/formulas и пассивную полную строку одним запросом. Переиспользован EstimateReader.ReadPositionCurrent/TryBuildSparse; смена owner, tx, ID или неизвестный результат исключают fast path. Contract totals и fresh financial basis остаются обязательными. Проверить два клиента, late ACK, own Undo, null/бит FLOAT, потерю журнала и полный fallback.
+
+<a id="s01-accept-957"></a>
+
+- [ ] **№957 · №17, прямые статьи Итогов в percent-mode.** В ordinary неподписанном КП с СМР в процентах можно повторять и чередовать семь прямых рублёвых статей (клиент ПНР/транспорт и пять внутренних); точечное подтверждение при доказанном исходном % и неизменной базе. Общий FollowingArticle/OwnExpense, отдельный Undo. Проверить A→B→A и четыре ввода, точные native %, режим, базы, peer без смены видимой копейки, отказ/unknown. Сам процент в подвале КП отдельно.
+
+<a id="s01-accept-958"></a>
+
+- [ ] **№958 · №07, очистка плановой цены в отфильтрованном разделе ДС.** Общий CreateSummaryPlanClear выполняет только отображённые target IDs; полный native witness содержит скрытый состав и отсутствие факта/закупа вне доказанного scope, включая base contract и guard подписей. Собственный Undo только изменённых ячеек; неполный unfiltered раздел по-прежнему запрещён. Проверить видимые/скрытые строки, появление факта/чужую правку и unknown COMMIT. Комплектующие, связанные формы/этапы и группы сверх бюджета остаются.
+
+Общие проверки №953–958: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 251/251 PASS, 0 пропусков. CODE DONE только для описанных сценариев; живая WPF/SQL и фактическая задержка NOT RUN.

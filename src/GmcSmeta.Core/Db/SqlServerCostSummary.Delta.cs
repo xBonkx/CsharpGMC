@@ -158,7 +158,7 @@ public static partial class SqlServerCostSummary
 
     internal static IReadOnlyList<CostSummaryRow> ReadFinancialRootRows(SqlConnection conn, SqlTransaction tx,
         SqlNoteFeedView view, IEnumerable<long> positionIds, CancellationToken token,
-        Dictionary<long, Totals.ClientRow>? clientRows = null)
+        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var ids = ValidateCostRowSelection(view.ContractId, positionIds);
@@ -166,7 +166,7 @@ public static partial class SqlServerCostSummary
             throw new SqlWriteDependencyException("Financial root membership changed.");
         if (clientRows is not null && (!view.FinancialClientAmounts || view.FinancialProcurementsByRow is null || clientRows.Count != 0))
             throw new ArgumentException("Fresh client evidence requires exact client projection.", nameof(clientRows));
-        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows) ??
+        return ReadSelectedCostRowsCore(conn, tx, view.ContractId, ids, token, view.FinancialProcurementsByRow, clientRows, roundClientRows) ??
             throw new SqlWriteDependencyException("Financial row or procurement identity changed.");
     }
 
@@ -176,7 +176,7 @@ public static partial class SqlServerCostSummary
     private static IReadOnlyList<CostSummaryRow>? ReadSelectedCostRowsCore(SqlConnection conn, SqlTransaction? tx,
         long contractId, long[] ids, CancellationToken token,
         IReadOnlyDictionary<long, long>? procurementsByRow = null,
-        Dictionary<long, Totals.ClientRow>? clientRows = null)
+        Dictionary<long, Totals.ClientRow>? clientRows = null, bool roundClientRows = false)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
@@ -248,6 +248,6 @@ public static partial class SqlServerCostSummary
         }
         if (reader.NextResult()) return null;
         token.ThrowIfCancellationRequested();
-        return Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id], componentCosts.For(id))).ToArray());
+        return Array.AsReadOnly(ids.Select(id => FinalizeRow(rows[id], componentCosts.For(id), roundClientRows)).ToArray());
     }
 }

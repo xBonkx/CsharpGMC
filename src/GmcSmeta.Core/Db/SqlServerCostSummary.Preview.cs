@@ -37,7 +37,7 @@ public static partial class SqlServerCostSummary
             var price = SqlServerCostOperations.PriceFromMarkup(cost.Value, percent);
             if (price < 0m || price > NumberText.MaxNumber)
                 throw new ArgumentOutOfRangeException(nameof(percent), "Цена СМР вне допустимого диапазона.");
-            return FinalizeRow(row with { MCost = row.ComponentCost, UWsell = price });
+            return FinalizeRow(row with { MCost = row.ComponentCost, UWsell = price }, roundClientRows: data.RoundClientRows);
         });
     }
 
@@ -79,7 +79,7 @@ public static partial class SqlServerCostSummary
                 "w_usell" => raw with { UWsell = number },
                 _ => throw new InvalidOperationException("Неизвестное поле сводной.")
             };
-            return FinalizeRow(raw);
+            return FinalizeRow(raw, roundClientRows: data.RoundClientRows);
         });
     }
 
@@ -117,7 +117,7 @@ public static partial class SqlServerCostSummary
                         default: return; // This displayed snapshot does not match the command's before-image.
                     }
                 }
-                found[row.Id] = FinalizeRow(row);
+                found[row.Id] = FinalizeRow(row, roundClientRows: data.RoundClientRows);
             }
             catch (OverflowException) { } // An unrepresentable preview must never veto or replay a write.
         }

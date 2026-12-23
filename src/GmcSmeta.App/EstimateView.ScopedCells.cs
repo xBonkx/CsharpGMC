@@ -206,7 +206,7 @@ public partial class EstimateView
 
     private ScopedCells? ReadCellOriginals(SqlConnection conn, SqlTransaction tx, string nonce,
         CellReadback basis, Guid epoch, CancellationToken token, out HashSet<long> ids, out Guid? materialNoteReadback,
-        GroupPriceProjection? sale = null, Action<SqlPurchasePriceOriginal>? captureSingleNative = null)
+        GroupPriceProjection? sale = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null)
     {
         ids = [];
         materialNoteReadback = null;
@@ -507,11 +507,14 @@ public partial class EstimateView
         {
             if (item.Id != id) continue;
             if (index >= commands.Count || !ReferenceEquals(item.Command, commands[index++])) return false;
-            if (item.Completion.IsCompleted && (!item.Completion.IsCompletedSuccessfully ||
-                item.Completion.Result is not { Saved: true } ack || ack.RequiresScopedReconciliation(_scopedSession, item.Command.Intent))) return false;
+            if (!PendingOrConfirmedPrice(item)) return false;
         }
         return index == commands.Count;
     }
+
+    private bool PendingOrConfirmedPrice(ScopedCellInput item) => !item.Completion.IsCompleted ||
+        item.Completion.IsCompletedSuccessfully && item.Completion.Result is { Saved: true } ack &&
+        !ack.RequiresScopedReconciliation(_scopedSession, item.Command.Intent);
 
     private static bool CostRowPriceIntentReady(ScopedCellBurst burst, long id, SqlWritePreparedCommand next, Func<bool> canPaint)
     {
@@ -651,6 +654,7 @@ public partial class EstimateView
 
     private void InvalidateScopedBurstMoney(ScopedCellBurst burst)
     {
+        _acceptedCellTab?.RetireSharedPurchase();
         InvalidateMaterialsComponentBurstMoney(burst);
         if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedGroupPricePreview?.Invoke();
         if ((burst.CostTabOwner is null || burst.HasCrossTabSale) && ReferenceEquals(burst.Document, _estimate) && !_detached &&
@@ -890,7 +894,7 @@ public partial class EstimateView
         IEnumerable<long>? costTextIds = null, IEnumerable<long>? componentNumericIds = null,
         IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null,
         bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null,
-        IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal>? captureSingleNative = null)
+        IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -947,7 +951,8 @@ public partial class EstimateView
                 var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
                     batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
                     includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote,
-                    manualAreaIds: manualAreaIds);
+                    manualAreaIds: manualAreaIds, literalDisplay: captureSingleNative is not null && ids.Length == 1 &&
+                        manualAreaIds is null && fields is (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice));
                 var requiredNumbers = batch.Count * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
                 var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? batch.Count : 0;
                 if (projection.Notes.Count != requiredNotes ||
@@ -963,7 +968,8 @@ public partial class EstimateView
                          projection.Notes.Any(n => n.ProtocolEpoch != epoch) ||
                          projection.AdditionalText.Any(n => n.ProtocolEpoch != epoch))))
                     throw new SqlWriteDependencyException("Недоступны точные исходные значения S-01.");
-                if (captureSingleNative is not null && projection.Numbers is [var scalar]) captureSingleNative(scalar);
+                if (projection.LiteralDisplay is { } display && projection.Numbers is [var scalar])
+                    captureSingleNative!(scalar,display);
                 foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
                 foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
                 foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))

@@ -60,6 +60,8 @@ public sealed record CostSummaryData(
     // Already read from systems.parent_id; metadata only, no additional SQL or writes.
     public IReadOnlyDictionary<long, long> SystemParents { get; init; } = new Dictionary<long, long>();
     public ContractTotals? DocumentTotals { get; init; }
+    // Proven by the full reader for this KP, inherited by its detached previews.
+    internal bool RoundClientRows { get; init; }
     public CostSummaryAmounts Amounts => CostSummaryAmounts.Calculate(this);
     public decimal TotalCost => Amounts.TotalCost;
     public decimal TotalSell => Amounts.DocumentSell;
@@ -101,7 +103,10 @@ public static partial class SqlServerCostSummary
         return source.Select(row => FinalizeRow(row)).ToList();
     }
 
-    private static CostSummaryRow FinalizeRow(CostSummaryRow row, decimal? componentSubtotal = null)
+    internal static bool ClientRowHalfUp(int contractId, ContractTotals? terms, TagRules rules) =>
+        contractId > 0 && terms is { Kind: "kp" } && terms.Id == contractId && rules.Has(terms.Form, "round_rows");
+
+    private static CostSummaryRow FinalizeRow(CostSummaryRow row, decimal? componentSubtotal = null, bool roundClientRows = false)
     {
         const MidpointRounding midpoint = MidpointRounding.ToEven;
         return row with
@@ -110,7 +115,7 @@ public static partial class SqlServerCostSummary
             MCost = decimal.Round((componentSubtotal ?? row.MCost) + (row.UCost is { } cu ? row.Qty * cu : 0m), 2, midpoint),
             ComponentCost = componentSubtotal ?? row.ComponentCost,
             Kids = componentSubtotal.HasValue || row.Kids,
-            MSell = Money.Amount(row.Qty, row.UPrice, midpoint),
+            MSell = roundClientRows && !row.Work ? Money.Amount(row.Qty, row.UPrice) : Money.Amount(row.Qty, row.UPrice, midpoint),
             WCost = row.UWcost is { } wc ? Money.Amount(row.Qty, wc, midpoint) : 0m,
             WSell = row.UWsell is { } ws ? Money.Amount(row.Qty, ws, midpoint) : 0m,
             NoCost = row.UCost is null && row.Qty * row.UPrice != 0m,

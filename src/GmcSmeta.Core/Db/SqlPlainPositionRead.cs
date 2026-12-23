@@ -10,10 +10,12 @@ internal static class SqlPlainPositionRead
 {
     // No meta HOLDLOCK/range lock: v2 state/membership scopes protect absence/eligibility.
     // Unconverted business writers are rejected by the admitted database's DML guards.
+    private const string KeyedPositions = "FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal{{maskColumn}}) " +
+        "JOIN dbo.positions p ON p.id=requested.position_id";
     private const string CandidateSql = """
         SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,{{value}},c.name,sy.name,c.form,requested.ordinal{{extra}}
-        FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal{{maskColumn}})
-        JOIN dbo.positions p ON p.id=requested.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+        """ + " " + KeyedPositions + " " + """
+        JOIN dbo.systems sy ON sy.id=p.system_id
         JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
         CROSS JOIN dbo.gmc_write_protocol pm
         WHERE c.id=requested.contract_id AND pm.id=1 AND pm.protocol_version=2
@@ -941,18 +943,37 @@ internal static class SqlPlainPositionRead
             WHERE c.id=requested.contract_id
             """, StringComparison.Ordinal);
 
+    // Summary already read the five FLOAT columns in the opening Snapshot. Only
+    // fetch identity, formulas and proof. Every eligible row is an in-KP root
+    // with no procurement and no children; the caller checks each returned ID.
+    internal static readonly string SummaryRootProofSql = WithSchema32Eligibility(CandidateSql)
+        .Replace(KeyedPositions, "FROM dbo.positions p", StringComparison.Ordinal)
+        .Replace("requested.contract_id", "@contract", StringComparison.Ordinal)
+        .Replace("requested.ordinal", "p.id", StringComparison.Ordinal)
+        .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
+        .Replace("{{extra}}", ",p.formulas", StringComparison.Ordinal)
+        .Replace("{{lockPredicate}}", "AND ((@mask & 93)=0 OR c.locked=0) AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+
     // The projected rows are selected once, even when several fields of the same row
     // have changed. The raw JSON column is fetched at most once per requested row.
     // Reader-local mask bit, not a notification/admission field.
+    // Existing native projection ordinals 0..18 stay stable. These additional
+    // columns are used solely to build the complete passive literal readback.
+    internal const string LiteralDisplayExtra = ",p.purchase_price,p.qty,p.price,p.work_price,p.formulas,requested.mask," +
+        "NULL,NULL,p.id,p.parent_id,p.num,p.out_of_kp,p.[order],p.area_manual,p.basis,p.extra_json,p.cost_color";
+
     internal const int ManualAreaProjectionMask = 1 << 30;
 
     internal static IReadOnlyList<T> ReadProjection<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
         bool includeEstimateFields = false, bool includeCostNote = false, IReadOnlySet<long>? manualAreaIds = null,
-        bool allowOwnedSummaryIneligible = false)
+        bool allowOwnedSummaryIneligible = false, bool literalDisplay = false)
     {
         token.ThrowIfCancellationRequested();
+        if (literalDisplay && (!schema32Fixture || includeEstimateFields || includeCostNote || manualAreaIds is not null ||
+            allowOwnedSummaryIneligible || targets is not [{ Fields:SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice }]))
+            throw new ArgumentException("Only a single owned estimate price or quantity carries its display row.");
         if (includeCostNote && !schema32Fixture)
             throw new ArgumentException("Cost note requires an owned schema32 projection.");
         if (includeEstimateFields && (!schema32Fixture ||
@@ -977,8 +998,8 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Projection read requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
-        var template = CandidateSql.Replace("{{value}}", "CASE WHEN (requested.mask & 1)<>0 THEN p.note END")
-            .Replace("{{extra}}", """
+        var template = CandidateSql.Replace("{{value}}", literalDisplay ? "p.note" : "CASE WHEN (requested.mask & 1)<>0 THEN p.note END")
+            .Replace("{{extra}}", literalDisplay ? LiteralDisplayExtra : """
                 ,CASE WHEN (requested.mask & 2)<>0 THEN p.purchase_price END
                 ,CASE WHEN (requested.mask & 4)<>0 THEN p.qty END
                 ,CASE WHEN (requested.mask & 8)<>0 THEN p.price END

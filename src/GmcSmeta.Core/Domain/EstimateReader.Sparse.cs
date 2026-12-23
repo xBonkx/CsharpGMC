@@ -70,10 +70,50 @@ public static partial class EstimateReader
             while (await r.ReadAsync(token).ConfigureAwait(false))
                 fresh[SqlInteger.ReadInt32(r, 0)] = ReadPositionCurrent(r);
         }
-        var (totals, rules) = Totals.ReadOneWithRules(conn, contractId, token,
-            schema32Snapshot, rehearsalSchema: schema32Snapshot is null ? null : 32);
-        if (totals is null) return null;
-        return TryBuildSparse(current, fresh, totals, rules, ids.Count, token);
+        return WithSparseSqlTotals(conn,contractId,token,schema32Snapshot,
+            (totals,rules) => TryBuildSparse(current,fresh,totals,rules,ids.Count,token));
+    }
+
+    private static EstimateDocument? WithSparseSqlTotals(SqlConnection conn, int contractId, CancellationToken token,
+        SqlTransaction? snapshot, Func<ContractTotals,TagRules,EstimateDocument?> apply)
+    {
+        var (totals,rules) = Totals.ReadOneWithRules(conn,contractId,token,snapshot,rehearsalSchema:snapshot is null ? null : 32);
+        return totals is null ? null : apply(totals,rules);
+    }
+
+    // Display data only. The command keeps its original mask and native readback;
+    // neither this row nor its extra columns can grant another writable field.
+    internal sealed class LiteralDisplayRow
+    {
+        // SqlPlainPositionRead.LiteralDisplayExtra; name/unit, prices, note and formula map
+        // are the same columns that carried the native write witness, not a second SELECT.
+        private static readonly PositionColumns Columns = new(19,1,20,21,3,4,12,13,11,22,6,23,14,24,25,26,15,27);
+        private readonly PositionRow row;
+        private readonly long contract;
+        private readonly SqlTransaction? capture;
+        internal LiteralDisplayRow(DbDataReader r, long contractId, long position, SqlTransaction? snapshot = null)
+        {
+            contract = contractId; capture = snapshot;
+            if (r.FieldCount != 28 || SqlInteger.ReadInt64(r,19) != position || !r.IsDBNull(20) ||
+                (SqlPositionFeedFields)r.GetInt32(16) is not (SqlPositionFeedFields.SalePrice or SqlPositionFeedFields.Quantity))
+                throw new InvalidDataException("Unexpected literal estimate row or owner.");
+            row = ReadPositionCurrent(r,Columns,-1);
+        }
+
+        private bool Matches(EstimateDocument current,IReadOnlyCollection<long> ids) =>
+            current.ContractId == contract && ids.Count == 1 && ids.Contains(row.Id);
+
+        internal EstimateDocument? Complete(SqlConnection conn,SqlTransaction tx,EstimateDocument current,
+            IReadOnlyCollection<long> ids,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            return ReferenceEquals(tx,capture) && Matches(current,ids) ? WithSparseSqlTotals(conn,current.ContractId,token,tx,
+                (totals,rules) => WithTotals(current,ids,totals,rules,token)) : null;
+        }
+
+        internal EstimateDocument? WithTotals(EstimateDocument current,IReadOnlyCollection<long> ids, ContractTotals totals,
+            TagRules rules,CancellationToken token = default) =>
+            Matches(current,ids) ? TryBuildSparse(current,new() { [row.Id] = row },totals,rules,1,token) : null;
     }
 
     private static List<long>? NormalizeSparseIds(int contractId,

@@ -78,10 +78,45 @@ public static partial class SqlServerCostSummary
         SummaryComponentPrefix + "p.id" + SummaryComponentTail + SummaryComponentsOrderSql + ";" +
         SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.TotalsMetadataReadSql : SummaryTransportSql) + ";" + Totals.OwnedContractTermsSql;
 
-    // Negative evidence only, from this opening's native SQL reader. It can remove an
-    // impossible plain probe, never mint a cell original or authorize a write.
+    // Display and original share native FLOAT values, not the rounded/conflated display.
+    // No eligibility is implied: a separate query must confirm every original in the same Snapshot.
+    internal readonly record struct NativeRoot(double? Qty, double? Sale, double? Plan, double? WorkCost, double? WorkSell)
+    {
+        internal double? Value(SqlPositionNumericField field) => field switch
+        {
+            SqlPositionNumericField.Quantity => Qty, SqlPositionNumericField.SalePrice => Sale,
+            SqlPositionNumericField.PurchasePrice => Plan, SqlPositionNumericField.WorkCost => WorkCost,
+            SqlPositionNumericField.WorkSell => WorkSell, _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+    }
     internal sealed class PlainProbeExclusions
     {
+        private SqlTransaction? _tx;
+        private int _contract;
+        private Dictionary<long, NativeRoot>? _roots;
+
+        internal void Begin(SqlTransaction tx, int contract)
+        {
+            if (_tx is not null) throw new InvalidOperationException("Summary raw source cannot be rebound.");
+            _tx = tx; _contract = contract;
+        }
+
+        internal void Capture(long id, object? qty, object? sale, object? plan, object? workCost, object? workSell)
+        {
+            if (_tx is null || (_roots?.Count ?? 0) >= EstimateDragPlan.MaxPositions ||
+                qty is not (null or double) || sale is not (null or double) || plan is not (null or double) ||
+                workCost is not (null or double) || workSell is not (null or double)) return;
+            (_roots ??= []).Add(id, new((double?)qty, (double?)sale, (double?)plan, (double?)workCost, (double?)workSell));
+        }
+
+        internal IReadOnlyDictionary<long, NativeRoot>? For(SqlConnection conn, SqlTransaction tx, int contract, long[] ids) =>
+            ReferenceEquals(tx, _tx) && ReferenceEquals(tx.Connection, conn) && tx.IsolationLevel == IsolationLevel.Snapshot &&
+            contract == _contract && _roots is { } rows && Covers(rows, ids) ? rows : null;
+
+        internal static bool Covers(IReadOnlyDictionary<long, NativeRoot> raw, long[] ids) =>
+            ids.Length is > SqlNoteWriteBaseline.MaxRefreshPositions and <= EstimateDragPlan.MaxPositions &&
+            Array.TrueForAll(ids, raw.ContainsKey);
+
         private HashSet<long>? _ids;
         internal void Exclude(long id)
         {
@@ -174,30 +209,33 @@ public static partial class SqlServerCostSummary
             string.Equals(SupplierName, name, StringComparison.Ordinal);
     }
 
-    private static CostSummaryRow MapSummaryPosition(SqlDataReader r)
+    private static CostSummaryRow MapSummaryPosition(SqlDataReader r, PlainProbeExclusions? plainProbe = null)
     {
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
-        decimal? Dec(int i) => r.IsDBNull(i)
-            ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
+        object? Raw(int i) => r.IsDBNull(i) ? null : r.GetValue(i);
+        static decimal? Dec(object? raw) => raw is null ? null : Money.FromDouble(Convert.ToDouble(raw, CultureInfo.InvariantCulture));
         var name = Text(2);
-        var plan = Dec(6);
-        var fact = Dec(11);
-        var rawWorkCost = r.IsDBNull(7) ? null : r.GetValue(7);
+        var id = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
+        var qty = Raw(4); var sale = Raw(5); var rawPlan = Raw(6);
+        var rawWorkCost = Raw(7); var workSell = Raw(8);
+        var plan = Dec(rawPlan); var fact = Dec(Raw(11));
+        if (plainProbe is not null && fact is null && (r.FieldCount <= 16 || r.IsDBNull(16)))
+            plainProbe.Capture(id, qty, sale, rawPlan, rawWorkCost, workSell);
         // Keep both the displayed Money value and the writer's native conversion
         // from one read of the same column.
-        var workCost = rawWorkCost is null ? null : (decimal?)Money.FromDouble(Convert.ToDouble(rawWorkCost, CultureInfo.InvariantCulture));
+        var workCost = Dec(rawWorkCost);
         var markupCost = rawWorkCost is null ? null : (decimal?)Convert.ToDecimal(rawWorkCost, CultureInfo.InvariantCulture);
         return new CostSummaryRow(
-            Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture),
+            id,
             Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture),
             name, Text(3),
-            r.IsDBNull(4) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture)),
+            Dec(qty) ?? 0m,
             Text(12),
             0m, 0m, 0m, 0m,
             false, false, false, false,
             EffectiveUnitCost(fact, plan),
-            r.IsDBNull(5) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture)),
-            workCost, Dec(8),
+            Dec(sale) ?? 0m,
+            workCost, Dec(workSell),
             fact.HasValue,
             plan,
             false,
@@ -250,7 +288,7 @@ public static partial class SqlServerCostSummary
 
     internal static OpeningRows? FinalizePrivateSummaryRows(
         List<CostSummaryRow> rows, CancellationToken token, SummaryComponentCosts? components = null,
-        bool openingBounds = false)
+        bool openingBounds = false, bool roundClientRows = false)
     {
         token.ThrowIfCancellationRequested();
         var bounds = openingBounds ? new Dictionary<long, (int, int)>() : null;
@@ -259,7 +297,7 @@ public static partial class SqlServerCostSummary
         {
             token.ThrowIfCancellationRequested();
             var row = rows[i];
-            rows[i] = FinalizeRow(row, components?.For(row.Id));
+            rows[i] = FinalizeRow(row, components?.For(row.Id), roundClientRows);
             if (bounds is not null && (i + 1 == rows.Count || rows[i + 1].SystemId != row.SystemId))
             {
                 if (!bounds.TryAdd(row.SystemId, (start, i - start + 1))) bounds = null;
@@ -297,6 +335,7 @@ public static partial class SqlServerCostSummary
             throw new InvalidOperationException("Combined Summary opening requires an owned display Snapshot.");
         if (openingSummary || supplierWitnesses is not null || totalsMetadata is not null || includeProcurementIdentity)
             SqlFeedSnapshot.RequireSnapshot(conn, transaction!);
+        plainProbe?.Begin(transaction!, contractId);
         var batch = supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
             financialProcurements is null && !includeProcurementIdentity ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql;
         var client = openingSummary ? new OpeningClientInputs() : null;
@@ -343,7 +382,7 @@ public static partial class SqlServerCostSummary
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
-                var row = MapSummaryPosition(r);
+                var row = MapSummaryPosition(r, plainProbe);
                 // pr.id is the joined SQL PK; unlike a displayed price, its presence
                 // directly contradicts the plain reader's NOT EXISTS procurement.
                 if (!row.Fact && row.NativeProcurementId is > 0) plainProbe?.Exclude(row.Id);
@@ -501,9 +540,7 @@ public static partial class SqlServerCostSummary
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
             documentTotals = client.Finish(contractId, header, rules, rows, token);
         }
-        OpeningRows? openingBounds;
-        using (StartupTrace.Measure("cost_summary_financial_projection"))
-            openingBounds = FinalizePrivateSummaryRows(rows, token, components, openingSummary && documentTotals is not null);
+        bool openingHasBounds = openingSummary && documentTotals is not null;
         token.ThrowIfCancellationRequested();
         if ((!openingSummary || documentTotals is null) && contractId > 0)
         {
@@ -512,12 +549,17 @@ public static partial class SqlServerCostSummary
                 rehearsalSchema: rehearsalSchema, token: token, transaction: transaction, clientCapture: clientCapture).SingleOrDefault();
         }
         token.ThrowIfCancellationRequested();
+        var roundClientRows = transaction is not null && rehearsalSchema == 32 && (openingSummary || clientCapture is not null) &&
+            ClientRowHalfUp(contractId, documentTotals, rules);
+        OpeningRows? openingBounds;
+        using (StartupTrace.Measure("cost_summary_financial_projection"))
+            openingBounds = FinalizePrivateSummaryRows(rows, token, components, openingHasBounds, roundClientRows);
         var data = new CostSummaryData(openingBounds is null ? systems : systems.AsReadOnly(),
             rows, extra, notes, documentTotals?.Smr ?? 0m)
         {
             SystemParents = openingBounds is null ? systemParents :
                 new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(systemParents),
-            Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals
+            Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals, RoundClientRows = roundClientRows
         };
         return openingBounds?.Attach(data) ?? data;
     }

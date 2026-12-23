@@ -86,8 +86,8 @@ public sealed class EstimateMutationGateCompletionSourceTests
     {
         var guard = Source("EstimateView.ScopedCells.cs");
         AssertOrdered(guard, "bool CostPricePaintCurrent(", "ScopedCellBurstCurrent(burst, mode)",
-            "ReferenceEquals(item.Command, commands[index++])", "item.Completion.IsCompleted", "ack.RequiresScopedReconciliation(",
-            "return index == commands.Count;");
+            "ReferenceEquals(item.Command, commands[index++])", "!PendingOrConfirmedPrice(item)", "return index == commands.Count;",
+            "bool PendingOrConfirmedPrice(", "item.Completion.IsCompleted", "ack.RequiresScopedReconciliation(");
         var summary = Source("EstimateView.CostSummary.Aggregates.cs");
         AssertOrdered(summary, "PrepareSummaryBurstPrice(", "ReferenceEquals(draft.Inputs, command.Intent.Changes)",
             "ComposeSummaryPriceInputs(data, id, commands.Select", "ReferenceEquals(baseline, _summaryAggregateBaseline)",

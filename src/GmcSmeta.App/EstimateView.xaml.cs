@@ -717,6 +717,8 @@ public partial class EstimateView : UserControl
     {
         internal bool Navigated { get; set; }
         internal string? PreviousMode { get; init; }
+        internal Action? SharedPurchase;
+        internal void RetireSharedPurchase() => Interlocked.Exchange(ref SharedPurchase, null)?.Invoke();
     }
     private AcceptedCellTab? _acceptedCellTab;
     private bool RetainingAcceptedCellTab { get; set; }
@@ -727,6 +729,7 @@ public partial class EstimateView : UserControl
         { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };
         if (grid is null) return;
         var previous = _acceptedCellTab is { Navigated: true } old && ReferenceEquals(old.Burst,burst) ? old : null;
+        _acceptedCellTab?.RetireSharedPurchase();
         _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource, grid.CurrentCell.Item)
             { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode };
     }
@@ -745,6 +748,7 @@ public partial class EstimateView : UserControl
     {
         var tab = _acceptedCellTab;
         _acceptedCellTab = null;
+        tab?.RetireSharedPurchase();
         if (tab is not { Navigated: true }) return;
         Clear(tab.Mode);
         if (tab.PreviousMode is { } previous) Clear(previous);
@@ -882,6 +886,11 @@ public partial class EstimateView : UserControl
             SummaryPanel is null || TotalsPanel is null)
             return;
         var accepted = mode is ("estimate" or "materials" or "summary" or "totals") ? NavigableCellTab : null;
+        if (mode != _visibleEstimateMode)
+        {
+            _acceptedCellTab?.RetireSharedPurchase();
+            if (mode == "estimate" && accepted is not null) ShareCostPurchaseWithEstimate(accepted);
+        }
         CancelInactiveCostReads(mode);
         _visibleEstimateMode = mode;
         RetainingAcceptedCellTab = accepted is not null;
