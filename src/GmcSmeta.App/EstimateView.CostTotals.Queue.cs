@@ -410,16 +410,19 @@ public partial class EstimateView
         });
     }
 
-    private bool IsVisibleTotalsTransportHistory(SqlWritePreparedCommand command) =>
+    private bool IsVisibleTotalsTransportHistory(SqlWritePreparedCommand command, bool includeFooterPercent = false) =>
         _visibleEstimateMode == "totals" && _doc is { Kind: "kp", IsStage: false } &&
         command.Adapter is SqlTotalsArticleCommand && command.Intent.AtomicGroupId is null &&
         command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract } change }] &&
-        PlainTotalsCell(change.Field) is { } cell && PlainTotalsArticle(cell.Key, cell.Column) is not null;
+        (PlainTotalsCell(change.Field) is { } cell && PlainTotalsArticle(cell.Key, cell.Column) is not null ||
+         includeFooterPercent && change.Field == SqlTotalsArticlePolicy.Column(SqlTotalsArticle.SmrPercent));
 
     // The parent ACK did not publish the Totals grid. Use the native article from the
     // completed bind, not a formatted row, the selection, or the parent's readback.
     private bool TotalsTransportHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
-        IsVisibleTotalsTransportHistory(step.Command) && !_detached && IsLoaded && IsVisible && IsEnabled &&
+        // A percent belongs to the КП footer, never to the ruble SMR grid cell.
+        // Include it only in this publication probe; keep the existing edit and history admission.
+        IsVisibleTotalsTransportHistory(step.Command, includeFooterPercent: true) && !_detached && IsLoaded && IsVisible && IsEnabled &&
         TotalsPanel.IsVisible && !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending &&
         !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
         !string.IsNullOrEmpty(_totalsRevision) && _totalsRevision == _serverRevision &&
@@ -430,10 +433,8 @@ public partial class EstimateView
         step.Command.Adapter is SqlTotalsArticleCommand article && article.MatchesReadbackOwner(original) &&
         step.Result.Receipt?.Changes is [var change] && change.Target.Id == original.ContractId &&
         SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var changedArticle) &&
-        changedArticle is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount or SqlTotalsArticle.SmrAmount or
-            SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
-            SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost &&
-        (changedArticle != SqlTotalsArticle.SmrAmount || original.SmrMode.Value is "sum") &&
+        SqlTotalsArticlePolicy.IsOwnReadbackArticle(changedArticle) &&
+        (SqlTotalsArticlePolicy.RequiredMode(changedArticle) is not { } mode || original.SmrMode.MatchesNative(mode)) &&
         (original.Locked.Value is false || !SqlTotalsArticlePolicy.IsClient(changedArticle)) &&
         change.After.Equals(original.Value(changedArticle));
 
@@ -458,7 +459,7 @@ public partial class EstimateView
             inverse.Adapter is not SqlTotalsArticleCommand article || step.Result.AlreadyRecorded ||
             !SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result) ||
             step.Result.Receipt!.Changes is not [var prior] || inverse.Intent.Changes is not [var next] ||
-            // In percent mode the published grid admits only ruble fields; CanRetainParent verifies its calculated SMR.
+            // The inverse must reverse this exact terminal receipt, including the native percentage.
             prior.Target!=next.Target ||
             !prior.After.Equals(next.Expected) || !prior.Before.Equals(next.Desired) || next.Expected.Equals(next.Desired) ||
             !article.IsIndependentArticle(next.Target.Field) || !article.MatchesReadbackOwner(native) || native.ObjectId!=_doc.ObjectId) return null;

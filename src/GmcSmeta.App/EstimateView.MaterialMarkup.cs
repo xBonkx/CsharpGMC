@@ -107,13 +107,13 @@ public partial class EstimateView
         return prepared;
     }
 
-    private sealed class MixedLiteralNatives(CellReadback basis) : List<SqlPurchasePriceOriginal>(2 * basis.Writes.Length)
+    private sealed class LiteralSeriesNatives(CellReadback basis) : List<SqlPurchasePriceOriginal>(2 * basis.Writes.Length)
     {
         internal CellReadback Basis { get; } = basis;
     }
 
-    private static MixedLiteralNatives? CaptureMixedLiteralNatives(CellReadback? basis) =>
-        basis is { Journal: null } && SqlPurchasePriceKeyCommand.IsMixedIndependentLiteralSeries(basis.Writes)
+    private static LiteralSeriesNatives? CaptureLiteralSeriesNatives(CellReadback? basis) =>
+        basis is { Journal: null } && SqlPurchasePriceKeyCommand.IsIndependentLiteralSeries(basis.Writes)
             ? new(basis) : null;
 
     // The #956 native/display route already checked the complete journal window,
@@ -123,7 +123,7 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
         ScopedFinancialBasis? displayed, SqlWriteFeedCursor? floor, SqlWriteFeedPage? page,
         SqlSectionIdentity? owner, SqlPurchasePriceOriginal? native, CellReadback? sparse, EstimateDocument document,
-        SqlEstimateIdentityOriginal? readIdentity, MixedLiteralNatives? pairNative, Guid session)
+        SqlEstimateIdentityOriginal? readIdentity, LiteralSeriesNatives? pairNative, Guid session)
     {
         if (floor is null || page is null || displayed is null || !ReferenceEquals(displayed.Cursor, floor) ||
             !ReferenceEquals(page.Cursor, cursor) || sparse is not { Journal: null } ||

@@ -186,7 +186,8 @@ public static class SqlServerCostTotals
                 Document is not { Kind: "kp" } client || client.Id != parent.ContractId || client.Form != form ||
                 parent.VatTop != Data.VatTop || parent.VatRate != client.VatRate || client != parent.Totals ||
                 Reviewed() is not { } steps) return false;
-            if (parent.SmrMode == "percent" && (steps.Any(s => s.Article is SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent) ||
+            if (parent.SmrMode == "percent" && (steps.Any(s => s.Article == SqlTotalsArticle.SmrAmount ||
+                s.Article == SqlTotalsArticle.SmrPercent && (!s.Step.Command.IsDirectOwnInverse || parent.Statistics != EstimateReader.Statistics(client))) ||
                 !MatchesPublishedPercent(parent, client))) return false;
             if (steps.Any(s => SqlTotalsArticlePolicy.IsClient(s.Article)) &&
                 (parent.Statistics.Materials != client.Materials || parent.Statistics.Smr != client.Smr)) return false;
@@ -196,7 +197,7 @@ public static class SqlServerCostTotals
             return true;
         }
 
-        // A percent-mode parent is retained only for OTHER scalars. Its displayed input
+        // A percent-mode parent must agree with the unmodified native preimage. Its displayed input
         // is the reader's projection of native SQL FLOAT (NULL displays zero); the
         // terminal row check in Project still compares the original native value exactly.
         private bool MatchesPublishedPercent(EstimateDocument parent, ContractTotals client)
@@ -274,7 +275,7 @@ public static class SqlServerCostTotals
             if (basis is not null && !CanRetainParent(basis.Document, basis.Floor, basis.Nonce, basis.Writes) ||
                 ProvenField(checkpoint) is not { } field) return null;
             var fresh = readNative();
-            if (Project(field, fresh, out var header) is not { } totals) return null;
+            if (Project(field, fresh, out var header, out var percent) is not { } totals) return null;
             var parent = basis?.Document;
             // A direct SMR sum changes the work statistic too, never a position
             // or its stored work price. SourceCheck reads the new totals on demand.
@@ -282,16 +283,20 @@ public static class SqlServerCostTotals
             {
                 Document = header,
                 Parent = parent is null || header is null ? null :
-                    ReferenceEquals(header, Document) ? parent : parent with { Totals = header,
+                    ReferenceEquals(header, Document) ? parent : parent with { Totals = header, SmrPercent = percent ?? parent.SmrPercent,
                         Statistics = parent.Statistics.Smr == header.Smr ? parent.Statistics : parent.Statistics with { Smr = header.Smr } }
             };
         }
 
         internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh) => Project(field, fresh, out _);
 
-        internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh, out ContractTotals? document)
+        internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh, out ContractTotals? document) =>
+            Project(field, fresh, out document, out _);
+
+        private CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh, out ContractTotals? document, out decimal? percent)
         {
             document = Document;
+            percent = null;
             if (Article is not { } selected || SqlTotalsArticlePolicy.Column(selected) != field || Data.Locked ||
                 !Before.SameIdentity(fresh) || !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode) ||
                 Reviewed() is not { } steps || steps.GroupBy(s => s.Article).Select(g => g.Last()).Any(s =>
@@ -346,8 +351,9 @@ public static class SqlServerCostTotals
             if (percentChanged && (Before.SmrMode.Value is not "percent" ||
                 Before.Value(SqlTotalsArticle.SmrPercent).Value is not (null or double) ||
                 basis.Smr != GmcSmeta.Core.Domain.Totals.PercentSmr(basis.Materials, NativeBefore(SqlTotalsArticle.SmrPercent)))) return null;
+            if (percentChanged) percent = Native(SqlTotalsArticle.SmrPercent) ?? 0m;
             var clientBasis = smrChanged ? basis with { Smr = Native(SqlTotalsArticle.SmrAmount) ?? 0m } :
-                percentChanged ? basis with { Smr = GmcSmeta.Core.Domain.Totals.PercentSmr(basis.Materials, Native(SqlTotalsArticle.SmrPercent) ?? 0m) } : basis;
+                percent is decimal rate ? basis with { Smr = GmcSmeta.Core.Domain.Totals.PercentSmr(basis.Materials, rate) } : basis;
             var header = document = GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
                 transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
                 pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);

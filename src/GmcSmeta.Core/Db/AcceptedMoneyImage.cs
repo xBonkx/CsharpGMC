@@ -172,19 +172,31 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         }) : next;
     }
 
+    // One bounded position family for both admission and reduction. A positional
+    // discount can change only the work units when the material prices round back.
+    internal static int? DiscountAnchor(SqlFinancialGraphCommand.DiscountPriceDisplay display)
+    {
+        const int limit=SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers;
+        var mode=display.Command.PriceDiscountSmrMode;
+        if (display.Prices.Count>limit ||
+            (mode=="pos" ? display.WorkPrices.Count is 0 or >limit ||
+                display.Prices.Count!=0 && display.WorkPrices.Keys.Any(id=>!display.Prices.ContainsKey(id)) : display.WorkPrices.Count!=0) ||
+            (mode=="systems" ? display.Sections is not {Count:>0 and <=limit} : display.Sections is not null)) return null;
+        return display.Prices.Count>0 ? display.Prices.Keys.First() : mode=="pos" ? display.WorkPrices.Keys.First() : null;
+    }
+
+    // Display-only; never used to authorize a write to either the price or work-price field.
+    internal bool WorkUnitsOnly { get; private init; }
+
     // Split only the exact prepared discount. Position price/work_price changes use the
     // ordinary reducer; contract/section SMR has already been calculated by its graph.
     internal static AcceptedMoneyImage? FromSmrDiscount(EstimateDocument basis,
         SqlFinancialGraphCommand command, SqlFinancialGraphCommand.DiscountPriceDisplay display, CancellationToken token)
     {
         var mode=command.PriceDiscountSmrMode;
-        const int limit=SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers;
         if (!ReferenceEquals(command,display.Command) || !ReferenceEquals(basis,display.Source) ||
             mode is not ("sum" or "pos" or "systems") || mode!=basis.SmrMode || basis.RoundRows!=true ||
-            display.Prices.Count is 0 or > limit || display.WorkPrices.Count > limit ||
-            (mode=="pos" ? display.WorkPrices.Count==0 || display.WorkPrices.Keys.Any(id=>!display.Prices.ContainsKey(id)) : display.WorkPrices.Count!=0) ||
-            (mode=="systems" ? display.Sections is not { Count:>0 and <=limit } : display.Sections is not null) ||
-            command.Original.Identity.ContractId != basis.ContractId) return null;
+            DiscountAnchor(display) is null || command.Original.Identity.ContractId != basis.ContractId) return null;
         var positions=new List<SqlWriteChange>(display.Prices.Count+display.WorkPrices.Count);
         var header=new SqlWriteTarget(SqlWriteEntity.Contract,basis.ContractId,"smr_amount");
         bool sawHeader=false, sawSystem=false;
@@ -215,7 +227,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         }
         return positions.Count==display.Prices.Count+display.WorkPrices.Count &&
             (mode!="sum" || sawHeader) && (mode!="systems" || sawSystem)
-            && Create(basis,display.Money,[positions],token,display.Sections) is {} image ? image with {DiscountWriter=command} : null;
+            && Create(basis,display.Money,[positions],token,display.Sections) is {} image ? image with {DiscountWriter=command, WorkUnitsOnly=mode=="pos" && display.Prices.Count==0} : null;
     }
 
     internal static AcceptedMoneyImage? Create(EstimateDocument basis, EstimateDocument image,
@@ -314,9 +326,10 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             valid &= missing.Remove(p.Id) && p.SystemId == old.SystemId && p.ParentId == old.ParentPositionId &&
                 p.Name == old.Name && p.Unit == old.Unit && !p.IsAreaSummary && !p.Work &&
                 p.Qty == old.Qty && p.Price == old.Price && p.Plan == old.PurchasePrice;
-            return p with { Qty = next.Qty, Price = next.Price, Plan = next.PurchasePrice };
+            return WorkUnitsOnly ? p : p with { Qty = next.Qty, Price = next.Price, Plan = next.PurchasePrice };
         });
-        return valid && missing.Count == 0 ? source with { Positions = rows } : null;
+        if (!valid || missing.Count!=0) return null;
+        return WorkUnitsOnly ? source : source with { Positions = rows };
     }
 
     internal CostSummaryData? Summary(CostSummaryData source, CancellationToken token, CostMaterialsData? materials = null)
@@ -333,6 +346,21 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
                 values[(int)SqlTotalsArticle.ConsumablesCost], values[(int)SqlTotalsArticle.OtherCost], values[(int)SqlTotalsArticle.ReserveCost]);
             return source with { Extra = extras, Notes = notes, DocumentTotals = Document.Totals,
                 SmrContract = Document.Totals.Smr, Origin = null };
+        }
+        if (WorkUnitsOnly)
+        {
+            // Summary.UWsell is procurement retail, NOT the estimate work unit. Check
+            // membership of the touched ordinary leaves, then keep every retail row.
+            var unseen=Positions.Keys.ToHashSet();
+            foreach (var row in source.Rows)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!Positions.TryGetValue(row.Id,out var pos)) continue;
+                if (!unseen.Remove(row.Id) || row.Work || row.Kids || row.SystemId!=pos.Before.SystemId ||
+                    row.Name!=pos.Before.Name || row.Unit!=pos.Before.Unit || row.Qty!=pos.Before.Qty ||
+                    row.UPrice!=pos.Before.Price) return null;
+            }
+            return unseen.Count==0 ? ApplyTotals(source) : null;
         }
         var children = Positions.Values.Where(p => p.Before.IsSub).Select(p => (long)p.Before.ParentPositionId!.Value).ToHashSet();
         var edits = Changes.Where(c => c.Target.Field != "work_price" && !Positions[c.Target.Id].Before.IsSub).ToArray();
@@ -377,6 +405,9 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
                 SqlServerCostSummary.OverlaySummaryMoney(source, [affected], CostMissingPrice.None, out _, token) is not { } withChildren) return null;
             source = withChildren;
         }
-        return source with { DocumentTotals = Document.Totals, SmrContract = Document.Totals.Smr, Origin = null };
+        return ApplyTotals(source);
+
+        CostSummaryData ApplyTotals(CostSummaryData data) =>
+            data with { DocumentTotals = Document.Totals, SmrContract = Document.Totals.Smr, Origin = null };
     }
 }

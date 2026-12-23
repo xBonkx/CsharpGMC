@@ -289,7 +289,6 @@ internal static partial class SqlLinkedFinancialGraph
             graph.Cells.TryGetValue(new(entity, id, field), out var old) && old.MatchesNative(value);
         var changes = new SqlWriteChange[edits.Length];
         var roots = edits.Length > 1 ? new HashSet<long>() : null;
-        bool mixed = false;
         for (var i = 0; i < edits.Length; i++)
         {
             var (native, own) = edits[i];
@@ -310,9 +309,8 @@ internal static partial class SqlLinkedFinancialGraph
                 !Row("out_of_kp", false) || !Row("name", native.Identity.Name.Value) || !Row("unit", native.Identity.Unit.Value) ||
                 !Is(SqlWriteEntity.System, native.Identity.SystemId, "contract_id", graph.OwnerId)) return null;
             changes[i] = new(amount.Target, amount.Before, amount.After);
-            mixed |= native.Field != edits[0].Native.Field;
         }
-        if (roots is not null && !mixed || !Is(SqlWriteEntity.Object, owner.ObjectId, "archived", false) ||
+        if (!Is(SqlWriteEntity.Object, owner.ObjectId, "archived", false) ||
             graph.Cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
                 k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId) || !termsCurrent()) return null;
 

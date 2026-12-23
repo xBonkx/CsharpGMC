@@ -186,7 +186,7 @@ public partial class EstimateView
             EstimateDocument? document = null;
             ScopedCells? sparseCells = null;
             SqlPurchasePriceOriginal? literalNative = null;
-            MixedLiteralNatives? pairNative = null;
+            LiteralSeriesNatives? pairNative = null;
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
             ParentTotalsRead? expenseReadback = null;
@@ -235,7 +235,7 @@ public partial class EstimateView
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
             {
-                pairNative = pending is null ? CaptureMixedLiteralNatives(sparse) : null;
+                pairNative = pending is null ? CaptureLiteralSeriesNatives(sparse) : null;
                 EstimateReader.LiteralDisplayRow? display = null;
                 sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Projection,
                     sparse.Structure is { } held && ReferenceEquals(held.Cursor, requiredDisplayed) ? (native,line) => { literalNative = native; display = line; } : null, pairNative);

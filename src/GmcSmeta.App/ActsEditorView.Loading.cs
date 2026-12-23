@@ -216,10 +216,16 @@ public partial class ActsEditorView
             expectedContractId:rehearsalSchema==32 ? contractId : null);
         if(details.ContractId!=contractId) throw new InvalidOperationException("Акт относится к другому договору.");
         var sheet=SqlServerActs.ActSheet(conn,id,contractId,token,rules,totals?.Form,transaction,positionTotals);
-        var shared=sheet.Positions.Any(p=>p.OutOfKp)
+        var shared=HasExtraInNumberedSheet(sheet)
             ? ReadSharedExtras(conn,id,token,transaction) : new HashSet<long>();
         return (sheet,details,shared);
     }
+
+    // Only the freshly numbered ActSheet: RefNumbers has one key for each distinct
+    // ordinary position ID, none for extras. Equal counts prove all rows ordinary.
+    // A smaller map may also mean duplicate IDs: retain the exact row predicate.
+    internal static bool HasExtraInNumberedSheet(SqlServerActs.ActSheetData sheet) =>
+        sheet.RefNumbers.Count != sheet.Positions.Count && sheet.Positions.Any(row => row.OutOfKp);
 
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
         long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,

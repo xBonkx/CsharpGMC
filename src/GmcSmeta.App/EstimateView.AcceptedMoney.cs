@@ -113,10 +113,7 @@ public partial class EstimateView
             !ReferenceEquals(graph,projection.Command) || !ReferenceEquals(doc,projection.Source) ||
             !ReferenceEquals(writer.Intent,graph.Intent) || !NativeOwner(graph) ||
             !ReferenceEquals(projection.Money,_paintedDiscountMoney) ||
-            (doc.SmrMode=="pos" ? projection.WorkPrices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
-                projection.WorkPrices.Keys.Any(id=>!projection.Prices.ContainsKey(id)) : projection.WorkPrices.Count!=0) ||
-            (doc.SmrMode=="systems" && projection.Sections is not { Count:>0 and <= SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers }) ||
-            projection.Prices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
+            AcceptedMoneyImage.DiscountAnchor(projection) is not int anchor ||
             projection.Money.ContractId != doc.ContractId) return;
         var mat=_materialsData; var matGrid=MaterialsGrid?.ItemsSource; var matBasis=_scopedMaterialsCursor; var matSeen=_materialsFeedObserved;
         var matRows=_materialsBuilt;
@@ -158,7 +155,7 @@ public partial class EstimateView
         var cold=checkedInverseBasis is null && doc.SmrMode=="sum" && admittedKinds?.Contains(writer.Intent.Kind)==true;
         var coldMat=cold && ColdMat() && MaterialsGrid?.ItemsSource is null;
         var coldSum=cold && ColdSum() && SummaryGrid?.ItemsSource is null;
-        if (!warmMat && !warmSum && !coldMat && !coldSum || StartStandaloneMoney(doc,owner,nonce,projection.Prices.Keys.First(),writer,completion,recovery,settled,Owns) is not {} tab) return;
+        if (!warmMat && !warmSum && !coldMat && !coldSum || StartStandaloneMoney(doc,owner,nonce,anchor,writer,completion,recovery,settled,Owns) is not {} tab) return;
         tab.BeginOwnMove=(from,to) => visits.Begin(from,to,()=>Owner() && ReferenceEquals(tab,_acceptedCellTab) &&
             tab.Burst.Connection==_sqlConnectionString && !_serverConflict && _scopedUnresolved is null);
         _=Prepare();
@@ -406,6 +403,12 @@ public partial class EstimateView
                     painted = Owns();
                     return;
                 }
+                if (delta.WorkUnitsOnly)
+                {
+                    // Nothing in Materials changes; validation ran against this exact warm snapshot.
+                    painted=ReferenceEquals(tab.DiscountMaterials,materials) && Owns();
+                    return;
+                }
                 var checkedMaterials=tab.DiscountMaterials;
                 MaterialMoneyBatch? discountBatch=null;
                 var patch = await Task.Run(() =>
@@ -548,11 +551,22 @@ public partial class EstimateView
                     ReferenceEquals(baselineView.AmountSnapshot, prior) && _summaryMoneyDrafts.Count == 0 &&
                     SummaryGrid.ItemsSource is IEnumerable<SummaryRow> shown && !HasGridEdit(SummaryGrid))
                 {
+                    bool Owns() => Current() && SummaryCurrent() && ReferenceEquals(baselineView, _summaryAggregateBaseline) &&
+                        ReferenceEquals(shown, SummaryGrid.ItemsSource);
+                    if (delta.WorkUnitsOnly && prior is not null && ReferenceEquals(totals.Data.Rows,prior.Data.Rows) &&
+                        ReferenceEquals(totals.Data.Extra,prior.Data.Extra))
+                    {
+                        // Only the contract SMR displayed on the tiles changed. The actual row
+                        // totals and filtered/retail inputs stayed on their original snapshot.
+                        if (!Owns() || HasGridEdit(SummaryGrid)) return;
+                        undo.Push(() => { if (ReferenceEquals(baselineView,_summaryAggregateBaseline)) PaintSummaryTileValues(baselineView,_summaryMissingIndex); });
+                        PaintSummaryTileValues(baselineView with {AmountSnapshot=totals},_summaryMissingIndex);
+                        painted=Owns();
+                        return;
+                    }
                     var options = CaptureSummaryProjectionOptions();
                     var cache = CaptureSummaryPreparationCache() with { Amounts = totals };
                     var projection = await Task.Run(() => PrepareSummaryProjection(totals.Data, options, token, cache), token);
-                    bool Owns() => Current() && SummaryCurrent() && ReferenceEquals(baselineView, _summaryAggregateBaseline) &&
-                        ReferenceEquals(shown, SummaryGrid.ItemsSource);
                     if (!Owns() || HasGridEdit(SummaryGrid) || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
                     var labels = projection.Result.Rows.ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
                     var touched = delta.Positions.Values.Select(p => (long)(p.Before.ParentPositionId ?? p.Before.Id)).ToHashSet();

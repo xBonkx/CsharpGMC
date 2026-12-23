@@ -417,13 +417,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     // Same literal/owner and bidirectional read-write conflict proof as the pair above,
     // but index each exact target once across the entire bounded readback FIFO.
-    internal static bool IsMixedIndependentLiteralSeries((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] writes)
+    internal static bool IsIndependentLiteralSeries((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] writes)
     {
         if (writes.Length is < 2 or > SqlWriteQueueMode.MaxPendingCommands ||
             writes[0].Adapter is not SqlPurchasePriceKeyCommand first) return false;
         var roots = new HashSet<long>(); var operations = new HashSet<Guid>();
         var written = new HashSet<SqlWriteTarget>(); var reads = new HashSet<SqlWriteTarget>();
-        bool mixed = false;
         for (var i = 0; i < writes.Length; i++)
         {
             var (adapter, receipt) = writes[i];
@@ -432,9 +431,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 !operations.Add(c.Intent.OperationId) || receipt.OperationId != c.Intent.OperationId ||
                 receipt.ClientSessionId != c.Intent.ClientSessionId || receipt.RequestFingerprint != c.Intent.RequestFingerprint ||
                 !IndexIndependentTargets(c.Intent,written,reads)) return false;
-            mixed |= c.Field != first.Field;
         }
-        return mixed;
+        return true;
     }
 
     internal static bool IndexIndependentTargets(SqlWriteIntent intent, HashSet<SqlWriteTarget> written, HashSet<SqlWriteTarget> reads)

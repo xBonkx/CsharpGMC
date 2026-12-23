@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 internal static class KsActGridOpeningChecks
 {
@@ -17,6 +18,7 @@ internal static class KsActGridOpeningChecks
             8m, 12.31m, 0m, false, "", i, 2m, "", 12.31m, 0m, 1m, 0m, false)).ToArray();
         var sheet = new SqlServerActs.ActSheetData([new(1, "Раздел", false, 0)], positions,
             new Dictionary<long, string>(), new Dictionary<long, string>(), false, "");
+        CheckExtraPresence(positions);
         var all = ActsEditorView.PrepareActGridRows(sheet, null, false, default);
         if (all.Count != 2601 || !all[0].IsSection || all[1].DisplayAmount.Length == 0)
             throw new Exception("КС: incomplete synthetic sheet.");
@@ -72,5 +74,36 @@ internal static class KsActGridOpeningChecks
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         Console.WriteLine("КС-2: checked 2601 canonical rows, first viewport +4, selection, cursor and cancellation (no SQL).");
+    }
+
+    private sealed class CountedRows(IReadOnlyList<SqlServerActs.ActSheetRow> rows) : IReadOnlyList<SqlServerActs.ActSheetRow>
+    {
+        internal int Visits;
+        public int Count => rows.Count;
+        public SqlServerActs.ActSheetRow this[int i] { get { Visits++; return rows[i]; } }
+        public IEnumerator<SqlServerActs.ActSheetRow> GetEnumerator()
+        {
+            for (var i = 0; i < Count; ++i) yield return this[i];
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static void CheckExtraPresence(SqlServerActs.ActSheetRow[] positions)
+    {
+        void Check(IEnumerable<SqlServerActs.ActSheetRow> source, bool manual, bool hasExtra, int expectedVisits)
+        {
+            var numbered = KsActSheetProjection.NumberLoadedRows([(1L, "Раздел", 0L)], source.ToList(), manual, default);
+            var counted = new CountedRows(numbered.Rows);
+            var sheet = new SqlServerActs.ActSheetData([new(1, "Раздел", false, 0)], counted,
+                numbered.RefNumbers, numbered.RefDisplay, manual, "");
+            if (ActsEditorView.HasExtraInNumberedSheet(sheet) != hasExtra || counted.Visits != expectedVisits)
+                throw new Exception($"КС: неверная проверка дополнительных позиций (пройдено {counted.Visits}).");
+        }
+        foreach (var manual in new[] { false, true })
+        {
+            Check(positions, manual, false, 0); // Full native map: no second 2600-row pass.
+            Check(positions.Append(positions[0]), manual, false, positions.Length + 1);
+            Check(positions.Append(positions[0] with { OutOfKp = true }), manual, true, positions.Length + 1);
+        }
     }
 }

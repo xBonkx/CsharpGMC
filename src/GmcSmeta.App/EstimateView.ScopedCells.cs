@@ -1024,6 +1024,15 @@ public partial class EstimateView
         var areaIds = componentAreaIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var costIds = (costTextIds ?? []).Concat(componentIds).Distinct().Take(maxRows + 1).ToArray();
         var materialIds = materialNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
+        // A homogeneous independent FIFO also needs the unchanged native operand.
+        // Both fields for at most 128 roots still fit the same projection command.
+        SqlPositionNumericField? companion = pairNative is null ? null : fields switch
+        {
+            SqlPositionFeedFields.SalePrice => SqlPositionNumericField.Quantity,
+            SqlPositionFeedFields.Quantity => SqlPositionNumericField.SalePrice,
+            _ => null
+        };
+        if (companion.HasValue) fields |= SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice;
         // Internal material notes use the same owned note adapter, without
         // fetching the unrelated customer note in the materials projection.
         var admission = includeCostNote ? fields | SqlPositionFeedFields.Note : fields;
@@ -1079,10 +1088,12 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Недоступны точные исходные значения S-01.");
                 if (projection.LiteralDisplay is { } display && projection.Numbers is [var scalar])
                     captureSingleNative!(scalar,display);
-                pairNative?.AddRange(projection.Numbers); // same validated two-root projection, before it drops raw formula maps
+                pairNative?.AddRange(projection.Numbers); // same bounded native projection, before it drops raw formula maps
                 foreach (var note in projection.Notes) notes.Add(note.PositionId, note);
                 foreach (var text in projection.AdditionalText) additionalText.Add((text.PositionId, text.Field), text);
-                foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
+                // The companion is raw graph evidence, not a new editable cell.
+                var editable = companion is { } extra ? projection.Numbers.Where(n => n.Field != extra).ToArray() : projection.Numbers;
+                foreach (var number in SqlScopedNumericCell.FromProjection(editable, token))
                     numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
             }
             // Only rows missing the strict combined projection need a

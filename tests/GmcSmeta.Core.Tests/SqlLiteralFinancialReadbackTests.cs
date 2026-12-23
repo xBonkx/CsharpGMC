@@ -125,18 +125,25 @@ public sealed class SqlLiteralFinancialReadbackTests
     }
 
     [Theory]
-    [InlineData(3, "ok", true, true)]
-    [InlineData(SqlWriteQueueMode.MaxPendingCommands, "ok", true, true)]
-    [InlineData(SqlWriteQueueMode.MaxPendingCommands+1, "over-budget", false, false)]
-    [InlineData(4, "repeat-nonfirst", false, false)]
-    [InlineData(3, "only-price", false, false)]
-    [InlineData(3, "foreign-session", false, false)]
-    [InlineData(3, "wrong-receipt", false, false)]
-    [InlineData(3, "swapped-page", true, false)]
-    [InlineData(3, "missing-page", true, false)]
-    [InlineData(3, "same-commit", true, false)]
-    [InlineData(3, "stale-last", true, false)]
-    public void MixedSeriesNeedsTheWholeBoundedOrderedReadback(int count,string mode,bool admitted,bool applied)
+    [InlineData(3, null, "ok", true, true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands, null, "ok", true, true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands+1, null, "over-budget", false, false)]
+    [InlineData(4, null, "repeat-nonfirst", false, false)]
+    [InlineData(2, SqlPositionNumericField.SalePrice, "ok", true, true)]
+    [InlineData(3, SqlPositionNumericField.SalePrice, "ok", true, true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands, SqlPositionNumericField.Quantity, "ok", true, true)]
+    [InlineData(3, SqlPositionNumericField.Quantity, "repeat-nonfirst", false, false)]
+    [InlineData(3, SqlPositionNumericField.SalePrice, "stale-last", true, false)]
+    [InlineData(3, SqlPositionNumericField.Quantity, "wrong-receipt", false, false)]
+    [InlineData(3, SqlPositionNumericField.SalePrice, "swapped-page", true, false)]
+    [InlineData(3, null, "foreign-session", false, false)]
+    [InlineData(3, null, "wrong-receipt", false, false)]
+    [InlineData(3, null, "swapped-page", true, false)]
+    [InlineData(3, null, "missing-page", true, false)]
+    [InlineData(3, null, "same-commit", true, false)]
+    [InlineData(3, null, "stale-last", true, false)]
+    public void LiteralSeriesNeedsTheWholeBoundedOrderedReadback(int count,SqlPositionNumericField? uniform,
+        string mode,bool admitted,bool applied)
     {
         Guid epoch=Guid.NewGuid(),session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
         var owner = new SqlSectionIdentity(1,2,epoch,"","kp",null,null,null,"",null,null,null,false,true);
@@ -149,7 +156,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         for (var i=0;i<count;i++)
         {
             var id = 4L+i-(mode=="repeat-nonfirst" && i==count-1 ? 1 : 0);
-            var field = mode!="only-price" && i%2==1 ? SqlPositionNumericField.Quantity : SqlPositionNumericField.SalePrice;
+            var field = uniform ?? (i%2==1 ? SqlPositionNumericField.Quantity : SqlPositionNumericField.SalePrice);
             var client = mode=="foreign-session" && i==count-1 ? Guid.NewGuid() : session;
             var leaf = Leaf(epoch,id);
             var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,new(leaf,field,V(8d),V(null)),Guid.NewGuid(),client,
@@ -166,12 +173,14 @@ public sealed class SqlLiteralFinancialReadbackTests
         }
         if (mode=="swapped-page") (notices[1],notices[2])=(notices[2],notices[1]);
         if (mode=="missing-page") notices.RemoveAt(1);
-        Assert.Equal(admitted,SqlPurchasePriceKeyCommand.IsMixedIndependentLiteralSeries(writes));
+        Assert.Equal(admitted,SqlPurchasePriceKeyCommand.IsIndependentLiteralSeries(writes));
         var page=new SqlWriteFeedPage(new(epoch,10+count,1,7),notices);
         var before=new SqlLinkedFinancialGraph.Snapshot(1,cells); int reads=0;
         var result=SqlLinkedFinancialGraph.AfterOwnLiterals(before,owner,floor,page,edits,()=>{reads++;return true;});
         Assert.Equal(applied ? 1 : 0,reads);
         if (!applied) { Assert.Null(result); return; }
+        Assert.Single(SqlFeedSnapshot.Batches(edits.Select(e=>e.Native.PositionId).ToArray(),
+            SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice));
         foreach (var e in edits) cells[e.Own.Changes[1].Target]=V(12d);
         Assert.True(SqlLinkedFinancialGraph.Same(new(1,cells),result!));
         Assert.All(edits,e=>Assert.Equal(8d,before.Cells[e.Own.Changes[1].Target].Value));

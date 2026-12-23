@@ -598,8 +598,12 @@ public static partial class SqlServerCostSummary
         if ((!openingSummary || documentTotals is null) && contractId > 0)
         {
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
+            // The owned opening already decoded Totals.OwnedTagsSql in this transaction,
+            // even when its header or row coverage could not prove the client totals.
+            var openingRules = openingSummary ? rules : null;
             documentTotals = Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules,
-                rehearsalSchema: rehearsalSchema, token: token, transaction: transaction, clientCapture: clientCapture).SingleOrDefault();
+                rehearsalSchema: rehearsalSchema, token: token, transaction: transaction, clientCapture: clientCapture,
+                knownSnapshotRules: openingRules).SingleOrDefault();
         }
         token.ThrowIfCancellationRequested();
         var roundClientRows = transaction is not null && rehearsalSchema == 32 && (openingSummary || clientCapture is not null) &&

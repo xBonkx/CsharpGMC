@@ -601,6 +601,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     private (SqlTotalsArticle Article, FifoInput[] Inputs, SqlTotalsArticleOriginal Publication, bool GuardPnrMode)? Predecessor { get; init; }
     internal int PredecessorSpan => Predecessor?.Inputs.Length ?? 0;
     internal bool RequiresParentSeriesProof => Predecessor.HasValue;
+    internal bool IsDirectOwnInverse { get; private init; }
     internal bool BindsRepeatToMode => Predecessor is { } p && (p.Article != SqlTotalsArticle.PnrAmount || p.GuardPnrMode);
     internal bool CanPrecedeArticle(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session) =>
         SqlTotalsArticlePolicy.RepeatLink(a) is not null && IsIndependentArticle(SqlTotalsArticlePolicy.Column(a)) &&
@@ -857,7 +858,7 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
             inverse = new(inverse.OperationId,inverse.ClientSessionId,inverse.Kind,inverse.Changes,
                 inverse.Expectations.Except(original.RepeatOnlyDependencies(p.Article,p.GuardPnrMode)).Where(e =>
                     e.Target.Field != SqlTotalsArticlePolicy.RepeatLink(p.Article)),inverse.AtomicGroupId,inverse.ProtocolEpoch);
-        return new(original.Advance(result.Receipt!), inverse, FixtureNonce);
+        return new(original.Advance(result.Receipt!), inverse, FixtureNonce) { IsDirectOwnInverse = !result.AlreadyRecorded };
     }
 
     private void RequireIntent(SqlWriteIntent intent)
