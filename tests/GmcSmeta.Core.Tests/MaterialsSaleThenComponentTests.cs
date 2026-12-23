@@ -95,6 +95,25 @@ public sealed class MaterialsSaleThenComponentTests
         string key = SqlPositionNumericPolicy.Column(field);
         Assert.Null(Project(e with {Rows=[section,row with {Formulas="{\""+key+"\":null}"}]},m,cmd,native));
         Assert.Null(Project(e with {Rows=[section,row with {Formulas="{"}]},m,cmd,native));
+        var rec = new CostSummaryRow(row.Id,row.SystemId,row.Name,row.Unit,row.Qty,"",0,4,0,0,false,false,true,true,
+            0,row.Price,null,null,false,0,false,false);
+        var summary = new CostSummaryData([], [rec], [], [], e.Totals.Smr) {DocumentTotals=e.Totals};
+        ContractTotals? Summary(EstimateDocument doc, CostSummaryData data, SqlWritePreparedCommand? writer,
+            params IReadOnlyList<SqlWriteChange>[] changes) => SqlServerCostSummary.PreviewContract(doc,data,changes,default,writer);
+        Assert.True(SqlServerCostSummary.CompleteSummaryMoneyScope(native,
+            SqlServerCostSummary.PreparedMoneyRows(summary,[row.Id],native),out var fixedDoc));
+        Assert.False(fixedDoc);
+        Assert.Equal(expected, Summary(e,summary,cmd,native)); // same canonical money and native formula as Materials
+        Assert.Null(Summary(e,summary,null,native));
+        Assert.Null(Summary(e,summary,Prepare(1,null,field,2,"=1/8"),native));
+        Assert.Null(Summary(e,summary,cmd,native,[]));
+        Assert.Null(Summary(e,summary with {Rows=[rec,rec]},cmd,native));
+        foreach (var other in new[] {rec with {Kids=true},rec with {Work=true},rec with {UPrice=0},
+            rec with {Qty=0},rec with {Unit="м"},rec with {SystemId=15}})
+            Assert.Null(Summary(e,summary with {Rows=[other]},cmd,native));
+        Assert.Null(Summary(e with {Locked=true},summary,cmd,native));
+        Assert.Null(Summary(e with {Rows=[section,row with {Formulas="{\""+key+"\":null}"}]},summary,cmd,native));
+
     }
 
     [Fact]

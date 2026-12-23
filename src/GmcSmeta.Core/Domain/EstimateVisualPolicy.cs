@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace GmcSmeta.Core.Domain;
 
 /// <summary>Presentation only. No document mutation, calculation, storage or permission grant.</summary>
@@ -37,18 +35,7 @@ public static class EstimateVisualPolicy
         return (bodyDip * normalized, bodyDip * headerRatio * normalized);
     }
 
-    private static readonly NumberFormatInfo DisplayNumber = CreateDisplayNumber();
-    private static NumberFormatInfo CreateDisplayNumber()
-    {
-        var number = (NumberFormatInfo)CultureInfo.InvariantCulture.NumberFormat.Clone();
-        number.NumberDecimalSeparator = ",";
-        number.NumberGroupSeparator = " ";
-        number.NumberGroupSizes = new[] { 3 };
-        number.NumberNegativePattern = 1;
-        return NumberFormatInfo.ReadOnly(number);
-    }
-
     public static string Money(decimal? value) =>
-        value?.ToString("N2", DisplayNumber) ?? "";
-    public static string Quantity(decimal value) => value.ToString("0.###", DisplayNumber);
+        value?.ToString("N2", NumberText.DisplayNumber) ?? "";
+    public static string Quantity(decimal value) => value.ToString("0.###", NumberText.DisplayNumber);
 }

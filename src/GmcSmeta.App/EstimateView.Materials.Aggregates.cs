@@ -27,6 +27,10 @@ public partial class EstimateView
             return sale with { Plan = cost.Plan };
         }
     }
+    private SqlWritePreparedCommand? CurrentMoneyWriter(SqlWritePreparedCommand? single, SqlWriteFeedCursor? cursor) =>
+        cursor is not null && single is not null && single.Intent.ClientSessionId == _scopedSession &&
+        single.Intent.ProtocolEpoch == cursor.ProtocolEpoch ? single : null;
+
     public sealed partial class MaterialsRow
     {
         internal MaterialMoneyBatch? PreparedMoneyBatch { get; set; }
@@ -209,8 +213,7 @@ public partial class EstimateView
                         SqlServerCostSummary.MatchesRootPriceSnapshot(writer,original,next))
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer);
                     else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token,
-                        rootWriter: batches is [{ NativeWriter: { } single }] && single.Intent.ClientSessionId == _scopedSession &&
-                            single.Intent.ProtocolEpoch == cursor!.ProtocolEpoch ? single : null);
+                        rootWriter: CurrentMoneyWriter(batches is [var one] ? one.NativeWriter : null, cursor));
                 }
                 return (aggregate, total);
             }, request.Token);

@@ -10,6 +10,20 @@ public sealed class SummaryWideProjectionGroupsTests
         { 0 => "", 1 => "Снаб", 2 => "снаб", _ => "Абв" },
         i % 3, 5m, 1m, 4m, false, false, false, false, 1m, 3m, 2m, 4m, false, null, false, false);
 
+    [Fact]
+    public void MaterialsAndSummaryShareSupplierOrderAndNativeMembers()
+    {
+        string[] names = ["", "снаб", "Снаб", " Завод", "А", "а", "снаб", ""];
+        var rows = names.Select((name, i) => Row(i + 1) with { Supplier = name }).ToArray();
+        var materials = MaterialsProjection.SupplierGroups(rows.Select(r =>
+            new CostMaterialsPosition(r.Id, r.SystemId, null, r.Name, r.Unit, r.Qty, 5m, 3m, null, r.Supplier, "", "", false))).ToArray();
+        var summary = SummaryProjectionGroups.InViewOrder(rows, [], new Dictionary<long, string>(), true, r => r, default).ToArray();
+        Assert.Equal(new[] { " Завод", "А", "а", "снаб", "Снаб", "" }, materials.Select(g => g.Supplier));
+        Assert.Equal(materials.Select(g => g.Supplier), summary.Select(g => g.SupplierKey));
+        for (var i = 0; i < materials.Length; i++)
+            Assert.Equal(materials[i].Members.Select(r => r.Id), summary[i].Items.Select(r => r.Id));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

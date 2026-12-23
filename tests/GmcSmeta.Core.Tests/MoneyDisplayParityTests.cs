@@ -28,4 +28,17 @@ public sealed class MoneyDisplayParityTests
     [InlineData(1.234, "1,234")]
     [InlineData(0, "0")]
     public void QuantityTextFollowsPythonQtyText(decimal value, string expected) => Assert.Equal(expected, NumberText.QtyText(value));
+
+    [Fact]
+    public void FormattingKeepsBinaryTiesSignedZeroAndTheLegacyDecimalCutover()
+    {
+        Assert.Equal("-0,00", Money.Format(-0.0001m));
+        Assert.Equal("-0", NumberText.QtyText(-0.0001m));
+        Assert.Equal("1 000 000 000 000 000,00", Money.Format(999_999_999_999_999.99999m));
+        var ru = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+        foreach (var value in new[] { 1_000_000_000_000_000.005m, decimal.MinValue, decimal.MaxValue })
+            Assert.Equal(value.ToString("N2", ru), Money.Format(value));
+        Assert.Equal("-19,062", NumberText.QtyText(-19.0625m));
+        Assert.Equal("-19,188", NumberText.QtyText(-19.1875m));
+    }
 }

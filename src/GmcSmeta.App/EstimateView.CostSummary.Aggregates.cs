@@ -19,7 +19,7 @@ public partial class EstimateView
         return amounts;
     }
     private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null, SummaryRow? PriceOwner = null, IReadOnlyList<SqlWriteChange>? Inputs = null,
-        Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null);
+        Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null, SqlWritePreparedCommand? RootWriter = null);
     private static SummaryMoneyDraft DeferredSummaryText(Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?> resolve,
         IReadOnlyList<SqlWriteChange>? inputs = null) =>
         new(System.Collections.Frozen.FrozenDictionary<long, CostSummaryRow>.Empty, true, true, Text: true, Inputs: inputs, TextRows: resolve);
@@ -181,7 +181,8 @@ public partial class EstimateView
     {
         rows ??= new Dictionary<long, CostSummaryRow>();
         var complete = SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes, rows, out var fixedDocument);
-        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: prepared.Intent.Changes));
+        var writer = complete && !fixedDocument && rows.Count == 1 && prepared.Adapter is SqlPurchasePriceKeyCommand ? prepared : null;
+        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: prepared.Intent.Changes, RootWriter: writer));
     }
 
     private Action<PendingCellOutcome>? WithSummaryText(Action<PendingCellOutcome>? cell, SqlWritePreparedCommand prepared)
@@ -348,7 +349,7 @@ public partial class EstimateView
                     out var sameMembers, token);
                 if (next is null) return default;
                 var contract = projectContract ? SqlServerCostSummary.PreviewContract(estimate!, data,
-                    drafts.Select(d => d.Inputs!), token) : null;
+                    drafts.Select(d => d.Inputs!), token, CurrentMoneyWriter(drafts is [var one] ? one.RootWriter : null, summaryCursor)) : null;
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
                 var projected = PrepareSummaryProjection(next, options, token, cache);

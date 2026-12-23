@@ -235,14 +235,15 @@ public static class SqlWriteReceiptStore
     // Assertion on an already acknowledged immutable operation, not a lookup
     // of an unknown outcome. Never returns evidence, inserts a fence, or takes
     // a previous operation's lock out of the executor's canonical order.
-    internal static void RequireAcknowledgedPnr(SqlConnection connection, SqlTransaction transaction,
+    internal static void RequireAcknowledgedSale(SqlConnection connection, SqlTransaction transaction, SqlTotalsArticle article,
         SqlTotalsArticleCommand first, SqlWriteReceipt ack)
     {
         var intent = first.Intent;
-        if (!first.IsIndependentArticle("pnr_amount") || first.RequiresParentSeriesProof && first.DirectPnrAcknowledgement() is null ||
+        if (SqlTotalsArticlePolicy.RepeatLink(article) is null || !first.IsIndependentArticle(SqlTotalsArticlePolicy.Column(article)) ||
+            first.RequiresParentSeriesProof && first.DirectSaleAcknowledgement() is null ||
             ack.OperationId != intent.OperationId || ack.ClientSessionId != intent.ClientSessionId ||
             ack.RequestFingerprint != intent.RequestFingerprint || ack.GeneratedIdentity is not null)
-            throw new SqlWriteDependencyException("Нет точной первой квитанции ПНР.");
+            throw new SqlWriteDependencyException("Нет точной квитанции предыдущего ввода статьи.");
         Validate(connection,transaction,intent);
         using var command = Command(connection,transaction,intent);
         BindTerminal(command,intent,SqlWriteReceiptCodec.Encode(ack),SqlWriteNotificationCodec.Encode(ack,intent.ProtocolEpoch));

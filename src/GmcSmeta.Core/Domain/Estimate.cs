@@ -206,6 +206,7 @@ public static partial class EstimateReader
         public int Order;
         public bool OrderWasNull;
         public long? StageSource;
+        public bool ClipboardExact;
         public decimal? WorkPrice;
         public double? AreaManual;
         public string Basis = "";
@@ -277,7 +278,16 @@ public static partial class EstimateReader
             throw new InvalidOperationException("Батч сметы: нет позиций.");
         var positions = new List<PositionRow>();
         while (await r.ReadAsync(token).ConfigureAwait(false))
-            positions.Add(ReadPositionCurrent(r));
+        {
+            var p=ReadPositionCurrent(r);
+            if(withMetadata && captureNativeSectionOrders && head.Kind=="kp" && !p.OutOfKp && !p.StageSource.HasValue &&
+                !p.AreaManual.HasValue && (p.ParentId.HasValue
+                    ? p.Price==0 && p.WorkPrice is null && p.PurchasePrice is null && (string.IsNullOrWhiteSpace(p.Formulas) || p.Formulas.Trim()=="{}")
+                    : !string.IsNullOrWhiteSpace(p.Formulas) && p.Formulas.Trim()!="{}"))
+                p.ClipboardExact=ExactClipboardFloat(r,6,p.Qty) && ExactClipboardFloat(r,7,p.Price) &&
+                    ExactClipboardFloat(r,8,p.PurchasePrice) && ExactClipboardFloat(r,12,p.WorkPrice);
+            positions.Add(p);
+        }
         DocRow? metadata = null;
         if (withMetadata)
         {
@@ -344,10 +354,12 @@ public static partial class EstimateReader
         }
     }
 
-    internal sealed class OpeningPositions(List<EstimateRow> positions, bool hasRootPurchase)
+    internal sealed class OpeningPositions(List<EstimateRow> positions, bool hasRootPurchase, Dictionary<EstimateRow,(int Index,int Count)>? exactFamilies=null)
         : System.Collections.ObjectModel.ReadOnlyCollection<EstimateRow>(positions)
     {
         internal bool HasRootPurchase { get; } = hasRootPurchase;
+        internal int ExactFamilyIndex(EstimateRow row,int count) => exactFamilies is not null &&
+            exactFamilies.TryGetValue(row,out var f) && f.Count==count ? f.Index : -1;
     }
 
     private static EstimateDocument BuildDocument(int contractId, Head head, TagRules rules,
@@ -389,6 +401,7 @@ public static partial class EstimateReader
         var bounds = openingBounds ? new OpeningRows.Builder(rows) : null;
         var inOrder = new List<EstimateRow>();
         bool hasRootPurchase = false;
+        Dictionary<EstimateRow,(int Index,int Count)>? exactFamilies=null;
         var sort = 0;
         var num = 1;   // сквозная нумерация документа, как в Python: разделы и позиции подряд
 
@@ -459,13 +472,16 @@ public static partial class EstimateReader
                 inOrder.Add(row);
                 hasRootPurchase |= row.PurchasePrice.HasValue;
                 if (!siblings.TryGetValue((system.Id, p.Id), out var children)) continue;
+                var exactFamily=openingBounds && p.ClipboardExact && !row.IsAreaSummary;
                 foreach (var s in children)
                 {
                     token.ThrowIfCancellationRequested();
                     var child = MakeRow(s, level + 1, roundRows, sort++, numManual ? s.Num : "", workCodes);
                     rows.Add(child);
                     inOrder.Add(child);
+                    exactFamily &= s.ClipboardExact && !child.IsAreaSummary;
                 }
+                if(exactFamily) (exactFamilies??=new(ReferenceEqualityComparer.Instance)).Add(row,(inOrder.Count-children.Count-1,children.Count));
                 bounds?.FinishBranch(row.SortKey);
             }
         }
@@ -492,7 +508,7 @@ public static partial class EstimateReader
             contractId, head.Title, head.KindTitle, head.ObjectName, head.Company,
             head.Form, head.VatRate, vatTop, head.Locked, head.LockedBy,
             rows.Count - inOrder.Count, inOrder.Count,
-            bounds?.Seal() ?? rows, openingBounds ? new OpeningPositions(inOrder, hasRootPurchase) : inOrder, totals)
+            bounds?.Seal() ?? rows, openingBounds ? new OpeningPositions(inOrder, hasRootPurchase,positions.Count==inOrder.Count ? exactFamilies : null) : inOrder, totals)
         {
             AnnexDisplayTitle = head.Kind == "main" ? AgreementPresentation.AnnexTitle(contractId, head.Name) : null,
             SmrMode = head.SmrMode,
@@ -652,6 +668,12 @@ public static partial class EstimateReader
     };
 
     private static string Str(DbDataReader r, int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i)) ?? "";
+
+    // A clipboard witness, not a write capability. Keep only the reference/count for
+    // exact formula families; never retain four parallel native scalar arrays.
+    internal static bool ExactClipboardFloat(DbDataReader reader,int ordinal,decimal? value) =>
+        reader.IsDBNull(ordinal) ? !value.HasValue : value.HasValue && reader.GetValue(ordinal) is double native &&
+            BitConverter.DoubleToInt64Bits(native)==BitConverter.DoubleToInt64Bits((double)value.Value);
 
     private static decimal Dec(DbDataReader r, int i) =>
         r.IsDBNull(i) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(i)));

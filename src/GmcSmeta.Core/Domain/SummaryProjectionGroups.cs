@@ -23,13 +23,10 @@ internal static class SummaryProjectionGroups
 
         if (suppliers)
         {
-            var groups = matches.GroupBy(row => { token.ThrowIfCancellationRequested(); return row.Supplier; });
-            // Stable ties remain in first-seen order; the unspecified supplier is last.
-            foreach (var g in groups.OrderBy(g => g.Key.Length == 0 ? 1 : 0)
-                         .ThenBy(g => g.Key.Length == 0 ? "" : g.Key.ToLowerInvariant(), StringComparer.Ordinal))
+            foreach (var g in CostViewGroups.BySupplier(matches, static row => row.Supplier, token))
             {
                 token.ThrowIfCancellationRequested();
-                yield return (g.Key.Length == 0 ? "Поставщик не указан" : $"Поставщик: {g.Key}", 0, g.Key, Items(g));
+                yield return (g.Key.Length == 0 ? "Поставщик не указан" : $"Поставщик: {g.Key}", 0, g.Key, Items(g.Members));
             }
         }
         else

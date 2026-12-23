@@ -128,13 +128,13 @@ public partial class EstimateView
             // the paste worker. A partial selection or child projected as a root cannot opt in.
             if (familyShape!=EstimateClipboardProjection.FamilyShape.Unproven && _scopedStructureIdentity is { } sourceOwner &&
                 _scopedCells is { } cells && ScopedStructureContextReady(document) && ScopedOrderViewReady &&
-                _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages &&
+                _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages && sourceOwner.ObjectId==_doc.ObjectId &&
                 _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
             {
                 for (int i=0;i<ordered.Length;i++)
                 {
                     if (SqlRootPositionInsertCommand.FirstFormulaOriginal.Capture(_scopedReadNonce,sourceOwner,ordered[i].Id,
-                        ordered[i].Source.SystemId,picked[i],cells.Numbers) is not { } native) continue;
+                        ordered[i].Source.SystemId,picked[i],cells.Numbers, familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,ordered[i].Source) is not { } native) continue;
                     (formulas??=new(ReferenceEqualityComparer.Instance)).Add(picked[i],native);
                 }
             }

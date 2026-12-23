@@ -270,7 +270,7 @@ public partial class EstimateView
     // Only the accepted, still-owned Materials → КП pair; a click on a cached tab alone is not write admission.
     private SqlPurchasePriceKeyCommand? PendingMaterialPurchaseForEstimatePrice(ScopedCellBurst burst, EditableEstimateRow row, string? field)
     {
-        if (field != "price" || !OrdinaryEstimateMoneyOwner || _visibleEstimateMode != "estimate" || !EstimateTablePanel.IsVisible ||
+        if (field is null || !SqlPurchasePriceKeyCommand.IsEstimatePriceAfterMaterialPurchase(field) || !OrdinaryEstimateMoneyOwner || _visibleEstimateMode != "estimate" || !EstimateTablePanel.IsVisible ||
             _refreshing || _reloadCancellation is not null || _estimateProjectionPublishing || !PreparedGroupMoneyReady ||
             _publishedEstimateRevision != _serverRevision || !burst.CanProjectEstimateMoney || burst.CostTabOwner is null ||
             NavigableCellTab is not { Navigated: true, Mode: "materials", Row: MaterialsRow source } tab ||
@@ -317,7 +317,7 @@ public partial class EstimateView
             _inlineStagesOn ? _inlineStagesData : null);
         var afterPurchase = burst.CostTabOwner is not null;
         if (afterPurchase && (PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not { } purchase ||
-            prepared.Adapter is not SqlPurchasePriceKeyCommand sale || !purchase.AllowsEstimateSaleAfterMaterialPurchase(sale)))
+            prepared.Adapter is not SqlPurchasePriceKeyCommand sale || !purchase.AllowsEstimatePriceAfterMaterialPurchase(sale)))
             return false;
         return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, prepared,
             () => BeginScopedPricePreview(row, field, input), estimateRow: row, afterMaterialPurchase: afterPurchase);
@@ -347,8 +347,8 @@ public partial class EstimateView
             (n.Value.Value is null ? displayed is null : n.Value.Value is double v && v >= 0 &&
                 v <= (double)GmcSmeta.Core.NumberText.MaxNumber && GmcSmeta.Core.Money.FromDouble(v) == displayed);
         if (!Published("qty",row.Qty)) return false;
-        if (field == "work_price") return _estimate?.SmrMode == "pos" && Published("work_price",row.WorkPrice);
         if (!Published("price",row.Price) || row.Amount != GmcSmeta.Core.Money.Amount(row.Qty,row.Price)) return false;
+        if (field == "work_price") return _estimate?.SmrMode == "pos" && Published("work_price",row.WorkPrice);
         return field == "price" || field == "qty" && Published("work_price",row.WorkPrice) &&
             row.AreaManual is null && Published("area_manual",null) && Area.AutoArea(row.Name,row.Unit).Value is null;
     }

@@ -1069,3 +1069,29 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
 - [ ] **№916 · Материалы, формула отдельной обычной строки.** Одиночная формула qty/price без комплектующих даёт общий договорный итог из подготовленного typed writer и штатного EstimateEditPreview. NativeMoneyEdit и UnsignedMaterialOwner общие для денежных проекций. Проверить дробные числа, точность до копейки, чужой writer/ключ формулы, подписанный документ, скрытых детей и отказ. Смешанные зависимые правки и группы отдельно.
 
 Общие проверки №911–916: Windows-target Release App.Checks 138 предупреждений / 0 ошибок; Core.Tests 279/283 PASS, 4 прежних source-сбоя воспроизведены на неизменном ec6c80c8: EstimateMutationGateCompletionSourceTests.CostTabsOnlyWriteTheirOwnCurrentPublishedRows, StageCellBurstUsesProjectedPredecessorsAndStopsOnFirstFailure, QueuedMovePickersPinPreviewUntilMenuOrDialogFinishes, FailedCellInputSurvivesReadbackAndCacheReplacementWithoutReplay. Они не скрывались и не отключались. CODE DONE только для описанных сценариев; живая WPF/SQL и фактическая задержка NOT RUN.
+
+<a id="s01-accept-917"></a>
+
+- [ ] **№917 · Материалы → КП, независимая СМР.** Закупочная цена A и СМР за ед. B в обычном режиме по позициям используют прежний HasIndependentEstimateIntent и FIFO. Проверить ввод B до ACK A, native qty/price/work_price, обратный порядок, формулы, факт, отказ и свой Undo. Обратная последовательность остаётся открытой.
+
+<a id="s01-accept-918"></a>
+
+- [ ] **№918 · Унификация групп поставщиков.** Материалы и Сводная вызывают один CostViewGroups.BySupplier, включая фоновые проекции; MaterialsMerge переиспользует InFirstSeenOrder. Проверить одинаковый порядок групп, пустые имена, регистр, суммы, отмену и 12 000 строк без полной подготовки финансовых строк.
+
+<a id="s01-accept-919"></a>
+
+- [ ] **№919 · Общий формат чисел и родительские подписи.** Money/NumberText используют единый DisplayNumber, Материалы/Сводная — SummarySystemSelection.DirectParentLabels. Синтетика 262 706 сравнений без расхождений; 10 000 значений: выделения суммы 4 253 816 → 388 784 байт, количество 2 988 592 → 397 352. Проверить первый экран, дробные, отрицательные, крайние значения и подписи систем; живую скорость отдельно.
+
+<a id="s01-accept-920"></a>
+
+- [ ] **№920 · Итоги, повтор клиентского транспорта.** FollowingSale/AfterPendingSale/CanPrecedeSale/RequireAcknowledgedSale общие для ПНР и транспорта; сохранены прежний ПНР fingerprint, native proof и собственный Undo. Проверить 2–4 изменения до SQL, точный итог, чужое изменение, неизвестный COMMIT и смешанные пакеты.
+
+<a id="s01-accept-921"></a>
+
+- [ ] **№921 · Первый Ctrl+V полной формульной семьи.** Одна обычная семья с арифметикой корня и известной номенклатурой использует прежний typed first-family writer, exact native FLOAT, квитанцию и Undo/Redo. Проверить суммы черновика до SQL и ordinal комплектующих, чужую/неполную семью, вложения, ссылки, отказ и неизвестную запись. Формулы комплектующих, новые ключи и замена отдельно.
+
+<a id="s01-accept-922"></a>
+
+- [ ] **№922 · Сводная и Материалы, единый прогноз формулы.** Обе вкладки вызывают один PreviewContractInputs/MatchesCostIdentity и EstimateEditPreview для одиночного обычного корня; отличаются только извлечением исходной строки. Проверить qty/price, итог до копейки перед SQL, несовпадение native evidence, подписанный документ, скрытую семью, чужой writer и отказ.
+
+Общие проверки №917–922: Windows-target Release App.Checks 138 предупреждений / 0 ошибок; Core.Tests 351/351 PASS, 0 пропусков. CODE DONE только для описанных сценариев; живая WPF/SQL и фактическая задержка NOT RUN.

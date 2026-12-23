@@ -194,4 +194,17 @@ public sealed class SummarySystemSelectionTests
         Assert.Equal("П1 › Раздел", labels[2]);
         Assert.Equal("В1", labels[5]);
     }
+
+    [Fact]
+    public void MaterialAndSummaryOpeningLabelsKeepDirectParentRawEvenInCycle()
+    {
+        var systems = new (long Id, string Name, bool IsSub, long? ParentId)[]
+            { (6, "C", true, 4), (4, "A", true, 5), (5, "B", true, 4), (1, "X", false, 5), (9, "?", true, 99) };
+        var materials = MaterialsProjection.SystemLabels(systems);
+        var summary = SummarySystemSelection.Labels(systems.Select(s => (s.Id, s.Name)),
+            systems.ToDictionary(s => s.Id, s => s.ParentId!.Value));
+        Assert.Equal(new[] { "A > C", "B > A", "A > B", "X", "?" }, materials.Values);
+        Assert.Equal(new[] { "A › C", "B › A", "A › B", "B › X", "?" }, summary.Values);
+        Assert.Throws<ArgumentException>(() => SummarySystemSelection.Labels([(1L, "A"), (1L, "B")], Parents()));
+    }
 }

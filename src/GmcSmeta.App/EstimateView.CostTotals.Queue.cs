@@ -104,20 +104,20 @@ public partial class EstimateView
 
     // A changed field, visit or row breaks the chain. Retain every FIFO receipt;
     // only the previous input text is used to seed the next editor.
-    private ScopedCellInput? PendingPnrPredecessor(TotalsRow row, string column)
+    private ScopedCellInput? PendingSalePredecessor(TotalsRow row, string column)
     {
-        if (row.Key != "pnr" || column != "sell" || _scopedTotalsGridOriginal is not { } original ||
+        if (PlainTotalsArticle(row,column) is not { } article || SqlTotalsArticlePolicy.RepeatLink(article) is null ||
+            _scopedTotalsGridOriginal is not { } original ||
             _scopedCellBurst?.Accepted is not { Count: > 0 } inputs ||
             _totalsPendingDisplay?.Batch is not { } visible || visible.Count != inputs.Count ||
             !visible.All(i => ReferenceEquals(i.Row,row) && i.Column == column) ||
-            inputs.Count > 1 && (!OrdinaryEstimateMoneyOwner || _estimate?.SmrMode != "sum" ||
+            (inputs.Count > 1 || article == SqlTotalsArticle.TransportAmount) && (!OrdinaryEstimateMoneyOwner || _estimate?.SmrMode != "sum" ||
                 original.SmrMode.Value is not "sum" || _doc.CompanyId is not null)) return null;
         var last = inputs[^1];
-        return last.Field == "pnr_amount" && last.Command.Adapter is SqlTotalsArticleCommand command &&
-            command.CanPrecedePnr(original,_scopedSession) &&
+        return last.Field == SqlTotalsArticlePolicy.Column(article) && last.Command.Adapter is SqlTotalsArticleCommand command &&
+            command.CanPrecedeSale(article,original,_scopedSession) &&
             (!last.Completion.IsCompleted || last.Completion.IsCompletedSuccessfully &&
-                last.Completion.Result is { Saved:true,UnknownCommit:false,ScopedResult:{ AlreadyRecorded:false } result } ack &&
-                !ack.RequiresScopedReconciliation(_scopedSession,command.Intent) && SqlWriteReceipt.IsConfirmed(_scopedSession,command.Intent,result))
+                command.DirectResult(last.Completion.Result,_scopedSession) is not null)
                 ? last : null;
     }
 
@@ -128,7 +128,7 @@ public partial class EstimateView
         PlainTotalsArticle(row, column) is { } article && ScopedArticleAvailable(original, article) &&
         _costTotalsData?.MatchesShownArticle(row.Key, column, original.Value(article)) == true &&
         _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
-        (_scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true || PendingPnrPredecessor(row,column) is not null);
+        (_scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true || PendingSalePredecessor(row,column) is not null);
 
     private bool TotalsArticleBurstOpen => _totalsPendingDisplay?.Batch is not null &&
         _scopedCellBurst is { } burst && (burst.Running || _saveAwaitingReadback) &&
@@ -141,9 +141,9 @@ public partial class EstimateView
             _scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
             _estimate is not { } document || TotalsGrid is not { } grid ||
             (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsArticleBurstOpen)) return false;
-        var previous = PendingPnrPredecessor(transport.Row,column);
+        var previous = PendingSalePredecessor(transport.Row,column);
         var command = previous?.Command.Adapter is SqlTotalsArticleCommand first
-            ? SqlTotalsArticleCommand.FollowingPnr(nonce,transport.Original,first,previous.Completion,Guid.NewGuid(),_scopedSession,value)
+            ? SqlTotalsArticleCommand.FollowingSale(nonce,transport.Original,transport.Article,first,previous.Completion,Guid.NewGuid(),_scopedSession,value)
             : SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, transport.Original, Guid.NewGuid(), _scopedSession,
                 new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
         if (previous is not null && command.Intent.Changes[0].Expected.Equals(command.Intent.Changes[0].Desired)) return true;

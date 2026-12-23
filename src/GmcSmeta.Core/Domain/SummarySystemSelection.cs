@@ -64,11 +64,30 @@ public static class SummarySystemSelection
     }
 
     public static Dictionary<long, string> Labels(IEnumerable<(long Id, string Name)> systems,
-        IReadOnlyDictionary<long, long> parents)
+        IReadOnlyDictionary<long, long> parents) =>
+        DirectParentLabels(systems.Select(s =>
+            (s.Id, s.Name, parents.TryGetValue(s.Id, out var parent) ? (long?)parent : null)), " › ");
+
+    internal static Dictionary<long, string> DirectParentLabels(
+        IEnumerable<(long Id, string Name, long? Parent)> systems, string separator)
     {
-        var names = systems.ToDictionary(s => s.Id, s => s.Name);
-        return names.ToDictionary(s => s.Key, s =>
-            parents.TryGetValue(s.Key, out var parent) && names.TryGetValue(parent, out var label)
-                ? $"{label} › {s.Value}" : s.Value);
+        var labels = new Dictionary<long, string>(systems.TryGetNonEnumeratedCount(out var count) ? count : 0);
+        List<(long Id, long Parent, string? Label)>? children = null;
+        foreach (var (id, name, parent) in systems)
+        {
+            labels.Add(id, name);
+            if (parent is long pid) (children ??= []).Add((id, pid, null));
+        }
+        if (children is null) return labels;
+        // Resolve against raw names first, even for nested, forward or cyclic parent references.
+        for (var i = 0; i < children.Count; i++)
+        {
+            var (id, parent, _) = children[i];
+            if (labels.TryGetValue(parent, out var name))
+                children[i] = (id, parent, name + separator + labels[id]);
+        }
+        foreach (var (id, _, label) in children)
+            if (label is not null) labels[id] = label;
+        return labels;
     }
 }

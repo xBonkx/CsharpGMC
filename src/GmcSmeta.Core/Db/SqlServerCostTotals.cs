@@ -194,8 +194,8 @@ public static class SqlServerCostTotals
                     !operations.Add(step.Command.Intent.OperationId)) return null;
                 if (step.Command.RequiresParentSeriesProof)
                 {
-                    if (i == 0 || a != SqlTotalsArticle.PnrAmount || fields.Count != 1 || result[i-1].Item1 != a ||
-                        !step.Command.FollowsPnr(result[i-1].Item2.Command,result[i-1].Item2.Result.Receipt!)) return null;
+                    if (i == 0 || SqlTotalsArticlePolicy.RepeatLink(a) is null || fields.Count != 1 || result[i-1].Item1 != a ||
+                        !step.Command.FollowsSale(result[i-1].Item2.Command,result[i-1].Item2.Result.Receipt!)) return null;
                 }
                 else if (!fields.Add(a)) return null;
                 result[i] = (a, step);
@@ -209,8 +209,7 @@ public static class SqlServerCostTotals
             SqlTotalsArticleCommand command, ContractCellSaveQueue.Receipt ack, SqlWriteReceipt own)
         {
             if (publication.Original is not { } native || (prefix?.ReceiptCount ?? 0) != index ||
-                ack is not { Saved:true,UnknownCommit:false,ScopedResult:{ AlreadyRecorded:false } result } ||
-                !ReferenceEquals(result.Receipt,own) || ack.RequiresScopedReconciliation(session,command.Intent))
+                command.DirectResult(ack,session) is not { } result || !ReferenceEquals(result.Receipt,own))
                 return null;
             var step = new OwnExpense(publication.Totals,native,publication.Cursor,publication.EnabledKinds,command,result,session)
                 { Document = publication.Document };

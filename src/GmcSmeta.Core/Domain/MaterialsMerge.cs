@@ -15,7 +15,7 @@ public static class MaterialsMerge
 
     public static IEnumerable<List<CostMaterialsPosition>> Groups(IEnumerable<CostMaterialsPosition> positions)
     {
-        foreach (var group in MaterialsProjection.GroupLists(positions, static p => IdentityKey(p.Name, p.Unit)))
+        foreach (var group in CostViewGroups.InFirstSeenOrder(positions, static p => IdentityKey(p.Name, p.Unit)))
             yield return group.Members;
     }
 

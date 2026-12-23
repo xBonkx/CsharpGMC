@@ -12,6 +12,12 @@ public static class NumberText
 {
     public const decimal MaxNumber = 1_000_000_000_000m;   // триллион — как MAX_NUMBER в Python
 
+    // Shared presentation culture for the КП, Материалы and Сводная grids.
+    internal static readonly NumberFormatInfo DisplayNumber = NumberFormatInfo.ReadOnly(new NumberFormatInfo
+    {
+        NumberDecimalSeparator = ",", NumberGroupSeparator = " ", NumberNegativePattern = 1
+    });
+
     internal const int MaxNormalizedLength = 40;
 
     private static readonly Regex Plain = new(@"^[+-]?(\d+\.?\d*|\.\d+)$", RegexOptions.CultureInvariant);
@@ -70,7 +76,10 @@ public static class NumberText
         if (value == decimal.Truncate(value))
             return decimal.Truncate(value).ToString(CultureInfo.InvariantCulture);
         // common.py qty_text(): f"{v:.3f}" of the float, trailing zeros removed (1,2345 -> «1,234»)
-        return Money.PythonFixed((double)value, 3).TrimEnd('0').TrimEnd('.').Replace('.', ',');
+        Span<char> buffer = stackalloc char[40]; // decimal: at most 29 integer digits, sign, comma and 3 decimals
+        if (!((double)value).TryFormat(buffer, out var length, "F3", DisplayNumber))
+            throw new InvalidOperationException("Quantity display exceeds decimal range.");
+        return ((ReadOnlySpan<char>)buffer[..length]).TrimEnd('0').TrimEnd(',').ToString();
     }
 
     /// <summary>Нормализация, общая для числа и формулы: пробелы, запятая, рубль, тире.</summary>

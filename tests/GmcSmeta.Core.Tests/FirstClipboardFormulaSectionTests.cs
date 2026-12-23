@@ -107,17 +107,52 @@ public sealed class FirstClipboardFormulaSectionTests
     }
 
     [Fact]
-    public void MixedSelectionKeepsLocalSmrFormulaAndComponentParentInOneReceipt()
+    public void FamilyReaderRequiresTheExactSqlFloatNotAdjacentNullOrConvertedDecimal()
+    {
+        using var native=new DataTable(); native.Columns.Add("sql_float",typeof(double)); native.Columns.Add("sql_decimal",typeof(decimal));
+        native.Rows.Add(0.3d,0.3m);native.Rows.Add(Math.BitIncrement(0.3d),0.3m);native.Rows.Add(DBNull.Value,0m);
+        using var r=native.CreateDataReader(); Assert.True(r.Read());
+        Assert.True(EstimateReader.ExactClipboardFloat(r,0,0.3m));Assert.False(EstimateReader.ExactClipboardFloat(r,1,0.3m));
+        Assert.True(r.Read());Assert.False(EstimateReader.ExactClipboardFloat(r,0,0.3m));
+        Assert.True(r.Read());Assert.True(EstimateReader.ExactClipboardFloat(r,0,null));Assert.False(EstimateReader.ExactClipboardFloat(r,0,0m));
+    }
+
+    private static CopiedRow FormulaParent(CopiedRow row)
+    {
+        var root=Position(18,7,row.Formulas);
+        var c=Assert.Single(row.Children!);
+        var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,null,false,c.Note){SystemId=7,ParentPositionId=18};
+        var opening=new EstimateReader.OpeningPositions([root,part],true,new(ReferenceEqualityComparer.Instance){{root,(0,1)}});
+        var source=Document(false) with {ContractId=42,Positions=2,Rows=[Header(7),root,part],PositionsInOrder=opening,
+            NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[18]=(7,null,0,null,false),[19]=(7,18,1,null,false)}};
+        Command.FirstFormulaOriginal? Capture(CopiedRow copy,EstimateDocument snapshot,EstimateRow r) =>
+            Command.FirstFormulaOriginal.Capture(Nonce,Source,18,7,copy,Cells(),snapshot,r);
+        Assert.Null(Capture(row,source,root with {}));
+        Assert.Null(Capture(row,source with {Rows=[Header(7),root,part with {}]},root));
+        Assert.Null(Capture(row,source with {NativePositionOrders=source.NativePositionOrders!.Append(
+            new(20,(7,19,2,null,false))).ToDictionary()},root)); // hidden grandchild, not a complete publication
+        Assert.Null(Capture(row,source with {PositionsInOrder=new[]{root,part}},root));
+        Assert.Null(Capture(row with {Children=[c with {Qty=4}]},source,root));
+        Assert.Null(Capture(row with {Children=[c,c]},source,root));
+        var stamped=Assert.IsType<Command.FirstFormulaOriginal>(Capture(row,source,root)).Verify(Nonce,Target);
+        Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[stamped with {Children=[c with {Name="другая"}]}]));
+        return stamped;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MixedSelectionKeepsLocalSmrFormulaAndComponentParentInOneReceipt(bool formulaOnParent)
     {
         const string work="""{"work_price":"=1+3"}""";
         var proved=Freeze(Leaf with {Formulas=work},Cells(map:work)).Verify(Nonce,Target);
         var parent=Leaf with {Formulas="",Children=[new("Хомут","шт",2,"")]};
-        CopiedRow[] rows=[parent,proved];
+        CopiedRow[] rows=formulaOnParent ? [FormulaParent(parent with {Formulas=work}),Leaf with {Formulas=""}] : [parent,proved];
         var cmd=Command.CreateOwnedFirstClipboardFamilies(Nonce,Empty,rows,[71,90,71],Guid.NewGuid(),Session);
         var evidence=cmd.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.CatalogItem)
             .ToDictionary(e=>e.Target.Field,e=>e.Expected.Value);
         Assert.Equal(0L,Convert.ToInt64(evidence["clipboard_parent_ordinal_1"]));
-        Assert.Equal(work,evidence["clipboard_formulas_2"]);
+        Assert.Equal(work,evidence[formulaOnParent ? "clipboard_formulas_0" : "clipboard_formulas_2"]);
         Assert.Equal(4d,evidence["clipboard_work_price_2"]);
         var drafts=Command.FlattenClipboardGraph(rows).Select((r,i)=>new EstimateRow(RowKind.Position,1,i+1,-2-i,i==1,"",
             r.Name,r.Unit,r.Qty,r.Price,Money.Amount(r.Qty,r.Price),r.PurchasePrice,false,r.Note)
@@ -142,7 +177,7 @@ public sealed class FirstClipboardFormulaSectionTests
         var undo=cmd.CreateUndo(Session,Ack(cmd),Guid.NewGuid(),ids);
         var restored=undo.PreviewFirstSectionHistory(before,Empty,Session,Ack(undo),ids,true)!.Redo!;
         Assert.Equal("Хомут",Assert.Single(restored[0].Children!).Name);
-        Assert.Equal(work,restored[1].Formulas);
+        Assert.Equal(work,restored[formulaOnParent?0:1].Formulas);
         Assert.Equal(money.Totals,Command.PreviewFirstCatalogMoney(before,Header(-1),restored,drafts,true)!.Totals);
         Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         Assert.True(undo.CreateRedo(Session,Ack(undo),Guid.NewGuid()).CreatesFirstSection);

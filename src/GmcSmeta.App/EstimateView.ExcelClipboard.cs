@@ -171,7 +171,7 @@ public partial class EstimateView
                 if (family is not null && SqlRootPositionInsertCommand.SupportsFirstClipboardFamilies(empty,rows))
                     return SqlRootPositionInsertCommand.FlattenClipboardGraph(rows);
                 if (family is null && SqlRootPositionInsertCommand.SupportsFirstClipboard(empty,rows)) return rows;
-                throw new SqlWriteDependencyException("Для первого раздела скопируйте строки со всеми комплектующими. Формулы поддерживаются у отдельных строк без комплектующих.");
+                throw new SqlWriteDependencyException("Для первого раздела скопируйте строки со всеми комплектующими. Формулы должны быть локальными и совпадать с исходными значениями.");
             });
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
             if (table is not null && !ConfirmExcelPaste(table,SqlServerDatabase.FirstSectionName,"Будет создан первый раздел КП")) return;

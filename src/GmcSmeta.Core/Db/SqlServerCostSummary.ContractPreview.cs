@@ -8,11 +8,11 @@ public static partial class SqlServerCostSummary
     // Called only for complete, admitted Summary postimages over the same completed
     // checkpoint as the estimate. A display-only calculation, never receipt evidence.
     internal static ContractTotals? PreviewContract(EstimateDocument estimate, CostSummaryData source,
-        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token)
+        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, SqlWritePreparedCommand? rootWriter = null)
     {
         token.ThrowIfCancellationRequested();
         if (source.DocumentTotals != estimate.Totals || source.SmrContract != estimate.Totals.Smr) return null;
-        return PreviewContractInputs(estimate, operations, token);
+        return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source);
     }
 
     // Materials has no independent document-total field. Its caller has matched the
@@ -186,13 +186,16 @@ public static partial class SqlServerCostSummary
     internal static bool UnsignedMaterialOwner(SqlWritePreparedCommand cmd, int contractId) =>
         cmd.Intent.Expectations.Any(e => e.Target == new SqlWriteTarget(SqlWriteEntity.Contract, contractId, "locked") && e.Expected.Value is false);
 
-    private static bool MatchesMaterialIdentity(SqlWritePreparedCommand cmd, CostMaterialsPosition source)
+    private static bool MatchesMaterialIdentity(SqlWritePreparedCommand cmd, CostMaterialsPosition source) =>
+        MatchesCostIdentity(cmd, source.Id, source.ParentId, source.SystemId, source.Name, source.Unit);
+
+    private static bool MatchesCostIdentity(SqlWritePreparedCommand cmd, long id, long? parent, long system, string name, string unit)
     {
         SqlWriteValue? Field(string field) => cmd.Intent.Expectations.SingleOrDefault(e =>
-            e.Target == new SqlWriteTarget(SqlWriteEntity.Position, source.Id, field))?.Expected;
-        return Field("parent_id")?.MatchesNative(source.ParentId) == true && Field("system_id")?.MatchesNative(source.SystemId) == true &&
-            Field("name") is { } name && (name.Value as string ?? "") == source.Name &&
-            Field("unit") is { } unit && (unit.Value as string ?? "") == source.Unit &&
+            e.Target == new SqlWriteTarget(SqlWriteEntity.Position, id, field))?.Expected;
+        return Field("parent_id")?.MatchesNative(parent) == true && Field("system_id")?.MatchesNative(system) == true &&
+            Field("name") is { } n && (n.Value as string ?? "") == name &&
+            Field("unit") is { } u && (u.Value as string ?? "") == unit &&
             Field("stage_src") is { Value: null } && Field("out_of_kp") is { Value: false };
     }
 
@@ -339,7 +342,7 @@ public static partial class SqlServerCostSummary
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null,
-        SqlWritePreparedCommand? rootWriter = null)
+        SqlWritePreparedCommand? rootWriter = null, CostSummaryData? summary = null)
     {
         if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId ||
             estimate.Locked || estimate.MoneyFromStages) return null;
@@ -357,7 +360,7 @@ public static partial class SqlServerCostSummary
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
                 if (c.Target.Field is "formula_qty" or "formula_price")
                 {
-                    if (materials is null || rootWriter?.Adapter is not SqlPurchasePriceKeyCommand number ||
+                    if (rootWriter?.Adapter is not SqlPurchasePriceKeyCommand number ||
                         number.FixtureNonce is null || number.HasDisplayedGroup || number.Intent.AtomicGroupId is not null ||
                         !ReferenceEquals(number.Intent, rootWriter.Intent) || !ReferenceEquals(operation, number.Intent.Changes) ||
                         number.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
@@ -389,20 +392,31 @@ public static partial class SqlServerCostSummary
             }
             if (materialInputs.Count != ids.Count) return null;
         }
+        // Both views supply the same immutable ordinary-root inputs; only the source lookup differs.
+        (long System, string Name, string Unit, decimal Qty, decimal Price)? formulaBasis = null;
+        if (formula is not null)
+        {
+            if (materialInputs?.GetValueOrDefault((int)formula.Target.Id) is { } m)
+                formulaBasis = (m.SystemId, m.Name, m.Unit, m.Qty, m.Price);
+            else if (summary is not null &&
+                CostRowPreview.TryGetUniqueById(summary.Rows, formula.Target.Id, PreviewRowId, out var s, token) &&
+                s is { Kids: false, Work: false })
+                formulaBasis = (s.SystemId, s.Name, s.Unit, s.Qty, s.UPrice);
+            else return null;
+        }
         foreach (var row in estimate.Rows)
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
             if (formula is not null && row.ParentPositionId == formula.Target.Id) return null;
-            if (materialInputs?.TryGetValue(row.Id, out var item) == true)
+            if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
+                (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price)) return null;
+            if (formula?.Target.Id == row.Id)
             {
-                if (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price) return null;
-                if (formula?.Target.Id == row.Id)
-                {
-                    if (!MatchesMaterialIdentity(rootWriter!, item) || item.Name != row.Name || item.Unit != row.Unit) return null;
-                    try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), edits[0].Field).Equals(formula.Expected)) return null; }
-                    catch (InvalidDataException) { return null; }
-                }
+                if (formulaBasis != ((long)row.SystemId, row.Name, row.Unit, row.Qty, row.Price) ||
+                    !MatchesCostIdentity(rootWriter!, row.Id, null, row.SystemId, row.Name, row.Unit)) return null;
+                try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), edits[0].Field).Equals(formula.Expected)) return null; }
+                catch (InvalidDataException) { return null; }
             }
             if (originals.Remove((row.Id, "qty"), out var qty) && (row.Qty != qty || !Ordinary(row)) ||
                 originals.Remove((row.Id, "price"), out var price) && (row.Price != price || !Ordinary(row))) return null;

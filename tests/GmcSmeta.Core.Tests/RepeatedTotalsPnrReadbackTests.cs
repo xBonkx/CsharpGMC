@@ -10,14 +10,15 @@ public sealed class RepeatedTotalsPnrReadbackTests
             new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public async Task BothInputsAreAdmittedBeforeAckButOnlyConfirmedPredecessorCanAdvanceAndUndo(bool vatTop, bool restoreOriginal)
+    [InlineData(SqlTotalsArticle.PnrAmount,true, false)]
+    [InlineData(SqlTotalsArticle.PnrAmount,false, false)]
+    [InlineData(SqlTotalsArticle.PnrAmount,true, true)]
+    [InlineData(SqlTotalsArticle.TransportAmount,false, true)]
+    [InlineData(SqlTotalsArticle.TransportAmount,true, false)]
+    public async Task BothInputsAreAdmittedBeforeAckButOnlyConfirmedPredecessorCanAdvanceAndUndo(SqlTotalsArticle article,bool vatTop,bool restoreOriginal)
     {
-        const SqlTotalsArticle pnr = SqlTotalsArticle.PnrAmount;
         var f = OwnTotalsBothClientReadbackTests.Publish(vatTop,"sum",2);
-        var first = f.Write(pnr,45.125875m);
+        var first = f.Write(article,45.125875m);
         var a = first.Command.Intent.Changes[0];
         var gate = new OrderedWriteGate(); using var hold = gate.Reserve(); await hold.WaitAsync();
         var seen = new List<Guid>();
@@ -25,18 +26,31 @@ public sealed class RepeatedTotalsPnrReadbackTests
         {
             seen.Add(entry.Intent.OperationId);
             if (entry.Adapter is SqlTotalsArticleCommand { RequiresParentSeriesProof:true } dependent)
-                Assert.NotNull(dependent.DirectPnrAcknowledgement());
+                Assert.NotNull(dependent.DirectSaleAcknowledgement());
             return Task.FromResult(Confirm(entry));
         }));
         var one = queue.EnqueueScoped(SqlWriteExecutor.Prepare(first.Command.Intent,first.Command),gate.Reserve());
-        var next = SqlTotalsArticleCommand.FollowingPnr(first.Command.FixtureNonce!,first.Before,first.Command,one,
+        var next = SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,first.Before,article,first.Command,one,
             Guid.NewGuid(),f.Session,restoreOriginal ? Money.FromDouble((double)a.Expected.Value!) : 97.987655m);
         var b = next.Intent.Changes[0];
+        var preview = f.Grid.PreviewLine(article == SqlTotalsArticle.PnrAmount ? "pnr" : "trans","sell",Money.FromDouble((double)b.Desired.Value!));
+        var proposed = f.Before.ToArray(); proposed[(int)article] = b.Desired;
+        Assert.True(f.Full(proposed).Grid.SameTotals(preview));
         var two = queue.EnqueueScoped(SqlWriteExecutor.Prepare(next.Intent,next),gate.Reserve());
         Assert.False(one.IsCompleted); Assert.False(two.IsCompleted);
-        Assert.Null(next.DirectPnrAcknowledgement()); Assert.Empty(seen);
+        Assert.Null(next.DirectSaleAcknowledgement()); Assert.Empty(seen);
         Assert.Equal(a.Desired,b.Expected);
-        Assert.Contains(next.Intent.Expectations,x => x.Target.Field=="pnr_fifo_previous" &&
+        if (article == SqlTotalsArticle.PnrAmount)
+        {
+            var oldLink = new SqlWriteExpectation(new(SqlWriteEntity.Contract,first.Before.ContractId,"pnr_fifo_previous"),
+                SqlWriteValue.From(first.Command.Intent.OperationId.ToString("N")+":"+first.Command.Intent.RequestFingerprint));
+            var legacy = new SqlWriteIntent(next.Intent.OperationId,f.Session,next.Intent.Kind,[b],
+                first.Before.Dependencies([article]).Append(oldLink),protocolEpoch:first.Published.ProtocolEpoch);
+            Assert.Equal(legacy.RequestFingerprint,next.Intent.RequestFingerprint);
+        }
+        string link = article == SqlTotalsArticle.PnrAmount ? "pnr_fifo_previous" : "transport_fifo_previous";
+        Assert.Equal(article == SqlTotalsArticle.TransportAmount,next.Intent.Expectations.Any(x=>x.Target==first.Before.SmrModeTarget && x.Expected.MatchesNative("sum")));
+        Assert.Contains(next.Intent.Expectations,x => x.Target.Field==link &&
             x.Expected.MatchesNative(first.Command.Intent.OperationId.ToString("N")+":"+first.Command.Intent.RequestFingerprint));
         hold.Dispose();
         var ack = await Task.WhenAll(one,two).WaitAsync(TimeSpan.FromSeconds(5));
@@ -52,7 +66,7 @@ public sealed class RepeatedTotalsPnrReadbackTests
             { SmrMode="sum",RoundRows=vatTop,Statistics=new(first.Document.Materials,first.Document.Smr,0m) };
         var basis = new SqlServerCostTotals.ParentBasis(parent,first.Published,first.Command.FixtureNonce!,
             [(first.Command,first.Result.Receipt!), (next,second.Result.Receipt!)]);
-        var final = f.Before.ToArray(); final[(int)pnr] = b.Desired;
+        var final = f.Before.ToArray(); final[(int)article] = b.Desired;
         var reads = 0;
         SqlTotalsArticleOriginal Fresh() { reads++; return f.Capture(final); }
         var result = Assert.IsType<SqlServerCostTotals.OwnedTotals>(batch.ProjectPublication(window,Fresh,basis));
@@ -61,34 +75,36 @@ public sealed class RepeatedTotalsPnrReadbackTests
         Assert.Same(parent.Rows,result.Parent.Rows); Assert.Equal(1,reads);
         Assert.Null(batch.ProjectPublication(window with { HistoryLost=true },Fresh,basis));
         Assert.Null(batch.ProjectPublication(f.Window(f.Event(second,12)),Fresh,basis));
-        Assert.Null(batch.ProjectPublication(f.Window(f.Event(f.Write(pnr,61m),11),f.Event(second,12)),Fresh,basis));
+        Assert.Null(batch.ProjectPublication(f.Window(f.Event(f.Write(article,61m),11),f.Event(second,12)),Fresh,basis));
         Assert.Null(batch.ProjectPublication(window,Fresh,basis with { Writes=[(next,second.Result.Receipt!)] }));
         Assert.Equal(1,reads);
-        final[(int)pnr]=a.Desired;
+        final[(int)article]=a.Desired;
         Assert.Null(batch.ProjectPublication(window,Fresh,basis));
         var undo2 = next.CreateInverse(f.Session,second.Result,Guid.NewGuid());
         var undo1 = first.Command.CreateInverse(f.Session,first.Result,Guid.NewGuid());
-        Assert.False(undo2.RequiresParentSeriesProof); Assert.DoesNotContain(undo2.Intent.Expectations,x=>x.Target.Field=="pnr_fifo_previous");
+        Assert.False(undo2.RequiresParentSeriesProof); Assert.DoesNotContain(undo2.Intent.Expectations,x=>x.Target.Field==link || x.Target==first.Before.SmrModeTarget);
         Assert.Equal(b.Desired,undo2.Intent.Changes[0].Expected); Assert.Equal(a.Desired,undo2.Intent.Changes[0].Desired);
         Assert.Equal(a.Desired,undo1.Intent.Changes[0].Expected); Assert.Equal(a.Expected,undo1.Intent.Changes[0].Desired);
     }
 
     [Theory]
-    [InlineData(SqlWriteExecutionState.ConfirmedApplied)]
-    [InlineData(SqlWriteExecutionState.Rejected)]
-    [InlineData(SqlWriteExecutionState.Unconfirmed)]
-    public async Task ContinuousEditsUseEveryOwnReceiptAndOneTerminalRead(SqlWriteExecutionState secondState)
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.ConfirmedApplied)]
+    [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.Unconfirmed)]
+    public async Task ContinuousEditsUseEveryOwnReceiptAndOneTerminalRead(SqlTotalsArticle article,SqlWriteExecutionState secondState)
     {
-        const SqlTotalsArticle pnr = SqlTotalsArticle.PnrAmount;
         var f = OwnTotalsBothClientReadbackTests.Publish(true,"sum",4);
-        var first = f.Write(pnr,45.125875m);
+        var first = f.Write(article,45.125875m);
         var gate = new OrderedWriteGate(); using var hold = gate.Reserve(); await hold.WaitAsync();
         var calls = 0;
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(f.Session,first.Published.ProtocolEpoch,entry =>
         {
             if (++calls == 2 && secondState != SqlWriteExecutionState.ConfirmedApplied) return Task.FromResult(new SqlWriteExecutionResult(secondState));
             if (entry.Adapter is SqlTotalsArticleCommand { RequiresParentSeriesProof:true } dependent)
-                Assert.NotNull(dependent.DirectPnrAcknowledgement());
+                Assert.NotNull(dependent.DirectSaleAcknowledgement());
             return Task.FromResult(Confirm(entry));
         }));
         var commands = new List<SqlTotalsArticleCommand>();
@@ -96,7 +112,7 @@ public sealed class RepeatedTotalsPnrReadbackTests
         foreach (var value in new[]{45.125875m,81.5m,45.125875m,0m})
         {
             var cmd = commands.Count == 0 ? first.Command :
-                SqlTotalsArticleCommand.FollowingPnr(first.Command.FixtureNonce!,first.Before,commands[^1],pending[^1],
+                SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,first.Before,article,commands[^1],pending[^1],
                     Guid.NewGuid(),f.Session,value);
             pending.Add(queue.EnqueueScoped(SqlWriteExecutor.Prepare(cmd.Intent,cmd),gate.Reserve()));
             commands.Add(cmd);
@@ -115,7 +131,7 @@ public sealed class RepeatedTotalsPnrReadbackTests
             Assert.Null(ledger);
             Assert.Equal(2,calls);
             Assert.All(acks.Skip(1),a => Assert.False(a.Saved));
-            Assert.Null(commands[2].DirectPnrAcknowledgement());
+            Assert.Null(commands[2].DirectSaleAcknowledgement());
             return;
         }
         Assert.Equal(4,calls);
@@ -124,10 +140,16 @@ public sealed class RepeatedTotalsPnrReadbackTests
         Assert.Null(SqlServerCostTotals.OwnExpense.AppendDirectFifo(source,null,1,f.Session,commands[1],acks[1],steps[1].Result.Receipt!));
         Assert.Null(SqlServerCostTotals.OwnExpense.AppendDirectFifo(source,null,0,f.Session,commands[0],acks[0] with {UnknownCommit=true},steps[0].Result.Receipt!));
         Assert.Null(SqlServerCostTotals.OwnExpense.AppendDirectFifo(source,null,0,f.Session,commands[0],acks[0],steps[1].Result.Receipt!));
-        Assert.False(commands[1].CanPrecedePnr(f.Capture(f.Before),f.Session)); // identical values, different publication
-        Assert.False(commands[1].CanPrecedePnr(first.Before,Guid.NewGuid()));
+        Assert.False(commands[1].CanPrecedeSale(article,f.Capture(f.Before),f.Session)); // identical values, different publication
+        Assert.False(commands[1].CanPrecedeSale(article,first.Before,Guid.NewGuid()));
+        var other = f.Write(article == SqlTotalsArticle.PnrAmount ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount,61m);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,
+            first.Before,article,other.Command,pending[0],Guid.NewGuid(),f.Session,60m));
+        Assert.Null(SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,first.Before,article,first.Command,
+            pending[1],Guid.NewGuid(),f.Session,60m).DirectSaleAcknowledgement()); // genuine receipt of a different write
+        Assert.Null(Assert.IsType<SqlServerCostTotals.OwnExpense>(other.PairWith(steps[0])).PairWith(steps[1])); // no mixed prefix
         var events = steps.Select((s,i) => f.Event(s,11+i)).ToArray();
-        var final = f.Before.ToArray(); final[(int)pnr] = commands[^1].Intent.Changes[0].Desired;
+        var final = f.Before.ToArray(); final[(int)article] = commands[^1].Intent.Changes[0].Desired;
         var parent = new EstimateDocument(10,"КП","КП","","",first.Document!.Form,first.Document.VatRate,true,false,"",
             0,first.Document.Positions,[],[],first.Document)
             { SmrMode="sum",RoundRows=true,Statistics=new(first.Document.Materials,first.Document.Smr,0m) };
@@ -145,46 +167,55 @@ public sealed class RepeatedTotalsPnrReadbackTests
         for (var i=3;i>=0;i--)
         {
             var undo = commands[i].CreateInverse(f.Session,steps[i].Result,Guid.NewGuid());
-            Assert.Equal(final[(int)pnr],undo.Intent.Changes[0].Expected);
-            final[(int)pnr]=undo.Intent.Changes[0].Desired;
+            Assert.Equal(final[(int)article],undo.Intent.Changes[0].Expected);
+            final[(int)article]=undo.Intent.Changes[0].Desired;
         }
-        Assert.Equal(f.Before[(int)pnr],final[(int)pnr]);
+        Assert.Equal(f.Before[(int)article],final[(int)article]);
     }
 
     [Fact]
     public void PercentModeDoesNotAdmitExtendedRepeat()
     {
+        const SqlTotalsArticle article = SqlTotalsArticle.PnrAmount;
         var f = OwnTotalsBothClientReadbackTests.Publish(false,"percent",1);
-        var first=f.Write(SqlTotalsArticle.PnrAmount,45m);
+        var first=f.Write(article,45m);
         var pending=new TaskCompletionSource<ContractCellSaveQueue.Receipt>();
-        var second=SqlTotalsArticleCommand.FollowingPnr(first.Command.FixtureNonce!,first.Before,first.Command,pending.Task,
+        var second=SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,first.Before,article,first.Command,pending.Task,
             Guid.NewGuid(),f.Session,56m);
-        Assert.False(second.CanPrecedePnr(first.Before,f.Session));
-        Assert.Throws<SqlWriteDependencyException>(() => SqlTotalsArticleCommand.FollowingPnr(first.Command.FixtureNonce!,
-            first.Before,second,pending.Task,Guid.NewGuid(),f.Session,63m));
+        var transport=f.Write(SqlTotalsArticle.TransportAmount,45m);
+        Assert.False(transport.Command.CanPrecedeSale(SqlTotalsArticle.TransportAmount,transport.Before,f.Session));
+        Assert.False(first.Command.CanPrecedeSale(SqlTotalsArticle.TransportAmount,first.Before,f.Session));
+        var group=SqlTotalsArticleCommand.CreateOwnedSchema32(first.Command.FixtureNonce!,first.Before,Guid.NewGuid(),f.Session,
+            new Dictionary<SqlTotalsArticle,decimal?> { [SqlTotalsArticle.PnrAmount]=2m,[SqlTotalsArticle.TransportAmount]=3m },Guid.NewGuid());
+        Assert.False(group.CanPrecedeSale(article,first.Before,f.Session));
+        Assert.False(second.CanPrecedeSale(article,first.Before,f.Session));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,
+            first.Before,article,second,pending.Task,Guid.NewGuid(),f.Session,63m));
     }
 
     [Theory]
-    [InlineData(SqlWriteExecutionState.Rejected)]
-    [InlineData(SqlWriteExecutionState.Unconfirmed)]
-    public async Task FailureOrUnknownStopsFollowingInputBeforeDispatch(SqlWriteExecutionState state)
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlTotalsArticle.PnrAmount,SqlWriteExecutionState.Unconfirmed)]
+    [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.Rejected)]
+    [InlineData(SqlTotalsArticle.TransportAmount,SqlWriteExecutionState.Unconfirmed)]
+    public async Task FailureOrUnknownStopsFollowingInputBeforeDispatch(SqlTotalsArticle article,SqlWriteExecutionState state)
     {
         var f = OwnTotalsBothClientReadbackTests.Publish(false,"sum",2);
-        var first=f.Write(SqlTotalsArticle.PnrAmount,45m);
+        var first=f.Write(article,45m);
         var gate = new OrderedWriteGate(); using var hold = gate.Reserve(); await hold.WaitAsync();
         var calls=0;
         var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(f.Session,first.Published.ProtocolEpoch,_ =>
             { calls++; return Task.FromResult(new SqlWriteExecutionResult(state)); }));
         var one=queue.EnqueueScoped(SqlWriteExecutor.Prepare(first.Command.Intent,first.Command),gate.Reserve());
-        var second=SqlTotalsArticleCommand.FollowingPnr(first.Command.FixtureNonce!,first.Before,first.Command,one,
+        var second=SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,first.Before,article,first.Command,one,
             Guid.NewGuid(),f.Session,56m);
         var two=queue.EnqueueScoped(SqlWriteExecutor.Prepare(second.Intent,second),gate.Reserve());
         hold.Dispose();
         var ack=await Task.WhenAll(one,two).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(1,calls); Assert.All(ack,x=>Assert.False(x.Saved)); Assert.Null(second.DirectPnrAcknowledgement());
+        Assert.Equal(1,calls); Assert.All(ack,x=>Assert.False(x.Saved)); Assert.Null(second.DirectSaleAcknowledgement());
         var replay=Task.FromResult(ContractCellSaveQueue.Receipt.Success("") with
             { ScopedIntent=first.Command.Intent,ScopedResult=new(SqlWriteExecutionState.ConfirmedApplied,first.Result.Receipt,alreadyRecorded:true) });
-        Assert.Null(SqlTotalsArticleCommand.FollowingPnr(first.Command.FixtureNonce!,first.Before,first.Command,replay,
-            Guid.NewGuid(),f.Session,56m).DirectPnrAcknowledgement());
+        Assert.Null(SqlTotalsArticleCommand.FollowingSale(first.Command.FixtureNonce!,first.Before,article,first.Command,replay,
+            Guid.NewGuid(),f.Session,56m).DirectSaleAcknowledgement());
     }
 }
