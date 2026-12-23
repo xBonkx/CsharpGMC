@@ -63,7 +63,8 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         var source = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         Assert.Contains("OpeningViewportRowBudget(viewport.ActualHeight, 0, grid.RowHeight)", source);
         Assert.Contains("SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", source);
-        Assert.Contains("if (prefix.Count > budget) prefix = prefix.Take(budget)", source);
+        Assert.Contains("new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget", source);
+        Assert.DoesNotContain("prefix.Take(budget)", source);
         Assert.Contains("ReferenceEquals(opening.Rows, built) && ReferenceEquals(expectedSource, opening.Source)", source);
         Assert.Contains("new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows)", source);
         var panel = AppResourceSource.ReadSource("EstimateSummaryPanel.xaml");

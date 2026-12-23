@@ -212,13 +212,21 @@ public partial class ActsEditorView
             IReadOnlyDictionary<long, decimal>? positionTotals = null)
     {
         if(id==0) return (null,null,new());
-        var details=SqlServerActs.ReadDetails(conn,id,token,transaction,rehearsalSchema,
-            expectedContractId:rehearsalSchema==32 ? contractId : null);
-        if(details.ContractId!=contractId) throw new InvalidOperationException("Акт относится к другому договору.");
-        var sheet=SqlServerActs.ActSheet(conn,id,contractId,token,rules,totals?.Form,transaction,positionTotals);
-        var shared=HasExtraInNumberedSheet(sheet)
+        (SqlServerActs.ActSheetData Sheet, SqlServerActs.ActDetails Details) Separate()
+        {
+            var details=SqlServerActs.ReadDetails(conn,id,token,transaction,rehearsalSchema,
+                expectedContractId:rehearsalSchema==32 ? contractId : null);
+            if(details.ContractId!=contractId) throw new InvalidOperationException("Акт относится к другому договору.");
+            var sheet=SqlServerActs.ActSheet(conn,id,contractId,token,rules,totals?.Form,transaction,positionTotals);
+            return (sheet,details);
+        }
+        var data = rehearsalSchema==32 && transaction is not null && positionTotals is not null &&
+            rules is not null && totals is not null
+            ? SqlServerActs.ReadExactSheet(conn,transaction,id,contractId,rules,totals.Form,positionTotals,token)
+            : Separate();
+        var shared=HasExtraInNumberedSheet(data.Sheet)
             ? ReadSharedExtras(conn,id,token,transaction) : new HashSet<long>();
-        return (sheet,details,shared);
+        return (data.Sheet,data.Details,shared);
     }
 
     // Only the freshly numbered ActSheet: RefNumbers has one key for each distinct

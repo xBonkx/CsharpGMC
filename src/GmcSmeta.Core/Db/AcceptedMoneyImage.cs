@@ -7,6 +7,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     IReadOnlyDictionary<long, (EstimateRow Before, EstimateRow After)> Positions,
     IReadOnlyList<(EstimateRow Before, EstimateRow After)> Sections, SqlWriteChange[] Changes)
 {
+    private SqlTotalsArticleOriginal? ArticleSource { get; init; }
     private decimal?[]? ArticleValues { get; init; }
     private Dictionary<long,(string Name,int? Parent)>? SmrSections { get; init; }
 
@@ -160,16 +161,38 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         if (totals.Id != basis.ContractId || totals.Transport != V(SqlTotalsArticle.TransportAmount) ||
             totals.Pnr != V(SqlTotalsArticle.PnrAmount) || totals.Materials != before.Materials) return null;
         var doc = preparedHeader ?? basis with { Totals = totals, Statistics = EstimateReader.Statistics(totals) };
-        return new(basis, doc, new Dictionary<long, (EstimateRow, EstimateRow)>(), [], inputs) { ArticleValues = values };
+        return new(basis, doc, new Dictionary<long, (EstimateRow, EstimateRow)>(), [], inputs) { ArticleValues = values, ArticleSource = original };
     }
 
-    internal CostTotalsData TotalsView(CostTotalsData source, CostSummaryAmounts.Snapshot amounts)
+    internal CostTotalsData TotalsView(CostTotalsData source, CostSummaryAmounts.Snapshot amounts) =>
+        FinishTotals(SqlServerCostTotals.ApplyFinancialAmounts(source, amounts.Amounts, Document.Totals, amounts.NoCost));
+
+    private CostTotalsData FinishTotals(CostTotalsData next) => HasArticles ? next.WithClientLines(k => k switch
     {
-        var next = SqlServerCostTotals.ApplyFinancialAmounts(source, amounts.Amounts, Document.Totals, amounts.NoCost);
-        return HasArticles ? next.WithClientLines(k => k switch
-        {
-            "pnr" => Document.Totals.Pnr, "trans" => Document.Totals.Transport, _ => null
-        }) : next;
+        "pnr" => Document.Totals.Pnr, "trans" => Document.Totals.Transport, _ => null
+    }) : next;
+
+    // Header edits cannot change membership, purchase costs or the missing-cost count. The
+    // authoritative warm seven-line snapshot already holds those exact Summary aggregates.
+    // Bind both native publications and the unchanged row collection; never lend an edit original.
+    internal CostTotalsData? WarmArticleTotals(SqlServerCostTotals.OwnedTotals read,SqlWriteFeedCursor floor)
+    {
+        var before=Basis.Totals; var data=read.Totals;
+        if (ArticleSource is not {} source || !HasArticles || Positions.Count!=0 || Sections.Count!=0 ||
+            !ReferenceEquals(Basis.Rows,Document.Rows) || !ReferenceEquals(Basis.PositionsInOrder,Document.PositionsInOrder) ||
+            Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Contract || c.Target.Id!=Basis.ContractId ||
+                c.Target.Field is not ("pnr_amount" or "transport_amount" or "smr_percent" or "smr_amount")) ||
+            floor.IsPartial || read.HistoryLost || read.Cursor.Version!=floor.Version || !read.Cursor.IsCompletedContinuationOf(floor) ||
+            !read.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) ||
+            read.Original is not {Locked.Value:false,StageGroup:false,LegalOwner:null} native || !source.SameIdentity(native) ||
+            source.ProtocolEpoch!=floor.ProtocolEpoch || !source.SmrMode.Equals(native.SmrMode) ||
+            SqlTotalsArticlePolicy.Articles.Any(a=>!source.Value(a).Equals(native.Value(a))) ||
+            read.Document!=before || data.Locked || data.VatTop!=Basis.VatTop || data.VatRate!=before.VatRate ||
+            data.Vat!=SqlServerCostTotals.DisplayVat(before,data.VatTop) || data.Total!=before.Total || data.DiscountPercent!=before.DiscountPercent ||
+            data.Lines is not [{Key:"mat",Cost:decimal material} m,{Key:"smr",Cost:decimal work} s,
+                {Key:"pnr"} p,{Key:"trans"} t,{Key:"consumables"},{Key:"other"},{Key:"reserve"}] ||
+            m.Sell!=before.Materials || s.Sell!=before.Smr || p.Sell!=before.Pnr || t.Sell!=before.Transport) return null;
+        return FinishTotals(SqlServerCostTotals.ApplyFinancialAmounts(data,material,work,Document.Totals,data.NoCost));
     }
 
     // One bounded position family for both admission and reduction. A positional

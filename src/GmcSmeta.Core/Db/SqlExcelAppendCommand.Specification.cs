@@ -213,6 +213,22 @@ internal sealed partial class SqlExcelAppendCommand
             SqlWriteValue.From(submitted).MatchesNative(native);
     }
 
+    internal static bool MatchesKeptBasis(KeptRow match,string? native)
+    {
+        var source=match.Source;
+        if ((native??"")==source.Basis) return true;
+        // A manual basis edit changes positions.basis alone. Accept the old Excel value
+        // only for a standalone root with the exact provenance our one-basis importer wrote.
+        // Do not infer the original from an empty, legacy, amended or arbitrary JSON key.
+        var old=match.Existing;
+        return native is {Length:>0 and <=64} && source is {Basis.Length:>0 and <=64,SourceRow:>0,
+                ParentOrdinal:null,ParentName:"",StableId:null} &&
+            old is {IsImported:true,ParentId:null,ParentName:"",HasChildren:false,AreaMember:false,
+                HasSignedAct:false,HasDependencies:false,Formulas:"" or "{}"} &&
+            old.SourceRow==source.SourceRow && old.Name==source.Name && old.Quantity==source.Quantity &&
+            old.ExtraJson==ExcelSourceIdentity.InitialFromCells(new() { ["basis"]=source.Basis },source.Name,source.Quantity);
+    }
+
     private static KeptEvidence? AttestKeptRows(SqlConnection conn,SqlTransaction tx,long doc,
         IReadOnlyList<KeptRow> kept,CancellationToken ct)
     {
@@ -238,7 +254,7 @@ internal sealed partial class SqlExcelAppendCommand
             if(!rd.Read() || SqlInteger.ReadInt64(rd,0)!=match.Existing.Id || SqlInteger.ReadInt64(rd,1)!=match.Existing.SystemId ||
                 !ExactSpecNumber(Value(2),source.Quantity) || !ExactSpecNumber(Value(3),source.Price) ||
                 !ExactSpecNumber(Value(4),source.PurchasePrice) || !ExactSpecNumber(Value(5),source.WorkPrice) ||
-                (rd.IsDBNull(6)?"":rd.GetString(6))!=source.Basis)throw Stale();
+                !MatchesKeptBasis(match,rd.IsDBNull(6)?null:rd.GetString(6)))throw Stale();
         }
         if(rd.Read() || rd.NextResult())throw Stale();
         // ExistingDigest in the SAME snapshot binds every native original (including

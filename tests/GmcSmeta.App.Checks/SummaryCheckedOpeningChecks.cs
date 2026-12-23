@@ -25,10 +25,14 @@ internal static class SummaryCheckedOpeningChecks
                 var read = new TaskCompletionSource<IReadOnlyList<Row>>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var undo = new Stack<Action>();
                 var retain = false;
-                var paint = owner.BindOpeningRows(grid, all.GetRange(0, 20), () => true, undo, () => read.Task,
-                    () => retain, static rows => new EstimateGridRowUpdates.BatchRows<Row>(rows));
+                // Resize after the canonical rows were offered: only the measured viewport
+                // plus four may enter the grid before the full owner/witness is confirmed.
+                var budget = EstimateRowViewIndex.OpeningViewportRowBudget(16 * 27, 0);
+                var paint = owner.BindOpeningRows(grid, all, () => true, undo, () => read.Task,
+                    () => retain, static rows => new EstimateGridRowUpdates.BatchRows<Row>(rows), measuredPrefix: budget);
                 if (grid.ItemsSource is not EstimateGridRowUpdates.BatchRows<Row> source ||
-                    source.Count != 20 || source[19].TotalSellText != "exact-20" || !ReferenceEquals(source[4], all[4]))
+                    source.Count != 20 || source[19].TotalSellText != "exact-20" ||
+                    source.Where((row, i) => !ReferenceEquals(row, all[i])).Any())
                     throw new Exception("The first Summary frame did not use the priced canonical rows.");
                 var cell = new DataGridCellInfo(source[4], grid.Columns[1]);
                 grid.CurrentCell = cell;

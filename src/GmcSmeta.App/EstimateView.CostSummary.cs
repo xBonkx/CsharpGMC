@@ -458,9 +458,8 @@ public partial class EstimateView
                             var visibility = previewView.SummaryOpeningTiles.Visibility;
                             previewView.SummaryOpeningTiles.Visibility = Visibility.Hidden;
                             lease.Undo.Push(() => previewView.SummaryOpeningTiles.Visibility = visibility);
-                            if (prefix.Count > budget) prefix = prefix.Take(budget).ToArray();
                             var binding = BindOpeningRows(grid, prefix, Live, lease.Undo, Full, () => lease.Retain,
-                                static rows => new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows));
+                                static rows => new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget);
                             lease.Source = grid.ItemsSource;
                             StartupTrace.Mark("embedded_summary_initial_rows_bound");
                             if (await binding && Live()) lease.Rows = await Full();

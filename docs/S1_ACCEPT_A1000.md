@@ -459,3 +459,21 @@ Windows-проверка общего пакета A1095–A1099 на изоли
 Windows-проверка общего пакета A1100–A1103 на изолированной копии main `50e19e8643af3a399aed63fcf3562c637303b603`: Release 0 ошибок/486 предупреждений (20.46 с); xUnit 78/78 PASS (238 ms, 0 skipped); WPF 3/3 без БД: `--ks-opening-grid-check` (2601 canonical rows/viewport+4/selection/cursor/cancel), `--scoped-enter-check ks` (2500, held SQL/readback и чужой postimage), `--estimate-frame-reopen-check` (clip/group/labels, не полная cold КП WPF-приёмка). Cold KP счётчик 2503→3 проверен профильным xUnit. +121/−51 source lines без тестов/docs; git diff --check PASS.
 
 №17.1 отдельно повторно подтверждён blocker: Materials raw area_manual/terms отсутствуют, early callback до act_links/tags, sparse ACK теряет exact evidence неизменной B; ни одна денежная политика не изменена. №11 mixed Итоги→КП отсутствует общий image и receipt window: article-only ProvesCellWrites не допускает Position и наоборот, отдельный readback не заменяет common proof. №15 temporary color sort не превращён в запись без explicit native permutation+postjournal dependencies/own inverse. Рабочая БД/версия/релиз не затронуты.
+
+<a id="s01-accept-a1104"></a>
+
+- [ ] **№A1104 Тёплые Итоги из готового accepted header КП (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Own admitted PNR/transport/%-SMR в КП→точно опубликованные OwnedTotals.Original/Data того же owner/cursor: common FromArticles header и 7 существующих rows, сохраняются закупочные суммы/NoCost. При полном preimage не нужен Summary snapshot/полная O(N) проекция; другой ID/version/native FLOAT/locked/ошибка — прежний fallback. Не открывает mixed article+position writer/readback.
+
+<a id="s01-accept-a1105"></a>
+
+- [ ] **№A1105 Повторный импорт с сохранением ручного обоснования (№03/R45) - CODE READY, live two-client acceptance NOT RUN.** Изолированная existing imported ordinary row с непустым manually changed `positions.basis`; исходная колонка Excel точно совпадает с canonical `extra_json.basis` + source name/ordinal/imported qty. AttestKeptRows сохраняет прочие физические проверки; existing row не записывается, append/Undo только new IDs, preview объясняет сохранение. Families/empty/unknown/other Extra/price/qty change закрыты; SQL +0.
+
+<a id="s01-accept-a1106"></a>
+
+- [ ] **№A1106 КС-2: реквизиты и лист в одном owned SQL пакете (№13/14) - CODE READY, live two-client acceptance NOT RUN.** Ordinary owned schema32 с готовыми positionTotals, opening и own readback: прежние ReadDetails/ActSheet systems/positions SELECT (3) в одном batch вместо 2 команд. Server `@@ROWCOUNT=1` после exact header, reader сохраняет ID/owner/23+3+17 fields/order/cancel/extra-resultset checks. Other modes/rights/signature/KS-3 no change.
+
+<a id="s01-accept-a1107"></a>
+
+- [ ] **№A1107 Сводная: общий measured budget первого экрана (№13) - CODE READY, live two-client acceptance NOT RUN.** Cold Summary отдаёт common BindOpeningRows измеренный prefix напрямую (без Take(budget).ToArray), та же точная публикация/identity/rollback/selection, visible+4 и tail; раннее редактирование не расширено.
+
+Windows-проверка общего пакета A1104–A1107 на изолированной копии main `ce43773129868db1328843d2a628dc444ff9b37c`: Release 0 ошибок/486 предупреждений (19.93 с), адресные xUnit 62/62 PASS (175 ms, 0 skipped); WPF 4/4: Totals Enter (ПНР 13, тёплый итог 127 до SQL), prewarm Summary 2601→20 / selection+rollback & Materials 10/324 +5, KS Enter 2500/KS opening 2601+4/selection/cancel. +204/−78 source lines без тестов/docs; git diff --check PASS. Без БД в этих проверках. Mixed writer/readback Итоги→КП не открыт; 17.1 late getters не являются активным денежным путём, не добавляли SQL-поля без полного end-to-end. Версия/релиз не затронуты.

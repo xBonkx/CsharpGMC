@@ -522,7 +522,11 @@ public static class SqlServerCostTotals
         vatTop ? Math.Round(totals?.Vat ?? 0m, 2) : 0m;
 
     internal static CostTotalsData ApplyFinancialAmounts(CostTotalsData before,
-        CostSummaryAmounts amounts, ContractTotals document, int noCost)
+        CostSummaryAmounts amounts, ContractTotals document, int noCost) =>
+        ApplyFinancialAmounts(before,amounts.MaterialCost,amounts.WorkCost,document,noCost);
+
+    internal static CostTotalsData ApplyFinancialAmounts(CostTotalsData before,
+        decimal materialCost, decimal workCost, ContractTotals document, int noCost)
     {
         if (before.Lines.Count != 7 || before.Lines[0].Key != "mat" || before.Lines[1].Key != "smr")
             throw new InvalidOperationException("Canonical financial lines required.");
@@ -531,14 +535,14 @@ public static class SqlServerCostTotals
         // Article-only or metadata changes need no replacement line buffer.
         var mat = before.Lines[0];
         var smr = before.Lines[1];
-        var matChanged = mat.Cost != amounts.MaterialCost || mat.Sell != document.Materials;
-        var smrChanged = smr.Cost != amounts.WorkCost || smr.Sell != document.Smr;
+        var matChanged = mat.Cost != materialCost || mat.Sell != document.Materials;
+        var smrChanged = smr.Cost != workCost || smr.Sell != document.Smr;
         var lines = before.Lines;
         if (matChanged || smrChanged)
         {
             var changed = before.Lines.ToArray();
-            if (matChanged) changed[0] = mat with { Cost = amounts.MaterialCost, Sell = document.Materials };
-            if (smrChanged) changed[1] = smr with { Cost = amounts.WorkCost, Sell = document.Smr };
+            if (matChanged) changed[0] = mat with { Cost = materialCost, Sell = document.Materials };
+            if (smrChanged) changed[1] = smr with { Cost = workCost, Sell = document.Smr };
             lines = Array.AsReadOnly(changed);
         }
         var next = before with

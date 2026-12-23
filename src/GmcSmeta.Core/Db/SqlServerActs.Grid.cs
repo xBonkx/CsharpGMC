@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -50,11 +51,22 @@ public static partial class SqlServerActs
     public static ActSheetData ActSheet(SqlConnection conn, long actId, long contractId,
         CancellationToken token = default, TagRules? snapshotRules = null, string? snapshotForm = null,
         SqlTransaction? transaction = null, IReadOnlyDictionary<long, decimal>? positionTotals = null) =>
-        ActSheetCore(conn, actId, contractId, token, snapshotRules, snapshotForm, transaction, positionTotals, null);
+        ActSheetCore(conn, actId, contractId, token, snapshotRules, snapshotForm, transaction, positionTotals, null).Sheet;
 
-    private static ActSheetData ActSheetCore(SqlConnection conn, long actId, long contractId,
+    internal static (ActSheetData Sheet, ActDetails Details) ReadExactSheet(SqlConnection conn, SqlTransaction transaction,
+        long actId, long contractId, TagRules rules, string form, IReadOnlyDictionary<long, decimal> positionTotals,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        RequireActDetailsSnapshot(conn, transaction, 32, contractId);
+        var (sheet, details) = ActSheetCore(conn, actId, contractId, token, rules, form, transaction,
+            positionTotals, null, exactDetails: true);
+        return (sheet, details ?? throw new InvalidOperationException("Не получены реквизиты акта."));
+    }
+
+    private static (ActSheetData Sheet, ActDetails? Details) ActSheetCore(SqlConnection conn, long actId, long contractId,
         CancellationToken token, TagRules? snapshotRules, string? snapshotForm, SqlTransaction? transaction,
-        IReadOnlyDictionary<long, decimal>? positionTotals, IReadOnlyDictionary<long, decimal>? reviewedClosed)
+        IReadOnlyDictionary<long, decimal>? positionTotals, IReadOnlyDictionary<long, decimal>? reviewedClosed, bool exactDetails = false)
     {
         token.ThrowIfCancellationRequested();
         var form = snapshotForm ?? "";
@@ -66,13 +78,11 @@ public static partial class SqlServerActs
             form = value is null or DBNull ? "" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
         }
         var rules = snapshotRules ?? TagRules.Load(conn, token, transaction);
+        ActDetails? details = null;
         var numManual = rules.Has(form, "num_manual");
 
         var systemRows = new List<(long Id, string Name, long Parent)>();
         var positions = new List<ActSheetRow>();
-        const string systemsQuery =
-            "SELECT s.id, s.name, ISNULL(s.parent_id,0) FROM dbo.systems s " +
-            "WHERE s.contract_id=@cid ORDER BY s.[order], s.id";
         void ReadSystems(IDataReader r)
         {
             while (r.Read())
@@ -129,18 +139,13 @@ public static partial class SqlServerActs
                 // financial list in the same Snapshot. Reuse them instead of
                 // reading act_lines.qty again. The selected act's own quantities
                 // are subtracted as each ordered position group is consumed.
-                using var read = new SqlCommand(systemsQuery + "; " + ActSheetPositionsQuery(),
-                    conn, transaction);
+                using var read = new SqlCommand(KnownActSheetQuery(exactDetails), conn, transaction);
                 read.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
                 read.Parameters.Add("@act", SqlDbType.BigInt).Value = actId;
                 using var cancellation = SqlReadCancellation.Register(read, token);
                 using var r = SqlReadCancellation.ExecuteReader(read, token);
-                ReadSystems(r);
-                token.ThrowIfCancellationRequested();
-                if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет строк акта КС.");
-                ReadPositions(r, knownQuantities);
-                token.ThrowIfCancellationRequested();
-                if (r.NextResult()) throw new InvalidOperationException("Лишний набор строк акта КС.");
+                details = ReadKnownSheetResults(r, exactDetails, actId, contractId, token, ReadSystems,
+                    reader => ReadPositions(reader, knownQuantities));
             }
             else
             {
@@ -219,8 +224,57 @@ public static partial class SqlServerActs
             ? KsActSheetProjection.NumberLoadedRows(systemRows, positions, numManual, token)
             : KsActSheetProjection.NumberRows(systemRows, positions, numManual, token);
         token.ThrowIfCancellationRequested();
-        return new ActSheetData(systems, rows, refNumbers, refDisplay, numManual, form)
-        { NativeOwner=transaction?.IsolationLevel==IsolationLevel.Snapshot ? (contractId,actId) : null };
+        return (new ActSheetData(systems, rows, refNumbers, refDisplay, numManual, form)
+        { NativeOwner=transaction?.IsolationLevel==IsolationLevel.Snapshot ? (contractId,actId) : null }, details);
+    }
+
+    private const string systemsQuery =
+        "SELECT s.id, s.name, ISNULL(s.parent_id,0) FROM dbo.systems s " +
+        "WHERE s.contract_id=@cid ORDER BY s.[order], s.id";
+
+    // Do not execute sheet reads when the exact act/line/stage predicate failed or
+    // the header is ambiguous. @@ROWCOUNT must immediately follow the same SELECT.
+    internal static string KnownActSheetQuery(bool exactDetails)
+    {
+        var sheet = systemsQuery + "; " + ActSheetPositionsQuery();
+        return exactDetails ? ActDetailsQuery(schema31: true, exact: true) + "; IF @@ROWCOUNT = 1 BEGIN " + sheet + "; END" : sheet;
+    }
+
+    internal static ActDetails? ReadKnownSheetResults(DbDataReader r, bool exactDetails, long actId, long contractId,
+        CancellationToken token, Action<IDataReader> readSystems, Action<IDataReader> readPositions)
+    {
+        void RequireFields(int fields)
+        {
+            token.ThrowIfCancellationRequested();
+            if (r.FieldCount != fields) throw new InvalidOperationException("Неверный состав результата КС-2.");
+        }
+        void Next()
+        {
+            token.ThrowIfCancellationRequested();
+            var present = r.NextResult();
+            token.ThrowIfCancellationRequested();
+            if (!present) throw new InvalidOperationException("Неполный пакет строк акта КС.");
+        }
+
+        ActDetails? details = null;
+        if (exactDetails)
+        {
+            RequireFields(23);
+            details = ReadActDetailsResult(r, true, contractId, token);
+            if (details.Id != actId || details.ContractId != contractId)
+                throw new SqlWriteDependencyException("Акт не принадлежит выбранному документу.");
+            Next();
+        }
+        RequireFields(3);
+        readSystems(r);
+        Next();
+        RequireFields(17);
+        readPositions(r);
+        token.ThrowIfCancellationRequested();
+        var more = r.NextResult();
+        token.ThrowIfCancellationRequested();
+        if (more) throw new InvalidOperationException("Лишний набор строк акта КС.");
+        return details;
     }
 
     // ActSheetPositionsQuery orders by system and position keys. All selected lines

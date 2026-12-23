@@ -479,6 +479,39 @@ public partial class EstimateView
             }
             else if (mode is "summary" or "totals")
             {
+                bool PaintWarmTotals(CostTotalsData original,CostTotalsData next,Func<bool> sourceCurrent)
+                {
+                    if (TotalsView is not {} view || HasGridEdit(view.TotalsGrid) || view.TotalsGrid.ItemsSource is not IEnumerable<TotalsRow> bound)
+                        return false;
+                    bool Owns() => Current() && TotalsCurrent() && sourceCurrent() && ReferenceEquals(original, _costTotalsData) &&
+                        ReferenceEquals(bound, view.TotalsGrid.ItemsSource);
+                    var (cost, sell) = next.ArticleSubtotals();
+                    var rows = BuildTotalsRows(next, cost, sell);
+                    if (!rows.Select(r => r.Key).SequenceEqual(bound.Select(r => r.Key))) return false;
+                    foreach (var (row, figures) in bound.Zip(rows).ToArray())
+                    {
+                        if (!Owns()) return false;
+                        undo.Push(() => row.ClearPendingFigures(figures));
+                        row.SetPendingFigures(figures);
+                    }
+                    if (!Owns()) return false;
+                    var (oldCost, oldSell) = original.ArticleSubtotals();
+                    undo.Push(() => RenderTotalsTiles(original, view, oldCost, oldSell, () => ReferenceEquals(original, _costTotalsData)));
+                    return RenderTotalsTiles(next, view, cost, sell, Owns);
+                }
+                if (mode=="totals" && TotalsCurrent() && _doc.CompanyId is null && tab.Mode=="estimate" && burst.HeaderOriginal is {} header &&
+                    _totalsPublishedRead is {} warmRead && _scopedFeedKinds is {} enabled && warmRead.EnabledKinds.SetEquals(enabled) &&
+                    _totalsShownData is {} shownTotals && warmRead.Totals.SameTotals(shownTotals))
+                {
+                    bool ArticlesCurrent() => ReferenceEquals(header,_scopedArticleOriginal) &&
+                        ReferenceEquals(warmRead,_totalsPublishedRead) && ReferenceEquals(warmRead.Original,_scopedTotalsGridOriginal) &&
+                        ReferenceEquals(enabled,_scopedFeedKinds) && ReferenceEquals(shownTotals,_totalsShownData);
+                    if (ArticlesCurrent() && delta.WarmArticleTotals(warmRead,burst.Cursor) is {} next)
+                    {
+                        painted=PaintWarmTotals(warmRead.Totals,next,ArticlesCurrent);
+                        return;
+                    }
+                }
                 var prior = SummaryCurrent() ? _summaryPublishedAmounts : null;
                 var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
                 var source = prior?.Data ?? opening?.Data ?? tab.ColdSummary;
@@ -562,26 +595,8 @@ public partial class EstimateView
                     }
                     return;
                 }
-                if (mode == "totals" && TotalsCurrent() && _costTotalsData is { } original && TotalsView is { } view &&
-                    !HasGridEdit(view.TotalsGrid) && view.TotalsGrid.ItemsSource is IEnumerable<TotalsRow> bound)
-                {
-                    bool Owns() => Current() && TotalsCurrent() && ReferenceEquals(original, _costTotalsData) &&
-                        ReferenceEquals(bound, view.TotalsGrid.ItemsSource);
-                    var next = delta.TotalsView(original, totals);
-                    var (cost, sell) = next.ArticleSubtotals();
-                    var rows = BuildTotalsRows(next, cost, sell);
-                    if (!rows.Select(r => r.Key).SequenceEqual(bound.Select(r => r.Key))) return;
-                    foreach (var (row, figures) in bound.Zip(rows).ToArray())
-                    {
-                        if (!Owns()) return;
-                        undo.Push(() => row.ClearPendingFigures(figures));
-                        row.SetPendingFigures(figures);
-                    }
-                    if (!Owns()) return;
-                    var (oldCost, oldSell) = original.ArticleSubtotals();
-                    undo.Push(() => RenderTotalsTiles(original, view, oldCost, oldSell, () => ReferenceEquals(original, _costTotalsData)));
-                    painted = RenderTotalsTiles(next, view, cost, sell, Owns);
-                }
+                if (mode == "totals" && TotalsCurrent() && _costTotalsData is { } original)
+                    painted=PaintWarmTotals(original,delta.TotalsView(original,totals),static () => true);
                 else if (mode == "summary" && SummaryCurrent() && _summaryAggregateBaseline is { } baselineView &&
                     ReferenceEquals(baselineView.AmountSnapshot, prior) && _summaryMoneyDrafts.Count == 0 &&
                     SummaryGrid.ItemsSource is IEnumerable<SummaryRow> shown && !HasGridEdit(SummaryGrid))

@@ -40,7 +40,7 @@ public static partial class SqlServerActs
         var acts = ReadActsOfVersion(conn, [contractId], tx, 32, token,
             positionTotals: closed, excludeAct: actId);
         var act = acts.SingleOrDefault(a => a.Id == actId) ?? throw new SqlWriteDependencyException(missingAct);
-        return (act, ActSheetCore(conn, actId, contractId, token, null, null, tx, null, closed));
+        return (act, ActSheetCore(conn, actId, contractId, token, null, null, tx, null, closed).Sheet);
     }
 
     internal static void AddActPositionQuantity(Dictionary<long, decimal> totals, long? excludeAct,

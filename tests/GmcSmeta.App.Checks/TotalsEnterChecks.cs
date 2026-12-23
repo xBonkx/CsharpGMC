@@ -15,16 +15,17 @@ internal static class TotalsEnterChecks
 {
     internal static void Run()
     {
-        Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true);
+        Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true); Scenario(headerSource:true);
     }
 
-    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false)
+    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false,bool headerSource=false)
     {
         const int id=27, obj=14;
         var header=new ContractTotals(id,"kp","kp",0,100,10,117,117,0,1,4,3);
+        var mode=headerSource ? "percent" : "sum";
         var position=new EstimateRow(RowKind.Position,1,1,31,false,"1","Материал","шт",1,100,100,50,false,""){ SystemId=8 };
         var doc=new EstimateDocument(id,"Fixture","КП","","","kp",0,false,locked,"",1,1,[position],[position],header)
-            {SmrMode="sum",RoundRows=true,MoneyFromStages=linked,Statistics=new(100,10,0)};
+            {SmrMode=mode,SmrPercent=headerSource ? 10m : 0m,RoundRows=true,MoneyFromStages=linked,Statistics=new(100,10,0)};
         using var h=new ScopedEnterHarness(doc);
         var page=h.Page;
         h.Window.Activate();
@@ -40,16 +41,43 @@ internal static class TotalsEnterChecks
         var kinds=new HashSet<string>{SqlTotalsArticleCommand.FixtureKind};
         h.Set("_scopedFeedKinds",kinds);
         var values=SqlTotalsArticlePolicy.Articles.Select(a=>SqlWriteValue.From((double)(a switch {
-            SqlTotalsArticle.TransportAmount=>4,SqlTotalsArticle.PnrAmount=>3,SqlTotalsArticle.SmrAmount=>10,_=>0}))).ToArray();
+            SqlTotalsArticle.TransportAmount=>4,SqlTotalsArticle.PnrAmount=>3,SqlTotalsArticle.SmrAmount=>10,SqlTotalsArticle.SmrPercent when headerSource=>10,_=>0}))).ToArray();
         var original=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(priv).Single().Invoke(
             [(long)id,(long)obj,h.Cursor.ProtocolEpoch,SqlWriteValue.From("kp"),values,SqlWriteValue.From(locked),
-                SqlWriteValue.From("sum"),true,null,null,false,linked,false,false]);
-        var data=SqlServerCostTotals.ProjectTotals(new(50,0,5,0,0,0,100,10),header,0,false,locked,!locked,0,3,0,4,0,0,0);
+                SqlWriteValue.From(mode),true,null,null,false,linked,false,false]);
+        var data=SqlServerCostTotals.ProjectTotals(new(50,0,5,0,0,0,100,10),header,0,false,locked,!locked && !headerSource,0,3,0,4,0,0,0);
         var pub=new SqlServerCostTotals.OwnedTotals(data,original,h.Cursor,kinds,false){Document=header};
         typeof(EstimateView).GetMethod("PublishScopedTotals",priv)!.Invoke(page,[pub,h.Cursor,h.Get("_serverRevision"),null,null]);
         var grid=view.TotalsGrid; var source=grid.ItemsSource;
         h.Window.UpdateLayout();
         var rows=grid.Items.OfType<EstimateView.TotalsRow>().ToDictionary(r=>r.Key.Length>0?r.Key:r.Kind);
+
+        if(headerSource)
+        {
+            // Warm native seven-line publication, no opening Summary or SQL transport.
+            h.Set("_scopedArticleOriginal",original);
+            h.Set("_estimate",null); page.RetentionCostMode("estimate"); h.Set("_estimate",doc);
+            typeof(EstimateView).GetMethod("PublishEstimateMoney",priv)!.Invoke(page,[doc,false]);
+            typeof(EstimateView).GetMethod("SetSmrControls",priv)!.Invoke(page,[doc]);
+            var pnr=(TextBox)page.FindName("PnrEdit"); h.Window.UpdateLayout();
+            Check(pnr.Focus(),"native КП footer focus"); pnr.Text="13";
+            pnr.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(pnr)!,Environment.TickCount,Key.Enter)
+                {RoutedEvent=Keyboard.KeyDownEvent});
+            ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"native КП PNR writer held");
+            Check(h.Submitted[0].Intent.Changes.Single().Target.Field=="pnr_amount","wrong header writer");
+            ((RadioButton)page.FindName("TotalsModeTab")).IsChecked=true;
+            ScopedEnterHarness.Wait(()=>view.TotalsTileSellValue.Text==Money.Format(127m),"held header on warm Итоги");
+            Check(ReferenceEquals(grid.ItemsSource,source) && rows["pnr"].SellDisplay==Money.Format(13m) &&
+                rows["mat"].SellDisplay==Money.Format(100m) && h.Submitted.Length==1 &&
+                ((System.Collections.IList)h.Get("_scopedUndo")!).Count==0,"warm projection changed rows, receipts or Undo");
+            var tab=h.Get("_acceptedCellTab")!;
+            Check(tab.GetType().GetField("SummaryAmounts",priv)!.GetValue(tab) is null && pub.Opening is null,
+                "article projection rebuilt the unrelated Summary");
+            h.RejectNext(); ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"definitive rejection");
+            Check(h.Submitted.Length==1 && h.Get("_serverConflict") is true && view.TotalsTileSellValue.Text==Money.Format(117m),
+                "refused header left its prediction on Итоги");
+            return;
+        }
 
         DataGridCell Select(string key,string field)
         {

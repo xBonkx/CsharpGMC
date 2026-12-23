@@ -57,6 +57,37 @@ public sealed class SqlExcelSpecificationBasisTests
     }
 
     [Fact]
+    public void ReimportKeepsManualBasisOnSamePhysicalSourceAndOwnsOnlyTheNewSection()
+    {
+        var b=Parse();
+        using var stage=SqlServerExcelPositionBatch.NewTable();
+        int index=0;long chars=0;
+        SqlServerExcelPositionBatch.AddSectionRows(stage,14,b.Sections[0],ref index,ref chars,_=>throw new InvalidOperationException(),default);
+        var original=Assert.Single(stage.Rows.Cast<DataRow>());
+        var old=Old with {IsImported=true,SourceRow=(int)original["source_row"],ExtraJson=(string)original["extra_json"]};
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(b,old));
+        var kept=Assert.Single(selected.Kept);
+        const string manual="Ручное А-17";
+        Assert.NotEqual(manual,(string)original["basis"]);
+        Assert.True(SqlExcelAppendCommand.MatchesKeptBasis(kept,manual));
+        Assert.False(SqlExcelAppendCommand.MatchesKeptBasis(kept,null));
+        foreach(var changed in new[]{old with {SourceRow=old.SourceRow+1},old with {HasDependencies=true},
+            old with {ExtraJson=ExcelSourceIdentity.Initial("{}",old.Name,old.Quantity)},
+            old with {ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"ИНОЕ\"}",old.Name,old.Quantity)},
+            old with {ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"СП-1\",\"custom\":\"1\"}",old.Name,old.Quantity)}})
+            Assert.False(SqlExcelAppendCommand.MatchesKeptBasis(kept with {Existing=changed},manual));
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+        var inverse=SqlKpCopyUndoSql.AppendedShape([71,99,114],6,layout.RowsPerSection,layout.ParentOrdinals);
+        Assert.Equal("П2",Assert.Single(selected.Added.Sections).Name);
+        Assert.Equal(new[]{99L,114L},inverse.Rows.Select(r=>r.Id));
+        b.Sections[0].Positions[0].Extra["basis"]="изменено в Excel";
+        var changedWorkbook=Assert.Single(Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(b,old)).Kept);
+        Assert.False(SqlExcelAppendCommand.MatchesKeptBasis(changedWorkbook,manual));
+        Assert.Null(Select(b,old with {Note="ручное примечание"}));
+        Assert.Null(Select(b,old with {Price=51m}));
+    }
+
+    [Fact]
     public void BasisIsNotApprovalForOtherMetadataATruncatedValueOrChangingExistingQuantity()
     {
         var b=Parse();

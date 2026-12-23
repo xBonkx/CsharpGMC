@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -40,14 +41,24 @@ public static partial class SqlServerActs
         SqlTransaction? transaction = null, int? rehearsalSchema = null, long? expectedContractId = null)
     {
         token.ThrowIfCancellationRequested();
-        if (expectedContractId is long expected)
-        {
-            if (expected <= 0 || transaction is null || rehearsalSchema != 32)
-                throw new SqlWriteDependencyException("Exact act read requires an owned schema32 snapshot.");
-            SqlFeedSnapshot.RequireSnapshot(conn,transaction);
-        }
+        if (expectedContractId is long expected) RequireActDetailsSnapshot(conn, transaction, rehearsalSchema, expected);
         var schema31 = rehearsalSchema is int version ? version >= 31 : SqlSchemaCompatibility.HasPreviewColumns(conn);
-        using var cmd = new SqlCommand(
+        using var cmd = new SqlCommand(ActDetailsQuery(schema31, expectedContractId.HasValue),conn,transaction);
+        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        if (expectedContractId is long owner) cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=owner;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadActDetailsResult(r, schema31, expectedContractId, token);
+    }
+
+    private static void RequireActDetailsSnapshot(SqlConnection conn, SqlTransaction? transaction, int? schema, long expected)
+    {
+        if (expected <= 0 || transaction is null || schema != 32)
+            throw new SqlWriteDependencyException("Exact act read requires an owned schema32 snapshot.");
+        SqlFeedSnapshot.RequireSnapshot(conn,transaction);
+    }
+
+    private static string ActDetailsQuery(bool schema31, bool exact) =>
             "SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to," +
             "a.signed,CASE WHEN ISNULL(o.archived,0)=1 OR ISNULL(c.stage_rest,0)=1 THEN 1 ELSE 0 END,ISNULL(a.smr_amount,0),ISNULL(a.transport_amount,0)," +
             "ISNULL(a.pnr_amount,0),ISNULL(a.smr_by_system,0),ISNULL(c.smr_mode,N'')," +
@@ -55,17 +66,12 @@ public static partial class SqlServerActs
             (schema31 ? ",a.section_amounts_json,a.discount_percent,a.discount_override,a.manual_total_cents,c.form,o.name,t.rules " : " ") +
             "FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id JOIN dbo.objects o ON o.id=c.object_id "+
             (schema31 ? "LEFT JOIN dbo.tags t ON t.[key]=c.form " : "")+
-            "WHERE a.id=@id" + (expectedContractId.HasValue ?
+            "WHERE a.id=@act" + (exact ?
                 " AND a.contract_id=@cid AND NOT (" + InvalidActLinesPredicate + ") " +
-                ExactStageActReadPredicate : ""),conn,transaction);
-        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=actId;
-        if (expectedContractId is long owner)
-        {
-            cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
-            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=owner;
-        }
-        using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+                ExactStageActReadPredicate : "");
+
+    private static ActDetails ReadActDetailsResult(DbDataReader r, bool schema31, long? expectedContractId, CancellationToken token)
+    {
         var found = r.Read();
         token.ThrowIfCancellationRequested();
         if (!found)

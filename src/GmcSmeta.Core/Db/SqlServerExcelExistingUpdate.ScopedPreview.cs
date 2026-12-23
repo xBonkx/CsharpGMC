@@ -125,7 +125,7 @@ public static partial class SqlServerExcelExistingUpdate
                     {
                         summary=$"К добавлению: {section.SectionDescription}, позиций: {section.SectionRows}. Существующие разделы и строки КП сохранятся";
                         if (section.ComponentRows>0)summary+=$". В том числе прямых комплектующих: {section.ComponentRows}";
-                        if (section.UnchangedRows>0)summary+=$". Точных совпадений без записи: {section.UnchangedRows}";
+                        if (section.UnchangedRows>0)summary+=$". Проверено существующих строк без записи: {section.UnchangedRows}";
                         summary+=section.NewCatalogNotice;
                         reason="";
                     }
@@ -139,8 +139,9 @@ public static partial class SqlServerExcelExistingUpdate
                         "Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
                 section is not null && row is { Source:{} keptSource,Existing:{} keptRow,Kind:ExcelExistingChangeKind.Unchanged } ?
                 new ExcelExistingDifference { Kind=row.Kind,Source=keptSource,Existing=keptRow,
-                    Explanation=keptRow.Name==keptSource.Name ? "Точное совпадение. Строка КП останется без записи." :
-                        "Совпадает исходное имя из Excel. Маркировка КП сохранится без изменений." } :
+                    Explanation=keptRow.Name!=keptSource.Name ? "Совпадает исходное имя из Excel. Маркировка КП сохранится без изменений." :
+                        keptSource.Basis.Length!=0 ? "Строка сверена. Текущее обоснование КП останется без изменений." :
+                        "Точное совпадение. Строка КП останется без записи." } :
                 ScopedExcelQuantityBatchEvidence.ForScopedPreview(row)).ToArray();
             var mapping=choices is null && section is null && apply is null &&
                 sameSnapshot.WithinQuantityLimit
