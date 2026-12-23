@@ -43,7 +43,7 @@ internal sealed class SqlOrderIssueCommand : ISqlWriteAdapter
     private readonly string siteState, documentState, personState, companyState;
     private readonly SqlServerPeopleAccess.ExportRegistration registration;
     private readonly SqlWriteScopePlan scope;
-    private long? terminalRegistration;
+    private long terminalRegistration;
 
     private SqlOrderIssueCommand(string nonce, Snapshot basis, long personId, long companyId,
         string folder, string payload, string? rememberSite, Guid operation, Guid session)
@@ -195,8 +195,8 @@ internal sealed class SqlOrderIssueCommand : ISqlWriteAdapter
         // The provisional journal insert can run triggers. Verify the exact
         // physical row and generated identity after that insert, before COMMIT.
         registration.RequireRegisteredExport(conn, tx, id);
-        var earlier = Interlocked.CompareExchange(ref terminalRegistration, id, null);
-        if (earlier is not null && earlier != id)
+        var earlier = Interlocked.CompareExchange(ref terminalRegistration, id, 0);
+        if (earlier != 0 && earlier != id)
             throw new SqlWriteDependencyException("Физическая запись приказа уже закреплена за этой операцией.");
         return receipt;
     }
@@ -226,7 +226,8 @@ internal sealed class SqlOrderIssueCommand : ISqlWriteAdapter
     {
         _ = SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId, Intent, result);
         if (!snapshot.Cursor.IsCompletedContinuationOf(basisCursor)) return false;
-        if (terminalRegistration is not long id || id <= 0) return false;
+        if (terminalRegistration <= 0) return false;
+        var id = terminalRegistration;
         var matches = snapshot.History.Where(h => h.Id == id).ToArray();
         if (matches.Length != 1) return false;
         var row = matches[0];

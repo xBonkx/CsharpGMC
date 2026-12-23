@@ -171,10 +171,12 @@ public sealed partial class SqlServerPeopleAccess
             """, ("@id", personId));
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        if (!r.Read() || r.Read()) throw new SqlWriteDependencyException("Ответственное лицо изменено или удалено. Откройте окно заново.");
-        token.ThrowIfCancellationRequested();
-        return OrderStateDigest("person", personId.ToString(CultureInfo.InvariantCulture), r.GetString(0), r.GetString(1),
+        if (!r.Read()) throw new SqlWriteDependencyException("Ответственное лицо изменено или удалено. Откройте окно заново.");
+        var state = OrderStateDigest("person", personId.ToString(CultureInfo.InvariantCulture), r.GetString(0), r.GetString(1),
             r.GetString(2), r.GetString(3), SqlFlag.Read(r, 4) ? "1" : "0");
+        if (r.Read()) throw new SqlWriteDependencyException("Ответственное лицо изменено или удалено. Откройте окно заново.");
+        token.ThrowIfCancellationRequested();
+        return state;
     }
 
     internal static string ReadOrderCompanyStateForUpdate(SqlConnection conn, SqlTransaction tx, long companyId,
@@ -185,9 +187,11 @@ public sealed partial class SqlServerPeopleAccess
             """, ("@id", companyId));
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
-        if (!r.Read() || r.Read()) throw new SqlWriteDependencyException("Организация изменена или удалена. Откройте окно заново.");
-        token.ThrowIfCancellationRequested();
-        return OrderStateDigest("company", companyId.ToString(CultureInfo.InvariantCulture), r.GetString(0), r.GetString(1),
+        if (!r.Read()) throw new SqlWriteDependencyException("Организация изменена или удалена. Откройте окно заново.");
+        var state = OrderStateDigest("company", companyId.ToString(CultureInfo.InvariantCulture), r.GetString(0), r.GetString(1),
             r.GetString(2), r.GetString(3), r.GetString(4));
+        if (r.Read()) throw new SqlWriteDependencyException("Организация изменена или удалена. Откройте окно заново.");
+        token.ThrowIfCancellationRequested();
+        return state;
     }
 }

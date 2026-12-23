@@ -13,6 +13,7 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args is ["--s01-order-issue-live"]) return SqlOrderIssueLiveChecks.Run();
         if (args is ["--s01-r11-financial-graph"]) return SqlConcurrencyBaselineChecks.Run(financialGraphOnly: true);
 #if S01_STRICT_TEST
         // Packaged Pilot cannot enter legacy, network, restored-copy or normal E2E routes.

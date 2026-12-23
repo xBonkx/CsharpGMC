@@ -199,6 +199,9 @@ public sealed class ScopedOrderIssueTests
         Assert.DoesNotContain("RegisterExport(", command);
         var reads = File.ReadAllText(Path.Combine(core, "SqlServerPeopleAccess.OrderIssue.cs"));
         Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", reads);
+        Assert.DoesNotContain("!r.Read() || r.Read()", reads);
+        Assert.Contains("private long terminalRegistration;", command);
+        Assert.Contains("Interlocked.CompareExchange(ref terminalRegistration, id, 0)", command);
         Assert.DoesNotContain("meta.rev", reads);
         Assert.DoesNotContain("Bump(", reads);
         Assert.DoesNotContain("CheckRevision", reads);
