@@ -14,7 +14,7 @@ public partial class EstimateView
     private string _totalsCellBaselineRevision = "";
 
     private sealed record TotalsTransportInput(TotalsRow Row, DataGridColumn Column, SqlTotalsArticleOriginal Original,
-        SqlTotalsArticle Article, bool Direct, Func<bool> Current, Func<bool> OwnerCurrent);
+        SqlTotalsArticle Article, bool Direct, Func<bool> Current, Func<bool> OwnerCurrent, Func<bool> ReadOwnerCurrent);
     private TotalsTransportInput? _totalsTransportInput;
 
     // This is a label, never a Totals input, SQL preimage or computed total.
@@ -157,7 +157,7 @@ public partial class EstimateView
             ReferenceEquals(read.Original,transport.Original) && ReferenceEquals(read.Totals,_costTotalsData) &&
             _totalsFeedKinds is { } kinds && read.EnabledKinds.SetEquals(kinds) ? read : null;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
-            { CostTabOwner = transport.OwnerCurrent, ParentTotalsCells = _scopedCells, TotalsBasis = basis };
+            { CostTabOwner = transport.OwnerCurrent, CostTabReadOwner = transport.ReadOwnerCurrent, ParentTotalsCells = _scopedCells, TotalsBasis = basis };
         if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
@@ -328,10 +328,10 @@ public partial class EstimateView
         var visit = _totalsFeedVisit;
         var load = _totalsLoadVersion;
         // Submit sets its own pending flag before calling the admission guard.
-        bool CurrentOwner() => !_detached && IsLoaded && IsVisible && IsEnabled &&
+        bool ReadOwnerCurrent() => !_detached && IsLoaded && IsVisible && IsEnabled &&
             TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending &&
             !_serverConflict && (!_saveAwaitingReadback || _scopedCellBurst is { Running: false } && _totalsPendingDisplay?.Batch is not null) &&
-            _saveError is null && !_refreshing &&
+            _saveError is null &&
             visit == _totalsFeedVisit && load == _totalsLoadVersion &&
             _totalsRevision.Length != 0 && _totalsRevision == _serverRevision && _publishedEstimateRevision == _serverRevision &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(cursor, _totalsFeedOwner) &&
@@ -340,13 +340,14 @@ public partial class EstimateView
             nonce == _scopedReadNonce && session == _scopedSession && original.ContractId == _contractId &&
             ReferenceEquals(original, _scopedTotalsGridOriginal) && KindCurrent() && ScopedArticleAvailable(original, article) &&
             ReferenceEquals(grid, TotalsGrid) && grid.Items.Contains(row) && ReferenceEquals(source, grid.ItemsSource);
+        bool CurrentOwner() => !_refreshing && ReadOwnerCurrent();
         // WPF can select the destination before it raises CellEditEnding. The
         // background group capture may finish after this editor is gone.
         return new(row, column, original, article, PlainTotalsArticle(row, column.SortMemberPath) == article,
             () => CurrentOwner() && cell.IsEditing && ReferenceEquals(cell.DataContext, row) &&
                 ReferenceEquals(cell.Column, column) && ReferenceEquals(VisualAncestor<DataGrid>(cell), grid) &&
                 cell.Content is System.Windows.FrameworkElement editor && _totalsTransportInput is { } input &&
-                ReferenceEquals(editor.Tag, input), CurrentOwner);
+                ReferenceEquals(editor.Tag, input), CurrentOwner, ReadOwnerCurrent);
     }
 
     private Task TotalsCommitAsync(string key, string column, string field, decimal? value, string input,

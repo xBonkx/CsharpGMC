@@ -209,7 +209,9 @@ public sealed class VisibleTotalsTransportSubmitTests
         var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
         var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
         var readback = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
-        Assert.Contains("!TotalsArticleBurstOpen || e.Row.Item is not TotalsRow next || !TotalsArticleBurstField", pane);
+        var preflight = pane.IndexOf("!TotalsArticleBurstField(next, e.Column.SortMemberPath)",StringComparison.Ordinal);
+        var resume = pane.IndexOf("TryContinueScopedInputReadback(\"totals\")",preflight,StringComparison.Ordinal);
+        Assert.True(preflight>=0 && resume>preflight && pane.IndexOf("if (!TotalsArticleBurstOpen)",resume,StringComparison.Ordinal)>resume);
         Assert.Contains("Accepted.Any(i => i.Field == TotalsField(row.Key, column))", helper);
         Assert.Contains("CostTabOwner = transport.OwnerCurrent", helper);
         Assert.Contains("return EnqueueScopedBurstInput(burst, transport.Original.ContractId", helper);

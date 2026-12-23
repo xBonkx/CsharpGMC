@@ -227,6 +227,26 @@ public partial class EstimateView
         return (financial, snapshot, original);
     }
 
+    // Per-operation terminal proof for the complete, distinct note series; raw SQL
+    // NULL, text, identity and both images are checked by the existing note adapter.
+    internal static IReadOnlySet<Guid>? ConfirmMaterialNoteSeries(
+        (SqlSchema32NoteCommand Command,SqlWriteReceipt Receipt)[] notes,
+        IReadOnlyDictionary<(long,string),SqlNoteWriteBaseline>? originals, string nonce,
+        SqlWriteFeedCursor cursor, Guid session, bool enabled)
+    {
+        if (!enabled || cursor.IsPartial || originals is null || notes.Length is 0 or > SqlWriteQueueMode.MaxPendingCommands)
+            return null;
+        var operations = new HashSet<Guid>();
+        var ids = new HashSet<long>();
+        foreach (var (note,receipt) in notes)
+            if (!note.IsSingleMaterialNote || note.Nonce!=nonce || note.Intent.ClientSessionId!=session ||
+                note.Intent.ProtocolEpoch!=cursor.ProtocolEpoch || receipt.Changes is not [var delta] ||
+                delta.Target is not { Entity:SqlWriteEntity.Position, Field:"cost_note" } ||
+                !ids.Add(delta.Target.Id) || !operations.Add(receipt.OperationId) ||
+                !note.MatchesSingleMaterialNoteReadback(receipt,originals)) return null;
+        return operations;
+    }
+
     private async Task SubmitScopedMaterialsFinancialPriceAsync(ScopedMaterialsEditor editor, string input)
     {
         var row = editor.Row;
@@ -300,12 +320,14 @@ public partial class EstimateView
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false,
-        bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false)
+        bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false,
+        bool probeReadback = false)
     {
         if (_estimate is not { } estimate ||
             !(ScopedEstimateReady(estimate) || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
-                _scopedCellBurst is { CostTabOwner: not null } && MaterialsBurstScalarReady(row, field))) ||
+                _scopedCellBurst is { CostTabOwner: not null } && MaterialsBurstScalarReady(row, field)) ||
+                probeReadback && MaterialsBurstScalarReady(row,field,probeReadback:true)) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsSearchDirty || _materialsViewProjection.IsPending ||
@@ -457,8 +479,31 @@ public partial class EstimateView
 
     // Only the literal, native root value can follow another row through the КП
     // FIFO. The ordinary target planner still proves the displayed value and ID.
-    private bool MaterialsBurstScalarReady(MaterialsRow row, string field)
+    private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
+        if (field == "cost_note")
+        {
+            // The note itself comes from its own typed, immutable Materials original. A
+            // matching ordinary price root on both views proves the narrow row family only.
+            if (!OrdinaryEstimateMoneyOwner || _scopedMaterialsCursor is not { IsPartial:false } floor ||
+                _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+                _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+                _scopedMaterialsCells is not { } native || !native.AdditionalText.TryGetValue((row.PositionId,field),out var note) ||
+                note is not { Schema32Fixture:true, EstimateScalarOnly:false, ParentId:null, StageSourceId:null, ComponentNumeric:false } ||
+                !native.Numbers.TryGetValue((row.PositionId,"price"),out var sale) ||
+                !SqlPlainPositionRead.SameIdentity(note,sale.Identity) || note.Field != field ||
+                note.ProtocolEpoch != floor.ProtocolEpoch || note.ContractId != _contractId ||
+                _scopedCellBurst is { } prior && (ContainsMaterialComponent(prior) ||
+                    prior.Accepted.Any(a=>a.Id==row.PositionId || !DirectInput(a.Command) ||
+                        !(a.Command.Adapter is SqlSchema32NoteCommand { IsSingleMaterialNote:true } ||
+                          a.Field is ("qty" or "price" or "purchase_price") && IsDirectCostBurstScalarCommand(a.Command,a.Id,a.Field))))) return false;
+            return MaterialsBurstScalarReady(row,"price",probeReadback);
+        }
+        // Never compose a text preview with a same-root price or a specialized
+        // component/group/identity route; those have different dependency proofs.
+        if (_scopedCellBurst is { } mixed && mixed.Accepted.Any(a=>a.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}) &&
+            (field is not ("qty" or "price" or "purchase_price") || row.IsSub || mixed.Accepted.Any(a=>a.Id==row.PositionId)))
+            return false;
         if (row.IsSub && field == "qty") return MaterialsComponentBurstReady(row);
         if (_scopedCellBurst is { } active && ContainsMaterialComponent(active) &&
             (field is not ("price" or "purchase_price") || !MaterialsMixedRootPriceSourceReady(active,row))) return false;
@@ -479,6 +524,11 @@ public partial class EstimateView
             cell.Identity is not { ParentId: null, ComponentNumeric: false } || cell.Identity.ProtocolEpoch != cursor.ProtocolEpoch ||
             !SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity) ||
             !cell.Value.Equals(reference.Value) || !cell.FormulaEvidence.Equals(reference.FormulaEvidence)) return false;
+        // A real BeginningEdit can retire an unpublished read only after the
+        // typed original and its plain source have passed the ordinary checks.
+        if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
+            held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
+            !held.Accepted.Any(a=>a.Id==source.Id);
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, "materials") && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 CostRowPriceInputReady(burst, cell)
@@ -512,6 +562,9 @@ public partial class EstimateView
             (!MaterialsMixedRootPriceSourceReady(active,row) || !SqlServerCostSummary.IndependentMaterialComponentPrice(active.Accepted[0].Command,prepared) ||
              row.Source is not { } native || !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,native))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
+        if (burst.Accepted.Count != 0 && (editor.Field=="cost_note" ||
+            burst.Accepted.Any(a=>a.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})) &&
+            !ScopedInputLaneAllows(burst,prepared)) return false;
         Func<Action<PendingCellOutcome>?>? pairPaint = null;
         if (!CostRowPriceIntentReady(burst, id, prepared, () => (pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)) is not null)) return false;
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
@@ -718,6 +771,10 @@ public partial class EstimateView
                 unsignedMixedPlan: !row.IsSub && field == "purchase_price" && _scopedCellBurst is { } series && ContainsMaterialComponent(series),
                 firstPlanOrigin: field == "purchase_price" && MaterialsPlanSeriesOriginReady(row) ? _materialsData : null);
             if (editor.DiscountNote is {} prefix) return SubmitDiscountMaterialNote(prefix,editor,input,prepared);
+            if (field=="cost_note" && prepared.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true} &&
+                prepared.Intent.Changes is [{ Target: { Entity:SqlWriteEntity.Position, Field:"cost_note" } noteTarget }] &&
+                noteTarget.Id==row.PositionId && MaterialsBurstScalarReady(row,field))
+                return AcceptMaterialsScalar(editor,prepared,input);
             if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field) &&
                 (!row.IsSub || MaterialsComponentIntentReady(row, prepared)))
                 return AcceptMaterialsScalar(editor, prepared, input);
@@ -1943,6 +2000,12 @@ public partial class EstimateView
         _scopedMaterialsEditor = null;
         if (_scopedReadNonce is { } nonce)
         {
+            if (_inputReadback is not null && e.Row.Item is MaterialsRow {IsSub:false, IsGroup:false, IsSystemHeader:false, HasChildren:false,
+                Source:{ParentId:null, NativeProcurementId:null, Fact:null, Work:false, IsAreaSummary:false}} candidate &&
+                ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is { } next && next is ("cost_note" or "qty" or "price" or "purchase_price") &&
+                MaterialsGrid is { } grid && GridSelectionScope.IsCurrentRow(grid,candidate) &&
+                ScopedMaterialsTargets(candidate,next,probeReadback:true) is [var target] && target==candidate.PositionId)
+                TryContinueScopedInputReadback("materials");
             if (e.Row.Item is not MaterialsRow scopedRow ||
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field, inline: true) is not { } ids ||

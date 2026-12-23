@@ -1,0 +1,85 @@
+using System.Reflection;
+using System.Windows.Controls;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App.Checks;
+
+internal static class SummaryEnterChecks
+{
+    internal static void Run()
+    {
+        Scenario("kp");
+        Scenario("sup");
+    }
+
+    private static void Scenario(string mode)
+    {
+        const int contract=41, obj=14, system=7;
+        var roots=Enumerable.Range(1,4).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
+            id.ToString(),"Узел "+id,"шт",2,10,20,5,false,""){ SystemId=system }).ToArray();
+        var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,4,roots,roots,
+            new(contract,"kp","",0,80,0,80,80,0,4)){RoundRows=true,SmrMode="sum",Statistics=new(80,0,0)};
+        using var h=new ScopedEnterHarness(doc);
+        var host=(Border)h.Page.FindName("SummaryPanel");
+        var panel=EstimateView.EnsureSummaryView(host,h.Page);
+        h.Set("_estimate",null);h.Page.RetentionCostMode("summary");h.Set("_estimate",doc);
+        var grid=panel.SummaryGrid;
+        var records=roots.Select(row=>new CostSummaryRow(row.Id,system,row.Name,row.Unit,2,"",10,20,0,0,
+            false,false,true,true,5,10,null,null,false,5,false,false){ProcurementIdentityKnown=true}).ToArray();
+        var data=new CostSummaryData([(system,"Раздел",false)],records,[],[],0){RoundClientRows=true};
+        var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
+        foreach(var r in roots)
+            foreach(var (f,v) in new[]{("qty",2d),("price",10d),("purchase_price",5d)})
+                numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,v,noCatalog:true));
+        var suppliers=roots.Take(3).ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
+            0,null,"",null,system,obj,r.Name,r.Unit,"",null));
+        var cells=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
+            .GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)
+            .Single(c=>c.GetParameters().Length==3).Invoke([new Dictionary<long,SqlNoteWriteBaseline>(),numbers,
+                new Dictionary<(long,string),SqlNoteWriteBaseline>()]);
+        h.Set("_scopedCells",cells);h.Set("_scopedSummaryNumbers",cells);
+        h.Set("_scopedSummarySuppliers",suppliers);h.Set("_summaryMode",mode);h.Set("_costSummaryData",data);
+        foreach(var k in new[]{"_scopedSummaryOwner","_scopedSummaryCursor","_summaryFeedObserved","_summaryFeedBasis"})
+            h.Set(k,h.Cursor);
+        h.Set("_summaryFeedKinds",h.Get("_scopedFeedKinds"));h.Set("_summaryRevision",h.Get("_serverRevision"));
+        typeof(EstimateView).GetMethod("SummaryRebuild",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(h.Page,[false,null]);
+        h.Window.Activate();h.Window.UpdateLayout();
+        var source=grid.ItemsSource;
+        var rows=grid.Items.OfType<EstimateView.SummaryRow>().Where(r=>r.Kind=="pos").OrderBy(r=>r.PositionId).ToArray();
+        var group=grid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsSystemHeader);
+        TextBox? Begin(EstimateView.SummaryRow r,string field)=>
+            ScopedEnterHarness.Begin(grid,r,grid.Columns.Single(c=>c.SortMemberPath==field));
+        void Edit(int i,string field,string text)
+        {
+            var editor=Begin(rows[i],field)??throw new InvalidOperationException($"Summary {mode}: missing {i}:{field} editor");
+            editor.Text=text; ScopedEnterHarness.Enter(grid);
+        }
+        void Check(bool ok,string detail) { if(!ok) throw new InvalidOperationException($"Summary {mode}: {detail}"); }
+        Edit(0,"qty","3"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,$"first held Summary {mode} command");
+        Check(rows[0].ShownMoney.Value.MSellText==Money.Format(30),"first sale amount not painted");
+        if(mode=="sup") Check(Begin(rows[3],"qty") is null,"supplier leaf without native witness entered held lane");
+        Edit(1,"m_uprice","12");
+        Check(h.Submitted.Length==1 && rows[1].ShownMoney.Value.MSellText==Money.Format(24) &&
+            ReferenceEquals(source,grid.ItemsSource),"second price / line sum not painted before A completed");
+        ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(94),$"Summary {mode} group sale before ACK");
+        h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"second Summary FIFO command");h.AckNext();
+        var read=h.HoldConfirmedReadback();
+        if(mode=="sup") Check(Begin(rows[3],"m_ucost") is null && !read.IsCancellationRequested,
+            "missing supplier witness took ownership from the confirmed reader");
+        Edit(2,"m_ucost","7");
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"third Summary command after owned readback");
+        Check(read.IsCancellationRequested && ReferenceEquals(source,grid.ItemsSource) &&
+            rows[2].ShownMoney.Value.MCostText==Money.Format(14),"new plan / sum lost during reader handoff");
+        var expected=new[]{(1L,"qty"),(2L,"price"),(3L,"purchase_price")};
+        Check(h.Submitted.Select((c,i)=>c.Intent.Changes.Any(d=>(d.Target.Id,d.Target.Field)==expected[i]) &&
+            c.Intent.AtomicGroupId is null).All(x=>x),"expected distinct physical rows, not a group write");
+        h.FinishObsoleteRead(read);
+        h.RejectNext(unknown:true);
+        ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"uncertain terminal Summary command");
+        Check(h.Submitted.Length==3,"uncertain SQL was retried");
+        Console.WriteLine($"PASS Summary {mode}: real Enter quantities/prices/plans, group/line sums, held SQL and receipt readback.");
+    }
+}

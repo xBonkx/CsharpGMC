@@ -257,7 +257,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var dispatch=Read("EstimateView.ScopedDiscount.cs");
         Assert.True(dispatch.IndexOf("RecordScopedFinancialHistory(prepared, confirmed, historyDirection",StringComparison.Ordinal) <
             dispatch.IndexOf("CollectDiscountNoteAfter(prepared)",StringComparison.Ordinal));
-        Assert.Contains("singleNote.MatchesSingleMaterialNoteReadback(ownNote,cells.AdditionalText)",dispatch);
+        Assert.Contains("ConfirmMaterialNoteSeries(materialNoteTail",dispatch);
+        Assert.Contains("note.MatchesSingleMaterialNoteReadback(receipt,originals)",mat);
     }
 
     [Fact]

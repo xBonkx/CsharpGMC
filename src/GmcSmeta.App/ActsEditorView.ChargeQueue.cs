@@ -44,6 +44,7 @@ public partial class ActsEditorView
     {
         if(_scopedReadNonce is not null)
         {
+            SignalActCellInput();
             CommitScopedCharge(kind);
             return;
         }

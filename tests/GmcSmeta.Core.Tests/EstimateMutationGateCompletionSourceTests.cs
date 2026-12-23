@@ -69,7 +69,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
     public void MaterialsBurstKeepsTargetPlannerNativeWitnessAndRowOwner()
     {
         var file = Source("EstimateView.Materials.cs");
-        AssertOrdered(file, "inline && _scopedCellBurst is { CostTabOwner: not null }", "MaterialsBurstScalarReady(row, field)",
+        AssertOrdered(file, "inline && (MaterialNoteAfterDiscount", "_scopedCellBurst is { CostTabOwner: not null }", "MaterialsBurstScalarReady(row, field)",
             "bool Eligible(long id)", "private bool MaterialsBurstScalarReady", "NativeProcurementId: null",
             "SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity)", "cell.FormulaEvidence.Equals(reference.FormulaEvidence)",
             """ScopedCellBurstCurrent(burst, "materials")""", "CostRowPriceInputReady(burst, cell)",

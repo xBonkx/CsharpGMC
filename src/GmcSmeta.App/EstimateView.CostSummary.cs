@@ -166,8 +166,9 @@ public partial class EstimateView
     private SqlSystemSmrTransferOriginal? _scopedSummaryTransfer;
     private bool SummarySnapshotReady => !_summaryReadOnlyShape && SummaryDisplayCurrent &&
         (Volatile.Read(ref _pendingWrites) == 0 || _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1);
-    private bool SummaryDisplayCurrent => !_detached && !_summaryLoading && !_summaryBusy &&
-        !_summarySearchDirty && !_serverConflict && !_refreshing &&
+    private bool SummaryDisplayCurrent => !_refreshing && SummaryDisplayOwnerCurrent;
+    private bool SummaryDisplayOwnerCurrent => !_detached && !_summaryLoading && !_summaryBusy &&
+        !_summarySearchDirty && !_serverConflict &&
         !string.IsNullOrWhiteSpace(_summaryRevision) && _summaryRevision == _serverRevision &&
         (_scopedReadNonce is null || (_scopedSummaryCursor is { IsPartial: false } cursor &&
             ReferenceEquals(_scopedSummaryOwner, _scopedCursor) && cursor.IsCompletedContinuationOf(_scopedCursor)));
@@ -1310,21 +1311,44 @@ public partial class EstimateView
         return Match("system_id", row.SystemId) && Match("name", row.Name) && Match("unit", row.Unit) ? basis : null;
     }
 
+    // A supplier heading is a selector; an indented physical row is not. Reuse the
+    // existing published absence witness instead of inferring ownership from a blank caption.
+    private SqlServerCostSummary.SummarySupplierWitness? SummarySupplierScalarLeaf(SummaryRow row, string column)
+    {
+        if (_summaryMode != "sup" || column is not ("qty" or "m_uprice" or "m_ucost") ||
+            _scopedSummarySuppliers?.GetValueOrDefault(row.PositionId) is not { CatalogId: null, Source.Length: 0 } witness ||
+            witness.ObjectId != _objectId || !SummarySupplierLeafMode("sup", SummarySupplierSelectionDocument, row, witness) ||
+            _scopedSummaryNumbers?.Numbers.GetValueOrDefault((row.PositionId, ScopedSummaryNumericField(column)!)) is not { } native ||
+            native.Identity.ContractId != _contractId || native.Identity.ObjectId != witness.ObjectId ||
+            native.Identity.SystemId != witness.SystemId || native.Identity.PositionId != row.PositionId ||
+            native.Identity.ParentId is not null || native.Identity.ComponentNumeric ||
+            !native.Identity.Form.MatchesNative(witness.Form) || !native.Identity.CatalogId.MatchesNative(witness.CatalogId) ||
+            !native.Identity.Name.MatchesNative(witness.PositionName) || !native.Identity.Unit.MatchesNative(witness.Unit)) return null;
+        return witness;
+    }
+
     // Only independent native root scalars share the estimate FIFO. Financial
     // graphs, grouped rows and a second edit of the same target retain their fence.
-    private bool SummaryBurstScalarReady(SummaryRow row, string column)
+    private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
     {
+        // A confirmed but unpublished read can be relinquished only for an exact new row
+        // of this same burst. This preflight alone never authorizes editing or enqueue.
+        if (resumingRead && (_scopedCellBurst is not { Running: false, CostTabOwner: not null } previous ||
+            previous.Accepted.Any(c => c.Id == row.PositionId) || !previous.CostTabOwner())) return false;
+        var displayCurrent = resumingRead ? SummaryDisplayOwnerCurrent : SummaryDisplayCurrent;
         if (_scopedCellBurst is { } held && _firstSupplierPeers.TryGetValue(held, out _)) return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
             _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
         if (column is "name" or "unit")
-            return SummaryPanel.IsVisible && SummaryDisplayCurrent && !_summarySupplierDialogOpen &&
+            return SummaryPanel.IsVisible && displayCurrent && !_summarySupplierDialogOpen &&
                 !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
-                IdentityBurstReady(SummaryCostTabIdentity(row, column), row.PositionId, column, "summary");
+                (resumingRead ? !_inlineStagesOn && SummaryCostTabIdentity(row, column) is not null :
+                    IdentityBurstReady(SummaryCostTabIdentity(row, column), row.PositionId, column, "summary"));
         var field = ScopedSummaryNumericField(column);
         var planning = field is "work_cost" or "work_sell";
-        if (column is not ("qty" or "m_uprice" or "m_ucost" or "w_ucost" or "w_usell") || field is null || _summaryMode != "kp" || !_isKp || _doc.IsStage || _inlineStagesOn ||
-            _visibleEstimateMode != "summary" || !SummaryPanel.IsVisible || !SummaryDisplayCurrent || _summarySupplierDialogOpen ||
+        if (column is not ("qty" or "m_uprice" or "m_ucost" or "w_ucost" or "w_usell") || field is null ||
+            _summaryMode != "kp" && SummarySupplierScalarLeaf(row, column) is null || !_isKp || _doc.IsStage || _inlineStagesOn ||
+            _visibleEstimateMode != "summary" || !SummaryPanel.IsVisible || !displayCurrent || _summarySupplierDialogOpen ||
             _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             row.Kind != "pos" || row.IsTransport || row.IsWork && !planning || row.HasKids || row.IsFact ||
             row.SupplierGroupKey is not null || row.MemberIds is not [var id] || id != row.PositionId ||
@@ -1342,9 +1366,9 @@ public partial class EstimateView
             // native planning value is the one frozen by this Summary publication.
             !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
         return _scopedCellBurst is { } burst
-            ? ScopedCellBurstCurrent(burst, "summary") && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+            ? (resumingRead || ScopedCellBurstCurrent(burst, "summary")) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 CostRowPriceInputReady(burst, source)
-            : ScopedEstimateReady(document);
+            : ScopedInputLaneReady(document, "summary");
     }
 
     private static bool IsDirectCostBurstScalarCommand(SqlWritePreparedCommand prepared, long id, string field) =>
@@ -1375,6 +1399,7 @@ public partial class EstimateView
             CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
+        if (edit.ScalarSupplier is not null && burst.Accepted.Count != 0 && !ScopedInputLaneAllows(burst, prepared)) return false;
         Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed = null;
         if (!CostRowPriceIntentReady(burst, id, prepared, () => (composed = PrepareSummaryBurstPrice(edit, prepared)) is not null)) return false;
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
@@ -1471,7 +1496,7 @@ public partial class EstimateView
         return PrepareScopedSummaryRateCommand(
             new(column, field, _summaryMode, row.Kind, row.SystemId, row.Name, row.Unit, row.SupplierGroupKey,
                 SingleSummaryWorkSupplier(row, column), row.MemberIds, SummaryRecs, originals, _scopedSummarySuppliers,
-                ScopedSummaryUnfiltered, nonce), input, _scopedSession);
+                ScopedSummaryUnfiltered, nonce, SummarySupplierScalarLeaf(row, column)), input, _scopedSession);
     }
 
     // The WPF row can be patched in place. The worker receives only immutable
@@ -1479,7 +1504,8 @@ public partial class EstimateView
     private sealed record SummaryRateInput(string Column, string Field, string Mode, string Kind, long SystemId,
         string Name, string Unit, string? GroupSupplier, string? SingleSupplier, long[] MemberIds,
         IReadOnlyList<CostSummaryRow> SummaryRows, ScopedCells Originals,
-        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, bool Unfiltered, string Nonce);
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, bool Unfiltered, string Nonce,
+        SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier = null);
 
     private static SqlWritePreparedCommand PrepareScopedSummaryRateCommand(SummaryRateInput plan, string input, Guid session)
     {
@@ -1505,9 +1531,10 @@ public partial class EstimateView
                 ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Same, name: plan.Name, unit: plan.Unit,
                     fullGroupIds: plan.Unfiltered ? null : SummaryFullSameIds(plan.SummaryRows, [(plan.Name, plan.Unit)]))
                 : null;
-        // A single material price on the KP view owns the same native price and
-        // formula as on Materials. Use its post-journal proof, including no-ops.
-        var directRootPrice = group is null && plan.Mode == "kp" &&
+        // A direct material leaf owns the same native price/formula as on Materials.
+        // Supplier mode adds only the exact, vacant physical leaf, never its heading.
+        var directRootPrice = group is null && (plan.Mode == "kp" ||
+            plan.Mode == "sup" && plan.Kind == "pos" && rows.Length == 1 && plan.ScalarSupplier is not null) &&
             rows[0] is { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice,
                 Identity: { ParentId: null, ComponentNumeric: false } };
         var command = directRootPrice
@@ -1640,6 +1667,7 @@ public partial class EstimateView
     {
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
         internal string? SingleWorkSupplier { get; init; }
+        internal SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier { get; init; }
     }
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
@@ -1681,6 +1709,7 @@ public partial class EstimateView
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) &&
         SummaryGrid.Items.Contains(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
+        (edit.ScalarSupplier is null || ReferenceEquals(edit.ScalarSupplier, SummarySupplierScalarLeaf(edit.Row, edit.Field))) &&
         (edit.SingleSaleBasis is null || ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)) &&
         (edit.SinglePlanOriginal is null ||
             _scopedSummaryPlans?.TryGetValue(edit.Row.PositionId, out var plan) == true &&
@@ -1702,7 +1731,7 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Недоступны исходные значения цены Сводной.");
         return new SummaryRateInput(column, numericField, edit.Mode, row.Kind, row.SystemId, row.Name, row.Unit,
             row.SupplierGroupKey, edit.SingleWorkSupplier, edit.MemberIds, data.Rows, originals,
-            edit.SupplierMarkupWitnesses, edit.Unfiltered, edit.Nonce);
+            edit.SupplierMarkupWitnesses, edit.Unfiltered, edit.Nonce, edit.ScalarSupplier);
     }
 
     private async Task SubmitScopedSummarySinglePriceAsync(ScopedSummaryInlineEdit edit, string input, SummaryRateInput? native = null,
@@ -1805,13 +1834,19 @@ public partial class EstimateView
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _scopedSummaryInlineEdit = null;
+        var column = SummaryColumnKey(e.Column);
+        if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
+            ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidate && _estimate is { Locked: false } &&
+            ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row), candidate) &&
+            SummaryCommandPolicy.CanEdit(candidate.Kind, column, candidate.IsTransport, candidate.IsWork,
+                candidate.MemberIds.Length, candidate.PositionId, false) && SummaryBurstScalarReady(candidate, column, resumingRead: true))
+            TryContinueScopedInputReadback("summary");
         if (_scopedReadNonce is not null && _scopedWritePending &&
             (e.Row.Item is not SummaryRow quantity || !SummaryBurstScalarReady(quantity, SummaryColumnKey(e.Column))))
         {
             e.Cancel = true;
             return;
         }
-        var column = SummaryColumnKey(e.Column);
         if (e.Row.Item is not SummaryRow row || !SummaryCellAllowed(row, column))
         {
             e.Cancel = true;
@@ -1855,7 +1890,8 @@ public partial class EstimateView
                 : _scopedSummaryFinancial, singlePlan, costTabIdentity)
         {
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
-            SingleWorkSupplier = SingleSummaryWorkSupplier(row, column)
+            SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
+            ScalarSupplier = SummarySupplierScalarLeaf(row, column)
         };
     }
 

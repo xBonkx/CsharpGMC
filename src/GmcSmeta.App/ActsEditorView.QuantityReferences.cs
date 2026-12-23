@@ -52,10 +52,11 @@ public partial class ActsEditorView
     {
         if (_qtyEditor is { } editor)
         {
-            editor.KeyDown -= QtyEditor_KeyDown;
+            editor.PreviewKeyDown -= QtyEditor_KeyDown;
             editor.TextChanged -= QuantityEditor_TextChanged;
             editor.Unloaded -= QuantityEditor_Unloaded;
             _qtyEditor = null;
+            SignalActCellInput();
         }
         _referenceHighlights?.Clear();
     }

@@ -93,6 +93,7 @@ public partial class EstimateView
     {
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? CostTabOwner { get; init; }
+        internal Func<bool>? CostTabReadOwner { get; init; }
         internal SqlTotalsArticleOriginal? HeaderOriginal { get; init; }
         internal EstimateDocument? HeaderPreview { get; set; }
         internal ScopedCells? ParentTotalsCells { get; init; }
@@ -115,6 +116,7 @@ public partial class EstimateView
         internal bool Running { get; set; }
         internal bool CanProjectEstimateMoney { get; set; } = true;
         internal bool HasCrossTabSale { get; set; }
+        internal InputReadback? SupersededOwnRead { get; set; }
     }
 
     private ScopedCellBurst? _scopedCellBurst;
@@ -307,17 +309,102 @@ public partial class EstimateView
          !_stageReadbackRequired && _stageCellConfirmation is null &&
          stages.Revision == _serverRevision && stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch);
 
-    private bool ScopedCellBurstCurrent(ScopedCellBurst burst, string? costMode = null) =>
+    private bool ScopedCellBurstCurrent(ScopedCellBurst burst, string? costMode = null, bool readingOwn = false) =>
         ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
         burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
-        !_refreshing && _reloadCancellation is null &&
-        (costMode is not null ? _visibleEstimateMode == costMode && burst.CostTabOwner?.Invoke() == true
+        (readingOwn || !_refreshing && _reloadCancellation is null) &&
+        (costMode is not null ? _visibleEstimateMode == costMode &&
+            (readingOwn ? burst.CostTabReadOwner ?? burst.CostTabOwner : burst.CostTabOwner)?.Invoke() == true
                               : _visibleEstimateMode == "estimate" && burst.CostTabOwner is null) &&
         ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
+
+    // The four grids share one FIFO. Readiness is an ownership fence, never
+    // permission to edit a field: each editor still requires its native original.
+    private bool ScopedInputLaneReady(EstimateDocument document,string mode) =>
+        mode == _visibleEstimateMode && ReferenceEquals(document,_estimate) && !document.Locked &&
+        (_scopedCellBurst is { } burst
+            ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+                ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode)
+            : ScopedEstimateReady(document));
+
+    // Only direct immutable edits enter this widened lane. Use the actual prepared
+    // domain scopes (including native dependencies), not the FIFO serialization lock.
+    private static bool DirectInput(SqlWritePreparedCommand c) => c.Intent.AtomicGroupId is null &&
+        c.Adapter switch
+        {
+            SqlSchema32NoteCommand n => ReferenceEquals(n.Intent,c.Intent) &&
+                (n.IsSingleMaterialNote || n.IsDirectEstimateTextReadback),
+            SqlPurchasePriceKeyCommand n => ReferenceEquals(n.Intent,c.Intent) && n.IsOrdinaryInputLiteral,
+            SqlTotalsArticleCommand n => ReferenceEquals(n.Intent,c.Intent) && !n.RequiresParentSeriesProof &&
+                c.Intent.Changes is [var change] && n.IsIndependentArticle(change.Target.Field),
+            _ => false
+        };
+
+    private bool ScopedInputLaneAllows(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
+        ScopedInputLaneReady(burst.Document,_visibleEstimateMode) && ReferenceEquals(burst,_scopedCellBurst) &&
+        next.FixtureNonce==burst.Nonce && ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+        DirectInput(next) && burst.Accepted.All(a => a.Command.FixtureNonce==burst.Nonce &&
+            ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+            PendingOrConfirmedPrice(a) && DirectInput(a.Command) && a.Command.Intent.OperationId!=next.Intent.OperationId &&
+            !a.Command.DomainScope.ConflictsWith(next.DomainScope));
+
+    private sealed record InputReadback(long Request,CancellationTokenSource Read,ScopedCellBurst Burst,
+        ScopedCells Cells,ContractCellSaveQueue Queue,SqlWriteFeedCursor? Observed,long Visit,string Mode)
+    {
+        internal Task? Cancellation { get; set; }
+    }
+    private InputReadback? _inputReadback;
+
+    // Never arm an unknown COMMIT, a move, a group or a publication. Each
+    // accepted ticket must have its exact own positive journal ACK retained.
+    private bool CanContinueInputReadback(long request,CancellationTokenSource read,ScopedCellBurst burst) =>
+        _refreshing && ReferenceEquals(read,_reloadCancellation) && !read.IsCancellationRequested && _reloadGate.IsLatest(request) &&
+        _saveAwaitingReadback && !_scopedWritePending && _scopedQueue is { Blocked:false } && ScopedQueuePending==0 &&
+        !_estimateReadbackPublicationPending && !_reloadAfterAttach && _ownedDocumentActionAfterRead is null &&
+        _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && !_stageReadbackRequired && !_inlineStagesOn &&
+        _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false, PurchasePair:null } &&
+        burst.Next==burst.Accepted.Count && burst.Pending.Count==0 && burst.Accepted.Count is >0 and <SqlWriteQueueMode.MaxPendingCommands &&
+        _scopedCellReadbackEpoch==burst.Cursor.ProtocolEpoch && _scopedCellReadbacks.Count==burst.Accepted.Count &&
+        (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
+        (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
+        ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
+        burst.Accepted.All(a => DirectInput(a.Command) && a.Command.FixtureNonce==burst.Nonce &&
+            ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+            a.Completion.IsCompletedSuccessfully && PendingOrConfirmedPrice(a) && a.ConfirmedReceipt is { } own &&
+            ReferenceEquals(own,a.Completion.Result.ScopedResult?.Receipt) &&
+            _scopedCellReadbacks.TryGetValue(own.Changes[0].Target,out var held) &&
+            ReferenceEquals(held.Receipt,own) && ReferenceEquals(held.Adapter,a.Command.Adapter));
+
+    private void ArmScopedInputReadback(long request,CancellationTokenSource read)
+    {
+        if (_scopedCellBurst is { } burst && CanContinueInputReadback(request,read,burst))
+            _inputReadback=new(request,read,burst,_scopedCells!,_scopedQueue!,_scopedFeedCursor,_scopedEstimateVisit,_visibleEstimateMode);
+    }
+
+    private bool InputVisitCurrent(InputReadback lease) => lease.Mode==_visibleEstimateMode && lease.Visit==_scopedEstimateVisit &&
+        ReferenceEquals(lease.Cells,_scopedCells) && ReferenceEquals(lease.Queue,_scopedQueue) &&
+        ReferenceEquals(lease.Observed,_scopedFeedCursor) && ReferenceEquals(lease.Burst,_scopedCellBurst);
+
+    // Only BeginningEdit of a candidate with a native original calls this.
+    // Invalidate publication first. Preserve the FIFO, all evidence and the
+    // mandatory readback even if the new editor escapes without submitting.
+    private bool TryContinueScopedInputReadback(string mode)
+    {
+        if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
+            !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst)) return false;
+        _reloadGate.NextRequest();
+        _inputReadback=null;
+        lease.Burst.SupersededOwnRead=lease;
+        _reloadCancellation=null;
+        _refreshing=false;
+        lease.Cancellation=lease.Read.CancelAsync();
+        _reloadTimer.Start();
+        return true;
+    }
 
     // Only the accepted, still-owned Materials → КП pair; a click on a cached tab alone is not write admission.
     private SqlPurchasePriceKeyCommand? PendingMaterialPurchaseForEstimatePrice(ScopedCellBurst burst, EditableEstimateRow row, string? field)
@@ -552,6 +639,7 @@ public partial class EstimateView
         SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null,
         EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false, ScopedCellInput? predecessor = null)
     {
+        if (burst.SupersededOwnRead is { } heldRead && (!InputVisitCurrent(heldRead) || !ScopedInputLaneAllows(burst,prepared))) return false;
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
             SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);

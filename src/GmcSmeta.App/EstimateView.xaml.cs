@@ -1321,7 +1321,8 @@ public partial class EstimateView : UserControl
     /// snapshot. Never overwrite an optimistic edit with an earlier read.
     /// </summary>
     private async Task ReloadDocumentAsync(bool allowUnchanged = false, bool ownedMoveReadback = false,
-        EstimateLoad? prefetchedScoped = null, CancellationToken prefetchedCancellation = default)
+        EstimateLoad? prefetchedScoped = null, CancellationToken prefetchedCancellation = default,
+        Func<CancellationToken,Task>? holdOwnedInputRead = null)
     {
         if (prefetchedScoped is null) _scopedEstimatePollCancellation?.Cancel();
         else if (!prefetchedCancellation.CanBeCanceled || prefetchedCancellation.IsCancellationRequested ||
@@ -1373,6 +1374,7 @@ public partial class EstimateView : UserControl
         previous?.Cancel(); // replacement already registered
         var token = cancellation.Token;
         var acquired = false;
+        InputReadback? ownInputRead = null;
         Workspace.ScopedObjectNavigation? restoredNavigation = null;
         var navigationOwner = Window.GetWindow(this) as MainWindow;
         var navigationGeneration = navigationOwner?.ScopedTrashNavigationGeneration;
@@ -1409,6 +1411,7 @@ public partial class EstimateView : UserControl
             try
             {
                 var scopedNonce = _scopedReadNonce;
+                var mayContinueInput = prefetchedScoped is null && !ownedMoveReadback && _scopedUnresolved is null;
                 if (scopedNonce is not null && !await ReconcileScopedFinancialAsync(scopedNonce, visit)) return;
                 token.ThrowIfCancellationRequested();
                 var scopedDisplayed = _scopedCursor;
@@ -1418,16 +1421,23 @@ public partial class EstimateView : UserControl
                 var opening = prepareInitialRows && scopedNonce is not null && prefetchedScoped is null
                     ? new TaskCompletionSource<(EstimateDocument, DocRow, SqlWriteFeedCursor)>(
                         TaskCreationOptions.RunContinuationsAsynchronously) : null;
-                var readTask = prefetchedScoped is not null ? Task.FromResult(prefetchedScoped) : Task.Run(async () =>
+                if (scopedNonce is not null && mayContinueInput)
                 {
-                    // Explicit owned route: no legacy connection, revision or
-                    // writer is opened beside the scoped protocol fixture.
-                    if (scopedNonce is not null)
-                        return await ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor,
-                            scopedProbeKinds, reusableRevision, requiredDisplayed: scopedDisplayed,
-                            requiredObserved: scopedObserved, attachFloor: attachFloor,
-                            sparse: cellReadback, openingReady: opening is null ? null :
-                                (doc, owner, cursor) => opening.TrySetResult((doc, owner, cursor))).ConfigureAwait(false);
+                    ArmScopedInputReadback(request,cancellation);
+                    ownInputRead = _inputReadback;
+                }
+                if (holdOwnedInputRead is not null && ownInputRead is null)
+                    throw new InvalidOperationException("Only a confirmed owned input read may be held.");
+                // Capture dispatcher-owned originals and receipt maps before any
+                // new editor may supersede this read. The owned SQL transport
+                // already opens/runs its Snapshot on its own worker.
+                var readTask = prefetchedScoped is not null ? Task.FromResult(prefetchedScoped) :
+                    scopedNonce is not null ? ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor,
+                        scopedProbeKinds, reusableRevision, requiredDisplayed: scopedDisplayed,
+                        requiredObserved: scopedObserved, attachFloor: attachFloor,
+                        sparse: cellReadback, openingReady: opening is null ? null :
+                            (doc, owner, cursor) => opening.TrySetResult((doc, owner, cursor)), beforeSnapshot: holdOwnedInputRead) : Task.Run(async () =>
+                {
                     StartupTrace.Mark("estimate_sql_slot_wait_begin");
                     using (StartupTrace.MeasureElapsed("estimate_sql_slot_wait"))
                         await ReloadSqlSlots.WaitAsync(token).ConfigureAwait(false);
@@ -1643,6 +1653,7 @@ public partial class EstimateView : UserControl
                 // Scoped Pilot-only test seam. SQL resources are already released.
                 if (DelayedReadCheck is { } pause)
                     await pause(this);
+                if (ReferenceEquals(_inputReadback,ownInputRead)) _inputReadback=null;
                 token.ThrowIfCancellationRequested();
                 if (ownedMoveReadback)
                 {
@@ -1921,6 +1932,11 @@ public partial class EstimateView : UserControl
         }
         finally
         {
+            if (ReferenceEquals(_inputReadback,ownInputRead)) _inputReadback=null;
+            // Do not block BeginningEdit on SQL cancellation callbacks or
+            // dispose the token source until any such callbacks have finished.
+            if (ownInputRead?.Cancellation is { } callbacks)
+                try { await callbacks; } catch(Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             ClearInitialEstimateViewport(request);
             if (ReferenceEquals(_reloadCancellation, cancellation))
             {

@@ -185,6 +185,22 @@ internal static class Program
                 finally { visitsApp.Shutdown(); }
                 return 0;
             }
+            if (args is ["--scoped-enter-check"] or ["--scoped-enter-check", "kp" or "materials" or "summary" or "totals" or "ks"])
+            {
+                var enterApp = CreateApplication();
+                try
+                {
+                    GridEditInteraction.Install();
+                    var view = args.Length == 2 ? args[1] : null;
+                    if (view is null or "kp") ScopedEstimateEnterChecks.Run();
+                    if (view is null or "materials") MaterialsScopedEnterChecks.Run();
+                    if (view is null or "summary") SummaryEnterChecks.Run();
+                    if (view is null or "totals") TotalsEnterChecks.Run();
+                    if (view is null or "ks") KsScopedEnterChecks.Run();
+                }
+                finally { enterApp.Shutdown(); }
+                return 0;
+            }
             if (args is ["--summary-retail-opening-check"])
             {
                 var retailApp = CreateApplication();

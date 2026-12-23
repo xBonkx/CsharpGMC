@@ -193,6 +193,28 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.True(SqlPurchasePriceKeyCommand.IndexIndependentTargets(Step(4),roots,reads));
     }
 
+    [Theory]
+    [InlineData(true,"12",true)]
+    [InlineData(false,"12",true)]
+    [InlineData(false,"=2+10",false)]
+    public void InputLaneUsesTheExistingRootCommandAndItsFullDomainScopes(bool estimateEditor,string value,bool literal)
+    {
+        var epoch=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        SqlWritePreparedCommand Prepare(long id,string input,bool inEstimate=true)
+        {
+            var c=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,
+                new(Leaf(epoch,id),SqlPositionNumericField.Quantity,V(8d),V(null)),
+                Guid.NewGuid(),session,input,requireInEstimate:inEstimate,formulaCreationFromEstimateEditor:estimateEditor);
+            return SqlWriteExecutor.Prepare(c.Intent,c);
+        }
+        var a=Prepare(4,value);var b=Prepare(5,"12");var overlap=Prepare(4,"13");
+        Assert.Equal(literal,((SqlPurchasePriceKeyCommand)a.Adapter).IsOrdinaryInputLiteral);
+        Assert.True(((SqlPurchasePriceKeyCommand)b.Adapter).IsOrdinaryInputLiteral);
+        Assert.False(((SqlPurchasePriceKeyCommand)Prepare(5,"12",false).Adapter).IsOrdinaryInputLiteral);
+        Assert.False(a.DomainScope.ConflictsWith(b.DomainScope));
+        Assert.True(a.DomainScope.ConflictsWith(overlap.DomainScope));
+    }
+
     private static SqlNoteWriteBaseline Leaf(Guid epoch, long id = 4)
     {
         using var t = new DataTable();

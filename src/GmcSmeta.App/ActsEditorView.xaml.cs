@@ -58,7 +58,7 @@ public partial class ActsEditorView : UserControl
     private bool _exportInProgress;
     private long _exportAttachmentGeneration;
     private int _pendingActWrites;
-    private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
+    private bool ActWritePending => _actCells is {Publishing:false} || _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => HasWorkspaceActivity(includeGridEdit: true);
     private bool HasWorkspaceActivity(bool includeGridEdit) => ActWritePending || _loadingAct || _exportInProgress ||
         _scopedExtraQuantityPreparing || _scopedFormulaQuantityPreparation is not null ||
@@ -66,7 +66,7 @@ public partial class ActsEditorView : UserControl
         ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
     // Only the explicit recovery path may read while an owned write or draft is unresolved.
-    private bool ScopedActReadBlocked => _scopedExtraQuantityPreparing || _scopedFormulaQuantityPreparation is not null || _scopedReadNonce is not null &&
+    private bool ScopedActReadBlocked => _actCells is not null || _scopedExtraQuantityPreparing || _scopedFormulaQuantityPreparation is not null || _scopedReadNonce is not null &&
         (_scopedPending is not null || ScopedChargeHasPendingInput());
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
@@ -89,6 +89,7 @@ public partial class ActsEditorView : UserControl
 
     public ActsEditorView()
     {
+        _readActCellSnapshot=PrefetchActCellsAsync;
         InitializeComponent();
         _actSearchDebounce = GridSearchDebounce.Create(() => FilterRows(ActSearchActive),
             ActSearchActive, ActSearchBlocked);
@@ -111,7 +112,7 @@ public partial class ActsEditorView : UserControl
             UpdateActReadVisibility();
             UpdateActSearchVisibility();
         };
-        IsVisibleChanged += (_, _) => UpdateActReadVisibility();
+        IsVisibleChanged += (_, _) => { SignalActCellInput(); UpdateActReadVisibility(); };
     }
 
     /// <summary>Bind the same editor to a document, whether hosted inline or in a legacy window.</summary>
@@ -853,9 +854,8 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
-            e.Cancel = _scopedExtraQuantityPreparing || !ScopedCanSubmit || e.Row.Item is not KsRowVm scopedRow || scopedRow.IsSection ||
-                e.Column.Header?.ToString()!="В этом акте" ||
-                (_scopedInputs?.Quantities.ContainsKey(scopedRow.PositionId)!=true && !ScopedExtraQuantityRowAvailable(scopedRow));
+            e.Cancel = _scopedExtraQuantityPreparing || e.Row.Item is not KsRowVm scopedRow ||
+                e.Column.Header?.ToString()!="В этом акте" || !CanOpenScopedQuantity(scopedRow);
             return;
         }
         if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision) ||
@@ -868,6 +868,7 @@ public partial class ActsEditorView : UserControl
 
     private void ActGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        if(e.EditingElement is ContentPresenter presenter) presenter.ApplyTemplate();
         if (GridEditInteraction.FindTextEditor(e.EditingElement) is not { } editor) return;
         DetachQuantityEditor();
         _qtyEditor = editor;
@@ -877,10 +878,11 @@ public partial class ActsEditorView : UserControl
         editor.TextChanged += QuantityEditor_TextChanged;
         editor.Unloaded += QuantityEditor_Unloaded;
         UpdateQuantityReferences();
+        GridEditInteraction.FocusTextEditor(ActGrid,e);
         editor.SelectAll();
         editor.ToolTip = "Начните с = и щёлкайте по ячейкам «В этом акте». Enter — сохранить, Esc — отменить.";
-        editor.KeyDown -= QtyEditor_KeyDown;
-        editor.KeyDown += QtyEditor_KeyDown;
+        editor.PreviewKeyDown -= QtyEditor_KeyDown;
+        editor.PreviewKeyDown += QtyEditor_KeyDown;
     }
 
     private void QtyEditor_KeyDown(object sender, KeyEventArgs e)

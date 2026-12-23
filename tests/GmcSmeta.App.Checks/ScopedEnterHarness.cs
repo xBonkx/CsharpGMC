@@ -1,0 +1,179 @@
+using System.Collections.Concurrent;
+using System.Data;
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// A real WPF page and ordinary production FIFO. Replace only the SQL execute delegate:
+// while command A is held, tests can drive routed Enter, open B and observe both receipts.
+internal sealed class ScopedEnterHarness : IDisposable
+{
+    internal EstimateView Page { get; }
+    internal Window Window { get; }
+    internal SqlWriteFeedCursor Cursor { get; } = new(Guid.NewGuid(),19,1,7);
+    internal string Nonce { get; } = Guid.NewGuid().ToString("N");
+    internal Guid Session => (Guid)Get("_scopedSession")!;
+    private const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+    internal void Set(string key,object? value) => typeof(EstimateView).GetField(key,Private)!.SetValue(Page,value);
+    internal object? Get(string key) => typeof(EstimateView).GetField(key,Private)!.GetValue(Page);
+    private readonly ConcurrentQueue<SqlWritePreparedCommand> submitted=new();
+    private readonly ConcurrentQueue<(SqlWritePreparedCommand Command,TaskCompletionSource<SqlWriteExecutionResult> Done)> pending=new();
+    internal SqlWritePreparedCommand[] Submitted => submitted.ToArray();
+    private readonly string? oldProfile=EstimateUiSettings.CheckProfileDirectory;
+    private readonly string profile=Path.Combine(Path.GetTempPath(),"gmc-enter-"+Guid.NewGuid().ToString("N"));
+    private readonly SynchronizationContext? previous=SynchronizationContext.Current;
+    private readonly SqlConnection connection;
+    private readonly ContractCellSaveQueue fifo;
+    private readonly Dictionary<CancellationTokenSource,Task> readers=new();
+
+    internal ScopedEnterHarness(EstimateDocument doc,DocRow? metadata=null)
+    {
+        Directory.CreateDirectory(profile);
+        EstimateUiSettings.CheckProfileDirectory=profile;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        // The owned SQL transport refuses master before Opening. Even an unintended
+        // legacy call cannot reach a real instance: this fresh local pipe doesn't exist.
+        var cs=@"Data Source=np:\\.\pipe\gmc-no-db-"+Nonce+";Initial Catalog=master;Integrated Security=true;Connect Timeout=1;ConnectRetryCount=0";
+        connection=new(cs);
+        Page=new EstimateView(connection,metadata??new DocRow(doc.ContractId,14,"kp","КП",doc.Title,"","","",false,0,0,0,0)
+            {LegalIdentity=new(null,false,"","",null,"")},cs);
+        Window=new Window{Content=Page,Width=1250,Height=820,Left=-10000,Top=-10000,ShowInTaskbar=false,
+            WindowStartupLocation=WindowStartupLocation.Manual};
+        Window.Show(); Window.UpdateLayout();
+        Wait(()=>Get("_refreshing") is false && Get("_reloadCancellation") is null,"closed offline opener");
+        Set("_serverConflict",false); Set("_saveError",null);
+        Set("_estimate",doc); Set("_rows",doc.Rows.Select(r=>new EditableEstimateRow(r)).ToList());
+        Set("_serverRevision","enter-test"); Set("_publishedEstimateRevision","enter-test");
+        Set("_scopedReadNonce",Nonce); Set("_scopedCursor",Cursor); Set("_scopedFeedCursor",Cursor);
+        Set("_scopedFeedKinds",new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind,SqlSchema32NoteCommand.CommandKind});
+        fifo=new(new SqlWriteQueueMode(Session,Cursor.ProtocolEpoch,cmd=>{
+            var done=new TaskCompletionSource<SqlWriteExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending.Enqueue((cmd,done)); submitted.Enqueue(cmd); return done.Task;
+        }));
+        Set("_scopedQueue",fifo);
+        ((DataGrid)Page.FindName("EstimateGrid")).ItemsSource=(List<EditableEstimateRow>)Get("_rows")!;
+        Window.UpdateLayout();
+    }
+
+    internal static void Wait(Func<bool> done,string operation) => Program.PumpUntil(done,operation);
+    internal void AckNext() => Finish(true,false);
+    internal void RejectNext(bool unknown=false) => Finish(false,unknown);
+    private void Finish(bool ack,bool unknown)
+    {
+        if(!pending.TryDequeue(out var held)) throw new InvalidOperationException("No dispatched SQL command to finish");
+        var intent=held.Command.Intent;
+        held.Done.SetResult(ack?new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,
+            intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))) :
+            new(unknown?SqlWriteExecutionState.Unconfirmed:SqlWriteExecutionState.Rejected,errorType:"HeldTest"));
+    }
+
+    // Call directly after the last AckNext, before pumping at Background priority.
+    // The real collector publishes the ACK. Stop immediately afterwards, before its
+    // scheduled Background refresh, then hold the exact same reader generation as Reload.
+    internal CancellationTokenSource HoldConfirmedReadback()
+    {
+        var stop=System.Diagnostics.Stopwatch.StartNew();
+        var frame=new DispatcherFrame();
+        void Poll()
+        {
+            if(Get("_saveAwaitingReadback") is true && Get("_scopedWritePending") is false ||
+                stop.Elapsed>TimeSpan.FromSeconds(5)) frame.Continue=false;
+            else Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
+        }
+        Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
+        Dispatcher.PushFrame(frame);
+        if(Get("_saveAwaitingReadback") is not true || Get("_scopedWritePending") is not false ||
+            Get("_refreshing") is true || Get("_reloadCancellation") is not null)
+            throw new Exception("Own confirmed readback could not be held before publication");
+        ((EstimateRefreshScheduler)Get("_reloadTimer")!).Stop();
+        bool atSnapshot=false;
+        Task Pause(CancellationToken token)
+        {
+            atSnapshot=true;
+            return Task.Delay(Timeout.Infinite,token);
+        }
+        // Drive the real private reload (including its semaphore, frozen receipt map,
+        // generation, prepublication checks and finally). The hook only delays before
+        // SQL opens; it cannot fabricate either data or an ACK.
+        var reload=(Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync",Private)!.Invoke(Page,
+            [false,false,null,CancellationToken.None,(Func<CancellationToken,Task>)Pause])!;
+        Wait(()=>atSnapshot || reload.IsCompleted,"real reload reached its frozen snapshot");
+        if(reload.IsCompleted) reload.GetAwaiter().GetResult();
+        if(!atSnapshot || Get("_inputReadback") is null || Get("_reloadCancellation") is not CancellationTokenSource read)
+            throw new Exception("Retained receipts did not authorize this reader");
+        readers.Add(read,reload);
+        return read;
+    }
+
+    internal void FinishObsoleteRead(CancellationTokenSource read)
+    {
+        if(!read.IsCancellationRequested || ReferenceEquals(Get("_reloadCancellation"),read) || !readers.Remove(read,out var reload))
+            throw new Exception("Superseded reader is still entitled to publish");
+        Wait(()=>reload.IsCompleted,"superseded reload relinquished its native worker and semaphore");
+        reload.GetAwaiter().GetResult();
+    }
+
+    internal static TextBox? Begin(DataGrid grid,object row,DataGridColumn column)
+    {
+        grid.ScrollIntoView(row,column); grid.UpdateLayout();
+        grid.CurrentCell=new(row,column);
+        if(grid.SelectionUnit==DataGridSelectionUnit.Cell)
+        {grid.SelectedCells.Clear();grid.SelectedCells.Add(grid.CurrentCell);}
+        else grid.SelectedItem=row;
+        grid.Focus();
+        if(!grid.BeginEdit()) return null;
+        grid.UpdateLayout();
+        return GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+    }
+
+    internal static void Enter(DataGrid grid)
+    {
+        var box=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))
+            ?? throw new Exception("Enter requires a real editor");
+        var source=PresentationSource.FromVisual(box)??throw new Exception("Editor is not on screen");
+        var args=new KeyEventArgs(Keyboard.PrimaryDevice,source,Environment.TickCount,Key.Enter){RoutedEvent=Keyboard.PreviewKeyDownEvent};
+        box.RaiseEvent(args);
+        if(!args.Handled) {args.RoutedEvent=Keyboard.KeyDownEvent;box.RaiseEvent(args);}
+    }
+
+    internal static SqlScopedNumericCell Number(SqlWriteFeedCursor c,long contract,long obj,EstimateRow r,string field,double? value,bool noCatalog=false)
+    {
+        using var table=new DataTable();
+        object[] cells=[c.ProtocolEpoch,(long)r.SystemId,obj,r.Name,r.Unit,(long)r.Id+100,"","КП","Раздел",""];
+        foreach(var cell in cells) table.Columns.Add("c"+table.Columns.Count,cell.GetType());
+        if(noCatalog) cells[5]=DBNull.Value;
+        table.Rows.Add(cells);
+        using var reader=table.CreateDataReader();reader.Read();
+        var key=field switch{"qty"=>SqlPositionNumericField.Quantity,"price"=>SqlPositionNumericField.SalePrice,
+            "purchase_price"=>SqlPositionNumericField.PurchasePrice,"work_price"=>SqlPositionNumericField.WorkPrice,
+            "area_manual"=>SqlPositionNumericField.ManualArea,_=>throw new ArgumentOutOfRangeException(nameof(field))};
+        return new(new SqlNoteWriteBaseline(reader,contract,r.Id,true),key,SqlWriteValue.From(value),SqlWriteValue.From(null));
+    }
+
+    public void Dispose()
+    {
+        // No real connection or user data: suppress pending test layout work and
+        // unblock any controlled writer if an assertion interrupted the sequence.
+        Set("_detached",true);
+        foreach(var (read,reload) in readers)
+        {
+            if(!reload.IsCompleted) read.Cancel();
+            Wait(()=>reload.IsCompleted,"offline reader cleanup");
+        }
+        ((EstimateRefreshScheduler)Get("_reloadTimer")!).Stop();
+        Window.Content=null; Window.Close();
+        while(pending.TryDequeue(out var held)) held.Done.TrySetResult(new(SqlWriteExecutionState.Unconfirmed));
+        connection.Dispose(); EstimateUiSettings.CheckProfileDirectory=oldProfile;
+        SynchronizationContext.SetSynchronizationContext(previous);
+        if(Directory.Exists(profile)) Directory.Delete(profile,true);
+    }
+}

@@ -728,8 +728,15 @@ public partial class EstimateView
         // while its exact group is being prepared or read back.
         if (_totalsPendingDisplay is not null)
         {
-            if (!TotalsArticleBurstOpen || e.Row.Item is not TotalsRow next || !TotalsArticleBurstField(next, e.Column.SortMemberPath))
+            if (e.Row.Item is not TotalsRow next || !next.CanEdit(e.Column.SortMemberPath) ||
+                !TotalsArticleBurstField(next, e.Column.SortMemberPath) ||
+                (_refreshing || _scopedCellBurst is {SupersededOwnRead:not null}) &&
+                _scopedCellBurst?.Accepted.Any(a => a.Field == TotalsField(next.Key, e.Column.SortMemberPath)) == true)
             { e.Cancel = true; return; }
+            if (sender is DataGrid owner && ReferenceEquals(owner, TotalsGrid) &&
+                ReferenceEquals(owner.CurrentCell.Item, next) && ReferenceEquals(owner.CurrentCell.Column, e.Column))
+                TryContinueScopedInputReadback("totals");
+            if (!TotalsArticleBurstOpen) { e.Cancel = true; return; }
         }
         _totalsTransportInput = null;
         if (!TotalsSnapshotReady || e.Row.Item is not TotalsRow row)

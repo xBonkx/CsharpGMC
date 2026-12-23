@@ -1,0 +1,194 @@
+using System.Collections;
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App.Checks;
+
+// A real KS page, template editors, routed Enter and the production FIFO. Native
+// write and read boundaries are controlled separately. No connection is opened.
+internal static class KsScopedEnterChecks
+{
+    private const BindingFlags Fields=BindingFlags.Instance|BindingFlags.NonPublic;
+    private static readonly Type Page=typeof(ActsEditorView);
+
+    internal static void Run()
+    {
+        foreach(var superseded in new[]{false,true}) Exercise(superseded);
+        Console.WriteLine("КС-2: Enter A→B при удержанном SQL, C при удержанной сверке; точный общий снимок и чужой постобраз (без БД).");
+    }
+
+    private sealed class Reader(Func<object> snapshot)
+    {
+        internal int Calls,Earlier;
+        internal CancellationToken LastToken;
+        internal readonly TaskCompletionSource Open=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal async Task<TResult> Read<TPending,TProof,TResult>(TPending pending,TProof proof,CancellationToken token)
+        {
+            Calls++;
+            LastToken=token;
+            Earlier=((Array)typeof(TProof).GetProperty("Earlier")!.GetValue(proof)!).Length;
+            await Open.Task.WaitAsync(token);
+            return (TResult)snapshot();
+        }
+    }
+
+    private static object Record(Type type,params (string Name,object? Value)[] values)
+    {
+        var ctor=type.GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)
+            .Single(c=>c.GetParameters().Length>1);
+        var map=values.ToDictionary(v=>v.Name,v=>v.Value);
+        return ctor.Invoke(ctor.GetParameters().Select(p=>map.TryGetValue(p.Name!,out var value)?value:
+            p.HasDefaultValue?p.DefaultValue:p.ParameterType.IsValueType?Activator.CreateInstance(p.ParameterType):null).ToArray());
+    }
+
+    private static void Exercise(bool superseded)
+    {
+        var view=new ActsEditorView(); var win=new Window{Content=view,Width=1250,Height=820,ShowInTaskbar=false};
+        var c=new SqlWriteFeedCursor(Guid.NewGuid(),19,1,7); var day=new DateTime(2026,1,1);
+        var scope=new SqlActChargeOriginal.Scope(c.ProtocolEpoch,1,2,3,"v","MAIN","","1",day,day,day,"sum","main",null,"",null,false);
+        var head=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(Fields).Single()
+            .Invoke([scope,10L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),true,Array.Empty<SqlWriteValue>(),null,null]);
+        var nonce=Guid.NewGuid().ToString("N"); var session=(Guid)Page.GetField("_scopedSession",Fields)!.GetValue(view)!;
+        var held=new ConcurrentQueue<(SqlWritePreparedCommand Command,TaskCompletionSource<SqlWriteExecutionResult> Done)>();
+        var fifo=new ContractCellSaveQueue(new SqlWriteQueueMode(session,c.ProtocolEpoch,cmd=>
+        {
+            var done=new TaskCompletionSource<SqlWriteExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            held.Enqueue((cmd,done));return done.Task;
+        }));
+        void Set(string key,object? value)=>Page.GetField(key,Fields)!.SetValue(view,value);
+        object? Get(string key)=>Page.GetField(key,Fields)!.GetValue(view);
+        void Ack(string field)
+        {
+            Program.PumpUntil(()=>!held.IsEmpty,"КС: FIFO dispatch");
+            if(!held.TryDequeue(out var h) || !h.Command.Intent.Changes.Any(x=>x.Target.Field==field))
+                throw new Exception("КС: wrong native intent/order.");
+            h.Done.SetResult(new(SqlWriteExecutionState.ConfirmedApplied,new(h.Command.Intent,
+                h.Command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))));
+        }
+        var grid=(DataGrid)view.FindName("ActGrid"); var col=grid.Columns.Single(c=>Equals(c.Header,"В этом акте"));
+        (SqlServerActs.ActSheetData Sheet,SqlServerActs.ActInfo Act,SqlServerActs.ActDetails Details,
+            ObservableCollection<KsRowVm> Rows,object Inputs) Data(params int[] quantities)
+        {
+            var positions=quantities.Select((q,i)=>new SqlServerActs.ActSheetRow(31+i,3,(i+1).ToString(),"Позиция "+i,
+                "шт",10,10,0,false,"",31+i,q,"",10,0,0,0,false){NativeLineBits=(BitConverter.DoubleToInt64Bits(q),
+                    BitConverter.DoubleToInt64Bits(10d),0)}).ToArray();
+            var sheet=new SqlServerActs.ActSheetData([new(3,"Раздел",false,0)],positions,new Dictionary<long,string>(),
+                new Dictionary<long,string>(),false,""){NativeOwner=(2,10)};
+            var data=new SqlServerActs.ActDetails(10,2,"1",day,day,day,false,false,0,0,0,false,"sum");
+            var sum=quantities.Sum()*10m;
+            var act=new SqlServerActs.ActInfo(10,"1",day,day,day,false,quantities.Length,sum,2,Materials:sum);
+            var plain=positions.ToDictionary(p=>p.PositionId,p=>new SqlActQuantityCommand.Original(head,
+                [new(10,p.PositionId,3,SqlWriteValue.From((double)p.LineQty),SqlWriteValue.From(10d),
+                    SqlWriteValue.From(10d),SqlWriteValue.From(0d),"",10d,0d)],[]));
+            var inputType=Page.GetNestedType("ScopedActInputs",BindingFlags.NonPublic)!;
+            var type=inputType.GetProperty("Charges")!.PropertyType;
+            var charges=(IDictionary)Activator.CreateInstance(type)!;
+            charges.Add(Enum.Parse(type.GenericTypeArguments[0],"Pnr"),head);
+            var inputs=Record(inputType,("Charges",charges),("Quantities",plain));
+            return (sheet,act,data,new(ActsEditorView.PrepareActGridRows(sheet,data,false,default)),inputs);
+        }
+        var start=Data(1,1,1,1);
+        var after=Data(superseded?9:2,3,4,1);
+        after.Act=after.Act with {Pnr=5m,Total=after.Act.Total+5m};
+        after.Details=after.Details with {Pnr=5m};
+        var freshCharges=(IDictionary)after.Inputs.GetType().GetProperty("Charges")!.GetValue(after.Inputs)!;
+        freshCharges[freshCharges.Keys.Cast<object>().Single()]=head.Advance(SqlWriteValue.From(5d));
+        var reader=new Reader(()=>Record(Page.GetNestedType("ActLoadSnapshot",BindingFlags.NonPublic)!,
+            ("Acts",new List<SqlServerActs.ActInfo>{after.Act}),("ActId",10L),("Revision",""),("Sheet",after.Sheet),
+            ("Details",after.Details),("SharedExtraIds",new HashSet<long>()),("Rules",new TagRules()),("ScopedCursor",c),
+            ("ScopedInputs",after.Inputs),("ScopedAgreementId",3L),("ConfirmedTargetsMatch",!superseded),("PreparedRows",after.Rows)));
+        var read=Page.GetField("_readActCellSnapshot",Fields)!;
+        var args=read.FieldType.GenericTypeArguments;
+        var closed=typeof(Reader).GetMethod(nameof(Reader.Read),Fields)!.MakeGenericMethod(args[0],args[1],args[3].GenericTypeArguments[0]);
+        read.SetValue(view,closed.CreateDelegate(read.FieldType,reader));
+        try
+        {
+            win.Show();win.Activate();
+            Set("_scopedReadNonce",nonce);Set("_scopedEditable",true);Set("_contractId",2);Set("_actId",10L);
+            Set("_publishedActId",10L);Set("_scopedActAgreementId",3L);Set("_scopedActFeedCursor",c);
+            Set("_scopedHistoryCursor",c);Set("_scopedHistoryActId",10L);Set("_scopedQueue",fifo);
+            Set("_connectionString",@"Data Source=np:\\.\pipe\gmc-enter-no-db-"+nonce+";Initial Catalog=master;Integrated Security=true;Connect Timeout=1;ConnectRetryCount=0");
+            Page.GetProperty("ScopedReadCursor",Fields)!.SetValue(view,c);
+            Set("_sheet",start.Sheet);Set("_details",start.Details);Set("_scopedInputs",start.Inputs);
+            Set("_acts",new List<SqlServerActs.ActInfo>{start.Act});Set("_rows",start.Rows);grid.ItemsSource=start.Rows;
+            ((FrameworkElement)view.FindName("EmptyPanel")).Visibility=Visibility.Collapsed;
+            var editorRoot=(FrameworkElement)view.FindName("EditorRoot");editorRoot.Visibility=Visibility.Visible;editorRoot.IsEnabled=true;
+            win.UpdateLayout();
+            var rows=start.Rows.Where(x=>!x.IsSection).ToArray();
+            var first=ScopedEnterHarness.Begin(grid,rows[0],col)??throw new Exception("КС: first WPF editor refused.");
+            first.Focus();first.Text="2";ScopedEnterHarness.Enter(grid);
+            TextBox Active(KsRowVm row)
+            {
+                Program.PumpUntil(()=>ReferenceEquals(grid.CurrentCell.Item,row) &&
+                    GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)) is {IsKeyboardFocusWithin:true},
+                    "КС: Enter должен открыть и сфокусировать следующий редактор");
+                return (TextBox)Get("_qtyEditor")!;
+            }
+            var second=Active(rows[1]);second.Text="3";ScopedEnterHarness.Enter(grid);
+            var third=Active(rows[2]);
+            if(fifo.PendingCount!=2 || NumberText.Parse(rows[0].DisplayNow)!=2m ||
+                NumberText.Parse(rows[1].DisplayNow)!=3m || NumberText.Parse(start.Rows[0].Amount)!=70m ||
+                NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text)!=70m ||
+                !editorRoot.IsEnabled || view.CanNavigateWorkspace)
+                throw new Exception("КС: second direct input or visible sums waited on first SQL.");
+            Ack("position_31_qty");Ack("position_32_qty");
+            Program.PumpUntil(()=>reader.Calls==1,"КС: held receipt readback");
+            if(reader.Earlier!=1 || !third.IsKeyboardFocusWithin) throw new Exception("КС: initial shared proofs/focus lost.");
+            var oldRead=reader.LastToken;
+            third.Text="4";ScopedEnterHarness.Enter(grid);
+            _=Active(rows[3]);
+            if(!oldRead.IsCancellationRequested || NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text)!=100m)
+                throw new Exception("КС: C could not replace the parked read.");
+            Ack("position_33_qty");
+            Program.PumpUntil(()=>reader.Calls==2,"КС: next native read");
+            if(reader.Earlier!=2) throw new Exception("КС: omitted earlier confirmed targets.");
+            var pnr=(TextBox)view.FindName("PnrInput");
+            ((FrameworkElement)view.FindName("PnrTile")).Visibility=Visibility.Visible;
+            ((FrameworkElement)view.FindName("TilesPanel")).Visibility=Visibility.Visible;
+            win.UpdateLayout();
+            if(!pnr.IsEnabled || !pnr.Focus()) throw new Exception("КС: independent PNR editor refused during readback.");
+            pnr.Text="5";
+            pnr.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(pnr)!,
+                Environment.TickCount,Key.Enter){RoutedEvent=Keyboard.KeyDownEvent});
+            Ack("pnr_amount");
+            Program.PumpUntil(()=>reader.Calls==3,"КС: protected header and quantity readback");
+            if(reader.Earlier!=3 || NumberText.Parse(((TextBlock)view.FindName("TotalValue")).Text)!=105m)
+                throw new Exception("КС: lost earlier line receipts or incorrect provisional PNR.");
+            var recovery=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
+            var sawRecovery=false;
+            recovery.Tick+=(_,_)=>{
+                var dialog=win.OwnedWindows.Cast<Window>().FirstOrDefault(w=>w.Title.Contains("неподтверждённый ввод"));
+                if(dialog is not null) { sawRecovery=true;dialog.Close(); }
+            };
+            recovery.Start();
+            try
+            {
+                reader.Open.SetResult();
+                Program.PumpUntil(()=>view.ScopedWriteCompletion?.IsCompleted==true,"КС: publish actual readback");
+            }
+            finally { recovery.Stop(); }
+            if(sawRecovery!=superseded) throw new Exception("КС: superseded receipt recovery mismatch.");
+            if(!ReferenceEquals(grid.ItemsSource,after.Rows) || ((IList)Get("_scopedUndo")!).Count!=(superseded?0:4) ||
+                ((IList)Get("_scopedRedo")!).Count!=0 || Get("_scopedPending") is not null || fifo.PendingCount!=0)
+                throw new Exception("КС: native publication or ordered own history failed.");
+        }
+        finally
+        {
+            // A failed assertion must not hang a real modal close guard or start a recovery
+            // against a database. Fix the fixture owner identity before draining synthetic ACKs.
+            Set("_scopedReadNonce",null); Set("_actCells",null);
+            Page.GetMethod("DetachScopedWriteCloseGuards",Fields)!.Invoke(view,null);
+            reader.Open.TrySetResult();win.Content=null;win.Close();
+            while(held.TryDequeue(out var h)) h.Done.TrySetResult(new(SqlWriteExecutionState.Rejected));
+        }
+    }
+}

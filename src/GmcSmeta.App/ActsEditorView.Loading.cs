@@ -298,13 +298,11 @@ public partial class ActsEditorView
             var create=editable && SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,contractId,ct);
             // The immutable receipt is historical COMMIT evidence; compare
             // its actual targets against the same authoritative Snapshot.
-            bool? confirmedTargetsMatch=confirmedReadback is { } own
-                ? cursor.IsCompletedContinuationOf(own.Pending.Cursor) &&
-                  own.Pending.ContractId==contractId &&
-                  (own.CreatedActId<=0 || own.CreatedActId==id) &&
-                  SqlActReceiptReadback.Matches(conn,tx,contractId,own.Pending.ActId,
-                    own.Pending.Command,own.Receipt,own.CreatedActId,own.CreatedPositionId,ct,inputs?.Quantities)
-                : null;
+            bool Matches(ScopedConfirmedAct own) => cursor.IsCompletedContinuationOf(own.Pending.Cursor) &&
+                own.Pending.ContractId==contractId && (own.CreatedActId<=0 || own.CreatedActId==id) &&
+                SqlActReceiptReadback.Matches(conn,tx,contractId,own.Pending.ActId,
+                    own.Pending.Command,own.Receipt,own.CreatedActId,own.CreatedPositionId,ct,inputs?.Quantities);
+            bool? confirmedTargetsMatch=confirmedReadback is { } proof ? Matches(proof) && proof.Earlier.All(Matches) : null;
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
                 EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup,
@@ -427,7 +425,7 @@ public partial class ActsEditorView
         if (_contractId == 0 || ActWritePending || _actLoadRequired ||
             (!requiredReadback && ScopedActReadBlocked)) return null;
         if (prefetched is null) _scopedActPollCancellation?.Cancel();
-        else if (!CanPollScopedAct() || prefetched.ReusePublished) return null;
+        else if (confirmedReadback is null && !CanPollScopedAct() || prefetched.ReusePublished) return null;
         var requested = requestedActId ?? SelectedActId;
         var historyReadback = ScopedHistoryReadbackFor(requested);
         RememberActViewport();
@@ -484,6 +482,7 @@ public partial class ActsEditorView
         {
             if (confirmedReadback is null || !SameReadbackSelection() || ConfirmedAttachmentCurrent())
                 return false;
+            prefetched=null; // verify again on the new attachment, never republish an old prepared image.
             if (ScopedReadCursor is { } current)
             {
                 // Publication reached the cursor before a synchronous hook
@@ -515,6 +514,7 @@ public partial class ActsEditorView
                 if (!LogicalLoadCurrent()) return null;
                 if (confirmedReadback is { } confirmed)
                 {
+                    if (!ConfirmedAttachmentCurrent()) prefetched=null;
                     if (!await WaitForConfirmedActAttachmentAsync(confirmed.Pending.Owner, SameReadbackSelection) ||
                         !SameReadbackSelection())
                         return null;
@@ -562,7 +562,7 @@ public partial class ActsEditorView
                     linked.ExpectedReportLines is not null && !loaded.LinkedReportLinesConfirmed)
                     throw new SqlWriteDependencyException("КС-2 изменилась после выбора. Откройте её заново из актуального списка.");
             }
-            if (scopedNonce is not null && loaded.Sheet is { } sheet && loaded.Rules is { } rules)
+            if (scopedNonce is not null && loaded.PreparedRows is null && loaded.Sheet is { } sheet && loaded.Rules is { } rules)
             {
                 // The full native SQL read (including rights, selection and linked report)
                 // already finished. Only presentation may proceed in parallel with formatting.

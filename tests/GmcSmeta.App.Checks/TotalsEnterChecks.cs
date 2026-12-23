@@ -1,0 +1,112 @@
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using GmcSmeta.App;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App.Checks;
+
+// Native WPF events, actual Totals page and its normal FIFO. Only the DB delegate is held.
+internal static class TotalsEnterChecks
+{
+    internal static void Run()
+    {
+        Scenario(); Scenario(reject:true); Scenario(unknown:true); Scenario(locked:true); Scenario(linked:true);
+    }
+
+    private static void Scenario(bool reject=false,bool unknown=false,bool locked=false,bool linked=false)
+    {
+        const int id=27, obj=14;
+        var header=new ContractTotals(id,"kp","kp",0,100,10,117,117,0,1,4,3);
+        var position=new EstimateRow(RowKind.Position,1,1,31,false,"1","Материал","шт",1,100,100,50,false,""){ SystemId=8 };
+        var doc=new EstimateDocument(id,"Fixture","КП","","","kp",0,false,locked,"",1,1,[position],[position],header)
+            {SmrMode="sum",RoundRows=true,MoneyFromStages=linked,Statistics=new(100,10,0)};
+        using var h=new ScopedEnterHarness(doc);
+        var page=h.Page;
+        h.Window.Activate();
+        h.Set("_visibleEstimateMode","totals");
+        ((FrameworkElement)page.FindName("EstimateTablePanel")).Visibility=Visibility.Collapsed;
+        ((FrameworkElement)page.FindName("TotalsPanel")).Visibility=Visibility.Visible;
+        const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
+        var cells=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!;
+        h.Set("_scopedCells",Activator.CreateInstance(cells,priv|BindingFlags.Public,null,
+            [new Dictionary<long,SqlNoteWriteBaseline>(),new Dictionary<(long,string),SqlScopedNumericCell>(),
+             new Dictionary<(long,string),SqlNoteWriteBaseline>()],null));
+        var view=(EstimateTotalsPanel)typeof(EstimateView).GetMethod("EnsureTotalsView",priv)!.Invoke(page,null)!;
+        var kinds=new HashSet<string>{SqlTotalsArticleCommand.FixtureKind};
+        h.Set("_scopedFeedKinds",kinds);
+        var values=SqlTotalsArticlePolicy.Articles.Select(a=>SqlWriteValue.From((double)(a switch {
+            SqlTotalsArticle.TransportAmount=>4,SqlTotalsArticle.PnrAmount=>3,SqlTotalsArticle.SmrAmount=>10,_=>0}))).ToArray();
+        var original=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(priv).Single().Invoke(
+            [(long)id,(long)obj,h.Cursor.ProtocolEpoch,SqlWriteValue.From("kp"),values,SqlWriteValue.From(locked),
+                SqlWriteValue.From("sum"),true,null,null,false,linked,false,false]);
+        var data=SqlServerCostTotals.ProjectTotals(new(50,0,5,0,0,0,100,10),header,0,false,locked,!locked,0,3,0,4,0,0,0);
+        var pub=new SqlServerCostTotals.OwnedTotals(data,original,h.Cursor,kinds,false){Document=header};
+        typeof(EstimateView).GetMethod("PublishScopedTotals",priv)!.Invoke(page,[pub,h.Cursor,h.Get("_serverRevision"),null,null]);
+        var grid=view.TotalsGrid; var source=grid.ItemsSource;
+        h.Window.UpdateLayout();
+        var rows=grid.Items.OfType<EstimateView.TotalsRow>().ToDictionary(r=>r.Key.Length>0?r.Key:r.Kind);
+
+        DataGridCell Select(string key,string field)
+        {
+            var row=rows[key];var column=grid.Columns.Single(c=>c.SortMemberPath==field);
+            grid.ScrollIntoView(row,column); grid.UpdateLayout(); grid.CurrentCell=new(row,column);
+            for(DependencyObject? node=column.GetCellContent(row);node is not null;node=VisualTreeHelper.GetParent(node))
+                if(node is DataGridCell cell) { Check(cell.Focus(),"no focus: "+key+"/"+field);return cell; }
+            throw new Exception("Unrealized Totals cell: "+key+"/"+field);
+        }
+        bool Type(DataGridCell cell,string input)
+        {
+            var args=new TextCompositionEventArgs(Keyboard.PrimaryDevice,new TextComposition(InputManager.Current,cell,input))
+                {RoutedEvent=TextCompositionManager.PreviewTextInputEvent};
+            cell.RaiseEvent(args); grid.UpdateLayout();
+            return args.Handled && cell.IsEditing && GridEditInteraction.FindTextEditor(cell) is { } editor && editor.Text==input;
+        }
+        Check(Type(Select("pnr","sell"),"13")==(!locked && !linked),"PNR keyboard entry or signed/linked guard");
+        if(locked || linked) {Check(h.Submitted.Length==0,"protected amount was dispatched");return;}
+        ScopedEnterHarness.Enter(grid);
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,"first Totals article dispatched");
+        var first=h.Submitted.Single();var a=first.Intent.Changes.Single();
+        Check(a.Target.Field=="pnr_amount" && a.Expected.MatchesNative(3d) && a.Desired.MatchesNative(13d),"wrong first source");
+        Check(Type(Select("trans","sell"),"24"),"next first character lost while PNR writer is held");
+        ScopedEnterHarness.Enter(grid);
+        Check(ReferenceEquals(grid.ItemsSource,source) && h.Submitted.Length==1 && rows["pnr"].SellDisplay==Money.Format(13m) &&
+            rows["trans"].SellDisplay==Money.Format(24m) && view.TotalsTileSellValue.Text==Money.Format(147m),"pending rows, total or FIFO");
+        if(reject || unknown)
+        {
+            h.RejectNext(unknown);
+            ScopedEnterHarness.Wait(()=>h.Get("_scopedWritePending") is false,"failed Totals FIFO completed without replay");
+            Check(view.TotalsTileSellValue.Text==Money.Format(117m),"refusal kept predicted total");
+            Check(!Type(Select("reserve","cost"),"9") && h.Submitted.Length==1,"sent an overlapping or unproved suffix after failure");
+            return;
+        }
+        h.AckNext();
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"transport after own PNR");
+        var b=h.Submitted[1].Intent.Changes.Single();
+        Check(b.Target.Field=="transport_amount" && b.Expected.MatchesNative(4d) && b.Desired.MatchesNative(24d) &&
+            h.Submitted[1].Intent.OperationId!=first.Intent.OperationId,"transport did not retain its own original/receipt");
+        h.AckNext();
+        using var read=h.HoldConfirmedReadback();
+        Check(!Type(Select("mat","sell"),"999") && !read.IsCancellationRequested,"ineligible row disturbed required readback");
+        Check(!Type(Select("pnr","sell"),"31") && !read.IsCancellationRequested,"repeat stole the readback of its own native target");
+        var target=Select("reserve","cost");
+        var click=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent};
+        typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(click,1);
+        target.RaiseEvent(click);grid.UpdateLayout();
+        Check(click.Handled && target.IsEditing && read.IsCancellationRequested,"one click waited for confirmed readback");
+        (GridEditInteraction.FindTextEditor(target)??throw new Exception("No reserve editor")).Text="9";
+        h.FinishObsoleteRead(read);
+        Check(GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))?.Text=="9","obsolete read displaced the new editor");
+        ScopedEnterHarness.Enter(grid);
+        ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"reserve after held read");
+        Check(h.Submitted[2].Intent.Changes.Single().Target.Field=="reserve_cost" &&
+            rows["reserve"].CostDisplay==Money.Format(9m),"wrong resumed field or lost visible price");
+        h.AckNext();
+    }
+
+    private static void Check(bool ok,string message) { if(!ok)throw new Exception("Totals Enter: "+message); }
+}

@@ -105,7 +105,19 @@ public partial class EstimateView
             e.Cancel = !CanEditInlineStage(row, e.Column, out _);
             return;
         }
-        e.Cancel = !CanEditEstimateCell(row, Field(e.Column));
+        var field=Field(e.Column);
+        // Only a new real editor may interrupt its own read-only ACK snapshot. Never
+        // do this in CanExecute or formula/text getters (they also run during layout).
+        if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null } burst &&
+            !burst.Accepted.Any(input=>input.Id==row.Id) && OrdinaryEstimateMoneyOwner && _estimate is {Locked:false} &&
+            !row.IsVirtual && !row.IsSystem && !row.IsSub && !row.IsGroup && !row.IsAreaSummary && !row.OutOfKp &&
+            RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(row,displayed) &&
+            // Renaming even another row owns contract membership. Do not steal its
+            // predecessor's read for an editor that the real scoped writer would refuse.
+            field is ("qty" or "price" or "work_price") && _scopedCells is { } cells &&
+            CanProjectIndependentLeaf(row.Source,field,cells))
+            TryContinueScopedInputReadback("estimate");
+        e.Cancel = !CanEditEstimateCell(row, field);
     }
 
     private bool CanEditEstimateCell(EditableEstimateRow row, string? field)

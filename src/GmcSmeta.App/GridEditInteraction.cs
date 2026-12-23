@@ -41,11 +41,12 @@ internal static class GridEditInteraction
 
     private static void BeginOnTyping(object sender, TextCompositionEventArgs e)
     {
-        if (sender is not DataGrid grid || grid.Name is not ("EstimateGrid" or "SummaryGrid" or "MaterialsGrid" or "ActGrid" or "BuyGrid") ||
-            grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
+        if (sender is not DataGrid grid || grid.IsReadOnly || !grid.IsEnabled || !grid.IsKeyboardFocusWithin || string.IsNullOrEmpty(e.Text) ||
             IsEditorInput(e.OriginalSource as DependencyObject) ||
             Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ||
             grid.CurrentCell is not { IsValid: true, Column: { IsReadOnly: false } column } current) return;
+        if (grid.Name is not ("EstimateGrid" or "SummaryGrid" or "MaterialsGrid" or "ActGrid" or "BuyGrid") &&
+            !IsTotalsArticleCell(grid, column)) return;
         // The procurement status is a choice editor, not a text input.
         if (grid.Name == "BuyGrid" && column.Header?.ToString() == "Статус ▾") return;
         // Only the focused current cell may start an edit, not a header or nested grid.
@@ -102,6 +103,9 @@ internal static class GridEditInteraction
         }
     }
 
+    private static bool IsTotalsArticleCell(DataGrid grid, DataGridColumn column) =>
+        grid.Name == "TotalsGrid" && column.SortMemberPath is "cost" or "sell";
+
     internal static bool RequiresDoubleClick(DataGrid grid, DataGridColumn column) =>
         grid.Name == "SummaryGrid" && column.SortMemberPath == "name";
 
@@ -124,7 +128,7 @@ internal static class GridEditInteraction
             cell.Column is not { IsReadOnly: false } column) return;
         var doubleClickOnly = RequiresDoubleClick(grid, column);
         if (e.ClickCount == 1 && doubleClickOnly) return;
-        var singleClickPrice = grid.Name == "SummaryGrid" || (grid.Name == "MaterialsGrid"
+        var singleClickPrice = grid.Name == "SummaryGrid" || IsTotalsArticleCell(grid, column) || (grid.Name == "MaterialsGrid"
             && column.Header?.ToString() is "Закуп за ед." or "Цена клиенту" or "Наценка, %" or "Ед." or "Кол-во");
         if (e.ClickCount == 1 && column.Header?.ToString() != "Поставщик" && column.SortMemberPath != "supplier" && !singleClickPrice) return;
         // Focus and CurrentCell callbacks can republish the grid with reused

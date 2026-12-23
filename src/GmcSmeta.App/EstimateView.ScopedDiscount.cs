@@ -104,7 +104,7 @@ public partial class EstimateView
         ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null,
         ParentTotalsRead? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null,
         SqlTotalsArticleOriginal? VerifiedHeaderSeries = null, IReadOnlySet<Guid>? FirstSupplierBurstProof = null,
-        Guid? InvoiceTailReadback = null);
+        Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -112,7 +112,7 @@ public partial class EstimateView
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "",
         SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null,
         SqlWriteFeedCursor? attachFloor = null, CellReadback? sparse = null,
-        Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null)
+        Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null)
     {
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
         var literalSession = _scopedSession;
@@ -139,7 +139,16 @@ public partial class EstimateView
         var firstSupplierReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlMaterialSupplierCreateCommand)
             .Select(w => ((SqlMaterialSupplierCreateCommand)w.Adapter, w.Receipt)).ToArray();
         var supplierSession = _scopedSession;
-        return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
+        // The WPF check can pause only the real reader after its immutable
+        // inputs are captured. It cannot supply any data or confirm a write.
+        return beforeSnapshot is null ? Snapshot() : WaitForSnapshot();
+        async Task<EstimateLoad> WaitForSnapshot()
+        {
+            await beforeSnapshot!(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return await Snapshot().ConfigureAwait(false);
+        }
+        Task<EstimateLoad> Snapshot() => SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
             // Even a confirmed no-op cell has native evidence to reconcile.
             // Never replace that mandatory projection with a cursor-only hit.
@@ -449,11 +458,8 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* a peer changed the exact note group or owner */ }
             }
-            if (materialNoteTail is [(var singleNote,var ownNote)] && cells is not null && !checkpoint.HistoryLost &&
-                enabled.Contains(SqlSchema32NoteCommand.CommandKind) && singleNote.Nonce==nonce &&
-                singleNote.Intent.ClientSessionId==literalSession && singleNote.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
-                singleNote.MatchesSingleMaterialNoteReadback(ownNote,cells.AdditionalText))
-                materialNoteReadback=ownNote.OperationId;
+            var materialNotes = ConfirmMaterialNoteSeries(materialNoteTail,cells?.AdditionalText,nonce,cursor,literalSession,
+                !checkpoint.HistoryLost && enabled.Contains(SqlSchema32NoteCommand.CommandKind));
             // Own fact and graph terminal evidence belongs to this one Snapshot, never to an earlier Materials visit.
             Guid? invoiceOperation=null;
             if (invoiceTail is [(var invoice,var receipt)] && !checkpoint.HistoryLost && enabled.Contains(SqlProcurementFieldCommand.FixtureKind) &&
@@ -504,7 +510,7 @@ public partial class EstimateView
                     conn, tx, _contractId, nonce, cursor.ProtocolEpoch, supplierSession, firstSupplierReceipts, ct),
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
-                ParentExpenseReadback: expenseReadback, VerifiedHeaderSeries: verifiedHeader, InvoiceTailReadback: invoiceOperation,
+                ParentExpenseReadback: expenseReadback, VerifiedHeaderSeries: verifiedHeader, InvoiceTailReadback: invoiceOperation, MaterialNoteBurstProof: materialNotes,
                 VerifiedBulkGroup: bulkReceipt.Adapter is SqlPurchasePriceKeyCommand bulkGroup && cells is not null &&
                     bulkGroup.MatchesPreparedBulkReadback(identityCells,bulkReceipt.Receipt,cells.Numbers) ? bulkReceipt.Receipt : null,
                 // The exact sparse owned-only window cannot change the confirmed membership.
@@ -1422,7 +1428,7 @@ public partial class EstimateView
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}
-                    ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId
+                    ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId || loaded.MaterialNoteBurstProof?.Contains(cell.Receipt.OperationId)==true
                     : cell.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} ? loaded.InvoiceTailReadback==cell.Receipt.OperationId
                     : cell.Adapter is SqlMaterialSupplierCreateCommand ? loaded.FirstSupplierBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article

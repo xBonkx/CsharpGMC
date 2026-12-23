@@ -83,7 +83,7 @@ public sealed class EagerWorkspaceStartupSourceTests
         Assert.Contains("_ = ReloadDocumentAsync();", estimate);
         var capture = estimate.IndexOf("var initialEstimateLoad = _estimate is null;", StringComparison.Ordinal);
         Assert.True(capture >= 0);
-        var scoped = estimate.IndexOf("return await ReadOwnedEstimateSnapshotAsync(scopedNonce", capture, StringComparison.Ordinal);
+        var scoped = estimate.IndexOf("scopedNonce is not null ? ReadOwnedEstimateSnapshotAsync(scopedNonce", capture, StringComparison.Ordinal);
         Assert.True(scoped > capture);
         var open = estimate.IndexOf("using var read = opened;", scoped, StringComparison.Ordinal);
         Assert.True(open > scoped);

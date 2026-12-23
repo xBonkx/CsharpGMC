@@ -58,11 +58,12 @@ public sealed class CostSummaryCommandScopeSourceTests
         var source = Source("EstimateView.CostSummary.cs");
         var plan = source[source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummaryNumeric", StringComparison.Ordinal)..
             source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup", StringComparison.Ordinal)];
-        var guarded = plan.IndexOf("var directRootPrice = group is null && plan.Mode == \"kp\"", StringComparison.Ordinal);
+        var guarded = plan.IndexOf("var directRootPrice = group is null && (plan.Mode == \"kp\"", StringComparison.Ordinal);
         var terminal = plan.IndexOf("? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(plan.Nonce, rows[0], operation, session, input)", StringComparison.Ordinal);
         var ordinary = plan.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogical(", StringComparison.Ordinal);
         var grouped = plan.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(", StringComparison.Ordinal);
         Assert.True(guarded >= 0 && terminal > guarded && ordinary > terminal && grouped > ordinary);
+        Assert.Contains("plan.Mode == \"sup\" && plan.Kind == \"pos\" && rows.Length == 1 && plan.ScalarSupplier is not null", plan[guarded..terminal]);
         Assert.Contains("Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice", plan[guarded..terminal]);
         Assert.Contains("Identity: { ParentId: null, ComponentNumeric: false }", plan[guarded..terminal]);
         Assert.Contains("var command = directRootPrice", plan[guarded..terminal]);

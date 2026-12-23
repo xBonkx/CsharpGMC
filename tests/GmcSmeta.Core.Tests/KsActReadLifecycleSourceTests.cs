@@ -252,7 +252,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("Mouse.LeftButton == MouseButtonState.Released && !ActGrid.IsMouseCaptureWithin", feed);
         Assert.Contains("loaded.ScopedCursor is not { IsPartial:false } next", feed);
         Assert.Contains("new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner,", scoped);
-        Assert.Contains("historySource,_scopedHistoryCursor);", scoped);
+        Assert.Contains("historySource,_scopedHistoryCursor,removal);", scoped);
         Assert.Contains("ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor", scoped);
         Assert.Contains("var previousHistory=pending.HistoryCursor;", scoped);
         var admission=scoped[scoped.IndexOf("private bool ScopedCommandReady",StringComparison.Ordinal)..
@@ -332,7 +332,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.Contains("if(ReferenceEquals(_scopedQueue,queue)) _scopedQueue=null;",write);
         var publication=write.LastIndexOf("if(confirmedReceipt is null && !ScopedPendingOwnerCurrent(pending)) return;",StringComparison.Ordinal);
         var unresolved=write.IndexOf("if(unknown)",publication,StringComparison.Ordinal);
-        var readback=write.IndexOf("var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed);",unresolved,StringComparison.Ordinal);
+        var readback=write.IndexOf("var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed,prefetched:ready);",unresolved,StringComparison.Ordinal);
         Assert.True(publication>reconcile && unresolved>publication && readback>unresolved);
         Assert.Contains("ShowActUnavailable(",write[unresolved..readback]);
         Assert.Contains("ScopedReadCursor=null;",write[unresolved..readback]);
