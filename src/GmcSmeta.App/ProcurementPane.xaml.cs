@@ -978,9 +978,13 @@ public partial class ProcurementPane : UserControl
         _buyEditorElement = e.EditingElement;
         if (Field(e.Column) == "supplier")
         {
-            if (_scopedBuyNonce is null) SupplierCompletion.Attach(e.EditingElement, _allRows.Select(r => r.Supplier), _connectionString);
+            if (_scopedBuyNonce is null)
+            {
+                var supplierNames = _allRows.Select(r => r.Supplier).ToArray();
+                SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _connectionString);
+            }
             else if (_scopedBuySnapshot is { } basis)
-                SupplierCompletion.Attach(e.EditingElement, ScopedSupplierNames(basis));
+                SupplierCompletion.AttachDeferredNames(e.EditingElement, ScopedSupplierNames(basis), 32, CancellationToken.None);
         }
         GridEditInteraction.FocusTextEditor(BuyGrid, e);
     }

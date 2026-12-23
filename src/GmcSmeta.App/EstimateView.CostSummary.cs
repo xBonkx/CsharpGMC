@@ -1720,7 +1720,10 @@ public partial class EstimateView
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
         if (SummaryColumnKey(e.Column) == "supplier" && _scopedReadNonce is null)
-            SupplierCompletion.Attach(e.EditingElement, SummaryRecs.Select(p => p.Supplier), _sqlConnectionString);
+        {
+            var supplierNames = SummaryRecs.Select(p => p.Supplier).ToArray();
+            SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _sqlConnectionString);
+        }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
 

@@ -1849,9 +1849,15 @@ public partial class EstimateView
         if (e.Column.Header?.ToString() == "Поставщик")
         {
             if (_scopedReadNonce is null)
-                SupplierCompletion.Attach(e.EditingElement, _materialsById.Values.Select(p => p.Supplier), _sqlConnectionString);
+            {
+                var supplierNames = _materialsById.Values.Select(p => p.Supplier).ToArray();
+                SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _sqlConnectionString);
+            }
             else if (_scopedMaterialsSupplier is { } basis)
-                SupplierCompletion.Attach(e.EditingElement, basis.Directory?.Select(s => s.Name) ?? Enumerable.Empty<string>());
+            {
+                var supplierNames = basis.Directory?.Select(s => s.Name).ToArray() ?? [];
+                SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None);
+            }
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }

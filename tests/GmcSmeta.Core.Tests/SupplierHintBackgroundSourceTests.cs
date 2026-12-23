@@ -17,10 +17,14 @@ public sealed class SupplierHintBackgroundSourceTests
         var materials = Source("GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Contains("var supplierNames = _materialsById.Values.Select(p => p.Supplier).ToArray();", materials);
         Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _sqlConnectionString);", materials);
+        Assert.Contains("SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _sqlConnectionString);", materials);
+        Assert.Contains("var supplierNames = basis.Directory?.Select(s => s.Name).ToArray() ?? [];", materials);
+        Assert.Contains("SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None);", materials);
 
         var summary = Source("GmcSmeta.App/EstimateView.CostSummary.cs");
         Assert.Contains("var supplierNames = SummaryRecs.Select(p => p.Supplier).ToArray();", summary);
         Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: connection);", summary);
+        Assert.Contains("SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _sqlConnectionString);", summary);
 
         var summaryBulk = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
         Assert.Contains("var supplierNames = SummaryRecs.Select(row => row.Supplier).ToArray();", summaryBulk);
@@ -33,6 +37,8 @@ public sealed class SupplierHintBackgroundSourceTests
         var procurement = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
         Assert.Contains("var supplierNames = _allRows.Select(r => r.Supplier).ToArray();", procurement);
         Assert.Contains("dialog.EnableSupplierCompletion(supplierNames, initialRows: 32, connectionString: _connectionString);", procurement);
+        Assert.Contains("SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _connectionString);", procurement);
+        Assert.Contains("SupplierCompletion.AttachDeferredNames(e.EditingElement, ScopedSupplierNames(basis), 32, CancellationToken.None);", procurement);
 
         var scopedProcurement = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
         Assert.Contains("private static string[] ScopedSupplierNames(SqlServerProcurement.ScopedBuySnapshot basis) =>", scopedProcurement);
