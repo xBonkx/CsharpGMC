@@ -49,7 +49,12 @@ public static partial class SqlServerActs
     /// </summary>
     public static ActSheetData ActSheet(SqlConnection conn, long actId, long contractId,
         CancellationToken token = default, TagRules? snapshotRules = null, string? snapshotForm = null,
-        SqlTransaction? transaction = null, IReadOnlyDictionary<long, decimal>? positionTotals = null)
+        SqlTransaction? transaction = null, IReadOnlyDictionary<long, decimal>? positionTotals = null) =>
+        ActSheetCore(conn, actId, contractId, token, snapshotRules, snapshotForm, transaction, positionTotals, null);
+
+    private static ActSheetData ActSheetCore(SqlConnection conn, long actId, long contractId,
+        CancellationToken token, TagRules? snapshotRules, string? snapshotForm, SqlTransaction? transaction,
+        IReadOnlyDictionary<long, decimal>? positionTotals, IReadOnlyDictionary<long, decimal>? reviewedClosed)
     {
         token.ThrowIfCancellationRequested();
         var form = snapshotForm ?? "";
@@ -127,7 +132,7 @@ public static partial class SqlServerActs
         // decimal closed quantities; do not replace it with SQL SUM(float).
         if (transaction?.IsolationLevel == IsolationLevel.Snapshot)
         {
-            if (positionTotals is not null)
+            if ((reviewedClosed ?? positionTotals) is { } knownQuantities)
             {
                 // Act lines were already read with their position IDs for the
                 // financial list in the same Snapshot. Reuse them instead of
@@ -142,10 +147,10 @@ public static partial class SqlServerActs
                 ReadSystems(r);
                 token.ThrowIfCancellationRequested();
                 if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет строк акта КС.");
-                ReadPositions(r, positionTotals);
+                ReadPositions(r, knownQuantities);
                 token.ThrowIfCancellationRequested();
                 if (r.NextResult()) throw new InvalidOperationException("Лишний набор строк акта КС.");
-                ApplyClosedPositionTotals(positionTotals);
+                if (positionTotals is not null) ApplyClosedPositionTotals(positionTotals);
             }
             else
             {

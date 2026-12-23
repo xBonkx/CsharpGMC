@@ -98,6 +98,44 @@ public sealed class VisibleTotalsTransportSubmitTests
     }
 
     [Fact]
+    public void ExactLocalTotalsPaintSkipsRoutineWarningsButNeverSettlesAWrite()
+    {
+        var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
+        var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
+        var gate = helper[helper.IndexOf("private bool QuietTotalsPreview",StringComparison.Ordinal)..
+            helper.IndexOf("private void ClearTotalsPendingDisplay",StringComparison.Ordinal)];
+        foreach (var fence in new[] {"!_serverConflict", "_saveError is null", "_scopedUnresolved is null",
+            "!_totalsBindingIncomplete", "Outcome: null or PendingCellOutcome.Confirmed", "current()"})
+            Assert.Contains(fence,gate);
+        var paint=helper[helper.IndexOf("private void PreviewDirectTotalsTiles",StringComparison.Ordinal)..
+            helper.IndexOf("private SqlTotalsArticle? PlainTotalsArticle",StringComparison.Ordinal)];
+        Assert.True(paint.IndexOf("RenderTotalsTiles(preview",StringComparison.Ordinal) <
+            paint.IndexOf("pending.ExactFiguresCurrent = ()",StringComparison.Ordinal));
+        Assert.Contains("rowsReady &&",paint);
+        Assert.Contains("ReferenceEquals(owner,_scopedCursor)",paint);
+        Assert.Contains("&& !QuietTotalsPreview",pane);
+        Assert.DoesNotContain("QuietTotalsPreview",gate[gate.IndexOf("=>",StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
+    public void VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch()
+    {
+        var pane=AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
+        var parent=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        var doc=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var route=pane[pane.IndexOf("private bool TryPublishParentTotals(",StringComparison.Ordinal)..
+            pane.IndexOf("private void PublishScopedTotals(",StringComparison.Ordinal)];
+        foreach (var fence in new[] {"loaded.FeedHistoryLost","HasGridEdit(TotalsGrid)","!parentCurrent()",
+            "ReferenceEquals(OwnExpenseReadback(pending),read.Evidence)", "ReferenceEquals(read.Financial.Parent,_estimate)",
+            "ReferenceEquals(read.Financial.Cursor,loaded.ScopedCursor)", "ReferenceEquals(loaded.ScopedCursor,_scopedCursor)",
+            "IsCompletedContinuationOf(_totalsFeedObserved)"}) Assert.Contains(fence,route);
+        Assert.Contains("PublishScopedTotals(read.Financial,read.Financial.Cursor,loaded.Revision,pending,parentCurrent)",route);
+        Assert.DoesNotContain("CaptureOwnedTotalsAsync",route);
+        Assert.Contains("if (_visibleEstimateMode == \"totals\" && !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync()",doc);
+        Assert.Contains("expenseReadback = new(sparse.Writes, expense, financial, fresh)",parent);
+    }
+
+    [Fact]
     public void Settled_value_can_still_be_published_after_the_first_read_met_an_active_row_editor()
     {
         var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");

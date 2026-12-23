@@ -43,6 +43,35 @@ public sealed class SqlRootPositionInsertProjectionTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RepeatedBlankKeepsTheClickedAnchorAndRequiresItsExactProtectedPredecessor(bool afterDraft)
+    {
+        var owner=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");var z=SqlWriteValue.From(0);
+        var scope=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var first=new SqlSectionOrderOriginal.Entry(51,null,0,null,false);
+        var last=new SqlSectionOrderOriginal.Entry(53,null,1,null,false);
+        var original=new SqlRootPositionInsertCommand.Original(scope,17,"Раздел","КП",z,z,z,
+            Members:[first,last],RequiresProtectedIdentity:true);
+        var add=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,51);
+        SqlWriteExecutionResult Confirm(SqlRootPositionInsertCommand c,byte[]? payload) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))) {GeneratedIdentity=payload});
+        var result=Confirm(add,SqlWriteGeneratedIds.Encode(add.Intent,nonce,[72]));
+        var after=original with { Members=[first,last with { Order=2 },new(72,null,1,null,false)] };
+        var id=add.ConfirmBlankInsertForContinuation(owner,result,after);
+        var next=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,after,Guid.NewGuid(),owner,afterDraft?id:51);
+        Assert.Equal(afterDraft?72L:51L,next.RootBeforeInsertion);
+        Assert.NotEqual(add.Intent.OperationId,next.Intent.OperationId);
+        Assert.Contains(add.CreateUndo(owner,result,Guid.NewGuid(),id).Intent.Expectations,x=>x.Target.Field=="root_history_position" && x.Expected.Value is long n && n==72);
+        Assert.Throws<InvalidOperationException>(()=>add.ConfirmBlankInsertForContinuation(Guid.NewGuid(),result,after));
+        Assert.Throws<InvalidOperationException>(()=>add.ConfirmBlankInsertForContinuation(owner,new(SqlWriteExecutionState.Unconfirmed),after));
+        Assert.Throws<SqlWriteDependencyException>(()=>add.ConfirmBlankInsertForContinuation(owner,Confirm(add,null),after));
+        Assert.Throws<SqlWriteDependencyException>(()=>add.ConfirmBlankInsertForContinuation(owner,result,after with { Members=[first,last,new(72,null,1,null,false)] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>add.ConfirmBlankInsertForContinuation(owner,result,after with { Name="чужое имя" }));
+        Assert.Throws<InvalidDataException>(()=>add.ConfirmBlankInsertForContinuation(owner,Confirm(add,SqlWriteGeneratedIds.Encode(next.Intent,nonce,[73])),after));
+    }
+
+    [Theory]
     [InlineData(true, false, null, null)]
     [InlineData(false, false, null, 53L)]
     [InlineData(false, false, 51L, 51L)]

@@ -382,16 +382,21 @@ public partial class EstimateView
         return ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row]).GetValueOrDefault(row);
     }
 
-    // Choose the stronger intent before the first FIFO ticket, never by rewriting a
-    // pending plan. Normal signed plans and tabs without an editable component keep
-    // their original writer. Probe mounted rows only, not the whole estimate.
+    private SqlServerCostSummary.MaterialPlanLeaf? _materialsPlanLeaf;
+
+    // Freeze the unsigned plan before its first FIFO ticket. An eligible native
+    // component can be folded, filtered or outside the viewport. No scan on click.
     private bool MaterialsPlanSeriesOriginReady(MaterialsRow root) =>
         _scopedCellBurst is null && OrdinaryEstimateMoneyOwner && _materialsData is { Locked: false } data &&
-        _materialsKpContract == _contractId && ReferenceEquals(data,_materialsKpPublished) &&
-        data.Positions.Count > _materialsTop.Count && MaterialsBurstScalarReady(root,"purchase_price") &&
-        MaterialsGrid is { } grid && GridViewportOffsets.RealizedRows(grid).Any(container => container.IsVisible &&
-            container.Item is MaterialsRow { IsSub: true } child && child.Source?.ParentId != root.PositionId &&
-            MaterialsComponentBurstReady(child));
+        _materialsKpContract == _contractId && ReferenceEquals(data, _materialsKpPublished) &&
+        _materialsById.Count == data.Positions.Count && _materialsPlanLeaf is { } leaf && _materialsLabels.ContainsKey(leaf.Parent.SystemId) &&
+        _scopedMaterialsCells is { } basis && _scopedMaterialsCursor is { IsPartial: false } cursor &&
+        ReferenceEquals(cursor, _materialsFeedBasis) && _materialsFeedObserved is { } observed &&
+        observed.IsCompletedContinuationOf(cursor) && observed.Version == cursor.Version &&
+        _scopedCursor is { IsPartial: false } owner && cursor.Version == owner.Version &&
+        _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) == true &&
+        MaterialsBurstScalarReady(root, "purchase_price") &&
+        leaf.IsCurrent(root.PositionId, _materialsById, basis.Numbers, _contractId, cursor.ProtocolEpoch);
 
     private bool MaterialsComponentBurstReady(MaterialsRow row)
     {

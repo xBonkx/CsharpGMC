@@ -65,6 +65,12 @@ public partial class EstimateView
         {
             var draftMenu = new ContextMenu { PlacementTarget = EstimateGrid,
                 Placement = keyboard ? PlacementMode.Bottom : PlacementMode.MousePoint };
+            if (selection.Length == 1 && _blankBurst is { } burst && CanBufferBlank(selected,burst))
+            {
+                var append = ContextMenuIcons.Create("Добавить строку","RowPlus",true,"Insert");
+                append.Click += (_,_) => { if (ReferenceEquals(_blankBurst,burst) && CanBufferBlank(selected,burst)) AddRow_Click(this,new RoutedEventArgs()); };
+                draftMenu.Items.Add(append);
+            }
             var delete = new MenuItem { Header = selection.Length > 1 ? $"Удалить выделенные ({selection.Length})…" : "Удалить",
                 InputGestureText = "Del", IsEnabled = CanDeletePendingDrafts(selection) };
             ContextMenuIcons.Set(delete, "Trash", true);
@@ -220,10 +226,10 @@ public partial class EstimateView
         }
         // Python kp_editor._context_menu: тот же порядок и те же подписи.
         bool RootInsertReady() => _scopedReadNonce is not null
-            ? CanStartScopedPositionInsert(selected)
+            ? BlankInsertActionReady(selected)
             : CanWrite() && revision == _serverRevision;
         Add("Добавить строку", () => AddRow_Click(this, new RoutedEventArgs()),
-            _scopedReadNonce is not null ? CanStartScopedPositionInsert(selected) :
+            _scopedReadNonce is not null ? BlankInsertActionReady(selected) :
             canWrite && (ordinaryAnchor || (singleReal && IsAreaStructuralAnchor(selected!)) || (emptyDocument && CanAutoCreateFirstSection())),
             "Insert", needsAnchor: !emptyDocument, glyph: "RowPlus", writeGuard: RootInsertReady);
         if (realSelected)

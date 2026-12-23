@@ -50,6 +50,23 @@ public sealed class PlainBatchHistoryDisplayTests
         return EstimateDeletePreview.Calculate(d,rows,true);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void OneOrSeveralFrozenOrdinaryRowsCanPriceTheirOwnDraftBeforeAnyCatalogOrReceipt(int count)
+    {
+        var doc=Document(false);
+        var picks=Inputs.Take(count).ToArray();
+        var drafts=Document(true).PositionsInOrder.Where(r=>Ids.Contains(r.Id)).Take(count)
+            .Select((r,i)=>r with {Id=-i-1}).ToArray();
+        var preview=Assert.IsType<EstimateDocument>(SqlRootPositionInsertCommand.PreviewBatchMoney(doc,7,picks,drafts));
+        Assert.Equal(doc.Positions+count,preview.Positions);
+        Assert.Equal(doc.Totals.Materials+drafts.Sum(r=>r.Amount),preview.Totals.Materials);
+        Assert.Equal(doc.Totals.Smr+drafts.Sum(r=>r.Qty*(r.WorkPrice??0)),preview.Totals.Smr);
+        Assert.Null(SqlRootPositionInsertCommand.PreviewBatchMoney(doc,7,picks,[..drafts[..^1],drafts[^1] with {Id=10}]));
+        Assert.All(doc.PositionsInOrder,r=>Assert.True(r.Id>0));
+    }
+
     [Fact]
     public void UndoUsesOnlyPositionOrdinalsAndRedoRebuildsInputsRatherThanOldIds()
     {

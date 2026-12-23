@@ -147,7 +147,7 @@ public sealed class FirstClipboardFamilySectionTests
         Assert.Contains("family.Token==token && IsCurrentClipboardFamily(family)",app);
         Assert.Contains("return SqlRootPositionInsertCommand.FlattenClipboardGraph(rows);",app);
         Assert.Contains("display.Prepare(rows,null)",app);
-        Assert.Contains("ownerBeforeAdmission:BeforeAdmission,displayAccepted:display.Begin,cellOutcome:display.Settle",app);
+        Assert.Contains("ownerBeforeAdmission:BeforeAdmission,cellOutcome:result=>outcome=result",app);
         Assert.Contains("clipboardToken is not null && !isInternal",AppResourceSource.ReadSource("EstimateView.Clipboard.cs"));
     }
 }

@@ -42,8 +42,9 @@ public partial class EstimateView
     // the canonical ID-backed name or a spelling the writer will enforce, never a write witness.
     internal static IReadOnlyDictionary<long, CostSummaryRow>? SummaryFirstSupplierPreview(CostSummaryData data,
         SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> selected,
-        bool groupedSelection = false)
+        bool groupedSelection = false, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var name = groupedSelection
             ? data.Origin is { } owner && prepared.Adapter is SqlMaterialSupplierCreateCommand group &&
                 ReferenceEquals(prepared.Intent, group.Intent) ? group.PreviewFirstSummaryBatch(owner.ContractId, selected) : null
@@ -58,13 +59,24 @@ public partial class EstimateView
         }
         if (string.IsNullOrEmpty(name)) return null;
         var rows = new Dictionary<long, CostSummaryRow>(selected.Count);
+        if (selected.Count == 1)
+        {
+            var (position, witness) = selected.Single();
+            var row = SqlServerCostSummary.UniqueSummaryPreviewRow(data, position, token);
+            return row is not null && Add(row, witness) ? rows : null;
+        }
         foreach (var row in data.Rows)
-            if (selected.TryGetValue(row.Id, out var witness) &&
-                (row is not { ProcurementIdentityKnown: true, NativeProcurementId: null, Supplier.Length: 0,
-                    Work: false, Kids: false, Fact: false, FactPrice: null } || row.UCost != row.Plan || groupedSelection && row.ComponentCost != 0m ||
-                 row.SystemId != witness.SystemId || row.Name != witness.PositionName || row.Unit != witness.Unit ||
-                 !rows.TryAdd(row.Id, row with { Supplier = name, ProcurementIdentityKnown = false }))) return null;
+        {
+            token.ThrowIfCancellationRequested();
+            if (selected.TryGetValue(row.Id, out var witness) && !Add(row, witness)) return null;
+        }
         return rows.Count == selected.Count ? rows : null;
+
+        bool Add(CostSummaryRow row, SqlServerCostSummary.SummarySupplierWitness witness) =>
+            row is { ProcurementIdentityKnown: true, NativeProcurementId: null, Supplier.Length: 0,
+                Work: false, Kids: false, Fact: false, FactPrice: null } && row.UCost == row.Plan && (!groupedSelection || row.ComponentCost == 0m) &&
+            row.SystemId == witness.SystemId && row.Name == witness.PositionName && row.Unit == witness.Unit &&
+            rows.TryAdd(row.Id, row with { Supplier = name, ProcurementIdentityKnown = false });
     }
 
     private async Task SubmitScopedSummarySupplierAsync(ScopedSummaryInlineEdit edit, string input,
@@ -136,10 +148,14 @@ public partial class EstimateView
             {
                 if (result.Absence is not null && (result.Choice is not null || edit.Mode == "sup"))
                 {
-                    firstLabels = await Task.Run(() => SummaryFirstSupplierPreview(data, prepared,
-                        new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness> { [position] = frozen }));
-                    if (!Current()) return;
-                    if (firstLabels is not null) draft = new(firstLabels, true, true, Text: true);
+                    var selected = new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness> { [position] = frozen };
+                    if (edit.Mode == "sup")
+                    {
+                        firstLabels = await Task.Run(() => SummaryFirstSupplierPreview(data, prepared, selected));
+                        if (!Current()) return;
+                        if (firstLabels is not null) draft = new(firstLabels, true, true, Text: true);
+                    }
+                    else draft = FirstSummarySupplierDraft(data, prepared, selected);
                 }
                 else if (result.Original is not null && !result.CreateByName)
                     draft = KnownSummarySupplierDraft(data, prepared,
@@ -205,6 +221,11 @@ public partial class EstimateView
         IEnumerable<(long Position, long Procurement, long? Supplier, string? Before)> selected, long? supplier, string name) =>
         new(new Dictionary<long, CostSummaryRow>(), true, true, Text: true, TextRows: token =>
             SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes, selected, supplier, name, token));
+
+    private static SummaryMoneyDraft FirstSummarySupplierDraft(CostSummaryData data, SqlWritePreparedCommand prepared,
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> selected) =>
+        new(new Dictionary<long, CostSummaryRow>(), true, true, Text: true, TextRows: token =>
+            SummaryFirstSupplierPreview(data, prepared, selected, token: token));
 
     private sealed record SummarySupplierTarget(long Id, SummaryRow Row,
         SqlServerCostSummary.SummarySupplierWitness SelectedOriginal);
@@ -311,6 +332,7 @@ public partial class EstimateView
             IReadOnlyDictionary<long, CostSummaryRow>? labels = null;
             string? resolvedName = null;
             long? resolvedId = null;
+            IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? firstWitnesses = null;
             var prepared = await Task.Run(() =>
             {
                 var captured = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, token) =>
@@ -374,8 +396,11 @@ public partial class EstimateView
                     }
                 }, CancellationToken.None);
                 if (firstAssignment && captured is not null && capturedData is not null)
-                    labels = SummaryFirstSupplierPreview(capturedData, captured,
-                        witnesses.ToDictionary(t => t.Id, t => t.SelectedOriginal), groupedSelection);
+                {
+                    firstWitnesses = witnesses.ToDictionary(t => t.Id, t => t.SelectedOriginal);
+                    if (groupedSelection)
+                        labels = SummaryFirstSupplierPreview(capturedData, captured, firstWitnesses, groupedSelection: true);
+                }
                 if (groupedSelection && labels?.Count != ids.Length)
                     throw new SqlWriteDependencyException("Не подтверждён весь состав выбранных закупок. Обновите Сводную.");
                 return captured;
@@ -394,6 +419,7 @@ public partial class EstimateView
                 return;
             }
             SummaryMoneyDraft? draft = labels is not null ? new(labels, true, true, Text: true) :
+                !groupedSelection && firstWitnesses is not null && capturedData is not null ? FirstSummarySupplierDraft(capturedData, prepared, firstWitnesses) :
                 resolvedName is not null && capturedData is not null
                     ? KnownSummarySupplierDraft(capturedData, prepared,
                         witnesses.Select(t => (t.Id, t.SelectedOriginal.ProcurementId, t.SelectedOriginal.SupplierId,

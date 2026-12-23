@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -161,6 +163,8 @@ public partial class EstimateView
     private void IncludePendingInsert(List<EditableEstimateRow> visible)
     {
         if (!CanShowPendingInsert) return;
+        if (_blankBurst is { Entries.Count: > 1, PaintDocument: { } painted } b &&
+            ReferenceEquals(painted,_estimate) && b.Current()) PaintBlankTail(b,b.FirstVisual,visible);
         foreach (var pending in _pendingEstimateInserts)
         {
             if (!visible.Any(row => row.IsSystem && row.Source.SystemId == pending.Row.Source.SystemId &&
@@ -171,6 +175,122 @@ public partial class EstimateView
                 if (_inlineStagesOn) FillInlineStageCells(pending.Row);
                 visible.Insert(index, pending.Row);
             }
+        }
+    }
+
+    // S-01 holds UI requests, not SQL commands against temporary identities. The
+    // normal single-operation FIFO runs each only after the previous full native read.
+    private sealed record BlankRequest(Guid Operation,long? After,EditableEstimateRow Draft);
+    private sealed class BlankBurst(int? fixedAnchor,int section,Func<bool> current)
+    {
+        internal readonly int? Anchor = fixedAnchor;
+        internal readonly int Section = section;
+        internal readonly Func<bool> Current = current;
+        internal readonly List<BlankRequest> Entries = [];
+        internal readonly Dictionary<int,long> Resolved = [];
+        internal int Active, FirstVisual;
+        internal EstimateDocument? PaintDocument;
+        internal (int Draft,long Id)? JustRead; // display only; never used by Native()
+        internal long? Native(long? key) => key is < 0 ? Resolved[checked((int)key.Value)] : key;
+    }
+    private BlankBurst? _blankBurst;
+
+    private bool CanBufferBlank(EditableEstimateRow? target,BlankBurst b) =>
+        target is not null && b.Entries.Count < SqlWriteQueueMode.MaxPendingCommands && b.Current() &&
+        !_estimateReadbackPublicationPending && ReferenceEquals(b.PaintDocument,_estimate) && !target.IsCollapsed &&
+        EstimateGrid.Items.Contains(b.Entries[^1].Draft) &&
+        EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.SelectedItem,target) &&
+        ReferenceEquals(EstimateGrid.CurrentItem,target) && EstimateGrid.Items.Contains(target) && target.Source.SystemId == b.Section &&
+        (target.IsPendingInsert ? b.Entries.Any(e => ReferenceEquals(e.Draft,target) && !b.Resolved.ContainsKey(target.Id)) :
+            IsRealCommandRow(target) && (target.IsSystem ? b.Anchor is null : b.Anchor == target.Id ||
+                b.Resolved.ContainsValue(target.Id) || b.JustRead?.Id == target.Id));
+    private bool BlankInsertActionReady(EditableEstimateRow? target,bool component = false) =>
+        _blankBurst is { } b ? !component && CanBufferBlank(target,b) : CanStartScopedPositionInsert(target,component);
+
+    private void BufferBlank(EditableEstimateRow target,BlankBurst b)
+    {
+        if (EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible ||
+            visible.FirstOrDefault(r => r.IsSystem && r.Source.SystemId == b.Section) is not { IsCollapsed:false } section) return;
+        int? anchor = target.IsSystem ? null : target.Id;
+        var index = PendingInsertIndex(visible,b.Section,anchor);
+        if (index < 0) return;
+        var draft = BlankInsertDraft(target,section,false,anchor);
+        b.Entries.Add(new(Guid.NewGuid(),anchor,draft));
+        _scopedInsertFocus = null; // intermediate readbacks must not start a name editor
+        visible.Insert(index,draft);
+    }
+
+    private void PrepareBlankPublication(EstimateLoad? loaded)
+    {
+        if (_blankBurst is not { Entries.Count: > 1 } b) return;
+        b.PaintDocument = null;
+        if (loaded?.Estimate is not { } doc || loaded.CreatedPosition is not long id || id is <=0 or >int.MaxValue ||
+            !b.Current() || _scopedConfirmedReadback is not { } ack || ack.Command.Intent.OperationId != b.Entries[b.Active].Operation ||
+            ack.Receipt.GeneratedIdentity is not { } payload || ack.Command.Adapter is not SqlRootPositionInsertCommand root ||
+            doc.NativePositionOrders?.GetValueOrDefault((int)id).SystemId != b.Section) return;
+        try { root.VerifyProtectedCreatedId(new(ack.Command.Intent),payload,null,id); }
+        catch (InvalidDataException) { return; }
+        b.JustRead = (b.Entries[b.Active].Draft.Id,id);
+        b.FirstVisual = b.Active + 1;
+        b.PaintDocument = doc;
+    }
+
+    private async Task DrainBlankInsertsAsync(BlankBurst b,SqlRootPositionInsertCommand previous)
+    {
+        for (int i=1;i<b.Entries.Count;i++)
+        {
+            var step=b.Entries[i];
+            if (!b.Current() || _estimate is not { } snapshot || !ScopedStructureContextReady(snapshot) ||
+                _scopedConfirmedReadback is not null || _scopedUndo.Count==0 ||
+                !ReferenceEquals(_scopedUndo[^1].Command.Adapter,previous) || _scopedPositionInsertOriginals is not { } originals ||
+                !originals.TryGetValue(b.Section,out var current) || _scopedCursor is not { IsPartial:false } cursor)
+                throw new SqlWriteDependencyException($"Не отправлено строк: {b.Entries.Count-i}. {_saveError ?? "Предыдущая вставка не сверена."}");
+            var confirmed = _scopedUndo[^1].Result;
+            var prior = b.Entries[i-1];
+            var next = await Task.Run(() =>
+            {
+                var id = previous.ConfirmBlankInsertForContinuation(previous.Intent.ClientSessionId,confirmed,current);
+                if (!previous.MatchesCreatedPositionProjection(snapshot,id))
+                    throw new SqlWriteDependencyException("Предыдущая позиция не найдена в подтверждённой смете.");
+                return id;
+            });
+            b.Resolved.Add(prior.Draft.Id,next);
+            var after=b.Native(step.After);
+            bool Owner() => b.Current() && ReferenceEquals(snapshot,_estimate) && ReferenceEquals(cursor,_scopedCursor) &&
+                ReferenceEquals(originals,_scopedPositionInsertOriginals) && _scopedUndo.Count>0 &&
+                ReferenceEquals(_scopedUndo[^1].Result,confirmed) && _publishedEstimateRevision == _serverRevision;
+            if (!Owner()) throw new SqlWriteDependencyException("Следующие строки не отправлены: смета изменилась во время сверки.");
+            var command=await Task.Run(() => SqlRootPositionInsertCommand.CreateOwnedSchema32(previous.FixtureNonce,current,
+                step.Operation,previous.Intent.ClientSessionId,after));
+            b.Active = b.FirstVisual = i;
+            b.PaintDocument = snapshot;
+            b.JustRead = null;
+            if (i+1==b.Entries.Count && EstimateGrid.SelectedItem is EditableEstimateRow selected &&
+                selected.Source.SystemId==b.Section && (selected.IsSystem ? b.Anchor is null :
+                    selected.Id==b.Anchor || selected.Id==after || ReferenceEquals(selected,step.Draft)))
+                CaptureScopedInsertFocus(command.Intent.OperationId,_scopedEstimateVisit);
+            // An acknowledged predecessor supplied every negative local anchor. Do not select
+            // another row or publish its native ID to the edit buffer on the strength of the draft.
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),"Добавление позиции",
+                "root_position_creation","",ownerBeforeAdmission:Owner,displayAccepted:() =>
+                {
+                    if (!Owner() || EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible) return;
+                    PaintBlankTail(b,i,visible);
+                });
+            previous=command;
+        }
+    }
+
+    private static void PaintBlankTail(BlankBurst b,int first,IList<EditableEstimateRow> rows)
+    {
+        if (first >= b.Entries.Count || !rows.Any(r=>r.IsSystem && !r.IsCollapsed && r.Source.SystemId==b.Section)) return;
+        foreach (var e in b.Entries.Skip(first).ToArray())
+        {
+            if (rows.Contains(e.Draft)) continue;
+            var anchor=e.After is <0 && b.Resolved.TryGetValue((int)e.After.Value,out var native) ? native :
+                e.After is <0 && b.JustRead is { } own && own.Draft==e.After ? own.Id : e.After;
+            var index=PendingInsertIndex(rows,b.Section,checked((int?)anchor));
+            if(index>=0) rows.Insert(index,e.Draft);
         }
     }
 

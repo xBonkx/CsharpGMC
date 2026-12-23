@@ -9,7 +9,8 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     // The WPF display groups children under their root; native order can interleave families.
     // Reuse the insertion slot already chosen by the writer, rather than guessing from the click.
-    internal long? RootBeforeInsertion => Members(original).Where(e => e.ParentId is null && e.Order < insertionOrder)
+    internal long? RootBeforeInsertion => RootBeforeOrder(original,insertionOrder);
+    internal static long? RootBeforeOrder(Original section,int insertionOrder) => Members(section).Where(e => e.ParentId is null && e.Order < insertionOrder)
         .MaxBy(e => (e.Order, e.Id))?.Id;
 
     private static bool SameOwner(Original current,Original expected) =>
@@ -115,6 +116,21 @@ internal sealed partial class SqlRootPositionInsertCommand
             nativeRow.StageSource is null && nativeRow.Outside==false &&
             document.PositionsInOrder.Any(row=>row.Id==createdId && !row.IsSystem && !row.IsAreaSummary &&
                 row.SystemId==original.SystemId && row.ParentPositionId==parentPositionId && !row.OutOfKp);
+    }
+
+    // Bind the next local blank request only to the exact committed predecessor.
+    // The local draft ID, current selection and next unused SQL ID are never evidence.
+    internal long ConfirmBlankInsertForContinuation(Guid session, SqlWriteExecutionResult result, Original published)
+    {
+        if (reverse is not null || CreatesFirstSection || catalog is not null || clipboard is not null || batch is not null ||
+            parentPositionId is not null || !original.RequiresProtectedIdentity || !SameOwner(published,original) ||
+            SqlWriteReceipt.RequireConfirmed(session,Intent,result).GeneratedIdentity is not { } payload)
+            throw new SqlWriteDependencyException("Продолжение вставки: нет подтверждённого идентификатора или изменился раздел.");
+        var id = SqlWriteGeneratedIds.Decode(payload,Intent,FixtureNonce,1)[0];
+        if (id is <=0 or >int.MaxValue || Members(original).Any(m => m.Id == id) ||
+            !Members(published).SequenceEqual(InsertedMembers([id])))
+            throw new SqlWriteDependencyException("Продолжение вставки: состав или порядок строк раздела изменился.");
+        return id;
     }
 
     private void RequireInsertedTree(SqlConnection conn,SqlTransaction tx,long created,CancellationToken token) =>

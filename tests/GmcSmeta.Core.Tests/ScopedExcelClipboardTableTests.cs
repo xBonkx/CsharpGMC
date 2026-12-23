@@ -87,6 +87,25 @@ public sealed class ScopedExcelClipboardTableTests
         Assert.False(undo.CreateRedo(session, Confirm(undo, null), Guid.NewGuid()).RemovesRoot);
     }
 
+    [Theory]
+    [InlineData(50L,50L)]
+    [InlineData(null,52L)]
+    public void ExcelPreviewAfterACompleteFamilyOrAtHeadingUsesTheRealWriterPredecessor(long? anchor,long expected)
+    {
+        var section=new SqlRootPositionInsertCommand.Original(
+            new(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true),
+            17,"Раздел","КП",SqlWriteValue.From(0),SqlWriteValue.From(0),SqlWriteValue.From(0),
+            Members:[new(50,null,0,null,false),new(51,50,1,null,false),new(52,null,2,null,false)],RequiresProtectedIdentity:true);
+        var row=new CopiedRow("Труба","м",1,2,null,"","",null);
+        var writer=SqlRootPositionInsertCommand.CreateOwnedExcelClipboardTable(Guid.NewGuid().ToString("N"),section,
+            [row,row],[18,18],anchor,Guid.NewGuid(),Guid.NewGuid());
+        Assert.Equal(expected,writer.RootBeforeInsertion);
+        Assert.Equal(writer.RootBeforeInsertion,anchor ?? SqlRootPositionInsertCommand.RootBeforeOrder(section,int.MaxValue));
+        Assert.False(SqlRootPositionInsertCommand.SupportsExcelClipboardTable(section,[row],51));
+        Assert.False(SqlRootPositionInsertCommand.SupportsExcelClipboardTable(section with {
+            Members=[new(50,null,0,null,false),new(52,null,1,null,false),new(51,50,2,null,false)]},[row],50));
+    }
+
     [Fact]
     public void NewCatalogIdentityIsProtectedSeparatelyFromEveryPositionAndRetainedForRedo()
     {
@@ -146,7 +165,6 @@ public sealed class ScopedExcelClipboardTableTests
     }
 
     [Theory]
-    [InlineData("EstimateView.ExcelClipboard.cs","ConfirmExcelPaste(", "display.Prepare(copies, command.RootBeforeInsertion)")]
     [InlineData("EstimateView.ScopedCatalogInsert.cs","MessageBox.Show(", "command.RootBeforeInsertion")]
     [InlineData("EstimateView.ScopedCatalogFirstSection.cs","MessageBox.Show(", "display.Prepare(CatalogDisplayRows(data), null)")]
     public void ConfirmedStructuralPasteSharesOnlyThePassiveProjection(string filename, string confirm, string prepare)
@@ -158,6 +176,20 @@ public sealed class ScopedExcelClipboardTableTests
         Assert.True(build>=0 && ask>build && publish>ask);
         Assert.DoesNotContain("display.Begin();",route);
         Assert.DoesNotContain("_bulkInsertPreview =",route);
+    }
+
+    [Fact]
+    public void ExcelAsksBeforeShowingDraftsAndPaintsBeforeCatalogReadWithRollback()
+    {
+        var route=AppResourceSource.ReadSource("EstimateView.ExcelClipboard.cs").Split("private bool CanStartScopedFirstClipboard")[0];
+        var ask=route.IndexOf("!ConfirmExcelPaste(",StringComparison.Ordinal);
+        var freeze=route.IndexOf("display.Prepare(copies, after ?? SqlRootPositionInsertCommand.RootBeforeOrder(section,int.MaxValue))",StringComparison.Ordinal);
+        var show=route.IndexOf("display.Begin();",StringComparison.Ordinal);
+        var read=route.IndexOf("CaptureClipboardBatchCatalogAsync(",StringComparison.Ordinal);
+        var submit=route.IndexOf("SubmitScopedEstimateAsync(prepared",StringComparison.Ordinal);
+        Assert.True(ask>=0 && ask<freeze && freeze<show && show<read && read<submit);
+        Assert.Contains("var outcome = PendingCellOutcome.Rejected",route);
+        Assert.Contains("finally { display.Settle(outcome); }",route);
     }
 
     [Fact]

@@ -30,6 +30,26 @@ public static partial class SqlServerActs
         ReadActsOfVersion(conn, new[] { contractId }, transaction, schemaVersion, token,
             positionTotals: positionTotals);
 
+    // A selected act is already known when opening the review. Collect only OTHER acts'
+    // quantities while reading the financial rows, as the standalone WHERE a.id != @exclude
+    // does. Do not subtract selected quantities: that can change the decimal scale in proof.
+    internal static (ActInfo Act, ActSheetData Sheet) ReadReviewSheet(SqlConnection conn, SqlTransaction tx,
+        long contractId, long actId, CancellationToken token, string missingAct)
+    {
+        var closed = tx.IsolationLevel == IsolationLevel.Snapshot ? new Dictionary<long, decimal>() : null;
+        var acts = ReadActsOfVersion(conn, [contractId], tx, 32, token,
+            positionTotals: closed, excludeAct: actId);
+        var act = acts.SingleOrDefault(a => a.Id == actId) ?? throw new SqlWriteDependencyException(missingAct);
+        return (act, ActSheetCore(conn, actId, contractId, token, null, null, tx, null, closed));
+    }
+
+    internal static void AddActPositionQuantity(Dictionary<long, decimal> totals, long? excludeAct,
+        long actId, long positionId, double qtyRaw)
+    {
+        if (actId != excludeAct)
+            totals[positionId] = totals.GetValueOrDefault(positionId) + Money.FromDouble(qtyRaw);
+    }
+
     // Keep multi-document reads bounded and stream material totals per act.
     // No arbitrary cross-object
     // selection: the caller supplies the IDs resolved by the legal scope.
@@ -92,7 +112,7 @@ public static partial class SqlServerActs
 
     private static List<ActInfo> ReadActsOfVersion(SqlConnection conn, IReadOnlyList<long> contractIds,
         SqlTransaction? transaction, int schemaVersion, CancellationToken token,
-        Dictionary<string, string>? ruleJson = null, Dictionary<long, decimal>? positionTotals = null)
+        Dictionary<string, string>? ruleJson = null, Dictionary<long, decimal>? positionTotals = null, long? excludeAct = null)
     {
         token.ThrowIfCancellationRequested();
         if (contractIds.Count is < 1 or > ActDocumentBatchSize)
@@ -224,8 +244,7 @@ public static partial class SqlServerActs
                 var price = r.IsDBNull(priceOrdinal) ? 0m : KsFinancialPolicy.NativeDecimal(
                     Convert.ToDouble(r.GetValue(priceOrdinal), CultureInfo.InvariantCulture));
                 if (positionTotals is not null)
-                    positionTotals[positionId] = positionTotals.GetValueOrDefault(positionId) +
-                        Money.FromDouble(qtyRaw);
+                    AddActPositionQuantity(positionTotals, excludeAct, id, positionId, qtyRaw);
                 if (materials.TryGetValue(id, out var accumulator))
                 {
                     accumulator.Add(qty, price);

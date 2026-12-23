@@ -195,6 +195,6 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Contains("internalCopy ? ClipboardFirstFormulas : null",paste);
         Assert.Contains("ReferenceEquals(formulaOriginals,ClipboardFirstFormulas)",paste);
         Assert.Contains("frozen[i]=original.Verify(nonce,empty.Identity)",paste);
-        Assert.Contains("ownerBeforeAdmission:BeforeAdmission,displayAccepted:display.Begin,cellOutcome:display.Settle",paste);
+        Assert.Contains("ownerBeforeAdmission:BeforeAdmission,cellOutcome:result=>outcome=result",paste);
     }
 }

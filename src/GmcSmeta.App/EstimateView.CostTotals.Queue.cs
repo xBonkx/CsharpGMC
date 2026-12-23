@@ -21,6 +21,7 @@ public partial class EstimateView
     private sealed record TotalsPendingDisplay(TotalsRow Row)
     {
         internal PendingCellOutcome? Outcome { get; set; }
+        internal Func<bool>? ExactFiguresCurrent { get; set; }
         internal Action? ClearFigures { get; set; }
         internal Action? RestoreTiles { get; set; }
         internal List<TotalsBatchCell>? Batch { get; init; }
@@ -34,6 +35,11 @@ public partial class EstimateView
     }
 
     private TotalsPendingDisplay? _totalsPendingDisplay;
+
+    // Presentation only; never use this to admit another writer, unlock Undo or claim a commit.
+    private bool QuietTotalsPreview => !_serverConflict && _saveError is null && _scopedUnresolved is null &&
+        !_totalsBindingIncomplete && _totalsPendingDisplay is
+            { Outcome: null or PendingCellOutcome.Confirmed, ExactFiguresCurrent: { } current } && current();
 
     private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
     {
@@ -210,6 +216,7 @@ public partial class EstimateView
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
         TotalsPendingDisplay pending, Func<bool> isOwned)
     {
+        pending.ExactFiguresCurrent = null;
         if (_costTotalsData is not { } data ||
             _totalsShownData is not { } shown || !shown.SameTotals(data) || TotalsView is not { } view) return;
         var source = view.TotalsGrid.ItemsSource;
@@ -238,6 +245,7 @@ public partial class EstimateView
             var (oldCost, oldSell) = data.ArticleSubtotals();
             pending.RestoreTiles = () => RenderTotalsTiles(data, view, oldCost, oldSell,
                 () => (_totalsPendingDisplay is null || isOwned()) && SameDisplay());
+            var rowsReady = false;
             if (source is ObservableCollection<TotalsRow> rows && rows.Contains(transport.Row))
             {
                 var projected = BuildTotalsRows(preview, cost, sell);
@@ -254,9 +262,17 @@ public partial class EstimateView
                         if (!CurrentDisplay()) return;
                         row.SetPendingFigures(next);
                     }
+                    rowsReady = true;
                 }
             }
-            RenderTotalsTiles(preview, view, cost, sell, CurrentDisplay);
+            if (RenderTotalsTiles(preview, view, cost, sell, CurrentDisplay) && rowsReady &&
+                transport.Direct && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+                data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))
+            {
+                var visit = _totalsFeedVisit; var owner = _scopedCursor; var nonce = _scopedReadNonce;
+                pending.ExactFiguresCurrent = () => isOwned() && SameDisplay() && visit == _totalsFeedVisit &&
+                    ReferenceEquals(owner,_scopedCursor) && nonce == _scopedReadNonce && !_detached;
+            }
         }
         catch (OverflowException)
         {

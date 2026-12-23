@@ -55,6 +55,41 @@ public static partial class SqlServerCostSummary
     private static SqlWriteChange? LiteralRootPrice(SqlWritePreparedCommand cmd) =>
         cmd.Adapter is SqlPurchasePriceKeyCommand price && ReferenceEquals(price.Intent,cmd.Intent) ? LiteralRootPrice(price) : null;
 
+    // A choice of the first plan writer only, never admission for a future edit.
+    // It belongs to the exact published rows and native original, not WPF containers.
+    internal sealed record MaterialPlanLeaf(CostMaterialsPosition Leaf, CostMaterialsPosition Parent, SqlScopedNumericCell Cell)
+    {
+        internal bool IsCurrent(long planId, IReadOnlyDictionary<long, CostMaterialsPosition> rows,
+            IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> numbers, int contract, Guid epoch) =>
+            planId != Leaf.Id && planId != Parent.Id && Cell.ContractId == contract && Cell.Identity.ProtocolEpoch == epoch &&
+            rows.TryGetValue(Leaf.Id, out var leaf) && leaf == Leaf &&
+            rows.TryGetValue(Parent.Id, out var parent) && parent == Parent &&
+            numbers.TryGetValue((Leaf.Id, "qty"), out var original) && ReferenceEquals(original, Cell);
+    }
+
+    internal static MaterialPlanLeaf? FindMaterialPlanLeaf(CostMaterialsData data,
+        IReadOnlyDictionary<long, CostMaterialsPosition> roots, IReadOnlySet<long> parents,
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> numbers, int contract, Guid epoch,
+        CancellationToken token)
+    {
+        if (data.Locked) return null;
+        foreach (var leaf in data.Positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (leaf is not { ParentId: long id, Work: false, IsAreaSummary: false } || parents.Contains(leaf.Id) ||
+                !roots.TryGetValue(id, out var root) || root.SystemId != leaf.SystemId || root.ParentId is not null ||
+                root.Work || root.IsAreaSummary || !numbers.TryGetValue((leaf.Id, "qty"), out var cell) ||
+                cell.Identity is not { ComponentNumeric: true, StageSourceId: null } source ||
+                cell.Field != SqlPositionNumericField.Quantity || cell.FormulaEvidence.Value is not null ||
+                source.ContractId != contract || source.ProtocolEpoch != epoch || source.PositionId != leaf.Id ||
+                source.ParentId != id || source.SystemId != root.SystemId || !TryDecode(cell.Value.Value, out var qty) ||
+                qty != leaf.Qty || (source.Name.Value as string ?? "") != leaf.Name ||
+                (source.Unit.Value as string ?? "") != leaf.Unit) continue;
+            return new(leaf, root, cell);
+        }
+        return null;
+    }
+
     // Already in an unsigned, fully owned Materials KP editor. Formulas/clears/no-ops
     // remain standalone; the native guard on a literal plan is frozen before admission.
     internal static SqlPurchasePriceKeyCommand ProtectMaterialPlanOrigin(SqlPurchasePriceKeyCommand price, CostMaterialsData hierarchy) =>

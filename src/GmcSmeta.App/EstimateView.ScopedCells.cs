@@ -531,7 +531,8 @@ public partial class EstimateView
             else accepted.PricePreview = beginPreview();
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
-        SetStatus("Сохранение ячеек…", false);
+        if (QuietTotalsPreview) SyncTotalsEditAvailability();
+        else SetStatus("Сохранение ячеек…", false);
         return true;
     }
 
@@ -622,7 +623,8 @@ public partial class EstimateView
             _scopedWritePending = false;
             _saveAwaitingReadback = true;
             Interlocked.Decrement(ref _pendingWrites);
-            SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
+            if (QuietTotalsPreview) SyncTotalsEditAvailability();
+            else SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
             _reloadTimer.Stop();
             _reloadTimer.Start();
             // Start the guarded readback after queued input/layout work, not

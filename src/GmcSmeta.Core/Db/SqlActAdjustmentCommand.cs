@@ -233,10 +233,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         out ContractBudget budget,CancellationToken token=default)
     {
         var details=SqlServerActs.ReadDetails(conn,act,token,tx,32);
-        var info=SqlServerActs.ActsOfVersion(conn,contract,tx,32,token).SingleOrDefault(a=>a.Id==act)
-            ?? throw new SqlWriteDependencyException("Акт не найден.");
-        return FromProjection(conn,tx,contract,act,info,details,
-            SqlServerActs.ActSheet(conn,act,contract,token,transaction:tx),out budget,token);
+        var (info,sheet)=SqlServerActs.ReadReviewSheet(conn,tx,contract,act,token,"Акт не найден.");
+        return FromProjection(conn,tx,contract,act,info,details,sheet,out budget,token);
     }
 
     private Original ReadDiscountInverseBasis(SqlConnection conn,SqlTransaction tx,out ContractBudget budget)

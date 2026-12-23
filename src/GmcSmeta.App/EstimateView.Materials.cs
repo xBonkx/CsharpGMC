@@ -873,12 +873,16 @@ public partial class EstimateView
     private static ScopedCells? ReadScopedMaterialsCells(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
         string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token,
-        bool materialNoteFallback)
+        bool materialNoteFallback, out SqlServerCostSummary.MaterialPlanLeaf? planLeaf)
     {
-        var materialParentIds = data.Positions.Where(p => p.ParentId is not null)
-            .Select(p => p.ParentId!.Value).ToHashSet();
-        materialParentIds.IntersectWith(data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id));
-        return ReadScopedCellsForIds(conn, tx, nonce, contract,
+        // Keep all non-leaf IDs until the native originals have been read. The existing
+        // cost-text candidates remain exactly the eligible root parents.
+        var parents = data.Positions.Where(p => p.ParentId is not null).Select(p => p.ParentId!.Value).ToHashSet();
+        var roots = new Dictionary<long, CostMaterialsPosition>();
+        foreach (var p in data.Positions)
+            if (p.ParentId is null && !p.Work && !p.IsAreaSummary && parents.Contains(p.Id)) roots[p.Id] = p;
+        var materialParentIds = roots.Keys;
+        var cells = ReadScopedCellsForIds(conn, tx, nonce, contract,
             data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary).Select(p => p.Id),
             data.Locked ? SqlPositionFeedFields.PurchasePrice :
                 SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
@@ -888,6 +892,9 @@ public partial class EstimateView
             componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id),
             materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null);
+        planLeaf = !cursor.IsPartial && !data.Locked && cells is not null && roots.Count > 0
+            ? SqlServerCostSummary.FindMaterialPlanLeaf(data, roots, parents, cells.Numbers, contract, cursor.ProtocolEpoch, token) : null;
+        return cells;
     }
 
     private bool MaterialsWriteContextCurrent => ActiveEstimateWriter() &&
@@ -988,6 +995,7 @@ public partial class EstimateView
         _materialsLoading = true;
         _materialsRevision = "";
         _scopedMaterialsCells = null;
+        _materialsPlanLeaf = null;
         _scopedMaterialsSupplier = null;
         _scopedMaterialsInvoiceFact = null;
         _scopedMaterialsArticles = null;

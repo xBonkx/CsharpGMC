@@ -116,6 +116,24 @@ public sealed class KsActClosedQuantityReuseTests
     }
 
     [Fact]
+    public void KnownActExclusionPreservesNativePeerQuantityScaleAndKeepsMissingRowsAbsent()
+    {
+        var all = new Dictionary<long, decimal>();
+        var others = new Dictionary<long, decimal>();
+        foreach (var (act, position, qty) in new[] {
+            (1L, 10L, 0.000123d), (2L, 10L, 0.5d), (1L, 11L, 99d), (2L, 12L, 0d), (3L, 10L, -0.2d) })
+        {
+            SqlServerActs.AddActPositionQuantity(all, null, act, position, qty);
+            SqlServerActs.AddActPositionQuantity(others, 1, act, position, qty);
+        }
+        Assert.Equal(decimal.GetBits(0.3m), decimal.GetBits(others[10]));
+        Assert.False(others.ContainsKey(11));
+        Assert.Equal(0m, others[12]);
+        Assert.Equal(0.300123m, all[10]);
+        Assert.Equal(99m, all[11]);
+    }
+
+    [Fact]
     public void MainOpeningRouteReusesActQuantitiesAndKeepsLegacyFallback()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

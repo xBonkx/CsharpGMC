@@ -49,9 +49,10 @@ public partial class EstimateView
         bool Current() => BeforeAdmission() && CanStartScopedExcelTablePaste(anchor);
         if (!Current()) { SetStatus(ScopedExcelTablePasteHint, true); return; }
 
+        var display = ScopedPasteDisplay(BeforeAdmission, anchorRow.SystemId, projectBatchMoney: true);
+        var outcome = PendingCellOutcome.Rejected;
         try
         {
-            var display = ScopedPasteDisplay(BeforeAdmission, anchorRow.SystemId, projectBatchMoney: true);
             // Excel supplies immutable text, never an internal copied-row or
             // family marker. Parse every cell before any writer is prepared.
             var (table, copies) = await Task.Run(() =>
@@ -70,31 +71,30 @@ public partial class EstimateView
                 return;
             }
             if (!Current()) return;
+            var destination = anchor.IsSystem ? "в конец раздела" : $"после строки «{anchorRow.Name}»";
+            if (!ConfirmExcelPaste(table, section.Name, $"Из буфера обмена, {destination}. Отсутствующие наименования будут добавлены в справочник.")) return;
+            if (!Current()) return;
+            // The dense tree proof places a root after its whole family. A heading appends
+            // after the last native root, not after another unconfirmed draft in the grid.
+            await Task.Run(() => display.Prepare(copies, after ?? SqlRootPositionInsertCommand.RootBeforeOrder(section,int.MaxValue)));
+            if (!Current()) return;
+            display.Begin();
+            if (!Current()) return;
             var catalog = await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(connection, nonce, copies, cursor, allowMissing: true);
             if (!Current()) return;
             var prepared = await Task.Run(() =>
             {
                 var command = SqlRootPositionInsertCommand.CreateOwnedExcelClipboardTable(nonce, section, copies,
                     catalog, after, Guid.NewGuid(), owner);
-                display.Prepare(copies, command.RootBeforeInsertion);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             if (!Current()) return;
-            var destination = anchor.IsSystem ? "в конец раздела" : $"после строки «{anchorRow.Name}»";
-            var preview = $"Из буфера обмена, {destination}";
-            if (catalog.Contains(0)) preview += ". Новые наименования будут добавлены в справочник.";
-            if (!ConfirmExcelPaste(table, section.Name, preview)) return;
-            if (!Current())
-            {
-                SetStatus("КП или буфер изменились после предпросмотра. Вставка отменена.", true);
-                return;
-            }
-
             await SubmitScopedEstimateAsync(prepared, $"Вставка строк из Excel: {copies.Length}",
                 "root_position_creation", copies[0].Name, ownerBeforeAdmission: BeforeAdmission,
-                displayAccepted: display.Begin, cellOutcome: display.Settle);
+                cellOutcome: result => outcome = result);
         }
         catch (Exception ex) { if (Current()) SetStatus("Вставка Excel: " + ex.Message, true); }
+        finally { display.Settle(outcome); }
     }
 
     private bool CanStartScopedFirstClipboard() =>
@@ -145,6 +145,8 @@ public partial class EstimateView
             SetStatus("Для вставки в первый раздел скопируйте обычные строки целиком, со всеми комплектующими.",true);
             return;
         }
+        var display=ScopedPasteDisplay(BeforeAdmission,systemId:null,projectBatchMoney:true,firstClipboard:true);
+        var outcome=PendingCellOutcome.Rejected;
         try
         {
             if (!BeforeAdmission()) return;
@@ -171,23 +173,27 @@ public partial class EstimateView
                 if (family is null && SqlRootPositionInsertCommand.SupportsFirstClipboard(empty,rows)) return rows;
                 throw new SqlWriteDependencyException("Для первого раздела скопируйте строки со всеми комплектующими. Формулы поддерживаются у отдельных строк без комплектующих.");
             });
+            if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
+            if (table is not null && !ConfirmExcelPaste(table,SqlServerDatabase.FirstSectionName,"Будет создан первый раздел КП")) return;
+            if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
+            await Task.Run(()=>display.Prepare(rows,null));
+            if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
+            display.Begin();
+            if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
             var ids=await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor);
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
-            var display=ScopedPasteDisplay(BeforeAdmission,systemId:null,projectBatchMoney:true,firstClipboard:true);
             var prepared=await Task.Run(() =>
             {
                 var command=family is not null
                     ? SqlRootPositionInsertCommand.CreateOwnedFirstClipboardFamilies(nonce,empty,rows,ids,Guid.NewGuid(),owner)
                     : SqlRootPositionInsertCommand.CreateOwnedFirstClipboard(nonce,empty,rows,ids,Guid.NewGuid(),owner);
-                display.Prepare(rows,null);
                 return SqlWriteExecutor.Prepare(command.Intent,command);
             });
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
-            if (table is not null && !ConfirmExcelPaste(table,SqlServerDatabase.FirstSectionName,"Будет создан первый раздел КП")) return;
-            if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
             await SubmitScopedEstimateAsync(prepared,$"Первый раздел из буфера: {catalogRows.Length} поз.","root_position_creation",
-                rows[0].Name,ownerBeforeAdmission:BeforeAdmission,displayAccepted:display.Begin,cellOutcome:display.Settle);
+                rows[0].Name,ownerBeforeAdmission:BeforeAdmission,cellOutcome:result=>outcome=result);
         }
         catch (Exception ex) { if (BeforeAdmission()) SetStatus("Вставка в первый раздел: "+ex.Message,true); }
+        finally { display.Settle(outcome); }
     }
 }

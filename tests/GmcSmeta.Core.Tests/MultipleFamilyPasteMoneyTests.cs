@@ -128,7 +128,7 @@ public sealed class MultipleFamilyPasteMoneyTests
         var app=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
         Assert.Contains("if (!IsCurrentClipboardFamily(ClipboardFamilyAtCopy)) return ScopedClipboardRefusal.Components;",app);
         Assert.Contains("else if (ClipboardRows.Count>1 && !ClipboardOrdinaryBundle) return ScopedClipboardRefusal.SourceShape;",app);
-        Assert.Contains("var familyMoney = pastedFamily is { Complete: true };",app);
-        Assert.Contains("displayAccepted: familyMoney ? display.Begin : null",app);
+        Assert.Contains("ScopedPasteDisplay(BeforeAdmission, source.SystemId, projectBatchMoney: true)",app);
+        Assert.Contains("cellOutcome: outcome => result = outcome",app);
     }
 }

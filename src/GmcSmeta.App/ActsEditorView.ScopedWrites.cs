@@ -268,8 +268,10 @@ public partial class ActsEditorView
         {
             try
             {
-                if(strict is not null &&
-                    !SqlActSignatureCommand.NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,token))
+                // Only this call's same-document Snapshot original is passed here. When it
+                // already carries both legal witnesses, do not read and hash them all again.
+                if(strict is { SignatureLegalScope:not null, LegalNativeGraph:not null } ||
+                    strict is not null && !SqlActSignatureCommand.NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,token))
                     return strict;
                 return SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
                     acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false,

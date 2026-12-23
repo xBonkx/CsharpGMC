@@ -80,6 +80,13 @@ public partial class EstimateView
 
     private async Task InsertScopedPositionAsync(bool component=false)
     {
+        if (_blankBurst is { } active)
+        {
+            if (!component && EstimateGrid.SelectedItem is EditableEstimateRow target && CanBufferBlank(target,active))
+                BufferBlank(target,active);
+            return;
+        }
+        BlankBurst? burst = null;
         // CommitEdit raises edit-ending callbacks and may pump the dispatcher.
         // Capture the actual command target before it can change selection or owner.
         if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
@@ -122,13 +129,49 @@ public partial class EstimateView
                     return null;
                 var afterRoot = checked((int?)(component ? parent : command.RootBeforeInsertion));
                 var index = PendingInsertIndex(visible, source.SystemId, afterRoot);
-                return index < 0 ? null : (index, BlankInsertDraft(row, section, component, afterRoot));
+                if (index < 0) return null;
+                var draft = BlankInsertDraft(row, section, component, afterRoot);
+                if (!component && original.RequiresProtectedIdentity && (row.IsSystem ||
+                    !row.IsSub && !row.IsAreaSummary && row.Source.ParentPositionId is null && afterRoot == row.Id))
+                {
+                    bool VisitCurrent() => !_detached && IsLoaded && IsVisible && IsEnabled && !_serverConflict &&
+                        _saveError is null && _scopedUnresolved is null && !_inlineStagesOn &&
+                        _scopedEstimateVisit == visit && ReferenceEquals(window, Window.GetWindow(this)) &&
+                        EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && CanShowPendingInsert &&
+                        _scopedSession == owner && _sqlConnectionString == cs && _scopedReadNonce == nonce &&
+                        _scopedCursor?.IsCompletedContinuationOf(cursor) == true && _scopedStructureIdentity == identity &&
+                        _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true &&
+                        _estimate?.Locked == false && EstimateWriteStateCurrent() && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+                    burst = _blankBurst = new(row.IsSystem ? null : row.Id,source.SystemId,VisitCurrent) { PaintDocument=snapshot };
+                    burst.Entries.Add(new(command.Intent.OperationId,after,draft));
+                }
+                return (index,draft);
             });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
                 component?"Добавление комплектующей":"Добавление позиции", "root_position_creation", row.Name,
                 ownerBeforeAdmission: RootOwnerBeforeAdmission, displayAccepted: display.Begin, cellOutcome: display.Settle);
+            if (burst is not null && burst.Entries.Count > 1)
+                await DrainBlankInsertsAsync(burst,command);
         }
         catch(Exception ex) { SetStatus(ex.Message,true); }
+        finally
+        {
+            if (burst is not null && ReferenceEquals(burst,_blankBurst))
+            {
+                _blankBurst = null;
+                if (burst.Entries.Count > 1)
+                {
+                    if (EstimateGrid.ItemsSource is System.Collections.ObjectModel.ObservableCollection<EditableEstimateRow> shown)
+                    {
+                        var own = burst.Entries.Select(e=>e.Draft).ToHashSet(ReferenceEqualityComparer.Instance);
+                        for (var i=shown.Count-1;i>=0;i--)
+                            if (i<shown.Count && own.Contains(shown[i])) shown.RemoveAt(i);
+                    }
+                    if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
+                    UpdateUndoButtons();
+                }
+            }
+        }
     }
 
     private async Task<bool> TryRunScopedRootHistoryAsync(bool undo,

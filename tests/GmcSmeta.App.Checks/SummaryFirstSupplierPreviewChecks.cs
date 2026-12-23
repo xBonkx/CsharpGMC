@@ -30,6 +30,18 @@ internal static class SummaryFirstSupplierPreviewChecks
 
         var command = Prepare(chosen);
         var images = EstimateView.SummaryFirstSupplierPreview(data, command, selected)!;
+        var indexed = data with { Rows = SqlServerCostSummary.OwnFinancialRows(data.Rows, default) };
+        if (EstimateView.SummaryFirstSupplierPreview(indexed, command, selected)?[1] != images[1])
+            throw new Exception("Indexed first supplier differs from the confirmed source.");
+        var duplicate = data with { Rows = SqlServerCostSummary.OwnFinancialRows([row, row], default) };
+        if (EstimateView.SummaryFirstSupplierPreview(duplicate, command, selected) is not null)
+            throw new Exception("Ambiguous indexed first supplier target.");
+        try
+        {
+            EstimateView.SummaryFirstSupplierPreview(indexed, command, selected, token: new CancellationToken(true));
+            throw new Exception("Cancelled first supplier projection produced a frame.");
+        }
+        catch (OperationCanceledException) { }
         var next = SqlServerCostSummary.OverlaySummaryMoney(data, [images], CostMissingPrice.None, out _, default)!;
         EstimateView.SummaryProjection View(CostSummaryData snapshot, string search = "")
         {

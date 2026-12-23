@@ -107,7 +107,7 @@ public sealed class FirstClipboardSectionTests
     }
 
     [Fact]
-    public void EmptyGridShortcutRechecksOsSequenceAndShowsDraftsOnlyAfterProtectedAdmission()
+    public void EmptyGridShortcutRechecksOsSequenceAndWithdrawsEarlyDraftsOnEveryNonConfirmedExit()
     {
         var key=AppResourceSource.ReadSource("EstimateView.Undo.cs");
         Assert.Contains("FirstClipboardShortcutReady()",key);
@@ -119,7 +119,11 @@ public sealed class FirstClipboardSectionTests
         Assert.Contains("ReferenceEquals(empty,_scopedFirstSectionOriginal)",source);
         var branch=source[source.IndexOf("private async Task PasteScopedFirstClipboardAsync",StringComparison.Ordinal)..];
         Assert.Contains("CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor)",branch);
-        Assert.Contains("ownerBeforeAdmission:BeforeAdmission,displayAccepted:display.Begin,cellOutcome:display.Settle",branch);
-        Assert.DoesNotContain("display.Begin();",branch);
+        Assert.Contains("ownerBeforeAdmission:BeforeAdmission,cellOutcome:result=>outcome=result",branch);
+        var ask=branch.IndexOf("!ConfirmExcelPaste(",StringComparison.Ordinal);
+        var paint=branch.IndexOf("display.Begin();",StringComparison.Ordinal);
+        var catalog=branch.IndexOf("CaptureClipboardBatchCatalogAsync(",StringComparison.Ordinal);
+        Assert.True(ask>=0 && ask<paint && paint<catalog);
+        Assert.Contains("finally { display.Settle(outcome); }",branch);
     }
 }

@@ -102,6 +102,8 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         while(root is not null && !File.Exists(Path.Combine(root.FullName,appPath))) root=root.Parent;
         Assert.NotNull(root);
         var app=File.ReadAllText(Path.Combine(root!.FullName,appPath));
+        Assert.Contains("strict is { SignatureLegalScope:not null, LegalNativeGraph:not null }",app);
+        Assert.Contains("signature=ReadSignature(original)",app);
         Assert.Contains("!SqlActSignatureCommand.NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,token)",app);
     }
 

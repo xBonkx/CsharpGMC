@@ -247,9 +247,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         bool captureSignatureLinkedFinancial=false,bool forDeletion=false)
     {
         var details=SqlServerActs.ReadDetails(conn,actId,token,tx,32);
-        var act=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,token).SingleOrDefault(a=>a.Id==actId)
-            ?? throw new SqlWriteDependencyException("Act no longer belongs to the reviewed document.");
-        var sheet=SqlServerActs.ActSheet(conn,actId,contractId,token,transaction:tx);
+        var (act,sheet)=SqlServerActs.ReadReviewSheet(conn,tx,contractId,actId,token,
+            "Act no longer belongs to the reviewed document.");
         return FromProjection(conn,tx,contractId,actId,act,details,sheet,token,includeAudit,captureDeletion,
             captureSignatureLinkedFinancial,forDeletion);
     }

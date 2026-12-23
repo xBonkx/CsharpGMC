@@ -26,6 +26,7 @@ public partial class EstimateView
         internal ScopedMaterialsMarkupBasis? Markup { get; init; }
         internal ScopedFinancialBasis? Financial { get; init; }
         internal MaterialsPalette? Palette { get; init; }
+        internal SqlServerCostSummary.MaterialPlanLeaf? PlanLeaf { get; init; }
     }
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
@@ -47,10 +48,11 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
         var materialNoteFallback = !cursor.IsPartial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
             MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages);
-        var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token, materialNoteFallback);
+        var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token, materialNoteFallback, out var planLeaf);
         return new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
         {
+            PlanLeaf = planLeaf,
             Palette = ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage),
             Markup = ReadScopedMaterialsMarkup(common, data, cursor),
             Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)
@@ -114,6 +116,7 @@ public partial class EstimateView
             // Keep the last observed journal identity for the next explicit
             // reload, but do not admit writes against a partially bound view.
             _scopedMaterialsCells = null;
+            _materialsPlanLeaf = null;
             _scopedMaterialsSupplier = null;
             _scopedMaterialsInvoiceFact = null;
             _scopedMaterialsArticles = null;
@@ -130,6 +133,7 @@ public partial class EstimateView
         _materialsCellBaseline = null;
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
+        _materialsPlanLeaf = scoped.PlanLeaf;
         _scopedMaterialsMarkup = scoped.Markup;
         _scopedMaterialsPalette = scoped.Palette;
         _scopedMaterialsFinancial = scoped.Financial;
@@ -325,6 +329,7 @@ public partial class EstimateView
             {
                 _materialsRevision = "";
                 _scopedMaterialsCells = null;
+                _materialsPlanLeaf = null;
                 _scopedMaterialsSupplier = null;
                 _scopedMaterialsInvoiceFact = null;
                 _scopedMaterialsArticles = null;
@@ -379,6 +384,7 @@ public partial class EstimateView
             // Keep both retained floors for the next settled full read.
             _materialsRevision = "";
             _scopedMaterialsCells = null;
+            _materialsPlanLeaf = null;
             _scopedMaterialsSupplier = null;
             _scopedMaterialsInvoiceFact = null;
             _scopedMaterialsArticles = null;

@@ -120,18 +120,34 @@ public partial class EstimateView
         if (grid.Tag is not bool current || current != ready)
             grid.Tag = ready;
 
-        // A protected document may have perfectly current figures but no article writer.
-        var unconfirmed = _scopedReadNonce is not null &&
-            (_totalsPendingDisplay is not null || _totalsBindingIncomplete || _saveAwaitingReadback || _serverConflict || Volatile.Read(ref _pendingWrites) != 0 ||
-             _totalsRevision.Length == 0 || _totalsRevision != _serverRevision || _publishedEstimateRevision != _serverRevision ||
-             !ReferenceEquals(_totalsFeedOwner, _scopedCursor));
+        var unconfirmed = TotalsNoticeRequired();
         var notice = unconfirmed ? Visibility.Visible : Visibility.Collapsed;
-        if (view.TotalsUnconfirmed.Visibility != notice) view.TotalsUnconfirmed.Visibility = notice;
+        if (view.TotalsUnconfirmed.Visibility != notice)
+        {
+            if (!unconfirmed || TotalsNoticeFault) view.TotalsUnconfirmed.Visibility = notice;
+            // Bindings can re-enter between installing the owner and painting its last tile,
+            // or while swapping the parent cursor. Inspect the final state before showing a
+            // routine notice. Actual faults and the mask for an incomplete bind are synchronous.
+            else if (_totalsNoticeCheck is null)
+                _totalsNoticeCheck = Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
+                {
+                    _totalsNoticeCheck = null;
+                    if (ReferenceEquals(TotalsView,view) && TotalsNoticeRequired())
+                        view.TotalsUnconfirmed.Visibility = Visibility.Visible;
+                }));
+        }
         // An interrupted bind can contain both old and new values. Cover it as a unit,
         // without hiding the grid itself or changing its focus, selection or poll lifetime.
         var mask = _scopedReadNonce is not null && _totalsBindingIncomplete ? Visibility.Visible : Visibility.Collapsed;
         if (view.TotalsBindingMask.Visibility != mask) view.TotalsBindingMask.Visibility = mask;
     }
+
+    private DispatcherOperation? _totalsNoticeCheck;
+    private bool TotalsNoticeFault => _serverConflict || _saveError is not null || _scopedUnresolved is not null;
+    private bool TotalsNoticeRequired() => _scopedReadNonce is not null && (TotalsNoticeFault ||
+        (_totalsPendingDisplay is not null || _totalsBindingIncomplete || _saveAwaitingReadback ||
+         Volatile.Read(ref _pendingWrites) != 0 || _totalsRevision.Length == 0 || _totalsRevision != _serverRevision ||
+         _publishedEstimateRevision != _serverRevision || !ReferenceEquals(_totalsFeedOwner, _scopedCursor)) && !QuietTotalsPreview);
 
     // ------------------------------------------------------------------ load
     private void SupersedeTotalsRead()
@@ -335,8 +351,35 @@ public partial class EstimateView
         }
     }
 
+    // The parent already read the native article and proved the complete receipt window in
+    // its Snapshot. Consume that very result, never a later unproven cache or a sibling visit.
+    private bool TryPublishParentTotals(EstimateLoad? loaded, Func<bool> parentCurrent)
+    {
+        if (loaded?.ParentExpenseReadback is not { } read || loaded.FeedHistoryLost ||
+            _scopedReadNonce is null || _serverConflict || _scopedUnresolved is not null || _saveError is not null ||
+            _detached || !TotalsPanel.IsVisible || HasGridEdit(TotalsGrid) || _totalsLoading ||
+            _totalsProjection.IsPending || _totalsBindingIncomplete || !parentCurrent() ||
+            CaptureTotalsPendingReadback() is not { } pending || !ReferenceEquals(OwnExpenseReadback(pending),read.Evidence) ||
+            !ReferenceEquals(read.Financial.Parent,_estimate) || !ReferenceEquals(loaded.Estimate,_estimate) ||
+            !ReferenceEquals(read.Financial.Cursor,loaded.ScopedCursor) || !ReferenceEquals(loaded.ScopedCursor,_scopedCursor) ||
+            !read.Financial.Cursor.IsCompletedContinuationOf(_totalsFeedObserved) ||
+            loaded.Revision != _serverRevision || !read.Financial.EnabledKinds.SetEquals(read.Evidence.Kinds)) return false;
+        try
+        {
+            PublishScopedTotals(read.Financial,read.Financial.Cursor,loaded.Revision,pending,parentCurrent);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // PublishScopedTotals marked the incomplete bind. Fall back to the normal guarded
+            // tab read; a broken grid must not interrupt the parent's receipt/Undo verification.
+            System.Diagnostics.Trace.WriteLine(ex);
+            return false;
+        }
+    }
+
     private void PublishScopedTotals(SqlServerCostTotals.OwnedTotals financial, SqlWriteFeedCursor owner, string revision,
-        TotalsPendingDisplay? pendingDisplay = null)
+        TotalsPendingDisplay? pendingDisplay = null, Func<bool>? parentCurrent = null)
     {
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -347,7 +390,7 @@ public partial class EstimateView
         var observed = _totalsFeedObserved;
         var original = _scopedTotalsGridOriginal;
         var data = _costTotalsData;
-        bool PublicationCurrent() => !_detached && _visibleEstimateMode == "totals" &&
+        bool PublicationCurrent() => parentCurrent?.Invoke() != false && !_detached && _visibleEstimateMode == "totals" &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             _totalsFeedVisit == visit && _totalsLoadVersion == load && _serverRevision == revision &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&

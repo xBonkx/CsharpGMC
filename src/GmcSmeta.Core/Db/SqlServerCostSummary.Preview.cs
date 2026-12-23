@@ -257,9 +257,8 @@ public static partial class SqlServerCostSummary
         if (positions.Count == 1)
         {
             var (id, before) = positions.First();
-            if (CostRowPreview.TryGetUniqueById(data.Rows, id, PreviewRowId, out var row, token) &&
-                row is not null && Add(row, before)) return result;
-            return null;
+            var row = UniqueSummaryPreviewRow(data, id, token);
+            return row is not null && Add(row, before) ? result : null;
         }
         foreach (var row in data.Rows)
         {
@@ -271,6 +270,9 @@ public static partial class SqlServerCostSummary
         bool Add(CostSummaryRow row, string? before) => !row.Work && row.Supplier == (before ?? "") &&
             result.TryAdd(row.Id, row with { Supplier = name });
     }
+
+    internal static CostSummaryRow? UniqueSummaryPreviewRow(CostSummaryData data, long id, CancellationToken token) =>
+        CostRowPreview.TryGetUniqueById(data.Rows, id, PreviewRowId, out var row, token) ? row : null;
 
     // Aggregate display needs every changed financial input, not just the clicked row.
     // Unknown document/expense/structural changes must not be presented as a complete picture.

@@ -60,7 +60,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         IReadOnlyList<CopiedRow> roots,IReadOnlyList<EstimateRow> drafts)
     {
         if (system<=0 || !BatchMoneyBasis(document) || drafts.Count is 0 or > PastedPositions.MaxRows ||
-            !PlainDisplayRows(roots) && !DisplayFamilies(roots)) return null;
+            !PlainDisplayRows(roots) && !DisplayFamilies(roots) &&
+            !(roots is [{Children: not {Count:>0}} single] && PlainDisplayRoot(single) && !EstimateStatistics.IsWorkName(single.Name))) return null;
         try
         {
             int i=0;

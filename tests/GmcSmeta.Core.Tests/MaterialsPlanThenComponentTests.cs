@@ -9,7 +9,7 @@ public sealed class MaterialsPlanThenComponentTests
     private const string Nonce = "abcdef0123456789abcdef0123456789";
     private readonly Guid _epoch = Guid.NewGuid(), _session = Guid.NewGuid();
 
-    private SqlPurchasePriceKeyCommand Number(long id, long? parent, double? previous, string input)
+    private SqlScopedNumericCell Original(long id, long? parent, double? previous, string? formula = null)
     {
         using var native = new DataTable();
         Type[] types = [typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
@@ -18,8 +18,13 @@ public sealed class MaterialsPlanThenComponentTests
         native.Rows.Add(_epoch,14L,13L,"Строка "+id,"шт",DBNull.Value,"","КП","Система","",(object?)parent ?? DBNull.Value);
         using var r = native.CreateDataReader(); Assert.True(r.Read());
         var basis = new SqlNoteWriteBaseline(r,12,id,true,parentOrdinal:10,componentNumeric:parent.HasValue);
-        var cell = new SqlScopedNumericCell(basis,parent.HasValue ? SqlPositionNumericField.Quantity : SqlPositionNumericField.PurchasePrice,
-            SqlWriteValue.From(previous),SqlWriteValue.From(null));
+        return new SqlScopedNumericCell(basis,parent.HasValue ? SqlPositionNumericField.Quantity : SqlPositionNumericField.PurchasePrice,
+            SqlWriteValue.From(previous),SqlWriteValue.From(formula));
+    }
+
+    private SqlPurchasePriceKeyCommand Number(long id, long? parent, double? previous, string input)
+    {
+        var cell = Original(id,parent,previous);
         return parent.HasValue
             ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(Nonce,cell,Guid.NewGuid(),_session,input,requireInEstimate:true)
             : SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(Nonce,cell,Guid.NewGuid(),_session,input);
@@ -28,6 +33,39 @@ public sealed class MaterialsPlanThenComponentTests
     private static SqlWritePreparedCommand Prepare(SqlPurchasePriceKeyCommand n) => SqlWriteExecutor.Prepare(n.Intent,n);
     private static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand n) => new(SqlWriteExecutionState.ConfirmedApplied,
         new SqlWriteReceipt(n.Intent,n.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+
+    [Fact]
+    public void OffscreenLeafFromFullSnapshotSkipsFormulaAndRequiresTheSameNativePublication()
+    {
+        CostMaterialsPosition Row(long id, long? parent) =>
+            new(id,14,parent,"Строка "+id,"шт",2,4m,2m,null,"","","",false);
+        var parent = Row(52,null); var folded = Row(53,52); var formula = Row(51,52);
+        var root = Row(1,null); var hidden = new CostMaterialsData([(14,"Система",false,null)],
+            [root,parent,formula,folded],0,null,false);
+        var leafQty = Original(53,52,2d);
+        var numbers = new Dictionary<(long,string),SqlScopedNumericCell> {
+            [(51,"qty")] = Original(51,52,2d,"2"), [(53,"qty")] = leafQty };
+        var roots = new Dictionary<long,CostMaterialsPosition> { [52] = parent };
+        var nonLeaves = new HashSet<long> {52};
+        SqlServerCostSummary.MaterialPlanLeaf? Find(CostMaterialsData data) =>
+            SqlServerCostSummary.FindMaterialPlanLeaf(data,roots,nonLeaves,numbers,12,_epoch,default);
+        var witness = Assert.IsType<SqlServerCostSummary.MaterialPlanLeaf>(Find(hidden));
+        var index = hidden.Positions.ToDictionary(p=>p.Id);
+        Assert.True(witness.IsCurrent(root.Id,index,numbers,12,_epoch));
+        index[53] = folded with {}; // an equal snapshot can reuse its published WPF hierarchy
+        Assert.True(witness.IsCurrent(root.Id,index,numbers,12,_epoch));
+        Assert.False(witness.IsCurrent(52,index,numbers,12,_epoch));
+        Assert.False(witness.IsCurrent(root.Id,index,numbers,13,_epoch));
+        Assert.False(witness.IsCurrent(root.Id,index,numbers,12,Guid.NewGuid()));
+        index[53] = folded with {Qty=3m};
+        Assert.False(witness.IsCurrent(root.Id,index,numbers,12,_epoch));
+        Assert.Null(Find(hidden with {Positions=[root,parent,formula,index[53]]}));
+        index[53] = folded; numbers[(53,"qty")] = Original(53,52,2d);
+        Assert.False(witness.IsCurrent(root.Id,index,numbers,12,_epoch));
+        Assert.Null(Find(hidden with {Locked=true}));
+        nonLeaves.Add(53); Assert.Null(Find(hidden)); // nested child cannot justify the plan writer
+        nonLeaves.Remove(53); numbers.Remove((53,"qty")); Assert.Null(Find(hidden));
+    }
 
     [Fact]
     public void GuardBelongsToTheFirstTicketBeforeAdmissionAndNeverRetrofittedToARegularReceipt()

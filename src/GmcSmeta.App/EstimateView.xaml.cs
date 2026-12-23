@@ -30,7 +30,7 @@ public partial class EstimateView : UserControl
     public string ServerRevision => _serverRevision;
     internal bool CacheReadOrWriteInProgress => _refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || ScopedQueuePending > 0;
-    internal bool HasUnsettledCacheWrites => _deletePreview is not null || _moveReadbackPending ||
+    internal bool HasUnsettledCacheWrites => _blankBurst is { Entries.Count: > 1 } || _deletePreview is not null || _moveReadbackPending ||
         _bulkInsertPreview is not null || _stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0 ||
         _cellSaveQueue.PendingCount > 0 || _cellSaveQueue.Blocked || ScopedQueueBlocked ||
         _saveAwaitingReadback || _saveError is not null;
@@ -343,6 +343,7 @@ public partial class EstimateView : UserControl
             _reloadGate.IsLatest(request) && !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
             ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor) &&
             (focusCursor is null || MeetsScopedEstimateReadFloor(focusCursor));
+        PrepareBlankPublication(scopedInsert);
         using (StartupTrace.Measure("estimate_ui_projection"))
             if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback,
                 initialProjection: initialOwnerCurrent ? initialProjection : null)) return false;
@@ -425,7 +426,7 @@ public partial class EstimateView : UserControl
         // Undo snapshot was captured with the estimate on the background thread
         // and applied by ReloadDocumentAsync, after checking the SQL revision.
         if (_visibleEstimateMode == "summary") _ = LoadCostSummaryAsync();
-        if (_visibleEstimateMode == "totals") _ = LoadCostTotalsAsync();
+        if (_visibleEstimateMode == "totals" && !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync();
         if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
         if (_inlineStagesOn)
         {
@@ -892,7 +893,7 @@ public partial class EstimateView : UserControl
         }
 
         Group("Строки");
-        Add("Строку", AddRow_Click, shortcut: "Insert", scopedGuard: () => CanStartScopedPositionInsert(row));
+        Add("Строку", AddRow_Click, shortcut: "Insert", scopedGuard: () => BlankInsertActionReady(row));
         Add("Комплектующее к строке (без цены)", AddComponent_Click,
             row is { IsSystem: false, IsVirtual: false }, "Shift+Insert", "Stage",
             scopedGuard: () => ReferenceEquals(row, EstimateGrid.CurrentItem) &&
@@ -1671,7 +1672,7 @@ public partial class EstimateView : UserControl
                         ". Данные перечитаны с сервера; неподтверждённые правки не повторялись.", true);
                 else if (loaded.TrashNavigationError is { } navigationError)
                     SetStatus("Восстановление сверено, список не обновлён: " + navigationError, true);
-                else if (_saveAwaitingReadback)
+                else if (_saveAwaitingReadback && loaded.ParentExpenseReadback is null)
                     SetStatus("Сохранено и сверено с SQL Server ✓", false);
                 else if (firstLoad)
                     SetStatus(loaded.Estimate.Title, false);

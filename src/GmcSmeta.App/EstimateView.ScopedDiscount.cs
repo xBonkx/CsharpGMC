@@ -80,6 +80,9 @@ public partial class EstimateView
     private int ScopedQueuePending => _scopedQueue?.PendingCount ?? 0;
     private bool ScopedQueueBlocked => _scopedWritePending || _scopedUnresolved is not null || _scopedQueue?.Blocked == true;
 
+    private sealed record ParentTotalsRead((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes,
+        SqlServerCostTotals.OwnExpense Evidence, SqlServerCostTotals.OwnedTotals Financial, SqlTotalsArticleOriginal Original);
+
     private sealed record EstimateLoad(
         EstimateDocument? Estimate, string Revision, UndoSnapshot? Undo, SpecRevisionHead? SpecHead,
         DocRow? Metadata, DocRow? StageParent, CellWriteBaseline? CellBaseline,
@@ -99,7 +102,7 @@ public partial class EstimateView
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
         ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null,
-        ((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlTotalsArticleOriginal Original)? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null);
+        ParentTotalsRead? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -161,11 +164,11 @@ public partial class EstimateView
             ScopedCells? sparseCells = null;
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
-            ((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlTotalsArticleOriginal Original)? expenseReadback = null;
+            ParentTotalsRead? expenseReadback = null;
             if (checkCells && pending is null && sparse is { Expense: { } expense } &&
                 enabled.SetEquals(probeKinds!) && SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct,
                     new(sparse.Document, requiredDisplayed!, nonce, sparse.ParentFifo ?? sparse.Writes)) is
-                    { Original: { } fresh, Parent: { } verifiedParent })
+                    { Original: { } fresh, Parent: { } verifiedParent } financial)
             {
                 metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx);
                 if (metadata is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false,
@@ -174,7 +177,7 @@ public partial class EstimateView
                 {
                     document = verifiedParent;
                     sparseCells = sparse.Cells;
-                    expenseReadback = (sparse.Writes, fresh);
+                    expenseReadback = new(sparse.Writes, expense, financial, fresh);
                 }
             }
             if (checkCells && sparse is { Expense: null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&

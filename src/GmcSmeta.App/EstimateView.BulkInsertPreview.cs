@@ -217,7 +217,7 @@ public partial class EstimateView
 
     // Called on the dispatcher once. Prepare uses only immutable input on the existing
     // worker; Begin publishes passive rows only for the same document, view and ID range.
-    private (Action<IReadOnlyList<CopiedRow>, long?> Prepare, Action Begin, Action<PendingCellOutcome> Settle, Action BeginRows)
+    private (Action<IReadOnlyList<CopiedRow>, long?> Prepare, Action Begin, Action<PendingCellOutcome> Settle)
         ScopedPasteDisplay(Func<bool> owner, int? systemId, bool projectBatchMoney = false, bool firstClipboard = false)
     {
         var enabled = CanShowPendingInsert;
@@ -275,10 +275,13 @@ public partial class EstimateView
                     (at = PendingInsertIndex(visible, id, after)) < 0) return null;
             }
             else if (visible.Count != 0) return null; // virtual first section may appear only in the same still-empty grid
+            // The totals calculation covers this block only. Another provisional block
+            // in the grid has no authoritative baseline yet; keep its values intact.
+            if (money is not null && visible.Any(r => r.IsPendingInsert)) money = null;
             _nextPendingInsertId = nextId;
             return (at, detached);
         });
-        void Begin()
+        void BeginCore()
         {
             display.Begin();
             if (snapshot is null || money is null || detached is not { Count: > 0 } || !MoneyOwner() ||
@@ -296,7 +299,12 @@ public partial class EstimateView
             NotifyPendingCellOutcome(settleMoney, outcome);
             display.Settle(outcome);
         }
-        return (Prepare, Begin, Settle, display.Begin);
+        void Begin()
+        {
+            // A visual projection must never veto or retry the protected writer.
+            try { BeginCore(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        }
+        return (Prepare, Begin, Settle);
     }
 
     private static CopiedRow[] CatalogDisplayRows(IEnumerable<(SqlCatalogRootPick Pick, decimal Quantity)> choices) =>

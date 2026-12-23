@@ -88,7 +88,7 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.Contains("AddRowButton.IsEnabled = enabled || scopedRow;", toolbar);
         Assert.Contains("AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem || scopedExcel;", toolbar);
         Assert.Contains("CatalogAddButton.IsEnabled = enabled || visible && scopedCatalog && ScopedCatalogBrowseOwnerReady();", toolbar);
-        Assert.Contains("scopedGuard: () => CanStartScopedPositionInsert(row)", code);
+        Assert.Contains("scopedGuard: () => BlankInsertActionReady(row)", code);
         Assert.Contains("scopedGuard: CanStartScopedSystemCreate", code);
         Assert.Contains("visit == _scopedEstimateVisit", code.Split("private void AddOptions_Click", StringSplitOptions.None)[1]
             .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0]);

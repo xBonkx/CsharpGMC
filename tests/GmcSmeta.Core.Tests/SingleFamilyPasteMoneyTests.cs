@@ -130,16 +130,16 @@ public sealed class SingleFamilyPasteMoneyTests
     }
 
     [Fact]
-    public void ActualCtrlVPaintsRowsBeforeCatalogButMoneyOnlyAfterProtectedAdmission()
+    public void ActualCtrlVPaintsOwnedRowsAndExactMoneyBeforeCatalogThenSettlesAfterItsOwnReceipt()
     {
         var menu=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
         Assert.Contains("sequence:expectedClipboardSequence,pastedFamily:family",menu);
         var route=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs").Split("private async Task InsertScopedClipboardRootAsync")[1];
-        var rows=route.IndexOf("if (familyMoney) display.BeginRows()",StringComparison.Ordinal);
+        var rows=route.IndexOf("display.Begin();",StringComparison.Ordinal);
         var read=route.IndexOf("CaptureClipboardBatchCatalogAsync",StringComparison.Ordinal);
         var prepare=route.IndexOf("CreateOwnedPastedClipboardFamilies",StringComparison.Ordinal);
-        var money=route.IndexOf("displayAccepted: familyMoney ? display.Begin : null",StringComparison.Ordinal);
-        Assert.True(rows>=0 && read>rows && prepare>read && money>prepare);
+        var submitted=route.IndexOf("SubmitScopedEstimateAsync(prepared",StringComparison.Ordinal);
+        Assert.True(rows>=0 && read>rows && prepare>read && submitted>prepare);
         Assert.Contains("finally { display.Settle(result); }",route);
     }
 }

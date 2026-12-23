@@ -33,7 +33,7 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("ContextMenuTarget.KeyboardCell(EstimateGrid)",gate);
         Assert.Contains("modifiers is not (ModifierKeys.None or ModifierKeys.Shift) || !cell.IsValid || cell.Item is not EditableEstimateRow anchor",gate);
         Assert.Contains("!ReferenceEquals(EstimateGrid.SelectedItem, anchor)",gate);
-        Assert.Contains("!CanStartScopedPositionInsert(anchor,component:modifiers==ModifierKeys.Shift)) return;",gate);
+        Assert.Contains("!BlankInsertActionReady(anchor,component:modifiers==ModifierKeys.Shift)) return;",gate);
         Assert.Contains("else if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;",gate);
         Assert.Contains("if (modifiers == ModifierKeys.None) { AddRow_Click(sender, e);",insert);
         Assert.Contains("if (modifiers == ModifierKeys.Shift) { AddComponent_Click(sender, e);",insert);
