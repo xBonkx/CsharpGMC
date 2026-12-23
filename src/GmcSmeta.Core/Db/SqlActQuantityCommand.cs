@@ -344,9 +344,16 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         }
         var hasFormula=false;
         HashSet<string>? linkedExpressions=null;
-        void ObserveExpression(string text)
+        bool ObserveExpression(string text)
         {
-            if(text.Contains('@')) (linkedExpressions??=new(StringComparer.Ordinal)).Add(text);
+            var at=text.IndexOf('@');
+            if(at<0) return true;
+            // Under positional SMR only one dependent and one unchanged reference
+            // are covered (including introduction or own Undo); do not deduplicate
+            // equal expressions on separate rows into a false single edge.
+            if(positional && (linkedExpressions is not null || at!=text.LastIndexOf('@'))) return false;
+            (linkedExpressions??=new(StringComparer.Ordinal)).Add(text);
+            return true;
         }
         for(var i=0;i<original.Rows.Length;i++)
         {
@@ -361,8 +368,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                     !row.WorkPrice.Equals(before.WorkPrice) || !row.Limit.Equals(before.Limit) ||
                     after is null || !after.TryGetValue(before.FormulaTarget,out var expression) ||
                     !expression.MatchesNative(row.Formula)) return false;
-                ObserveExpression(before.Formula);
-                if(row.Formula!=before.Formula) ObserveExpression(row.Formula);
+                if(!ObserveExpression(before.Formula) ||
+                    row.Formula!=before.Formula && !ObserveExpression(row.Formula)) return false;
                 hasFormula|=before.Formula.Length!=0 || row.Formula.Length!=0;
                 witnessed++;
             }
@@ -400,7 +407,6 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         if(witnessed!=receipt.Changes.Count || formula && !positional && !hasFormula) return false;
         if(linkedExpressions is not null)
         {
-            if(positional) return false; // Positional SMR with cross-row formulas keeps its separate SQL witness.
             // CreateGraphCore checked both graphs for cycles (also for the own inverse).
             // Every row/ordinal formula above matches its prepared receipt, so no graph
             // evaluation is needed here. Unlike the planner, readback only reuses a

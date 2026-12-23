@@ -149,6 +149,9 @@ public sealed class ExcelExistingUpdatePlan
     private IReadOnlyCollection<string> _availableSystems = Array.Empty<string>();
     private ExcelExistingComposition? _composition;
     private IReadOnlyDictionary<int, long> _manualMappings = new Dictionary<int, long>();
+    // Build already resolved these normalized keys. Retain only ambiguous, exact groups
+    // of this plan; a fresh snapshot or explicit replan builds its own groups.
+    private Dictionary<int,(ExcelExistingSourceRow Source,ExcelExistingDbRow[] Rows)>? _ambiguousExact;
     private SqlSectionIdentity? _reviewedQuantityOwner;
     private bool _contractLocked;
     private string _originalScope = "";
@@ -364,25 +367,26 @@ public sealed class ExcelExistingUpdatePlan
     public IReadOnlyList<ExcelExistingDbRow> MappingCandidates(int sourceOrdinal, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var source = _sourceRows.SingleOrDefault(r => r.Ordinal == sourceOrdinal);
+        var prepared = _ambiguousExact?.GetValueOrDefault(sourceOrdinal);
+        var source = prepared?.Source ?? _sourceRows.SingleOrDefault(r => r.Ordinal == sourceOrdinal);
         if (source is null || source.ParentOrdinal is not null) return Array.Empty<ExcelExistingDbRow>();
         var key = Key(source.SectionPath, source.ParentName, source.Name, source.Unit);
         var reserved = _manualMappings.Where(m => m.Key != sourceOrdinal)
             .Select(m => m.Value).ToHashSet();
-        var exact = _originalRows.Where(old =>
+        var exact = prepared?.Rows ?? _originalRows.Where(old =>
             Key(old.SectionPath, old.ParentName, MatchName(old), old.Unit) == key).ToArray();
-        var incomingKeys = _sourceRows.Select(r => Key(r.SectionPath, r.ParentName, r.Name, r.Unit)).ToHashSet();
         var occupied = Differences.Where(d => d.Source is not null && d.Source.Ordinal != sourceOrdinal &&
             d.Existing is not null && d.Kind != ExcelExistingChangeKind.Ambiguous)
             .Select(d => d.Existing!.Id).ToHashSet();
         var allowRename = exact.Length == 0 && source.StableId is null &&
             _sourceRows.Count(r => Key(r.SectionPath, r.ParentName, r.Name, r.Unit) == key) == 1;
+        var incomingKeys = allowRename ? _sourceRows.Select(r => Key(r.SectionPath, r.ParentName, r.Name, r.Unit)).ToHashSet() : null;
         var result = (allowRename ? _originalRows : exact).Where(old =>
             {
                 token.ThrowIfCancellationRequested();
                 return (source.StableId is null || source.StableId == old.Id) &&
                     !reserved.Contains(old.Id) && !occupied.Contains(old.Id) &&
-                    (!allowRename || (old.IsImported && SameScope(source, old) &&
+                    (incomingKeys is null || (old.IsImported && SameScope(source, old) &&
                         !incomingKeys.Contains(Key(old.SectionPath, old.ParentName, MatchName(old), old.Unit)) &&
                         CompatibleArea(source, old)));
             }).OrderBy(old => old.Id).ToArray();
@@ -529,6 +533,7 @@ public sealed class ExcelExistingUpdatePlan
             .Select(r => Scope(r.SectionPath, r.ParentName, r.Unit)).ToHashSet();
         var available = new HashSet<string>(availableSystems.Select(x => Normalize(x)), StringComparer.Ordinal);
         token.ThrowIfCancellationRequested();
+        Dictionary<int,(ExcelExistingSourceRow Source,ExcelExistingDbRow[] Rows)>? ambiguousExact = null;
         var matched = new HashSet<long>();
         var diffs = new List<ExcelExistingDifference>(incoming.Count + existing.Count);
 
@@ -568,6 +573,8 @@ public sealed class ExcelExistingUpdatePlan
 
             if (issue is not null || (row is not null && !matched.Add(row.Id)))
             {
+                if (source.StableId is null && source.ParentOrdinal is null && candidates.Length != 0)
+                    (ambiguousExact ??= new()).Add(source.Ordinal,(source,candidates));
                 diffs.Add(new ExcelExistingDifference
                 {
                     Kind = ExcelExistingChangeKind.Ambiguous, Source = source, Existing = row,
@@ -698,7 +705,8 @@ public sealed class ExcelExistingUpdatePlan
             _contractLocked = contractLocked,
             _originalScope = scopeKey,
             _additionBlocker = additionBlocker,
-            _manualMappings = mappings
+            _manualMappings = mappings,
+            _ambiguousExact = ambiguousExact
         };
         token.ThrowIfCancellationRequested();
         return plan;

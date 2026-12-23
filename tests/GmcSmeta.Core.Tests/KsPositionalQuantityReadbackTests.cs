@@ -9,6 +9,7 @@ public sealed class KsPositionalQuantityReadbackTests
     [InlineData(6,27,"")]
     [InlineData(0,12,"")]
     [InlineData(6,27,"=2*3")]
+    [InlineData(6,27,"@62*2")]
     public void OwnQuantityAndPositionalWorkRequireExactStoredMoneyAndEveryLine(int qty,int work,string formula)
     {
         static SqlWriteValue V(double n)=>SqlWriteValue.From(n);
@@ -37,10 +38,31 @@ public sealed class KsPositionalQuantityReadbackTests
             // Same numeric amount and SMR, different expression: not the own receipt.
             Assert.False(Matches(current with {Rows=[changed with {Formula="=3*2"},b]}));
             Assert.False(Matches(current with {Rows=[changed with {Quantity=V(Math.BitIncrement((double)qty))},b]}));
-            var linked=SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),old,Guid.NewGuid(),owner,
-                [new(61,0m,"@62*2",false)],Guid.NewGuid());
-            Assert.False(linked.ProvesPlainQuantityReadback(41,51,Receipt(linked),rows,
-                current with {Rows=[changed with {Formula="@62*2"},b]}));
+            var twoRefs=SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),old,Guid.NewGuid(),owner,
+                [new(61,0m,"@62+@62",false)],Guid.NewGuid());
+            Assert.False(twoRefs.ProvesPlainQuantityReadback(41,51,Receipt(twoRefs),rows,
+                current with {Rows=[changed with {Formula="@62+@62"},b]}));
+        }
+        if(formula.Contains('@'))
+        {
+            var changedSource=b with {Quantity=V(4)};
+            var dependent=changed with {Quantity=V(8)};
+            SqlActQuantityCommand EditSource(SqlActQuantityCommand.Original basis)=>
+                SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),basis,Guid.NewGuid(),owner,
+                    [new(62,4m,"",false)],Guid.NewGuid());
+            var edit=EditSource(current);
+            // Current source and historical dependent work tariffs: 4*4 + 8*2.5 = 36.
+            var result=current with {Rows=[dependent,changedSource],PositionalSmr=V(36)};
+            Assert.True(edit.ProvesPlainQuantityReadback(41,51,Receipt(edit),rows,result));
+            Assert.False(edit.ProvesPlainQuantityReadback(41,51,Receipt(edit),rows,result with {Rows=[dependent,b]}));
+            Assert.False(edit.ProvesPlainQuantityReadback(41,51,Receipt(edit),rows,result with {Rows=[changed,changedSource]}));
+            var inverse=edit.CreateInverse(owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(edit)),Guid.NewGuid());
+            Assert.True(inverse.ProvesPlainQuantityReadback(41,51,Receipt(inverse),rows,current));
+            // Identical formula text on two dependents is still two edges.
+            var twoLines=current with {Rows=[changed,b,changed with {PositionId=63}],PositionalSmr=V(42)};
+            var wider=EditSource(twoLines);
+            Assert.False(wider.ProvesPlainQuantityReadback(41,51,Receipt(wider),rows,
+                result with {Rows=[dependent,changedSource,dependent with {PositionId=63}],PositionalSmr=V(56)}));
         }
         Assert.False(Matches(null));
         Assert.False(Matches(current with {PositionalSmr=null}));

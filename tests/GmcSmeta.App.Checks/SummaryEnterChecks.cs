@@ -15,18 +15,20 @@ internal static class SummaryEnterChecks
         Scenario("sup");
         Scenario("kp",false); Scenario("kp",true);
         Scenario("kp",false,true); Scenario("kp",true,true);
+        Scenario("kp",false,true,9); Scenario("kp",true,true,9);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2)
     {
         const int contract=41, obj=14, system=7;
-        var roots=Enumerable.Range(1,4).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
+        var n=Math.Max(4,count+2); var start=20m*n;
+        var roots=Enumerable.Range(1,n).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),"Узел "+id,"шт",2,10,20,5,false,""){ SystemId=system }).ToArray();
-        var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,4,roots,roots,
-            new(contract,"kp","",0,80,0,80,80,0,4)){RoundRows=true,SmrMode="sum",Statistics=new(80,0,0)};
+        var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
+            new(contract,"kp","",0,start,0,start,start,0,n)){RoundRows=true,SmrMode="sum",Statistics=new(start,0,0)};
         if(reverseUnknown.HasValue)
         {
-            var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,80,null,false,""){SystemId=system};
+            var head=new EstimateRow(RowKind.System,0,0,0,false,"","Раздел","",0,0,start,null,false,""){SystemId=system};
             doc=doc with { Rows=[head,..roots],NativeSectionOrders=new Dictionary<int,int?>{[system]=0},
                 NativeSectionSources=new Dictionary<int,long?>{[system]=null},
                 NativePositionOrders=roots.ToDictionary(r=>r.Id,r=>(system,(int?)null,(int?)(r.Id-1),(long?)null,(bool?)false)) };
@@ -46,7 +48,7 @@ internal static class SummaryEnterChecks
         foreach(var r in roots)
             foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
                 numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,v,noCatalog:true));
-        var suppliers=roots.Take(3).ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
+        var suppliers=roots.Take(n-1).ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
             0,null,"",null,system,obj,r.Name,r.Unit,"",null));
         var cells=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
             .GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)
@@ -88,11 +90,11 @@ internal static class SummaryEnterChecks
                 var qtyEdit=ScopedEnterHarness.Begin(kp,a,qty)??throw new InvalidOperationException("КП qty A unavailable");
                 qtyEdit.Text="3"; ScopedEnterHarness.Enter(kp);
                 ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==30 &&
-                    ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(90),"КП A row and contract");
+                    ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+10),"КП A row and contract");
                 ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
-                ScopedEnterHarness.Wait(()=>rows[0].PreviewQtyText==NumberText.QtyText(3) && panel.SummaryTileSellValue.Text==Money.Format(90),
+                ScopedEnterHarness.Wait(()=>rows[0].PreviewQtyText==NumberText.QtyText(3) && panel.SummaryTileSellValue.Text==Money.Format(start+10),
                     "A on warm Summary before receipt");
-                Check(Begin(rows[0],"m_uprice") is null && Begin(rows[1],"qty") is null && Begin(rows[3],"m_uprice") is null,
+                Check(Begin(rows[0],"m_uprice") is null && Begin(rows[1],"qty") is null && Begin(rows[^1],"m_uprice") is null,
                     "same A/unsupported field or missing peer opened");
                 h.Set("_serverConflict",true); Check(Begin(rows[1],"m_uprice") is null,"conflict acquired projected A"); h.Set("_serverConflict",false);
                 h.Set("_summaryFeedObserved",null); Check(Begin(rows[1],"m_uprice") is null,"missing destination checkpoint"); h.Set("_summaryFeedObserved",h.Cursor);
@@ -100,13 +102,43 @@ internal static class SummaryEnterChecks
                 Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
                     rows[0].ShownMoney.Value.MSellText==Money.Format(30) && rows[1].ShownMoney.Value.MSellText==Money.Format(24),
                     "real Summary B or retained A did not paint before ACK");
-                ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(94) && panel.SummaryTileSellValue.Text==Money.Format(94) &&
-                    panel.SummaryTileSellDetail.Text.Contains(Money.Format(94)),"A+B Summary group/contract before SQL ACK");
-                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered Summary price after КП qty");
-                Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
-                    d.Target.Id==b.Id && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),"wrong native B owner/price");
-                h.FinishCrossTab(2,unknown,false);
-                Console.WriteLine($"PASS warm КП qty → Summary price before ACK: joint row/section/contract money, FIFO and own Undo; unknown={unknown}");
+                ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+14) && panel.SummaryTileSellValue.Text==Money.Format(start+14) &&
+                    panel.SummaryTileSellDetail.Text.Contains(Money.Format(start+14)),"A+B Summary group/contract before SQL ACK");
+                var expectedTotal=start+14;
+                for(var i=2;i<count;i++)
+                {
+                    if(i==count-1)
+                    {
+                        var drafts=(System.Collections.IDictionary)h.Get("_summaryMoneyDrafts")!;
+                        var keys=drafts.Keys.Cast<object>().ToArray(); var old=drafts[keys[1]];
+                        drafts[keys[1]]=drafts[keys[2]];
+                        try { Check(Begin(rows[i],"m_uprice") is null,"substituted middle native draft admitted the tail"); }
+                        finally { drafts[keys[1]]=old; }
+                        Check(Begin(rows[2],"m_uprice") is null,"middle root admitted twice");
+                        h.Set("_serverConflict",true);
+                        try { Check(Begin(rows[i],"m_uprice") is null,"conflict acquired the middle prefix"); }
+                        finally { h.Set("_serverConflict",false); }
+                    }
+                    var value=11+i; Edit(i,"m_uprice",value.ToString()); expectedTotal+=2*(value-10);
+                    Check(h.Submitted.Length==1 && rows[i].ShownMoney.Value.MSellText==Money.Format(2*value),
+                        $"independent native Summary line {i} did not paint before first ACK");
+                }
+                ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(expectedTotal) &&
+                    panel.SummaryTileSellValue.Text==Money.Format(expectedTotal) && panel.SummaryTileSellDetail.Text.Contains(Money.Format(expectedTotal)),
+                    "complete bounded Summary contract and section with A held");
+                Check(ReferenceEquals(grid.ItemsSource,source) && rows[0].ShownMoney.Value.MSellText==Money.Format(30) &&
+                    Enumerable.Range(1,count-1).All(i=>rows[i].ShownMoney.Value.MSellText==Money.Format(2*(11+i))),
+                    "earlier accepted scalar lost its paint");
+                for(var i=1;i<count;i++)
+                {
+                    h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==i+1,"next ordered native Summary price");
+                    Check(h.Submitted[i].Intent.ClientSessionId==h.Session && h.Submitted[i].Intent.Changes.Any(d=>
+                        d.Target.Id==rows[i].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is double price && price==11+i),
+                        "wrong native owner, row or price");
+                    if(i==1 && count>2) Check(Begin(rows[count],"m_uprice") is null,"partial ACK granted unproved continuation");
+                }
+                h.FinishCrossTab(count,unknown,false);
+                Console.WriteLine($"PASS warm КП qty → Summary prices before ACK: joint row/section/contract money, FIFO and own Undo; tickets={count}, unknown={unknown}");
                 return;
             }
             Edit(0,"m_uprice","12");

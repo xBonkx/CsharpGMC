@@ -25,7 +25,7 @@ public partial class EstimateView
     private static readonly List<CopiedRow> ClipboardRows = new();
     private static bool ClipboardIsOurs;
     private static bool ClipboardOrdinaryBundle;
-    private sealed record ClipboardFamilyStamp(IReadOnlyList<CopiedRow> Rows,string Token,uint Sequence,bool Complete,bool HasComponentMaps,bool FormulaFamiliesReady);
+    private sealed record ClipboardFamilyStamp(IReadOnlyList<CopiedRow> Rows,string Token,uint Sequence,bool Complete,bool NeedsNativeProof,bool FormulaFamiliesReady);
     private static ClipboardFamilyStamp? ClipboardFamilyAtCopy;
     private static IReadOnlyDictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>? ClipboardFirstFormulas;
 
@@ -90,14 +90,14 @@ public partial class EstimateView
 
     // A read-only native snapshot, common to Ctrl+C and live Ctrl+D. No Windows clipboard access.
     private Func<EditableEstimateRow,CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal?>? CaptureFormulaSource(
-        EstimateDocument document,EstimateClipboardProjection.FamilyShape familyShape,IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? liveSections=null)
+        EstimateDocument document,EstimateClipboardProjection.FamilyShape familyShape,IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? liveSections=null,bool bindPlainFamily=false)
     {
         if (_scopedReadNonce is { } nonce && familyShape!=EstimateClipboardProjection.FamilyShape.Unproven && _scopedStructureIdentity is { } sourceOwner &&
             _scopedCells is { } cells && ScopedStructureContextReady(document) && ScopedOrderViewReady &&
             _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages && sourceOwner.ObjectId==_doc.ObjectId &&
             _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
             return (root,copy)=>SqlRootPositionInsertCommand.FirstFormulaOriginal.Capture(nonce,sourceOwner,root.Id,root.Source.SystemId,copy,
-                cells.Numbers,familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source,liveSections?.GetValueOrDefault(root.Source.SystemId));
+                cells.Numbers,familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source,liveSections?.GetValueOrDefault(root.Source.SystemId),bindPlainFamily);
         return null;
     }
 
@@ -119,6 +119,7 @@ public partial class EstimateView
         // The legacy projection can flatten a header or child into a bare
         // row. It does not by itself prove the source tree is complete.
         var familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
+        bool needsNativeProof=SqlRootPositionInsertCommand.NeedsNativeFamilyPaste(picked);
         Dictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>? formulas=null;
         if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoots)
         {
@@ -139,7 +140,7 @@ public partial class EstimateView
                         picked[i]=picked[i] with {Children=Array.AsReadOnly(children.ToArray())};
             // Capture the exact native cells at Ctrl+C, not at paste time. Parse/evaluate on
             // the paste worker. A partial selection or child projected as a root cannot opt in.
-            if (CaptureFormulaSource(document,familyShape) is { } capture)
+            if (CaptureFormulaSource(document,familyShape,bindPlainFamily:needsNativeProof && familyShape==EstimateClipboardProjection.FamilyShape.Complete) is { } capture)
                 for (int i=0;i<ordered.Length;i++)
                 {
                     if (capture(ordered[i],picked[i]) is not { } native) continue;
@@ -182,7 +183,7 @@ public partial class EstimateView
             ClipboardSequenceAtCopy = sequence;
             ClipboardFamilyAtCopy=familyShape==EstimateClipboardProjection.FamilyShape.None ? null :
                 new ClipboardFamilyStamp(Array.AsReadOnly(picked.ToArray()),token,sequence,familyShape==EstimateClipboardProjection.FamilyShape.Complete,
-                    picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)==true),formulas?.Count==picked.Count &&
+                    needsNativeProof,formulas?.Count==picked.Count &&
                     picked.All(SqlRootPositionInsertCommand.HasMaterialFamilyShape));
             ClipboardIsOurs = true;
         }

@@ -391,3 +391,29 @@ Windows-проверка общего пакета A1077–A1082 на изоли
 - [ ] **№A1088 Обычный financial Capture: identity+graph один сетевой пакет (№17.2) - CODE READY, live two-client acceptance NOT RUN.** SqlFinancialGraphOriginal.Capture (вкл fresh XLSX) отправляет прежние identity SELECT и полный graph batch сразу в одном Snapshot. 2→1 roundtrips; отдельные SELECT/CAS/permissions не удалены. Server IF @@ROWCOUNT<>1 RETURN; оба прежних decoders и extra-resultset guard, missing/duplicate owner reject, write/Undo/journal unchanged.
 
 Windows-проверка общего пакета A1083–A1088 на изолированной копии main `edf03c0c405e1cbdba105b976831f027f6ce3e5f`: Release 0 ошибок/486 предупреждений (20.48 с); xUnit 128/128 PASS (260 ms, 0 skipped); WPF 3/3 без БД: Сводная КП⇄Сводная unknown=False/True, суммы строки/раздела/КП до ACK, FIFO/own Undo; Материалы 2/3/9 и обратные направления; КС 2500/held write/readback. +209/−90 source lines без тестов/docs; git diff --check PASS. Рабочая БД/версия/релиз не затронуты. Live WPF acceptance и DEMO maintenance отдельно.
+
+<a id="s01-accept-a1089"></a>
+
+- [ ] **№A1089 КП→Сводная: единая bounded серия до ACK (№11/16) - CODE READY, live two-client acceptance NOT RUN.** Тёплый КП qty A→Сводная «Как в КП» 1–127 independent client prices (2–128 tickets) через один common indexed native paint/token/receipt/FIFO proof с уже готовым Materials path. UI adapters только свои native values/row identity; предшествующий денежный результат + одна новая дельта, SQL +0. WPF 9 inputs, 220→318, tamper/conflict/reject/unknown/own Undo; Summary post-ACK ещё закрыт.
+
+<a id="s01-accept-a1090"></a>
+
+- [ ] **№A1090 Financial Capture estimateCells: один batch MAIN/ДС/этап (№17.2) - CODE READY, live two-client acceptance NOT RUN.** Штатный EstimateCellIdentitySql с native agreement/base/parent/act-line predicates и unlocked check упакован с полным graph SQL общим helper A1088. 2→1 trips, ни одного SELECT/guard не удалено; SummaryLink, write/Undo/CAS unchanged.
+
+<a id="s01-accept-a1091"></a>
+
+- [ ] **№A1091 КС-2: одна местная ссылка при positional SMR (№14) - CODE READY, live two-client acceptance NOT RUN.** Одна @ID в приватном обычном акте, ввод ссылки/изменение её источника и own Undo/Redo. Общий proof проверяет обе сохранённые строки, исторические ставки, точный text/qty, native smr_amount и receipt. 1 packet/3 SELECT→0; несколько ссылок, переадресации, allocations/linked/foreign fallback.
+
+<a id="s01-accept-a1092"></a>
+
+- [ ] **№A1092 Спецификация: готовые кандидаты для неоднозначных строк (№13/17.2) - CODE READY, live two-client acceptance NOT RUN.** В одном Build exact group, source-key и Excel key/ordinal уже подготовлены. MappingCandidates использует группу текущего плана: 16×482=7712 повторных вычислений имени/ключа КП и 16 построений Excel key set→0. Locked/used IDs и повторная сверка файла/SHA/owner/SQL перед записью сохранены; новый compare получает свой индекс. Никакого межвладельческого cache.
+
+<a id="s01-accept-a1093"></a>
+
+- [ ] **№A1093 Редактор КС: точный raw signer как в AgreementCard (№07/R41) - CODE READY, live two-client acceptance NOT RUN.** Общий ordinal dirty/save в уже admitted signer route: edge whitespace в raw Text не обрезается, неизменённые соседние реквизиты не пишутся, own native before/after/receipt/inverse. NULL admission, SitePart, legacy unchanged. Проверка Save и exact cust_name в offline WPF.
+
+<a id="s01-accept-a1094"></a>
+
+- [ ] **№A1094 Ctrl+V: полная plain+formula mix с точным native source (№15) - CODE READY, live two-client acceptance NOT RUN.** Прежний bit-exact native ReadPositionCurrent pass сохраняет компактное подтверждение обычных семей у formula-containing opening (≤1 bit на позицию, no raw copy), точный child count/owner/native parent/roundtrip/row instance. Common stamp checker для обеих семей, one native append/receipt/Undo/Redo; 0 новых SQL. Same/cross KP × root/component formula, loss of bit/foreign nonce/changed source rejects; raw mixed/replacement по-прежнему закрыты.
+
+Windows-проверка общего пакета A1089–A1094 на изолированной копии main `834c42c4c382a175a75e8433d036ac973274b919`: Release 0 ошибок/486 предупреждений (20.54 с); xUnit 152/152 PASS (494 ms, 0 skipped); WPF 4/4 PASS: Сводная warm forward 2 и 9 tickets + обе unknown, обратная ветвь; Материалы 2/3/9 и оба направления; КС 2500; `--ks-requisites-spacing-check` PASS, реальный prepare exact signer и own inverse с модельным terminal witness, isolated scratch. Native budget 2–128 by code; 9 actual WPF. +233/−105 source lines без тестов/docs; git diff --check PASS. Без БД в этих проверках, версия и релиз отдельно.

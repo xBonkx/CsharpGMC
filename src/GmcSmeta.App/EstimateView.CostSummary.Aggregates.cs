@@ -185,12 +185,12 @@ public partial class EstimateView
 
     private Action<PendingCellOutcome>? WithSummaryAggregate(Action<PendingCellOutcome>? cell,
         SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, CostSummaryRow>? rows, SummaryRow? priceOwner = null,
-        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null)
+        Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false)
     {
         rows ??= new Dictionary<long, CostSummaryRow>();
         var complete = SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes, rows, out var fixedDocument);
         var writer = complete && !fixedDocument && rows.Count == 1 && prepared.Adapter is (SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand) ? prepared : null;
-        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: prepared.Intent.Changes, RootWriter: writer), preparedPaint);
+        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: prepared.Intent.Changes, RootWriter: writer), preparedPaint,deferRefresh);
     }
 
     private Action<PendingCellOutcome>? WithSummaryText(Action<PendingCellOutcome>? cell, SqlWritePreparedCommand prepared)
@@ -213,13 +213,13 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? WithSummaryDraft(Action<PendingCellOutcome>? cell,
-        SqlWritePreparedCommand prepared, SummaryMoneyDraft draft, Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null)
+        SqlWritePreparedCommand prepared, SummaryMoneyDraft draft, Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null,bool deferRefresh=false)
     {
         if (_summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data, _costSummaryData)) return cell;
         var id = prepared.Intent.OperationId;
         if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline) })) return cell;
         if (draft.PriceOwner is { } priceOwner) UpdateSummaryCombinedPrice(priceOwner, baseline.AmountSnapshot.Data, preparedPaint);
-        RefreshSummaryMoneyDrafts(baseline);
+        if(!deferRefresh) RefreshSummaryMoneyDrafts(baseline);
         return outcome =>
         {
             try { cell?.Invoke(outcome); }
@@ -332,12 +332,8 @@ public partial class EstimateView
             var drafts = _summaryMoneyDrafts.Values.ToArray();
             var tab = _acceptedCellTab;
             var arrival = _scopedCellBurst?.Arrival as WarmSummaryQty;
-            bool ExactArrival() => arrival is null || tab is {Mode:"summary",Burst.Accepted:[var first,var last]} &&
-                ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(tab.Burst.Arrival,arrival) && ReferenceEquals(first,arrival.First) &&
-                arrival.Basis() && ReferenceEquals(arrival.Row.ShownMoney.Value,arrival.Money) && arrival.Row.PreviewQtyText==arrival.Money.QtyText &&
-                PendingOrConfirmedPrice(first) && PendingOrConfirmedPrice(last) && drafts is [{Complete:true} only] &&
-                ReferenceEquals(only.RootWriter,last.Command) && ReferenceEquals(only.Inputs,last.Command.Intent.Changes) &&
-                ReferenceEquals(only.PriceOwner,tab.Row);
+            bool ExactArrival() => arrival is null || tab is not null && ReferenceEquals(tab,NavigableCellTab) &&
+                ReferenceEquals(WarmPaintPrefix(tab,"summary",_scopedCellReadbacks.Count),arrival);
             var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival();
             if (discardPrevious || cannotProject)
             {
@@ -346,18 +342,27 @@ public partial class EstimateView
             }
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
-            if(arrival is not null) cache=cache with {Amounts=arrival.Amounts};
-            var singles = drafts.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner)).ToArray();
+            // The common proof revalidated every corresponding native ticket and paint above.
+            // Reuse a completed prefix only on its exact last ticket; never wait for an in-flight one.
+            var saved=arrival?.Prepared;
+            var frozen=saved is {} done && tab is not null && done.Count <= tab.Burst.Accepted.Count &&
+                ReferenceEquals(done.Last,tab.Burst.Accepted[done.Count-1]) ? saved : null;
+            var prefixAmounts=frozen?.Amounts ?? arrival?.Amounts;
+            var financial=arrival is not null ? tab!.Burst.Accepted.Skip(frozen?.Count ?? 1)
+                .Select(a=>_summaryMoneyDrafts[a.Command.Intent.OperationId]).ToArray() : drafts;
+            var touchedWarm=arrival is not null ? tab!.Burst.Accepted.Select(a=>a.Id).ToArray() : null;
+            if(prefixAmounts is not null) cache=cache with {Amounts=prefixAmounts};
+            var singles = financial.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner)).ToArray();
             var combined = _summaryCombinedPrices.Values.ToArray();
             var stableDocument = drafts.All(d => d.FixedDocument);
             var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null);
             var series = PendingRootMoneySeries("summary",drafts.Length,out var seriesCurrent);
-            var writer = CurrentMoneyWriter(drafts is [var one] ? one.RootWriter : null, summaryCursor);
+            var writer = CurrentMoneyWriter(financial is [var one] ? one.RootWriter : null, summaryCursor);
             if (arrival is null && projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
                 SqlServerCostSummary.LiteralRootPrice(writer) is { Target.Field: "price" } price && price.Target.Id == id)
                 drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id))?.Result;
-            var projectData=arrival?.Amounts.Data ?? data;
-            var projectDocument=arrival?.Image ?? estimate;
+            var projectData=prefixAmounts?.Data ?? data;
+            var projectDocument=frozen?.Image ?? arrival?.Image ?? estimate;
             EstimateDocument? image = null;
             void Capture(EstimateDocument result) { image = result; ready?.Capture(result); }
             var held = options.Mode == "kp" && options.CollapsedSystems.Count != 0
@@ -376,15 +381,19 @@ public partial class EstimateView
                 var next = SqlServerCostSummary.OverlaySummaryMoney(projectData, rowImages, options.MissingMask,
                     out var sameMembers, token);
                 if (next is null) return default;
-                var contract = projectContract ? SqlServerCostSummary.PreviewContract(projectDocument!, projectData,
-                    drafts.Select(d => d.Inputs!), token, writer, fifo: series,
-                    share: Capture) : null;
+                ContractTotals? contract=null;
+                if(projectContract)
+                {
+                    if(frozen.HasValue && financial.Length==0) { Capture(projectDocument!); contract=projectDocument!.Totals; }
+                    else contract=SqlServerCostSummary.PreviewContract(projectDocument!,projectData,financial.Select(d=>d.Inputs!),
+                        token,writer,fifo:series,share:Capture);
+                }
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
                 var projected = PrepareSummaryProjection(next, options, token, cache);
                 // Only monetary labels from the detached projection; never publish its editors, positions or cursors.
                 var touched = rowImages.SelectMany(rows => rows.Keys).ToHashSet();
-                if(arrival is not null) touched.Add(arrival.First.Id);
+                if(touchedWarm is not null) touched.UnionWith(touchedWarm);
                 var groups = projected.Result.Rows.Where(r => r.IsTotalRow ||
                     (r.IsSystemHeader || r.IsMerged) && r.MemberIds.Any(touched.Contains))
                     .ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);

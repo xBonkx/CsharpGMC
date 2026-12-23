@@ -1383,8 +1383,8 @@ public partial class EstimateView
             // КП supplies only the row identity for planning fields; the editable
             // native planning value is the one frozen by this Summary publication.
             !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
-        if (_scopedCellBurst is {CostTabOwner:null} transfer)
-            return field=="price" && InitialWarmQty(transfer,"summary") is WarmSummaryQty warm && id!=warm.First.Id &&
+        if (_scopedCellBurst is {} transfer && (transfer.CostTabOwner is null || transfer.Arrival is WarmSummaryQty))
+            return field=="price" && WarmSiblingInput(transfer,"summary") is WarmSummaryQty warm && !warm.Contains(id) &&
                 WarmSalePeer(transfer,id,source) is {} target && SummarySaleLineMatches(row,target.Source) &&
                 SameSummarySalePeer(target.Source,transfer,originals,estimateCells) &&
                 CostRowPriceInputReady(transfer,source);
@@ -1422,9 +1422,9 @@ public partial class EstimateView
             CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
-        if(burst.CostTabOwner is null)
+        if(burst.CostTabOwner is null || burst.Arrival is WarmSummaryQty)
         {
-            if(field!="price" || InitialWarmQty(burst,"summary") is not WarmSummaryQty warm ||
+            if(field!="price" || WarmSiblingInput(burst,"summary") is not WarmSummaryQty warm || warm.Contains(id) ||
                 SqlServerCostSummary.LiteralRootPrice(prepared) is not {Target.Field:"price"} literal || literal.Target.Id!=id ||
                 edit.Data is null || SqlServerCostSummary.PreparedMoneyRows(edit.Data,[id],prepared.Intent.Changes) is not {} money ||
                 money.GetValueOrDefault(id) is not {ProcurementIdentityKnown:true,NativeProcurementId:null,Fact:false,Kids:false,Work:false,FactPrice:null} post ||
@@ -1432,12 +1432,20 @@ public partial class EstimateView
                 post.Name!=other.Source.Name || post.Unit!=other.Source.Unit || post.Qty!=other.Source.Qty) return false;
             bool Owns() => warm.Basis() && filter==_summaryTransportFilterVersion && ReferenceEquals(source,SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit);
+            var adopt=burst.Arrival is null;
             return EnqueueScopedBurstInput(burst,id,field,input,edit.Row.Name,prepared,()=>
             {
                 if(!Owns()) return null;
-                warm.First.PricePreview+=BeginCostTabIdentityPreview(warm.Row,"qty",warm.Money.QtyText,new(()=>warm.Money));
-                return BeginSummaryBurstPrice(burst,edit,prepared,null,money);
-            },CaptureScopedSummaryAckIdleRow(document,edit.Owner,edit.MemberIds),handoff:(warm,Owns));
+                if(adopt)
+                {
+                    warm.First.PricePreview+=BeginCostTabIdentityPreview(warm.Row,"qty",warm.Money.QtyText,new(()=>warm.Money));
+                    warm.RetainQuantity(this);
+                }
+                var settle=BeginSummaryBurstPrice(burst,edit,prepared,null,money);
+                if(settle is not null) warm.RetainSale(this,edit.Row,prepared);
+                return settle;
+            },CaptureScopedSummaryAckIdleRow(document,edit.Owner,edit.MemberIds),handoff:(warm,Owns),
+                afterPreview:()=>{ if(_summaryAggregateBaseline is {} baseline) RefreshSummaryMoneyDrafts(baseline); });
         }
         if (edit.ScalarSupplier is not null && burst.Accepted.Count != 0 && !ScopedInputLaneAllows(burst, prepared)) return false;
         Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed = null;
@@ -1464,7 +1472,7 @@ public partial class EstimateView
             if (BeginSummaryDisplay(edit, edit.Field, text, money) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
-            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row, composed);
+            return WithSummaryAggregate(first.Cells[0], prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null);
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
         var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: SummaryMoneyForDisplay(edit.Row, money));
@@ -1474,7 +1482,7 @@ public partial class EstimateView
             return null;
         }
         token.Cells.Add(complete);
-        return WithSummaryAggregate(complete, prepared, money, edit.Row, composed);
+        return WithSummaryAggregate(complete, prepared, money, edit.Row, composed,deferRefresh:alreadyPrepared is not null);
     }
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)

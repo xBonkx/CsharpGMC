@@ -74,7 +74,7 @@ internal static class KsRequisitesSpacingChecks
     {
         var epoch = Guid.NewGuid();
         var cursor = new SqlWriteFeedCursor(epoch, 10, 0, 7);
-        var window = new KsRequisitesWindow("", 3, "unused", new(1, 2, cursor), () => cursor);
+        var window = new KsRequisitesWindow("", 3, Guid.NewGuid().ToString("N"), new(1, 2, cursor), () => cursor);
         try
         {
             var values = new SqlServerKsRequisites.Values(1, "Объект", "", "", "", "", "Иванов", "", "", "", "", "", "", "Часть");
@@ -120,6 +120,35 @@ internal static class KsRequisitesSpacingChecks
             Require(position.IsReadOnly && !company.IsReadOnly && save.IsEnabled && company.MaxLength == 2000,
                 "The organization did not use its proved native width.");
 
+            // This is the actual Save preparation without dispatching SQL.
+            var padded = signerBasis with { Organization = new(" ООО ", 255) };
+            publish.Invoke(window, [values with {CustomerOrganization=" ООО "}, cursor, siteBasis, padded, reason]);
+            const System.Reflection.BindingFlags access = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var owned = typeof(KsRequisitesWindow).GetField("_owned",access)!.GetValue(window);
+            var prepare = typeof(KsRequisitesWindow).GetMethod("PrepareOwnedEdit",access)!;
+            object? Prepare() => prepare.Invoke(window,[owned,false]);
+            Require(!save.IsEnabled && Prepare() is null, "Untouched native padding became a signer change.");
+            signer.Text = "Иванов ";
+            Require(save.IsEnabled && company.IsReadOnly && company.Text==" ООО ", "An exact one-field signer edit was disabled.");
+            var prepared = Prepare() ?? throw new InvalidOperationException("The enabled signer edit produced no command.");
+            var command = (SqlKsCustomerSignerCommand)prepared.GetType().GetProperty("Adapter")!.GetValue(prepared)!;
+            var edit = command.Intent.Changes.Single();
+            Require(edit.Target.Field=="cust_name" && (string?)edit.Expected.Value=="Иванов" &&
+                (string?)edit.Desired.Value=="Иванов ", "The KS editor changed the native text before dispatch.");
+            var receipt = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+                new SqlWriteReceipt(command.Intent,[new(edit.Target,edit.Expected,edit.Desired)]));
+            // Model a terminal SQL witness, not merely a receipt, for the offline own-inverse check.
+            var after = padded with { CustomerName="Иванов ", LegalVersion="0000000000000002" };
+            typeof(SqlKsCustomerSignerCommand).GetField("witnessed",access)!.SetValue(command,after);
+            var session = command.Intent.ClientSessionId;
+            Require(command.MatchesReadback(session,receipt,after) &&
+                !command.MatchesReadback(session,receipt,after with { CustomerName="Иванов" }),
+                "Signer readback accepted a different native string.");
+            var inverse = command.CreateInverse(session,receipt,Guid.NewGuid()).Intent.Changes.Single();
+            Require(inverse.Target==edit.Target && inverse.Expected.Equals(edit.Desired) && inverse.Desired.Equals(edit.Expected),
+                "Own signer Undo did not restore the exact before image.");
+            signer.Text="Иванов";
+            Require(!save.IsEnabled && Prepare() is null, "Restoring the original signer left a pending change.");
         }
         finally { window.Close(); }
     }

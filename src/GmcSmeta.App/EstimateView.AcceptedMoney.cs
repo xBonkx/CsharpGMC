@@ -234,6 +234,8 @@ public partial class EstimateView
         tab.ImageCurrent = current;
         if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)
             warm.Prepared=(tab.Burst.Accepted.Count,image,current);
+        if(tab.Mode=="summary" && tab.Burst.Arrival is WarmSummaryQty cost && summary is not null)
+            cost.Prepared=(tab.Burst.Accepted.Count,tab.Burst.Accepted[^1],image,summary);
         tab.SummaryAmounts = summary;
         if (tab.Navigated) ShowAcceptedMoney(tab);
     }

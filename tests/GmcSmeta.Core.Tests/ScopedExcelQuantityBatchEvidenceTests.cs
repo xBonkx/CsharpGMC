@@ -331,6 +331,35 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
+    public void ExactMappingOfferDoesNotRebuildDocumentKeysForEachAmbiguousSource()
+    {
+        const int groups=16;
+        var twins=Enumerable.Range(1,groups).SelectMany(i=>new[]{Existing(i*2,"Марка "+i),
+            Existing(i*2+1,"Марка "+i)}).ToArray();
+        var input=Enumerable.Range(1,groups).Select(i=>Incoming(twins[(i-1)*2],i,"Марка "+i)
+            with {StableId=null}).ToArray();
+        var small=Plan(twins,input);
+        var large=Plan(twins.Concat(Enumerable.Range(100,450).Select(i=>Existing(i,"Другая "+i))).ToArray(),input);
+
+        // Only measure the offer for an already compared workbook, not either plan build.
+        // Another 450 unrelated native rows must not create 16 x 450 sets of parsed
+        // JSON provenance / normalized keys. The range allows for runtime bookkeeping.
+        static long OfferBytes(ExcelExistingUpdatePlan plan)
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            var offer=plan.ScopedQuantityMapping(Owner);
+            long allocated=GC.GetAllocatedBytesForCurrentThread()-start;
+            Assert.NotNull(offer);
+            Assert.Equal(groups,offer!.Rows.Count);
+            foreach(var row in offer.Rows)
+                Assert.Equal(new[]{row.Source.Ordinal*2L,row.Source.Ordinal*2L+1},row.Candidates.Select(c=>c.Id));
+            return allocated;
+        }
+        var reference=OfferBytes(small);
+        Assert.InRange(OfferBytes(large),0L,reference+128*1024);
+    }
+
+    [Fact]
     public void DeadEndCollisionStaleSnapshotOrRepeatingTheSameExcelRowNeverYieldAPartialWrite()
     {
         var a=Existing(11);var b=Existing(22) with {Quantity=3m,ExtraJson=ExcelSourceIdentity.Initial("{}","Труба",3m)};

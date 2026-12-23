@@ -48,6 +48,37 @@ public sealed class FinancialSnapshotBasisTests
         Assert.Null(graph.Cells[new(SqlWriteEntity.Position,11,"formulas")].Value);
     }
 
+    [Theory]
+    [InlineData("main",false)]
+    [InlineData("dop",false)]
+    [InlineData("kp",true)]
+    public void EstimateCellPacketRetainsNumberedLegalOrPhysicalStageIdentity(string kind,bool stage)
+    {
+        var packet=SqlFinancialGraphOriginal.EstimateCellSnapshotBasisSql;
+        Assert.StartsWith(SqlSectionOrderOriginal.EstimateCellIdentitySql+"\nIF @@ROWCOUNT <> 1 RETURN;",packet);
+        Assert.EndsWith(SqlLinkedFinancialGraph.Sql,packet);
+        Assert.NotEqual(SqlFinancialGraphOriginal.SnapshotBasisSql,packet);
+        object?[] row=[Epoch,9L,"",kind,3L,5L,kind=="dop" ? 7L : null,stage ? "" : "2",
+            "0000000000000003","17",kind=="dop" ? "BASE" : null,false,stage ? 23L : null,stage ? "dop" : null,stage ? 7L : null];
+        var names=Enumerable.Range(0,row.Length).Select(i=>$"f{i}").ToArray();
+        var graphSets=Graph();
+        graphSets[0].Columns.Add("stage_of",typeof(long));
+        graphSets[0].Rows[0]["stage_of"]=row[12] ?? DBNull.Value;
+        using var joined=new DataTableReader([Table(names,row),..graphSets]);
+        var (identity,graph)=SqlFinancialGraphOriginal.DecodeSnapshotBasis(joined,Owner,null,default,estimateCells:true);
+        using var single=new DataTableReader(Table(names,row));
+        Assert.Equal(SqlSectionIdentity.ReadOwned(single,Owner,default),identity);
+        Assert.Equal(row[12],identity.StageOf);
+        Assert.Equal(row[14],identity.ParentBaseId);
+        using var separateGraph=new DataTableReader(graphSets);
+        Assert.True(SqlLinkedFinancialGraph.Same(SqlLinkedFinancialGraph.Read(Owner,separateGraph,null)!,graph));
+        Assert.True(graph.Cells[new(SqlWriteEntity.Act,4,"signed")].MatchesNative(true));
+
+        row[11]=true;
+        using var signed=new DataTableReader(Table(names,row)); // refuses before requesting a graph
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphOriginal.DecodeSnapshotBasis(signed,Owner,null,default,estimateCells:true));
+    }
+
     [Fact]
     public void MissingDuplicateForeignAndIncompleteResultsAreNeverAccepted()
     {

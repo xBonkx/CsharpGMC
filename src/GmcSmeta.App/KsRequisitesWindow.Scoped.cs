@@ -37,14 +37,17 @@ public partial class KsRequisitesWindow
         (CustOrgBox, SqlKsCustomerSignerCommand.Field.Organization, _loaded?.CustomerOrganization ?? CustOrgBox.Text)
     ];
 
-    private static bool Edited(string text, string original) => text != original && text.Trim() != original;
-    private bool SitePartDirty => _loaded is { } original && Edited(SitePartBox.Text, original.SitePart);
+    // The signer is the same native field as in the agreement card: edge spaces are data.
+    private static bool SignerEdited((TextBox Box, SqlKsCustomerSignerCommand.Field Field, string Original) entry) =>
+        !StringComparer.Ordinal.Equals(entry.Box.Text, entry.Original);
+    private bool SitePartDirty => _loaded is { } original && SitePartBox.Text != original.SitePart &&
+        SitePartBox.Text.Trim() != original.SitePart;
 
     private void UpdateOwnedButtons()
     {
         if (_owned is null || _closed) return;
         var fields = SignerFields();
-        var changed = fields.Where(f => Edited(f.Box.Text, f.Original)).ToArray();
+        var changed = fields.Where(SignerEdited).ToArray();
         var siteDirty = SitePartDirty;
         var locked = _saving || _attempt is not null;
         SitePartBox.IsReadOnly = locked || _editable is null || changed.Length != 0;
@@ -65,7 +68,7 @@ public partial class KsRequisitesWindow
 
     private Command? PrepareOwnedEdit(OwnedRead owned, bool invert)
     {
-        var changed = SignerFields().Where(f => Edited(f.Box.Text, f.Original)).ToArray();
+        var changed = SignerFields().Where(SignerEdited).ToArray();
         var siteDirty = SitePartDirty;
         var dirtyCount = changed.Length + (siteDirty ? 1 : 0);
         if (dirtyCount > 1)
@@ -77,7 +80,7 @@ public partial class KsRequisitesWindow
             SqlKsSitePartCommand.Create(owned.Nonce, siteBasis, SitePartBox.Text.Trim(), Guid.NewGuid(), _session) is { } site)
             return Bind(site);
         if (changed is [var change] && _signerEditable is { } signerBasis &&
-            SqlKsCustomerSignerCommand.Create(owned.Nonce, signerBasis, change.Box.Text.Trim(), Guid.NewGuid(), _session,
+            SqlKsCustomerSignerCommand.Create(owned.Nonce, signerBasis, change.Box.Text, Guid.NewGuid(), _session,
                 change.Field) is { } signer)
             return Bind(signer);
         return null;

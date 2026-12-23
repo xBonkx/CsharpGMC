@@ -61,13 +61,16 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     }
     // The same identity statement and complete native graph travel together. Do not
     // fetch a graph for a missing/ambiguous identity, even on the server side.
-    internal static readonly string SnapshotBasisSql = IdentitySql +
+    private static string WithSnapshotGraph(string identitySql) => identitySql +
         "\nIF @@ROWCOUNT <> 1 RETURN;\nDECLARE @owner bigint=@id;\n" + SqlLinkedFinancialGraph.Sql;
+    internal static readonly string SnapshotBasisSql = WithSnapshotGraph(IdentitySql);
+    internal static readonly string EstimateCellSnapshotBasisSql = WithSnapshotGraph(SqlSectionOrderOriginal.EstimateCellIdentitySql);
 
     internal static (SqlSectionIdentity Identity, SqlLinkedFinancialGraph.Snapshot Graph) DecodeSnapshotBasis(
-        System.Data.Common.DbDataReader reader, long owner, SqlTransaction? transaction, CancellationToken token)
+        System.Data.Common.DbDataReader reader, long owner, SqlTransaction? transaction, CancellationToken token, bool estimateCells = false)
     {
         var identity = SqlSectionIdentity.ReadOwned(reader,owner,token);
+        if (estimateCells && identity.Locked) throw new SqlWriteDependencyException("Документ заблокирован.");
         if (!reader.NextResult()) throw new InvalidDataException("Неполный финансовый снимок.");
         var graph = SqlLinkedFinancialGraph.Read(owner,reader,null,transaction)
             ?? throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
@@ -84,13 +87,15 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         if(tx.IsolationLevel!=System.Data.IsolationLevel.Snapshot) throw new SqlWriteDependencyException("Финансовый оригинал требует Snapshot отображения.");
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Fixture nonce required.");
         SqlSectionIdentity identity;
-        if (graph is null && !estimateCells && !allowNumberedMainPrice)
+        if (graph is null && (estimateCells || !allowNumberedMainPrice))
         {
-            using var cmd = new SqlCommand(SnapshotBasisSql,conn,tx);
+            // Estimate cells retain their own legal/linked identity, including the native
+            // parent/base and foreign act-line predicates, even for numbered MAIN.
+            using var cmd = new SqlCommand(estimateCells ? EstimateCellSnapshotBasisSql : SnapshotBasisSql,conn,tx);
             cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=owner;
             using var cancel = SqlReadCancellation.Register(cmd,token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd,token);
-            (identity,graph) = DecodeSnapshotBasis(reader,owner,tx,token);
+            (identity,graph) = DecodeSnapshotBasis(reader,owner,tx,token,estimateCells);
         }
         else
         {

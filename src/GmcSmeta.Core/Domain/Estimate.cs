@@ -355,12 +355,28 @@ public static partial class EstimateReader
         }
     }
 
-    internal sealed class OpeningPositions(List<EstimateRow> positions, bool hasRootPurchase, Dictionary<EstimateRow,(int Index,int Count)>? exactFamilies=null)
+    internal sealed class OpeningPositions(List<EstimateRow> positions, bool hasRootPurchase, Dictionary<EstimateRow,(int Index,int Count)>? exactFamilies=null,
+        System.Collections.BitArray? plainFamilies=null)
         : System.Collections.ObjectModel.ReadOnlyCollection<EstimateRow>(positions)
     {
         internal bool HasRootPurchase { get; } = hasRootPurchase;
-        internal int ExactFamilyIndex(EstimateRow row,int count) => exactFamilies is not null &&
-            exactFamilies.TryGetValue(row,out var f) && f.Count==count ? f.Index : -1;
+        internal int ExactFamilyIndex(EstimateRow row,int count,bool plain=false,int at=-1)
+        {
+            if(!plain) return exactFamilies is not null && exactFamilies.TryGetValue(row,out var f) && f.Count==count ? f.Index : -1;
+            if(plainFamilies is null || plainFamilies.Length!=Count || count<=0) return -1;
+            if(at<0)
+            {
+                int lo=0,hi=Count;
+                while(lo<hi) {int mid=lo+(hi-lo)/2; if(this[mid].SortKey<row.SortKey) lo=mid+1; else hi=mid;}
+                at=lo;
+            }
+            // Native AddPositions marked this complete, contiguous root/children group, not
+            // another document's equal decimal row. The next root/header cannot be swallowed.
+            if(at>=Count || !ReferenceEquals(this[at],row) || !plainFamilies[at] || count>=Count-at) return -1;
+            int last=at+count;
+            return this[last].ParentPositionId==row.Id && this[last].SystemId==row.SystemId &&
+                (last+1==Count || this[last+1].ParentPositionId!=row.Id) ? at : -1;
+        }
     }
 
     private static EstimateDocument BuildDocument(int contractId, Head head, TagRules rules,
@@ -379,9 +395,12 @@ public static partial class EstimateReader
         // to the displayed parent. SQL order is usually sufficient within each list.
         var siblings = new Dictionary<(int SystemId, int? ParentId), List<PositionRow>>();
         var needsSort = new HashSet<(int SystemId, int? ParentId)>();
+        bool clipboardFormulaCandidate=false;
         foreach (var p in positions)
         {
             token.ThrowIfCancellationRequested();
+            if(openingBounds && !clipboardFormulaCandidate && p.ClipboardExact && !string.IsNullOrWhiteSpace(p.Formulas) && p.Formulas.Trim()!="{}")
+                clipboardFormulaCandidate=true;
             var key = (p.SystemId, p.ParentId);
             if (!siblings.TryGetValue(key, out var list))
                 siblings.Add(key, list = new List<PositionRow>());
@@ -403,6 +422,7 @@ public static partial class EstimateReader
         var inOrder = new List<EstimateRow>();
         bool hasRootPurchase = false;
         Dictionary<EstimateRow,(int Index,int Count)>? exactFamilies=null;
+        System.Collections.BitArray? plainFamilies=null; // at most one bit per position, no second raw-value map
         var sort = 0;
         var num = 1;   // сквозная нумерация документа, как в Python: разделы и позиции подряд
 
@@ -480,7 +500,12 @@ public static partial class EstimateReader
                     exactFamily &= s.ClipboardExact && !child.IsAreaSummary;
                     formulaFamily |= !string.IsNullOrWhiteSpace(s.Formulas) && s.Formulas.Trim()!="{}";
                 }
-                if(exactFamily && formulaFamily) (exactFamilies??=new(ReferenceEqualityComparer.Instance)).Add(row,(inOrder.Count-children.Count-1,children.Count));
+                if(exactFamily)
+                {
+                    int at=inOrder.Count-children.Count-1;
+                    if(formulaFamily) (exactFamilies??=new(ReferenceEqualityComparer.Instance)).Add(row,(at,children.Count));
+                    else if(clipboardFormulaCandidate && at<positions.Count) (plainFamilies??=new(positions.Count))[at]=true;
+                }
                 bounds?.FinishBranch(row.SortKey);
             }
         }
@@ -507,7 +532,8 @@ public static partial class EstimateReader
             contractId, head.Title, head.KindTitle, head.ObjectName, head.Company,
             head.Form, head.VatRate, vatTop, head.Locked, head.LockedBy,
             rows.Count - inOrder.Count, inOrder.Count,
-            bounds?.Seal() ?? rows, openingBounds ? new OpeningPositions(inOrder, hasRootPurchase,positions.Count==inOrder.Count ? exactFamilies : null) : inOrder, totals)
+            bounds?.Seal() ?? rows, openingBounds ? new OpeningPositions(inOrder, hasRootPurchase,positions.Count==inOrder.Count ? exactFamilies : null,
+                positions.Count==inOrder.Count && exactFamilies is not null ? plainFamilies : null) : inOrder, totals)
         {
             AnnexDisplayTitle = head.Kind == "main" ? AgreementPresentation.AnnexTitle(contractId, head.Name) : null,
             SmrMode = head.SmrMode,

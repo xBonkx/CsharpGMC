@@ -536,7 +536,7 @@ public partial class EstimateView
             (held.AdoptedPrefix is {} adopted ? _inputReadback is {WarmTab:not null} && IndependentWarmSale(held,adopted) &&
                 ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id));
         return _scopedCellBurst is { } burst
-            ? (ScopedCellBurstCurrent(burst, "materials") || WarmSiblingInput(burst,"materials") is {} prefix && IndependentWarmSale(burst,prefix)) &&
+            ? (ScopedCellBurstCurrent(burst, "materials") || WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && IndependentWarmSale(burst,prefix)) &&
                 burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && CostRowPriceInputReady(burst, cell)
             : ScopedEstimateReady(document);
     }
@@ -570,7 +570,7 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
-            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not {} prefix || prefix.Contains(id) ||
+            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not WarmInputPrefix prefix || prefix.Contains(id) ||
                 source is null || row.Source is not {} targetNative ||
                 PreparedMaterialMoneyRow(row,editor.Ids,prepared,"price") is not {PreparedMoneyBatch:{} incoming} price ||
                 !incoming.After.TryGetValue(id,out var after) || !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after))
