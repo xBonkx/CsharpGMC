@@ -128,8 +128,18 @@ public static partial class Totals
     private static TotalsContract OwnedTerms(ContractRow h) => new(h.Id, h.Kind, h.Form, h.VatRate, h.SmrMode,
         h.SmrAmount, h.SmrPercent, h.Transport, h.Pnr, h.DiscountPercent);
 
-    internal static TotalsContract ReadOwnedTermsRow(DbDataReader reader, int start) =>
-        OwnedTerms(ReadContractRow(reader, true, start));
+    // A display header is dbo.contracts; the canonical terms use unqualified contracts.
+    // Append this shape only to a single-owner row, and consume it before moving to tags.
+    internal const string OpeningTermsColumns = OwnedContractTermsColumns +
+        ", CONVERT(bit,CASE WHEN OBJECT_ID(N'contracts')=OBJECT_ID(N'dbo.contracts') THEN 1 ELSE 0 END)";
+
+    internal static TotalsContract? ReadOpeningTerms(DbDataReader reader, int contract, int start)
+    {
+        if (reader.FieldCount != start + 11) throw new InvalidDataException("Неверный состав реквизитов итогов.");
+        var terms = SqlFlag.Read(reader, start + 10) ? OwnedTerms(ReadContractRow(reader, true, start)) : (TotalsContract?)null;
+        if (reader.Read()) throw new SqlWriteDependencyException("Неоднозначные реквизиты итогов.");
+        return terms is { } own && own.Id == contract ? own : null;
+    }
 
     internal static decimal ReadClientAmount(DbDataReader reader, int ordinal) => Dec(reader, ordinal);
 

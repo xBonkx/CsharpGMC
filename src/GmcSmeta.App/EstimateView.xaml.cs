@@ -722,6 +722,7 @@ public partial class EstimateView : UserControl
         internal bool Navigated { get; set; }
         internal Func<bool>? StandaloneCurrent { get; set; }
         internal Func<string,bool>? WarmDiscountTarget;
+        internal Func<string,string,Action?>? BeginOwnMove;
         internal CancellationTokenSource? DiscountPreparation;
         internal CostMaterialsData? DiscountMaterials;
         internal string? PreviousMode { get; init; }
@@ -922,6 +923,9 @@ public partial class EstimateView : UserControl
             if (mode == "estimate" && accepted is not null) ShareCostPriceWithEstimate(accepted);
         }
         CancelInactiveCostReads(mode);
+        var changing=mode!=_visibleEstimateMode && accepted?.BeginOwnMove is not null;
+        var finish=changing ? accepted!.BeginOwnMove!(_visibleEstimateMode,mode) : null;
+        if (changing && finish is null) return;
         _visibleEstimateMode = mode;
         RetainingAcceptedCellTab = accepted is not null;
         try
@@ -932,7 +936,7 @@ public partial class EstimateView : UserControl
             SummaryPanel.Visibility = mode == "summary" ? Visibility.Visible : Visibility.Collapsed;
             TotalsPanel.Visibility = mode == "totals" ? Visibility.Visible : Visibility.Collapsed;
         }
-        finally { RetainingAcceptedCellTab = false; }
+        finally { RetainingAcceptedCellTab = false; finish?.Invoke(); }
         // Python cost_view: вкладка «Материалы» заменяет и панель инструментов, и итоговые
         // плитки сметы своими (cost_view mat_page: bar + hint + tiles).
         var estimateChrome = _visibleEstimateMode == "estimate";

@@ -446,16 +446,18 @@ public partial class EstimateView
         SqlWritePreparedCommand inverse)
     {
         if (!TotalsTransportHistoryPublished(step) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
-            _estimate is not { SmrMode:"sum" } parent || _scopedCursor is not {IsPartial:false} floor || _scopedCells is not { } cells ||
+            _estimate is not { } parent || !SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) ||
+            _scopedCursor is not {IsPartial:false} floor || _scopedCells is not { } cells ||
             _scopedCellBurst is not null || _totalsPendingDisplay is not null || _scopedConfirmedReadback is not null ||
             _totalsPublishedRead is not { HistoryLost:false,Original:{ } native,Document:not null } read ||
+            !native.SmrMode.MatchesNative(parent.SmrMode) ||
             !ReferenceEquals(read.Original,_scopedTotalsGridOriginal) || !ReferenceEquals(read.Cursor,_totalsPublishedCursor) ||
             !ReferenceEquals(read.Totals,_costTotalsData) || _totalsFeedKinds is not { } kinds || !read.EnabledKinds.SetEquals(kinds) ||
             read.Cursor.Version!=floor.Version || !read.Cursor.IsCompletedContinuationOf(floor) ||
             inverse.Adapter is not SqlTotalsArticleCommand article || step.Result.AlreadyRecorded ||
             !SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result) ||
             step.Result.Receipt!.Changes is not [var prior] || inverse.Intent.Changes is not [var next] ||
-            // The published-history gate above admits only directly editable cells of the sum-mode grid.
+            // In percent mode the published grid admits only ruble fields; CanRetainParent verifies its calculated SMR.
             prior.Target!=next.Target ||
             !prior.After.Equals(next.Expected) || !prior.Before.Equals(next.Desired) || next.Expected.Equals(next.Desired) ||
             !article.IsIndependentArticle(next.Target.Field) || !article.MatchesReadbackOwner(native) || native.ObjectId!=_doc.ObjectId) return null;

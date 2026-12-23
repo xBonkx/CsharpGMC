@@ -202,6 +202,23 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void DiscountOnlyReservesItsOwnSynchronousPanelSwitchAndNeverSuppressesFeedVisits()
+    {
+        var owned=Read("EstimateView.AcceptedMoney.cs").Split("private void CaptureAdmittedDiscount(")[1]
+            .Split("private void RetireStandaloneMoney(")[0];
+        Assert.Contains("tab.BeginOwnMove=(from,to) => visits.Begin(from,to,()=>Owner() && ReferenceEquals(tab,_acceptedCellTab)",owned);
+        Assert.Contains("bool Owns() => visits.Current && Owner();",owned);
+        var nav=Read("EstimateView.xaml.cs").Split("private void ApplyEstimateMode(string mode)")[1];
+        var reserve=nav.IndexOf("accepted!.BeginOwnMove!",StringComparison.Ordinal);
+        var show=nav.IndexOf("EstimateTablePanel.Visibility =",StringComparison.Ordinal);
+        var end=nav.IndexOf("RetainingAcceptedCellTab = false; finish?.Invoke()",StringComparison.Ordinal);
+        Assert.True(nav.IndexOf("CancelInactiveCostReads(mode);",StringComparison.Ordinal)<reserve && reserve<show && show<end);
+        var feed=Read("EstimateView.ScopedFeed.cs");
+        foreach(var (panel,visit) in new[]{("EstimateTablePanel","_scopedEstimateVisit"),("MaterialsPanel","_materialsFeedVisit"),("SummaryPanel","_summaryFeedVisit")})
+            Assert.StartsWith("++"+visit+";",feed.Split(panel+".IsVisibleChanged +=")[1].Split('{',2)[1].TrimStart());
+    }
+
+    [Fact]
     public void ColdDiscountLoadsReadOnlySiblingsButNeverPaintsAGraphOnlyOverAnIndependentInvoice()
     {
         var money=Read("EstimateView.AcceptedMoney.cs");

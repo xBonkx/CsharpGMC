@@ -16,6 +16,13 @@ public static class AdaptiveGridRowHeight
     public static bool GetEnabled(DependencyObject target) => (bool)target.GetValue(EnabledProperty);
     public static void SetEnabled(DependencyObject target, bool value) => target.SetValue(EnabledProperty, value);
 
+    // Summary keeps its columns stationary: even with single-line names, an
+    // unusually wide number may need a second line. Other grids keep their policy.
+    public static readonly DependencyProperty AutoForWrappedValuesProperty = DependencyProperty.RegisterAttached(
+        "AutoForWrappedValues", typeof(bool), typeof(AdaptiveGridRowHeight), new PropertyMetadata(false));
+    public static bool GetAutoForWrappedValues(DependencyObject target) => (bool)target.GetValue(AutoForWrappedValuesProperty);
+    public static void SetAutoForWrappedValues(DependencyObject target, bool value) => target.SetValue(AutoForWrappedValuesProperty, value);
+
     private static void OnEnabledChanged(DependencyObject target, DependencyPropertyChangedEventArgs e)
     {
         if (target is not DataGrid grid) return;
@@ -32,6 +39,7 @@ public static class AdaptiveGridRowHeight
         var height = new MultiBinding { Mode = BindingMode.OneWay, Converter = new HeightConverter() };
         height.Bindings.Add(new Binding(nameof(Control.FontSize)) { Source = grid });
         height.Bindings.Add(new Binding(nameof(NameWrapPreference.IsEnabled)) { Source = NameWrapPreference.Current });
+        height.Bindings.Add(new Binding { Source = grid, Path = new PropertyPath(AutoForWrappedValuesProperty) });
         BindingOperations.SetBinding(grid, DataGrid.RowHeightProperty, height);
     }
 
@@ -46,7 +54,7 @@ public static class AdaptiveGridRowHeight
     private sealed class HeightConverter : IMultiValueConverter
     {
         public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
-            TableRowHeightPolicy.RowHeight(values[0] is double size ? size : 40d / 3d, values[1] is true);
+            TableRowHeightPolicy.RowHeight(values[0] is double size ? size : 40d / 3d, values[1] is true || values[2] is true);
         public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
             throw new NotSupportedException();
     }

@@ -15,7 +15,7 @@ public sealed class SummaryOpeningSingleSourceTests
     {
         var sql = SqlServerCostSummary.OpeningSummaryBatch(suppliers, procurement);
         var sets = sql.Split(';', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(7, sets.Length);
+        Assert.Equal(6, sets.Length);
         Assert.Contains("id,name,parent_id,smr_amount", sets[0]);
         Assert.Contains("p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0", sets[1]);
         Assert.EndsWith("ORDER BY sy.[order], sy.id, p.[order], p.id", sets[1]);
@@ -27,9 +27,42 @@ public sealed class SummaryOpeningSingleSourceTests
         Assert.StartsWith("SELECT p.parent_id, p.system_id, p.qty, p.id,", sets[2]);
         Assert.Contains("p.parent_id IS NOT NULL OR ISNULL(p.out_of_kp,0)=1", sets[2]);
         Assert.EndsWith("ORDER BY p.[order], p.id", sets[2]);
-        Assert.EndsWith(Totals.OwnedContractTermsSql, sql);
+        Assert.StartsWith("SELECT transport_amount, transport_cost, pnr_cost, pnr_amount, consumables_cost, other_cost, reserve_cost, ",sets[4]);
+        Assert.Contains(Totals.OpeningTermsColumns,sets[4]);
+        Assert.EndsWith(" FROM dbo.contracts WHERE id=@id",sets[4]);
+        Assert.Single(sets.Where(q => q.Contains("FROM dbo.contracts WHERE id=@id") || q.Contains("FROM contracts WHERE id=@id")));
+        Assert.DoesNotContain("stage.stage_of", sql);
+        Assert.EndsWith(Totals.OwnedTagsSql, sql);
         Assert.DoesNotContain("COUNT(*)", sql);
         Assert.Equal(2, sets.Count(q => q.Contains("FROM dbo.positions")));
+    }
+
+    [Theory]
+    [InlineData(true, 7)]
+    [InlineData(true, 8)]
+    [InlineData(false, 7)]
+    public void SummaryArticlesRemainNullableAndCanonicalTermsRequireSameTableAndOwner(bool sameTable,int sourceId)
+    {
+        static DataTable Native(params object?[] fields)
+        {
+            var t=new DataTable();
+            for(int i=0;i<fields.Length;i++) t.Columns.Add("c"+i,typeof(object));
+            t.Rows.Add(fields.Select(v=>v??DBNull.Value).ToArray());
+            return t;
+        }
+        object?[] articles=[null,0d,null,-2.015d,-.125d,null,-0d];
+        object?[] terms=[sourceId,"kp","q",20d,"percent",null,15d,null,-2.015d,3.14159265358979d];
+        using var old=Native(terms); using var oldReader=old.CreateDataReader();
+        var canonical=Totals.ReadOwnedContractTerms(oldReader);
+        if (!sameTable) terms[3]="unproven foreign VAT must not be decoded";
+        using var joined=Native([..articles,..terms,sameTable]); using var reader=joined.CreateDataReader();
+        Assert.True(reader.Read());
+        var a=SqlServerCostSummary.ReadSummaryArticles(reader);
+        Assert.Equal(0m,a.TransportSell); Assert.Equal(0m,a.TransportCost); Assert.Null(a.PnrCost);
+        Assert.Equal(-2.015m,a.PnrSell); Assert.Equal(-.125m,a.Consumables); Assert.Null(a.Other); Assert.Equal(0m,a.Reserve);
+        var h=Totals.ReadOpeningTerms(reader,7,7);
+        Assert.Equal(sameTable && sourceId==7 ? canonical : null,h);
+        if (h is null) Assert.Null(new SqlServerCostSummary.OpeningClientInputs().Finish(7,h,new TagRules(),[],default));
     }
 
     private static CostSummaryRow Row(long id, int system, decimal qty, decimal price) =>

@@ -55,6 +55,48 @@ public partial class EstimateView
         return tab;
     }
 
+    // Normal feed visits always advance, including during our own visibility setters.
+    // The local display lease can follow only a synchronous, observed old→new transition.
+    // Inside IsVisibleChanged the source may already be hidden while the target is still hidden.
+    internal sealed class AcceptedCostVisits(Func<(long Estimate,long Materials,long Summary)> read,Func<string,bool> visible)
+    {
+        private (long Estimate,long Materials,long Summary) floor=read();
+        private (string From,string To)? move;
+        private bool retired;
+
+        private static bool Cost(string page) => page is "estimate" or "materials" or "summary";
+        private bool Only(string page) => visible("estimate")==(page=="estimate") &&
+            visible("materials")==(page=="materials") && visible("summary")==(page=="summary");
+        private bool Observed(bool finished)
+        {
+            var now=read();
+            if (move is not {} own) return now==floor;
+            bool Cell(string page,long before,long count)
+            {
+                var old=page==own.From; var next=page==own.To; var shown=visible(page);
+                return old==next ? count==before && shown==old :
+                    count==unchecked(before+1) && shown==next || !finished && count==before && shown==old;
+            }
+            return Cell("estimate",floor.Estimate,now.Estimate) && Cell("materials",floor.Materials,now.Materials) &&
+                Cell("summary",floor.Summary,now.Summary);
+        }
+        internal bool Current => !retired && Observed(false);
+        internal Action? Begin(string from,string to,Func<bool> owner)
+        {
+            if (move is not null || from==to || !Cost(from) || !Cost(to) || !Current || !owner() || !Only(from)) return null;
+            move=(from,to);
+            var active=true;
+            return () =>
+            {
+                if (!active) return;
+                active=false;
+                if (owner() && Observed(true)) floor=read();
+                else retired=true;
+                move=null;
+            };
+        }
+    }
+
     // Only a canonical graph projection already painted by this exact standalone writer.
     // Validate the warm cost snapshots off-dispatcher after admission; no SQL or second contract calculation.
     private void CaptureAdmittedDiscount(SqlWritePreparedCommand writer,Task<ContractCellSaveQueue.Receipt> completion,
@@ -77,27 +119,31 @@ public partial class EstimateView
             projection.Prices.Count is 0 or > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers ||
             projection.Money.ContractId != doc.ContractId) return;
         var mat=_materialsData; var matGrid=MaterialsGrid?.ItemsSource; var matBasis=_scopedMaterialsCursor; var matSeen=_materialsFeedObserved;
-        var matRows=_materialsBuilt; var matVisit=_materialsFeedVisit;
+        var matRows=_materialsBuilt;
         var sum=_summaryPublishedAmounts; var sumGrid=SummaryGrid?.ItemsSource; var sumBasis=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved;
-        var sumBaseline=_summaryAggregateBaseline; var sumVisit=_summaryFeedVisit;
-        var visit=_scopedEstimateVisit; var session=_scopedSession;
+        var sumBaseline=_summaryAggregateBaseline;
+        var session=_scopedSession;
+        var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
+            page => page=="estimate" ? EstimateTablePanel.IsVisible : page=="materials" ? MaterialsPanel.IsVisible : SummaryPanel.IsVisible);
         bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==owner.Version && c.IsCompletedContinuationOf(owner);
         bool MaterialBasis() => mat is not null && matGrid is not null && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading &&
             _materialsKpContract==doc.ContractId && _materialsRevision==_serverRevision &&
-            matVisit==_materialsFeedVisit && ReferenceEquals(mat,_materialsData) && ReferenceEquals(mat,_materialsKpPublished) &&
+            visits.Current && ReferenceEquals(mat,_materialsData) && ReferenceEquals(mat,_materialsKpPublished) &&
             _materialsKpCounts is not null && ReferenceEquals(matRows,_materialsBuilt) && ReferenceEquals(matGrid,MaterialsGrid?.ItemsSource) &&
             ReferenceEquals(matBasis,_scopedMaterialsCursor) && ReferenceEquals(matBasis,_materialsFeedBasis) && Same(matBasis) &&
             ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen);
         bool Mat() => _materialsSalePreviews.Count==0 && MaterialBasis() && !HasGridEdit(MaterialsGrid);
         bool Sum() => sum is not null && sumGrid is not null && _summaryMode=="kp" && !_summaryLoading && !_summaryBusy &&
-            sumVisit==_summaryFeedVisit && _summaryRevision==_serverRevision && _summaryMoneyDrafts.Count==0 &&
+            visits.Current && _summaryRevision==_serverRevision && _summaryMoneyDrafts.Count==0 &&
             ReferenceEquals(sumBaseline,_summaryAggregateBaseline) && ReferenceEquals(sum,sumBaseline?.AmountSnapshot) &&
             ReferenceEquals(sum,_summaryPublishedAmounts) && ReferenceEquals(sum.Data,_costSummaryData) && sum.Data.Origin?.ContractId==doc.ContractId &&
             ReferenceEquals(sumGrid,SummaryGrid?.ItemsSource) && !HasGridEdit(SummaryGrid) && ReferenceEquals(owner,_scopedSummaryOwner) &&
             ReferenceEquals(sumBasis,_scopedSummaryCursor) && Same(sumBasis) && ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen);
-        bool Owns() => !completion.IsCompleted && !_detached && OrdinaryEstimateMoneyOwner && session==_scopedSession &&
-            visit==_scopedEstimateVisit && NativeOwner(graph) &&
+        bool Owner() => !completion.IsCompleted && !_detached && IsLoaded && IsVisible && IsEnabled && OrdinaryEstimateMoneyOwner &&
+            session==_scopedSession && ReferenceEquals(doc,_estimate) && ReferenceEquals(owner,_scopedCursor) &&
+            nonce==_scopedReadNonce && NativeOwner(graph) &&
             ReferenceEquals(projection.Money,_paintedDiscountMoney) && Same(_scopedFeedCursor ?? owner);
+        bool Owns() => visits.Current && Owner();
         // Only a genuinely empty sibling can get a read-only opening. Never replace
         // a retained grid/basis, a hidden prewarm or another edit to show a prediction.
         bool ColdMat() => _materialsMode=="kp" && !_materialsBusy && !_materialsLoading && !_materialsSearchDirty &&
@@ -113,6 +159,8 @@ public partial class EstimateView
         var coldMat=cold && ColdMat() && MaterialsGrid?.ItemsSource is null;
         var coldSum=cold && ColdSum() && SummaryGrid?.ItemsSource is null;
         if (!warmMat && !warmSum && !coldMat && !coldSum || StartStandaloneMoney(doc,owner,nonce,projection.Prices.Keys.First(),writer,completion,recovery,settled,Owns) is not {} tab) return;
+        tab.BeginOwnMove=(from,to) => visits.Begin(from,to,()=>Owner() && ReferenceEquals(tab,_acceptedCellTab) &&
+            tab.Burst.Connection==_sqlConnectionString && !_serverConflict && _scopedUnresolved is null);
         _=Prepare();
         async Task Prepare()
         {
@@ -139,7 +187,7 @@ public partial class EstimateView
                 if (checkedInverseBasis is null && doc.SmrMode=="sum" && ready.material is not null && Mat() &&
                     tab.Burst.Accepted is [var first] && _scopedQueue is {Blocked:false} queue)
                     _discountNoteOffer=new(tab,first,queue,ready.delta,() => !_detached && IsLoaded && IsVisible && IsEnabled &&
-                        session==_scopedSession && visit==_scopedEstimateVisit && ReferenceEquals(doc,_estimate) &&
+                        session==_scopedSession && visits.Current && ReferenceEquals(doc,_estimate) &&
                         ReferenceEquals(owner,_scopedCursor) && NativeOwner(graph) && nonce==_scopedReadNonce &&
                         tab.Burst.Connection==_sqlConnectionString && _publishedEstimateRevision==_serverRevision &&
                         Same(_scopedFeedCursor ?? owner) && MaterialBasis());

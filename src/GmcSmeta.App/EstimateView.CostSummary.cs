@@ -360,9 +360,7 @@ public partial class EstimateView
                 {
                     if (displayed is not { IsPartial: false })
                         throw new InvalidOperationException("Сначала обновите документ S-01.");
-                    var canPreview = previewView is not null && firstPaintRows > 0 &&
-                        options is { Mode: "kp", Sort: "kp", MissingOnly: false } && options.Systems.Count == 0 &&
-                        options.CollapsedSystems.Count == 0 && string.IsNullOrWhiteSpace(options.Search) && cache.Groups is null;
+                    var canPreview = previewView is not null && firstPaintRows > 0 && CanOfferSummaryRange(options, cache);
                     using var previewCancel = canPreview ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
                     var previewToken = previewCancel?.Token ?? token;
                     Task<PreparedSummaryProjection>? early = null;

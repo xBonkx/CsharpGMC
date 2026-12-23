@@ -79,7 +79,7 @@ internal static class SummaryOpeningStabilityChecks
             var scroll = GridViewportOffsets.FindScrollViewer(grid)!;
             scroll.ScrollToEnd();
             host.Layout(grid);
-            if (Minimum() >= wide) throw new Exception("A real scroll retained an obsolete width floor.");
+            if (Minimum() != wide) throw new Exception("Scrolling resized a column already fitted for this source.");
             grid.ItemsSource = rows.Take(3).ToArray();
             host.Layout(grid);
             if (Minimum() >= wide || fit.Suspended)

@@ -121,7 +121,11 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("choices.SelectedIndex = -1;",ui);
         Assert.Contains("choices.SelectedItem is not MappingChoice chosen",ui);
         var scoped=ui.Split("if(shown?.Mapping",2)[1].Split("if(plan is null)return;",2)[0];
-        Assert.Contains("scope.Read(block.Block,token,new(offer.PlanId,source.Ordinal,old.Id))",scoped);
+        Assert.Contains("offer.Choose(_mappingChoices,source.Ordinal,old.Id)",scoped);
+        var partial=scoped.IndexOf("if(pairs.Length!=offer.Rows.Count)",StringComparison.Ordinal);
+        var noWrite=scoped.IndexOf("return;",partial,StringComparison.Ordinal);
+        var verify=scoped.IndexOf("scope.Read(block.Block,token,pairs)",StringComparison.Ordinal);
+        Assert.True(partial>=0 && noWrite>partial && verify>noWrite);
         Assert.Contains("!ReferenceEquals(_scopedResult,shown)",scoped);
         Assert.Contains("!scope.Current(reviewed.Cursor)",scoped);
         Assert.DoesNotContain("PublishPlan(",scoped);

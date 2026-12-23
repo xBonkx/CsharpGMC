@@ -12,7 +12,7 @@ namespace GmcSmeta.App;
 internal sealed class ExcelExistingUpdatePreviewWindow : Window
 {
     internal sealed record ScopedComparison(
-        Func<ExcelImportBlock, CancellationToken,ExcelExistingUpdatePlan.ScopedMappingChoice?, Task<SqlServerExcelExistingUpdate.ScopedSpecificationPreview>> Read,
+        Func<ExcelImportBlock, CancellationToken,IReadOnlyList<ExcelExistingUpdatePlan.ScopedMappingChoice>?, Task<SqlServerExcelExistingUpdate.ScopedSpecificationPreview>> Read,
         Func<SqlWriteFeedCursor?, bool> Current);
 
     internal sealed record ScopedApproval(SqlServerExcelExistingUpdate.ScopedSpecificationPreview Comparison,
@@ -20,6 +20,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
 
     private readonly ScopedComparison? _scopedComparison;
     private SqlServerExcelExistingUpdate.ScopedSpecificationPreview? _scopedResult;
+    private ExcelExistingUpdatePlan.ScopedMappingChoice[] _mappingChoices=[];
     internal ScopedApproval? ApprovedScopedRows { get; private set; }
 
     private sealed record ContractChoice(long Id, string Label)
@@ -363,6 +364,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     {
         Plan = null;
         _scopedResult = null;
+        _mappingChoices=[];
         ApprovedScopedRows = null;
         _hasSafeChanges = false;
         _grid.ItemsSource = null;
@@ -382,7 +384,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         var mapping=result?.Mapping;
         _resolve.Visibility=mapping is null ? Visibility.Collapsed : Visibility.Visible;
         _resolve.IsEnabled=!_busy && !_hasMissingFormulaCache && mapping is not null && _scopedComparison.Current(result!.Cursor) &&
-            _grid.SelectedItem is ExcelExistingDifference row && row.Source==mapping.Source;
+            _grid.SelectedItem is ExcelExistingDifference row && mapping.For(row.Source) is not null;
         var reason = _hasMissingFormulaCache ? "В файле формулы без сохранённых результатов." :
             result is null ? "Сначала выполните сравнение." :
             result.ApplyEvidence is null && result.NewSection is null ? result.ApplyUnavailableReason :
@@ -455,9 +457,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         if (_scopedComparison is { } scope)
         {
             if (_scopedResult is not { Mapping:{ } offer } shown || !scope.Current(shown.Cursor) || _hasMissingFormulaCache ||
-                _grid.SelectedItem is not ExcelExistingDifference row || row.Source!=offer.Source) return;
+                _grid.SelectedItem is not ExcelExistingDifference row || offer.For(row.Source) is not { } pair) return;
             SetBusy(true);
-            try { ShowMappingDialog(null,offer.Source,offer.Candidates,shown); }
+            try { ShowMappingDialog(null,pair.Source,offer.Available(pair,_mappingChoices),shown); }
             finally { if(!_closed)SetBusy(false); }
             return;
         }
@@ -589,13 +591,24 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                 if(shown?.Mapping is { } offer && _scopedComparison is { } scope && _blocks.SelectedItem is BlockChoice block)
                 {
                     if(!ReferenceEquals(_scopedResult,shown) || !scope.Current(shown.Cursor))return;
-                    var reviewed=await scope.Read(block.Block,token,new(offer.PlanId,source.Ordinal,old.Id));
+                    var pairs=offer.Choose(_mappingChoices,source.Ordinal,old.Id);
+                    if(pairs.Length!=offer.Rows.Count)
+                    {
+                        _mappingChoices=pairs;
+                        _summary.Text=$"Сопоставлено {pairs.Length} из {offer.Rows.Count}: "+
+                            string.Join("; ",pairs.Select(c=>$"Excel {offer.Rows.First(r=>r.Source.Ordinal==c.Ordinal).Source.SourceRow} → SQL {c.ExistingId}"))+
+                            ". Выберите следующую строку. «Сравнить» сбросит выбор. КП не изменено.";
+                        dialog.DialogResult=true;
+                        return;
+                    }
+                    var reviewed=await scope.Read(block.Block,token,pairs);
                     if(dialogClosed || _closed || token.IsCancellationRequested || !ReferenceEquals(_scopedResult,shown) ||
                         !ReferenceEquals(_blocks.SelectedItem,block) || !scope.Current(reviewed.Cursor))return;
+                    _mappingChoices=[];
                     _scopedResult=reviewed;
                     _grid.ItemsSource=reviewed.Differences;
                     _summary.Text=reviewed.ApplyEvidence is null ? reviewed.ApplyUnavailableReason :
-                        $"Выбран SQL ID {old.Id}. Изменения не записаны. Отметьте нужные объёмы и подтвердите применение.";
+                         $"Сопоставлено пар: {pairs.Length}. SQL ID указаны в таблице. Отметьте нужные объёмы и подтвердите применение. КП не изменено.";
                     dialog.DialogResult=true;
                     return;
                 }

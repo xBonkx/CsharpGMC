@@ -52,8 +52,20 @@ public static partial class SqlServerCostSummary
     private const string SummaryExpensesSql =
         "SELECT ISNULL(SUM(amount),0) FROM dbo.smr_costs WHERE contract_id=@id";
 
-    private const string SummaryTransportSql =
-        "SELECT transport_amount, transport_cost, pnr_cost, pnr_amount, consumables_cost, other_cost, reserve_cost FROM dbo.contracts WHERE id=@id";
+    private const string SummaryArticleColumns =
+        "transport_amount, transport_cost, pnr_cost, pnr_amount, consumables_cost, other_cost, reserve_cost";
+    private const string SummaryArticlesFrom = " FROM dbo.contracts WHERE id=@id";
+    private const string SummaryTransportSql = "SELECT " + SummaryArticleColumns + SummaryArticlesFrom;
+    private const string OpeningArticlesAndTermsSql =
+        "SELECT " + SummaryArticleColumns + ", " + Totals.OpeningTermsColumns + SummaryArticlesFrom;
+
+    internal static (decimal TransportSell, decimal? TransportCost, decimal? PnrCost, decimal PnrSell,
+        decimal? Consumables, decimal? Other, decimal? Reserve) ReadSummaryArticles(IDataRecord row)
+    {
+        decimal? Article(int i) => row.IsDBNull(i) ? null :
+            Money.FromDouble(Convert.ToDouble(row.GetValue(i), CultureInfo.InvariantCulture));
+        return (Article(0) ?? 0m, Article(1), Article(2), Article(3) ?? 0m, Article(4), Article(5), Article(6));
+    }
 
     private const string CostSummaryReadBatchSql =
         SummarySystemsSql + ";" + SummaryPositionsSql + ";" +
@@ -81,8 +93,8 @@ public static partial class SqlServerCostSummary
         SummaryComponentPrefix + "p.id" + (procurement || suppliers
             ? SummaryComponentTail.Replace("pr.cost_price ", "pr.cost_price, pr.id ", StringComparison.Ordinal)
             : SummaryComponentTail) + SummaryComponentsOrderSql + ";" +
-        SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.OpeningMetadataAndTermsSql + ";" + Totals.OwnedTagsSql :
-            SummaryTransportSql + ";" + Totals.OwnedContractTermsSql);
+        SummaryExpensesSql + ";" + (totalsMetadata ? SqlServerCostTotals.OpeningMetadataAndTermsSql : OpeningArticlesAndTermsSql) +
+        ";" + Totals.OwnedTagsSql;
 
     // Display and original share native FLOAT values, not the rounded/conflated display.
     // No eligibility is implied: a separate query must confirm every original in the same Snapshot.
@@ -542,15 +554,8 @@ public static partial class SqlServerCostSummary
         {
             if (totalsMetadata is null)
             {
-                decimal? Article(int i) => r.IsDBNull(i) ? null :
-                    Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
-                transportSell = Article(0) ?? 0m;
-                transportCost = Article(1);
-                pnrCost = Article(2);
-                pnrSell = Article(3) ?? 0m;
-                consumables = Article(4);
-                otherCost = Article(5);
-                reserve = Article(6);
+                (transportSell, transportCost, pnrCost, pnrSell, consumables, otherCost, reserve) = ReadSummaryArticles(r);
+                if (client is not null) header = Totals.ReadOpeningTerms(r, contractId, 7);
             }
             else
             {
@@ -573,11 +578,6 @@ public static partial class SqlServerCostSummary
         {
             Next();
             rules = TagRules.Read(r);
-            if (totalsMetadata is null)
-            {
-                Next();
-                header = Totals.ReadOwnedContractTerms(r);
-            }
             documentTotals = null;
         }
         else { documentTotals = null; rules = new TagRules(); }

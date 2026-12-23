@@ -1,3 +1,4 @@
+using GmcSmeta.App.Checks;
 using GmcSmeta.App;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -6,6 +7,7 @@ internal static class SummaryWideProjectionChecks
 {
     internal static void Run()
     {
+        CheckedRetailSort();
         var rows = Enumerable.Range(1, 3100).Select(i => new CostSummaryRow(i, i % 3 + 1,
             "Позиция " + (i % 4 == 0 ? "иная" : "типовая"), "м", i % 3, (i % 4) switch
             { 0 => "", 1 => "Снаб", 2 => "снаб", _ => "Абв" }, i % 5, i % 9, 0m, 2m,
@@ -45,4 +47,61 @@ internal static class SummaryWideProjectionChecks
             all.MCost != data.Amounts.MaterialCost || all.MSell != data.Amounts.MaterialSell)
             throw new Exception("All-matching text filter dropped the complete financial basis.");
     }
+    internal static void CheckedRetailSort(Action<CostSummaryData, EstimateView.SummaryProjection>? warmMenu = null)
+    {
+        static CostSummaryRow Position(int i, int system) => new(i, system, "Позиция " + i, "шт", 2m, i % 2 == 0 ? "" : "Снаб",
+            0m, 0m, 0m, 0m, false, false, false, false, 1m, i % 7, 0m, 2m, false, 1m, false, false);
+        var members = Enumerable.Range(1, 3300).Select(i => Position(i, i <= 1050 ? 1 : i <= 2100 ? 2 : 3)).ToList();
+        var systems = new SummaryRetailMenuChecks.Observed<(long Id, string Label, bool IsSub)>(
+            [(8, "Пусто", false), (2, "Дочерний", true), (3, "Другой", false), (1, "Родитель", false)]);
+        var raw = new CostSummaryData(systems, members, [("Доставка", 4m, 7m, "trans")], [], 0m) { SystemParents = new Dictionary<long, long> { [2] = 1 } };
+        var data = SqlServerCostSummary.FinalizePrivateSummaryRows(members, default, openingBounds: true)!.Attach(raw);
+        var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        var detached = data with { Rows = data.Rows }; // same rows != owner of native ranges
+        var index = new CostSummarySearchIndex(detached.Rows, labels);
+        var subtree = SummarySystemSelection.Expand([1], data.SystemParents);
+        var input = new EstimateView.SummaryProjectionInput(data, null, labels, null, "", "kp", "sell", false,
+            CostMissingPrice.None, new(), new() { 1 }, new());
+        foreach (var selection in new HashSet<long>?[] { null, subtree, [1, 2, 3, 8] })
+        {
+            // No search index: the selected members and shown count must come from the
+            // exact native system ranges, without enumerating the normal Filter/ToLookup route.
+            var route = input with { SystemIds = selection };
+            var budget = EstimateRowViewIndex.OpeningViewportRowBudget(20 * 27, chrome: 0);
+            EstimateView.SummaryRow[]? first = null;
+            var actual = EstimateView.BuildSummaryProjection(route, default,
+                rows => { if (first is not null) throw new Exception("Duplicate retail prefix."); first = rows; }, budget);
+            var expected = EstimateView.BuildSummaryProjection(route with { Data = detached, SearchIndex = index }, default,
+                _ => throw new Exception("A copied financial snapshot must not publish the sorted prefix."), budget);
+            var exactPrefix = selection is null ? first is { Length: 24 } &&
+                first.SequenceEqual(actual.Rows.Take(budget), ReferenceEqualityComparer.Instance) : first is null;
+            if (!exactPrefix || !SummaryRowSequence.Same(actual.Rows, expected.Rows) || actual.Amounts != expected.Amounts ||
+                actual.MCost != expected.MCost || actual.MSell != expected.MSell || actual.WCost != expected.WCost ||
+                actual.WSell != expected.WSell || actual.Filtered != expected.Filtered || actual.Shown != expected.Shown ||
+                actual.FoldedVisible != expected.FoldedVisible || actual.Shown != (ReferenceEquals(selection, subtree) ? 2100 : 3300) ||
+                actual.Rows.Any(r => r.IsExtraRow) == actual.Filtered)
+                throw new Exception("Exact range retail sorting changed totals, group targets, stripes, selection or extras.");
+            // Equal-price ties preserve source order, even when system header order differs from source storage.
+            var firstSystem = data.Rows.Where(r => r.SystemId == 2).OrderByDescending(r => r.MSell + r.WSell).Select(r => r.Id);
+            if (!actual.Rows[0].MemberIds.SequenceEqual(firstSystem) || !actual.Rows[0].IsSystemHeader)
+                throw new Exception("The first retail header is provisional or its targets are reordered.");
+            if (selection is null) warmMenu?.Invoke(data, expected);
+        }
+
+        // Even a genuine range owner cannot bypass the actual text/missing-price filter.
+        foreach (var filter in new[] { input with { Search = "Позиция 21", SearchIndex = index },
+            input with { MissingOnly = true, MissingMask = CostMissingPrice.MaterialPrice, SearchIndex = index } })
+        {
+            var result = EstimateView.BuildSummaryProjection(filter, default,
+                _ => throw new Exception("An unresolved filter published a sorted prefix."), 24);
+            var baseline = EstimateView.BuildSummaryProjection(filter with { Data = detached }, default);
+            if (!result.Filtered || !SummaryRowSequence.Same(result.Rows, baseline.Rows) || result.Shown != baseline.Shown)
+                throw new Exception("Retail sorting lost the text or missing-price predicate.");
+        }
+        using var cts = new CancellationTokenSource();
+        try { EstimateView.BuildSummaryProjection(input, cts.Token, _ => cts.Cancel(), 24); }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
+        throw new Exception("A cancelled retail opening completed.");
+    }
+
 }

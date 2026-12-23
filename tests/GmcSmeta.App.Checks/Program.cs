@@ -178,6 +178,21 @@ internal static class Program
                 rateApp.Shutdown();
                 return 0;
             }
+            if (args is ["--accepted-cost-visits-check"])
+            {
+                var visitsApp = CreateApplication();
+                try { AcceptedCostVisitsChecks.Run(); }
+                finally { visitsApp.Shutdown(); }
+                return 0;
+            }
+            if (args is ["--summary-retail-opening-check"])
+            {
+                var retailApp = CreateApplication();
+                try { SummaryWideProjectionChecks.CheckedRetailSort(SummaryRetailMenuChecks.Run); }
+                finally { retailApp.Shutdown(); }
+                Console.WriteLine("Summary retail sort: real menu / 3300 native rows, stable ties, subtree and fallback checks (no SQL).");
+                return 0;
+            }
             if (args is ["--summary-opening-input-check"])
             {
                 var inputApp = CreateApplication();

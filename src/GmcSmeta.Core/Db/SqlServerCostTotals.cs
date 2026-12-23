@@ -556,17 +556,15 @@ public static class SqlServerCostTotals
     internal const string TotalsMetadataReadSql = "SELECT " + TotalsMetadataColumns + TotalsMetadataFrom;
     // Legacy terms use unqualified contracts. Never assume that our dbo row supplies
     // them when another default schema (or an unresolved object) prevents exact identity.
-    internal const string OpeningMetadataAndTermsSql = "SELECT " + TotalsMetadataColumns + ", " + GmcSmeta.Core.Domain.Totals.OwnedContractTermsColumns +
-        ", CONVERT(bit,CASE WHEN OBJECT_ID(N'contracts')=OBJECT_ID(N'dbo.contracts') THEN 1 ELSE 0 END)" + TotalsMetadataFrom;
+    internal const string OpeningMetadataAndTermsSql = "SELECT " + TotalsMetadataColumns + ", " +
+        GmcSmeta.Core.Domain.Totals.OpeningTermsColumns + TotalsMetadataFrom;
 
     internal static (DisplayMetadata Metadata, TotalsContract? Terms) ReadOpeningHeader(
         System.Data.Common.DbDataReader r, int contract, CancellationToken token)
     {
         if (r.FieldCount != 23) throw new InvalidDataException("Неверный состав реквизитов итогов.");
         var metadata = ReadDisplayMetadata(r, token);
-        var terms = SqlFlag.Read(r,22) ? GmcSmeta.Core.Domain.Totals.ReadOwnedTermsRow(r,12) : (TotalsContract?)null;
-        if (r.Read()) throw new SqlWriteDependencyException("Неоднозначные реквизиты итогов.");
-        return (metadata, terms is { } own && own.Id == contract ? own : null);
+        return (metadata, GmcSmeta.Core.Domain.Totals.ReadOpeningTerms(r, contract, 12));
     }
 
     // Display projection: preserve SQL NULL here because Summary distinguishes

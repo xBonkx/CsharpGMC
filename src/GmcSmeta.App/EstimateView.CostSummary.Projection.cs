@@ -16,8 +16,8 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null,
         CostSummaryAmounts.Snapshot? PreviousAmounts = null)
     {
-        // An unfiltered opening consumes native ranges before building the search index.
-        // Filtered projections and published inputs always have the actual index.
+        // Document and retail order can open from exact native system ranges before indexing.
+        // Text and missing-price filters still require the index.
         internal CostSummarySearchIndex Index => SearchIndex ?? throw new InvalidOperationException("Не подготовлен индекс поиска.");
     }
     internal sealed record SummaryProjection(List<SummaryRow> Rows, decimal MCost, decimal MSell,
@@ -134,6 +134,11 @@ public partial class EstimateView
     private SummaryPreparationCache CaptureSummaryPreparationCache() =>
         new(CaptureSummaryIndices(), _summaryPublishedAmounts, _summaryPublishedKpGroups);
 
+    private static bool CanOfferSummaryRange(SummaryProjectionOptions options, SummaryPreparationCache? cache) =>
+        options.Mode == "kp" && !options.MissingOnly && string.IsNullOrWhiteSpace(options.Search) &&
+        options.Systems.Count == 0 && // the confirmed picker may drop obsolete IDs during publication
+        (options.Sort == "sell" || options.Sort == "kp" && options.CollapsedSystems.Count == 0 && cache?.Groups is null);
+
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
         Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0)
@@ -147,9 +152,8 @@ public partial class EstimateView
                 PreviousAmounts = previousAmounts,
             };
         SummaryProjection? opening = null;
-        var early = firstRows is not null && options is { Mode: "kp", Sort: "kp", MissingOnly: false } &&
-            options.Systems.Count == 0 && options.CollapsedSystems.Count == 0 && cache?.Groups is null &&
-            string.IsNullOrWhiteSpace(options.Search) && data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data);
+        var early = firstRows is not null && CanOfferSummaryRange(options, cache) &&
+            data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data);
         var indices = RefreshSummaryIndices(data, cache?.Indices, token, early ? labels =>
         {
             opening = BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows);
@@ -286,6 +290,17 @@ public partial class EstimateView
         // a broad active filter must not first allocate/copy a document-sized result list.
         var plain = input.SystemIds is null && !input.MissingOnly && string.IsNullOrWhiteSpace(input.Search);
         var shown = plain ? data.Rows.Count : 0;
+        var native = data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data) ? owned : null;
+        // A sale sort in the KP view is per system, not global. Exact native ranges already
+        // partition these immutable rows in stable tie order. No document-wide ToLookup.
+        var saleRanges = native is not null && input.Mode == "kp" && input.Sort == "sell" &&
+            !input.MissingOnly && string.IsNullOrWhiteSpace(input.Search);
+        if (saleRanges && input.SystemIds is { } selected)
+            foreach (var id in selected)
+            {
+                token.ThrowIfCancellationRequested();
+                shown += native!.For(id).Count; // selection already includes children, even if a header is absent
+            }
         IEnumerable<CostSummaryRow> CountFiltered()
         {
             foreach (var row in input.Index.Filter(input.Search, input.SystemIds, input.MissingOnly,
@@ -302,9 +317,10 @@ public partial class EstimateView
         int stripe = 0;
         Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
         List<SummaryRow>? prefix = firstRows is not null &&
-            firstPaintRows > 0 && data.Rows.Count > firstPaintRows && input.Mode == "kp" && input.Sort == "kp" &&
-            input.SystemIds is null && !input.MissingOnly && input.CollapsedSystems.Count == 0 &&
-            string.IsNullOrWhiteSpace(input.Search) && input.CachedKpGroups is null
+            firstPaintRows > 0 && data.Rows.Count > firstPaintRows &&
+            input.SystemIds is null && (saleRanges || input.Mode == "kp" && input.Sort == "kp" &&
+                !input.MissingOnly && input.CollapsedSystems.Count == 0 &&
+                string.IsNullOrWhiteSpace(input.Search) && input.CachedKpGroups is null)
                 ? new(firstPaintRows) : null;
         void CollectFirstRow(SummaryRow row)
         {
@@ -318,8 +334,7 @@ public partial class EstimateView
         }
 
         var cacheTemplates = input.Mode == "kp" && input.Sort == "kp" && data.Rows.Count <= 10000;
-        var ranges = prefix is not null && data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data)
-            ? owned : null;
+        var ranges = saleRanges || prefix is not null ? native : null;
         IEnumerable<CostSummaryRow> RangeMembers(int start, int count)
         {
             for (var i = 0; i < count; i++) { token.ThrowIfCancellationRequested(); yield return ranges![start + i]; }
@@ -347,20 +362,21 @@ public partial class EstimateView
             foreach (var (id, label, _) in data.Systems)
             {
                 token.ThrowIfCancellationRequested();
+                if (saleRanges && input.SystemIds is not null && !input.SystemIds.Contains(id)) continue;
                 var bounds = ranges?.For(id) ?? default;
                 if (ranges is null ? !bySystem!.Contains(id) : bounds.Count == 0) continue;
                 var members = bySystem is not null ? bySystem[id] : RangeMembers(bounds.Start, bounds.Count);
                 var title = input.Labels.GetValueOrDefault(id, label);
                 var collapsed = id != 0 && input.CollapsedSystems.Contains(id);
-                var group = input.CachedKpGroups?.GetValueOrDefault(id);
+                var group = cacheTemplates ? input.CachedKpGroups?.GetValueOrDefault(id) : null;
                 if (group is null || !group.Matches(members, title, collapsed, markKinds, token))
                 {
                     var memberArray = cacheTemplates ? members.ToArray() : Array.Empty<CostSummaryRow>();
-                    var records = (cacheTemplates ? memberArray : members).Select(member =>
+                    var records = SortRecs((cacheTemplates ? memberArray : members).Select(member =>
                     {
                         token.ThrowIfCancellationRequested();
                         return ToRec(member);
-                    }).ToList();
+                    }), input.Sort);
                     var groupAmounts = AccumulateSummaryGroup(records);
                     var templates = kpGroups is not null ? new List<SummaryRow>() : null;
                     void AddRow(SummaryRow template)

@@ -168,7 +168,7 @@
     <local:SummaryTableFrame Grid.Row="2" CornerRadius="9" BorderThickness="1" BorderBrush="#DAE3EF" Background="White">
         <Grid ClipToBounds="True">
         <DataGrid local:TableColumnMenu.Key="estimate-summary" x:Name="SummaryGrid" AutoGenerateColumns="False" IsReadOnly="False"
-              local:AdaptiveGridRowHeight.Enabled="True" ColumnHeaderHeight="78" MinHeight="120"
+              local:AdaptiveGridRowHeight.Enabled="True" local:AdaptiveGridRowHeight.AutoForWrappedValues="True" ColumnHeaderHeight="78" MinHeight="120"
               EnableRowVirtualization="True" EnableColumnVirtualization="True"
               VirtualizingPanel.VirtualizationMode="Recycling"
               VirtualizingPanel.ScrollUnit="Pixel"
@@ -213,11 +213,13 @@
                 <Setter Property="Foreground" Value="#526782"/>
             </Style>
             <Style x:Key="SummaryMoney" TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
+                <Setter Property="TextWrapping" Value="Wrap"/>
                 <Setter Property="TextTrimming" Value="None"/>
                 <Setter Property="ToolTip" Value="{x:Null}"/>
                 <Setter Property="ToolTipService.IsEnabled" Value="False"/>
             </Style>
             <Style x:Key="SummaryQuantity" TargetType="TextBlock" BasedOn="{StaticResource CompactCostCenter}">
+                <Setter Property="TextWrapping" Value="Wrap"/>
                 <Setter Property="ToolTip" Value="{x:Null}"/>
                 <Setter Property="ToolTipService.IsEnabled" Value="False"/>
             </Style>

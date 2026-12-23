@@ -65,7 +65,7 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("Math.Ceiling(_measure.Text(line.TrimEnd('\\r')) + 10)", summary);
         Assert.Contains("Math.Ceiling(_measure.Text(value) + 14)", summary);
         Assert.DoesNotContain("new FormattedText", summary);
-        Assert.Contains("var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current, _window!.Rows);", summary);
+        Assert.Contains("var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current, visible);", summary);
         Assert.Contains("var fitted = Calculate(inputs, viewport, dpi);", summary);
         Assert.DoesNotContain("manual: true", summary);
         Assert.Contains("pixelsPerDip ?? VisualTreeHelper.GetDpi(grid).PixelsPerDip", measure);
@@ -93,7 +93,7 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("OwnsSummaryFit() => _initialized && key == \"estimate-summary\"", menu);
         Assert.Contains("OwnsLegacyFit() => _initialized && IsLegacyCostKey(key)", menu);
         Assert.Contains("OwnsDocumentFit() => _initialized && key != \"estimate-summary\" && !IsLegacyCostKey(key)", menu);
-        Assert.Contains("SummaryPreferred, () => _prefs.Widths.Count > 0, OwnsSummaryFit", menu);
+        Assert.Contains("SummaryPreferred, OwnsSummaryFit", menu);
         Assert.Contains("LegacyCostPreferred, OwnsLegacyFit", menu);
         Assert.Contains("DocumentPreferred, OwnsDocumentFit", menu);
         var fit = Source("SummaryColumnFit.cs");
@@ -150,7 +150,10 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
             Assert.Contains("e.Action == NotifyCollectionChangedAction.Add", handler);
             Assert.Contains("e.NewStartingIndex + added.Count == grid.Items.Count) return;", handler);
             Assert.Contains("InvalidateMeasurements();", handler);
-            Assert.Contains("GridViewportOffsets.ObserveVisibleRows(grid, ScheduleWindowCheck)", lifecycle);
+            Assert.Contains("grid.LoadingRow += (_, _) => { if (_minimums is null) Request(); };", lifecycle);
+            Assert.DoesNotContain("ObserveVisibleRows(", lifecycle);
+            Assert.DoesNotContain("ScrollChangedEvent", lifecycle);
+            Assert.Contains("if (OwnsSummaryFit()) InvalidateSummaryFit();", Source("TableColumnMenu.cs"));
         }
         else Assert.Contains("CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => " + invalidate + ")", lifecycle);
         Assert.Contains("if (e.EditAction == DataGridEditAction.Commit) " + invalidate, lifecycle);

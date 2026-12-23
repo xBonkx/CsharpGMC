@@ -159,8 +159,8 @@ public partial class EstimateView
         var ids=roots.ToHashSet();
         var displayedChildrenByRoot=_rows.Where(r=>!r.IsSystem && r.Source.ParentPositionId is int parent && ids.Contains(parent))
             .ToLookup(r=>r.Source.ParentPositionId!.Value,r=>r.Id);
-        // Duplicate binds a live donor, unlike Ctrl+V. Admit only complete adjacent
-        // families in this one section; never manufacture a block from filtered rows.
+        // Duplicate copies only the selected complete families, in document order; any
+        // intervening rows remain where they are. Native donor orders are proved separately.
         if(picked.Any(r=>r.Children?.Any(c=>c.Formulas.Length!=0)==true))
         {
             if(cross || ordered.Length!=picked.Length || !selected.All(r=>r.Source.ParentPositionId is null) ||
@@ -174,7 +174,7 @@ public partial class EstimateView
             var proofs=new SqlRootPositionInsertCommand.FirstFormulaOriginal[picked.Length];
             for(int i=0;i<proofs.Length;i++)
             {
-                if(i!=0 && ordered[i].Source.SortKey!=ordered[i-1].Source.SortKey+1+picked[i-1].Children!.Count ||
+                if(i!=0 && ordered[i].Source.SortKey<ordered[i-1].Source.SortKey+1+picked[i-1].Children!.Count ||
                     capture(ordered[i],picked[i]) is not { } original) return null;
                 proofs[i]=original;
             }

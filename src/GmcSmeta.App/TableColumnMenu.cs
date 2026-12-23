@@ -480,7 +480,7 @@ public static class TableColumnMenu
             ApplyProfile(Read(), restoreDefaults: retained is { Length: > 0 });
             if (key == "estimate-summary")
             {
-                _summaryFit ??= new SummaryColumnFit(grid, SummaryPreferred, () => _prefs.Widths.Count > 0, OwnsSummaryFit);
+                _summaryFit ??= new SummaryColumnFit(grid, SummaryPreferred, OwnsSummaryFit);
                 RequestSummaryFit();
             }
             if (IsLegacyCostKey(key))
@@ -655,7 +655,8 @@ public static class TableColumnMenu
                 Save(prefs => prefs.Widths.Clear());
                 _legacyCostFit?.Invalidate();
                 _documentFit?.Invalidate();
-                RequestSummaryFit();
+                if (OwnsSummaryFit()) InvalidateSummaryFit();
+                else RequestSummaryFit();
             });
             // Restore only the flexible KS name column, retaining other preferences.
             if (IsKsNameFlexKey(key) && _entries.FirstOrDefault(e => e.Width.IsStar && !e.Excluded) is { } flex)

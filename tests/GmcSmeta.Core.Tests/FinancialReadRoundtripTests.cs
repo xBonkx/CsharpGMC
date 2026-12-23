@@ -88,7 +88,7 @@ public sealed class FinancialReadRoundtripTests
     {
         var read = Source("Db/SqlServerCostSummary.Read.cs");
         Assert.Contains("openingSummary ? OpeningSummaryBatch(supplierWitnesses is not null", read);
-        Assert.Contains("Totals.ReadOwnedContractTerms(r)", read);
+        Assert.Contains("if (client is not null) header = Totals.ReadOpeningTerms(r, contractId, 7)", read);
         Assert.Contains("if (totalsMetadata is not null && (!openingSummary || totalsMetadata.Value is not null))", read);
         Assert.Contains("if (openingSummary && (transaction is null || rehearsalSchema != 32 || contractId <= 0", read);
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, transaction!)", read);

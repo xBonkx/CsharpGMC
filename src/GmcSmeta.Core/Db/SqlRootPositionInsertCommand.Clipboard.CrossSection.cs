@@ -103,11 +103,12 @@ internal sealed partial class SqlRootPositionInsertCommand
                 var members=source.Family;
                 var ids=members.Select(e=>e.Id).ToArray();
                 if(batch is null || members.Length==0 || members.Length!=batch.Length || source.Roots.Length==0 ||
-                    members[0].Order!=insertionOrder-members.Length ||
+                    members[^1].Order!=insertionOrder-1 ||
                     !batch.Where(r=>r.ParentOrdinal is null).SelectMany(r=>(r.Row as FirstFormulaCopy)?.Origin?.Ids??[]).Select(id=>(long)id).SequenceEqual(ids) ||
-                    members.Where((e,i)=>e.Order!=members[0].Order+i || e.ParentId!=ExpectedClipboardParent(ids,i)).Any())
+                    members.Where((e,i)=>e.ParentId!=ExpectedClipboardParent(ids,i) || i>0 &&
+                        (e.Order<=members[i-1].Order || e.ParentId.HasValue && e.Order!=members[i-1].Order+1)).Any())
                     throw new SqlWriteDependencyException("Изменился исходный состав дублирования.");
-                RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true,default,donorOrder:members[0].Order);
+                RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true,default,donors:members);
                 continue;
             }
             // Read() rejects foreign or deeper parent edges. Only selected

@@ -372,7 +372,8 @@ public sealed class SqlClipboardRootInsertTests
         var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.CrossSection.cs");
         Assert.Contains("RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true",source);
         Assert.Contains("ExpectedClipboardParent(ids,i)",source);
-        Assert.Contains("members[0].Order!=insertionOrder-members.Length",source);
+        Assert.Contains("members[^1].Order!=insertionOrder-1",source);
+        Assert.Contains("donors:members",source);
         Assert.Contains("capture(ordered[i],picked[i])",route);
         Assert.Contains("return (last,picked,roots,null,proofs)",route);
         Assert.Contains("liveDuplicate:proof is not null",route);
@@ -383,6 +384,7 @@ public sealed class SqlClipboardRootInsertTests
         Assert.True(gate>=0 && write>gate && terminal>write);
         Assert.Contains("pin?\"WITH(UPDLOCK,HOLDLOCK)",bulk);
         Assert.Contains("family?FamilyPositionMatchesSql:BatchPositionMatchesSql",bulk);
+        Assert.Contains("donors?[i].Order??(insertionOrder+i)",bulk);
     }
 
     [Fact]

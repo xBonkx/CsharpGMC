@@ -9,6 +9,7 @@ internal static class SummaryColumnFitChecks
     internal static void Run()
     {
         RenderingResourceChecks();
+        StableSummaryScroll();
         string[] keys = ["name", "unit", "qty", "m_ucost", "m_uprice", "m_mcost", "m_msell",
             "w_ucost", "w_usell", "w_wcost", "w_wsell", "markup", "t_cost", "t_sell",
             "mat_margin", "work_margin"];
@@ -236,6 +237,57 @@ internal static class SummaryColumnFitChecks
             !DocumentColumnFit.DefaultDisplayPath("Nested.Value"), "Common fit roles must exclude prose and nested paths.");
 
         Console.WriteLine("Summary fit arithmetic and formatted-value checks passed (no SQL).");
+    }
+
+    private static void StableSummaryScroll()
+    {
+        using var host = new ViewportColumnFitChecks.Host();
+        var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, EnableRowVirtualization = true };
+        VirtualizingPanel.SetScrollUnit(grid, ScrollUnit.Pixel);
+        var screen = new EstimateSummaryPanel();
+        var moneyStyle = (Style)screen.SummaryGrid.Resources["SummaryMoney"];
+        Require(AdaptiveGridRowHeight.GetAutoForWrappedValues(screen.SummaryGrid) &&
+            !AdaptiveGridRowHeight.GetAutoForWrappedValues(grid), "Automatic money height is local to Summary.");
+        AdaptiveGridRowHeight.SetEnabled(grid,true);
+        AdaptiveGridRowHeight.SetAutoForWrappedValues(grid,true);
+        var name = new DataGridTextColumn { SortMemberPath="name", Header="Имя",
+            Binding = new System.Windows.Data.Binding("Name") };
+        var money = new DataGridTextColumn { SortMemberPath="t_cost", Header="Закупка",
+            Binding = new System.Windows.Data.Binding("TotalCostText"), ElementStyle=moneyStyle };
+        grid.Columns.Add(name); grid.Columns.Add(money);
+        const string signed = "-123 456 789 012 345 678 901,99";
+        var rows=Enumerable.Range(0,2500).Select(i=>new EstimateView.SummaryRow
+            { Name=$"Строка {i}", TotalCostText=i==2499 ? signed : "1,00" }).ToArray();
+        grid.ItemsSource=rows;
+        double preferred=80;
+        var fit=new SummaryColumnFit(grid,c=>c==money ? preferred : SummaryColumnFit.DefaultPreferred(c.SortMemberPath));
+        host.Layout(grid);
+        var widths=grid.Columns.Select(c=>c.ActualWidth).ToArray();
+        var shortText=(TextBlock)money.GetCellContent(rows[0]);
+        double singleHeight=shortText.ActualHeight;
+        Require(singleHeight>0 && double.IsNaN(grid.RowHeight), "Summary must be ready to show a rare complete multiline value.");
+        foreach (var i in new[]{18,65,913,2499,21,2499})
+        {
+            grid.ScrollIntoView(rows[i],money); host.Layout(grid);
+            Require(widths.SequenceEqual(grid.Columns.Select(c=>c.ActualWidth)), "Ordinary scroll changed Summary column boundaries.");
+        }
+        var shown=(TextBlock)money.GetCellContent(rows[^1]);
+        var end=shown.ContentEnd.GetCharacterRect(System.Windows.Documents.LogicalDirection.Backward);
+        Require(shown.Text==signed && shown.TextWrapping==TextWrapping.Wrap && shown.TextAlignment==TextAlignment.Right &&
+            shown.ActualHeight>singleHeight && end.Bottom<=shown.ActualHeight+1 && end.Top>0,
+            "The complete signed amount, including the last digit, must fit on wrapped lines.");
+
+        // Explicit reset at the wide row may now fit that viewport; scrolling alone never does.
+        fit.InvalidateMeasurements(); host.Layout(grid);
+        Require(money.ActualWidth>widths[1],"An explicit width reset must measure the current, not the opening, frame.");
+        grid.ItemsSource=rows.Take(8).ToArray(); host.Layout(grid);
+        Require(money.ActualWidth==widths[1],"A new small source must not retain an earlier document's outlier.");
+        fit.Suspended=true; preferred=151; money.Width=preferred;
+        fit.Suspended=false; fit.Request(); host.Layout(grid);
+        Require(Math.Abs(money.ActualWidth-preferred)<1,"A user width preference must still take effect.");
+        var nameBefore=name.ActualWidth; grid.Width=600; host.Layout(grid);
+        Require(name.ActualWidth<nameBefore && Math.Abs(money.ActualWidth-preferred)<1,
+            "A real viewport resize must redistribute space while honoring the saved preference.");
     }
 
     public sealed record WidthFixture(decimal Amount, string Status);

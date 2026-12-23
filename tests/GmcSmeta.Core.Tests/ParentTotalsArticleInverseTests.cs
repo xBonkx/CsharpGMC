@@ -15,16 +15,31 @@ public sealed class ParentTotalsArticleInverseTests
     [InlineData(SqlTotalsArticle.ReserveCost,false)]
     [InlineData(SqlTotalsArticle.SmrAmount,true)]
     [InlineData(SqlTotalsArticle.SmrAmount,false)]
-    public void OwnUndoThenRedoKeepsPositionsAndRepricesCanonicalHeaderAndGrid(SqlTotalsArticle field,bool vatTop)
+    public void OwnUndoThenRedoKeepsPositionsAndRepricesCanonicalHeaderAndGrid(SqlTotalsArticle field,bool vatTop) =>
+        VerifyInverse(field,vatTop,"sum");
+
+    [Theory]
+    [InlineData(SqlTotalsArticle.TransportAmount,true)]
+    [InlineData(SqlTotalsArticle.PnrAmount,false)]
+    [InlineData(SqlTotalsArticle.PnrCost,false)]
+    [InlineData(SqlTotalsArticle.TransportCost,true)]
+    [InlineData(SqlTotalsArticle.ConsumablesCost,false)]
+    [InlineData(SqlTotalsArticle.OtherCost,true)]
+    [InlineData(SqlTotalsArticle.ReserveCost,false)]
+    public void RubleHistoryInPercentModeKeepsTheMaterialDerivedSmr(SqlTotalsArticle field,bool vatTop) =>
+        VerifyInverse(field,vatTop,"percent");
+
+    private static void VerifyInverse(SqlTotalsArticle field,bool vatTop,string mode)
     {
-        var f=OwnTotalsBothClientReadbackTests.Publish(vatTop,"sum",1);
+        var f=OwnTotalsBothClientReadbackTests.Publish(vatTop,mode,1);
         var step=f.Write(field,null);
         var values=f.Before.ToArray();
         values[(int)field]=step.Command.Intent.Changes[0].Desired;
         var (header,grid)=f.Full(values);
         var row=new EstimateRow(RowKind.Position,1,1,25,false,"1","position","pcs",1m,25m,25m,17.25m,false,"");
         var parent=new EstimateDocument(10,"КП","КП","","",header.Form,header.VatRate,vatTop,false,"",1,header.Positions,[row],[row],header)
-            { SmrMode="sum",RoundRows=vatTop,Statistics=new(header.Materials,header.Smr,0m) };
+            { SmrMode=mode,SmrPercent=Money.FromDouble((double)values[(int)SqlTotalsArticle.SmrPercent].Value!),
+                RoundRows=vatTop,Statistics=new(header.Materials,header.Smr,0m) };
         var floor=f.End;
         for(var direction=0;direction<2;direction++)
         {
@@ -47,12 +62,25 @@ public sealed class ParentTotalsArticleInverseTests
             Assert.Null(evidence.ProjectPublication(cp,Fresh,basis with {Floor=next}));
             Assert.Null(evidence.ProjectPublication(cp,Fresh,basis with {Document=parent with {MoneyFromStages=true}}));
             Assert.Null(evidence.ProjectPublication(cp,Fresh,basis with {Document=parent with {Locked=true}}));
-            Assert.Null(evidence.ProjectPublication(cp,Fresh,basis with {Document=parent with {SmrMode="percent"}}));
+            Assert.Null(evidence.ProjectPublication(cp,Fresh,basis with {Document=parent with {SmrMode=mode=="sum"?"percent":"sum"}}));
+            if (mode=="percent")
+            {
+                Assert.False(grid.SmrEditable);
+                Assert.Equal(Totals.PercentSmr(header.Materials,parent.SmrPercent),header.Smr);
+                Assert.NotEqual(Money.FromDouble((double)values[(int)SqlTotalsArticle.SmrAmount].Value!),header.Smr);
+                Assert.Null(evidence.ProjectPublication(cp,Fresh,basis with {Document=parent with {SmrPercent=parent.SmrPercent+1m}}));
+                Assert.Null((evidence with {Data=grid with {SmrEditable=true}}).ProjectPublication(cp,Fresh,basis));
+            }
             Assert.Equal(0,reads);
             var stale=after.ToArray(); stale[(int)field]=SqlWriteValue.From(change.Desired.Value is double d?Math.BitIncrement(d):0d);
             Assert.Null(evidence.ProjectPublication(cp,()=>f.Capture(stale),basis));
-            var drift=after.ToArray();drift[(int)SqlTotalsArticle.SmrPercent]=SqlWriteValue.From(15d);
-            Assert.Null(evidence.ProjectPublication(cp,()=>f.Capture(drift),basis));
+            foreach (var retained in new[]{SqlTotalsArticle.SmrPercent,SqlTotalsArticle.SmrAmount}.Where(a=>a!=field))
+            {
+                var drift=after.ToArray();var raw=(double)drift[(int)retained].Value!;
+                drift[(int)retained]=SqlWriteValue.From(Math.BitIncrement(raw));
+                Assert.True(f.Full(after).Grid.SameTotals(f.Full(drift).Grid)); // same display is not a native match
+                Assert.Null(evidence.ProjectPublication(cp,()=>f.Capture(drift),basis));
+            }
             Assert.Null(evidence.ProjectPublication(cp,()=>f.Capture(after,locked:true),basis));
             var projected=Assert.IsType<SqlServerCostTotals.OwnedTotals>(evidence.ProjectPublication(cp,Fresh,basis));
             Assert.Equal(1,reads);
@@ -81,7 +109,9 @@ public sealed class ParentTotalsArticleInverseTests
         var load=AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
         Assert.Contains("!TotalsTransportHistoryPublished(step)",view);
         Assert.Contains("PlainTotalsCell(change.Field) is { } cell && PlainTotalsArticle(cell.Key, cell.Column) is not null",view);
-        Assert.Contains("_estimate is not { SmrMode:\"sum\" } parent",view);
+        Assert.Contains("!SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode)",view);
+        Assert.Contains("!native.SmrMode.MatchesNative(parent.SmrMode)",view);
+        Assert.Contains("own.CanRetainParent(input.Parent,input.Floor",view);
         Assert.Contains("prior.Target!=next.Target",view);
         Assert.Contains("!article.IsIndependentArticle(next.Target.Field)",view);
         Assert.Contains("!prior.After.Equals(next.Expected) || !prior.Before.Equals(next.Desired)",view);

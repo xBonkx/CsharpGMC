@@ -15,16 +15,9 @@ internal sealed class SummaryColumnFit
 {
     private readonly DataGrid _grid;
     private readonly Func<DataGridColumn, double> _preferred;
-    private readonly Func<bool> _manual;
     private readonly Func<bool> _active;
     private bool _queued, _running, _requestDuringFit, _requestAfterEdit;
     private long _measurementVersion;
-    private bool _windowCheckQueued;
-    private ViewWindow? _window;
-    private Dictionary<DataGridColumn, double>? _stationaryFloor;
-    private sealed record ViewWindow(object? Source, double Width, double Height, double Offset,
-        EstimateView.SummaryRow[] Rows);
-
     // Cache identity only: a hidden grid may replace its source without another fit.
     // Never keep a superseded collection (and all its rows) alive here.
     private WeakReference<object>? _measuredSource;
@@ -44,33 +37,33 @@ internal sealed class SummaryColumnFit
         {
             if (_suspended == value) return;
             _suspended = value;
-            ForgetWindow(); // a real column drag/profile action is a new size decision
+            ForgetMeasurements(); // a real column drag/profile action is a new size decision
         }
     }
 
     internal SummaryColumnFit(DataGrid grid, Func<DataGridColumn, double> preferred,
-        Func<bool>? manual = null, Func<bool>? active = null)
+        Func<bool>? active = null)
     {
         _grid = grid;
         _preferred = preferred;
-        _manual = manual ?? (() => false);
         _active = active ?? (() => true);
         grid.Loaded += (_, _) => Request();
-        GridViewportOffsets.ObserveVisibleRows(grid, ScheduleWindowCheck);
-        grid.Unloaded += (_, _) => { Suspended = false; ForgetWindow(); };
+        // The first realized frame may arrive after Loaded or after a source reset.
+        // Recycling another page is not a request to change column geometry.
+        grid.LoadingRow += (_, _) => { if (_minimums is null) Request(); };
+        grid.Unloaded += (_, _) => { Suspended = false; ForgetMeasurements(); };
         grid.IsVisibleChanged += (_, _) =>
         {
-            if (!grid.IsVisible) ForgetWindow();
+            if (!grid.IsVisible) ForgetMeasurements();
             Request();
         };
         grid.SizeChanged += (_, e) => { if (e.WidthChanged) Request(); };
         grid.Columns.CollectionChanged += (_, _) => Request();
-        // Adding to the tail cannot change the measured values already on screen.
-        // If a new row becomes visible, WPF also realizes it or changes the viewport.
+        // Tail hydration is the same source. Keep its first-frame widths.
         // Other structural edits/replacements must discard the previous measurements.
         CollectionChangedEventManager.AddHandler(grid.Items, (_, e) =>
         {
-            if (e.Action == NotifyCollectionChangedAction.Add && e.NewStartingIndex >= 0 &&
+            if (e.Action == NotifyCollectionChangedAction.Add && e.NewStartingIndex > 0 &&
                 e.NewItems is { } added && e.NewStartingIndex + added.Count == grid.Items.Count) return;
             InvalidateMeasurements();
         });
@@ -79,61 +72,18 @@ internal sealed class SummaryColumnFit
             if (e.EditAction == DataGridEditAction.Commit) InvalidateMeasurements();
         };
         grid.LayoutUpdated += (_, _) => ObserveMetrics();
-        grid.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ViewportChanged), true);
     }
 
-    private void ForgetWindow()
+    private void ForgetMeasurements()
     {
         ++_measurementVersion;
-        _window = null;
-        _stationaryFloor = null;
         _minimums = null;
     }
 
     internal void InvalidateMeasurements()
     {
-        ForgetWindow(); // actual data/price, edit, source or explicit profile change
+        ForgetMeasurements(); // actual data/price, edit, source or explicit profile change
         Request();
-    }
-
-    // Container recycling, extent and column-width notifications can all describe the
-    // same physical viewport. Inspect only realized rows, once after their layout.
-    private void ScheduleWindowCheck()
-    {
-        if (_windowCheckQueued || !FitOwnerActive()) return;
-        _windowCheckQueued = true;
-        _grid.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-        {
-            _windowCheckQueued = false;
-            if (FitOwnerActive() && UpdateWindow()) Request();
-        }));
-    }
-
-    private bool UpdateWindow()
-    {
-        var viewer = Viewer();
-        var rows = new List<(double Y, EstimateView.SummaryRow Row)>();
-        if (GridViewportOffsets.FindViewport(viewer) is { } viewport)
-            foreach (var container in GridViewportOffsets.RealizedRows(_grid))
-                if (container.Item is EstimateView.SummaryRow row &&
-                    GridViewportOffsets.RowY(container, viewport, requireIntersection: true) is double y)
-                    rows.Add((y, row));
-        rows.Sort(static (a, b) => a.Y.CompareTo(b.Y)); // a recycled visual need not occupy its old position
-        var next = new ViewWindow(_grid.ItemsSource, _grid.ActualWidth, _grid.ActualHeight,
-            viewer?.VerticalOffset ?? 0, rows.Select(x => x.Row).ToArray());
-        var old = _window;
-        var sameOrigin = old is not null && ReferenceEquals(old.Source, next.Source) &&
-            old.Width == next.Width && old.Height == next.Height && old.Offset == next.Offset &&
-            ReferenceEquals(old.Rows.FirstOrDefault(), next.Rows.FirstOrDefault());
-        if (sameOrigin && old!.Rows.SequenceEqual(next.Rows, ReferenceEqualityComparer.Instance)) return false;
-        // A wide value at the lower edge can itself wrap the name column and push that
-        // value out of view. Never shrink it again solely because our own fit did so.
-        // Scrolling, resizing, replacing data or editing values starts a fresh window.
-        _stationaryFloor = sameOrigin && next.Rows.Length != 0 ? _minimums ?? _stationaryFloor : null;
-        _window = next;
-        _minimums = null;
-        ++_measurementVersion;
-        return true;
     }
 
     private void ObserveMetrics()
@@ -171,12 +121,6 @@ internal sealed class SummaryColumnFit
 
     private ScrollViewer? Viewer() => GridViewportOffsets.FindScrollViewer(_grid);
 
-    private void ViewportChanged(object sender, ScrollChangedEventArgs e)
-    {
-        if (ReferenceEquals(e.OriginalSource, Viewer()) && Math.Abs(e.ViewportWidthChange) > .01)
-            Request();
-    }
-
     private bool FitOwnerActive() => _active() && !Suspended && _grid.IsLoaded && _grid.IsVisible;
     private bool CanFit() => FitOwnerActive() && !GridEditInteraction.HasLayoutBlockingEdit(_grid);
 
@@ -203,14 +147,16 @@ internal sealed class SummaryColumnFit
         {
             var viewport = Viewer()?.ViewportWidth ?? 0;
             if (!double.IsFinite(viewport) || viewport <= 0) return;
-            UpdateWindow();
             var dpi = VisualTreeHelper.GetDpi(_grid);
             var input = CaptureInput(dpi.DpiScaleX, dpi.PixelsPerDip);
             if (!HasMinimums(input))
             {
                 var version = _measurementVersion;
                 bool Current() => CanFit() && version == _measurementVersion && InputStillCurrent(input);
-                var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current, _window!.Rows);
+                // Keep exactly this bounded first frame throughout the sliced scan.
+                var visible = GridViewportOffsets.VisibleItems(_grid).OfType<EstimateView.SummaryRow>().ToArray();
+                if (visible.Length == 0 && _grid.Items.Count != 0 && _grid.Items[0] is EstimateView.SummaryRow) return;
+                var minimums = await ReadMinimumsInSlicesAsync(_grid, input.PixelsPerDip, Current, visible);
                 if (minimums is null || !Current())
                 {
                     retry = CanFit();
@@ -264,7 +210,7 @@ internal sealed class SummaryColumnFit
     };
 
     // Only the visible formatted values, including visible group/total rows.
-    // Scrolling invalidates this cache without visiting the rest of the model.
+    // Automatic fit samples a single frame per source/change, never another page on scroll.
     private sealed class MinimumScan : IDisposable
     {
         private readonly GridDisplayWidthMeasure _measure;
@@ -397,10 +343,6 @@ internal sealed class SummaryColumnFit
 
     private void RememberMinimums(MeasurementInput input, Dictionary<DataGridColumn, double> minimums)
     {
-        if (_stationaryFloor is { } old && SameMeasurementInput(input))
-            foreach (var (column, floor) in old)
-                minimums[column] = Math.Max(minimums[column], floor);
-        _stationaryFloor = null;
         _minimums = minimums;
         _measuredSource = input.Source is null ? null : new WeakReference<object>(input.Source);
         _measuredFontSize = input.Size;
@@ -416,7 +358,6 @@ internal sealed class SummaryColumnFit
     // the live Dispatcher request above uses the bounded slices instead.
     internal IReadOnlyDictionary<DataGridColumn, double> GetMinimums(double dpi, double pixelsPerDip)
     {
-        UpdateWindow();
         var input = CaptureInput(dpi, pixelsPerDip);
         if (!HasMinimums(input))
             RememberMinimums(input, ReadMinimums(_grid, pixelsPerDip));
@@ -428,15 +369,13 @@ internal sealed class SummaryColumnFit
         var viewport = Viewer()?.ViewportWidth ?? 0;
         if (!double.IsFinite(viewport) || viewport <= 0) return;
         var dpi = VisualTreeHelper.GetDpi(_grid).DpiScaleX;
-        var manual = _manual();
         var visible = _grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
         var inputs = visible.Select(c =>
         {
             var key = c.SortMemberPath;
             // Qt ResizeToContents for values, Stretch for the name. Keep the
             // user's saved widths as preferences, but never disable fitting.
-            var preferred = manual || key is "name" or "unit" or "qty"
-                ? _preferred(c) : minimums[c];
+            var preferred = _preferred(c);
             return new EstimateColumnLayout.Column(key, preferred, minimums[c],
                 key == "name" ? EstimateColumnLayout.Role.Name : EstimateColumnLayout.Role.Fixed);
         }).ToArray();
