@@ -68,6 +68,8 @@ internal static class RuntimeInputBurstChecks
             bool addressedOnly=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_PURCHASE_ONLY")=="1";
             bool waitOwnReadback=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_OWN_READBACK")=="1";
             bool verifyOwnUndo=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_OWN_UNDO")=="1";
+            bool mixedNote=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_NOTE_MIX")=="1";
+            if(mixedNote && verifyOwnUndo)throw new InvalidOperationException("Run mixed note and clear history independently");
             foreach(var tab in addressedOnly?new[]{"Estimate"}:new[]{"Estimate","Materials","Summary"})
             {
                 var t0=DateTime.UtcNow; var timer=Stopwatch.StartNew(); ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
@@ -108,14 +110,20 @@ internal static class RuntimeInputBurstChecks
                             if(native is not double)continue;
                             input=""; // an actual nonempty cell, cleared through the existing writer
                         }
-                        if(proof.AllowsLiteral(original,input) && inputById.TryAdd(row.Id,input))rawPurchaseBefore.Add(row.Id,native);
+                        bool note=mixedNote && inputById.Count%2==0;
+                        if(note)
+                        {
+                            if(typeof(EstimateView).GetMethod("AddressedNoteEditorReady",Private)!.Invoke(page,[row,null,null]) is not true)continue;
+                            input="S01 actual mixed note "+DateTime.UtcNow.ToString("HHmmssfff",CultureInfo.InvariantCulture)+" "+row.Id;
+                        }
+                        if((note || proof.AllowsLiteral(original,input)) && inputById.TryAdd(row.Id,input))rawPurchaseBefore.Add(row.Id,native);
                         if(inputById.Count==30)break;
                     }
-                    ids=inputById.Keys.ToArray();columns=columns.Where(c=>c.SortMemberPath=="purchase").ToArray();
+                    ids=inputById.Keys.ToArray();columns=columns.Where(c=>c.SortMemberPath=="purchase" || mixedNote && c.SortMemberPath=="note").ToArray();
                     Console.WriteLine($"ADDRESSED_CANDIDATES captured={proofs.Count} selected={ids.Length}");
                     if(ids.Length>0)
                     {
-                        var ready=typeof(EstimateView).GetMethod("AddressedPurchaseEditorReady",Private)!;
+                        var ready=typeof(EstimateView).GetMethod(mixedNote?"AddressedNoteEditorReady":"AddressedPurchaseEditorReady",Private)!;
                         object?[] args=[Row(ids[0]),null,null];
                         if(ready.Invoke(page,args) is not true)
                             throw new InvalidOperationException("Actual first addressed purchase editor not eligible; no legacy fallback in this scenario: "+State(tab));
@@ -130,7 +138,7 @@ internal static class RuntimeInputBurstChecks
                 object? heldLease=null;
                 for(int i=0;i<30;i++)
                 {
-                    var col=allowed[i%allowed.Length]; var id=ids[addressedOnly?i:i+10]; var key=Key(col);
+                    var col=mixedNote?allowed.Single(c=>c.SortMemberPath==(i%2==0?"note":"purchase")):allowed[i%allowed.Length]; var id=ids[addressedOnly?i:i+10]; var key=Key(col);
                     var targetVisibility="unknown";
                     var begin=Stopwatch.StartNew(); int attempts=0; TextBox? editor=null;
                     do
@@ -155,8 +163,16 @@ internal static class RuntimeInputBurstChecks
                     Emit($"EDIT {tab} row={id} field={key} utc={utc:O} enter_ms={enterMs:F1} next_ms={nextMs:F1} begin_ms={beginMs:F1} attempts={attempts} visible_sale={visible}");
                     if(addressedOnly && Row(id) is EditableEstimateRow purchaseRow)
                     {
-                        Emit($"VISIBLE_PURCHASE row={id} shown={purchaseRow.PreviewPurchaseText}");
-                        if(text.Length==0 ? !string.IsNullOrWhiteSpace(purchaseRow.PreviewPurchaseText) : !GsNumericMatches(purchaseRow.PreviewPurchaseText,text))failed=true;
+                        if(field=="note")
+                        {
+                            Emit($"VISIBLE_NOTE row={id} exact={purchaseRow.Note==text}");
+                            if(purchaseRow.Note!=text)failed=true;
+                        }
+                        else
+                        {
+                            Emit($"VISIBLE_PURCHASE row={id} shown={purchaseRow.PreviewPurchaseText}");
+                            if(text.Length==0 ? !string.IsNullOrWhiteSpace(purchaseRow.PreviewPurchaseText) : !GsNumericMatches(purchaseRow.PreviewPurchaseText,text))failed=true;
+                        }
                         var candidate=Field("_scopedCellBurst");
                         if(candidate?.GetType().GetField("AddressedPurchaseLane",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(candidate) is not true)
                         {

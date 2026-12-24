@@ -82,7 +82,7 @@ public partial class EstimateView
     private static (CompanyScalarSparse Sparse,ScopedCells Cells)? TryReadOwnAddressedPurchaseSparse(
         SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         SqlWriteFeedCursor cursor,CellReadback sparse,SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis? prior,
-        Guid session,CancellationToken token)
+        Guid session,CancellationToken token,bool history=false)
     {
         if (sparse.Writes is not [(SqlFinancialGraphCommand {IsAddressedPurchase:true},_),..] ||
             prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
@@ -93,7 +93,7 @@ public partial class EstimateView
             sparse.Document.ContractId!=contract || sparse.Document.Locked || sparse.Document.Form!=identity.Owner.Form) return null;
         try
         {
-            if (SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries(conn,tx,prior.Original,floor,page,sparse.Writes,session,token) is not {} verified ||
+            if (SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries(conn,tx,prior.Original,floor,page,sparse.Writes,session,token,history:history) is not {} verified ||
                 !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
                 SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner) return null;
             var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);

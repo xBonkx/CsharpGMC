@@ -180,6 +180,11 @@ public partial class EstimateView
             ReferenceEquals(accepted.Command,inverse.Command) && ReferenceEquals(accepted.Receipt,inverse.Evidence.Result.Receipt) &&
             TotalsInverseVisitCurrent(inverse.Input))
             return new(document,cells,[(accepted.Command.Adapter,accepted.Receipt)],Expense:inverse.Evidence);
+        if (_visibleEstimateMode=="estimate" && _scopedConfirmedReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedPurchase:true} historyPurchase} ownedPurchase &&
+            _scopedCellBurst is null && _scopedCellReadbacks.Count==0 && _scopedStageReadbacks.Count==0 &&
+            _scopedEstimateFinancial is {} historyBasis && ReferenceEquals(historyBasis.Cursor,cursor) &&
+            historyPurchase.OwnAddressedPurchaseInverse(historyBasis.Original,ownedPurchase.Receipt,_scopedSession) is not null)
+            return new(document,cells,[(ownedPurchase.Command.Adapter,ownedPurchase.Receipt)]);
         if (_scopedConfirmedReadback is { } single && single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
             _scopedCellReadbacks.Count == 0 && (single.Command.Adapter is SqlPurchasePriceKeyCommand ||
                 single.Command.Adapter is SqlSchema32NoteCommand { IsSingleMaterialNote: true } material &&

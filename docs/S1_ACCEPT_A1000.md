@@ -1617,3 +1617,8 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1364"></a>
 
 - [ ] **№A1364 · №01.4 · Связанный КП: собственная серия обычных закупочных цен, точечная forward readback · 24.12.2026 · CODE DONE (узкий маршрут), real WPF/SQL PASS по корректности.** Same guarded own-only FIFO journal window, one native batch for actually affected roots, exact owner/terms/negative links, immutable ProjectCell overlay, only target purchase changed. Fallback canonical full read on any incomplete/foreign/mismatch; no replay. Trace `estimate_scoped_addressed_purchase_sparse`, 30/30 native verified. Settle 885–1416 мс вместо 4,18 с. Exact Undo/Redo correct via full fallback; sparse inverse and cost tabs remain open. Live overall speed acceptance pending.
+
+
+<a id="s01-accept-a1365"></a>
+
+- [ ] **№A1365 · №01.4 · Адресная сверка собственного Undo/Redo literal закупочной цены в связанном КП · 24.12.2026 · CODE DONE (узкий exact own-history), real WPF/SQL PASS.** Тот же native reader/immutable ProjectCell на текущем displayed basis, exact own inverse receipt и guarded one-operation feed, actual root proof same native, no historical rebase/peer overwrite; both Undo and Redo trace marker. Реальное clear/Undo/Redo, 30/30 exact; other 29 intact. 31/31 targeted combined. Mixed/foreign stale/receipt mismatch fallback. Остальные вкладки/price/qty и overall speed отдельно.
