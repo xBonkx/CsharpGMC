@@ -139,6 +139,35 @@ public partial class EstimateView
         return null;
     }
 
+    // Ordinary KP may also own the separate family-plan menu original
+    // (_scopedSummaryNumberedPlan). It is NOT a numbered legal MAIN here:
+    // ReadSummaryPlanBasis captured a stronger role on the SAME old graph.
+    // Carry only that role's graph and cursor after the exact own-only parent
+    // proof. Never construct a missing menu role or borrow another owner.
+    private static ScopedFinancialBasis? AdvanceOrdinarySummaryPlanRole(ScopedFinancialBasis plan,
+        ScopedFinancialBasis oldTab,ScopedFinancialBasis terminal)
+    {
+        var owner=oldTab.Original.Identity;
+        var original=plan.Original;
+        var link=original.SummaryLink;
+        if(owner is not {Kind:"kp",Schema32Fixture:true,CompanyId:>0,Locked:false,StageOf:null,
+                BaseContractId:null,AgreementId:null,AnnexNumber:"",ParentKind:null,ParentBaseId:null,BaseNumber:null} ||
+            oldTab.Original.EstimateCells || oldTab.Original.SummaryLink is not null ||
+            oldTab.Original.Graph.HasOtherContract || oldTab.Original.Graph.OwnerId!=owner.ContractId ||
+            original.Identity!=owner || original.FixtureNonce!=oldTab.Original.FixtureNonce ||
+            !ReferenceEquals(original.Graph,oldTab.Original.Graph) ||
+            !ReferenceEquals(plan.Cursor,oldTab.Cursor) || !original.EstimateCells ||
+            link is null || link.ParentNumber!=owner.Number || link.ParentAnnex!=owner.AnnexNumber || link.BaseAnnex is not null ||
+            original.IndependentCompanyQuantities is not null || original.AddressedPurchases is not null ||
+            plan.FinancialRoots is not null || plan.LinkedPriceSeries is not null || plan.EstimateSales is not null ||
+            plan.LegalMainSummaryPriceProven || plan.LegalAddendumSummaryPlanProven ||
+            terminal.Original.Identity!=owner || terminal.Original.FixtureNonce!=original.FixtureNonce ||
+            !terminal.Original.EstimateCells || terminal.Original.SummaryLink is not null ||
+            terminal.Original.Graph.HasOtherContract || terminal.Original.Graph.OwnerId!=owner.ContractId ||
+            !terminal.Cursor.IsCompletedContinuationOf(plan.Cursor))return null;
+        return plan with {Cursor=terminal.Cursor,Original=original with {Graph=terminal.Original.Graph}};
+    }
+
     private static AddressedCostReadback? PrepareAddressedCostRead(AddressedCostRead? captured,
         CompanyScalarSparse verified,IReadOnlySet<string> kinds,CancellationToken token,OwnFinancialRootRead? financialRead=null)
     {
@@ -146,7 +175,19 @@ public partial class EstimateView
             verified.IdentityReceipts is not {} operations ||
             !operations.SetEquals(source.Readback.Writes.Select(w=>w.Receipt.OperationId)) ||
             verified.Financial.Original.Identity!=source.Parent.Original.Identity ||
-            !verified.Financial.Cursor.IsCompletedContinuationOf(source.Parent.Cursor)) return null;
+            !verified.Financial.Cursor.IsCompletedContinuationOf(source.Parent.Cursor))
+        {
+            if(captured?.Summary is not null && captured.Readback.FinancialRootOriginal is not null)
+                StartupTrace.Mark("summary_financial_root_prepare_owner_refused");
+            return null;
+        }
+        bool summaryRoot=source.Summary is not null && source.Readback.FinancialRootOriginal is not null;
+        string stage="native_proof";
+        AddressedCostReadback? Refused(string reason)
+        {
+            if(summaryRoot)StartupTrace.Mark("summary_financial_root_prepare_"+reason+"_refused");
+            return null;
+        }
         try
         {
             var before=source.Parent.Original;var after=verified.Financial.Original;
@@ -160,7 +201,7 @@ public partial class EstimateView
                 !financialRead.Operations.SetEquals(operations) ||
                 financialRead.Writes.Length!=source.Readback.Writes.Length ||
                 financialRead.Writes.Where((w,i)=>!ReferenceEquals(w.Command,source.Readback.Writes[i].Adapter) ||
-                    !ReferenceEquals(w.Receipt,source.Readback.Writes[i].Receipt)).Any()))return null;
+                    !ReferenceEquals(w.Receipt,source.Readback.Writes[i].Receipt)).Any()))return Refused("receipt_scope");
             var values=new Dictionary<SqlWriteTarget,SqlWriteAppliedChange>();
             var planOperands=new Dictionary<long,SqlMaterialMarkupOriginal>();
             if(financialPlanSeries)
@@ -183,7 +224,7 @@ public partial class EstimateView
                         !operand.Plan.Formulas.Equals(map.Before) || !actual.Plan.Formulas.Equals(map.After) ||
                         !before.Graph.Cells.TryGetValue(map.Target,out var oldMap) || !oldMap.Equals(map.Before) ||
                         !after.Graph.Cells.TryGetValue(map.Target,out var currentMap) || !currentMap.Equals(map.After) ||
-                        !MatchesNativeField("qty") || !MatchesNativeField("price") || !MatchesNativeField("purchase_price"))return null;
+                        !MatchesNativeField("qty") || !MatchesNativeField("price") || !MatchesNativeField("purchase_price"))return Refused("operand");
                     planOperands.Add(id,operand);
 
                     bool MatchesNativeField(string field)
@@ -212,7 +253,7 @@ public partial class EstimateView
                     !values.TryAdd(change.Target,change))return null;
             }
             var ids=values.Keys.Select(t=>t.Id).ToHashSet();
-            if(financialPlanSeries && !ids.SetEquals(planOperands.Keys))return null;
+            if(financialPlanSeries && !ids.SetEquals(planOperands.Keys))return Refused("root_membership");
             bool clientMoney=values.Keys.Any(t=>t.Field is "qty" or "price");
             // The complete tab role can be retained only if it owned the same
             // preimage. Use one advanced native graph, not another SQL graph read.
@@ -244,6 +285,7 @@ public partial class EstimateView
                 return next is not null?advanced with {FinancialRoots=next}:
                     throw new InvalidDataException("Unproved cost financial root continuation");
             }
+            stage="tab_series";
             var financial=Advance(source.Tab);var cursor=financial.Cursor;
             decimal? Amount(SqlWriteValue v)=>v.Value switch {null=>null,double d when double.IsFinite(d)=>Money.FromDouble(d),
                 _=>throw new InvalidDataException("Expected literal native money")};
@@ -433,6 +475,7 @@ public partial class EstimateView
             }
             if(source.Summary is {} summary)
             {
+                stage="summary_rows";
                 var old=summary.Original;
                 var changes=values.Values.Select(v=>new SqlWriteChange(v.Target,v.Before,v.After)).ToArray();
                 if(financialPlanSeries)
@@ -442,11 +485,12 @@ public partial class EstimateView
                         token.ThrowIfCancellationRequested();
                         if(!CostRowPreview.TryGetUniqueById(old.Data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row) ||
                             row is not {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||
-                            !MatchesRootDisplay(id,row.Qty,row.UPrice,row.Plan,terminal:false))return null;
+                            !MatchesRootDisplay(id,row.Qty,row.UPrice,row.Plan,terminal:false))return Refused("before_row");
                     }
                 }
                 var money=SqlServerCostSummary.PreparedMoneyRows(old.Data,ids,changes);
-                if(!ids.SetEquals(money.Keys) || money.Any(p=>p.Value is not
+                if(!ids.SetEquals(money.Keys))return Refused("money_keys");
+                if(money.Any(p=>p.Value is not
                     {ProcurementIdentityKnown:true,Fact:false,FactPrice:null,Kids:false,Work:false} ||
                     (financialPlanSeries ? !planOperands.TryGetValue(p.Key,out var operand) ||
                         p.Value.NativeProcurementId!=operand.ProcurementId || operand.Plan.Identity.SystemId!=p.Value.SystemId ||
@@ -456,23 +500,35 @@ public partial class EstimateView
                         p.Value.NativeProcurementId is not null || p.Value.Supplier.Length!=0 ||
                         !before.AddressedPurchases!.TryGetValue(p.Key,out var proof) ||
                         !proof.MatchesDisplay(before,p.Key,p.Value.SystemId,p.Value.Name,p.Value.Unit) ||
-                        !MatchesOperands(p.Key,p.Value.Qty,p.Value.UPrice))))return null;
+                        !MatchesOperands(p.Key,p.Value.Qty,p.Value.UPrice))))return Refused("money_postimage");
                 if(SqlServerCostSummary.OverlaySummaryMoney(old.Data,[money],summary.Options.MissingMask,out _,token) is not {} projected)
-                    return null;
+                    return Refused("overlay");
                 if(financialPlanSeries && clientMoney)
                 {
                     // The parent worker already ran the canonical actual
                     // client totals calculation. Prove the old tab header
                     // belongs to that same parent, then share its new result.
                     var initial=source.Readback.Document;
-                    if(old.Data.DocumentTotals!=initial.Totals || old.Data.SmrContract!=initial.Totals.Smr ||
-                        old.Data.RowRounding!=initial.RowRounding || old.Data.RoundClientRows!=initial.RoundRows ||
-                        !EstimateReader.SameFinancialReuseTerms(initial,verified.Document))return null;
+                    bool sameTotals=old.Data.DocumentTotals==initial.Totals,sameSmr=old.Data.SmrContract==initial.Totals.Smr;
+                    bool sameRounding=old.Data.RowRounding==initial.RowRounding && old.Data.RoundClientRows==initial.RoundRows;
+                    bool sameTerms=EstimateReader.SameFinancialReuseTerms(initial,verified.Document);
+                    if(!sameTotals || !sameSmr || !sameRounding || !sameTerms)
+                    {
+                        StartupTrace.Mark($"summary_financial_root_prepare_header_{sameTotals}_{sameSmr}_{sameRounding}_{sameTerms}");
+                        return Refused("header");
+                    }
                     projected=projected with {DocumentTotals=verified.Document.Totals,SmrContract=verified.Document.Totals.Smr};
                 }
+                ScopedFinancialBasis? numberedPlan=null;
                 if(financialPlanSeries)
                 {
-                    if(old.NumberedPlan is not null)return null;
+                    if(old.NumberedPlan is {} ownPlan)
+                    {
+                        numberedPlan=AdvanceOrdinarySummaryPlanRole(ownPlan,source.Tab,verified.Financial);
+                        if(numberedPlan is null)return Refused("numbered_plan_role");
+                        StartupTrace.Mark("summary_financial_root_numbered_plan_role_exact");
+                    }
+                    stage="summary_supplier";
                     foreach(var (id,operand) in planOperands)
                     {
                         var identity=operand.Plan.Identity;
@@ -482,25 +538,38 @@ public partial class EstimateView
                                 witness.ObjectId!=identity.ObjectId || !identity.Name.Equals(SqlWriteValue.From(witness.PositionName)) ||
                                 !identity.Unit.Equals(SqlWriteValue.From(witness.Unit)) ||
                                 !identity.Form.Equals(SqlWriteValue.From(witness.Form)) ||
-                                !identity.CatalogId.Equals(SqlWriteValue.From(witness.CatalogId))))return null;
+                                !identity.CatalogId.Equals(SqlWriteValue.From(witness.CatalogId))))return Refused("supplier");
                     }
                 }
-                else if(ids.Any(id=>old.Suppliers?.TryGetValue(id,out var w)==true&&!w.IsProcurementAbsent))return null;
+                else
+                {
+                    if(ids.Any(id=>old.Suppliers?.TryGetValue(id,out var w)==true&&!w.IsProcurementAbsent))return null;
+                    numberedPlan=old.NumberedPlan is {} existingPlan?Advance(existingPlan):null;
+                }
+                stage="summary_sales";
                 var sales=old.OrdinarySales is {} proven &&
                     CarrySales(proven.Publication,old.Data,projected,old.Data.Rows,projected.Rows,p=>p.Id) is {} next
                         ? (proven.Nonce,next) : ((string,OrdinarySalePublication<CostSummaryRow>)?)null;
+                stage="summary_numeric_originals";
+                var numbers=AdvanceNumbers(old.Numbers);
+                stage="summary_plan_operands";
+                var plans=AdvancePlans(old.Plans);
                 var snapshot=old with
                 {
-                    Data=projected,Numbers=AdvanceNumbers(old.Numbers),Financial=financial,Plans=AdvancePlans(old.Plans),
-                    NumberedPlan=old.NumberedPlan is {} numbered?Advance(numbered):null,OrdinarySales=sales
+                    Data=projected,Numbers=numbers,Financial=financial,Plans=plans,
+                    NumberedPlan=numberedPlan,OrdinarySales=sales
                 };
+                stage="summary_prepare_projection";
                 var prepared=PrepareSummaryProjection(projected,summary.Options,token,summary.Cache);
                 return new(source,verified.Financial,Summary:snapshot,SummaryProjection:prepared);
             }
             return null;
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or FormatException or ArgumentException or OverflowException)
-        {return null;} // Failed proof: normal complete cost snapshot, no write replay.
+        {
+            if(summaryRoot)StartupTrace.Mark("summary_financial_root_prepare_exception_"+stage+"_"+ex.GetType().Name);
+            return null;
+        } // Failed proof: normal complete cost snapshot, no write replay.
     }
 
     // SetDocument calls this BEFORE invalidating Summary and again at the actual
