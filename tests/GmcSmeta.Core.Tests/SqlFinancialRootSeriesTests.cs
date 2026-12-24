@@ -21,7 +21,11 @@ public sealed class SqlFinancialRootSeriesTests
         table.Rows.Add(epoch,22L,19L,"root"+id,"m",DBNull.Value,sale,"KP","system","",plan,
             (object?)formulas??DBNull.Value,procurement??(id+500), (object?)fact??DBNull.Value,id);
         using var reader=table.CreateDataReader();Assert.True(reader.Read());
-        return new SqlMaterialMarkupOriginal.OperandReader(10).Read(reader,id);
+        var identity=new SqlNoteWriteBaseline(reader,10,id,schema32Fixture:true);
+        return new SqlMaterialMarkupOriginal(
+            new SqlPurchasePriceOriginal(identity,V(sale),V(formulas),SqlPositionNumericField.SalePrice),
+            new SqlPurchasePriceOriginal(identity,V(plan),V(formulas),SqlPositionNumericField.PurchasePrice),
+            procurement??(id+500),V(fact));
     }
 
     private static (SqlFinancialGraphOriginal Original,Dictionary<long,SqlMaterialMarkupOriginal> Operands) Basis()
