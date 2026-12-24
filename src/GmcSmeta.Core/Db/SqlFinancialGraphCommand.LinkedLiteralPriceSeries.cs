@@ -16,6 +16,58 @@ internal sealed partial class SqlFinancialGraphCommand
     private LinkedLiteralPriceSeries? priceSeries;
     private ImmutableHashSet<long>? priceSeriesRoots;
 
+    // Full native publication only. The caller captures the actual ACCEPTED
+    // order and confirmed receipts before opening the same feed/row Snapshot.
+    // A terminal graph alone cannot prove its own intermediate writes.
+    internal static bool MatchesLinkedPriceSeries(SqlFinancialGraphOriginal displayed,
+        IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
+        SqlFinancialGraphOriginal current,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
+        SqlWriteFeedCursor currentCursor)
+    {
+        if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || session==Guid.Empty ||
+            floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
+            currentCursor.Version!=page.Cursor.Version || !currentCursor.IsCompletedContinuationOf(page.Cursor) ||
+            current.Identity!=displayed.Identity || current.FixtureNonce!=displayed.FixtureNonce ||
+            !current.EstimateCells || current.SummaryLink is not null ||
+            !ReferenceEquals(writes[0].Command.original,displayed) || writes[0].Command.priceSeries is not { } series)
+            return false;
+
+        var receipts=new SqlWriteReceipt[writes.Count];
+        var priorRoots=ImmutableHashSet<long>.Empty;
+        var priorGraph=displayed.Graph;
+        for(int i=0;i<writes.Count;i++)
+        {
+            var (command,receipt)=writes[i];
+            if(!ReferenceEquals(command.priceSeries,series) || command.priceSeriesRoots is not { } roots ||
+                roots.Count!=i+1 || !priorRoots.IsSubsetOf(roots) || command.inverse ||
+                command.original.Identity!=displayed.Identity || command.FixtureNonce!=displayed.FixtureNonce ||
+                !ReferenceEquals(command.original.Graph,priorGraph) || command.Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
+                command.Intent.ClientSessionId!=session || command.Intent.AtomicGroupId is not null ||
+                receipt.OperationId!=command.Intent.OperationId || receipt.ClientSessionId!=session ||
+                receipt.RequestFingerprint!=command.Intent.RequestFingerprint || receipt.GeneratedIdentity is not null ||
+                receipt.Changes.Count!=command.Intent.Changes.Count) return false;
+            for(int j=0;j<receipt.Changes.Count;j++)
+            {
+                var wanted=command.Intent.Changes[j];var actual=receipt.Changes[j];
+                if(actual.Target!=wanted.Target || !actual.Before.Equals(wanted.Expected) || !actual.After.Equals(wanted.Desired))
+                    return false;
+            }
+            // The preparation proof reserves one NEW physical root per step.
+            // A repeated root or a different branch cannot stand in for the
+            // actual predecessor even if its final scalar happens to match.
+            var id=roots.Except(priorRoots).Single();
+            var valueTarget=new SqlWriteTarget(SqlWriteEntity.Position,id,"price");
+            var formulaTarget=new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas");
+            if(!receipt.Changes.Any(c=>c.Target==valueTarget && !c.Before.Equals(c.After)) ||
+                !receipt.Changes.Any(c=>c.Target==formulaTarget && c.Before.Equals(c.After)))
+                return false;
+            receipts[i]=receipt;
+            priorRoots=roots;
+            priorGraph=command.expected;
+        }
+        return page.ProvesCellWrites(floor,receipts,exactFifo:true) && writes[^1].Command.MatchesReadback(current);
+    }
+
     // Admission evidence, not a second writer or a queue. Capture on the existing
     // worker using the parent EstimateDocument and financial graph from ONE complete
     // checkpoint. Only exact references may subsequently admit a physical editor.

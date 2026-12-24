@@ -97,6 +97,50 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
     }
 
     [Theory]
+    [InlineData("exact")]
+    [InlineData("reverse")]
+    [InlineData("silent")]
+    [InlineData("peer")]
+    [InlineData("same-commit")]
+    [InlineData("wrong-target")]
+    [InlineData("missing")]
+    [InlineData("wrong-receipt")]
+    [InlineData("different-branch")]
+    [InlineData("stale-terminal")]
+    [InlineData("wrong-basis")]
+    [InlineData("wrong-nonce")]
+    [InlineData("wrong-cursor")]
+    [InlineData("one")]
+    public void FullReadbackNeedsEveryActualOwnedReceiptInItsAcceptedOrder(string mode)
+    {
+        var (basis,doc,rows)=Basis();
+        var series=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis,doc)!;
+        var session=Guid.NewGuid();var epoch=basis.Identity.ProtocolEpoch;
+        var first=series.Prepare(basis,doc,rows[0],"8",Guid.NewGuid(),session);
+        var second=mode=="different-branch"
+            ? series.Prepare(basis,doc,rows[1],"9",Guid.NewGuid(),session)
+            : series.Prepare(basis,doc,rows[1],"9",Guid.NewGuid(),session,first,Confirm(first));
+        var commands=mode=="one" ? new[]{first} : new[]{first,second};
+        var writes=commands.Select(c=>(Command:c,Receipt:Confirm(c).Receipt!)).ToArray();
+        var notices=writes.Select((w,i)=>new SqlWriteNotification(w.Receipt.OperationId,
+            mode=="peer" && i==1?Guid.NewGuid():session,epoch,w.Receipt.RequestFingerprint,
+            mode=="same-commit"?11:11+i,
+            w.Receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target)
+                .Where(t=>mode!="wrong-target" || t.Id!=110).ToArray())).ToArray();
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var cursor=new SqlWriteFeedCursor(epoch,10+writes.Length,1,7);
+        var page=new SqlWriteFeedPage(cursor,mode=="missing"?notices.Take(1):notices,
+            silentJournalEntries:mode=="silent");
+        var current=basis with {Graph=mode=="stale-terminal"?first.ExpectedGraph:commands[^1].ExpectedGraph};
+        if(mode=="reverse")Array.Reverse(writes);
+        if(mode=="wrong-receipt")writes[1]=(second,writes[0].Receipt);
+        if(mode=="wrong-nonce")current=current with {FixtureNonce=Guid.NewGuid().ToString("N")};
+        var observed=mode=="wrong-cursor"?new SqlWriteFeedCursor(epoch,cursor.Version+1,1,7):cursor;
+        Assert.Equal(mode is "exact" or "one",SqlFinancialGraphCommand.MatchesLinkedPriceSeries(
+            mode=="wrong-basis"?basis with {}:basis,writes,current,session,floor,page,observed));
+    }
+
+    [Theory]
     [InlineData("no-fixed")]
     [InlineData("signed-stage")]
     [InlineData("linked-act")]
