@@ -150,7 +150,15 @@ internal static class GridEditingChecks
                 Require(cell.Focus(), "KP cell focus");
                 Click(cell, 1);
                 var first = cell.Column is DataGridTemplateColumn ? "=" : "П";
-                var inputEvent = TypeAtCell(cell, first);
+                var phases=new List<(string Phase,double Milliseconds)>();
+                TextCompositionEventArgs inputEvent;
+                using(GridEditInteraction.ObserveInputPhases(grid,(phase,ms)=>phases.Add((phase,ms))))
+                    inputEvent=TypeAtCell(cell,first);
+                Require(phases.Any(p=>p.Phase=="typing_native_begin")&&phases.Any(p=>p.Phase=="prepare_focus_total")&&
+                    phases.Any(p=>p.Phase is "typing_focus_already" or "typing_focus")&&
+                    phases.Any(p=>p.Phase=="typing_forward")&&phases.Any(p=>p.Phase=="typing_insert")&&
+                    phases.All(p=>p.Milliseconds>=0),"Optional editor phase observer follows the actual first symbol");
+                int observed=phases.Count;
                 Require(inputEvent.Handled && cell.IsEditing, "KP one click + typing must start edit");
                 var inputEditor = GridEditInteraction.FindTextEditor(cell)!;
                 Pump();
@@ -160,6 +168,7 @@ internal static class GridEditingChecks
                 TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, inputEditor, next));
                 Pump();
                 Require(inputEditor.Text == first + next, "KP next character appends without replacing the first");
+                Require(phases.Count==observed,"Disposed optional observer must not record later typing or focus retry");
                 Require(grid.CommitEdit(DataGridEditingUnit.Row, true) && row.Value == first + next,
                     "KP native commit must preserve typed value");
                 Pump();

@@ -128,6 +128,7 @@ public partial class EstimateView
 
     private void EstimateGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        using var admissionTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_beginning_edit");
         if (_estimateProjectionPublishing || _estimateReadbackPublicationPending)
         {
             e.Cancel = true;
@@ -190,7 +191,8 @@ public partial class EstimateView
     private void EstimateGrid_PreparingCellForEdit(object sender,
         DataGridPreparingCellForEditEventArgs e)
     {
-        CaptureEstimateTabDraft(e);
+        using var prepareTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_prepare_cell");
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_prepare_draft")) CaptureEstimateTabDraft(e);
         // Even a cancelled edit can leave transient TwoWay binding values.
         // Require a full reconciliation before taking the tab cache shortcut.
         // Owned virtual drafts already require a full structural readback.
@@ -220,8 +222,8 @@ public partial class EstimateView
         // Every editable cell, including the Name/Price template columns,
         // must focus the actual TextBox on the first edit activation.
         GridEditInteraction.FocusTextEditor(EstimateGrid, e);
-        BeginScopedTextEdit(e);
-        BeginEstimateFormulaEdit(e);
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_prepare_text")) BeginScopedTextEdit(e);
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_prepare_formula")) BeginEstimateFormulaEdit(e);
     }
 
     private void EstimateGrid_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)

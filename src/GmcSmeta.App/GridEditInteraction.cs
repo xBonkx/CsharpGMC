@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -22,6 +23,54 @@ internal static class GridEditInteraction
             new TextCompositionEventHandler(BeginOnTyping));
         EventManager.RegisterClassHandler(typeof(DataGrid), Keyboard.PreviewKeyDownEvent,
             new KeyEventHandler(PasteIntoFinancialCell));
+    }
+
+    // Test-only, synchronous observation of one actual routed gesture. This
+    // is deliberately independent of the file-backed StartupTrace: no I/O,
+    // posts, per-event allocation or stopwatch when no observer is installed.
+    [ThreadStatic] private static InputPhaseObservation? _inputPhaseObservation;
+
+    internal static IDisposable ObserveInputPhases(DataGrid grid,Action<string,double> record)
+    {
+        grid.Dispatcher.VerifyAccess();
+        if(_inputPhaseObservation is not null)throw new InvalidOperationException("Input phase observation is already active.");
+        return _inputPhaseObservation=new InputPhaseObservation(grid,record);
+    }
+
+    private sealed class InputPhaseObservation(DataGrid grid,Action<string,double> record):IDisposable
+    {
+        internal DataGrid Grid=>grid;
+        internal void Record(string phase,double milliseconds)
+        {
+            if(!ReferenceEquals(_inputPhaseObservation,this))return;
+            // Never make an optional observer a condition of successful editing.
+            try{record(phase,milliseconds);}catch(Exception){ }
+        }
+        public void Dispose()
+        {
+            if(ReferenceEquals(_inputPhaseObservation,this))_inputPhaseObservation=null;
+        }
+    }
+
+    private sealed class InputPhaseTiming(InputPhaseObservation observation,string phase):IDisposable
+    {
+        private readonly long started=Stopwatch.GetTimestamp();
+        public void Dispose()=>observation.Record(phase,Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+    }
+
+    private static InputPhaseObservation? InputObservation(DataGrid grid)=>
+        _inputPhaseObservation is {} observation&&ReferenceEquals(observation.Grid,grid)?observation:null;
+
+    internal static IDisposable? MeasureInputPhase(DataGrid grid,string phase)=>
+        InputObservation(grid) is {} observation?new InputPhaseTiming(observation,phase):null;
+
+    private static void ApplyInputTemplate(DataGrid grid,ContentPresenter presenter,string applied,string current)
+    {
+        var observation=InputObservation(grid);
+        if(observation is null){presenter.ApplyTemplate();return;}
+        var started=Stopwatch.GetTimestamp();
+        bool changed=presenter.ApplyTemplate();
+        observation.Record(changed?applied:current,Stopwatch.GetElapsedTime(started).TotalMilliseconds);
     }
 
     // Only fixed table/phase names are recorded. With no opt-in trace directory
@@ -76,6 +125,7 @@ internal static class GridEditInteraction
         // Reuse the native row/lock/revision guards and the existing edit transaction.
         // Template editors need the typing event for formula/selection policy; native
         // text columns must not consume the same character a second time.
+        using var typingTotal=MeasureInputPhase(grid,"typing_total");
         var itemsSource = grid.ItemsSource;
         bool SameCell() => grid.IsEnabled && !grid.IsReadOnly && grid.IsKeyboardFocusWithin &&
             column is { IsReadOnly: false, Visibility: Visibility.Visible } &&
@@ -85,20 +135,33 @@ internal static class GridEditInteraction
             ReferenceEquals(grid.CurrentCell.Item, current.Item) && grid.CurrentCell.Column == column;
         var wasEditing = cell.IsEditing;
         if (!wasEditing) TraceCellInput(grid, "next_input");
-        var began = wasEditing || (column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit());
-        if (!SameCell())
+        bool began;
+        using(MeasureInputPhase(grid,"typing_native_begin"))
+            began = wasEditing || (column is DataGridTemplateColumn ? grid.BeginEdit(e) : grid.BeginEdit());
+        FrameworkElement content;
+        using(MeasureInputPhase(grid,"typing_content_owner"))
         {
-            e.Handled = true;
-            return;
+            if (!SameCell())
+            {
+                e.Handled = true;
+                return;
+            }
+            if (!began || EditingCellContent(grid) is not { } candidate) return;
+            content=candidate;
         }
-        if (!began || EditingCellContent(grid) is not { } content) return;
-        if (content is ContentPresenter presenter) presenter.ApplyTemplate();
-        if (!SameCell() || !ReferenceEquals(EditingCellContent(grid), content))
+        if (content is ContentPresenter presenter)
+            ApplyInputTemplate(grid,presenter,"typing_template_applied","typing_template_current");
+        TextBox? found;
+        using(MeasureInputPhase(grid,"typing_find_editor"))
         {
-            e.Handled = true;
-            return;
+            if (!SameCell() || !ReferenceEquals(EditingCellContent(grid), content))
+            {
+                e.Handled = true;
+                return;
+            }
+            found=FindTextEditor(content);
         }
-        if (FindTextEditor(content) is not { } editor) return;
+        if (found is not {} editor) return;
         bool SameEditor() => SameCell() &&
             editor is { IsVisible: true, IsEnabled: true, IsReadOnly: false } &&
             ReferenceEquals(EditingCellContent(grid), content) &&
@@ -108,18 +171,34 @@ internal static class GridEditInteraction
         e.Handled = true;
         if (!SameEditor()) return;
         var selectAll = !wasEditing || !editor.IsKeyboardFocusWithin;
-        if (!editor.Focus() || !editor.IsKeyboardFocusWithin || !SameEditor()) return;
-        if (selectAll) editor.SelectAll();
-        if (!editor.IsKeyboardFocusWithin || !SameEditor()) return;
-        var forwarded = new TextCompositionEventArgs(e.Device, e.TextComposition)
-            { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
-        editor.RaiseEvent(forwarded);
-        if (!forwarded.Handled && editor.IsKeyboardFocusWithin && SameEditor())
+        using(MeasureInputPhase(grid,editor.IsKeyboardFocusWithin?"typing_focus_already":"typing_focus"))
         {
-            var start = editor.SelectionStart;
-            editor.SelectedText = e.Text;
-            if (editor.IsKeyboardFocusWithin && SameEditor())
-                editor.CaretIndex = start + e.Text.Length;
+            // PreparingCellForEdit may already have focused this exact editor.
+            // Do not request focus a second time; all ownership checks after
+            // a real focus callback remain exactly as before.
+            if (!(editor.IsKeyboardFocusWithin || editor.Focus()) || !editor.IsKeyboardFocusWithin || !SameEditor()) return;
+        }
+        using(MeasureInputPhase(grid,"typing_select"))
+        {
+            if (selectAll) editor.SelectAll();
+            if (!editor.IsKeyboardFocusWithin || !SameEditor()) return;
+        }
+        TextCompositionEventArgs forwarded;
+        using(MeasureInputPhase(grid,"typing_forward"))
+        {
+            forwarded = new TextCompositionEventArgs(e.Device, e.TextComposition)
+                { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
+            editor.RaiseEvent(forwarded);
+        }
+        using(MeasureInputPhase(grid,"typing_insert"))
+        {
+            if (!forwarded.Handled && editor.IsKeyboardFocusWithin && SameEditor())
+            {
+                var start = editor.SelectionStart;
+                editor.SelectedText = e.Text;
+                if (editor.IsKeyboardFocusWithin && SameEditor())
+                    editor.CaretIndex = start + e.Text.Length;
+            }
         }
     }
 
@@ -184,6 +263,7 @@ internal static class GridEditInteraction
 
     internal static void FocusTextEditor(DataGrid grid, DataGridPreparingCellForEditEventArgs e)
     {
+        using var focusTotal=MeasureInputPhase(grid,"prepare_focus_total");
         var row = e.Row;
         var item = row.Item;
         var column = e.Column;
@@ -204,11 +284,18 @@ internal static class GridEditInteraction
         // like template creation, can synchronously replace its owner.
         bool FocusCurrentEditor(bool retry = false)
         {
+            using var focusAttempt=MeasureInputPhase(grid,retry?"prepare_focus_retry":"prepare_focus_attempt");
             if (!OwnsSelection()) { ownershipLost = true; return false; }
             if (!grid.IsLoaded || !grid.IsKeyboardFocusWithin || !OwnsEdit()) return false;
-            if (element is ContentPresenter presenter) presenter.ApplyTemplate();
-            if (!OwnsEdit() || !grid.IsKeyboardFocusWithin) { ownershipLost = true; return false; }
-            if (FindTextEditor(element) is not { } editor) return false;
+            if (element is ContentPresenter presenter)
+                ApplyInputTemplate(grid,presenter,"prepare_template_applied","prepare_template_current");
+            TextBox? found;
+            using(MeasureInputPhase(grid,"prepare_find_editor"))
+            {
+                if (!OwnsEdit() || !grid.IsKeyboardFocusWithin) { ownershipLost = true; return false; }
+                found=FindTextEditor(element);
+            }
+            if(found is not {} editor)return false;
             if (pinnedEditor is not null && !ReferenceEquals(pinnedEditor, editor))
             { ownershipLost = true; return false; }
             pinnedEditor = editor;
@@ -220,10 +307,14 @@ internal static class GridEditInteraction
                 TraceCellInput(grid, "editor_ready");
                 return true;
             }
-            var focused = editor.IsKeyboardFocusWithin || editor.Focus();
-            if (!OwnsEdit() || !ReferenceEquals(FindTextEditor(element), editor) ||
-                !grid.IsKeyboardFocusWithin || (focused && !editor.IsKeyboardFocusWithin))
-            { ownershipLost = true; return false; }
+            bool focused;
+            using(MeasureInputPhase(grid,editor.IsKeyboardFocusWithin?"prepare_focus_already":"prepare_focus"))
+            {
+                focused = editor.IsKeyboardFocusWithin || editor.Focus();
+                if (!OwnsEdit() || !ReferenceEquals(FindTextEditor(element), editor) ||
+                    !grid.IsKeyboardFocusWithin || (focused && !editor.IsKeyboardFocusWithin))
+                { ownershipLost = true; return false; }
+            }
             if (!focused || !editor.IsKeyboardFocusWithin ||
                 editor is not { IsLoaded: true, IsEnabled: true, IsVisible: true, IsReadOnly: false })
                 return false;
@@ -236,6 +327,7 @@ internal static class GridEditInteraction
 
         if (FocusCurrentEditor()) return;
         if (ownershipLost) return;
+        InputObservation(grid)?.Record("prepare_focus_retry_queued",0);
         grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
             FocusCurrentEditor(retry: true);
