@@ -115,6 +115,7 @@ public partial class EstimateView
         internal string Connection { get; } = connection;
         internal List<ScopedCellInput> Accepted { get; } = new();
         internal HashSet<long>? CompanyRows;
+        internal bool AddressedPurchaseLane;
         internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
         internal Dictionary<(long Id, string Field), SqlNoteWriteBaseline> Text { get; } = new();
@@ -1929,6 +1930,8 @@ public partial class EstimateView
     {
         // A worker still proving its group has no FIFO ticket: don't let another
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
+        if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
+        if (_scopedCellBurst?.AddressedPurchaseLane==true) return false;
         if (_scopedWritePending && _scopedCellBurst is null) return false;
         if (_scopedCellBurst is { PurchasePair: { } pair } groupBurst &&
             (row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary ||
@@ -2082,6 +2085,9 @@ public partial class EstimateView
     private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null)
     {
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
+        if(field=="purchase_price" && AddressedPurchaseEditorReady(row,out var basis,out var proof) && proof!.AllowsLiteral(basis!.Original,input))
+            return ownerBeforeAdmission?.Invoke()!=false && QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,proof);
+        if(_scopedCellBurst?.AddressedPurchaseLane==true)return false;
         var originals = _scopedCells;
         try
         {

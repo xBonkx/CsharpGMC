@@ -4,10 +4,12 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private bool CompanyQuantityAvailable(long id, string mode) =>
-        OrdinaryEstimateMoneyOwner && _estimate is { } document && _visibleEstimateMode == mode &&
+    private bool CompanyQuantityAvailable(long id,string mode)=>CompanyRowAvailable(id,mode,addressed:false);
+    private bool CompanyRowAvailable(long id, string mode,bool addressed) =>
+        (addressed ? !_inlineStagesOn && _doc is { Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null } &&
+            _estimate is { Locked:false } : OrdinaryEstimateMoneyOwner) && _estimate is { } document && _visibleEstimateMode == mode &&
         (_scopedCellBurst is null ? ScopedEstimateReady(document) :
-            _scopedCellBurst is { CompanyRows: { } rows } burst &&
+            _scopedCellBurst is { CompanyRows: { } rows } burst && burst.AddressedPurchaseLane==addressed &&
             (burst.Running || _saveAwaitingReadback && burst.Next == burst.Accepted.Count &&
                 burst.Preparation.IsCompletedSuccessfully && burst.Accepted.All(a => OwnCellReceipt(burst,a))) &&
             rows.Count < SqlWriteQueueMode.MaxPendingCommands && !rows.Contains(id) &&
@@ -20,12 +22,24 @@ public partial class EstimateView
         native is { Parent:null, StageSource:null, Outside:not true } &&
         NeedsIdentityQuantity(row.Id) && CompanyQuantityAvailable(row.Id, "estimate");
 
+    private bool AddressedPurchaseEditorReady(EditableEstimateRow row,out ScopedFinancialBasis? basis,out SqlFinancialGraphCommand.AddressedPurchase? proof)
+    {
+        basis=_scopedEstimateFinancial;proof=null;
+        return !row.IsSystem && !row.IsGroup && !row.IsVirtual && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp &&
+            RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(displayed,row) && FinancialBasisCurrent(basis,_scopedCursor) &&
+            basis!.Original.AddressedPurchases?.TryGetValue(row.Id,out proof)==true &&
+            proof.MatchesDisplay(basis.Original,row.Id,row.Source.SystemId,row.Source.Name,row.Source.Unit) &&
+            CompanyRowAvailable(row.Id,"estimate",addressed:true);
+    }
     // Reserve the cell on the dispatcher before building its native command. Only
     // the existing SQL FIFO writes. The reader waits for all reserved inputs.
-    private bool QueueCompanyQuantity(object row, long id, string name, string input, ScopedFinancialBasis? basis)
+    private bool QueueCompanyQuantity(object row,long id,string name,string input,ScopedFinancialBasis? basis) =>
+        QueueCompanyRow(row,id,name,input,basis,null);
+    private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed)
     {
         var mode = _visibleEstimateMode;
-        if (!CompanyQuantityAvailable(id, mode) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
+        var field=addressed is null ? "qty" : "purchase_price";
+        if (!CompanyRowAvailable(id,mode,addressed is not null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
             _scopedReadNonce is not { } nonce || string.IsNullOrWhiteSpace(input)) return false;
         var session = _scopedSession;
         var identity = _scopedEstimateIdentity;
@@ -33,13 +47,13 @@ public partial class EstimateView
         if (grid is null) return false;
         var source = grid.ItemsSource;
         bool Owner() => ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(identity, _scopedEstimateIdentity) &&
-            ReferenceEquals(basis, mode == "summary" ? _scopedSummaryFinancial : mode == "materials" ? _scopedMaterialsFinancial : null);
+            ReferenceEquals(basis, mode == "summary" ? _scopedSummaryFinancial : mode == "materials" ? _scopedMaterialsFinancial : addressed is not null ? _scopedEstimateFinancial : null);
         var burst = _scopedCellBurst ?? new ScopedCellBurst(doc, cursor, nonce, _sqlConnectionString, null)
-            { CompanyRows = new(), CostTabOwner = basis is null ? null : Owner };
+            { CompanyRows = new(), AddressedPurchaseLane=addressed is not null, CostTabOwner = mode=="estimate" ? null : Owner };
         var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
-        var preview = row is EditableEstimateRow kp ? BeginScopedPricePreview(kp,"qty",input) :
+        var preview = row is EditableEstimateRow kp ? BeginScopedPricePreview(kp,field,input) :
             BeginCostTabQuantityPreview(row,input);
-        var recovery = _cellRecovery.Begin([id],"qty",input,name);
+        var recovery = _cellRecovery.Begin([id],field,input,name);
         _scopedCellBurst = burst;
         burst.CompanyRows!.Add(id);
         burst.Preparation = Prepare(burst.Preparation);
@@ -53,7 +67,7 @@ public partial class EstimateView
             {
                 await prior;
                 var original = basis?.Original;
-                if (burst.Accepted.LastOrDefault() is { } previous)
+                if (addressed is null && burst.Accepted.LastOrDefault() is { } previous)
                 {
                     var receipt = await previous.Completion;
                     if (receipt.ScopedResult is not { } result ||
@@ -65,6 +79,11 @@ public partial class EstimateView
                 }
                 var prepared = await Task.Run(() =>
                 {
+                    if(addressed is not null)
+                    {
+                        var purchase=SqlFinancialGraphCommand.CreateAddressedPurchase(original!,addressed,input,Guid.NewGuid(),session);
+                        return SqlWriteExecutor.Prepare(purchase.Intent,purchase);
+                    }
                     if (original is null)
                     {
                         var cell = SqlEstimateIdentityCommand.Create(identity!,"qty",[id],input,Guid.NewGuid(),session);
@@ -73,12 +92,12 @@ public partial class EstimateView
                     var graph = SqlFinancialGraphCommand.CreateDirectCompanyQuantity(original,id,input,Guid.NewGuid(),session);
                     return SqlWriteExecutor.Prepare(graph.Intent,graph);
                 });
-                if (!Owner() || !ScopedCellBurstCurrent(burst,basis is null ? null : mode, reserved:true) ||
+                if (!Owner() || !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode, reserved:true) ||
                     !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,cursor.ProtocolEpoch) ||
-                    !EnqueueScopedBurstInput(burst,id,"qty",input,name,prepared,() => outcome => NotifyPendingCellOutcome(preview,outcome),
-                        basis is null ? null : CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
+                    !EnqueueScopedBurstInput(burst,id,field,input,name,prepared,() => outcome => NotifyPendingCellOutcome(preview,outcome),
+                        mode=="estimate" ? null : CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
-                if (basis is not null && mode == _visibleEstimateMode)
+                if (mode!="estimate" && basis is not null && mode == _visibleEstimateMode)
                     try { preview = BeginPreparedCostTabQuantityPreview(row,[id],prepared) ?? preview; }
                     catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             }

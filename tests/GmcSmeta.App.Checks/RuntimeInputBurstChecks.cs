@@ -64,7 +64,8 @@ internal static class RuntimeInputBurstChecks
                 Console.WriteLine($"GATE utc={DateTime.UtcNow:O} tab={tab} field={key} row={id} phase={phase} {state}");
             }
             bool failed=false;
-            foreach(var tab in new[]{"Estimate","Materials","Summary"})
+            bool addressedOnly=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_PURCHASE_ONLY")=="1";
+            foreach(var tab in addressedOnly?new[]{"Estimate"}:new[]{"Estimate","Materials","Summary"})
             {
                 var t0=DateTime.UtcNow; var timer=Stopwatch.StartNew(); ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
                 Program.PumpUntil(()=>tab=="Estimate" || (tab=="Materials"?Field("_materialsLoading") is false && Field("_materialsData") is not null:Field("_summaryLoading") is false && Field("_costSummaryData") is not null),tab);
@@ -79,12 +80,36 @@ internal static class RuntimeInputBurstChecks
                 string Key(DataGridColumn c)=>string.IsNullOrWhiteSpace(c.SortMemberPath)?c.Header?.ToString()??"?":c.SortMemberPath;
                 // The set is discovered from the actual mounted grid, not a hard-coded synthetic fixture.
                 Console.WriteLine($"COLUMNS {tab} editable_candidates={string.Join('|',columns.Select(Key))} hidden={string.Join('|',grid.Columns.Where(c=>!c.IsReadOnly&&c.Visibility!=Visibility.Visible).Select(Key))}");
+                var inputById=new Dictionary<long,string>();
+                if(addressedOnly)
+                {
+                    var basis=Field("_scopedEstimateFinancial")??throw new InvalidOperationException("Missing real financial original");
+                    var original=(SqlFinancialGraphOriginal)basis.GetType().GetProperty("Original")!.GetValue(basis)!;
+                    var proofs=original.AddressedPurchases??throw new InvalidOperationException("Addressed purchase batch proof absent");
+                    foreach(var row in grid.Items.OfType<EditableEstimateRow>().Where(r=>!r.IsSystem&&!r.IsSub&&!r.IsGroup&&!r.IsVirtual&&!r.IsAreaSummary&&!r.OutOfKp))
+                    {
+                        if(!proofs.TryGetValue(row.Id,out var proof))continue;
+                        var native=original.Graph.Cells[new(SqlWriteEntity.Position,row.Id,"purchase_price")].Value;
+                        var input=(native is double value?value+1.25:17.25).ToString("R",CultureInfo.InvariantCulture);
+                        if(proof.AllowsLiteral(original,input))inputById.TryAdd(row.Id,input);
+                        if(inputById.Count==30)break;
+                    }
+                    ids=inputById.Keys.ToArray();columns=columns.Where(c=>c.SortMemberPath=="purchase").ToArray();
+                    Console.WriteLine($"ADDRESSED_CANDIDATES captured={proofs.Count} selected={ids.Length}");
+                    if(ids.Length>0)
+                    {
+                        var ready=typeof(EstimateView).GetMethod("AddressedPurchaseEditorReady",Private)!;
+                        object?[] args=[Row(ids[0]),null,null];
+                        if(ready.Invoke(page,args) is not true)
+                            throw new InvalidOperationException("Actual first addressed purchase editor not eligible; no legacy fallback in this scenario: "+State(tab));
+                    }
+                }
                 var edits=new List<Edit>(); var allowed=columns;
-                if(allowed.Length==0 || ids.Length<40){failed=true;continue;}
+                if(allowed.Length==0 || ids.Length<(addressedOnly?30:40)){failed=true;continue;}
                 Stopwatch? previousEnter=null;
                 for(int i=0;i<30;i++)
                 {
-                    var col=allowed[i%allowed.Length]; var id=ids[i+10]; var key=Key(col);
+                    var col=allowed[i%allowed.Length]; var id=ids[addressedOnly?i:i+10]; var key=Key(col);
                     var begin=Stopwatch.StartNew(); int attempts=0; TextBox? editor=null;
                     do
                     {
@@ -98,13 +123,24 @@ internal static class RuntimeInputBurstChecks
                     }while(begin.ElapsedMilliseconds<2000 && !Idle());
                     double nextMs=previousEnter?.Elapsed.TotalMilliseconds??begin.Elapsed.TotalMilliseconds;
                     if(editor is null){ Console.WriteLine($"BLOCKED {tab} field={key} row={id} ms={nextMs:F1} attempts={attempts} idle={Idle()}"); failed=true; previousEnter=null; continue; }
-                    var old=editor.Text; var field=NativeField(tab,key); var text=TextFor(tab,key,field,old,i);
+                    var old=editor.Text; var field=NativeField(tab,key); var text=addressedOnly?inputById[id]:TextFor(tab,key,field,old,i);
                     editor.Text=text;
                     var enter=Stopwatch.StartNew(); previousEnter=enter; var utc=DateTime.UtcNow;
                     Trace(tab,key,id,"before_enter",true); ScopedEnterHarness.Enter(grid); double enterMs=enter.Elapsed.TotalMilliseconds; Trace(tab,key,id,"after_enter",true);
                     edits.Add(new(id,key,field,text,enterMs,nextMs,attempts,old,"submitted"));
                     var visible=Row(id) switch {EditableEstimateRow r=>Convert.ToString(r.DisplayAmount,CultureInfo.InvariantCulture),EstimateView.MaterialsRow r=>r.PendingAmountText,EstimateView.SummaryRow r=>r.ShownMoney.Value.MSellText,_=>"?"};
                     Console.WriteLine($"EDIT {tab} row={id} field={key} utc={utc:O} enter_ms={enterMs:F1} next_ms={nextMs:F1} attempts={attempts} visible_sale={visible}");
+                    if(addressedOnly && Row(id) is EditableEstimateRow purchaseRow)
+                    {
+                        Console.WriteLine($"VISIBLE_PURCHASE row={id} shown={purchaseRow.PreviewPurchaseText}");
+                        if(!GsNumericMatches(purchaseRow.PreviewPurchaseText,text))failed=true;
+                        var candidate=Field("_scopedCellBurst");
+                        if(candidate?.GetType().GetField("AddressedPurchaseLane",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(candidate) is not true)
+                        {
+                            Program.PumpUntil(Idle,"refused addressed lane cleanup");
+                            throw new InvalidOperationException("Addressed input fell through to another writer; no replay");
+                        }
+                    }
                     if(nextMs>Budget||enterMs>Budget) failed=true;
                 }
                 var settle=Stopwatch.StartNew(); Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle();},tab+" SQL/readback settle");
@@ -125,6 +161,12 @@ internal static class RuntimeInputBurstChecks
         }
         catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         finally {window?.Close();app?.Shutdown();}
+    }
+    static bool GsNumericMatches(string shown,string input)
+    {
+        var normalized=shown.Replace(" ","").Replace("\u00a0","").Replace("\u202f","");
+        return decimal.TryParse(normalized,NumberStyles.Number,CultureInfo.GetCultureInfo("ru-RU"),out var actual) &&
+            decimal.TryParse(input,NumberStyles.Float,CultureInfo.InvariantCulture,out var expected) && actual==Math.Round(expected,2,MidpointRounding.AwayFromZero);
     }
     static string? NativeField(string tab,string key)=>tab switch
     {

@@ -54,6 +54,7 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         return identity;
     }
     internal IReadOnlySet<long>? IndependentCompanyQuantities { get; init; }
+    internal IReadOnlyDictionary<long,SqlFinancialGraphCommand.AddressedPurchase>? AddressedPurchases { get; init; }
 
     internal bool IsNumberedMain => Identity.Kind == "main" && Identity.AnnexNumber.Length != 0;
 
@@ -242,8 +243,9 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
             identity=estimateCells ? ReadEstimateCellIdentity(conn,tx,owner) : ReadIdentity(conn,tx,owner,allowNumberedMainPrice);
             graph ??= SqlLinkedFinancialGraph.Read(conn,tx,owner);
         }
-        return new(nonce,identity,graph)
+        var original=new SqlFinancialGraphOriginal(nonce,identity,graph)
         { EstimateCells=estimateCells, IndependentCompanyQuantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,identity,summaryPlans,token) };
+        return original with { AddressedPurchases=SqlFinancialGraphCommand.AddressedPurchase.CaptureAll(conn,tx,original,token) };
     }
 }
 
@@ -670,7 +672,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     {
         SqlWriteReceipt.RequireConfirmed(ownerSession,Intent,result);return original with {Graph=expected};
     }
-    internal bool MatchesReadback(SqlFinancialGraphOriginal current)=>current.Identity==original.Identity &&
+    internal bool MatchesReadback(SqlFinancialGraphOriginal current)=>addressedPurchase is not null ? AddressedPurchasePublished(current) : current.Identity==original.Identity &&
         current.FixtureNonce==FixtureNonce && SqlLinkedFinancialGraph.Same(expected,current.Graph) &&
         (!directCompanyQuantity || estimateRootQuantity is long root && SupportsDirectCompanyQuantity(current,root));
 

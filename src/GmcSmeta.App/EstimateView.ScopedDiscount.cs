@@ -602,6 +602,11 @@ public partial class EstimateView
                         .Select(w => w.Receipt.OperationId).ToHashSet()
                     : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct,
                         financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null) : null);
+            // Addressed purchase receipts have disjoint local native postimages.
+            // Do not require the entire graph that existed before a peer's different edit.
+            if(companyGraphs.Length>0 && financialBasis is not null && !checkpoint.HistoryLost &&
+                companyGraphs.All(w=>w.Item1.IsAddressedPurchase && w.Item1.MatchesAddressedPurchaseReceipt(financialBasis.Original,w.Receipt,literalSession)))
+                identityBurstProof=companyGraphs.Select(w=>w.Receipt.OperationId).ToHashSet();
             if (companySparse?.IdentityReceipts is null && companyGraphs.Length > 0 && financialBasis is not null &&
                 SqlFinancialGraphCommand.MatchesCompanyQuantities(companyGraphs,financialBasis.Original))
                 identityBurstProof = companyGraphs.Select(w=>w.Receipt.OperationId).ToHashSet();
