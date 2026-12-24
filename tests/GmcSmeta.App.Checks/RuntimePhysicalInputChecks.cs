@@ -51,6 +51,8 @@ internal static class RuntimePhysicalInputChecks
         }
         internal int EnterCurrentCellChanges,EnterSelectionChanges,EnterLayoutUpdates,EnterScrollChanges;
         internal double EnterScrollDistance;
+        internal double CellEndingOffsetMs=double.NaN,RowEndingOffsetMs=double.NaN,
+            CurrentCellOffsetMs=double.NaN,SelectionOffsetMs=double.NaN,LastLayoutOffsetMs=double.NaN;
         internal int[]? WaitOperations;
         internal double LocateEditorMs=double.NaN,PreviewKeyMs=double.NaN,BubbleKeyMs=double.NaN;
         internal void EnterPhase(string phase,double milliseconds)
@@ -101,6 +103,7 @@ internal static class RuntimePhysicalInputChecks
         private readonly ScrollViewer? viewport;
         private readonly long started;
         private readonly ulong? startedCycles;
+        private readonly long wallStarted;
         internal NativeEnterObservation(DataGrid grid,Sample sample)
         {
             this.grid=grid;this.sample=sample;
@@ -108,12 +111,19 @@ internal static class RuntimePhysicalInputChecks
             grid.CurrentCellChanged+=Cell;
             grid.SelectionChanged+=Selection;
             grid.LayoutUpdated+=Layout;
+            grid.CellEditEnding+=CellEnding;
+            grid.RowEditEnding+=RowEnding;
             grid.AddHandler(ScrollViewer.ScrollChangedEvent,scroll,true);
-            started=ThreadCpuTicks();startedCycles=ThreadCycles();
+            started=ThreadCpuTicks();startedCycles=ThreadCycles();wallStarted=Stopwatch.GetTimestamp();
         }
-        private void Cell(object? sender,EventArgs e)=>sample.EnterCurrentCellChanges++;
-        private void Selection(object sender,SelectionChangedEventArgs e)=>sample.EnterSelectionChanges++;
-        private void Layout(object? sender,EventArgs e)=>sample.EnterLayoutUpdates++;
+        private double Offset()=>Stopwatch.GetElapsedTime(wallStarted).TotalMilliseconds;
+        // Test subscriptions are after the production handlers. These offsets
+        // describe the observed native event order, not exclusive handler CPU.
+        private void CellEnding(object? sender,DataGridCellEditEndingEventArgs e)=>sample.CellEndingOffsetMs=Offset();
+        private void RowEnding(object? sender,DataGridRowEditEndingEventArgs e)=>sample.RowEndingOffsetMs=Offset();
+        private void Cell(object? sender,EventArgs e){sample.EnterCurrentCellChanges++;sample.CurrentCellOffsetMs=Offset();}
+        private void Selection(object sender,SelectionChangedEventArgs e){sample.EnterSelectionChanges++;sample.SelectionOffsetMs=Offset();}
+        private void Layout(object? sender,EventArgs e){sample.EnterLayoutUpdates++;sample.LastLayoutOffsetMs=Offset();}
         private void Scroll(object sender,ScrollChangedEventArgs e)
         {
             if(viewport is null||!ReferenceEquals(e.OriginalSource,viewport))return;
@@ -126,6 +136,8 @@ internal static class RuntimePhysicalInputChecks
             grid.CurrentCellChanged-=Cell;
             grid.SelectionChanged-=Selection;
             grid.LayoutUpdated-=Layout;
+            grid.CellEditEnding-=CellEnding;
+            grid.RowEditEnding-=RowEnding;
             grid.RemoveHandler(ScrollViewer.ScrollChangedEvent,scroll);
         }
     }
@@ -198,9 +210,11 @@ internal static class RuntimePhysicalInputChecks
             Console.WriteLine($"PHYSICAL_ENTER_PHASE {tab} index={sample.Slot.Index} enter_ms={sample.EnterMs:F2} "+
                 $"locate_editor_ms={sample.LocateEditorMs:F2} preview_key_ms={sample.PreviewKeyMs:F2} bubble_key_ms={sample.BubbleKeyMs:F2} "+
                 $"enter_ui_cpu_ms={sample.EnterCpuMs:F2} enter_ui_raw_cycles={sample.EnterCpuCycles?.ToString()??"unavailable"} current_cell_changes={sample.EnterCurrentCellChanges} selection_changes={sample.EnterSelectionChanges} "+
-                $"layout_updates={sample.EnterLayoutUpdates} scroll_changes={sample.EnterScrollChanges} scroll_distance={sample.EnterScrollDistance:F2}");
+                $"layout_updates={sample.EnterLayoutUpdates} scroll_changes={sample.EnterScrollChanges} scroll_distance={sample.EnterScrollDistance:F2} "+
+                $"after_cell_ending_offset_ms={sample.CellEndingOffsetMs:F2} after_row_ending_offset_ms={sample.RowEndingOffsetMs:F2} "+
+                $"current_cell_offset_ms={sample.CurrentCellOffsetMs:F2} selection_offset_ms={sample.SelectionOffsetMs:F2} last_layout_offset_ms={sample.LastLayoutOffsetMs:F2}");
             if(sample.EditorPhases is {} editor)
-                Console.WriteLine($"PHYSICAL_EDITOR_PHASE {tab} index={sample.Slot.Index} first_symbol_ms={sample.FirstSymbolMs:F2} inclusive_spans=true "+
+                Console.WriteLine($"PHYSICAL_EDITOR_PHASE {tab} index={sample.Slot.Index} first_symbol_ms={sample.FirstSymbolMs:F2} inclusive_spans=true includes_first_and_commit=true "+
                     string.Join(' ',editor.Select(p=>$"{p.Key}_ms={p.Value.Ms:F2} {p.Key}_count={p.Value.Count}")));
         }
         public void Dispose()
@@ -485,6 +499,7 @@ internal static class RuntimePhysicalInputChecks
                     {
                         Action<string,double>? enterPhase=dispatcherDiagnostic?sample.EnterPhase:null;
                         using var nativeObserver=nativeDiagnostic?new NativeEnterObservation(grid,sample):null;
+                        using var enterObserver=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,sample.ColdEditorPhase):null;
                         sample.CommitAttempted=true;sample.CommitUtc=DateTime.UtcNow;previousEnter=Stopwatch.GetTimestamp();
                         ScopedEnterHarness.Enter(grid,enterPhase);
                         sample.EnterMs=Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
