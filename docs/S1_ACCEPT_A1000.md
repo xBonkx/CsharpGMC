@@ -1796,3 +1796,27 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1408"></a>
 
 - [ ] **A1408 — №01.7 — адресная диагностика реального холодного Enter и linked scroll — 25.12.2026 — CODE DONE (диагностика, не скоростная приёмка).** Real native routed event phases and buffered application nested Begin/Commit timings, no file IO or clocks in ordinary disabled observer, separate ScrollIntoView/Layout/lookup and live indexed canonical header oracle. KP13 fixed-only 4/4 exact native receipt scope104 and full canonical section/header before SQL/next input, final same ItemsSource replaced 4 section rows, fresh references exact; own Undo/Redo 2/2. 14 Begin=Commit, 0 XE loss. Scroll call54.7–76.6ms, extra UpdateLayout0, actual next p95 210.2ms; cold first submit32.39ms isolated in first run, subsequent 0.25–1.71ms. Strict budget FAIL, no claim of general immediate response.
+
+<a id="s01-accept-a1409"></a>
+
+- [ ] **A1409 — №01.3/01.4 — historical КП24, обычная независимая клиентская цена — 25.12.2026 — CODE DONE (узкий сценарий).** Actual real WPF 11410 (zero price/retained NULL fact procurement) and 11411 (nonzero/without procurement), first editor accepted, independent exact native receipts including raw formula unchanged, complete parent graph and historical DOP1 unchanged, 4 own Undo/Redo operations restored baseline. Separate optional basis is not general financial/structural capability; one literal price at a time, fast series remains open.
+
+<a id="s01-accept-a1410"></a>
+
+- [ ] **A1410 — №01.2/01.6 — native historical КП price two-client independence — 25.12.2026 — CODE DONE (узкий сценарий).** Original simultaneous A/B hit 1205 S-on-peer PK after X, A rejected/no receipt, B confirmed 1350→1353.5. Existing exact leading-range metadata and seek helpers reused; same complete ownership predicates before+after, positive links via native stage_src/act target indexes; selected root and native absence guards address only exact keys. New fresh baseline/new GUIDs independent native 11410/11411 PASS, stale same-root rejected, foreign/unknown inverse denied, lost ACK recovered durable receipt without replay, own inverse preserves peer, complete parent/DOP baseline restored. 39 Begin/38 Commit/1 Rollback, 0 XE loss. No previous intent repeated; signed/linked/other roles unchanged.
+
+<a id="s01-accept-a1411"></a>
+
+- [ ] **A1411 — №01.3/01.4 — Материалы literal qty → identity другого корня — 25.12.2026 — CODE DONE (узкий сценарий).** Actual KP30072 distinct roots71124→71125, control71126, owned confirmed unpublished read, first physical editor opens and accepts text in same FIFO, canonical money before/after, exact native/other row and two separate receipts, own Undo/Redo2/2. 18 Begin/17 Commit/1 diagnostic Rollback, 0 XE loss. Same physical row qty→name/unit not accepted by this proof.
+
+<a id="s01-accept-a1412"></a>
+
+- [ ] **A1412 — №01.3/01.4 — Сводная same-row work_cost → work_sell over own confirmed read — 25.12.2026 — CODE DONE (узкий сценарий).** Actual KP30072 row71126, actual routed first input, second editor9.6ms, Enter19.1ms while held native SQL, same FIFO and own exact readback, canonical row/group/total/six tiles exact before release (render1.9ms), two native journal receipts, own Undo/Redo2/2. Same-key, vacant supplier, epoch, stale owner and uncertain states retained guarded.
+
+<a id="s01-accept-a1413"></a>
+
+- [ ] **A1413 — №01.3/01.4 — Сводная same-row work_sell → sales price over own confirmed read — 25.12.2026 — CODE DONE (узкий сценарий).** Actual KP30072 row71127, real second editor7.9ms Enter19.6ms, separate held SQL, full canonical row/group/total/six tiles before release (24.1ms), two own journal receipts, own Undo/Redo2/2. Both Summary runs 27 Begin/23 Commit/4 diagnostic Rollback, zero XE. Both new real routed isolated fixture cases PASS; old unrelated preview fixture later failed. Reverse/supplier/other graph cases remain guarded.
+
+<a id="s01-accept-a1414"></a>
+
+- [ ] **A1414 — №01.3/01.6 — rejected invalid price and explicit sidebar navigation — 25.12.2026 — CODE DONE (узкий сценарий).** Actual Replay KP30073 row71179: WPF invalid text, definite rejection one own recovery entry, authoritative raw/display/native price and money restored by real next Input boundary (no timer, correct native precision and exact rejected dirty bit only; unrelated preview untouched). Clicking destination24 opens existing recovery dialog; actual Defer preserves exact entry and owner; explicit Discard plus styled Yes confirmation opens exact target, previous price retained, clipboard untouched. New visible sidebar refusal text, no automatic discard/replay or broad CanTransfer relaxation; unknown/other blockers remain. Runtime exit0,3 Begin=Commit,0 XE loss. Existing user can use Copy and Close deliberately; automated test never alters user's clipboard.
