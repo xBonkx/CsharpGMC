@@ -47,11 +47,12 @@ public partial class EstimateView
 
         var owner=_scopedCursor;var observed=_materialsFeedObserved;var kinds=_materialsFeedKinds;
         var session=_scopedSession;var connection=_sqlConnectionString;var items=grid.ItemsSource;
-        var load=_materialsLoadVersion;var order=_materialsOrderVersion;
+        var load=_materialsLoadVersion;var order=_materialsOrderVersion;var filter=ExportFilter();var built=_materialsBuilt;
         bool Owns()=>!_detached && _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible &&
             _materialsMode=="kp" && editor.Nonce==_scopedReadNonce && session==_scopedSession &&
             editor.Contract==_contractId && connection==_sqlConnectionString && _materialsRevision==_serverRevision &&
             editor.Visit==_materialsFeedVisit && load==_materialsLoadVersion && order==_materialsOrderVersion &&
+            filter==ExportFilter() && ReferenceEquals(built,_materialsBuilt) &&
             ReferenceEquals(owner,_scopedCursor) && ReferenceEquals(editor.Cursor,_scopedMaterialsCursor) &&
             ReferenceEquals(editor.Cursor,_materialsFeedBasis) && ReferenceEquals(observed,_materialsFeedObserved) &&
             ReferenceEquals(kinds,_materialsFeedKinds) && ReferenceEquals(plan.Financial,_scopedMaterialsFinancial) &&
@@ -62,15 +63,15 @@ public partial class EstimateView
             ReferenceEquals(editor.SupplierBasis,_scopedMaterialsSupplier) && ReferenceEquals(source,row.Source) &&
             _materialsById.TryGetValue(source.Id,out var shown) && ReferenceEquals(source,shown) &&
             ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
-            editor.Ids is [var id] && id==source.Id && row.PositionId==id &&
+            GridSelectionScope.IsCurrentRow(grid,row) && editor.Ids is [var id] && id==source.Id && row.PositionId==id &&
             source.NativeProcurementId==plan.Original.ProcurementId && source.Fact is null &&
             !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
         // Admission alone binds the visible editor. Once accepted, the FIFO's
-        // persistent owner is the immutable source/typed snapshot above: later
-        // focus/selection, an own pending label or a hidden row cannot alter
-        // the native target of that already reserved edit.
-        bool Admitting()=>Owns() && GridSelectionScope.IsCurrentRow(grid,row) &&
+        // persistent owner is the immutable source/typed snapshot above plus
+        // exact live collection membership (not keyboard focus or selection).
+        // A later own pending display does not become a new native original.
+        bool Admitting()=>Owns() &&
             row.Name==source.Name && row.Unit==source.Unit && row.Plan==source.Plan &&
             row.UnitCost==source.Plan && row.Price==source.Price && row.CostRaw==MaterialsPlanInput(source) && !row.HasFact;
         if(!Admitting())return false;
