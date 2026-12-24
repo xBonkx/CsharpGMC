@@ -679,8 +679,7 @@ public partial class EstimateView
                 identityBurstProof=null;
                 if(financialRootRead is {} exactRoot && !checkpoint.HistoryLost &&
                     financialBasis is {} terminalRoot && ReferenceEquals(terminalRoot.Cursor,cursor) &&
-                    exactRoot.Operations.Count==companyGraphs.Length &&
-                    exactRoot.Operations.SetEquals(companyGraphs.Select(w=>w.Receipt.OperationId)) &&
+                    MatchesFinancialRootTerminalReceipts(financialRead.Writes,companyGraphs) &&
                     exactRoot.Operations.SetEquals(financialRead.Writes.Select(w=>w.Receipt.OperationId)) &&
                     terminalRoot.Original.Identity==exactRoot.Financial.Original.Identity &&
                     terminalRoot.Original.FixtureNonce==nonce &&
@@ -720,8 +719,8 @@ public partial class EstimateView
             {
                 if(identityBurstProof is null && sparse is {FinancialRootOriginal:{} firstRoot} fullRead &&
                     checkpoint.Window is {} fullWindow && enabled.SetEquals(probeKinds!) &&
-                    fullRead.Writes.Length==companyGraphs.Length && fullRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand) &&
-                    fullRead.Writes.Select(w=>w.Receipt.OperationId).ToHashSet().SetEquals(companyGraphs.Select(w=>w.Receipt.OperationId)))
+                    fullRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand) &&
+                    MatchesFinancialRootTerminalReceipts(fullRead.Writes,companyGraphs))
                 {
                     identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,
                         fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot);
