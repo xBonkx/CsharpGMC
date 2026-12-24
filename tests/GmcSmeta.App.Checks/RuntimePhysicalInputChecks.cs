@@ -722,16 +722,31 @@ internal static class RuntimePhysicalInputChecks
             grid.ScrollIntoView(row,col);grid.UpdateLayout();
             var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
             if(cell is null)return false;
+            var source=grid.ItemsSource;
+            bool Current()=>ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(grid.CurrentCell.Item,row)&&
+                ReferenceEquals(grid.CurrentCell.Column,col)&&ReferenceEquals(cell.DataContext,row);
             GridEditingChecks.Click(cell,1);
+            if(!Current()||!cell.IsKeyboardFocusWithin||cell.IsEditing||GridEditInteraction.EditingCellContent(grid) is not null)
+            {Cancel();return false;}
             var first=GridEditingChecks.TypeAtCell(cell,sample.Input[..1]);
             var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
             sample.Ready=first.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==sample.Input[..1]&&
                 ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col);
             if(!sample.Ready){Cancel();return false;}
             if(sample.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,sample.Input[1..]));
-            if(!MatchesText(sample.Slot.Field,editor!.Text,sample.Input)){Cancel();return false;}
-            ScopedEnterHarness.Enter(grid);
-            sample.Committed=!cell.IsEditing&&GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),sample.Input);
+            if(!Current()||!ReferenceEquals(editor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)))||
+                !MatchesText(sample.Slot.Field,editor!.Text,sample.Input)){Cancel();return false;}
+            bool canceled=false;
+            void Observe(object? _,DataGridCellEditEndingEventArgs e)
+            {
+                if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col)&&e.EditAction==DataGridEditAction.Commit)
+                {sample.CommitEvents++;canceled|=e.Cancel;}
+            }
+            grid.CellEditEnding+=Observe;
+            try{ScopedEnterHarness.Enter(grid);}
+            finally{grid.CellEditEnding-=Observe;}
+            sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
+                GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),sample.Input);
             if(!sample.Committed)Cancel();
             return sample.Committed;
             void Cancel()
@@ -788,6 +803,64 @@ internal static class RuntimePhysicalInputChecks
             foreach(string name in names)if(Panel(tab).FindName(name) is TextBlock value)result.Add(name,value.Text);
             return result;
         }
+        // Full canonical group/tile oracle from the immutable WARM native model,
+        // not an image derived from either the provisional or final UI.
+        Dictionary<string,string> ExpectedAggregate(string tab,CostMaterialsData? materials,CostSummaryData? summary,
+            EstimateDocument parent,Sample first,Sample second,HashSet<long> affected)
+        {
+            var result=new Dictionary<string,string>();
+            var sale=Money.FromDouble(double.Parse(first.Input,CultureInfo.InvariantCulture));
+            var plan=Money.FromDouble(double.Parse(second.Input,CultureInfo.InvariantCulture));
+            if(tab=="Materials"&&materials is not null)
+            {
+                var rows=materials.Positions.Select(p=>p.Id==first.Slot.Id?p with{Price=sale}:p.Id==second.Slot.Id?p with{Plan=plan}:p).ToArray();
+                var counts=MaterialsTileTotals.CountBySystem(rows);
+                foreach(long id in affected)
+                {
+                    if(!counts.BySystem.TryGetValue(id,out var g))return [];
+                    result.Add("system:"+id,string.Join("|",Money.Format(g.Rev),
+                        g.Cost!=0m?Money.Format(Money.Round2(g.Cost)):"",
+                        g.Cost!=0m?Money.Format(Money.Round2(g.Cov-g.Cost)):""));
+                }
+                var totals=MaterialsTileTotals.IncludeTransport(counts.Total,materials.TransportAmount,materials.TransportCost);
+                result.Add("MatTileRevValue",Money.Format(totals.Rev));
+                // This reviewed case has purchased rows. If zero, decline rather
+                // than guess translated empty labels.
+                if(totals.Cost==0m||totals.Cov==0m)return [];
+                result.Add("MatTileCostValue",Money.Format(totals.Cost));
+                result.Add("MatTileMarginValue",Money.Format(totals.Cov-totals.Cost)+"  ·  "+
+                    ((totals.Cov-totals.Cost)/totals.Cov*100m).ToString("0.0",CultureInfo.GetCultureInfo("ru-RU"))+"%");
+                return result;
+            }
+            if(tab=="Summary"&&summary is not null)
+            {
+                SqlWriteChange[] changes=new[]{first,second}.Select(x=>new SqlWriteChange(new(SqlWriteEntity.Position,x.Slot.Id,x.Slot.Field),
+                    SqlWriteValue.From(x.NativeBefore),SqlWriteValue.From(double.Parse(x.Input,CultureInfo.InvariantCulture)))).ToArray();
+                var touched=SqlServerCostSummary.PreparedMoneyRows(summary,[first.Slot.Id,second.Slot.Id],changes);
+                if(touched.Count!=2)return [];
+                var rows=summary.Rows.Select(r=>touched.TryGetValue(r.Id,out var post)?post:r).ToArray();
+                // This is the general canonical full parent preview, not the
+                // incremental cross-tab frame or borrowed target projection.
+                var expectedParent=EstimateEditPreview.TryCreate(parent,[new(checked((int)first.Slot.Id),"price",first.Input)]);
+                if(expectedParent is null)return [];
+                var amounts=CostSummaryAmounts.Calculate(summary with{Rows=rows,DocumentTotals=expectedParent.Totals,SmrContract=expectedParent.Totals.Smr});
+                string Group(decimal mc,decimal ms,decimal wc,decimal ws,decimal otherCost=0m,decimal otherSell=0m)=>
+                    string.Join("|",SumText(mc),SumText(ms),SumText(mc+wc+otherCost),SumText(ms+ws+otherSell),SummaryMoneyDisplay.Margin(mc,ms).Text);
+                foreach(long id in affected)
+                {
+                    var g=rows.Where(r=>r.SystemId==id).ToArray();if(g.Length==0)return [];
+                    result.Add("system:"+id,Group(g.Sum(r=>r.MCost),g.Sum(r=>r.MSell),g.Sum(r=>r.WCost),g.Sum(r=>r.WSell)));
+                }
+                result.Add("total",Group(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,amounts.OtherCost,amounts.OtherSell));
+                result.Add("SummaryTileMatValue",Money.Format(amounts.DocumentMaterialSell));
+                result.Add("SummaryTileWorkValue",Money.Format(amounts.WorkSell));
+                result.Add("SummaryTileCostValue",Money.Format(amounts.TotalCost));
+                result.Add("SummaryTileSellValue",Money.Format(amounts.DocumentSell));
+                result.Add("SummaryTileMatMarginValue",Money.Format(amounts.MaterialMargin));
+                result.Add("SummaryTileWorkMarginValue",Money.Format(amounts.WorkMargin));
+            }
+            return result;
+        }
         long SystemId(object row)=>row switch{EstimateView.MaterialsRow m=>m.SystemId,EstimateView.SummaryRow s=>s.SystemId,_=>0};
         bool failed=false;
         foreach(string target in new[]{"Materials","Summary"})
@@ -800,6 +873,7 @@ internal static class RuntimePhysicalInputChecks
             var targetGrid=Grid(target);
             var targetIds=targetGrid.Items.Cast<object>().Select(PhysicalId).Where(id=>id>0).ToHashSet();
             var warmSummary=state("_costSummaryData") as CostSummaryData;
+            var warmMaterials=state("_materialsData") as CostMaterialsData;
             var preferred=ReadExistingNullFactRoots(connection,nonce,document);
             var warmBasis=state(target=="Materials"?"_scopedMaterialsFinancial":"_scopedSummaryFinancial");
             Radio("Estimate").IsChecked=true;
@@ -818,6 +892,9 @@ internal static class RuntimePhysicalInputChecks
             var expectedA=Expected(target,warmA,warmSummary,first);var expectedB=Expected(target,warmB,warmSummary,second);
             var groups=new HashSet<long>{SystemId(warmA),SystemId(warmB)};
             if(expectedA.Length==0||expectedB.Length==0||groups.Contains(0))throw new InvalidOperationException("Missing target canonical money oracle");
+            var parent=state("_estimate") as EstimateDocument??throw new InvalidOperationException("Missing warm authoritative parent");
+            var expectedGroups=ExpectedAggregate(target,warmMaterials,warmSummary,parent,first,second,groups);
+            if(expectedGroups.Count!=groups.Count+(target=="Materials"?3:7))throw new InvalidOperationException("Missing full canonical group/tile oracle");
             var sourceBasis=state("_scopedEstimateFinancial");object? burst=null,queue=null;
             bool selected=false,active=false,jointA=false,jointB=false,retained=false,held=false,sourcePending=false;
             double selectMs=double.NaN,activationMs=double.NaN;
@@ -882,7 +959,8 @@ internal static class RuntimePhysicalInputChecks
             bool exactTarget=Equals(state("_visibleEstimateMode"),target.ToLowerInvariant())&&SameMoney(Row(mounted,a),expectedA)&&
                 SameMoney(Row(mounted,b),expectedB)&&Row(mounted,b) is {} nativeB&&MatchesText("purchase_price",Displayed(nativeB,"purchase_price"),second.Input);
             var finalGroups=AggregatePaint(target,mounted,groups);
-            bool aggregateExact=precommitGroups.Count>0&&precommitGroups.Count==finalGroups.Count&&precommitGroups.All(p=>finalGroups.TryGetValue(p.Key,out var value)&&value==p.Value);
+            bool aggregateExact=expectedGroups.All(p=>precommitGroups.TryGetValue(p.Key,out var early)&&early==p.Value&&
+                finalGroups.TryGetValue(p.Key,out var settled)&&settled==p.Value);
             var samples=second.Committed?new List<Sample>{first,second}:new List<Sample>{first};
             if(burst is not null)VerifyFinancialReceipts("Cross"+target,samples,new HashSet<object>(ReferenceEqualityComparer.Instance){burst},1,connection,nonce,prior,final,
                 (Guid)(state("_scopedSession")??throw new InvalidOperationException("Missing scoped session")));
