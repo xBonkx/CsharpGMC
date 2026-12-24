@@ -31,7 +31,10 @@ public partial class EstimateView
             identity.Owner.ObjectId!=_objectId || basis.Original.FixtureNonce!=_scopedReadNonce ||
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind)!=true ||
             basis.FinancialRoots is null || basis.Cursor.Version!=floor.Version ||
-            !basis.Cursor.IsCompletedContinuationOf(floor)) return false;
+            !basis.Cursor.IsCompletedContinuationOf(floor) ||
+            _scopedEstimateFinancial is not {} parent || !FinancialBasisCurrent(parent,floor) ||
+            parent.Original.Identity!=basis.Original.Identity || parent.Original.FixtureNonce!=basis.Original.FixtureNonce)
+            return false;
         return mode switch
         {
             "estimate"=>ReferenceEquals(basis,_scopedEstimateFinancial) && FinancialBasisCurrent(basis,floor),
@@ -50,7 +53,25 @@ public partial class EstimateView
         native is {Parent:null,StageSource:null,SourceOwner:null,Outside:false} &&
         !identity.HasChildren(id) && !SqlEstimateIdentityOriginal.Summary(native) &&
         basis.FinancialRoots!.CanReserve(basis.Original,id,field) &&
+        SameFinancialRootNativeParent(basis,id) &&
         CompanyRowAvailable(id,mode,addressed:false,financialRoot:basis);
+
+    // Materials and its parent may be separate Snapshot transactions. A
+    // matching watermark alone never substitutes a different native operand.
+    private bool SameFinancialRootNativeParent(ScopedFinancialBasis tab,long id)
+    {
+        if(_scopedEstimateFinancial is not {} parent) return false;
+        if(ReferenceEquals(parent,tab)) return true;
+        var left=parent.Original.Graph.Cells;
+        var right=tab.Original.Graph.Cells;
+        foreach(var field in new[]{"system_id","parent_id","stage_src","out_of_kp","name","unit","qty","price","purchase_price","work_price","formulas"})
+        {
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,id,field);
+            if(!left.TryGetValue(target,out var value) || !right.TryGetValue(target,out var other) || !value.Equals(other))
+                return false;
+        }
+        return true;
+    }
 
     private bool FinancialRootEditorReady(EditableEstimateRow row,string? field,out ScopedFinancialBasis? basis)
     {
