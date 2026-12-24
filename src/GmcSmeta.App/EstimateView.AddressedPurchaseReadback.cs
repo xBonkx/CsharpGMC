@@ -99,72 +99,88 @@ public partial class EstimateView
                 metadata.Id!=contract || metadata.ObjectId!=identity.Owner.ObjectId || metadata.CompanyId!=identity.Owner.CompanyId ||
                 metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)
             { StartupTrace.Mark("addressed_purchase_sparse_metadata_refused"); return null; }
-            // Only literal internal purchase changed. Client sums, component topology and
-            // stage projection did not: preserve them rather than running their calculations.
-            var rows=document.Rows.ToArray();
-            var positions=document.PositionsInOrder.ToArray();
-            int p=0,applied=0,appliedNotes=0;
-            Dictionary<(long Id,string Field),SqlScopedNumericCell>? numbers=null;
-            Dictionary<long,SqlNoteWriteBaseline>? notes=null;
-            for(int i=0;i<rows.Length;i++)
-            {
-                var old=rows[i];
-                if(old.IsSystem) continue;
-                if(p>=positions.Length || !ReferenceEquals(positions[p],old))
-                { StartupTrace.Mark("addressed_purchase_sparse_order_refused"); return null; }
-                if(verified.Values.TryGetValue(old.Id,out var value))
-                {
-                    token.ThrowIfCancellationRequested();
-                    // An area root is only reachable through the exact mounted Summary
-                    // purchase route. Its verified native delta is purchase_price only:
-                    // the area/component operands, client amounts and raw formulas stay intact.
-                    // Never widen the estimate/Materials editor or admit another graph effect.
-                    if(old.IsSub || old.OutOfKp || old.IsAreaSummary && !allowSummaryAreaPurchase || old.ParentPositionId is not null)
-                    { StartupTrace.Mark("addressed_purchase_sparse_row_shape_refused"); return null; }
-                    if(!identity.Rows.TryGetValue(old.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
-                        native.System!=old.SystemId || native.Purchase.Value is not null ||
-                        old.IsAreaSummary!=SqlEstimateIdentityOriginal.Summary(native))
-                    { StartupTrace.Mark("addressed_purchase_sparse_row_identity_refused"); return null; }
-                    if(verified.Original.AddressedPurchases?.TryGetValue(old.Id,out var proof)!=true ||
-                        !proof.MatchesDisplay(verified.Original,old.Id,old.SystemId,old.Name,old.Unit))
-                    { StartupTrace.Mark("addressed_purchase_sparse_row_proof_refused"); return null; }
-                    if(old.PurchasePrice!=(value.Before.Value is double prev ? Money.FromDouble(prev) : (decimal?)null) ||
-                        value.After.Value is not (null or double))
-                    { StartupTrace.Mark("addressed_purchase_sparse_row_price_refused"); return null; }
-                    rows[i]=positions[p]=old with {PurchasePrice=value.After.Value is double next ? Money.FromDouble(next) : null};
-                    applied++;
-                    if(sparse.Cells.Numbers.TryGetValue((old.Id,"purchase_price"),out var cell))
-                    {
-                        if(cell.Field!=SqlPositionNumericField.PurchasePrice || cell.ContractId!=contract ||
-                            cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.PositionId!=old.Id ||
-                            cell.FormulaEvidence.Value is not null || !cell.Value.Equals(value.Before))
-                        { StartupTrace.Mark("addressed_purchase_sparse_number_refused"); return null; }
-                        (numbers??=new(sparse.Cells.Numbers))[(old.Id,"purchase_price")]=
-                            new(cell.Identity,cell.Field,value.After,cell.FormulaEvidence);
-                    }
-                }
-                else if(verified.Notes?.TryGetValue(old.Id,out var note)==true)
-                {
-                    if(old.IsSub || old.OutOfKp || old.IsAreaSummary || old.ParentPositionId is not null ||
-                        !identity.Rows.TryGetValue(old.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
-                        native.System!=old.SystemId || SqlEstimateIdentityOriginal.Summary(native) ||
-                        !sparse.Cells.Notes.TryGetValue(old.Id,out var original) ||
-                        old.Note!=(original.OriginalNote.Value as string??"") ||
-                        !AddressedNoteNative(prior,old.Id,original) || !AddressedNoteNative(prior,old.Id,note))
-                        { StartupTrace.Mark("addressed_purchase_sparse_note_refused"); return null; }
-                    rows[i]=positions[p]=old with {Note=note.OriginalNote.Value as string??""};
-                    (notes??=new(sparse.Cells.Notes))[old.Id]=note;
-                    appliedNotes++;
-                }
-                p++;
-            }
-            if(applied!=verified.Values.Count || appliedNotes!=(verified.Notes?.Count??0) || p!=positions.Length)
-            { StartupTrace.Mark("addressed_purchase_sparse_count_refused"); return null; }
-            return (new(document with {Rows=rows,PositionsInOrder=positions},metadata,identity,new(cursor,verified.Original),verified.Operations),
-                numbers is null && notes is null ? sparse.Cells : sparse.Cells with
-                { Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes });
+            return ProjectOwnPurchaseReadback(sparse,identity,prior,metadata,cursor,verified.Original,verified.Values,
+                verified.Operations,verified.Notes,(old,native)=>
+                    verified.Original.AddressedPurchases?.TryGetValue(old.Id,out var proof)==true &&
+                    proof.MatchesDisplay(verified.Original,old.Id,old.SystemId,old.Name,old.Unit),
+                token,allowSummaryAreaPurchase);
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
         {return null;} // stale evidence: use the canonical complete reader, never retry COMMIT
+    }
+
+    // Shared receipt-bound plan display: changing only an internal purchase
+    // price does not change client sums, topology, or stage allocation. Keep
+    // the same canonical display and update only the proven affected roots.
+    private static (CompanyScalarSparse Sparse,ScopedCells Cells)? ProjectOwnPurchaseReadback(
+        CellReadback sparse,SqlEstimateIdentityOriginal identity,ScopedFinancialBasis prior,DocRow metadata,
+        SqlWriteFeedCursor cursor,SqlFinancialGraphOriginal terminal,IReadOnlyDictionary<long,SqlWriteAppliedChange> values,
+        IReadOnlySet<Guid> operations,IReadOnlyDictionary<long,SqlNoteWriteBaseline>? noteValues,
+        Func<EstimateRow,SqlEstimateIdentityOriginal.Row,bool> matchesDisplay,CancellationToken token,bool allowSummaryAreaPurchase=false)
+    {
+        var document=sparse.Document;var contract=document.ContractId;
+        var rows=document.Rows.ToArray();
+        var positions=document.PositionsInOrder.ToArray();
+        int p=0,applied=0,appliedNotes=0;
+        Dictionary<(long Id,string Field),SqlScopedNumericCell>? numbers=null;
+        Dictionary<long,SqlNoteWriteBaseline>? notes=null;
+        for(int i=0;i<rows.Length;i++)
+        {
+            var old=rows[i];
+            if(old.IsSystem) continue;
+            if(p>=positions.Length || !ReferenceEquals(positions[p],old))
+            { StartupTrace.Mark("addressed_purchase_sparse_order_refused"); return null; }
+            if(values.TryGetValue(old.Id,out var value))
+            {
+                token.ThrowIfCancellationRequested();
+                // An area root is only reachable through the exact mounted Summary
+                // purchase route. Its verified native delta is purchase_price only:
+                // the area/component operands, client amounts and raw formulas stay intact.
+                // Never widen the estimate/Materials editor or admit another graph effect.
+                if(old.IsSub || old.OutOfKp || old.IsAreaSummary && !allowSummaryAreaPurchase || old.ParentPositionId is not null)
+                { StartupTrace.Mark("addressed_purchase_sparse_row_shape_refused"); return null; }
+                if(!identity.Rows.TryGetValue(old.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
+                    native.System!=old.SystemId || native.Purchase.Value is not null ||
+                    old.IsAreaSummary!=SqlEstimateIdentityOriginal.Summary(native))
+                { StartupTrace.Mark("addressed_purchase_sparse_row_identity_refused"); return null; }
+                if(!matchesDisplay(old,native))
+                { StartupTrace.Mark("addressed_purchase_sparse_row_proof_refused"); return null; }
+                if(value.Target!=new SqlWriteTarget(SqlWriteEntity.Position,old.Id,"purchase_price") ||
+                    old.PurchasePrice!=(value.Before.Value is double prev ? Money.FromDouble(prev) : (decimal?)null) ||
+                    value.After.Value is not (null or double))
+                { StartupTrace.Mark("addressed_purchase_sparse_row_price_refused"); return null; }
+                rows[i]=positions[p]=old with {PurchasePrice=value.After.Value is double next ? Money.FromDouble(next) : null};
+                applied++;
+                if(sparse.Cells.Numbers.TryGetValue((old.Id,"purchase_price"),out var cell))
+                {
+                    if(cell.Field!=SqlPositionNumericField.PurchasePrice || cell.ContractId!=contract ||
+                        cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.PositionId!=old.Id ||
+                        cell.FormulaEvidence.Value is not null || !cell.Value.Equals(value.Before))
+                    { StartupTrace.Mark("addressed_purchase_sparse_number_refused"); return null; }
+                    (numbers??=new(sparse.Cells.Numbers))[(old.Id,"purchase_price")]=
+                        new(cell.Identity,cell.Field,value.After,cell.FormulaEvidence);
+                }
+            }
+            else if(noteValues?.TryGetValue(old.Id,out var note)==true)
+            {
+                if(old.IsSub || old.OutOfKp || old.IsAreaSummary || old.ParentPositionId is not null ||
+                    !identity.Rows.TryGetValue(old.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
+                    native.System!=old.SystemId || SqlEstimateIdentityOriginal.Summary(native) ||
+                    !sparse.Cells.Notes.TryGetValue(old.Id,out var original) ||
+                    old.Note!=(original.OriginalNote.Value as string??"") ||
+                    !AddressedNoteNative(prior,old.Id,original) || !AddressedNoteNative(prior,old.Id,note))
+                    { StartupTrace.Mark("addressed_purchase_sparse_note_refused"); return null; }
+                rows[i]=positions[p]=old with {Note=note.OriginalNote.Value as string??""};
+                (notes??=new(sparse.Cells.Notes))[old.Id]=note;
+                appliedNotes++;
+            }
+            p++;
+        }
+        if(applied!=values.Count || appliedNotes!=(noteValues?.Count??0) || p!=positions.Length)
+        { StartupTrace.Mark("addressed_purchase_sparse_count_refused"); return null; }
+        return (new(document with {Rows=rows,PositionsInOrder=positions},metadata,identity,new(cursor,terminal),operations),
+            numbers is null && notes is null ? sparse.Cells : sparse.Cells with
+            { Numbers=numbers is null?sparse.Cells.Numbers:numbers,Notes=notes is null?sparse.Cells.Notes:notes });
+
     }
 }
