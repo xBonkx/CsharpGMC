@@ -174,14 +174,6 @@ public partial class EstimateView
         TryFinancialRootLatest(basis,id,out var prior) &&
         basis.FinancialRoots?.OwnsReservation(basis.Original,reservation,prior)==true;
 
-    private bool TryFinancialRootLiteral(ScopedFinancialBasis basis,long id,string field,string input,out SqlWriteChange? change)
-    {
-        change=null;
-        if(!TryFinancialRootReservation(basis,id,field,input,out var reservation))return false;
-        change=reservation!.Change;
-        return true;
-    }
-
     // Only the actual owner may reserve the physical input. The existing
     // CompanyRows/Preparation owns its place in FIFO before the CPU/SQL work.
     private bool QueueFinancialRoot(object row,long id,string mode,string field,string input,string caption,
