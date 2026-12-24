@@ -240,6 +240,8 @@ internal static class RuntimePhysicalInputChecks
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ACTIVE_CROSS_NAVIGATION")=="1")
+            return RunActiveCrossNavigation(page,connection,nonce,document,State,Idle,Unsafe);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_PASSIVE_NAVIGATION")=="1")
             return RunPassiveNavigation(page,connection,nonce,document,State,Idle,Unsafe);
         bool failed=false;
@@ -691,6 +693,203 @@ internal static class RuntimePhysicalInputChecks
             bool history=sample.FinancialReceipt&&VerifyHistory("Passive"+target,page,connection,nonce,document,[sample],prior,final,state,idle,unsafeState,expectedCount:1);
             bool pass=warmRetained&&selected&&covered&&retains&&fenced&&sample.FinancialMoney&&sample.Verified&&sample.FinancialReceipt&&targetExact&&history;
             Console.WriteLine($"PHYSICAL_PASSIVE_RESULT target={target} pass={pass} native={sample.Verified} own_receipt={sample.FinancialReceipt} target_money_exact={targetExact} own_history={history} target_editor_ready_during_pending={!fenced}");
+            failed|=!pass;
+        }
+        return failed?1:0;
+    }
+
+    // Actual source writer cannot commit while this exact native row U lock is
+    // held by a separate read-only transaction. Target is warm SAME owner, B is
+    // a distinct physical root, and both gestures use real WPF routed input.
+    // Always release the held read-only transaction even on an unsupported lease.
+    private static int RunActiveCrossNavigation(EstimateView page,string connection,string nonce,int document,
+        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState)
+    {
+        FrameworkElement Panel(string tab)=>(FrameworkElement)((Border)page.FindName(tab+"Panel")).Child;
+        DataGrid Grid(string tab)=>tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):(DataGrid)Panel(tab).FindName(tab+"Grid");
+        RadioButton Radio(string tab)=>(RadioButton)page.FindName(tab+"ModeTab");
+        DataGridColumn? Column(DataGrid grid,string tab,string field)=>grid.Columns.FirstOrDefault(c=>
+            c.Visibility==Visibility.Visible&&
+            (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==field||
+             RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==field));
+        object? Row(DataGrid grid,long id)
+        {
+            var rows=grid.Items.Cast<object>().Where(r=>PhysicalId(r)==id).Take(2).ToArray();
+            return rows is [var row]?row:null;
+        }
+        bool Gesture(DataGrid grid,object row,DataGridColumn col,Sample sample)
+        {
+            grid.ScrollIntoView(row,col);grid.UpdateLayout();
+            var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
+            if(cell is null)return false;
+            GridEditingChecks.Click(cell,1);
+            var first=GridEditingChecks.TypeAtCell(cell,sample.Input[..1]);
+            var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+            sample.Ready=first.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==sample.Input[..1]&&
+                ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col);
+            if(!sample.Ready){Cancel();return false;}
+            if(sample.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,sample.Input[1..]));
+            if(!MatchesText(sample.Slot.Field,editor!.Text,sample.Input)){Cancel();return false;}
+            ScopedEnterHarness.Enter(grid);
+            sample.Committed=!cell.IsEditing&&GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),sample.Input);
+            if(!sample.Committed)Cancel();
+            return sample.Committed;
+            void Cancel()
+            {
+                if(GridEditInteraction.EditingCellContent(grid) is not null||GridEditInteraction.HasPendingEdit(grid))
+                {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
+            }
+        }
+        string[] PaintMoney(object? row)=>row switch
+        {
+            EstimateView.MaterialsRow material=>MaterialPaint(material),
+            EstimateView.SummaryRow summary=>SummaryPaint(summary),
+            _=>[]
+        };
+        bool SameMoney(object? row,string[] expected)=>expected.Length>0&&PaintMoney(row).SequenceEqual(expected);
+        string[] Expected(string tab,object? row,CostSummaryData? summary,Sample sample)
+        {
+            var amount=Money.FromDouble(double.Parse(sample.Input,CultureInfo.InvariantCulture));
+            if(row is EstimateView.MaterialsRow {Source:{} cost})
+            {
+                var post=sample.Slot.Field=="price"?cost with{Price=amount}:cost with{Plan=amount};
+                var painted=(EstimateView.MaterialsRow)typeof(EstimateView).GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!
+                    .Invoke(null,[post,"",null,null])!;
+                return MaterialPaint(painted);
+            }
+            if(tab=="Summary"&&summary?.Rows.SingleOrDefault(r=>r.Id==sample.Slot.Id) is {} native)
+            {
+                var delta=new SqlWriteChange(new(SqlWriteEntity.Position,sample.Slot.Id,sample.Slot.Field),
+                    SqlWriteValue.From(sample.NativeBefore),SqlWriteValue.From(double.Parse(sample.Input,CultureInfo.InvariantCulture)));
+                var projected=SqlServerCostSummary.PreparedMoneyRows(summary with{Rows=[native]},[sample.Slot.Id],[delta]).GetValueOrDefault(sample.Slot.Id);
+                if(projected is not null)return [SumText(projected.MCost),SumText(projected.MSell),SumText(projected.MCost+projected.WCost),
+                    SumText(projected.MSell+projected.WSell),SummaryMoneyDisplay.Margin(projected.MCost,projected.MSell).Text];
+            }
+            return [];
+        }
+        // Capture visible group and tile amounts (not preview prose). Authoritative
+        // final native+receipt check is separate; these strings must already equal
+        // final presentation before the source SQL row lock is released.
+        Dictionary<string,string> AggregatePaint(string tab,DataGrid grid,HashSet<long> affected)
+        {
+            var result=new Dictionary<string,string>();
+            foreach(var item in grid.Items)
+            {
+                switch(item)
+                {
+                    case EstimateView.MaterialsRow {IsSystemHeader:true} m when affected.Contains(m.SystemId):
+                        result.Add("system:"+m.SystemId,string.Join("|",m.PendingAmountText,m.PendingPurchaseAmount,m.PendingMarginText));break;
+                    case EstimateView.SummaryRow s when s.IsTotalRow||s.IsSystemHeader&&affected.Contains(s.SystemId):
+                        result.Add(s.IsTotalRow?"total":"system:"+s.SystemId,string.Join("|",SummaryPaint(s)));break;
+                }
+            }
+            string[] names=tab=="Materials"?["MatTileRevValue","MatTileCostValue","MatTileMarginValue"]:
+                ["SummaryTileMatValue","SummaryTileWorkValue","SummaryTileCostValue","SummaryTileSellValue","SummaryTileMatMarginValue","SummaryTileWorkMarginValue"];
+            foreach(string name in names)if(Panel(tab).FindName(name) is TextBlock value)result.Add(name,value.Text);
+            return result;
+        }
+        long SystemId(object row)=>row switch{EstimateView.MaterialsRow m=>m.SystemId,EstimateView.SummaryRow s=>s.SystemId,_=>0};
+        bool failed=false;
+        foreach(string target in new[]{"Materials","Summary"})
+        {
+            if(unsafeState())return 1;
+            Radio(target).IsChecked=true;
+            Program.PumpUntil(()=>idle()&&Equals(state("_visibleEstimateMode"),target.ToLowerInvariant())&&
+                state(target=="Materials"?"_scopedMaterialsFinancial":"_scopedSummaryFinancial") is not null,target+" active warm");
+            page.UpdateLayout();
+            var targetGrid=Grid(target);
+            var targetIds=targetGrid.Items.Cast<object>().Select(PhysicalId).Where(id=>id>0).ToHashSet();
+            var warmSummary=state("_costSummaryData") as CostSummaryData;
+            var preferred=ReadExistingNullFactRoots(connection,nonce,document);
+            var warmBasis=state(target=="Materials"?"_scopedMaterialsFinancial":"_scopedSummaryFinancial");
+            Radio("Estimate").IsChecked=true;
+            Program.PumpUntil(()=>idle()&&Equals(state("_visibleEstimateMode"),"estimate"),target+" return warm KP");
+            page.UpdateLayout();
+            var source=Grid("Estimate");var sourceColumn=Column(source,"Estimate","price");
+            long[] candidates=new[]{57957L,57973L,58124L}.Where(id=>targetIds.Contains(id)&&preferred.Contains(id)&&Row(source,id) is not null).ToArray();
+            if(candidates.Length<2||sourceColumn is null||Row(source,candidates[0]) is not EditableEstimateRow sourceRow)
+                throw new InvalidOperationException("Two reviewed warm physical roots not available");
+            long a=candidates[0],b=candidates[1];
+            var prior=ReadNative(connection,nonce,document,[a,b]);
+            var first=new Sample(new(1,"price",a,true)){NativeBefore=prior[(a,"price")]};
+            var second=new Sample(new(2,"purchase_price",b,true)){NativeBefore=prior[(b,"purchase_price")]};
+            first.Input=InputFor(first.Slot,first.NativeBefore,"cross");second.Input=InputFor(second.Slot,second.NativeBefore,"cross");
+            var warmA=Row(targetGrid,a)??throw new InvalidOperationException("Missing warm source row");var warmB=Row(targetGrid,b)??throw new InvalidOperationException("Missing warm target row");
+            var expectedA=Expected(target,warmA,warmSummary,first);var expectedB=Expected(target,warmB,warmSummary,second);
+            var groups=new HashSet<long>{SystemId(warmA),SystemId(warmB)};
+            if(expectedA.Length==0||expectedB.Length==0||groups.Contains(0))throw new InvalidOperationException("Missing target canonical money oracle");
+            var sourceBasis=state("_scopedEstimateFinancial");object? burst=null,queue=null;
+            bool selected=false,active=false,jointA=false,jointB=false,retained=false,held=false,sourcePending=false;
+            double selectMs=double.NaN,activationMs=double.NaN;
+            Dictionary<string,string> precommitGroups=new();
+            // The held native read is exact and read-only; the test copy identity
+            // was already pinned by RuntimeInputBurstChecks, before any mutation.
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
+            using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
+            {
+                try
+                {
+                    using(var lockRow=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) "+
+                        "JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL",conn,tx))
+                    {
+                        lockRow.CommandTimeout=5;lockRow.Parameters.AddWithValue("@id",a);lockRow.Parameters.AddWithValue("@doc",document);
+                        held=Convert.ToInt64(lockRow.ExecuteScalar())==a;
+                    }
+                    if(!held)throw new InvalidOperationException("Could not hold exact independent fixture row");
+                    if(!Gesture(source,sourceRow,sourceColumn,first))throw new InvalidOperationException("Source real edit not accepted; never replay");
+                    first.FinancialMoney=sourceRow.DisplayAmountText==EstimateVisualPolicy.AmountText(Money.Amount(sourceRow.Source.Qty,Money.FromDouble(double.Parse(first.Input,CultureInfo.InvariantCulture))));
+                    burst=state("_scopedCellBurst");queue=state("_scopedQueue");
+                    first.FinancialLane=burst is not null&&sourceBasis is not null&&ReferenceEquals(Member(burst,"FinancialRootBasis"),sourceBasis)&&
+                        Member(burst,"CompanyRows") is HashSet<long> roots&&roots.SetEquals([a])&&queue is ContractCellSaveQueue {Blocked:false};
+                    if(!first.FinancialLane||unsafeState())throw new InvalidOperationException("Source reservation not retained; never replay");
+                    bool warmRetained=ReferenceEquals(warmBasis,state(target=="Materials"?"_scopedMaterialsFinancial":"_scopedSummaryFinancial"));
+                    var clock=Stopwatch.StartNew();
+                    Radio(target).IsChecked=true;
+                    selectMs=clock.Elapsed.TotalMilliseconds;
+                    selected=warmRetained&&Equals(state("_visibleEstimateMode"),target.ToLowerInvariant())&&Radio(target).IsChecked==true;
+                    bool Active()=>state("_financialRootPassive") is {} lease&&Member(lease,"Active") is true&&state("_financialRootPassiveCover") is null&&
+                        ReferenceEquals(state("_scopedCellBurst"),burst);
+                    Program.PumpUntil(()=>Active()||unsafeState()||clock.Elapsed>=TimeSpan.FromSeconds(3),target+" exact joint activation before held native release");
+                    activationMs=clock.Elapsed.TotalMilliseconds;
+                    active=selected&&Active()&&!unsafeState();
+                    sourcePending=burst is not null&&((Member(burst,"Preparation") is Task {IsCompleted:false})||
+                        ((Member(burst,"Accepted") as System.Collections.IEnumerable)?.Cast<object>().Any(e=>Member(e,"Completion") is Task {IsCompleted:false})==true));
+                    jointA=active&&Row(Grid(target),a) is {} sourceInTarget&&MatchesText("price",Displayed(sourceInTarget,"price"),first.Input)&&SameMoney(sourceInTarget,expectedA);
+                    if(active&&sourcePending&&jointA&&Row(Grid(target),b) is {} targetRow&&Column(Grid(target),target,"purchase_price") is {} targetColumn)
+                    {
+                        if(Gesture(Grid(target),targetRow,targetColumn,second))
+                        {
+                            retained=ReferenceEquals(burst,state("_scopedCellBurst"))&&ReferenceEquals(queue,state("_scopedQueue"))&&
+                                Member(burst!,"CompanyRows") is HashSet<long> both&&both.SetEquals([a,b])&&
+                                (Member(burst!,"FinancialReservations") as System.Collections.ICollection)?.Count==2&&
+                                ReferenceEquals(Member(burst!,"FinancialRootBasis"),sourceBasis);
+                            second.FinancialLane=retained;
+                            jointB=SameMoney(targetRow,expectedB)&&SameMoney(Row(Grid(target),a),expectedA);
+                            second.FinancialMoney=jointB;
+                            precommitGroups=AggregatePaint(target,Grid(target),groups);
+                        }
+                    }
+                    Console.WriteLine($"PHYSICAL_CROSS_ACTIVE target={target} source={a} target_row={b} held_native={held} source_pending={sourcePending} selected={selected} active={active} source_joint={jointA} target_committed={second.Committed} target_joint={jointB} joint_aggregate_count={precommitGroups.Count} retained_fifo={retained} select_ms={selectMs:F1} activation_ms={activationMs:F1}");
+                }
+                finally{tx.Rollback();}
+            }
+            Program.PumpUntil(()=>idle()&&state("_financialRootPassive") is null&&state("_financialRootPassiveCover") is not Border {Visibility:Visibility.Visible},target+" active authoritative readback");
+            if(unsafeState())return 1;
+            var final=ReadNative(connection,nonce,document,[a,b]);
+            first.Verified=MatchesNative("price",final.GetValueOrDefault((a,"price")),first.Input);
+            second.Verified=second.Committed&&MatchesNative("purchase_price",final.GetValueOrDefault((b,"purchase_price")),second.Input);
+            var mounted=Grid(target);
+            bool exactTarget=Equals(state("_visibleEstimateMode"),target.ToLowerInvariant())&&SameMoney(Row(mounted,a),expectedA)&&
+                SameMoney(Row(mounted,b),expectedB)&&Row(mounted,b) is {} nativeB&&MatchesText("purchase_price",Displayed(nativeB,"purchase_price"),second.Input);
+            var finalGroups=AggregatePaint(target,mounted,groups);
+            bool aggregateExact=precommitGroups.Count>0&&precommitGroups.Count==finalGroups.Count&&precommitGroups.All(p=>finalGroups.TryGetValue(p.Key,out var value)&&value==p.Value);
+            var samples=second.Committed?new List<Sample>{first,second}:new List<Sample>{first};
+            if(burst is not null)VerifyFinancialReceipts("Cross"+target,samples,new HashSet<object>(ReferenceEqualityComparer.Instance){burst},1,connection,nonce,prior,final,
+                (Guid)(state("_scopedSession")??throw new InvalidOperationException("Missing scoped session")));
+            bool history=second.Committed&&samples.All(s=>s.FinancialReceipt)&&VerifyHistory("Cross"+target,page,connection,nonce,document,samples,prior,final,state,idle,unsafeState,expectedCount:2);
+            bool pass=held&&selected&&active&&sourcePending&&jointA&&jointB&&retained&&first.FinancialMoney&&first.Verified&&second.Verified&&
+                first.FinancialReceipt&&second.FinancialReceipt&&exactTarget&&aggregateExact&&history;
+            Console.WriteLine($"PHYSICAL_CROSS_ACTIVE_RESULT target={target} pass={pass} source_native={first.Verified} second_native={second.Verified} exact_receipts={first.FinancialReceipt&&second.FinancialReceipt} target_money_exact={exactTarget} pre_sql_visible_groups_tiles_exact={aggregateExact} own_history={history}");
             failed|=!pass;
         }
         return failed?1:0;
