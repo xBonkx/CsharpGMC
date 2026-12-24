@@ -876,10 +876,11 @@ public partial class EstimateView
     // Only BeginningEdit of a candidate with a native original calls this.
     // Invalidate publication first. Preserve the FIFO, all evidence and the
     // mandatory readback even if the new editor escapes without submitting.
-    private bool TryContinueScopedInputReadback(string mode)
+    private bool TryContinueScopedInputReadback(string mode,long? addressedNext=null)
     {
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
-            !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst)) return false;
+            !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst) ||
+            lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode))) return false;
         _reloadGate.NextRequest();
         _inputReadback=null;
         lease.Burst.SupersededOwnRead=lease;
@@ -2150,6 +2151,7 @@ public partial class EstimateView
                     var command = SqlWriteExecutor.Prepare(identity.Intent, identity);
                     if (!ScopedQueueIntentCurrent(command, _sqlConnectionString, nonce, cursor.ProtocolEpoch)) return false;
                     var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null);
+                    if(!CanAppendLinkedCompanyEstimateText(burst,command,row.Id,field)) return false;
                     return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, command, () => outcome =>
                     {
                         // WPF commits these two-way bindings immediately. Roll back only our

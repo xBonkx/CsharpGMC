@@ -17,7 +17,7 @@ public partial class EstimateView
                 burst.Preparation.IsCompletedSuccessfully && burst.Accepted.All(a => OwnCellReceipt(burst,a))) &&
             rows.Count < SqlWriteQueueMode.MaxPendingCommands && !rows.Contains(id) &&
             (ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) ||
-                addressed && mode=="estimate" && CanBeginAddressedPurchaseReadback(burst,id)));
+                addressed && CanBeginAddressedPurchaseReadback(burst,id,mode)));
 
     private bool CompanyEstimateQuantity(EditableEstimateRow row) =>
         !row.IsGroup && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp &&

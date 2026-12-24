@@ -45,9 +45,11 @@ public partial class EstimateView
 
     // BeginningEdit still needs the mounted row's exact native candidate (AddressedPurchaseEditorReady).
     // Only the lease of *our pending read*, before publication, can be consumed by that editor.
-    private bool CanBeginAddressedPurchaseReadback(ScopedCellBurst burst,long id) =>
+    private bool CanBeginAddressedPurchaseReadback(ScopedCellBurst burst,long id,string mode) =>
         burst.AddressedPurchaseLane && burst.CompanyRows is {} ids && !ids.Contains(id) &&
-        _inputReadback is {Mode:"estimate"} lease && ReferenceEquals(lease.Burst,burst) &&
+        (mode=="estimate" ? burst.CostTabOwner is null :
+            mode is ("materials" or "summary") && CostAddressedPurchaseOwnerCurrent(burst)) &&
+        _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
         lease.Count==ids.Count && InputVisitCurrent(lease) && _scopedEstimateFinancial?.Original.AddressedPurchases?.ContainsKey(id)==true &&
         CanContinueInputReadback(lease.Request,lease.Read,burst);
 
@@ -55,7 +57,10 @@ public partial class EstimateView
     // after an owned read was canceled). Same physical roots and *any* conflicting
     // domain scopes remain blocked, even if the labels happen to differ.
     private bool CanAppendAddressedInputs(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
-        burst is {AddressedPurchaseLane:true,CostTabOwner:null,Arrival:null,CompanyRows:{} ids} &&
+        burst is {AddressedPurchaseLane:true,Arrival:null,CompanyRows:{} ids} &&
+        (burst.CostTabOwner is null ? _visibleEstimateMode=="estimate" :
+            next.Adapter is SqlFinancialGraphCommand {IsAddressedPurchase:true} && CostAddressedPurchaseOwnerCurrent(burst) &&
+            (burst.SupersededOwnRead is null || burst.SupersededOwnRead.Mode==_visibleEstimateMode)) &&
         _scopedEstimateFinancial is {} basis && ReferenceEquals(basis.Cursor,burst.Cursor) &&
         basis.Original.FixtureNonce==burst.Nonce && next.FixtureNonce==burst.Nonce &&
         ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
