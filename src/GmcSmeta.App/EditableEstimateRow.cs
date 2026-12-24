@@ -415,16 +415,27 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             (slot.OwnsPaint(edit,false) || slot.OwnsPaint(edit,true));
     }
 
+    // The row is also linked into the platform-neutral Core tests; only the
+    // real WPF assembly has a routed-input observer.
+    private static IDisposable? MeasureEstimateRowInputPhase(string phase)
+    {
+#if WINDOWS
+        return GridEditInteraction.MeasureEstimateRowInputPhase(phase);
+#else
+        return null;
+#endif
+    }
+
     internal Action<PendingCellOutcome> BeginNumericPreview(string field, string text, decimal? number = null)
     {
-        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_row_numeric_preview");
+        using var timing=MeasureEstimateRowInputPhase("estimate_row_numeric_preview");
         if (field == "price") return BeginPricePreview(text, number);
         _numericPreviews ??= new();
         if (!_numericPreviews.TryGetValue(field, out var slot)) _numericPreviews[field] = slot = new();
         var token = slot.Begin(text, number);
         try
         {
-            using var notify=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_row_numeric_notify");
+            using var notify=MeasureEstimateRowInputPhase("estimate_row_numeric_notify");
             NotifyNumericPreviews(field);
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
@@ -461,12 +472,12 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     internal Action<PendingCellOutcome> BeginPricePreview(string text, decimal? number = null)
     {
-        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_row_price_preview");
+        using var timing=MeasureEstimateRowInputPhase("estimate_row_price_preview");
         var preview = _pricePreview ??= new PendingCellDisplay();
         var edit = preview.Begin(text, number);
         try
         {
-            using var notify=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_row_price_notify");
+            using var notify=MeasureEstimateRowInputPhase("estimate_row_price_notify");
             NotifyPricePreview();
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
