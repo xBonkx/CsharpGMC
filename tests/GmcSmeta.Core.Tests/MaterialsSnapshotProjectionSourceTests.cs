@@ -220,8 +220,14 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.DoesNotContain("ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)",shared);
         Assert.Contains("SqlFeedSnapshot.Batches(eligible, fields)",shared);
         Assert.Contains("projection.Notes.Count != requiredNotes",shared);
+        Assert.Contains("SqlPlainPositionRead.PrepareReviewTargets(conn, tx, nonce, reviewTargets, token, materialRootReview)",shared);
+        Assert.Contains("materialRootReview?.IsCurrent(conn, tx, contractId, expectedEpoch) == true",shared);
+        Assert.Contains("eligible.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)",shared);
+        Assert.Contains("allowOwnedMaterialRootIneligible: combinedMaterialRoots",shared);
+        Assert.Contains("projection.ProjectedRows : batch.Count",shared);
+        Assert.Contains("VerifyOwnedCostTabRow(reader, position, targets[0].Fields, allowOwnedMaterialRootIneligible)",Read("Db/SqlPlainPositionRead.cs"));
         var review=Read("Db/SqlPlainPositionRead.cs");
-        var reviewStart=review.IndexOf("internal static IReadOnlyList<long> ReviewSchema32NoteTargets(",StringComparison.Ordinal);
+        var reviewStart=review.IndexOf("internal static IReadOnlyList<(long ContractId, long PositionId)> PrepareReviewTargets(",StringComparison.Ordinal);
         var reviewEnd=review.IndexOf("internal static IReadOnlyList<T> Read<T>",reviewStart,StringComparison.Ordinal);
         var reviewBody=review[reviewStart..reviewEnd];
         Assert.Contains("tx.IsolationLevel != IsolationLevel.Snapshot",reviewBody);

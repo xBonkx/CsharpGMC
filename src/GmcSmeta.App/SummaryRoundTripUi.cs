@@ -45,9 +45,9 @@ internal static class SummaryRoundTripUi
     internal static void AddPriceExchange(ContextMenu menu, Action export, Action import, bool transport = false, bool plan = false)
     {
         var group = new MenuItem { Header = plan ? "План закупки материалов КП (обмен S-01)" : transport ? "Транспорт КП (обмен S-01)" : "Цены обычных материалов КП (обмен S-01)",
-            ToolTip = plan ? "За один импорт можно изменить плановую цену одной позиции без закупки и комплектующих." : transport ? "Закуп и сумма клиенту вместе. Ручная смена закупа очищает прежний расчёт транспорта." : "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
+            ToolTip = plan ? $"Можно изменить до {SqlSummaryPriceExchange.MaxChanges} плановых цен обычных позиций без факта и комплектующих. Пустая ячейка удаляет плановую цену; 0 сохраняет нулевую цену." : transport ? "Закуп и сумма клиенту вместе. Ручная смена закупа очищает прежний расчёт транспорта." : "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
         var download = new MenuItem { Header = plan ? "Выгрузить плановые цены для правки…" : transport ? "Выгрузить суммы транспорта для правки…" : "Выгрузить цены клиенту для правки…" };
-        var upload = new MenuItem { Header = plan ? "Загрузить изменение плановой цены…" : transport ? "Загрузить суммы транспорта…" : "Загрузить изменения цен…" };
+        var upload = new MenuItem { Header = plan ? "Загрузить изменения плановых цен…" : transport ? "Загрузить суммы транспорта…" : "Загрузить изменения цен…" };
         download.Click += (_, _) => export();
         upload.Click += (_, _) => import();
         group.Items.Add(download); group.Items.Add(upload); menu.Items.Insert(1,group);

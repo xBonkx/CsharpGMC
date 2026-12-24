@@ -200,6 +200,31 @@ internal static partial class SqlKpCopyUndoSql
         if (remove) Run(BuildSystemRemovalSql(flatRoots:true),true);
     }
 
+    // Existing section is not owned by an append. Prove and remove only the
+    // generated root; reuse exactly the incoming links used for section Undo.
+    internal static void ProveAppendedRoot(SqlConnection conn,SqlTransaction tx,long contract,
+        long section,long position,int order,bool absent,bool remove,CancellationToken token)
+    {
+        if (contract<=0 || section<=0 || position<=0 || order<0 || !IsSystemSchemaEligible(conn,tx,token) ||
+            remove && (absent || tx.IsolationLevel!=IsolationLevel.ReadCommitted))throw SqlSystemCopyCommand.Changed();
+        const string exact="""
+            p.id=@position AND p.system_id=@target AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.[order]=@order
+            AND sy.contract_id=@doc AND sy.parent_id IS NULL AND sy.stage_sys_src IS NULL
+            """;
+        var sql=MapsSql+IncomingSystemCopySql(Side.Position,allowChildren:false)+
+            (absent ? Reject("SELECT 1 FROM dbo.positions"+SystemCopyHint+" WHERE id=@position") :
+                Reject("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p"+SystemCopyHint+
+                    " JOIN dbo.systems sy"+SystemCopyHint+" ON sy.id=p.system_id WHERE "+exact+")"));
+        if(remove)sql+="DELETE p FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE "+exact+
+            ";\nIF @@ROWCOUNT<>1 THROW 51007,N'Не подтверждено удаление собственной позиции Excel',1;";
+        using var cmd=BindTargets(conn,tx,section,[],[position],sql);
+        cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
+        cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position;
+        cmd.Parameters.Add("@order",SqlDbType.Int).Value=order;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        cmd.ExecuteNonQuery();
+    }
+
     private static SqlCommand BindSystemCopy(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,
         IReadOnlyList<Position> positions, IReadOnlyList<Section> copiedSections, long contract, string sql)
     {

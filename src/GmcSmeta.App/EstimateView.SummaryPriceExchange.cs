@@ -138,7 +138,7 @@ public partial class EstimateView
                         {
                             var images=SqlServerCostSummary.PreparedMoneyRows(data,ids,prepared.Intent.Changes);
                             if (!source.IsPlan) return (Images:images,Before:0m,After:0m);
-                            if (images.Count!=ids.Length || ids.Any(id=>!images.TryGetValue(id,out var next) || next.Plan is null))
+                            if (images.Count!=ids.Length || ids.Any(id=>!images.TryGetValue(id,out var next) || next.Plan.HasValue != (prices[id].Length != 0)))
                                 throw new SqlWriteDependencyException("План и суммы строк не совпадают с исходным снимком.");
                             return (Images:images,Before:data.Rows.Where(r=>images.ContainsKey(r.Id)).Sum(r=>r.MCost),
                                 After:images.Values.Sum(r=>r.MCost));

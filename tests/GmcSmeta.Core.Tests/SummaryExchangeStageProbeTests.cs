@@ -47,19 +47,22 @@ public sealed class SummaryExchangeStageProbeTests
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
     }
 
-    [Fact]
-    public void PlanWorkbookBindsCreatedProcurementWithNoInvoiceBeforeWritingAndUndoing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlanWorkbookBindsCreatedProcurementWithNoInvoiceBeforeWritingAndUndoing(bool clear)
     {
+        decimal? before=clear ? 1.25m : null;
         var original=Standalone();
         var cells=original.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);
         cells[new(SqlWriteEntity.System,2,"name")]=SqlWriteValue.From("Зал");
         void P(string field,object? value)=>cells[new(SqlWriteEntity.Position,10,field)]=SqlWriteValue.From(value);
-        P("name","Лист"); P("unit","м"); P("qty",1d); P("purchase_price",null);
+        P("name","Лист"); P("unit","м"); P("qty",1d); P("purchase_price",clear ? (object)1.25d : null);
         P("parent_id",null); P("out_of_kp",false);
         original=original with {Graph=new(1,cells)};
         var cursor=new SqlWriteFeedCursor(original.Identity.ProtocolEpoch,7,5,19);
-        var row=new CostSummaryRow(10,2,"Лист","м",1m,"",0,0,0,0,false,false,false,false,
-            null,12.5m,null,null,false,null,false,false) {ProcurementIdentityKnown=true,NativeProcurementId=91};
+        var row=new CostSummaryRow(10,2,"Лист","м",1m,"",before??0m,0,0,0,false,false,false,false,
+            before,12.5m,null,null,false,before,false,false) {ProcurementIdentityKnown=true,NativeProcurementId=91};
         var data=new CostSummaryData([(2L,"Зал",false)],[row],[],[],0){Origin=new(1,"server","db","fixture",false)};
         SqlSummaryPriceExchange.Source? Capture(CostSummaryRow r)=>
             SqlSummaryPriceExchange.CapturePrices(original,data with {Rows=[r]},cursor,"server","db").Plan;
@@ -68,7 +71,10 @@ public sealed class SummaryExchangeStageProbeTests
         Assert.NotEqual(source.Owner,Capture(row with {NativeProcurementId=92})!.Owner);
         Assert.Null(Capture(row with {Fact=true,FactPrice=0m}));
         var session=Guid.NewGuid();
-        var cmd=SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,new Dictionary<long,string>{{10,"5"}},Guid.NewGuid(),session);
+        var cmd=SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,new Dictionary<long,string>{{10,clear ? "" : "5"}},Guid.NewGuid(),session);
+        Assert.Equal(clear ? (decimal?)null : 5m,
+            SqlServerCostSummary.PreparedMoneyRows(data,[10],cmd.Intent.Changes)[10].Plan);
+        Assert.True(cmd.ExpectedGraph.Cells[new(SqlWriteEntity.Position,10,"purchase_price")].MatchesNative(clear ? null : (object)5d));
         var intent=SqlWriteExecutor.Prepare(cmd.Intent,cmd).Intent;
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         var undo=cmd.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());

@@ -91,8 +91,9 @@ internal static class Program
         if (args is ["--runtime-cost-cells"]) return RuntimeCostCellChecks.Run();
         if (args is ["--s01-order-issue-document-check"]) return S01OrderIssueDocumentChecks.Run();
         if (args is ["--s01-runtime-admission-contract"]) return S01RuntimeAdmissionChecks.Run();
-        if (args is ["--s01-owned-pnr-quantity-check", var manifest, var outcome] && outcome is ("confirm" or "refuse"))
-            return OwnedPnrQuantityChecks.Run(manifest, outcome=="refuse");
+        if (args is [var mixed, var manifest, var outcome] && mixed is ("--s01-owned-pnr-quantity-check" or "--s01-owned-pnr-sale-check") &&
+            outcome is ("confirm" or "refuse"))
+            return OwnedPnrQuantityChecks.Run(manifest, outcome=="refuse",sale:mixed=="--s01-owned-pnr-sale-check");
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

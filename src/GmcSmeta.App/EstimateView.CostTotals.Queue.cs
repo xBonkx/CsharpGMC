@@ -50,7 +50,7 @@ public partial class EstimateView
         ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
         ReferenceEquals(read,_totalsPublishedRead) && read.Totals.SameTotals(_totalsShownData) &&
         (batch.Count == burst.Accepted.Count || burst.PnrPrefix is {} pnr && ReferenceEquals(read,pnr.Read) &&
-            burst.Accepted is [var first,{Field:"qty",Command.Adapter:SqlPurchasePriceKeyCommand}] && ReferenceEquals(first,pnr.Input) &&
+            burst.Accepted is [var first,{Field:"qty" or "price",Command.Adapter:SqlPurchasePriceKeyCommand}] && ReferenceEquals(first,pnr.Input) &&
             batch is [{Row.Key:"pnr",Column:"sell"}]) && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
 
     private bool OwnsPnrPublication(ScopedCellBurst burst, SqlServerCostTotals.OwnedTotals read) =>

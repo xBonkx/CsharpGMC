@@ -388,6 +388,10 @@ internal static class SqlPlainPositionRead
             return row.Id;
         }
 
+        internal bool IsCurrent(System.Data.Common.DbConnection conn, System.Data.Common.DbTransaction tx, long contract, Guid? epoch) =>
+            owner == contract && cursor.ProtocolEpoch == epoch && !cursor.IsPartial &&
+            ReferenceEquals(source, tx) && ReferenceEquals(tx.Connection, conn) && tx.IsolationLevel == IsolationLevel.Snapshot;
+
         internal IReadOnlyList<(long ContractId, long PositionId)> Remaining(System.Data.Common.DbConnection conn,
             System.Data.Common.DbTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets) =>
             !cursor.IsPartial && ReferenceEquals(source, tx) && ReferenceEquals(tx.Connection, conn) &&
@@ -395,12 +399,12 @@ internal static class SqlPlainPositionRead
                 ? targets.Where(t => t.ContractId != owner || !ids.Contains(t.PositionId)).ToArray() : targets;
     }
 
-    // Review-only query: never returns writable baseline objects or uses
-    // a synthetic protocol epoch. Schema32 introduces agreement ownership.
-    // Keep linked/mapped contracts outside the first narrow note candidate.
-    internal static IReadOnlyList<long> ReviewSchema32NoteTargets(SqlConnection conn, SqlTransaction tx, string nonce,
-        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
-        bool allowSignedPurchase = false, MaterialRootReview? materialRootReview = null)
+    // Validate the full selection and its provenance even when every row is
+    // excluded by same-Snapshot negative evidence. Both reads reuse this gate.
+    internal static IReadOnlyList<(long ContractId, long PositionId)> PrepareReviewTargets(
+        SqlConnection conn, SqlTransaction tx, string nonce,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token,
+        MaterialRootReview? materialRootReview)
     {
         if (targets.Count is < 1 or > GmcSmeta.Core.Domain.EstimateDragPlan.MaxPositions ||
             targets.Any(t => t.ContractId <= 0 || t.PositionId <= 0) ||
@@ -412,7 +416,17 @@ internal static class SqlPlainPositionRead
             throw new InvalidOperationException("Large eligibility review requires one Snapshot.");
         SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
         // Check the budget, all IDs and fixture provenance before omitting any keyed SELECT.
-        targets = materialRootReview?.Remaining(conn, tx, targets) ?? targets;
+        return materialRootReview?.Remaining(conn, tx, targets) ?? targets;
+    }
+
+    // Review-only query: never returns writable baseline objects or uses
+    // a synthetic protocol epoch. Schema32 introduces agreement ownership.
+    // Keep linked/mapped contracts outside the first narrow note candidate.
+    internal static IReadOnlyList<long> ReviewSchema32NoteTargets(SqlConnection conn, SqlTransaction tx, string nonce,
+        IReadOnlyList<(long ContractId, long PositionId)> targets, CancellationToken token = default,
+        bool allowSignedPurchase = false, MaterialRootReview? materialRootReview = null)
+    {
+        targets = PrepareReviewTargets(conn, tx, nonce, targets, token, materialRootReview);
         var eligible = new List<long>();
         foreach (var chunk in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
         {
@@ -1024,11 +1038,11 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
         bool includeEstimateFields = false, bool includeCostNote = false, IReadOnlySet<long>? manualAreaIds = null,
-        bool allowOwnedSummaryIneligible = false, bool literalDisplay = false)
+        bool allowOwnedSummaryIneligible = false, bool literalDisplay = false, bool allowOwnedMaterialRootIneligible = false)
     {
         token.ThrowIfCancellationRequested();
         if (literalDisplay && (!schema32Fixture || includeEstimateFields || includeCostNote || manualAreaIds is not null ||
-            allowOwnedSummaryIneligible || targets is not [{ Fields:SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice }]))
+            allowOwnedSummaryIneligible || allowOwnedMaterialRootIneligible || targets is not [{ Fields:SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice }]))
             throw new ArgumentException("Only a single owned estimate price or quantity carries its display row.");
         if (includeCostNote && !schema32Fixture)
             throw new ArgumentException("Cost note requires an owned schema32 projection.");
@@ -1042,15 +1056,20 @@ internal static class SqlPlainPositionRead
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.All) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
-        // Combine ReviewSchema32NoteTargets and the exact native projection
-        // only for Summary. Both masks contain WorkCost (requires in-KP).
-        // Draft adds fields gated by the same unsigned condition as review.
-        if (allowOwnedSummaryIneligible && (!schema32Fixture || includeEstimateFields || includeCostNote || includeManualArea ||
-            targets[0].Fields is not (SqlPositionFeedProjection.SummaryPrivateCostFields or SqlPositionFeedProjection.SummaryDraftFields) ||
+        // A combined read uses precisely the same native eligibility as the
+        // standalone review. Only Summary's masks and the Materials root
+        // cost-text projection force both the same unsigned/in-KP predicates.
+        bool allowIneligible = allowOwnedSummaryIneligible || allowOwnedMaterialRootIneligible;
+        if (allowIneligible && (!schema32Fixture || includeEstimateFields || includeManualArea || literalDisplay ||
+            (allowOwnedSummaryIneligible
+                ? includeCostNote || allowOwnedMaterialRootIneligible ||
+                    targets[0].Fields is not (SqlPositionFeedProjection.SummaryPrivateCostFields or SqlPositionFeedProjection.SummaryDraftFields)
+                : !includeCostNote || targets[0].Fields is not (SqlPositionFeedFields.PurchasePrice or
+                    SqlPositionFeedProjection.MaterialsDraftFields)) ||
             targets.Any(t => t.ContractId <= 0 || t.ContractId != targets[0].ContractId ||
                 t.PositionId <= 0 || t.Fields != targets[0].Fields) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count))
-            throw new ArgumentException("Expected one owned Summary numeric projection.", nameof(targets));
+            throw new ArgumentException("Expected one owned cost-tab numeric projection.", nameof(targets));
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Projection read requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
@@ -1067,7 +1086,7 @@ internal static class SqlPlainPositionRead
                     includeManualArea ? ",CASE WHEN (requested.mask & " +
                         ManualAreaProjectionMask.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")<>0 THEN p.area_manual END" : "") +
                 (includeCostNote ? (includeEstimateFields ? ",p.cost_note" : ",p.cost_note,p.cost_color") : "") +
-                (allowOwnedSummaryIneligible ? ",p.id" : ""))
+                (allowIneligible ? ",p.id" : ""))
             .Replace("{{lockPredicate}}", "AND ((requested.mask & 93)=0 OR c.locked=0) " +
                 "AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)" +
                 (includeEstimateFields || includeManualArea ? " AND c.locked=0" : "") +
@@ -1075,16 +1094,21 @@ internal static class SqlPlainPositionRead
                     schema32Fixture ? " AND ((requested.mask & 1)=0 OR ISNULL(p.out_of_kp,0)=0)" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
-            template, allowOwnedSummaryIneligible ? ProjectOwnedSummary : project, targets.Select(t => (int)t.Fields |
+            template, allowIneligible ? ProjectOwnedCostTab : project, targets.Select(t => (int)t.Fields |
                 (manualAreaIds?.Contains(t.PositionId) == true ? ManualAreaProjectionMask : 0)).ToArray(), token,
-            allowIneligible: allowOwnedSummaryIneligible);
+            allowIneligible: allowIneligible);
 
-        T ProjectOwnedSummary(SqlDataReader reader, long contract, long position)
+        T ProjectOwnedCostTab(SqlDataReader reader, long contract, long position)
         {
-            if (SqlInteger.ReadInt64(reader, 19) != position || reader.GetInt32(16) != (int)targets[0].Fields)
-                throw new InvalidDataException("Unexpected owned Summary numeric original.");
+            VerifyOwnedCostTabRow(reader, position, targets[0].Fields, allowOwnedMaterialRootIneligible);
             return project(reader, contract, position);
         }
+    }
+
+    internal static void VerifyOwnedCostTabRow(IDataRecord reader, long position, SqlPositionFeedFields fields, bool materials)
+    {
+        if (SqlInteger.ReadInt64(reader, materials ? 21 : 19) != position || reader.GetInt32(16) != (int)fields)
+            throw new InvalidDataException("Unexpected owned cost-tab numeric original.");
     }
 
     private static IReadOnlyList<T> ReadCore<T>(SqlConnection conn, SqlTransaction tx,

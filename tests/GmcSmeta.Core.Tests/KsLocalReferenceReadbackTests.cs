@@ -10,10 +10,12 @@ public sealed class KsLocalReferenceReadbackTests
     private static SqlActQuantityCommand.Row Line(long id,double n,string formula="")=>
         new(51,id,71,V(n),V(50),V(11),V(3),formula,HistoricalPrice:10.005,HistoricalWorkPrice:2.5);
     private static SqlActQuantityCommand.Original Graph(params SqlActQuantityCommand.Row[] rows)=>Graph(null,rows);
-    private static SqlActQuantityCommand.Original Graph(SqlWriteValue? storedWork,params SqlActQuantityCommand.Row[] rows)
+    private static SqlActQuantityCommand.Original Graph(SqlWriteValue? storedWork,params SqlActQuantityCommand.Row[] rows)=>
+        Graph(storedWork is null ? "sum" : "pos",storedWork,rows);
+    private static SqlActQuantityCommand.Original Graph(string mode,SqlWriteValue? storedWork,params SqlActQuantityCommand.Row[] rows)
     {
         var date=new DateTime(2026,1,1);
-        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",date,date,date,storedWork is null ? "sum" : "pos","main",null,"7",null,false);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",date,date,date,mode,"main",null,"7",null,false);
         var ctor=typeof(SqlActChargeOriginal).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         var header=(SqlActChargeOriginal)ctor.Invoke([scope,51L,SqlActChargeField.Pnr,V(0),true,Array.Empty<SqlWriteValue>(),null,null]);
         return new(header,rows,[],true,storedWork);
@@ -51,18 +53,54 @@ public sealed class KsLocalReferenceReadbackTests
     }
 
     [Fact]
-    public void AbsentSourceNeedsSqlButCompleteLocalChangesShareTheSameWitness()
+    public void AbsentNativeSourceAndCompleteLocalChangesShareTheSameWitness()
     {
         var a=Line(61,2); var b=Line(62,3); var other=Line(63,5);
         var absent=a with {Quantity=SqlWriteValue.From(null),HistoricalPrice=null,HistoricalWorkPrice=null};
         var g=Graph(absent,b);
-        Assert.False(Matches(Prepare(g,62,0,"@61+5"),g with {Rows=[absent,b with {Quantity=V(5),Formula="@61+5"}]}));
+        var command=Prepare(g,62,0,"@61+5");
+        var fresh=g with {Rows=[absent,b with {Quantity=V(5),Formula="@61+5"}]};
+        Assert.True(Matches(command,fresh));
+        Assert.False(Matches(command,fresh with {Rows=[absent with {Quantity=V(0)},fresh.Rows[1]]}));
+        Assert.False(Matches(command,fresh with {Rows=[absent with {PositionId=64},fresh.Rows[1]]}));
+        Assert.False(Matches(command,fresh with {Rows=[absent with {HistoricalPrice=11},fresh.Rows[1]]}));
+        Assert.False(Matches(command,fresh with {OtherLines=[new(7,52,61,V(1))]}));
+        var undo=command.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command)),Guid.NewGuid());
+        Assert.True(Matches(undo,g));
+        Assert.True(Matches(undo.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid()),fresh));
         g=Graph(a,b,other);
         Assert.True(Matches(Prepare(g,62,0,"@61+@63"),g with {Rows=[a,b with {Quantity=V(7),Formula="@61+@63"},other]}));
         b=b with {Quantity=V(4),Formula="@61*2"};
         g=g with {Rows=[a,b,other]};
         Assert.True(Matches(Prepare(g,62,0,"@63*2"),g with {Rows=[a,b with {Quantity=V(10),Formula="@63*2"},other]}));
         Assert.True(Matches(Prepare(g,63,0,"@62+1"),g with {Rows=[a,b,other with {Formula="@62+1"}]}));
+    }
+
+    [Theory]
+    [InlineData("sum")]
+    [InlineData("percent")]
+    [InlineData("systems")]
+    [InlineData("pos")]
+    public void ClearingNativeSourceKeepsDependentFormulaReadbackAndOwnInverse(string mode)
+    {
+        var positional=mode=="pos";
+        var a=Line(61,2); var b=Line(62,7,"@61+5");
+        var before=Graph(mode,positional ? V(22.5) : null,a,b);
+        var command=Prepare(before,61,0m,"");
+        var absent=a with {Quantity=SqlWriteValue.From(null),HistoricalPrice=null,HistoricalWorkPrice=null};
+        var dependent=b with {Quantity=V(5)};
+        var fresh=before with {Rows=[absent,dependent],PositionalSmr=positional ? V(12.5) : null};
+        Assert.True(Matches(command,fresh));
+        Assert.False(Matches(command,fresh with {Rows=[a,dependent]}));
+        Assert.False(Matches(command,fresh with {Rows=[absent with {SystemId=72},dependent]}));
+        Assert.False(Matches(command,fresh with {Rows=[absent,dependent with {Quantity=V(Math.BitIncrement(5d))}]}));
+        Assert.False(Matches(command,fresh with {Rows=[absent,dependent with {Formula="@61+5.0"}]}));
+        if(positional)
+            Assert.False(Matches(command,fresh with {PositionalSmr=V(Math.BitIncrement(12.5))}));
+        var undo=command.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(command)),Guid.NewGuid());
+        Assert.True(Matches(undo,before));
+        Assert.False(Matches(undo,fresh));
+        Assert.True(Matches(undo.CreateInverse(Owner,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid()),fresh));
     }
 
     [Theory]

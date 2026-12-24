@@ -664,7 +664,7 @@ public static partial class SqlServerExcelExistingUpdate
     // Caller runs InsertAdditionStagingSql before DML and retains both temp tables for those steps.
     internal static void InsertAdditionsInTransaction(SqlConnection conn, SqlTransaction tx,
         long contractId, string fileSha256, IReadOnlyList<ExcelExistingDifference> adds,
-        ExcelExistingAreaProjection? additionProjection, CancellationToken cancellationToken)
+        ExcelExistingAreaProjection? additionProjection, CancellationToken cancellationToken,bool exactExistingCatalog=false)
     {
         if (adds.Count == 0) return;
         // One unique existing section per incoming system; never create or rename systems.
@@ -739,6 +739,7 @@ public static partial class SqlServerExcelExistingUpdate
             if (SqlInteger.RequireInt64(duplicates.ExecuteScalar()) != 0)
                 throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");
         }
+        if (!exactExistingCatalog)
         using (var catalog = new SqlCommand(
             @"WITH src AS (SELECT [key],MIN(name) name,MIN(unit) unit
               FROM #excel_new GROUP BY [key])

@@ -10,12 +10,13 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     // Composition retains the actual first postimage. Project the seven header fields once and
     // the addressed row once: do not infer a mixed change from equal display decimals.
     private AcceptedMoneyImage? Prefix { get; init; }
-    internal AcceptedMoneyImage? WithRootQuantity(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token)
+    internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token)
     {
         if (Changes is not [{ Target:{Entity:SqlWriteEntity.Contract,Field:"pnr_amount"} }] || !HasArticles ||
             Positions.Count!=0 || Document.SmrMode!="sum" || !ReferenceEquals(Basis.Rows,Document.Rows) ||
             input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
-            number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty"}] ||
+            number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
+            change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) ||
             result.Totals.Pnr!=Document.Totals.Pnr || result.Totals.Transport!=Document.Totals.Transport ||
             Create(Document,result,[input.Intent.Changes],token) is not {} rows || rows.Positions.Count!=1 ||
             !rows.Positions.ContainsKey(scalar.PositionId)) return null;

@@ -117,6 +117,40 @@ public sealed class SqlExcelNewSectionTests
     }
 
     [Fact]
+    public void OneExactNewOrdinaryRootInExistingSectionOwnsNoExistingRowsOrSection()
+    {
+        var (block,old)=MixedBlock();
+        block.Sections.RemoveAt(1);
+        var added=new ExcelImportPosition {Name="Автомат",Unit="шт.",Number="2",Quantity=1,Price=200,SourceRow=5};
+        block.Sections[0].Positions.Add(added);
+        var selection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old));
+        Assert.Equal(14L,selection.ExistingSection);
+        Assert.Equal(old,Assert.Single(selection.Kept).Existing);
+        var chosen=Assert.Single(Assert.Single(selection.Added.Sections).Positions);
+        Assert.Equal((added.Name,added.SourceRow),(chosen.Name,chosen.SourceRow));
+        Assert.Equal(SqlServerExcelAppend.ValidateInput("файл.xlsx",[block],default).Single(),
+            SqlServerExcelAppend.ValidateInput("файл.xlsx",[selection.Added],default).Single());
+        // The reused proof has separate owner and row namespaces, including coincident IDs.
+        var intent=Intent();var nonce=Guid.NewGuid().ToString("N");
+        var proof=new SqlExcelAppendCommand.SectionProof([14,14],9,41,new string('A',64),new string('B',64));
+        var stored=SqlExcelAppendCommand.PackSection(intent,nonce,proof,[1]);
+        var read=SqlExcelAppendCommand.UnpackSection(stored,new(intent),nonce,2,[1]);
+        Assert.Equal(proof.Ids,read.Ids);Assert.Equal((9,41L),(read.Order,read.Audit));
+
+        Assert.Null(SelectMixed(block,old with {Quantity=99m}));
+        Assert.Null(SelectMixed(block,old with {HasSignedAct=true}));
+        Assert.Null(SelectMixed(block,old,old with {Id=121,Name=added.Name,Number="8"}));
+        added.Children.Add(new(){Name="Деталь",Unit="шт.",Quantity=1,SourceRow=6});
+        Assert.Null(SelectMixed(block,old));
+        added.Children.Clear();
+        block.Sections[0].Positions.Add(new(){Name="Ещё",Unit="шт.",Quantity=1,SourceRow=6});
+        Assert.Null(SelectMixed(block,old)); // multiple roots need their own complete map
+        block.Sections[0].Positions.RemoveAt(2);
+        block.Sections.Add(Sample().Sections[0]);
+        Assert.Null(SelectMixed(block,old)); // mixed packet is not split into receipts
+    }
+
+    [Fact]
     public void ManualQuantityPriceNoteIdentityAndCompositionMustAllBeUnchanged()
     {
         var (b,old)=MixedBlock();

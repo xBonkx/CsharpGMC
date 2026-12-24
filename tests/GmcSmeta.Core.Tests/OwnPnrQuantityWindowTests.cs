@@ -23,11 +23,11 @@ public sealed class OwnPnrQuantityWindowTests
     private readonly Guid session=Guid.NewGuid(),epoch=Guid.NewGuid();
     private SqlWriteFeedCursor Basis => new(epoch,10,1,7);
 
-    private SqlWriteReceipt Receipt(bool header,Guid? owner=null,long? id=null,string? formula=null,double after=3)
+    private SqlWriteReceipt Receipt(bool header,Guid? owner=null,long? id=null,string? formula=null,double after=3,SqlPositionNumericField field=SqlPositionNumericField.Quantity)
     {
         SqlWriteTarget Target(string name)=>new(header?SqlWriteEntity.Contract:SqlWriteEntity.Position,id??(header?5:42),name);
-        var changes=new List<SqlWriteChange>{new(Target(header?"pnr_amount":"qty"),SqlWriteValue.From(1d),SqlWriteValue.From(after))};
-        if(!header) changes.Add(new(Target("formula_qty"),SqlWriteValue.From(null),SqlWriteValue.From(formula)));
+        var changes=new List<SqlWriteChange>{new(Target(header?"pnr_amount":SqlPositionNumericPolicy.Column(field)),SqlWriteValue.From(1d),SqlWriteValue.From(after))};
+        if(!header) changes.Add(new(Target(SqlPositionNumericPolicy.FormulaTarget(field)),SqlWriteValue.From(null),SqlWriteValue.From(formula)));
         var intent=new SqlWriteIntent(Guid.NewGuid(),owner??session,header?SqlTotalsArticleCommand.FixtureKind:SqlPurchasePriceKeyCommand.FixtureKind,changes,protocolEpoch:epoch);
         return new(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
     }
@@ -59,31 +59,36 @@ public sealed class OwnPnrQuantityWindowTests
         Assert.Contains("DirectPnrInverseOperation: directPnrInverseOperation",app);
     }
 
-    [Fact]
-    public void OnlyTheTwoOrderedOwnLiteralReceiptsCanEstablishTheMixedCut()
+    [Theory]
+    [InlineData(SqlPositionNumericField.Quantity)]
+    [InlineData(SqlPositionNumericField.SalePrice)]
+    public void OnlyTheTwoOrderedOwnLiteralReceiptsCanEstablishTheMixedCut(SqlPositionNumericField field)
     {
-        var a=Receipt(true); var b=Receipt(false);
+        var a=Receipt(true); var b=Receipt(false,field:field);
         var first=Event(a,11); var last=Event(b,12);
         var cursor=new SqlWriteFeedCursor(epoch,12,1,7);
         var page=new SqlWriteFeedPage(cursor,[first,last]);
-        bool Exact(SqlWriteFeedPage p)=>p.ProvesPnrQuantityWrites(Basis,session,5,42,a,b);
+        bool Exact(SqlWriteFeedPage p)=>p.ProvesPnrRootWrites(Basis,session,5,42,a,b,field);
         Assert.True(Exact(page));
+        var other=field==SqlPositionNumericField.Quantity ? SqlPositionNumericField.SalePrice : SqlPositionNumericField.Quantity;
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,b,other));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,b,SqlPositionNumericField.WorkPrice));
         Assert.False(page.ProvesCellWrites(Basis,[a,b])); // general gate is still cells only
-        Assert.False(page.ProvesPnrQuantityWrites(Basis,session,6,42,a,b));
-        Assert.False(page.ProvesPnrQuantityWrites(Basis,session,5,43,a,b));
-        Assert.False(page.ProvesPnrQuantityWrites(Basis,Guid.NewGuid(),5,42,a,b));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,6,42,a,b,field));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,43,a,b,field));
+        Assert.False(page.ProvesPnrRootWrites(Basis,Guid.NewGuid(),5,42,a,b,field));
         Assert.False(Exact(new(cursor,[first,last],silentJournalEntries:true))); // a third fence or no-op
         Assert.False(Exact(new(cursor,[first,last],more:true)));
         Assert.False(Exact(new(cursor,[first,last],reason:"HistoryLost")));
         Assert.False(Exact(new(cursor,[last,first])));
         Assert.False(Exact(new(cursor,[first,Event(b,11)]))); // a tied commit version proves no strict FIFO order
-        Assert.False(Exact(new(cursor,[first,last,Event(Receipt(false,id:43),12)])));
+        Assert.False(Exact(new(cursor,[first,last,Event(Receipt(false,id:43,field:field),12)])));
         Assert.False(Exact(new(cursor,[first])));
         Assert.False(Exact(new(cursor,[first,new(last.OperationId,session,epoch,last.RequestFingerprint,12,first.Targets.ToArray())])));
         Assert.False(Exact(new(cursor,[first,new(last.OperationId,session,epoch,first.RequestFingerprint,12,last.Targets.ToArray())])));
         Assert.False(Exact(new(cursor,[first,new(last.OperationId,session,Guid.NewGuid(),last.RequestFingerprint,12,last.Targets.ToArray())])));
-        foreach(var invalid in new[]{Receipt(false,owner:Guid.NewGuid()),Receipt(false,formula:"=2+1"),Receipt(false,id:43),Receipt(false,after:1)})
-            Assert.False(new SqlWriteFeedPage(cursor,[first,Event(invalid,12)]).ProvesPnrQuantityWrites(Basis,session,5,42,a,invalid));
-        Assert.False(page.ProvesPnrQuantityWrites(Basis,session,5,42,a,Receipt(false)));
+        foreach(var invalid in new[]{Receipt(false,owner:Guid.NewGuid(),field:field),Receipt(false,formula:"=2+1",field:field),Receipt(false,id:43,field:field),Receipt(false,after:1,field:field)})
+            Assert.False(new SqlWriteFeedPage(cursor,[first,Event(invalid,12)]).ProvesPnrRootWrites(Basis,session,5,42,a,invalid,field));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,Receipt(false,field:field),field));
     }
 }

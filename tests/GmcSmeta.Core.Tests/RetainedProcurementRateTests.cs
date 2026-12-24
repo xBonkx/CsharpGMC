@@ -59,6 +59,52 @@ public sealed class RetainedProcurementRateTests
         Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.Unconfirmed)));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void EmptyDonorSupplierKeepsTheReviewedRecipientSupplierAndItsOwnExactPriceUndo(bool sourcePlan,bool replace)
+    {
+        var s=Row(true,sourcePlan);
+        var t=Row(false,true,17) with { PurchasePrice=replace ? 8.125d : null };
+        var before=Snapshot(s,t);
+        // Legacy does not erase the existing supplier when the source has none.
+        var preview=new TransferData(before.Data.Source,before.Data.Target with {
+            Rows=[before.Data.Target.Rows.Single() with { Supplier="Завод" }] },[]);
+        var pair=Assert.Single(RateTransfer.MakePreview(preview,[RateFields.PurchasePrice],overwrite:replace));
+        Assert.Null(pair.SupplierChange);
+        Assert.Equal((RateFields.PurchasePrice,17.25m),Assert.Single(pair.Changes));
+
+        var cmd=before.PreparePurchaseRates([new(11,21,pair.Changes)],replace,Guid.NewGuid(),_session);
+        Assert.Equal("purchase_price",Assert.Single(cmd.Intent.Changes).Target.Field);
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Supplier,17,SqlWriteScopeRole.Identity),
+            SqlWriteLockMode.Shared),cmd.PrepareScope(cmd.Intent).Requests);
+        cmd.RequireCurrent(before);
+        var target=t with { PurchasePrice=17.25d };
+        var after=Snapshot(s,target);
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after));
+        Assert.True(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,target}}));
+        var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        Assert.Equal(SqlWriteValue.From(t.PurchasePrice),Assert.Single(undo.Intent.Changes).Desired);
+        undo.RequireCurrent(after);
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before));
+        undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone)).RequireCurrent(before);
+
+        // A nonempty different donor still needs a new, atomic supplier writer.
+        var changedDonor=Row(true,true,18);
+        Assert.False(Snapshot(changedDonor,t).HasOwnedPurchaseRatePair(11,21));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(Snapshot(changedDonor,t)));
+        foreach(var changedTarget in new[]{target with { Supplier=18 },
+            target with { RetainedPlan=new("Кран","Другой") },target with { UpdatedAt=Stamp.AddTicks(1) },
+            target with { PlannedPurchaseEligible=false },target with { ProcurementId=null }})
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(before,Snapshot(s,changedTarget)));
+            Assert.False(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,changedTarget}}));
+            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Snapshot(s,changedTarget)));
+        }
+    }
+
     [Fact]
     public void RetainedBatchChecksEveryPlanAndCannotPublishOrUndoHalfOfIt()
     {

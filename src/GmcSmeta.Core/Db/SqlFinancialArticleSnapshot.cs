@@ -59,14 +59,16 @@ public sealed class SqlFinancialArticleSnapshot
         return new(original,view,read.Cursor,amounts,read.Totals,basis,nonce,opening);
     }
 
-    internal SqlFinancialArticleRefresh? ReadPnrQuantityWindow(SqlConnection conn, SqlTransaction tx,
-        string nonce, SqlWriteFeedPage page, long position, CancellationToken token)
+    internal SqlFinancialArticleRefresh? ReadPnrRootWindow(SqlConnection conn, SqlTransaction tx,
+        string nonce, SqlWriteFeedPage page, long position, SqlPositionNumericField field,CancellationToken token)
     {
-        if (fixtureNonce != nonce || clientBasis is null || page.RequiresResync || page.MoreInWindow ||
+        if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+            fixtureNonce != nonce || clientBasis is null || page.RequiresResync || page.MoreInWindow ||
             View.FinancialRows?.Contains(position) != true || View.FinancialProcurementsByRow is not { } purchased ||
             purchased.ContainsKey(position) || !page.HasValidContinuationFrom(Cursor)) return null;
+        var rootField=SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(field));
         var ticket = new SqlNoteFeedReadTicket(View,Cursor,FrozenSet<(long,SqlPositionFeedFields)>.Empty);
-        return ReadNextCore(conn,tx,ticket,token,SqlWriteNotificationFeed.MaxCompleteOperations,true,page,position);
+        return ReadNextCore(conn,tx,ticket,token,SqlWriteNotificationFeed.MaxCompleteOperations,true,page,(position,rootField));
     }
 
     private SqlFinancialArticleSnapshot(SqlTotalsArticleOriginal original, SqlNoteFeedView view,
@@ -203,7 +205,7 @@ public sealed class SqlFinancialArticleSnapshot
     }
 
     private SqlFinancialArticleRefresh ReadNextCore(SqlConnection conn, SqlTransaction tx, SqlNoteFeedReadTicket ticket,
-        CancellationToken token, int pageSize, bool schema32Fixture, SqlWriteFeedPage? capturedPage = null, long? onlyQuantity = null)
+        CancellationToken token, int pageSize, bool schema32Fixture, SqlWriteFeedPage? capturedPage = null, (long Id,SqlPositionFeedFields Field)? pnrRoot = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (!ReferenceEquals(ticket.View, View) || !ReferenceEquals(ticket.Cursor, Cursor) ||
@@ -223,8 +225,8 @@ public sealed class SqlFinancialArticleSnapshot
         if (!TryPlanWindow(Cursor, page, View.FinancialRows, out var rows, token,
             View.FinancialProcurements, View.FinancialClientAmounts, View.ContractId))
             return Resync(page.Reason ?? "FinancialDependenciesChanged");
-        if (onlyQuantity is long quantityId && (rows.Count != 1 || rows.GetValueOrDefault(quantityId) != SqlPositionFeedFields.Quantity))
-            return Resync("MixedQuantityScopeChanged");
+        if (pnrRoot is {} root && (rows.Count!=1 || rows.GetValueOrDefault(root.Id)!=root.Field))
+            return Resync("MixedRootScopeChanged");
         if (rows.Keys.Any(id => ticket.Pending.Contains((id, SqlPositionFeedFields.PurchasePrice)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.WorkCost)) ||
             ticket.Pending.Contains((id, SqlPositionFeedFields.WorkSell)) ||
@@ -237,7 +239,7 @@ public sealed class SqlFinancialArticleSnapshot
         var readback = SqlNoteFeedReadback.ReadFromPage(conn, tx, ticket, page, token, schema32Fixture);
         if (readback.State != SqlNoteFeedRefreshState.Ready)
             return new(readback, null);
-        if (onlyQuantity.HasValue && readback.ArticleFields != SqlTotalsArticleFeed.GroupFor("pnr_amount"))
+        if (pnrRoot.HasValue && readback.ArticleFields != SqlTotalsArticleFeed.GroupFor("pnr_amount"))
             return Resync("MixedArticleScopeChanged");
         if (readback.ArticleFields == 0 && rows.Count == 0)
             return new(readback, new(Original, View, page.Cursor, Amounts, Totals, clientBasis, fixtureNonce));
@@ -310,7 +312,7 @@ public sealed class SqlFinancialArticleSnapshot
             }
             else
             {
-                if (onlyQuantity.HasValue) return Resync("MixedClientPrecisionChanged");
+                if (pnrRoot.HasValue) return Resync("MixedClientPrecisionChanged");
                 // Out-of-proof values retain canonical ordered SQL calculation.
                 // Rebuild evidence during that same scan; no extra query.
                 clientCalculation = SqlClientCalculation.FullNumericRead;
@@ -334,7 +336,7 @@ public sealed class SqlFinancialArticleSnapshot
             }
         }
         var delta = CostSummaryAmounts.TryUpdateSnapshot(Amounts, summary, token);
-        if (onlyQuantity.HasValue && delta is null) return Resync("MixedAmountPrecisionChanged");
+        if (pnrRoot.HasValue && delta is null) return Resync("MixedAmountPrecisionChanged");
         var amounts = delta ?? CostSummaryAmounts.PrepareSnapshot(summary, token);
         // The row membership patch and the financial projection independently
         // witness the same count in their existing passes. Never publish a

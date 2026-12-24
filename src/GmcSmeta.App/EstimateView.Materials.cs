@@ -1131,8 +1131,7 @@ public partial class EstimateView
         var cells = ReadScopedCellsForIds(conn, tx, nonce, contract,
             data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary)
                 .Select(p => rootReview.Observe(p, roots.ContainsKey(p.Id))),
-            data.Locked ? SqlPositionFeedFields.PurchasePrice :
-                SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.PurchasePrice,
+            data.Locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedProjection.MaterialsDraftFields,
             token, includeCostNote: true, expectedEpoch: cursor.ProtocolEpoch,
             costTextIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id).Concat(materialParentIds),

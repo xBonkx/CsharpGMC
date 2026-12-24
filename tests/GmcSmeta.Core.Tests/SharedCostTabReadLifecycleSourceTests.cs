@@ -137,9 +137,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
     public void MixedTerminalUsesAlreadyCapturedWindowAndOnlyPublishesAfterBothNativeReadbacks()
     {
         var source=Read("EstimateView.ScopedDiscount.cs");
-        var proof=source.IndexOf("checkpoint.Window?.ProvesPnrQuantityWrites(",StringComparison.Ordinal);
+        var proof=source.IndexOf("checkpoint.Window?.ProvesPnrRootWrites(",StringComparison.Ordinal);
         var native=source.IndexOf("ReadCellOriginals(conn,tx,nonce",proof,StringComparison.Ordinal);
-        var financial=source.IndexOf("SqlServerCostTotals.TryReadPnrQuantity(",native,StringComparison.Ordinal);
+        var financial=source.IndexOf("SqlServerCostTotals.TryReadPnrRoot(",native,StringComparison.Ordinal);
         var parent=source.IndexOf("row.WithTotals(",financial,StringComparison.Ordinal);
         var ready=source.IndexOf("mixedFinancial=mixedRead with { Parent=mixedParent }",parent,StringComparison.Ordinal);
         Assert.True(proof>=0 && native>proof && financial>native && parent>financial && ready>parent);

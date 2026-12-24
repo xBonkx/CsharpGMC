@@ -489,8 +489,8 @@ public static class SqlServerCostTotals
 
     // The calling mixed FIFO verifier has proved its two exact receipts (including their
     // before/after images) in THIS checkpoint's window. Never reuse this as write admission.
-    internal static OwnedTotals? TryReadPnrQuantity(SqlConnection conn, SqlTransaction tx, string nonce,
-        OwnedTotals before, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, long position, CancellationToken token)
+    internal static OwnedTotals? TryReadPnrRoot(SqlConnection conn, SqlTransaction tx, string nonce,
+        OwnedTotals before, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, long position,SqlPositionNumericField field,CancellationToken token)
     {
         if (before.MixedFinancial is not { } source || before.Opening?.Nonce != nonce || !source.OwnsOpening(before.Opening) ||
             !ReferenceEquals(before.Original,source.Original) || !ReferenceEquals(before.Cursor,source.Cursor) ||
@@ -498,7 +498,7 @@ public static class SqlServerCostTotals
             before.HistoryLost || checkpoint.HistoryLost || !checkpoint.EnabledKinds.SetEquals(before.EnabledKinds) ||
             checkpoint.Window is not { } page || !ReferenceEquals(page.Cursor,checkpoint.Cursor) ||
             !CostSummaryOrigin.Matches(source.Summary,conn,checked((int)source.View.ContractId))) return null;
-        var refresh = source.ReadPnrQuantityWindow(conn,tx,nonce,page,position,token);
+        var refresh = source.ReadPnrRootWindow(conn,tx,nonce,page,position,field,token);
         if (refresh?.Next is not { } next || refresh.ClientCalculation != SqlClientCalculation.ExactDelta ||
             refresh.Readback.ArticleOriginal is not { } fresh || !ReferenceEquals(next.Cursor,checkpoint.Cursor)) return null;
         return new(next.Totals,fresh,checkpoint.Cursor,checkpoint.EnabledKinds,false) { Document = next.Summary.DocumentTotals };

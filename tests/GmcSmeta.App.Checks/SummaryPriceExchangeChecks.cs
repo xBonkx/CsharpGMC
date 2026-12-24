@@ -205,6 +205,23 @@ internal static class SummaryPriceExchangeChecks
         var zero=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,SummaryPriceExchangeWorkbook.Changes(purchase,plan),Guid.NewGuid(),session);
         Require(zero.Intent.Changes.Any(c=>c.Target.Id==11 && c.Target.Field=="purchase_price" && c.Expected.Value is null &&
             c.Desired.MatchesNative(0d)),"NULL -> zero lost");
+        // Clearing an entered plan is distinct from entering zero: mixed
+        // removal and numeric assignment use the same complete package/Undo.
+        planSheet.Cell("F3").Clear();
+        var mixed=RoundTripPlan();
+        Require(mixed.Count==2 && mixed[10]=="" && mixed[11]=="0","Blank plan must mean native NULL; numeric zero must stay zero.");
+        var previewClear=SummaryPriceExchangeWorkbook.Preview(plan,mixed);
+        Require(previewClear.Changes.Any(c=>c.Edit.PositionId==10 && c.Edit.New is null),"Plan deletion omitted from confirmation.");
+        var cmdClear=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,mixed,Guid.NewGuid(),session);
+        var imagesClear=SqlServerCostSummary.PreparedMoneyRows(planData,[10,11],cmdClear.Intent.Changes);
+        Require(imagesClear[10].Plan is null && imagesClear[10].MCost==0m &&
+            imagesClear[11].Plan==0m && imagesClear[11].MCost==0m &&
+            cmdClear.Intent.Changes.Any(c=>c.Target.Id==10 && c.Target.Field=="purchase_price" &&
+                c.Expected.MatchesNative(1.25d) && c.Desired.Value is null),"Cleared price or its monetary preview is incorrect.");
+        var ackClear=new SqlWriteReceipt(cmdClear.Intent,cmdClear.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var undoClear=cmdClear.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,ackClear),Guid.NewGuid());
+        Require(undoClear.RequiresSummaryClearFactProof && SqlLinkedFinancialGraph.Same(planOriginal.Graph,undoClear.ExpectedGraph),
+            "Mixed plan clear/set produced unguarded or partial Undo.");
         planSheet.Cell("F4").FormulaA1="2-2";
         InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,plan));
         }

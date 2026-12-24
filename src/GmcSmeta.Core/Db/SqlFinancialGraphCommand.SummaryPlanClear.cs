@@ -226,7 +226,8 @@ internal sealed partial class SqlFinancialGraphCommand
             if (row.Id<=previous || row.ProcurementId is long pr && (pr<=0 || !procurements.Add(pr))) throw Invalid();
             previous=row.Id;
             if (!changes.TryGetValue(row.Id,out var input)) continue;
-            if (!decimal.TryParse(input,System.Globalization.NumberStyles.AllowDecimalPoint,
+            if (input == string.Empty ? row.Price is null :
+                !decimal.TryParse(input,System.Globalization.NumberStyles.AllowDecimalPoint,
                     System.Globalization.CultureInfo.InvariantCulture,out var amount) || amount>NumberText.MaxNumber ||
                 decimal.Round(amount,6)!=amount || (decimal)(double)amount!=amount || SqlSummaryPriceExchange.PriceText(amount)!=input ||
                 row.Price==amount) throw Invalid();

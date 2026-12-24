@@ -425,11 +425,15 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         if(linkedExpressions is not null)
         {
             // CreateGraphCore checked both graphs for cycles (also for the own inverse).
-            // Every row/ordinal formula above matches its prepared receipt, so no graph
-            // evaluation is needed here. Unlike the planner, readback only reuses a
-            // reference whose source line remains physically present in both images.
+            // ReadRows' complete root LEFT JOIN proves an absent act line natively:
+            // NULL quantity, empty formula and no historical rates. The shared planner
+            // treats that existing root's missing quantity as zero, not as a foreign ID.
+            // Every root and receipt target was matched above; no formula recalculation.
+            static bool NativeSource(Row row) => row.Quantity.Value is double ||
+                row.Quantity.Value is null && row.Formula.Length==0 &&
+                !row.HistoricalPrice.HasValue && !row.HistoricalWorkPrice.HasValue;
             var sources=original.Rows.Zip(freshGraph!.Rows).Where(p=>
-                p.First.Quantity.Value is double && p.Second.Quantity.Value is double)
+                NativeSource(p.First) && NativeSource(p.Second))
                 .Select(p=>p.First.PositionId).ToHashSet();
             try
             {

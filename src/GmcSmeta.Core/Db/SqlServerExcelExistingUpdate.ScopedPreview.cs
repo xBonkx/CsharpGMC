@@ -136,6 +136,7 @@ public static partial class SqlServerExcelExistingUpdate
             var published = plan.Differences.Select(row => section is not null && row is { Source:not null, Existing:null } ?
                 new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
                     Explanation=row.Source.ParentOrdinal is not null ? $"Комплектующая будет добавлена к позиции «{row.Source.ParentName}»." :
+                        section.AddsExistingRoot ? "Будет добавлена в существующий раздел. Остальные позиции не изменятся." :
                         "Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
                 section is not null && row is { Source:{} keptSource,Existing:{} keptRow,Kind:ExcelExistingChangeKind.Unchanged } ?
                 new ExcelExistingDifference { Kind=row.Kind,Source=keptSource,Existing=keptRow,

@@ -128,6 +128,13 @@ public static class SqlServerExcelAppend
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
                 conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken));
         SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken, newCatalogSeek);
+        RecordAudit(conn,tx,contractId,objectId,keys,cancellationToken,retainedAuditId,captureAudit);
+        return objectId;
+    }
+
+    internal static void RecordAudit(SqlConnection conn,SqlTransaction tx,long contractId,long objectId,
+        IReadOnlyList<string> keys,CancellationToken cancellationToken,long? retainedAuditId,bool captureAudit)
+    {
         if (captureAudit)
         {
             if (keys.Count != 1 || retainedAuditId.HasValue) throw new InvalidOperationException("Expected one new audit witness.");
@@ -149,7 +156,6 @@ public static class SqlServerExcelAppend
                 throw new DBConcurrencyException("Не записано подтверждение добавления Excel.");
         }
         cancellationToken.ThrowIfCancellationRequested();
-        return objectId;
     }
 
     private const int AuditBatchLimit = 128; // SqlDmlCount.ExecuteBatch provider bound

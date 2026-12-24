@@ -198,7 +198,7 @@ public partial class EstimateView
                 return;
             var section=approved.Comparison.NewSection;
             var evidence=approved.Comparison.ApplyEvidence;
-            SetStatus(section is not null ? "Проверка новых разделов Excel…" : "Проверка выбранных объёмов Excel…", false);
+            SetStatus(section is not null ? "Проверка добавлений Excel…" : "Проверка выбранных объёмов Excel…", false);
             // Keep the checked workbook pinned until FIFO dispatch and exact
             // receipt handling return; a changed file can never be reused.
             using var input = await Task.Run(() => section is not null ?
@@ -213,7 +213,7 @@ public partial class EstimateView
                 _publishedEstimateRevision == _serverRevision &&
                 _scopedFeedKinds?.Contains(input.Command.Adapter.Kind) == true;
             handedToWriter = true;
-            await SubmitScopedEstimateAsync(input.Command, section is not null ? "Разделы Excel" : "Объёмы из Excel",
+            await SubmitScopedEstimateAsync(input.Command, section is not null ? "Добавления Excel" : "Объёмы из Excel",
                 section is not null ? "excel_spec_section" : "excel_spec_quantity",
                 System.IO.Path.GetFileName(path),
                 recoveryPositions: evidence?.Edits.Where(edit => approved.SelectedOrdinals.Contains(edit.SourceOrdinal))
@@ -247,7 +247,7 @@ public partial class EstimateView
         // A subsequent Redo might still carry protected old generated IDs. Do not clear or
         // rewrite those receipts merely to let the import generate a different physical graph.
         if (section is not null && (section.RemovesSection==undo || undo && _scopedRedo.Count!=0))
-            throw new SqlWriteDependencyException("Нельзя отменить добавление разделов Excel, пока в истории повтора есть более поздние изменения: они могут ссылаться на исходные SQL ID.");
+            throw new SqlWriteDependencyException("Нельзя отменить добавление Excel, пока в истории повтора есть более поздние изменения: они могут ссылаться на исходные SQL ID.");
         if (_estimate is not { } snapshot || _scopedCursor is not { IsPartial: false } cursor ||
             Window.GetWindow(this) is not MainWindow owner || !CanCompareScopedSpecification(snapshot))
             throw new SqlWriteDependencyException("Вернитесь в исходное КП и дождитесь сверки, чтобы отменить или повторить импорт Excel.");
@@ -281,7 +281,7 @@ public partial class EstimateView
         });
         if (!OwnerCurrent() || !CanCompareScopedSpecification(snapshot))
             throw new SqlWriteDependencyException("КП или история Excel изменились. Команда не отправлена.");
-        await SubmitScopedEstimateAsync(prepared, section is not null ? (undo ? "Отмена разделов Excel" : "Повтор разделов Excel")
+        await SubmitScopedEstimateAsync(prepared, section is not null ? (undo ? "Отмена добавлений Excel" : "Повтор добавлений Excel")
             : undo ? "Отмена объёмов Excel" : "Повтор объёмов Excel",
             section is not null ? "excel_spec_section" : "excel_spec_quantity", "Подтверждённая операция Excel", undo ? -1 : 1,
             recoveryPositions: section is not null ? [] : prepared.Intent.Changes.Select(change => change.Target.Id).Distinct().ToArray(),

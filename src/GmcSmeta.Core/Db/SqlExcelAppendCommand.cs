@@ -176,7 +176,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
     }
 
     private static string ExistingDigest(SqlConnection conn, SqlTransaction tx, long id,
-        bool excludeAdded, CancellationToken token, string? retainedSections = null)
+        bool excludeAdded, CancellationToken token, string? retainedSections = null, long? retainedRoot = null)
     {
         var exclude = excludeAdded ? " AND NOT EXISTS(SELECT 1 FROM #excel_sections n WHERE n.id=s.id)" :
             retainedSections is not null ? " AND NOT EXISTS(SELECT 1 FROM @skip n WHERE n.id=s.id)" : "";
@@ -190,9 +190,10 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
             """ + exclude + " ORDER BY s.id; " + """
             SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
             WHERE s.contract_id=@id
-            """ + exclude + " ORDER BY p.id;", conn, tx) { CommandTimeout = 180 };
+            """ + exclude + (retainedRoot is null ? "" : " AND p.id<>@retainedRoot") + " ORDER BY p.id;", conn, tx) { CommandTimeout = 180 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         if (retainedSections is not null) cmd.Parameters.Add("@retained", SqlDbType.NVarChar, -1).Value=retainedSections;
+        if (retainedRoot is long root) cmd.Parameters.Add("@retainedRoot",SqlDbType.BigInt).Value=root;
         // The same witness checks the originals before DML and after the journal.
         // Do not let JSON replacement hide a change to an existing SQL text value.
         return DigestRows(cmd, token);
@@ -315,7 +316,8 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         return ids.ToArray();
     }
 
-    private string MarkerPrefix(Guid? operation = null) => "ExcelAppendV2|" + (operation ?? Intent.OperationId).ToString("N") + "|" + payloadDigest + "|";
+    private string MarkerPrefix(Guid? operation = null) => (AddsExistingRoot ? "ExcelRootAppendV2|" : "ExcelAppendV2|") +
+        (operation ?? Intent.OperationId).ToString("N") + "|" + payloadDigest + "|";
 
     private void WriteMarker(SqlConnection conn, SqlTransaction tx, string sectionIds, string digest)
     {

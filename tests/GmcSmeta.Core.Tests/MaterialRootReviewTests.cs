@@ -48,6 +48,49 @@ public sealed class MaterialRootReviewTests
             [(0,1)],materialRootReview:review));
     }
 
+    [Theory]
+    [InlineData(false, 40)]
+    [InlineData(true, 20)]
+    public void FullPlainOpeningUsesTenCombinedRequestsInsteadOfTwoPasses(bool locked,int oldRequests)
+    {
+        var ids=Enumerable.Range(1,2500).Select(i=>(long)i).ToArray();
+        var fields=locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedProjection.MaterialsDraftFields;
+        Assert.Equal(oldRequests,ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Count()+SqlFeedSnapshot.Batches(ids,fields).Count());
+        Assert.Equal(10,ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Count());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CombinedResultMustKeepTheExactIdAndMask(bool materials)
+    {
+        using var table=new DataTable();
+        for(int i=0;i<(materials?22:20);i++)
+            table.Columns.Add("c"+i,i==16?typeof(int):typeof(long));
+        var fields=materials?SqlPositionFeedProjection.MaterialsDraftFields:SqlPositionFeedProjection.SummaryDraftFields;
+        var values=Enumerable.Repeat<object>(DBNull.Value,table.Columns.Count).ToArray();
+        values[16]=(int)fields; values[^1]=41L;
+        table.Rows.Add(values);
+        using var reader=table.CreateDataReader();Assert.True(reader.Read());
+        SqlPlainPositionRead.VerifyOwnedCostTabRow(reader,41,fields,materials);
+        Assert.Throws<System.IO.InvalidDataException>(()=>SqlPlainPositionRead.VerifyOwnedCostTabRow(reader,42,fields,materials));
+        Assert.Throws<System.IO.InvalidDataException>(()=>SqlPlainPositionRead.VerifyOwnedCostTabRow(reader,41,SqlPositionFeedFields.PurchasePrice,materials));
+    }
+
+    [Fact]
+    public void CombinedMaterialProjectionRejectsAnotherMaskOrEstimateReaderBeforeAccessingSql()
+    {
+        using var conn=new SqlConnection();
+        int Read(SqlPositionFeedFields fields,bool materialText=true,bool estimate=false,bool summary=false) =>
+            SqlPlainPositionRead.ReadProjection(conn,null!,[(7L,9L,fields)],(_,_,_)=>1,schema32Fixture:true,
+                includeCostNote:materialText,includeEstimateFields:estimate,allowOwnedSummaryIneligible:summary,
+                allowOwnedMaterialRootIneligible:true).Count;
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedFields.WorkSell));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedFields.PurchasePrice,materialText:false));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.MaterialsDraftFields,estimate:true));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.MaterialsDraftFields,summary:true));
+    }
+
     [Fact]
     public void OtherTransactionConnectionIsolationOrPartialCursorRunsTheUnchangedReview()
     {
@@ -67,6 +110,12 @@ public sealed class MaterialRootReviewTests
             return review;
         }
         var owned=Captured(tx,cursor);
+        Assert.True(owned.IsCurrent(conn,tx,7,epoch));
+        Assert.False(owned.IsCurrent(conn,tx,8,epoch));
+        Assert.False(owned.IsCurrent(conn,tx,7,Guid.NewGuid()));
+        Assert.False(owned.IsCurrent(conn,next,7,epoch));
+        Assert.False(Captured(weaker,cursor).IsCurrent(conn,weaker,7,epoch));
+        Assert.False(Captured(tx,partial).IsCurrent(conn,tx,7,epoch));
         Assert.Empty(owned.Remaining(conn,tx,targets));
         Assert.Same(targets,owned.Remaining(conn,next,targets));
         Assert.Same(targets,owned.Remaining(otherConn,tx,targets));

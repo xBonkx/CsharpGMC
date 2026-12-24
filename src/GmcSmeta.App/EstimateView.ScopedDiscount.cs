@@ -105,7 +105,7 @@ public partial class EstimateView
         ParentTotalsRead? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null,
         SqlTotalsArticleOriginal? VerifiedHeaderSeries = null, IReadOnlySet<Guid>? FirstSupplierBurstProof = null,
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
-        SqlServerCostTotals.OwnedTotals? VerifiedPnrQuantityRead = null, SqlServerCostTotals.OwnedTotals? PnrQuantitySource = null,
+        SqlServerCostTotals.OwnedTotals? VerifiedPnrRootRead = null, SqlServerCostTotals.OwnedTotals? PnrRootSource = null,
         Guid? DirectPnrInverseOperation = null);
 
     // The displayed document and the exact discount original come from one
@@ -196,17 +196,17 @@ public partial class EstimateView
             ParentTotalsRead? expenseReadback = null;
             SqlServerCostTotals.OwnedTotals? mixedFinancial = null;
             if (checkCells && pending is null && sparse is { MixedTotals: { Original: { } mixedPrior, Opening: { } opening } source,
-                    Writes: [(SqlTotalsArticleCommand pnr,var pnrReceipt),(SqlPurchasePriceKeyCommand qty,var quantityReceipt)] } &&
-                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(pnr.Kind) && enabled.Contains(qty.Kind) &&
-                pnr.FixtureNonce==nonce && qty.FixtureNonce==nonce && !pnr.RequiresParentSeriesProof && !pnr.IsDirectOwnInverse &&
+                    Writes: [(SqlTotalsArticleCommand pnr,var pnrReceipt),(SqlPurchasePriceKeyCommand number,var rootReceipt)] } &&
+                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(pnr.Kind) && enabled.Contains(number.Kind) &&
+                pnr.FixtureNonce==nonce && number.FixtureNonce==nonce && !pnr.RequiresParentSeriesProof && !pnr.IsDirectOwnInverse &&
                 pnr.CanPrecedeArticle(SqlTotalsArticle.PnrAmount,mixedPrior,literalSession) &&
-                pnr.Intent.ProtocolEpoch==cursor.ProtocolEpoch && qty.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+                pnr.Intent.ProtocolEpoch==cursor.ProtocolEpoch && number.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
                 pnr.Intent.OperationId==pnrReceipt.OperationId && pnr.Intent.RequestFingerprint==pnrReceipt.RequestFingerprint &&
-                qty.Intent.OperationId==quantityReceipt.OperationId && qty.Intent.RequestFingerprint==quantityReceipt.RequestFingerprint &&
-                qty.ProjectLiteralEstimateNumber() is { Field:SqlPositionNumericField.Quantity } leaf &&
+                number.Intent.OperationId==rootReceipt.OperationId && number.Intent.RequestFingerprint==rootReceipt.RequestFingerprint &&
+                number.ProjectLiteralEstimateNumber() is { Field:SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice } leaf &&
                 leaf.ContractId==_contractId && leaf.Identity.ObjectId==mixedPrior.ObjectId && source.Document==sparse.Document.Totals &&
                 source.Cursor.Version==requiredDisplayed!.Version && source.Cursor.IsCompletedContinuationOf(requiredDisplayed) &&
-                checkpoint.Window?.ProvesPnrQuantityWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,pnrReceipt,quantityReceipt)==true)
+                checkpoint.Window?.ProvesPnrRootWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,pnrReceipt,rootReceipt,leaf.Field)==true)
             {
                 // Capture B's one native row and its formula witness, never give A's receipt to a cell reader.
                 EstimateReader.LiteralDisplayRow? row=null;
@@ -217,7 +217,7 @@ public partial class EstimateView
                             native.Identity.PositionId==leaf.PositionId) row=line;
                     });
                 if (verifiedCells is not null && row is not null &&
-                    SqlServerCostTotals.TryReadPnrQuantity(conn,tx,nonce,source,checkpoint,leaf.PositionId,ct) is
+                    SqlServerCostTotals.TryReadPnrRoot(conn,tx,nonce,source,checkpoint,leaf.PositionId,leaf.Field,ct) is
                         { Original:{ } mixedArticle, Document:{ } mixedTotals } mixedRead &&
                     pnr.MatchesIndependentArticle(pnrReceipt,mixedArticle) && row.WithTotals(sparse.Document,ids,mixedTotals,opening.Rules,ct,saleRead) is { } mixedParent)
                 {
@@ -227,7 +227,7 @@ public partial class EstimateView
                         metadata.KindTitle==mixedParent.KindTitle && metadata.KpPhase==mixedParent.KpPhase)
                     {
                         document=mixedParent; sparseCells=verifiedCells; mixedFinancial=mixedRead with { Parent=mixedParent };
-                        StartupTrace.Mark("estimate_scoped_pnr_qty_sparse");
+                        StartupTrace.Mark(leaf.Field==SqlPositionNumericField.Quantity ? "estimate_scoped_pnr_qty_sparse" : "estimate_scoped_pnr_price_sparse");
                     }
                 }
             }
@@ -579,7 +579,7 @@ public partial class EstimateView
                     conn, tx, _contractId, nonce, cursor.ProtocolEpoch, supplierSession, firstSupplierReceipts, ct),
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
-                DirectPnrInverseOperation: directPnrInverseOperation, VerifiedPnrQuantityRead: mixedFinancial, PnrQuantitySource: mixedFinancial is null ? null : sparse!.MixedTotals,
+                DirectPnrInverseOperation: directPnrInverseOperation, VerifiedPnrRootRead: mixedFinancial, PnrRootSource: mixedFinancial is null ? null : sparse!.MixedTotals,
                 ParentExpenseReadback: expenseReadback, VerifiedHeaderSeries: verifiedHeader, InvoiceTailReadback: invoiceOperation, MaterialNoteBurstProof: materialNotes,
                 VerifiedBulkGroup: bulkReceipt.Adapter is SqlPurchasePriceKeyCommand bulkGroup && cells is not null &&
                     bulkGroup.MatchesPreparedBulkReadback(identityCells,bulkReceipt.Receipt,cells.Numbers) ? bulkReceipt.Receipt : null,
@@ -1502,7 +1502,7 @@ public partial class EstimateView
                     : cell.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} ? loaded.InvoiceTailReadback==cell.Receipt.OperationId
                     : cell.Adapter is SqlMaterialSupplierCreateCommand ? loaded.FirstSupplierBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
-                    ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedPnrQuantityRead?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
+                    ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedPnrRootRead?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }

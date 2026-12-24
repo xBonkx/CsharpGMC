@@ -374,7 +374,7 @@ public partial class EstimateView
     }
 
     private VerifiedPnrFrame? CapturePnrTerminal(EstimateLoad? loaded) =>
-        loaded is {FeedHistoryLost:false, VerifiedPnrQuantityRead:{} read, PnrQuantitySource:{} before} &&
+        loaded is {FeedHistoryLost:false, VerifiedPnrRootRead:{} read, PnrRootSource:{} before} &&
         _scopedReadNonce is {} nonce && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
         ReferenceEquals(before,_totalsPublishedRead) && ReferenceEquals(before.Cursor,_totalsPublishedCursor) &&
         ReferenceEquals(_costTotalsData,before.Totals) && ReferenceEquals(before.Original,_scopedTotalsGridOriginal) &&

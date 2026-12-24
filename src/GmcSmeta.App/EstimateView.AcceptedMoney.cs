@@ -230,10 +230,10 @@ public partial class EstimateView
         if (image is null && tab.Burst.Accepted.All(a => a.Field == "purchase_price")) image = tab.Burst.Document;
         if (image is null || tab.Image is not null) return;
         tab.Image = image;
-        if (tab.Mode=="estimate" && tab.Burst.PnrPrefix is {} pnr && tab.Burst.Accepted is [_,var quantity])
+        if (tab.Mode=="estimate" && tab.Burst.PnrPrefix is {} pnr && tab.Burst.Accepted is [_,var number])
         {
             var terminal=image;
-            tab.Delta=Task.Run(()=>pnr.Articles.WithRootQuantity(terminal,quantity.Command,CancellationToken.None));
+            tab.Delta=Task.Run(()=>pnr.Articles.WithRootLiteral(terminal,number.Command,CancellationToken.None));
         }
         tab.ImageCurrent = current;
         if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)

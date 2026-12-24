@@ -587,3 +587,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1129 · №15.1 · Общий exact SQL FLOAT редактор количества · 24.12.2026 · CODE READY, live acceptance NOT RUN.** КП/Материалы/Сводная: 2.67543249 при форматированном 2,675432 или 2,675 открывается в редакторе точным исходным literal через SqlScopedNumericCell.ExactEditorLiteral. Неизменённый Enter не пишет; намеренная правка через CAS/Undo, отказ при отличном native/checkpoint. Row/contract rounding false отдельно.
 
 Общие проверки A1124–A1129: Windows-target Release App.Checks 150 предупреждений / 0 ошибок; Core.Tests 205/205 PASS, 0 пропусков. Windows UI/SQL и двухклиентская приёмка отдельно NOT RUN; рабочая БД, версия и релиз не менялись.
+
+<a id="s01-accept-a1130"></a>
+
+- [ ] **№A1130 · №02 · Перенос закупочной цены без смены поставщика · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Донор без supplier → отдельное обычное КП с известным штатным supplier и exact buy/plan, fact SQL NULL, без движения/связей. Legacy MakePreview не стирает supplier; существующий OwnedCommand и typed native receipt/Undo/Redo. Проверить пустую и заменяемую цену, собственный inverse, смену supplier/metadata/touch/ID. Разный ненулевой supplier и создание procurement остаются.
+
+<a id="s01-accept-a1131"></a>
+
+- [ ] **№A1131 · №03 · Новая обычная позиция в старом разделе при повторном импорте · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Отдельная уникальная ordinary строка в существующем корневом разделе, имеющийся точный catalog key; InsertAdditionsInTransaction/VerifyOrdinaryAdditionsSql + exact pinned section/order/position/audit/output и preserved sibling digest. Typed RootAppendV2 / ProveAppendedRoot удаляет только свой generated root, own Undo/Redo; не распространять на mixed qty+append, nested, новые ключи и другие rows. Проверить peer, подписанный, receipt/unknown и реальный SQL terminal после журнала.
+
+<a id="s01-accept-a1132"></a>
+
+- [ ] **№A1132 · №04 · Очистка плановой цены XLSX · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Blank ранее заполненной плановой цены → native NULL и ноль заданной цены отдельно; допускается один пакет с заполнением других строк, существующий parser/PreparedMoneyRows/receipt/Undo. Фактическая цена включая 0 запрещена, mixed sale+plan/linked/этапы отдельно.
+
+<a id="s01-accept-a1133"></a>
+
+- [ ] **№A1133 · №09/15.3 · ПНР Итогов → клиентская цена КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Одно ПНР и независимая literal цена клиенту в тёплом обычном КП, возврат к Итогам до ACK. Existing AcceptedMoneyImage/FIFO, exact two own receipts ProvesPnrRootWrites и общий qty/price sparse readback. Проверить peer, отказ/unknown, собственный Undo, смену вкладки. Живая скорость отдельно.
+
+<a id="s01-accept-a1134"></a>
+
+- [ ] **№A1134 · №12 · Формула КС-2 на отсутствующий объём · 24.12.2026 · CODE READY, live acceptance NOT RUN.** @ID+5 со ссылкой на обычный корень без act_line, очистка прежнего источника; существующий private ReadRows LEFT JOIN exact graph/receipt, NULL и native отсутствие отдельно от 0, same snapshot. 3 SELECT→0; foreign/неполные/неподтверждённые цели fallback. Все 4 режима СМР, own Undo/Redo.
+
+<a id="s01-accept-a1135"></a>
+
+- [ ] **№A1135 · №15.2 · Общая проверка и native чтение Материалов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** ReadScopedCellsForIds использует тот же combined cost-tab projection что Сводная для точного same-Snapshot MaterialRootReview, 2500 обычных unsigned строк: 10 eligibility + 30 native →10 combined SELECT (signed plan 20→10), неизменные nonce/manifest, другие queries не считаются. Owner/epoch/transaction/mask/partial/linked guards и text budget сохранены. Живой замер отдельно.
+
+Общие проверки A1130–A1135: общая Windows-target Release App.Checks 142 предупреждения / 0 ошибок после устранения CS0136 (имя локальной reviewTargets); Core.Tests 223/224 PASS, 0 пропусков. Один прежний source-сбой SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback с тем же assertion воспроизведён на src 84d96b0. Живая WPF/SQL, фактическое быстродействие и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.

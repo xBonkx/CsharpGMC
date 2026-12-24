@@ -14,6 +14,9 @@ internal static class SqlPositionFeedProjection
     internal const SqlPositionFeedFields SummaryDraftFields = SummaryPrivateCostFields |
         SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkSell;
 
+    internal const SqlPositionFeedFields MaterialsDraftFields =
+        SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice;
+
     private static readonly (SqlPositionFeedFields Group, SqlPositionNumericField Field, int Ordinal)[] NumericFields =
     [
         (SqlPositionFeedFields.PurchasePrice, SqlPositionNumericField.PurchasePrice, 11),
@@ -96,25 +99,28 @@ internal static class SqlPositionFeedProjection
     internal sealed record Result(IReadOnlyList<SqlNoteWriteBaseline> Notes, IReadOnlyList<SqlPurchasePriceOriginal> Numbers)
     {
         internal IReadOnlyList<SqlNoteWriteBaseline> AdditionalText { get; init; } = [];
+        internal int ProjectedRows { get; init; }
         internal EstimateReader.LiteralDisplayRow? LiteralDisplay { get; init; }
     }
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null,
         bool schema32Fixture = false, bool includeEstimateFields = false, bool includeCostNote = false,
-        IReadOnlySet<long>? manualAreaIds = null, bool allowOwnedSummaryIneligible = false, bool literalDisplay = false)
+        IReadOnlySet<long>? manualAreaIds = null, bool allowOwnedSummaryIneligible = false, bool literalDisplay = false, bool allowOwnedMaterialRootIneligible = false)
     {
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlPurchasePriceOriginal>();
         var additionalText = new List<SqlNoteWriteBaseline>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         EstimateReader.LiteralDisplayRow? display = null;
+        int projectedRows = 0;
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
             targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token,
-            schema32Fixture, includeEstimateFields, includeCostNote, manualAreaIds, allowOwnedSummaryIneligible, literalDisplay);
-        return new(notes.AsReadOnly(), numbers.AsReadOnly()) { AdditionalText = additionalText.AsReadOnly(), LiteralDisplay = display };
+            schema32Fixture, includeEstimateFields, includeCostNote, manualAreaIds, allowOwnedSummaryIneligible, literalDisplay, allowOwnedMaterialRootIneligible);
+        return new(notes.AsReadOnly(), numbers.AsReadOnly()) { AdditionalText = additionalText.AsReadOnly(), LiteralDisplay = display, ProjectedRows = projectedRows };
 
         bool Project(SqlDataReader reader, long contract, long position)
         {
+            projectedRows++;
             var mask = reader.GetInt32(16);
             var fields = (SqlPositionFeedFields)(mask & ~SqlPlainPositionRead.ManualAreaProjectionMask);
             textBudget.ChargeIdentity(reader);

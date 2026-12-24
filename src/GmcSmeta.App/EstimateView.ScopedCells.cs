@@ -193,7 +193,7 @@ public partial class EstimateView
             burst.Accepted is [var a,var b] && ReferenceEquals(a,pnr.Input) && a.Command.Adapter is SqlTotalsArticleCommand &&
             a.ConfirmedReceipt is { Changes:[{Target.Field:"pnr_amount"}] } ra && b.ConfirmedReceipt is {} rb &&
             b.Command.Adapter is SqlPurchasePriceKeyCommand bn && bn.ProjectLiteralEstimateNumber() is { } scalar &&
-            scalar.PositionId==b.Id && b.Field=="qty" && latest.Length==2 &&
+            scalar.PositionId==b.Id && b.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==b.Field && latest.Length==2 &&
             _scopedIdentityCursor is {} treeFloor && ReferenceEquals(treeFloor,cursor) &&
             _scopedEstimateIdentity is { EstimateCells:true } tree && tree.Owner==_scopedStructureIdentity && tree.Nonce==burst.Nonce &&
             new[]{a,b}.All(item=>item.ConfirmedReceipt is {} own && own.ClientSessionId==_scopedSession &&
@@ -624,7 +624,7 @@ public partial class EstimateView
     }
 
     private WarmEstimateArrival? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field) =>
-        WarmEstimateInput(burst) is {} prefix && (field=="qty" || field=="price" && prefix is WarmEstimateSale) &&
+        WarmEstimateInput(burst) is {} prefix && (field=="qty" || field=="price" && prefix is (WarmEstimateSale or WarmEstimatePnr)) &&
         (prefix is WarmEstimatePnr || prefix.Input.Id!=row.Id) &&
         row is { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } &&
         ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&
@@ -661,9 +661,10 @@ public partial class EstimateView
             _inlineStagesOn ? _inlineStagesData : null);
         var afterPurchase = burst.CostTabOwner is not null;
         var reverse=afterPurchase ? WarmEstimateTarget(burst,row,field) : null;
-        if(reverse is WarmEstimatePnr && (field!="qty" || prepared.Adapter is not SqlPurchasePriceKeyCommand qty ||
-            qty.ProjectLiteralEstimateNumber() is not {} actual || actual.PositionId!=row.Id ||
-            prepared.Intent.Changes is not [_,{Target.Field:"qty",Expected.Value:double before,Desired.Value:double after}] ||
+        if(reverse is WarmEstimatePnr && (field is not ("qty" or "price") || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
+            number.ProjectLiteralEstimateNumber() is not {} actual || actual.PositionId!=row.Id ||
+            SqlPositionNumericPolicy.Column(actual.Field)!=field ||
+            prepared.Intent.Changes is not [_,{Expected.Value:double before,Desired.Value:double after} change] || change.Target.Field!=field ||
             !double.IsFinite(after) || after<0 || before==after || !ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row))) return false;
         if (reverse is WarmEstimateSale prefix && field=="price" &&
             (prefix.Input.Command.Adapter is not SqlPurchasePriceKeyCommand first ||
@@ -1276,29 +1277,42 @@ public partial class EstimateView
         var budget = new SqlFeedProjectionBudget();
         try
         {
-            // One provenance check for all bounded eligibility chunks; repack
-            // the complete eligible set instead of leaving a tail per chunk.
-            var eligible = primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce,
-                ids.Select(id => ((long)contractId, id)).ToArray(), token,
-                allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields, materialRootReview: materialRootReview).ToArray()
+            // Materials already has exact root candidates and negative proofs
+            // from this Snapshot. Like Summary, read eligibility and native
+            // values together, with the original 256-row bound per SQL request.
+            bool combinedMaterialRoots = primaryAdmitted && includeCostNote && !includeEstimateFields &&
+                fields is (SqlPositionFeedFields.PurchasePrice or
+                    SqlPositionFeedProjection.MaterialsDraftFields) && manualAreaIds is null && captureSingleNative is null && pairNative is null &&
+                materialRootReview?.IsCurrent(conn, tx, contractId, expectedEpoch) == true;
+            var reviewTargets = ids.Select(id => ((long)contractId, id)).ToArray();
+            var eligible = combinedMaterialRoots
+                ? SqlPlainPositionRead.PrepareReviewTargets(conn, tx, nonce, reviewTargets, token, materialRootReview)
+                    .Select(t => t.PositionId).ToArray()
+                : primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce, reviewTargets, token,
+                    allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields,
+                    materialRootReview: materialRootReview).ToArray()
                 : Array.Empty<long>();
-            foreach (var batch in SqlFeedSnapshot.Batches(eligible, fields))
+            var batches = combinedMaterialRoots ? eligible.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Select(a => new ArraySegment<long>(a))
+                : SqlFeedSnapshot.Batches(eligible, fields);
+            foreach (var batch in batches)
             {
                 var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
                     batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
                     includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote,
                     manualAreaIds: manualAreaIds, literalDisplay: captureSingleNative is not null && ids.Length == 1 &&
-                        manualAreaIds is null && fields is (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice));
-                var requiredNumbers = batch.Count * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
-                var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? batch.Count : 0;
+                        manualAreaIds is null && fields is (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice),
+                    allowOwnedMaterialRootIneligible: combinedMaterialRoots);
+                int rows = combinedMaterialRoots ? projection.ProjectedRows : batch.Count;
+                var requiredNumbers = rows * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
+                var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? rows : 0;
                 if (projection.Notes.Count != requiredNotes ||
                     ((includeEstimateFields || manualAreaIds is not null)
                         ? projection.Numbers.Count(n => n.Field != SqlPositionNumericField.ManualArea) != requiredNumbers
                         : projection.Numbers.Count != requiredNumbers) ||
-                    (includeEstimateFields && projection.AdditionalText.Count(t => t.Field is "name" or "unit") != batch.Count * 2) ||
+                    (includeEstimateFields && projection.AdditionalText.Count(t => t.Field is "name" or "unit") != rows * 2) ||
                     ((includeEstimateFields || includeCostNote) &&
-                        projection.AdditionalText.Count(t => t.Field == "cost_color") != batch.Count) ||
-                    (includeCostNote && projection.AdditionalText.Count(t => t.Field == "cost_note") != batch.Count) ||
+                        projection.AdditionalText.Count(t => t.Field == "cost_color") != rows) ||
+                    (includeCostNote && projection.AdditionalText.Count(t => t.Field == "cost_note") != rows) ||
                     (expectedEpoch is Guid epoch &&
                         (projection.Numbers.Any(n => n.ProtocolEpoch != epoch) ||
                          projection.Notes.Any(n => n.ProtocolEpoch != epoch) ||

@@ -50,7 +50,9 @@ public static partial class SqlServerRateTransfer
         internal bool HasOwnedPurchaseRatePair(int donorId, int recipientId) =>
             HasOwnedOrdinaryRatePair(donorId, recipientId) &&
             Rows[donorId] is { CanKeepPurchase: true } donor && Rows[recipientId] is { CanKeepPurchase: true } recipient &&
-            donor.Supplier == recipient.Supplier && donor.RetainedPlan?.SupplierName == recipient.RetainedPlan?.SupplierName &&
+            // The legacy transfer never changes a recipient's supplier when the donor has none.
+            (donor.Supplier is null || donor.Supplier == recipient.Supplier &&
+                donor.RetainedPlan?.SupplierName == recipient.RetainedPlan?.SupplierName) &&
             donor.PurchasePrice is double source && double.IsFinite(source) && source >= 0d &&
             (recipient.PurchasePrice is not double target || double.IsFinite(target) && target >= 0d) &&
             !Data.ProtectedPrices.Contains(recipientId) && EligibleFormulaPair(donor,recipient,"purchase_price");
@@ -120,7 +122,7 @@ public static partial class SqlServerRateTransfer
             Guid operation, Guid session, IReadOnlyDictionary<int, int>? manualChoice = null)
         {
             if (selection.Any(s => s.Reviewed is not { Count: > 0 } || !HasOwnedPurchaseRatePair(s.DonorId, s.RecipientId)))
-                throw new SqlWriteDependencyException("Закупочная цена требует пары с тем же поставщиком, без счёта, движения, акта и изменения формулы получателя.");
+                throw new SqlWriteDependencyException("Закупочная цена требует чистого плана без счёта, движения, акта и формулы получателя. Поставщик источника должен отсутствовать или совпадать.");
             return PrepareRates(selection, [RateFields.PurchasePrice], null, replaceConfirmed, operation, session, manualChoice);
         }
 

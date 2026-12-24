@@ -123,23 +123,25 @@ public sealed record SqlWriteFeedPage
 
     // This two-command route does not admit a third journal operation, even an
     // invisible no-op/fence. Neither receipt substitutes for the native cell read.
-    internal bool ProvesPnrQuantityWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
-        SqlWriteReceipt pnr,SqlWriteReceipt qty)
+    internal bool ProvesPnrRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
+        SqlWriteReceipt pnr,SqlWriteReceipt root,SqlPositionNumericField field)
     {
+        if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice)) return false;
+        var column=SqlPositionNumericPolicy.Column(field); var formula=SqlPositionNumericPolicy.FormulaTarget(field);
         if (session==Guid.Empty || contractId<=0 || positionId<=0 || basis.IsPartial || MoreInWindow ||
             HasSilentJournalEntries || !HasValidContinuationFrom(basis) || Notifications is not [var a,var b] ||
-            a.CommitVersion>=b.CommitVersion || pnr.OperationId==qty.OperationId ||
-            pnr.GeneratedIdentity is not null || qty.GeneratedIdentity is not null ||
-            pnr.ClientSessionId!=session || qty.ClientSessionId!=session ||
+            a.CommitVersion>=b.CommitVersion || pnr.OperationId==root.OperationId ||
+            pnr.GeneratedIdentity is not null || root.GeneratedIdentity is not null ||
+            pnr.ClientSessionId!=session || root.ClientSessionId!=session ||
             pnr.Changes is not [{ Target:{ Entity:SqlWriteEntity.Contract,Field:"pnr_amount" } p,
                 Before.Value:null or double,After.Value:double } amount] || p.Id!=contractId || amount.Before.Equals(amount.After) ||
-            qty.Changes is not [{ Target:{ Entity:SqlWriteEntity.Position,Field:"formula_qty" } f,Before.Value:null,After.Value:null },
-                { Target:{ Entity:SqlWriteEntity.Position,Field:"qty" } q,Before.Value:null or double,After.Value:double } number] ||
-            f.Id!=positionId || q.Id!=positionId || number.Before.Equals(number.After)) return false;
+            root.Changes is not [{ Target:{ Entity:SqlWriteEntity.Position } f,Before.Value:null,After.Value:null },
+                { Target:{ Entity:SqlWriteEntity.Position } q,Before.Value:null or double,After.Value:double } number] ||
+            f.Field!=formula || q.Field!=column || f.Id!=positionId || q.Id!=positionId || number.Before.Equals(number.After)) return false;
         bool Exact(SqlWriteNotification n,SqlWriteReceipt r,SqlWriteTarget changed) =>
             ContainsNotificationAfter(basis,n) && n.OperationId==r.OperationId && n.ClientSessionId==session &&
             n.RequestFingerprint==r.RequestFingerprint && n.Targets is [var target] && target==changed;
-        return Exact(a,pnr,p) && Exact(b,qty,q);
+        return Exact(a,pnr,p) && Exact(b,root,q);
     }
 
     private bool HasSilentJournalEntries { get; }

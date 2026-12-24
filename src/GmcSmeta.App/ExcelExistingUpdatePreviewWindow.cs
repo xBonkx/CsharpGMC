@@ -414,7 +414,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             _scopedResult is { NewSection: { } section } whole && _scopedComparison is { } current &&
             current.Current(whole.Cursor))
         {
-            if (MessageBox.Show(this,$"Добавить {section.SectionDescription} со всеми позициями ({section.SectionRows})? " +
+            if (MessageBox.Show(this,$"Добавить {section.SectionDescription}" +
+                (section.AddsExistingRoot ? "? " : $" со всеми позициями ({section.SectionRows})? ") +
                 "Существующие строки и цены не изменятся."+section.NewCatalogNotice,"Подтверждение Excel",MessageBoxButton.YesNo,
                 MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes && !_closed && !_busy &&
                 ReferenceEquals(whole,_scopedResult) && current.Current(whole.Cursor))
