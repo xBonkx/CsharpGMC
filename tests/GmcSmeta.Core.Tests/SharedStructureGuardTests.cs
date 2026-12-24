@@ -19,6 +19,11 @@ public sealed class SharedStructureGuardTests
     [InlineData("INSERT INTO act_lines VALUES (1,1000,11)", true, false)] // local signed act
     [InlineData("INSERT INTO act_lines VALUES (1,1000,12)", false, false)] // unrelated owner
     [InlineData("INSERT INTO act_lines VALUES (1,1000,13)", true, false)] // exact parent/stage pair
+    [InlineData("DELETE FROM contracts WHERE id=30; INSERT INTO act_lines VALUES (1,1000,13)", false, false)] // missing act owner
+    [InlineData("UPDATE contracts SET stage_of=NULL WHERE id=30; INSERT INTO act_lines VALUES (1,1000,13)", false, false)]
+    [InlineData("UPDATE contracts SET stage_of=20 WHERE id=30; INSERT INTO act_lines VALUES (1,1000,13)", false, false)]
+    [InlineData("INSERT INTO act_lines VALUES (1,3000,11)", true, false)] // exact pair in the opposite direction
+    [InlineData("UPDATE positions SET parent_id=3001 WHERE id=3000; INSERT INTO act_lines VALUES (1,3000,11)", false, false)]
     [InlineData("UPDATE positions SET parent_id=1001 WHERE id=1000; INSERT INTO act_lines VALUES (1,1000,13)", false, false)]
     public void ActualSharedPredicateRetainsForeignLinkAndActBoundaries(string mutation, bool estimate, bool structural)
     {

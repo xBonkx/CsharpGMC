@@ -104,7 +104,9 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("AND NOT (p.parent_id IS NULL AND (", extra);
         Assert.Contains("(owner.stage_of=d.id AND (owner.id=c.id OR d.id=c.id))", extra);
         Assert.Contains("OR (d.stage_of=owner.id AND (owner.id=c.id OR d.id=c.id))", extra);
-        Assert.Contains("(c.stage_of IS NULL AND EXISTS(SELECT 1 FROM dbo.contracts child", extra);
+        Assert.Contains("LEFT JOIN dbo.contracts child ON child.id=a.contract_id", extra);
+        Assert.Contains("(c.stage_of IS NULL AND child.stage_of IS NOT NULL AND child.stage_of=c.id)", extra);
+        Assert.DoesNotContain("LEFT JOIN dbo.contracts child ON child.id=a.contract_id", general);
         Assert.Contains("OR (c.stage_of IS NOT NULL AND a.contract_id=c.stage_of)", extra);
     }
 

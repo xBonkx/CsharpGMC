@@ -273,8 +273,9 @@ internal sealed class SqlSectionOrderOriginal
     internal const string OwnedStructureGraphSql =
         OwnedStructureGraphBeforeAct + " OR a.signed<>0" + OwnedStructureGraphAfterAct;
 
+    private const string LocalActOwnerScope = "\n      WHERE sy.contract_id=c.id";
     private const string OwnedStructureGraphBeforeAct =
-        OwnedStructureGraphBeforeForeignAct + " AND (a.contract_id<>c.id";
+        OwnedStructureGraphBeforeForeignAct + LocalActOwnerScope + " AND (a.contract_id<>c.id";
 
     // Check distinct sources of a structural violation in separate anti-joins.
     // SQL can then start at an actual link or act line instead of probing
@@ -306,7 +307,6 @@ internal sealed class SqlSectionOrderOriginal
                 AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
               JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
-              WHERE sy.contract_id=c.id
         """;
 
     private const string OwnedStructureGraphAfterAct = """
@@ -326,11 +326,16 @@ internal sealed class SqlSectionOrderOriginal
     // Exact pair tail of the shared structure head. A root line on the
     // selected contract may belong to its exact direct parent/physical-stage
     // counterpart; every other stage/system/position mismatch remains rejected.
+    // Resolve the unique act-owner contract once in the relational join.
+    // The old correlated EXISTS repeated that PK probe for every act line.
+    // A missing child or NULL stage_of is explicitly false, exactly as EXISTS;
+    // a bare equality here would incorrectly turn the outer NOT into UNKNOWN.
     private const string IndependentExtraDeleteBeforeAct =
-        OwnedStructureGraphBeforeForeignAct + " AND a.contract_id<>c.id" + """
+        OwnedStructureGraphBeforeForeignAct +
+        "\n      LEFT JOIN dbo.contracts child ON child.id=a.contract_id" +
+        LocalActOwnerScope + " AND a.contract_id<>c.id" + """
                       AND NOT (p.parent_id IS NULL AND (
-                        (c.stage_of IS NULL AND EXISTS(SELECT 1 FROM dbo.contracts child
-                            WHERE child.id=a.contract_id AND child.stage_of=c.id))
+                        (c.stage_of IS NULL AND child.stage_of IS NOT NULL AND child.stage_of=c.id)
                         OR (c.stage_of IS NOT NULL AND a.contract_id=c.stage_of)))
         """;
 
