@@ -108,6 +108,7 @@ public partial class EstimateView
             mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()))) return false;
         var commandBasis=financialRoot ? FinancialRootCommandBasis(basis!) : basis;
         var cross=financialRoot && !ReferenceEquals(commandBasis,basis) ? _financialRootPassive : null;
+        SqlWriteChange? linkedPriceAmount=null;
         if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? commandBasis : null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
             _scopedReadNonce is not { } nonce || !addressedLane && string.IsNullOrWhiteSpace(input) ||
             addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()) ||
@@ -115,7 +116,7 @@ public partial class EstimateView
                 basis is null || !AddressedNoteNative(basis,id,addressedNote)) ||
             linkedPrice is not null && (addressedLane || mode!="estimate" || row is not EditableEstimateRow linked ||
                 basis is null || linked.Id!=id || !ReferenceEquals(basis.LinkedPriceSeries,linkedPrice) ||
-                !linkedPrice.TryLiteral(basis.Original,doc,linked.Source,input,out _))) return false;
+                !linkedPrice.TryLiteral(basis.Original,doc,linked.Source,input,out linkedPriceAmount))) return false;
         var linkedRow=linkedPrice is not null ? ((EditableEstimateRow)row).Source : null;
         var financialRow=financialRoot && row is EditableEstimateRow estimateRow ? estimateRow.Source : null;
         var session = _scopedSession;
@@ -187,11 +188,12 @@ public partial class EstimateView
             TrackCellMoneyEdit(financialKp.Id,field,input);
         if(linkedPrice is not null)
         {
-            // The row price/line amount is already exact. Stage-derived
-            // aggregates cannot use an ordinary estimate draft: mark them
-            // waiting before CPU preparation, never display a guessed total.
+            // Exact fixed-only addressed sale can reuse the parent canonical
+            // projection. It still cannot enter the generic navigation lane.
+            // Every other linked case waits for authoritative readback.
             burst.CanProjectEstimateMoney=false;
-            InvalidateCellMoneyPreview();
+            if(linkedPriceAmount is null || !TryTrackLinkedPriceMoneyEdit(linkedRow!,input,basis!,linkedPrice,linkedPriceAmount))
+                InvalidateCellMoneyPreview();
         }
         burst.Preparation = Prepare(burst.Preparation);
         if (!burst.Running) StartCellBurst(burst,queue);
