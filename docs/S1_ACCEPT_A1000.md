@@ -1697,3 +1697,26 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1383"></a>
 
 - [ ] **A1383 — №01.3/навигация — смена документа при чистой первой загрузке с уже показанными строками — 24.12.2026 — CODE DONE (real WPF tree selection + SQL).** First KP39 early_rows=32, hold first after SQL but before authoritative publish. Before fix second native selection timed out from redundant OpenScopedEstimate idle guard; reuse exact CanLeaveScopedEstimate for passive opening only, cached/unsaved/unknown protections unchanged. After fix KP20066 selected, own header and totals published before releasing first, late KP39 read rejected. Held-test destination 1635ms not speed result; active write navigation still guarded.
+<a id="s01-accept-a1384"></a>
+
+- [ ] **A1384 — №01.1/01.2 — убрана эскалация адресной проверки до всей таблицы positions — 24.12.2026 — CODE DONE (SQL guard/range proof).** Реальная копия КП20066: 1954→27 logical reads, старый positions OBJECT X, новый OBJECT IX + один native PK KEY U, RangeS-S на ix_positions_parent_id и ix_positions_stage_src, отдельные contract stage/base ranges. Session A удерживает row56948, B independent row56949 проходит за 106ms; same row timeout 3098ms при 3s LOCK_TIMEOUT, обе сессии завершены без DML. Existing children 11789/11790, stage-linked 4485/4487 и contracts13/20/24 запрещены обеими формами, независимые allowed. Полная двухклиентская запись/Undo остаётся в 01.6.
+
+<a id="s01-accept-a1385"></a>
+
+- [ ] **A1385 — №01.1/01.2 — один exact native root proof batch — 24.12.2026 — CODE DONE (SQL transport).** Тот же owner→range guard→typed operand, pre/post 3 RPC→1, 6/6 real roots и отказ до следующего resultset для неверного owner/position/procurement, XML point operand 22→19 reads. При captured qty CAS включён также для sale/purchase, сохраняется точный raw formula map, supplier/fact, журнал; не добавлена вторая очередь.
+
+<a id="s01-accept-a1386"></a>
+
+- [ ] **A1386 — №01.3/01.5 — КП: последовательный ввод количества, цены и закупочной цены одной строки — 24.12.2026 — CODE DONE (узкий WPF/SQL).** Два прогона 10 distinct roots × 3 fields =60/60 первый ввод после предыдущего Enter, immutable per-root Reservation.Previous→positive ACK в прежнем CompanyRows/Preparation/ContractCellSaveQueue; canonical line sum немедленно, точный SQL native/receipt/journal/raw map. Strict latency без trace 23/30, next p95 63,3ms, с trace18/30 69,8ms; KPI пока не принят. Повтор того же поля в Core тесте, не в этом WPF.
+
+<a id="s01-accept-a1387"></a>
+
+- [ ] **A1387 — №01.3/01.4/01.5 — Материалы: та же последовательность и точечная mixed сверка — 24.12.2026 — CODE DONE (узкий WPF/SQL).** 60/60 across two runs, canonical combined qty/sale/plan and immediate row money, shared FIFO, own exact receipt/raw map, parent+materials_scoped_financial_root_mixed_sparse. С trace 27/30 ≤50ms, next p95 53,4ms, settle815,6ms; без trace30/30 next43,2ms, settle844ms. Existing invoice/supplier proof retained. Same-field repeat/filtered/group/cross-tab остаются.
+
+<a id="s01-accept-a1388"></a>
+
+- [ ] **A1388 — №01.3/01.5 — Сводная ordinary unfiltered: та же последовательность qty/sale/purchase — 24.12.2026 — CODE DONE (узкий WPF/SQL).** 60/60 in two runs, exact common reservation/receipt/journal and immediate cumulative row amounts/margin; оба 30/30 ≤50ms, next p95 37,5ms с trace и 42,3ms без trace. Parent sparse exact, cost child prepared_refused → safe full fallback; settle1052,1/1158,8ms. Не утверждаем готовность child sparse/grouped/cross-tab/repeat.
+
+<a id="s01-accept-a1389"></a>
+
+- [ ] **A1389 — №01.6 — отдельные квитанции и собственная отмена последовательности одной строки — 24.12.2026 — CODE DONE (узкий own history).** Два прогона × три вкладки × Undo/Redo =12/12, последнее поле из actual receipt.Before/After, остальные 29 правок и raw map exact. Каждая из 180 квитанций persisted exact, ordered typed FollowsConfirmedPrefix. 119/120 Begin=Commit, 0 rollback, 0 XE loss. Full peer refusal/unknown and foreign history остаются открыты.
