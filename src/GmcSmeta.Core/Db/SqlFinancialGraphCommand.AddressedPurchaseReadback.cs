@@ -91,7 +91,9 @@ internal sealed partial class SqlFinancialGraphCommand
             var tags=new HashSet<long>();
             if (!ReadTerms(SqlWriteEntity.Contract,contracts) || !contracts.Contains(basis.Identity.ContractId) ||
                 !ReadTerms(SqlWriteEntity.Tag,tags) || reader.NextResult()) return false;
-            return contracts.Count>1 && contracts.All(id=>
+            return contracts.Count>1 &&
+                contracts.SetEquals(basis.Graph.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Contract && k.Field=="object_id").Select(k=>k.Id)) &&
+                tags.SetEquals(basis.Graph.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Tag && k.Field=="key").Select(k=>k.Id)) && contracts.All(id=>
                 basis.Graph.Cells.TryGetValue(new(SqlWriteEntity.Contract,id,"material_tag_id"),out var tag) &&
                 (tag.Value is null || tag.Value is long tagId && tags.Contains(tagId)));
 

@@ -43,6 +43,7 @@ internal static class RuntimeInputBurstChecks
             Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=2500,"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_PURCHASE_ONLY")=="1") return RuntimeAddressedCostPurchaseChecks.Run(page,cs,lease.Nonce);
             object? Field(string n)=>typeof(EstimateView).GetField(n,Private)!.GetValue(page);
             bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
             // Collect only transitions in actual admission/publication state. No re-invocation
