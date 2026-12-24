@@ -196,6 +196,16 @@ public partial class EstimateView
             _scopedEstimateFinancial is {} historyBasis && ReferenceEquals(historyBasis.Cursor,cursor) &&
             historyPurchase.OwnAddressedPurchaseInverse(historyBasis.Original,ownedPurchase.Receipt,_scopedSession) is not null)
             return new(document,cells,[(ownedPurchase.Command.Adapter,ownedPurchase.Receipt)]);
+        // The inverse/redo follows the same unique native addressed-sale
+        // witness. Only the exact own receipt enters the Snapshot reader.
+        if (_visibleEstimateMode=="estimate" &&
+            _scopedConfirmedReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedLinkedSale:true} historySale} ownedSale &&
+            _scopedCellBurst is null && _scopedCellReadbacks.Count==0 && _scopedStageReadbacks.Count==0 &&
+            _scopedEstimateFinancial is {} saleHistoryBasis && ReferenceEquals(saleHistoryBasis.Cursor,cursor) &&
+            historySale.FixtureNonce==_scopedReadNonce && saleHistoryBasis.Original.FixtureNonce==_scopedReadNonce &&
+            historySale.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+            historySale.OwnAddressedLinkedSaleValue(ownedSale.Receipt,_scopedSession) is not null)
+            return new(document,cells,[(ownedSale.Command.Adapter,ownedSale.Receipt)]);
         if (_scopedConfirmedReadback is { } single && single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
             _scopedCellReadbacks.Count == 0 && (single.Command.Adapter is SqlPurchasePriceKeyCommand ||
                 single.Command.Adapter is SqlSchema32NoteCommand { IsSingleMaterialNote: true } material &&
