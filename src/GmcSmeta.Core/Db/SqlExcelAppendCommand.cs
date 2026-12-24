@@ -164,19 +164,35 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
     // prior owner read lets the receipt probe arrive as the FIRST result instead of the next.
     internal static string IndependentIdentitySql(bool includeOwner,bool probe) =>
         (includeOwner ? SqlSectionOrderOriginal.OwnedIdentitySql + "\n" : "") + """
-            IF EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@id OR base_contract_id=@id)
-              OR EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@id)
-              OR EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-                WHERE s.contract_id=@id AND (
-                    p.stage_src IS NOT NULL OR
-                    EXISTS(SELECT 1 FROM dbo.positions child WHERE child.stage_src=p.id) OR
-                    EXISTS(SELECT 1 FROM dbo.positions child JOIN dbo.systems sy ON sy.id=child.system_id
-                           WHERE child.parent_id=p.id AND sy.contract_id<>@id) OR
-                    EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id) OR
-                    EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id) OR
-                    EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id) OR
-                    EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)))
-              THROW 51007,'Excel append requires an independent unlinked draft',1;
+            SET NOCOUNT ON;
+            DECLARE @excel_refusal nvarchar(2048)=N'Excel append requires an independent unlinked draft';
+            IF EXISTS(SELECT 1 FROM dbo.contracts WHERE stage_of=@id)
+              THROW 51007,@excel_refusal,1;
+            IF EXISTS(SELECT 1 FROM dbo.contracts WHERE base_contract_id=@id)
+              THROW 51007,@excel_refusal,1;
+            IF EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@id)
+              THROW 51007,@excel_refusal,1;
+            -- Freeze the physical positions once. Independent semi-joins preserve
+            -- all original refusal predicates without a correlated OR plan
+            -- that repeatedly scans unrelated documents.
+            DECLARE @excel_owner_positions TABLE (id BIGINT PRIMARY KEY, stage_src BIGINT NULL);
+            INSERT @excel_owner_positions SELECT p.id,p.stage_src
+              FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id;
+            IF EXISTS(SELECT 1 FROM @excel_owner_positions WHERE stage_src IS NOT NULL)
+              THROW 51007,@excel_refusal,1;
+            IF EXISTS(SELECT 1 FROM @excel_owner_positions p JOIN dbo.positions child ON child.stage_src=p.id)
+              THROW 51007,@excel_refusal,1;
+            IF EXISTS(SELECT 1 FROM @excel_owner_positions p JOIN dbo.positions child ON child.parent_id=p.id
+                     JOIN dbo.systems sy ON sy.id=child.system_id WHERE sy.contract_id<>@id)
+              THROW 51007,@excel_refusal,1;
+            IF EXISTS(SELECT 1 FROM @excel_owner_positions p JOIN dbo.act_lines al ON al.position_id=p.id)
+              THROW 51007,@excel_refusal,1;
+            IF EXISTS(SELECT 1 FROM @excel_owner_positions p JOIN dbo.procurement pr ON pr.position_id=p.id)
+              THROW 51007,@excel_refusal,1;
+            IF EXISTS(SELECT 1 FROM @excel_owner_positions p JOIN dbo.movements m ON m.position_id=p.id)
+              THROW 51007,@excel_refusal,1;
+            IF EXISTS(SELECT 1 FROM @excel_owner_positions p JOIN dbo.shipment_lines sl ON sl.position_id=p.id)
+              THROW 51007,@excel_refusal,1;
             """ + (probe ? "\n" + SqlWriteGeneratedIds.FixtureColumnProbeSql : "");
 
     internal static bool ReadIndependentTail(DbDataReader reader,bool afterOwner,bool probe)

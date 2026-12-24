@@ -116,7 +116,8 @@ public sealed class SparseAndNavigationSourceTests
         Assert.Contains("else if (node.Tag is ObjectRow obj) ShowObject(obj);", tree);
         Assert.Contains("else ShowEmptyPage();", tree);
         var guard = Between("private bool CanLeaveScopedEstimate()", "private void ShowHome(");
-        Assert.Contains("ScopedShellNonce is null || PageHost.Content is not EstimateView editing || editing.CanTransferDocument", guard);
+        Assert.Contains("ScopedShellNonce is null || PageHost.Content is not EstimateView editing ||", guard);
+        Assert.Contains("editing.CanTransferDocument || editing.CanLeaveCleanOpening",guard);
         Assert.Contains("return false;", guard);
         Assert.Contains("!CanLeaveScopedEstimate()", Between("private void ShowHome(", "private void ShowEmptyPage("));
     }

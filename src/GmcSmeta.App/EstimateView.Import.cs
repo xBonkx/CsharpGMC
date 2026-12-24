@@ -42,11 +42,18 @@ public partial class EstimateView
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !RouteIdentityCurrent()) return;
         if (nonce is not null)
         {
-            if (!CanStartScopedExcelAppend(snapshot))
+            if(!CanRequestScopedExcelAppend(snapshot))
             {
-                SetStatus(ScopedExcelAppendUnavailableReason(snapshot), true);
+                SetStatus(ScopedExcelAppendUnavailableReason(snapshot),true);
                 return;
             }
+            if(original is null)
+            {
+                var proved=await ReadExcelAppendCapabilityAsync(snapshot,RouteIdentityCurrent);
+                if(proved is null || !RouteIdentityCurrent() || !CanRequestScopedExcelAppend(snapshot))return;
+                original=_scopedExcelAppendOriginal=proved;
+            }
+            if(!CanStartScopedExcelAppend(snapshot))return;
             var picker = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "Загрузить строки КП из Excel",

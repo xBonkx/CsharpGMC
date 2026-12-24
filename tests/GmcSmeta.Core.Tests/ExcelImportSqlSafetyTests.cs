@@ -203,8 +203,13 @@ public sealed class ExcelImportSqlSafetyTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         string Read(string name) => File.ReadAllText(Path.Combine(app, name));
         var load = Read("EstimateView.ScopedDiscount.cs");
-        Assert.Contains("SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct)", load);
-        Assert.Contains("ExcelAppendOriginal: excelAppend", load);
+        Assert.DoesNotContain("SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct)", load);
+        Assert.DoesNotContain("ExcelAppendOriginal: excelAppend", load);
+        var onDemand=Read("EstimateView.Import.Structured.cs");
+        Assert.Contains("SqlExcelAppendCommand.ReadOriginal(conn,tx,contract,ct)",onDemand);
+        Assert.Contains("checkpoint.Cursor.Version!=floor.Version",onDemand);
+        Assert.Contains("original.Identity==owner",onDemand);
+        Assert.Contains("ReadExcelAppendCapabilityAsync(snapshot,RouteIdentityCurrent)",Read("EstimateView.Import.cs"));
         Assert.Contains("SqlRootPositionInsertCommand or SqlExcelAppendCommand", load);
         Assert.Contains("_scopedExcelAppendOriginal = loaded.ExcelAppendOriginal", Read("EstimateView.xaml.cs"));
         Assert.Contains("excel.ReadReceiptValues(conn, tx, ct)", Read("EstimateView.ScopedStructure.cs"));

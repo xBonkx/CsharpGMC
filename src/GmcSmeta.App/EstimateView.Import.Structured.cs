@@ -10,12 +10,54 @@ namespace GmcSmeta.App;
 /// <summary>Non-destructive, full-structure Excel append from the already-open KP.</summary>
 public partial class EstimateView
 {
+    private CancellationTokenSource? _excelAppendProbeCancellation;
+
+    // This is a read-only request to prove capability, not write admission.
+    // Unknown Excel eligibility must not delay an unrelated document opening.
+    private bool CanRequestScopedExcelAppend(EstimateDocument snapshot) =>
+        _excelAppendProbeCancellation is null && _scopedReadNonce is not null &&
+        _scopedCursor is { IsPartial:false } cursor &&
+        _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind)==true &&
+        _scopedStructureIdentity is {Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Locked:false} identity &&
+        identity.ProtocolEpoch==cursor.ProtocolEpoch && ScopedStructureContextReady(snapshot) && ScopedOrderViewReady;
+
     private bool CanStartScopedExcelAppend(EstimateDocument snapshot) =>
-        _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } cursor &&
-        _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind) == true &&
-        _scopedExcelAppendOriginal is { } original && original.Identity == _scopedStructureIdentity &&
-        original.Identity.ProtocolEpoch == cursor.ProtocolEpoch &&
-        ScopedStructureContextReady(snapshot) && ScopedOrderViewReady;
+        CanRequestScopedExcelAppend(snapshot) && _scopedExcelAppendOriginal is {} original &&
+        original.Identity==_scopedStructureIdentity;
+
+    private async Task<SqlExcelAppendCommand.Original?> ReadExcelAppendCapabilityAsync(EstimateDocument snapshot,Func<bool> current)
+    {
+        if(!CanRequestScopedExcelAppend(snapshot) || !current() || _scopedReadNonce is not {} nonce ||
+            _scopedCursor is not {} floor || _scopedStructureIdentity is not {} owner)return null;
+        var connection=_sqlConnectionString; var contract=_contractId;
+        using var request=new CancellationTokenSource();
+        _excelAppendProbeCancellation=request;
+        try
+        {
+            SetStatus("Проверяется возможность импорта Excel в текущее КП…",false);
+            var original=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(conn,tx,ct)=>
+            {
+                var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:floor);
+                if(checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(floor) ||
+                    checkpoint.Cursor.Version!=floor.Version || !checkpoint.EnabledKinds.Contains(SqlExcelAppendCommand.FixtureKind))
+                    throw new SqlWriteDependencyException("Смета изменилась. Обновите КП и повторите импорт.");
+                return SqlExcelAppendCommand.ReadOriginal(conn,tx,contract,ct);
+            },request.Token);
+            if(!request.IsCancellationRequested && current() && ReferenceEquals(floor,_scopedCursor) &&
+                owner==_scopedStructureIdentity && original.Identity==owner)return original;
+            return null;
+        }
+        catch(OperationCanceledException) {return null;}
+        catch(Exception ex)
+        {
+            if(current())SetStatus(ex.Message,true);
+            return null;
+        }
+        finally
+        {
+            if(ReferenceEquals(request,_excelAppendProbeCancellation))_excelAppendProbeCancellation=null;
+        }
+    }
 
     private string ScopedExcelAppendUnavailableReason(EstimateDocument snapshot)
     {
