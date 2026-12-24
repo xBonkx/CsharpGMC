@@ -1,5 +1,9 @@
 24.12.2026 · S-01 №01.1–01.2 [A1361–A1362](S1_ACCEPT_A1000.md#s01-accept-a1361): addressed linked purchase core, 104795→39 scopes, два реальных SQL sessions, точный postimage/Undo, отказ overlap. App.Checks build 0 ошибок; core 246/247 (1 прежний неизменённый source assertion). UI не активирован, 01.3/01.4 следующие; версия и релиз без изменений.
 
+## 24.12.2026 · S-01 №01 (узкие сценарии A1363–A1369, без релиза)
+
+- Unified existing scoped FIFO, exact own purchase note readback + inverse, shared cost tab parent publication, stable KP column widths, qualified Summary instant groups/tiles. Real WPF/SQL: 30/30 each KP/Materials/Summary, 30/30 mixed, 3/3 fixed-stage client sale chain; 39 vs 104795 purchase scope; cost settle ~1s. Full scope sale remains ~22.8s, scroll/other fields/acceptance open. 71/71 targeted, Release 0 errors; src +1834/−68; version unchanged. See [measurements](S1_INPUT_BURST.md).
+
 24.12.2026 · Владелец назначил единственный приоритет S-01 №01: адресный финансовый граф, общий мгновенный независимый ввод, адресная сверка и реальная приёмка (01.1–01.7). Baseline 104795 lock requests за правку, 4,46–6,20 с внутри scope RPC. Карта: прежние №01–16 → №02–17, каждый вложенный номер сдвинут только по родительскому префиксу, R-ID/claims/приёмка без изменений. Остальной список на паузе. Код, БД, версия и релиз не менялись.
 
 24.12.2026 · S-01 №14.3.1/2/04.6/10.3/13.7.1/11.4.1/2/09.7.1 [A1353–A1360](S1_ACCEPT_A1000.md#s01-accept-a1353). Shared dependent amount proof, all-source 10k/20k values XLSX budget, distinct procurement/component native proof, structural external links, five main grid selection/scroll, independent revisit with exact residual. Код +696/−273, тесты +488/−80; App/Pilot build 0 errors, Core.Tests 864/873 (9 baseline source checks, 3 stale current assertions corrected). Live/admin NOT RUN. 115→108 open steps. Пауза по поручению владельца после прохода 39.

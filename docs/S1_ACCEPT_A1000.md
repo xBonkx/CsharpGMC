@@ -1631,3 +1631,12 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1367"></a>
 
 - [ ] **№A1367 · №01.4–01.5 · Связанный КП: смешанные literal закупочные цены и примечания, один FIFO/точечная сверка · 24.12.2026 · CODE DONE (узкий 30 disjoint native roots), real WPF/SQL PASS.** 15 notes +15 purchase, both directions, same-root denied during actual own read lease, next independent opens. Complete exactFifo journal once over all writes (no subset publication); native purchase batch and existing note batch in same Snapshot, common document overlay, each exact receipt. 30/30 SQL, immediate note/price, mixed sparse marker, settle 1321ms vs 3728; visible next max 30.7ms. Full fallback any mismatch. Mixed Undo/Redo, other fields and scroll speed not claimed.
+
+
+<a id="s01-accept-a1368"></a>
+
+- [ ] **№A1368 · №01.5 · Сводная: немедленные групповые закупочные суммы и плитки · 24.12.2026 · CODE DONE (узкий qualified unfiltered KP), live WPF/SQL PASS.** Existing common exact decimal aggregate/row formula, immediate touched group, total and six tiles before native preparation, provisional draft rekey real operation with exact witness, no repeated aggregate worker. Actual 30/30 group/total/tiles and retained draft proofs, 30 trace markers, all native+journal exact. Unproven uniform/missing flags retain existing worker. Visible next max 44.9ms, full scroll/speed acceptance pending.
+
+<a id="s01-accept-a1369"></a>
+
+- [ ] **№A1369 · №01.5 · Связанный КП fixed stage: независимые literal цены клиента в едином FIFO · 24.12.2026 · CODE DONE (узкий admission + immediate root amount + exact full terminal), real WPF/SQL functional PASS.** Precomputed native eligible roots at same displayed checkpoint, 3/3 real first-attempt independent inputs while previous preparation/write pending. Same common reservation/FIFO sequential full graph prepare from positive own receipt, no weakened ownership or signed-stage gates. Each root price/amount immediate; complete Stage/graph terminal, exact receipts and own history, full native Same in actual snapshot. Background 22.8s full graph still slow; derived totals waiting, scroll max135ms, Enter max61.6. NOT finished speed optimization or all fields; targeted linked scope, canonical immediate derived totals, real Undo/peer/unknown and cross-tab remain. 
