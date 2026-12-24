@@ -1,0 +1,139 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlFinancialGraphCommand
+{
+    internal sealed partial class AddressedLinkedSale
+    {
+        // An optional capability from the same authoritative Snapshot. No
+        // assumption about index names, no installation and no fallback table
+        // scan: an absent/disabled/filtered/non-leading key withholds this route.
+        internal sealed class Indexes
+        {
+            private static readonly (string Table,string Column)[] Fields=
+            [
+                ("contracts","stage_of"),("positions","stage_src"),("positions","parent_id"),
+                ("act_lines","position_id"),("acts","contract_id"),("procurement","position_id"),
+                ("shipment_lines","position_id"),("movements","position_id")
+            ];
+            private readonly string[] names;
+            private Indexes(string[] names)=>this.names=names.ToArray();
+
+            internal static Indexes? Capture(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
+            {
+                SqlFeedSnapshot.RequireSnapshot(conn,tx);
+                return Read(conn,tx,token);
+            }
+
+            private static Indexes? Read(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
+            {
+                // Same reviewed leading-key metadata shape as the native
+                // procurement ledger seek admission, batched for this scope.
+                using var cmd=new SqlCommand("""
+                    SELECT w.slot,chosen.name
+                    FROM (VALUES (0,N'contracts',N'stage_of'),(1,N'positions',N'stage_src'),
+                        (2,N'positions',N'parent_id'),(3,N'act_lines',N'position_id'),(4,N'acts',N'contract_id'),
+                        (5,N'procurement',N'position_id'),(6,N'shipment_lines',N'position_id'),
+                        (7,N'movements',N'position_id')) w(slot,t,col)
+                    OUTER APPLY(
+                        SELECT TOP(1) i.name FROM sys.indexes i
+                        JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal=1
+                        JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                        WHERE i.object_id=OBJECT_ID(N'dbo.'+w.t,N'U') AND i.type IN(1,2) AND i.data_space_id>0
+                            AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0
+                            AND c.name=w.col AND c.system_type_id=TYPE_ID(N'bigint')
+                            AND c.user_type_id=c.system_type_id AND c.max_length=8 AND c.is_computed=0
+                        ORDER BY i.index_id
+                    ) chosen ORDER BY w.slot;
+                    """,conn,tx);
+                using var cancel=SqlReadCancellation.Register(cmd,token);
+                using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+                var names=new string[Fields.Length];
+                for(int i=0;i<names.Length;i++)
+                {
+                    if(!reader.Read() || reader.GetInt32(0)!=i || reader.IsDBNull(1) || reader.GetString(1) is not {Length:>0 and <=128} name)
+                        return null;
+                    names[i]=name;
+                }
+                return !reader.Read() && !reader.NextResult()?new(names):null;
+            }
+
+            internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)
+            {
+                if(Read(conn,tx) is not { } current || !names.SequenceEqual(current.names,StringComparer.Ordinal))
+                    throw new SqlWriteDependencyException("Addressed linked sale native seek indexes changed.");
+            }
+
+            internal string Hold(string table,string column)
+            {
+                int index=Array.IndexOf(Fields,(table,column));
+                if(index<0)throw new ArgumentException("Unreviewed linked-sale index.");
+                return " WITH(HOLDLOCK,FORCESEEK(["+names[index].Replace("]","]]")+
+                    "](["+column+"])))";
+            }
+        }
+
+        // Every predicate is checked before mutation and again after the
+        // immutable journal insert, retaining the native ranges until COMMIT.
+        // Foreign/unreviewed copies cannot masquerade as an empty owner range.
+        internal void RequireCurrent(SqlConnection conn,SqlTransaction tx,bool terminal=false)
+        {
+            if(tx.IsolationLevel!=IsolationLevel.ReadCommitted)
+                throw Invalid();
+            indexes.RequireCurrent(conn,tx);
+            root.RequireCurrent(conn,tx); // exact owner/root + procurement/act/shipment/movement absence
+            using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
+            cmd.Parameters.Add("@root",SqlDbType.BigInt).Value=Position;
+            cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=basis.Identity.ContractId;
+
+            string AliasList(IEnumerable<long> ids,string prefix)
+            {
+                var parameters=ids.Select((id,i)=>(Id:id,Name:"@"+prefix+i)).ToArray();
+                foreach(var item in parameters)cmd.Parameters.Add(item.Name,SqlDbType.BigInt).Value=item.Id;
+                return string.Join(",",parameters.Select(p=>p.Name));
+            }
+            var eligibleCopies=copies.Where(c=>c.EligiblePrice is not null).ToArray();
+            var copyIds=AliasList(eligibleCopies.Select(c=>c.Id),"copy");
+            var stageIds=AliasList(eligibleCopies.Select(c=>c.Owner).Distinct(),"stage");
+            // Only untouched eligible copy prices depend on absence of an act;
+            // other incoming copies are fenced by their exact excluded headers.
+            var actsAbsent=eligibleCopies.Length==0?"":$"""
+                OR EXISTS(SELECT 1 FROM dbo.act_lines{indexes.Hold("act_lines","position_id")} WHERE position_id IN({copyIds}))
+                OR EXISTS(SELECT 1 FROM dbo.acts{indexes.Hold("acts","contract_id")}
+                    WHERE contract_id IN({stageIds}) AND (signed<>0 OR signed IS NULL))
+                """;
+            cmd.CommandText=$"""
+                SELECT price,qty,extra_json FROM dbo.positions WITH(UPDLOCK,HOLDLOCK,FORCESEEK) WHERE id=@root;
+                SELECT id,object_id,kind,stage_of,stage_rest,stage_sum,locked
+                FROM dbo.contracts{indexes.Hold("contracts","stage_of")} WHERE stage_of=@owner ORDER BY id;
+                SELECT p.id,p.system_id,sy.contract_id,p.parent_id,p.out_of_kp,p.stage_src,p.price
+                FROM dbo.positions p{indexes.Hold("positions","stage_src")}
+                LEFT JOIN dbo.systems sy WITH(HOLDLOCK,FORCESEEK) ON sy.id=p.system_id
+                WHERE p.stage_src=@root ORDER BY p.id;
+                SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions{indexes.Hold("positions","parent_id")} WHERE parent_id=@root)
+                    {actsAbsent} THEN 0 ELSE 1 END;
+                """ + (terminal?"SELECT CASE WHEN ("+SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate+") THEN 1 ELSE 0 END;":"");
+            using var reader=cmd.ExecuteReader();
+            SqlWriteValue Cell(int i)=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i));
+            if(!reader.Read() || !Cell(0).Equals(price) || !Cell(1).Equals(qty) ||
+                !IsOrdinaryQuantityRow(reader,new SqlFeedProjectionBudget(),2) || reader.Read() || !reader.NextResult())throw Invalid();
+            foreach(var stage in stages)
+                if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=stage.Id || !Cell(1).Equals(stage.Object) ||
+                    !Cell(2).Equals(stage.Kind) || !Cell(3).Equals(stage.Source) || !Cell(4).Equals(stage.Rest) ||
+                    !Cell(5).Equals(stage.Sum) || !Cell(6).Equals(stage.Locked))throw Invalid();
+            if(reader.Read() || !reader.NextResult())throw Invalid();
+            foreach(var copy in copies)
+                if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=copy.Id ||
+                    SqlInteger.ReadInt64(reader,1)!=copy.System || reader.IsDBNull(2) || SqlInteger.ReadInt64(reader,2)!=copy.Owner ||
+                    !Cell(3).Equals(copy.Parent) || !Cell(4).Equals(copy.Outside) || !Cell(5).Equals(copy.Source) ||
+                    copy.EligiblePrice is { } old && !Cell(6).Equals(old))throw Invalid();
+            if(reader.Read() || !reader.NextResult() || !reader.Read() || reader.GetInt32(0)!=1 || reader.Read())throw Invalid();
+            if(terminal && (!reader.NextResult() || !reader.Read() || reader.GetInt32(0)!=1 || reader.Read()))throw Invalid();
+            if(reader.NextResult())throw Invalid();
+        }
+
+        private static SqlWriteDependencyException Invalid()=>new("Addressed linked sale native stage, incoming membership or root changed.");
+    }
+}
