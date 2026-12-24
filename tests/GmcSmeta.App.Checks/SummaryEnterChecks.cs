@@ -19,13 +19,14 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true); Scenario("kp",true,true);
         Scenario("kp",false,true,sameRoot:true); Scenario("kp",true,true,sameRoot:true);
         Scenario("kp",false,true,saleFirst:true); Scenario("kp",true,true,saleFirst:true);
+        Scenario("kp",false,true,sameRoot:true,returnToKp:true); Scenario("kp",false,true,saleFirst:true,returnToKp:true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -99,6 +100,19 @@ internal static class SummaryEnterChecks
             _=index.ByPositionId;
             var a=index.MountedPosition(roots[0].Id)!; var b=index.MountedPosition(roots[1].Id)!;
             var kp=(DataGrid)h.Page.FindName("EstimateGrid"); var qty=kp.Columns.Single(c=>c.SortMemberPath=="qty");
+            void ReturnToEstimate(bool afterAck=false)
+            {
+                if(!returnToKp) return;
+                if(!afterAck) ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                var footer=(TextBlock)h.Page.FindName("MaterialsText");
+                var section=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem);
+                ScopedEnterHarness.Wait(()=>a.DisplayAmount==36 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) &&
+                    a.PreviewPriceText==EstimateVisualPolicy.Money(12) && footer.Text==EstimateVisualPolicy.AmountText(start+16) &&
+                    section.OwnsSectionAmountPreview(start+16),"return КП retains same-root row, section and contract");
+                Check(h.Submitted.Length==(afterAck?2:1),"third navigation sent a writer or awaited SQL");
+                Check(a.Source.Qty==2 && a.Source.Price==10 && ScopedEnterHarness.Begin(kp,a,qty) is null,
+                    "display return did not preserve original owner or admitted another editor");
+            }
             if(fromEstimate)
             {
                 h.Set("_estimate",null); ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true; h.Set("_estimate",doc);
@@ -123,7 +137,9 @@ internal static class SummaryEnterChecks
                         rows[0].ShownMoney.Value.MSellText==Money.Format(36),"same root price and quantity must paint before first ACK");
                     ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
                         panel.SummaryTileSellValue.Text==Money.Format(start+16),"same root section and contract before price ACK");
+                    ReturnToEstimate();
                     h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered Summary quantity after КП sale");
+                    ReturnToEstimate(afterAck:true);
                     Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                         d.Target.Id==rows[0].PositionId && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),
                         "same root quantity must use untouched native original");
@@ -153,7 +169,9 @@ internal static class SummaryEnterChecks
                         "same root quantity and sale did not paint before first ACK");
                     ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
                         panel.SummaryTileSellValue.Text==Money.Format(start+16),"same root section and contract before quantity ACK");
+                    ReturnToEstimate();
                     h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered same-root price after quantity");
+                    ReturnToEstimate(afterAck:true);
                     Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                         d.Target.Id==rows[0].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
                         "same-root price must use its untouched native original");

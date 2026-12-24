@@ -739,6 +739,7 @@ public partial class EstimateView : UserControl
         internal TagRules? ColdRules;
         internal CostTotalsData? ColdTotals;
         internal Func<bool>? ImageCurrent;
+        internal (EstimateDocument First,Func<bool> Owner)? WarmPairReturn;
         internal Task<AcceptedMoneyImage?>? Delta;
         internal CancellationTokenSource? Display;
         internal void RetireSharedPrice()

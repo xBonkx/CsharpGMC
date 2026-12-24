@@ -98,7 +98,7 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
     internal static bool ReviewedHistoryMode(SqlConnection conn,SqlTransaction tx)=>
         ReviewedShape(conn,tx)&&ReviewedHistoryShape(conn,tx);
 
-    private static long? TargetId(SqlConnection conn,SqlTransaction tx,string key,string hint)
+    internal static long? TargetId(SqlConnection conn,SqlTransaction tx,string key,string hint)
     {
         using var cmd=new SqlCommand("SELECT id FROM dbo.catalog_items "+hint+" WHERE [key]=@key;",conn,tx);
         cmd.Parameters.Add("@key",SqlDbType.NVarChar,600).Value=key;
@@ -108,7 +108,7 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
         if(id<=0 || r.Read() || r.NextResult()) throw Changed();
         return id;
     }
-    private static Dictionary<int,string> Ranges(SqlConnection conn,SqlTransaction tx,CancellationToken token,bool history=false)
+    internal static Dictionary<int,string> Ranges(SqlConnection conn,SqlTransaction tx,CancellationToken token,bool history=false)
     {
         if(!ReviewedMasterShape(conn,tx) || history&&!ReviewedHistoryShape(conn,tx)) throw Changed();
         var indexes=SqlCatalogFillWorkRanges.IndexNames(conn,tx,SqlCatalogRenameCommand.RangeIndexesSql,token);

@@ -45,7 +45,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         return map && (hasFamily ? plain || hasLeaf : rows.Count>1);
     }
 
-    private static bool ProvenComponentFormulaFamilies(IReadOnlyList<CopiedRow> rows,string? nonce=null,Guid? epoch=null,HashSet<long>? donors=null)
+    private static bool ProvenComponentFormulaFamilies(IReadOnlyList<CopiedRow> rows,string? nonce=null,Guid? epoch=null,HashSet<long>? donors=null,bool anyVerifiedShape=false)
     {
         if(rows.Count is 0 or > PastedPositions.MaxRows) return false;
         donors??=[];
@@ -68,7 +68,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             foreach(var id in origin.Ids) if(id<=0 || !donors.Add(id)) return false;
             previous=origin; nonce??=proof.Nonce; epoch??=proof.Epoch;
         }
-        return hasFamily ? hasComponentMap || hasFormula && (hasPlain || hasLeaf) : rows.Count>1 && hasFormula;
+        return anyVerifiedShape || (hasFamily ? hasComponentMap || hasFormula && (hasPlain || hasLeaf) : rows.Count>1 && hasFormula);
     }
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&

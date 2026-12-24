@@ -1754,9 +1754,10 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         var rows = new List<MaterialsRow>();
         List<MaterialsRow>? first = gridOpening is not null && openingRows > 0 ? new(openingRows) : null;
-        // Only supplier headers and members which the native filter proves
+        // Only complete groups and members which the native filter proves
         // can enter the first frame. Hidden slots stay private until Finish.
-        List<(int Start, MaterialsProjection.SupplierGroup Group)>? deferred = null;
+        List<(int Start, MaterialsProjection.SupplierGroup Group, bool HeaderOnly)>? deferred = null;
+        List<(int Start, List<CostMaterialsPosition> Members, int Parent)>? deferredMerged = null;
         MaterialsRow SupplierHeader(MaterialsProjection.SupplierGroup group)
         {
             var header = MaterialsSupplierHeader(group.Supplier, group.Members, group.Cost);
@@ -1765,6 +1766,18 @@ public partial class EstimateView
         }
         MaterialsRow SupplierPosition(CostMaterialsPosition p, MaterialsRow header) =>
             MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), header);
+        MaterialsRow MergedHeader(List<CostMaterialsPosition> members, MaterialsRow? parent)
+        {
+            var group = MaterialsMergedHeader(members, labels, parent);
+            if (gridOpening is not null) group.HasChildren = true;
+            return group;
+        }
+        MaterialsRow MergedPosition(CostMaterialsPosition p, MaterialsRow? group, bool member) =>
+            member && regroupPublished
+                ? new MaterialsRow { RegroupMember = true, Source = p, PositionId = p.Id, SystemId = p.SystemId,
+                    SystemLabel = labels.GetValueOrDefault(p.SystemId, ""), Parent = group }
+                : MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group);
+        MaterialsRow? Parent(int index) => index < 0 ? null : rows[index];
         bool MatchesNative(CostMaterialsPosition p)
         {
             token.ThrowIfCancellationRequested();
@@ -1788,17 +1801,72 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             if (first is { Count: > 0 }) gridOpening!(first.ToArray());
             if (deferred is not null)
-                foreach (var (start, group) in deferred)
+                foreach (var (start, group, headerOnly) in deferred)
                 {
                     token.ThrowIfCancellationRequested();
                     var header = rows[start] ??= SupplierHeader(group);
+                    if (headerOnly) continue;
                     for (var i = 0; i < group.Members.Count; i++)
                     {
                         token.ThrowIfCancellationRequested();
                         rows[start + i + 1] ??= SupplierPosition(group.Members[i], header);
                     }
                 }
+            if (deferredMerged is not null)
+                foreach (var (start, members, parent) in deferredMerged)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (members.Count == 1)
+                        rows[start] ??= MergedPosition(members[0], Parent(parent), member: false);
+                    else
+                    {
+                        var group = rows[start] ??= MergedHeader(members, Parent(parent));
+                        for (var i = 0; i < members.Count; i++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            rows[start + i + 1] ??= MergedPosition(members[i], group, member: true);
+                        }
+                    }
+                }
             return rows;
+        }
+        // The collapsed merged header's name is exactly its first member's
+        // name: the name-only group match (no missing/system restriction)
+        // implies that member matches too. Thus ANY native member proves
+        // exact eligibility, including groups spanning multiple systems.
+        void AddMerged(List<CostMaterialsPosition> membersInOrder, int parent = -1, bool parentVisible = true)
+        {
+            foreach (var ps in MaterialsMerge.Groups(membersInOrder))
+            {
+                token.ThrowIfCancellationRequested();
+                var start = rows.Count;
+                if (first is not null && (!parentVisible || openingNativeFilter is not null && !ps.Any(MatchesNative)))
+                {
+                    (deferredMerged ??= []).Add((start, ps, parent));
+                    rows.AddRange(Enumerable.Repeat<MaterialsRow>(null!, ps.Count == 1 ? 1 : ps.Count + 1));
+                    continue;
+                }
+                if (ps.Count == 1)
+                {
+                    Add(MergedPosition(ps[0], Parent(parent), member: false));
+                    continue;
+                }
+                var group = MergedHeader(ps, Parent(parent));
+                Add(group);
+                // Merged children retain their default collapsed disclosure even
+                // during search, so they never consume the first visible budget.
+                if (first is not null)
+                {
+                    (deferredMerged ??= []).Add((start, ps, parent));
+                    rows.AddRange(Enumerable.Repeat<MaterialsRow>(null!, ps.Count));
+                }
+                else
+                    foreach (var p in ps)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Add(MergedPosition(p, group, member: true));
+                    }
+            }
         }
         if (mode == "kp")
         {
@@ -1817,10 +1885,12 @@ public partial class EstimateView
                 token.ThrowIfCancellationRequested();
                 var members = g.Members;
                 var start = rows.Count;
-                if (mode == "sup" && first is not null && openingNativeFilter is not null && !members.Any(MatchesNative))
+                if (first is not null && openingNativeFilter is not null && !members.Any(MatchesNative))
                 {
-                    (deferred ??= []).Add((start, g));
-                    rows.AddRange(Enumerable.Repeat<MaterialsRow>(null!, members.Count + 1));
+                    var merged = mode == "sup_same";
+                    (deferred ??= []).Add((start, g, merged));
+                    rows.AddRange(Enumerable.Repeat<MaterialsRow>(null!, merged ? 1 : members.Count + 1));
+                    if (merged) AddMerged(members, start, parentVisible: false);
                     continue;
                 }
                 var header = SupplierHeader(g);
@@ -1833,50 +1903,23 @@ public partial class EstimateView
                         token.ThrowIfCancellationRequested();
                         if (first is not null && openingNativeFilter is not null && !MatchesNative(p))
                         {
-                            rows.Add(null!); // nonmatching member, not an ItemsSource row
+                            rows.Add(null!); // nonmatching member, deferred private slot
                             skipped = true;
                         }
                         else Add(SupplierPosition(p, header));
                     }
-                    if (skipped) (deferred ??= []).Add((start, g));
+                    if (skipped) (deferred ??= []).Add((start, g, false));
                 }
                 else
                 {
-                    foreach (var row in MaterialsMergedRows(members, labels, token, header, regroupPublished, prelink: gridOpening is not null))
-                        Add(row);
+                    AddMerged(members, start);
                 }
             }
             return Finish();
         }
         // «Одинаковые вместе» (same): имя+ед. на одной строке, сумма количеств.
-        foreach (var row in MaterialsMergedRows(top, labels, token, regroupPublished: regroupPublished, prelink: gridOpening is not null))
-            Add(row);
+        AddMerged(top);
         return Finish();
-    }
-
-    private static IEnumerable<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top,
-        Dictionary<long, string> labels, CancellationToken token, MaterialsRow? parent = null, bool regroupPublished = false, bool prelink = false)
-    {
-        foreach (var ps in GmcSmeta.Core.Domain.MaterialsMerge.Groups(top))
-        {
-            token.ThrowIfCancellationRequested();
-            if (ps.Count == 1)
-            {
-                yield return MaterialsPositionRow(ps[0], "", labels.GetValueOrDefault(ps[0].SystemId), parent);
-                continue;
-            }
-            var group = MaterialsMergedHeader(ps, labels, parent);
-            if (prelink) group.HasChildren = true;
-            yield return group;
-            foreach (var p in ps)
-            {
-                token.ThrowIfCancellationRequested();
-                yield return regroupPublished
-                    ? new MaterialsRow { RegroupMember = true, Source = p, PositionId = p.Id, SystemId = p.SystemId,
-                        SystemLabel = labels.GetValueOrDefault(p.SystemId, ""), Parent = group }
-                    : MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), group);
-            }
-        }
     }
 
     private static MaterialsRow MaterialsSupplierHeader(string supplier,

@@ -202,7 +202,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
     public void SameRootWarmSummarySaleUsesTheBorrowedQuantityWithoutChangingItsNativePriceOriginal()
     {
         var cells=Read("EstimateView.ScopedCells.cs");
-        Assert.Contains("Dictionary<(long Id,string Field),(object Row,Func<ScopedCellInput,bool,bool> Exact)> Paints",cells);
+        Assert.Contains("Dictionary<(long Id,string Field),(object Row,Func<ScopedCellInput,bool,bool,bool> Exact)> Paints",cells);
         Assert.Contains("prefix.Paints.TryGetValue((entry.Id,entry.Field),out var own)",cells);
         Assert.Contains("ReferenceEquals(First.NumericSuccessor?.Command,cmd)",cells);
         Assert.Contains("ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money)",cells);
@@ -265,7 +265,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("field is (\"qty\" or \"price\") && field!=prefix.First.Field",gate);
         Assert.Contains("scalar.CanFollowLiteralEstimateField(other)",gate);
         Assert.Contains("CanProjectIndependentLeaf(prefix.Source.Source,field,kp)",gate);
-        Assert.Contains("Row.OwnsSalePaint(paint,settled) && ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money)",gate);
+        Assert.Contains("Row.OwnsSalePaint(paint,settled) || carried && settled && Row.OwnsSalePaint(paint,false)",gate);
+        Assert.Contains("ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money)",gate);
         Assert.Contains("prefix.First.Field==\"price\" && (burst.Accepted.Count!=2 || entry.Id!=prefix.First.Id)",gate);
         Assert.Contains("RootSource(allowSale:true)",Read("EstimateView.AcceptedMoney.cs"));
         var summary=Read("EstimateView.CostSummary.cs");
@@ -288,13 +289,36 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("if(field==\"qty\") settle+=BeginCostTabIdentityPreview(row,\"qty\",money.QtyText)",material);
         var cells=Read("EstimateView.ScopedCells.cs");
         Assert.Contains("ReferenceEquals(qty,view._costTabPreviews.GetValueOrDefault(qty.Display))",cells);
-        Assert.Contains("ReferenceEquals(qty.Display.Current,qty.Edit) && qty.Settled==settled",cells);
+        Assert.Contains("ReferenceEquals(qty.Display.Current,qty.Edit) && HoldsSettlement(qty.Settled,settled,carried)",cells);
         var aggregate=Read("EstimateView.Materials.Aggregates.cs");
         Assert.Contains("b.OtherFieldOriginal is {} qtyOriginal && a.OtherFieldOriginal is null",aggregate);
         Assert.Contains("quantity.FollowsLiteralEstimateField(price,qtyOriginal) && MatchesLiteralRootNumber(sell,source,sale,\"price\")",aggregate);
         Assert.Contains("field==\"qty\" ? source.Qty==old && painted==(source with {Qty=next})",aggregate);
         var accepted=Read("EstimateView.AcceptedMoney.cs");
         Assert.Contains("grouping==\"kp\" && RootSource(allowSale:true)",accepted);
+    }
+
+    [Fact]
+    public void ExactSameRootPairCanCarryOnlyItsCanonicalDisplayBackAcrossObservedVisits()
+    {
+        var money=Read("EstimateView.AcceptedMoney.cs");
+        var capture=money.Split("private void CaptureWarmPairReturn(")[1].Split("private async Task OfferRetainedMixedRootAsync(")[0];
+        foreach(var part in new[]{"burst.Accepted is not [var first,var second]", "ReferenceEquals(first.NumericSuccessor,second)",
+            "!successor.FollowsLiteralEstimateField(predecessor,other)", "WarmPaintPrefix(tab,tab.Mode,_scopedCellReadbacks.Count)",
+            "HasMixedRootDraft(first)", "row.OwnsRootNumberPreview(first.Field,firstValue)",
+            "SameWarmRootNumbers(kp,cost,first.Id,burst.Cursor.ProtocolEpoch)",
+            "ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true)",
+            "visits.Current && Stable()", "visits.Begin(from,to,Stable)", "retired=true", "return static ()=>{}"})
+            Assert.Contains(part,capture);
+        Assert.Contains("tab.WarmPairReturn=(firstImage,Owner)",capture);
+        Assert.Contains("tab.ImageCurrent=Owner",capture);
+        Assert.Contains("row.ShareCostPrice(null,Owns,next)",money);
+        Assert.Contains("row.DisplayAmount!=next.DisplayAmount",money);
+        Assert.Contains("section.OwnsSectionAmountPreview(priorSection.Amount)",money);
+        var cells=Read("EstimateView.ScopedCells.cs");
+        Assert.Contains("ExactWarmPaints(tab,prefix,confirmed,carried:false)?prefix:null",cells);
+        Assert.Contains("settled ? !ExactInputReceipt(burst,entry)",cells);
+        Assert.Contains("carried ? !PendingOrConfirmedPrice(entry) : entry.Completion.IsCompleted",cells);
     }
 
     [Fact]

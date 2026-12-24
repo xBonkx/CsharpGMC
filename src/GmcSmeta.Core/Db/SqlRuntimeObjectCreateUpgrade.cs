@@ -66,6 +66,14 @@ internal static class SqlRuntimeObjectCreateUpgrade
             SqlCatalogUnusedMergeCommand.ReviewedHistoryMode)||empty;
     }
 
+    internal static bool EnableCatalogLeafMerge(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)
+    {
+        var empty=EnableCatalogUnusedMerge(conn,tx,target,deployment,epoch);
+        return EnableKind(conn,tx,target,deployment,epoch,SqlCatalogLeafMergeCommand.FixtureKind,
+            SqlCatalogLeafMergeCommand.ReviewedShape)||empty;
+    }
+
     internal static bool EnableCatalogRename(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCatalogRenameCommand.FixtureKind,

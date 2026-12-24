@@ -16,7 +16,15 @@ internal static class SummaryPriceExchangeWorkbook
     private const string Format = "GMC:S01:summary-material-client-price:1";
     private static readonly string[] Headers = ["Позиция", "Раздел", "Наименование", "Ед.", "Было", "Новая цена клиенту", "Система"];
     private static readonly string[] PlanHeaders = ["Позиция", "Раздел", "Наименование", "Ед.", "Было", "Новая плановая цена закупки", "Система"];
-    private static string[] Columns(SqlSummaryPriceExchange.Source s) => s.IsPlan ? PlanHeaders : s.Transport is null ? Headers : TransportHeaders;
+    private static bool HasActual(SqlSummaryPriceExchange.Source source) =>
+        source.IsPlan && source.Rows.Any(r=>r.DisplayedFact.HasValue);
+    private static string[] Columns(SqlSummaryPriceExchange.Source s) => HasActual(s) ?
+        [..PlanHeaders,"Факт по счёту (не изменяется)"] :
+        s.IsPlan ? PlanHeaders : s.Transport is null ? Headers : TransportHeaders;
+    // Use the canonical displayed price here; the hidden owner stamp and
+    // transaction proof preserve the exact native FLOAT independently.
+    private static string Actual(SqlSummaryPriceExchange.Row row) =>
+        row.DisplayedFact is decimal fact ? SqlSummaryPriceExchange.PriceText(fact) : "нет факта";
     private static readonly string[] TransportHeaders = ["Ключ статьи", "Статья", "Сумма", "Ед.", "Было", "Новая сумма", "Документ"];
     private static string SheetName(SqlSummaryPriceExchange.Source s) => s.IsPlan ? "План закупки" : s.Transport is null ? Sheet : "Транспорт КП";
     private static string[] Metadata(SqlSummaryPriceExchange.Source s)
@@ -52,6 +60,7 @@ internal static class SummaryPriceExchangeWorkbook
     {
         var sheet = book.AddWorksheet(SheetName(source));
         var headers = Columns(source);
+        var actual=HasActual(source);
         var meta = Metadata(source);
         for (var c = 0; c < meta.Length; c++) sheet.Cell(1,c+1).Value = meta[c];
         sheet.Row(1).Hide();
@@ -64,9 +73,11 @@ internal static class SummaryPriceExchangeWorkbook
             for (var c = 0; c < fields.Length; c++) sheet.Cell(i+3,c == 5 ? 7 : c+1).Value = fields[c];
             // Plain text preserves significant digits when Excel re-saves an untouched workbook.
             if (r.Price is decimal p) sheet.Cell(i+3,6).Value = SqlSummaryPriceExchange.PriceText(p);
+            if (actual) sheet.Cell(i+3,8).Value=Actual(r);
         }
         sheet.Range(3,6,2+source.Rows.Length,6).Style.Fill.BackgroundColor = XLColor.LightYellow;
         sheet.Columns(1,7).Width = 19; sheet.Column(2).Width = 34; sheet.Column(3).Width = 52;
+        if (actual) sheet.Column(8).Width=32;
         sheet.Column(7).Hide(); sheet.SheetView.FreezeRows(2);
     }
 
@@ -111,8 +122,10 @@ internal static class SummaryPriceExchangeWorkbook
 
     private static IReadOnlyDictionary<long,string> SheetChanges(IXLWorksheet sheet,SqlSummaryPriceExchange.Source source)
     {
+        var actual=HasActual(source);
         if (sheet.MergedRanges.Any() || sheet.LastRowUsed()?.RowNumber() != 2+source.Rows.Length ||
-            sheet.LastColumnUsed()?.ColumnNumber() != 7 || source.Transport is null && !sheet.Cell(1,7).IsEmpty()) throw Invalid();
+            sheet.LastColumnUsed()?.ColumnNumber() != (actual?8:7) ||
+            source.Transport is null && !sheet.Cell(1,7).IsEmpty() || actual && !sheet.Cell(1,8).IsEmpty()) throw Invalid();
         static string Text(IXLCell cell) => cell.HasFormula ? throw Invalid() : cell.DataType switch
         { XLDataType.Blank => "", XLDataType.Text => cell.GetString(), _ => throw Invalid() };
         var meta = Metadata(source);
@@ -126,6 +139,7 @@ internal static class SummaryPriceExchangeWorkbook
             var fields = Originals(r,source.Transport is not null);
             for (var c = 0; c < fields.Length; c++)
                 if (Text(sheet.Cell(i+3,c == 5 ? 7 : c+1)) != fields[c]) throw Invalid();
+            if (actual && Text(sheet.Cell(i+3,8))!=Actual(r)) throw Invalid();
             var cell = sheet.Cell(i+3,6);
             if (cell.HasFormula) throw Invalid();
             var input = cell.DataType == XLDataType.Number

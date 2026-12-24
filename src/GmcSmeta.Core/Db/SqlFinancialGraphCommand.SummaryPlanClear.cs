@@ -256,7 +256,7 @@ internal sealed partial class SqlFinancialGraphCommand
         }
         if (seen!=changes.Count) throw Invalid();
         return (basis,targets.ToArray());
-        static SqlWriteDependencyException Invalid() => new("Не подтверждены все плановые цены обычных позиций без факта по счёту. Ничего не изменено.");
+        static SqlWriteDependencyException Invalid() => new("Не подтверждены исходные плановые цены или факты по счёту. Ничего не изменено.");
     }
 
     internal static void RequireSummaryPlanExchangeSources(SqlConnection conn, SqlTransaction tx,
@@ -292,7 +292,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 SqlWriteValue.From(target.ProcurementId));
             if (target.ProcurementId is long procurement)
             {
-                yield return new(new(SqlWriteEntity.Procurement, procurement, "cost_price"), SqlWriteValue.From(null));
+                yield return new(new(SqlWriteEntity.Procurement, procurement, "cost_price"), SqlWriteValue.From(target.SupplierProof?.NativeInvoiceFact));
                 if (target.SupplierProof is { } proof)
                 {
                     yield return new(new(SqlWriteEntity.Procurement,procurement,"supplier_id"),SqlWriteValue.From(proof.SupplierId));
@@ -350,7 +350,8 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static bool MatchesSummaryPlanFact(IDataRecord reader,int ordinal,SummaryPlanClearTarget target)
     {
-        if (!reader.IsDBNull(ordinal+1) ||
+        if (!SqlWriteValue.From(target.SupplierProof?.NativeInvoiceFact).MatchesNative(
+                reader.IsDBNull(ordinal+1)?null:reader.GetDouble(ordinal+1)) ||
             (reader.IsDBNull(ordinal)?(long?)null:SqlInteger.ReadInt64(reader,ordinal))!=target.ProcurementId) return false;
         if (target.SupplierProof is not { } proof) return true;
         if (reader.FieldCount<ordinal+5 || reader.IsDBNull(ordinal) || reader.IsDBNull(ordinal+3)) return false;
@@ -399,7 +400,9 @@ internal sealed partial class SqlFinancialGraphCommand
             ? children[target.Row.Position].Take(2).ToArray() is [{ Fact: false } child] &&
                 child.Parent == parent && child.System == target.Row.System && child.Procurement == target.ProcurementId
             : rows[target.Row.Position].Take(2).ToArray() is
-            [{ ProcurementIdentityKnown: true, Fact: false } row] && row.NativeProcurementId == target.ProcurementId &&
+            [{ ProcurementIdentityKnown: true } row] && row.NativeProcurementId == target.ProcurementId &&
+                row.Fact==(target.SupplierProof?.NativeInvoiceFact.HasValue==true) &&
+                SqlSummaryPriceExchange.MatchesMixedFactPrice(target.SupplierProof?.NativeInvoiceFact,row.FactPrice) &&
                 (target.SupplierProof is null || row.Supplier==(target.SupplierProof.SupplierName??"")));
     }
 }

@@ -156,8 +156,12 @@ public partial class EstimateView
                 if (frozen is not null)
                 {
                     if (formulaOriginals is not null)
+                    {
+                        bool complete=frozen.All(formulaOriginals.ContainsKey) && frozen.All(SqlRootPositionInsertCommand.HasMaterialClipboardRootShape);
                         for (int i=0;i<frozen.Length;i++)
-                            if (formulaOriginals.TryGetValue(frozen[i],out var original)) frozen[i]=original.Verify(nonce,empty.Identity);
+                            if (formulaOriginals.TryGetValue(frozen[i],out var original))
+                                frozen[i]=original.Verify(nonce,empty.Identity,bindPlainFamily:complete);
+                    }
                     return ((IReadOnlyList<PastedPosition>?)null,frozen);
                 }
                 if (string.IsNullOrWhiteSpace(text) || EstimateClipboardPolicy.ClassifyNumberColumn(text,out _)!=EstimateClipboardPolicy.NumberColumnKind.Other)
@@ -182,12 +186,26 @@ public partial class EstimateView
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
             display.Begin();
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
-            var ids=await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor,allowMissing:table is not null);
+            bool reviewedSource=internalCopy && SqlRootPositionInsertCommand.SupportsFirstReviewedCatalogKeys(nonce,empty,rows);
+            var ids=await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor,
+                allowMissing:table is not null || reviewedSource);
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
+            bool registerInternal=reviewedSource && ids.Contains(0);
+            if(registerInternal)
+            {
+                var missing=catalogRows.Where((r,i)=>ids[i]==0).DistinctBy(r=>Catalog.Key(r.Name,r.Unit)).ToArray();
+                var names=string.Join("\n",missing.Take(5).Select(r=>$"• {r.Name} ({r.Unit})"));
+                if(missing.Length>5)names+=$"\n… и ещё {missing.Length-5}";
+                if(MessageBox.Show(shell,$"Добавить в общий справочник новые наименования: {missing.Length}?\n{names}\n\n"+
+                    "При отмене вставки в КП эти записи останутся в справочнике.","Вставка в первый раздел",
+                    MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                if(!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
+            }
             var prepared=await Task.Run(() =>
             {
-                var command=hasChildren
-                    ? SqlRootPositionInsertCommand.CreateOwnedFirstClipboardFamilies(nonce,empty,rows,ids,Guid.NewGuid(),owner)
+                var command=registerInternal
+                    ? SqlRootPositionInsertCommand.CreateOwnedFirstReviewedClipboard(nonce,empty,rows,ids,Guid.NewGuid(),owner)
+                    : hasChildren ? SqlRootPositionInsertCommand.CreateOwnedFirstClipboardFamilies(nonce,empty,rows,ids,Guid.NewGuid(),owner)
                     : table is not null ? SqlRootPositionInsertCommand.CreateOwnedFirstExcelClipboardTable(nonce,empty,rows,ids,Guid.NewGuid(),owner)
                     : SqlRootPositionInsertCommand.CreateOwnedFirstClipboard(nonce,empty,rows,ids,Guid.NewGuid(),owner);
                 return SqlWriteExecutor.Prepare(command.Intent,command);

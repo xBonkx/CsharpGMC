@@ -92,7 +92,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var grouped = materials[groupedStart..groupedEnd];
         foreach (var forbidden in new[] { "MaterialsGrid", "Dispatcher", "_materials", "ItemsSource" })
             Assert.DoesNotContain(forbidden, grouped);
-        Assert.Contains("MaterialsMergedRows(members, labels, token, header, regroupPublished, prelink:", grouped);
+        Assert.Contains("AddMerged(members, start)", grouped);
     }
     [Fact]
     public void SparseMaterialsKeepsExistingPublicationAndFullFallback()

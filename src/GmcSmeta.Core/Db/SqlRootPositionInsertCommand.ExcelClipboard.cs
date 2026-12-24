@@ -34,9 +34,9 @@ internal sealed partial class SqlRootPositionInsertCommand
             afterId: after, batch: rows.Select((row, i) => new ClipboardRoot(row with { Children = null }, catalog[i])).ToArray());
     }
 
-    // Only the external table builder can supply an absent (zero) catalog ID.
-    // The intent retains exact keys/values for these ordinals under the target
-    // section; existing catalog entries still take their own shared scopes.
+    // External table or reviewed native first clipboard can supply an absent
+    // (zero) catalog ID. The intent binds exact keys/values for these ordinals
+    // to the target; existing catalog entries still take shared scopes.
     private bool AddsExcelCatalogKeys => batch?.Any(row => row.CatalogId == 0)==true;
     private int ExcelCatalogPayloadBytes => AddsExcelCatalogKeys ? batch!.Length * sizeof(long) : 0;
     private int ClipboardBatchPayloadBytes => SqlWriteGeneratedIds.PayloadBytes(batch!.Length)+ExcelCatalogPayloadBytes;

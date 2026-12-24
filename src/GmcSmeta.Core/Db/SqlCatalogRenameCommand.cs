@@ -17,7 +17,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
         SqlActSignatureCommand.Digest(new {positions,prices});
     internal static readonly string EmptyLinksDigest=DigestLinks([],[]);
     internal const string HistoryColumns="id,contract_id,CONVERT(binary(8),price),CONVERT(binary(8),purchase_price),[date],created_at";
-    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item,bool MergeReady=false,bool HistoryMergeReady=false)
+    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item,bool MergeReady=false,bool HistoryMergeReady=false,bool LeafMergeReady=false)
     {
         // ForSelection counted the complete physical position set, not just priced rows.
         // Without any positions the management page's latest-price OUTER APPLY has no donor.
@@ -149,6 +149,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
                 return null;
             var mergeReady=false;
             var historyReady=false;
+            var leafReady=false;
             if(row.Uses==0 && (kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind)||kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind)))
             {
                 // Optional merge evidence must not hide an ordinary rename.
@@ -163,7 +164,11 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
                 }
                 catch(SqlException) when(!ct.IsCancellationRequested) { }
             }
-            return new(nonce,cursor,row,mergeReady,historyReady);
+            if(row.Uses==1 && kinds.Contains(SqlCatalogLeafMergeCommand.FixtureKind))
+                try { leafReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx) &&
+                    SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx); }
+                catch(SqlException) when(!ct.IsCancellationRequested) { }
+            return new(nonce,cursor,row,mergeReady,historyReady,leafReady);
         }
         // The extra proof is optional: missing metadata rights, a changed index or an unavailable
         // witness table must not turn a successfully readable history into an editable one.
@@ -248,12 +253,13 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
         return true;
     }
 
-    private static Row? Read(SqlConnection conn,SqlTransaction tx,long id,bool pin,CancellationToken ct)
+    internal static Row? Read(SqlConnection conn,SqlTransaction tx,long id,bool pin,CancellationToken ct,
+        IReadOnlyDictionary<int,string>? rangeProof=null)
     {
         var head=pin ? "WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "WITH(FORCESEEK)";
         // An unfiltered leading key covers absent child rows as well. Never substitute a
         // table-wide serializable scan for the physical range proof.
-        var indexes=SqlCatalogFillWorkRanges.IndexNames(conn,tx,RangeIndexesSql,ct);
+        var indexes=rangeProof??SqlCatalogFillWorkRanges.IndexNames(conn,tx,RangeIndexesSql,ct);
         if(!indexes.TryGetValue(1,out var positionsIndex) || !indexes.TryGetValue(2,out var historyIndex)) return null;
         var positionsSeek=SqlCatalogFillWorkRanges.Seek(positionsIndex,"catalog_item_id",pin);
         var pricesSeek=SqlCatalogFillWorkRanges.Seek(historyIndex,"item_id",pin);

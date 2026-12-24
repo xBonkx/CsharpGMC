@@ -102,6 +102,7 @@ internal static class SqlRuntimeInstaller
         var companyMetadataReady=companyDeleteReady && SqlCompanyCreateCommand.ReviewedColumns(conn,tx,contactShapeProven:true);
         SqlEmptyKpFolderIndex.Ensure(conn, tx);
         Execute(LegalIndexDdl, conn, tx);
+        var catalogLeafMergeReady=catalogMergeReady && SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx);
 
         Execute(SqlWriteProtocolSchema.JournalDdl + SqlWriteGeneratedIds.FixtureColumnDdl +
             "ALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING WITH(TRACK_COLUMNS_UPDATED=OFF);", conn, tx);
@@ -119,6 +120,7 @@ internal static class SqlRuntimeInstaller
             .Where(kind=>kind!=SqlCatalogRenameCommand.FixtureKind || catalogRenameReady)
             .Where(kind=>kind!=SqlCatalogUnusedMergeCommand.FixtureKind || catalogMergeReady)
             .Where(kind=>kind!=SqlCatalogUnusedMergeCommand.HistoryKind || catalogHistoryMergeReady)
+            .Where(kind=>kind!=SqlCatalogLeafMergeCommand.FixtureKind || catalogLeafMergeReady)
             .Where(kind=>kind!=SqlCompanyContactCommand.FixtureKind || companyContactReady)
             .Where(kind=>kind!=SqlCompanyCreateCommand.FixtureKind || companyCreateReady)
             .Where(kind=>kind!=SqlCompanyDeleteCommand.FixtureKind || companyDeleteReady)

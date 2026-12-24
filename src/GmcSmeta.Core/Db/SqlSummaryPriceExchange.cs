@@ -21,6 +21,8 @@ internal static class SqlSummaryPriceExchange
         internal long? ProcurementId { get; init; }
         // Populated only by the mixed workbook from the same supplier Snapshot.
         internal SqlServerCostSummary.SummarySupplierWitness? SupplierProof { get; init; }
+        // A separate readonly invoice column; this is never the editable plan.
+        internal decimal? DisplayedFact { get; init; }
         internal SqlFinancialGraphCommand.SummaryPlanClearTarget PlanProof =>
             new(new(Id,System,Name,Unit),ProcurementId) { SupplierProof=this.SupplierProof };
     }
@@ -63,6 +65,9 @@ internal static class SqlSummaryPriceExchange
         if (pairs.Any(p=>p.SupplierProof is not null))
             stamp=SqlActSignatureCommand.Digest(new {Previous=stamp,Procurements=pairs.Where(p=>p.SupplierProof is not null)
                 .Select(p=>new {p.Id,p.SupplierProof}).ToArray()});
+        if (pairs.Any(p=>p.DisplayedFact.HasValue))
+            stamp=SqlActSignatureCommand.Digest(new {Previous=stamp,Facts=pairs.Where(p=>p.DisplayedFact.HasValue)
+                .Select(p=>new {p.Id,Bits=BitConverter.DoubleToInt64Bits(p.SupplierProof!.NativeInvoiceFact!.Value)}).ToArray()});
         return new(sale with {Owner="mixed-sale:"+stamp,Rows=pairs.Select(r=>sell[r.Id]).ToArray()},
             plan with {Owner="mixed-plan:"+stamp,Rows=pairs});
 
@@ -82,16 +87,21 @@ internal static class SqlSummaryPriceExchange
 
     internal static bool SameMixedRow(Row sale,Row plan) =>
         sale.Id==plan.Id && sale.System==plan.System && sale.Name==plan.Name && sale.Unit==plan.Unit &&
-        sale.Section==plan.Section && sale.ProcurementId is null && sale.SupplierProof is null;
+        sale.Section==plan.Section && sale.ProcurementId is null && sale.SupplierProof is null && sale.DisplayedFact is null;
 
     internal static bool MixedPlanFactMatches(SqlFinancialGraphOriginal basis,Row plan) =>
-        plan.ProcurementId is null ? plan.SupplierProof is null :
+        plan.ProcurementId is null ? plan.SupplierProof is null && plan.DisplayedFact is null :
         plan.SupplierProof is
-            { ProcurementId:>0, NativeInvoiceFact:null, SupplierId:not <=0 } supplier &&
+            { ProcurementId:>0, SupplierId:not <=0 } supplier &&
+        MatchesMixedFactPrice(supplier.NativeInvoiceFact,plan.DisplayedFact) &&
         supplier.ProcurementId==plan.ProcurementId && supplier.SystemId==plan.System &&
         supplier.ObjectId==basis.Identity.ObjectId && supplier.PositionName==plan.Name && supplier.Unit==plan.Unit &&
         supplier.Form==basis.Identity.Form && supplier.Source is not null &&
         (supplier.SupplierId is null)==(supplier.SupplierName is null);
+
+    internal static bool MatchesMixedFactPrice(double? fact,decimal? displayed) =>
+        fact is null ? displayed is null : double.IsFinite(fact.Value) && fact.Value>=0 &&
+            fact.Value<=(double)NumberText.MaxNumber && displayed==Money.FromDouble(fact.Value);
 
     internal static string PriceText(decimal n) => n.ToString("0.######", CultureInfo.InvariantCulture);
 
@@ -124,20 +134,21 @@ internal static class SqlSummaryPriceExchange
         IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? numbers,
         IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? suppliers=null)
     {
-        var (sale,plan,mixedSale)=CapturePricesCore(original,data,cursor,server,database,companyMixedPlan:true);
-        // Company purchased sale/plan originals are private to the atomic mixed exchange.
-        return (sale,original.Identity.CompanyId is null ? plan : null,CaptureMixed(mixedSale,plan,numbers,suppliers));
+        var (sale,plan,mixedSale,mixedPlan)=CapturePricesCore(original,data,cursor,server,database,includeMixed:true);
+        // Actual-backed plan originals (and company purchased sale/plan originals)
+        // are private to the reviewed mixed exchange, not the inline/plan-v1 path.
+        return (sale,original.Identity.CompanyId is null ? plan : null,CaptureMixed(mixedSale,mixedPlan,numbers,suppliers));
     }
 
     internal static (Source? Sale, Source? Plan) CapturePrices(SqlFinancialGraphOriginal original, CostSummaryData data,
         SqlWriteFeedCursor cursor, string server, string database)
     {
-        var (sale,plan,_)=CapturePricesCore(original,data,cursor,server,database,companyMixedPlan:false);
+        var (sale,plan,_,_)=CapturePricesCore(original,data,cursor,server,database,includeMixed:false);
         return (sale,plan);
     }
 
-    private static (Source? Sale, Source? Plan, Source? MixedSale) CapturePricesCore(SqlFinancialGraphOriginal original,CostSummaryData data,
-        SqlWriteFeedCursor cursor,string server,string database,bool companyMixedPlan)
+    private static (Source? Sale, Source? Plan, Source? MixedSale, Source? MixedPlan) CapturePricesCore(SqlFinancialGraphOriginal original,CostSummaryData data,
+        SqlWriteFeedCursor cursor,string server,string database,bool includeMixed)
     {
         var owner=original.Identity;
         var ordinary=OnlyOrdinaryOwner(original);
@@ -152,13 +163,14 @@ internal static class SqlSummaryPriceExchange
             p.Value.Value is long).Select(p => (long)p.Value.Value!).ToHashSet();
         var linked = cells.Where(p=>p.Key is {Entity:SqlWriteEntity.Position,Field:"stage_src"} && p.Value.Value is long)
             .Select(p=>(long)p.Value.Value!).ToHashSet();
-        var rows = new List<Row>(); var plans = new List<Row>(); var purchasedSales = new List<Row>();
+        var rows = new List<Row>(); var plans = new List<Row>(); var purchasedSales = new List<Row>(); var factPlans = new List<Row>();
         var sameOrigin = data.Origin is { } published && published.ContractId==owner.ContractId &&
             string.Equals(published.Server,server,StringComparison.OrdinalIgnoreCase) &&
             string.Equals(published.Database,database,StringComparison.OrdinalIgnoreCase);
         var saleCurrent = !company || sameOrigin;
-        var planCurrent = (ordinary || companyMixedPlan && company) && sameOrigin;
-        var purchasedCurrent = companyMixedPlan && company && sameOrigin;
+        var planCurrent = (ordinary || includeMixed && company) && sameOrigin;
+        var purchasedCurrent = includeMixed && company && sameOrigin;
+        var factPlanCurrent = includeMixed && sameOrigin;
         var seen = new HashSet<long>();
         foreach (var r in data.Rows)
         {
@@ -184,12 +196,16 @@ internal static class SqlSummaryPriceExchange
                         return true; // never reconstruct an original from a rounded display
                 }
                 if ((sale ? price ?? 0m : price) != displayed) return false;
-                target.Add(new(r.Id,r.SystemId,label,r.Name,r.Unit,price) { ProcurementId=sale ? null : r.NativeProcurementId });
+                target.Add(new(r.Id,r.SystemId,label,r.Name,r.Unit,price)
+                    { ProcurementId=sale ? null : r.NativeProcurementId, DisplayedFact=sale ? null : r.FactPrice });
                 return true;
             }
             var independentCompany=company && original.IndependentCompanyQuantities!.Contains(r.Id);
-            var purchasedCompany=companyMixedPlan && company && !independentCompany && !linked.Contains(r.Id) &&
-                r is { ProcurementIdentityKnown:true, NativeProcurementId:>0, Fact:false, FactPrice:null, ComponentCost:0m };
+            var clean=r is { ProcurementIdentityKnown:true, NativeProcurementId:not <=0, Fact:false, FactPrice:null, ComponentCost:0m };
+            var actual=includeMixed && r is { ProcurementIdentityKnown:true, NativeProcurementId:>0,
+                Fact:true, FactPrice:>=0m, ComponentCost:0m } && r.FactPrice<=NumberText.MaxNumber;
+            var purchasedCompany=includeMixed && company && !independentCompany && !linked.Contains(r.Id) &&
+                r.NativeProcurementId is >0 && (clean || actual);
             if (saleCurrent && (!company || independentCompany))
             {
                 if (company && r is not { ProcurementIdentityKnown:true, NativeProcurementId:null, Fact:false,
@@ -198,23 +214,29 @@ internal static class SqlSummaryPriceExchange
             }
             if (purchasedCompany && purchasedCurrent)
                 purchasedCurrent &= Add(purchasedSales,"price",r.UPrice,true);
-            if (r is { ProcurementIdentityKnown:true, NativeProcurementId:not <= 0, Fact:false, FactPrice:null, ComponentCost:0m } &&
-                planCurrent && (!company || r.NativeProcurementId is null && independentCompany || purchasedCompany) &&
-                !linked.Contains(r.Id) && r.Plan==r.UCost && P("unit",r.Unit) && owner.AnnexNumber.Length==0 &&
+            var effective=actual?r.FactPrice:r.Plan;
+            if ((clean && planCurrent || actual && factPlanCurrent) &&
+                (!company || r.NativeProcurementId is null && independentCompany || purchasedCompany) &&
+                !linked.Contains(r.Id) && effective==r.UCost && P("unit",r.Unit) && owner.AnnexNumber.Length==0 &&
                 cells.TryGetValue(new(SqlWriteEntity.Position,r.Id,"qty"),out var qty) &&
                 (qty.Value is null ? r.Qty==0m : qty.Value is double q && double.IsFinite(q) && q>=0 &&
                     q<=(double)NumberText.MaxNumber && Money.FromDouble(q)==r.Qty) &&
                 r.Qty>=0m && r.Qty<=NumberText.MaxNumber && r.Plan is null or >=0m && r.Plan is not >NumberText.MaxNumber &&
-                decimal.Round(r.Qty*(r.Plan??0m),2,MidpointRounding.ToEven)==r.MCost)
-                planCurrent &= Add(plans,"purchase_price",r.Plan,false);
+                decimal.Round(r.Qty*(effective??0m),2,MidpointRounding.ToEven)==r.MCost)
+            {
+                if (actual) factPlanCurrent &= Add(factPlans,"purchase_price",r.Plan,false);
+                else planCurrent &= Add(plans,"purchase_price",r.Plan,false);
+            }
         }
         if (company && rows.Count!=0 && !SqlFinancialGraphCommand.SupportsDirectCompanyQuantities(original,rows.Select(r=>r.Id)))
             saleCurrent=false;
         if (plans.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1)) planCurrent=false;
-        if ((!saleCurrent || rows.Count==0) && (!planCurrent || plans.Count==0)) return default;
+        if ((!saleCurrent || rows.Count==0) && (!planCurrent || plans.Count==0) &&
+            (!factPlanCurrent || factPlans.Count==0)) return default;
         var digest=SqlLinkedFinancialGraph.Digest(original.Graph);
-        Source Make(IEnumerable<Row> list,bool planned,bool mixedCompanySale=false) => new(owner.ContractId,owner.ObjectId,owner.Form,
-            OwnerStamp(planned ? company ? "s01-summary-company-mixed-plan-1" : "s01-summary-plan-1" :
+        Source Make(IEnumerable<Row> list,bool planned,bool mixedCompanySale=false,bool mixedFactPlan=false) => new(owner.ContractId,owner.ObjectId,owner.Form,
+            OwnerStamp(planned ? mixedFactPlan ? "s01-summary-mixed-plan-fact-1" :
+                company ? "s01-summary-company-mixed-plan-1" : "s01-summary-plan-1" :
                 mixedCompanySale ? "s01-summary-company-mixed-sale-1" : company ? "s01-summary-company-price-1" : "s01-summary-price-1",
                 server,database,original.FixtureNonce,cursor,owner.Dependencies(), planned ? list : null),
             digest,list.OrderBy(r=>r.Id).ToArray())
@@ -222,7 +244,12 @@ internal static class SqlSummaryPriceExchange
         var saleSource=saleCurrent && rows.Count!=0 ? Make(rows,false) : null;
         var mixedSale=saleCurrent && purchasedCurrent && purchasedSales.Count!=0 ?
             Make(rows.Concat(purchasedSales),false,mixedCompanySale:true) : saleSource;
-        return (saleSource,planCurrent && plans.Count!=0 ? Make(plans,true) : null,mixedSale);
+        var planSource=planCurrent && plans.Count!=0 ? Make(plans,true) : null;
+        var allPlan=plans.Concat(factPlans);
+        var mixedPlan=planCurrent && factPlanCurrent && factPlans.Count!=0 &&
+            !allPlan.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1) ?
+            Make(allPlan,true,mixedFactPlan:true) : planSource;
+        return (saleSource,planSource,mixedSale,mixedPlan);
     }
 
     internal static bool MatchesCompanySaleSource(Source source,SqlFinancialGraphOriginal fresh) =>

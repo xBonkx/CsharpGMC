@@ -24,9 +24,10 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,reverse:true,sameRoot:true); Scenario(true,reverse:true,sameRoot:true);
         Scenario(false,reverse:true,quantityFirst:true); Scenario(true,reverse:true,quantityFirst:true);
         Scenario(false,saleFirst:true); Scenario(true,saleFirst:true);
+        Scenario(false,sameRoot:true,returnToKp:true); Scenario(false,saleFirst:true,returnToKp:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -99,6 +100,19 @@ internal static class MaterialsScopedEnterChecks
             var kp=(DataGrid)h.Page.FindName("EstimateGrid");
             var a=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[0].Id && !r.IsSystem);
             h.Window.Activate();
+            void ReturnToEstimate(bool afterAck=false)
+            {
+                if(!returnToKp) return;
+                if(!afterAck) ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                var footer=(TextBlock)h.Page.FindName("MaterialsText");
+                var section=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.IsSystem);
+                ScopedEnterHarness.Wait(()=>a.DisplayAmount==36 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) &&
+                    a.PreviewPriceText==EstimateVisualPolicy.Money(12) && footer.Text==EstimateVisualPolicy.AmountText(start+16) &&
+                    section.OwnsSectionAmountPreview(start+16),"return КП retains same-root row, section and contract");
+                Check(h.Submitted.Length==(afterAck?2:1),"third navigation sent a writer or awaited SQL");
+                Check(a.Source.Qty==2 && a.Source.Price==10 && ScopedEnterHarness.Begin(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="price")) is null,
+                    "display return did not preserve original owner or admitted another editor");
+            }
             if(reverse)
             {
                 // In production the warm displayed КП has its mounted identity index;
@@ -182,7 +196,9 @@ internal static class MaterialsScopedEnterChecks
                 ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
                     panel.MatContractPreview.Visibility==Visibility.Visible &&
                     panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"Materials tile and contract before price ACK");
+                ReturnToEstimate();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered Materials qty after КП sale");
+                ReturnToEstimate(afterAck:true);
                 Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                     d.Target.Id==rows[0].PositionId && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),
                     "same root quantity must use untouched native original");
@@ -210,7 +226,9 @@ internal static class MaterialsScopedEnterChecks
                 ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
                     panel.MatContractPreview.Visibility==Visibility.Visible &&
                     panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"same root Material tile and contract before quantity ACK");
+                ReturnToEstimate();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered same-root price after quantity");
+                ReturnToEstimate(afterAck:true);
                 Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                     d.Target.Id==rows[0].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
                     "same root must use untouched native customer price, not borrowed quantity");

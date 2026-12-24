@@ -46,14 +46,15 @@ public partial class EstimateView
             initialFilter = captured with { SystemId = null };
         var plain = initialFilter is { NoCost: false, NoPrice: false, SystemId: null } unfiltered &&
             string.IsNullOrWhiteSpace(unfiltered.Query);
-        // Flat ordered views match leaves independently. A supplier group
-        // has exact native membership and can prove its qualifying descendants.
-        // Other hierarchical filters still require their full eligibility index.
+        // Flat and grouped ordered views have exact native membership and
+        // can prove their qualifying descendants. КП's native section/child
+        // hierarchy still uses the complete eligibility index when filtered.
         var flat = bands is null && options.Mode == "kp";
-        var stream = gridOpening is not null && initialFilter is not null && (plain || flat || options.Mode == "sup");
+        var orderedGroups = options.Mode is "sup" or "same" or "sup_same";
+        var stream = gridOpening is not null && initialFilter is not null && (plain || flat || orderedGroups);
         var leafFilter = stream && !plain && flat && initialFilter is { } active
             ? MaterialsVisibleRows.OpeningLeafFilter(active.Query, active.NoCost, active.NoPrice, active.SystemId) : null;
-        var nativeFilter = stream && !plain && options.Mode == "sup" && initialFilter is { } selectedFilter
+        var nativeFilter = stream && !plain && orderedGroups && initialFilter is { } selectedFilter
             ? MaterialsVisibleRows.OpeningNativeFilter(labels, selectedFilter.Query, selectedFilter.NoCost,
                 selectedFilter.NoPrice, selectedFilter.SystemId) : null;
         MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows)

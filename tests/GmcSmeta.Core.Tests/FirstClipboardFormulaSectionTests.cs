@@ -117,16 +117,17 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.True(r.Read());Assert.True(EstimateReader.ExactClipboardFloat(r,0,null));Assert.False(EstimateReader.ExactClipboardFloat(r,0,0m));
     }
 
-    private static CopiedRow FormulaParent(CopiedRow row)
+    private static CopiedRow FormulaParent(CopiedRow row,bool bindPlain=false)
     {
         var root=Position(18,7,row.Formulas);
         var c=Assert.Single(row.Children!);
         var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,c.FormulaPurchasePrice,false,c.Note){SystemId=7,ParentPositionId=18,Formulas=c.Formulas};
-        var opening=new EstimateReader.OpeningPositions([root,part],true,new(ReferenceEqualityComparer.Instance){{root,(0,1)}});
+        var opening=new EstimateReader.OpeningPositions([root,part],true,new(ReferenceEqualityComparer.Instance){{root,(0,1)}},
+            bindPlain ? new System.Collections.BitArray(new[]{true,false}) : null);
         var source=Document(false) with {ContractId=42,Positions=2,Rows=[Header(7),root,part],PositionsInOrder=opening,
             NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[18]=(7,null,0,null,false),[19]=(7,18,1,null,false)}};
         Command.FirstFormulaOriginal? Capture(CopiedRow copy,EstimateDocument snapshot,EstimateRow r) =>
-            Command.FirstFormulaOriginal.Capture(Nonce,Source,18,7,copy,Cells(),snapshot,r);
+            Command.FirstFormulaOriginal.Capture(Nonce,Source,18,7,copy,Cells(),snapshot,r,bindPlainFamily:bindPlain);
         Assert.Null(Capture(row,source,root with {}));
         Assert.Null(Capture(row,source with {Rows=[Header(7),root,part with {}]},root));
         Assert.Null(Capture(row,source with {NativePositionOrders=source.NativePositionOrders!.Append(
@@ -135,7 +136,7 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Null(Capture(row with {Children=[c with {Qty=4}]},source,root));
         Assert.Null(Capture(row with {Children=[c with {FormulaPurchasePrice=(c.FormulaPurchasePrice??0)+1}]},source,root));
         Assert.Null(Capture(row with {Children=[c,c]},source,root));
-        var stamped=Assert.IsType<Command.FirstFormulaOriginal>(Capture(row,source,root)).Verify(Nonce,Target);
+        var stamped=Assert.IsType<Command.FirstFormulaOriginal>(Capture(row,source,root)).Verify(Nonce,Target,bindPlainFamily:bindPlain);
         Assert.False(Command.SupportsFirstClipboardFamilies(Empty,[stamped with {Children=[c with {Name="другая"}]}]));
         return stamped;
     }
@@ -214,6 +215,65 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Equal(plan,Assert.Single(redo.Children!).FormulaPurchasePrice);
         Assert.Throws<InvalidOperationException>(()=>undo.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         Assert.Equal(pending.Totals,Command.PreviewFirstCatalogMoney(before,Header(-1),[redo],drafts,true)!.Totals);
+    }
+
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void ReviewedFirstFormulaAndCompleteFamilyRegisterOnlyExactMissingKeys(bool family,bool missingRoot)
+    {
+        var raw=family ? Leaf with {Children=[new CopiedChild("Хомут","шт",3,"часть")
+            {Formulas=ChildQtyAndPlan,FormulaPurchasePrice=0.3m}]} : Leaf;
+        var proved=family ? FormulaParent(raw) : Freeze().Verify(Nonce,Target);
+        long[] planned=family ? [missingRoot?0:71,0] : [0];
+        long[] actual=family ? [missingRoot?72:71,73] : [72];
+        Assert.True(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[proved]));
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[raw]));
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[proved with {Name="другое"}]));
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Guid.NewGuid().ToString("N"),Empty,[proved]));
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty with {Identity=Target with {ProtocolEpoch=Guid.NewGuid()}},[proved]));
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[proved,proved]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Command.CreateOwnedFirstReviewedClipboard(Nonce,Empty,[raw],planned,Guid.NewGuid(),Session));
+        var cmd=Command.CreateOwnedFirstReviewedClipboard(Nonce,Empty,[proved],planned,Guid.NewGuid(),Session);
+        long[] positions=family ? [91,92] : [91];
+        var ids=new Command.FirstSectionIds(47,positions,actual);
+        var missingOrdinal=family?1:0;
+        var evidence=cmd.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.Contract &&
+            e.Target.Field.StartsWith("clipboard_",StringComparison.Ordinal)).ToDictionary(e=>e.Target.Field,e=>e.Expected.Value);
+        Assert.Equal(family ? ChildQtyAndPlan : Map,evidence["clipboard_formulas_"+missingOrdinal]);
+        if(family)
+        {
+            Assert.Equal(0L,Convert.ToInt64(evidence["clipboard_parent_ordinal_1"]));
+            Assert.Equal(0.3d,evidence["clipboard_purchase_1"]);
+        }
+        SqlWriteExecutionResult Ack(Command c,Command.FirstSectionIds identity) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            {GeneratedIdentity=c.EncodeFirstSectionIdentity(c.Intent,identity)});
+        var saved=Ack(cmd,ids);
+        Assert.Equal(actual,cmd.DecodeFirstSectionIds(new(cmd.Intent),saved.Receipt!.GeneratedIdentity!).CatalogIds);
+        var undo=cmd.CreateUndo(Session,saved,Guid.NewGuid(),ids);
+        var removed=Ack(undo,ids);
+        Assert.Equal(actual,undo.DecodeFirstSectionIds(new(undo.Intent),removed.Receipt!.GeneratedIdentity!).CatalogIds);
+        var redo=undo.CreateRedo(Session,removed,Guid.NewGuid());
+        var next=new Command.FirstSectionIds(48,positions.Select(id=>id+10).ToArray(),actual);
+        Assert.Equal(actual,redo.DecodeFirstSectionIds(new(redo.Intent),Ack(redo,next).Receipt!.GeneratedIdentity!).CatalogIds);
+        Assert.Equal(SqlWriteGeneratedIds.PayloadBytes(positions.Length+1)+actual.Length*sizeof(long),saved.Receipt.GeneratedIdentity!.Length);
+    }
+
+    [Fact]
+    public void ReviewedPlainFirstFamilyRequiresThePublishedNativeCompleteFamilyNotJustTheClipboardTree()
+    {
+        var raw=Leaf with {Formulas="",Children=[new CopiedChild("Хомут","шт",3,"часть")]};
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[raw]));
+        var family=FormulaParent(raw,bindPlain:true);
+        Assert.True(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[family]));
+        var cmd=Command.CreateOwnedFirstReviewedClipboard(Nonce,Empty,[family],[71,0],Guid.NewGuid(),Session);
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Entity==SqlWriteEntity.Contract &&
+            e.Target.Field=="clipboard_parent_ordinal_1" && Convert.ToInt64(e.Expected.Value)==0L);
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Entity==SqlWriteEntity.Contract &&
+            e.Target.Field=="clipboard_formulas_1" && e.Expected.Value is "");
+        Assert.Throws<SqlWriteDependencyException>(()=>Command.CreateOwnedFirstClipboardFamilies(Nonce,Empty,[raw],[71,0],Guid.NewGuid(),Session));
     }
 
     [Theory]
@@ -1047,7 +1107,8 @@ public sealed class FirstClipboardFormulaSectionTests
         var paste=AppResourceSource.ReadSource("EstimateView.ExcelClipboard.cs");
         Assert.Contains("internalCopy ? ClipboardFirstFormulas : null",paste);
         Assert.Contains("ReferenceEquals(formulaOriginals,ClipboardFirstFormulas)",paste);
-        Assert.Contains("frozen[i]=original.Verify(nonce,empty.Identity)",paste);
+        Assert.Contains("frozen[i]=original.Verify(nonce,empty.Identity,bindPlainFamily:complete)",paste);
+        Assert.Contains("frozen.All(formulaOriginals.ContainsKey)",paste);
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission,cellOutcome:result=>outcome=result",paste);
     }
 }

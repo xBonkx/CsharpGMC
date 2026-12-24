@@ -34,7 +34,7 @@ public sealed class MaterialsOpeningViewportSourceTests
         var order = preparation.IndexOf("options.Order.Order(", StringComparison.Ordinal);
         Assert.True(order >= 0 && preparation.IndexOf("MaterialsBuildOrderedRows(ordered", order, StringComparison.Ordinal) > order);
         Assert.Contains("if (gridOpening is not null) header.HasChildren = group.Members.Count != 0", route);
-        Assert.Contains("if (prelink) group.HasChildren = true", route);
+        Assert.Contains("if (gridOpening is not null) group.HasChildren = true", route);
         var visible = AppResourceSource.ReadSource("MaterialsVisibleRows.cs");
         Assert.Contains("PositionMatches(CaptureEntry(row, -1), words", visible);
         Assert.Contains("eligible[i] |= PositionMatches(e, words", visible);
@@ -46,21 +46,45 @@ public sealed class MaterialsOpeningViewportSourceTests
     {
         var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
         var builder = route.Split("internal static List<MaterialsRow> MaterialsBuildOrderedRows")[1]
-            .Split("private static IEnumerable<MaterialsRow> MaterialsMergedRows")[0];
+            .Split("private static MaterialsRow MaterialsSupplierHeader")[0];
         Assert.Contains("!members.Any(MatchesNative)", builder);
         Assert.Contains("openingNativeFilter is not null && !MatchesNative(p)", builder);
         Assert.Contains("rows[start + i + 1] ??= SupplierPosition(group.Members[i], header)", builder);
         Assert.Contains("MaterialsSupplierHeader(group.Supplier, group.Members, group.Cost)", builder);
-        Assert.Contains("List<(int Start, MaterialsProjection.SupplierGroup Group)>? deferred", builder);
+        Assert.Contains("List<(int Start, MaterialsProjection.SupplierGroup Group, bool HeaderOnly)>? deferred", builder);
         var finish = builder.IndexOf("List<MaterialsRow> Finish()", StringComparison.Ordinal);
         Assert.True(builder.IndexOf("gridOpening!(first.ToArray())", finish, StringComparison.Ordinal) <
-            builder.IndexOf("foreach (var (start, group) in deferred)", finish, StringComparison.Ordinal));
+            builder.IndexOf("foreach (var (start, group, headerOnly) in deferred)", finish, StringComparison.Ordinal));
         var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");
         Assert.Contains("MaterialsVisibleRows.OpeningNativeFilter(labels, selectedFilter.Query", preparation);
         Assert.Contains("openingNativeFilter: nativeFilter", preparation);
         var filter = AppResourceSource.ReadSource("MaterialsVisibleRows.cs");
         Assert.Contains("MaterialsProjection.MissingFlags(row, row.UnitCost)", filter);
         Assert.Contains("PositionMatches(words, missing, noPrice, system, row.SystemId, row.Name", filter);
+    }
+
+    [Fact]
+    public void MergedFilterUsesOneCompleteGroupingAndDefersCollapsedMembers()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var builder = route.Split("internal static List<MaterialsRow> MaterialsBuildOrderedRows")[1]
+            .Split("private static MaterialsRow MaterialsSupplierHeader")[0];
+        Assert.Contains("foreach (var ps in MaterialsMerge.Groups(membersInOrder))", builder);
+        Assert.Contains("openingNativeFilter is not null && !ps.Any(MatchesNative)", builder);
+        Assert.Contains("AddMerged(members, start, parentVisible: false)", builder);
+        Assert.Contains("AddMerged(members, start);", builder);
+        Assert.Contains("AddMerged(top);", builder);
+        Assert.Contains("rows[start + i + 1] ??= MergedPosition(members[i], group, member: true)", builder);
+        var finish = builder.IndexOf("List<MaterialsRow> Finish()", StringComparison.Ordinal);
+        Assert.True(builder.IndexOf("foreach (var (start, group, headerOnly) in deferred)", finish, StringComparison.Ordinal) <
+            builder.IndexOf("foreach (var (start, members, parent) in deferredMerged)", finish, StringComparison.Ordinal));
+        var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");
+        Assert.Contains("var orderedGroups = options.Mode is \"sup\" or \"same\" or \"sup_same\";", preparation);
+        Assert.Contains("stream && !plain && orderedGroups", preparation);
+        var header = route.Split("private static MaterialsRow MaterialsMergedHeader")[1];
+        Assert.Contains("var p0 = ps[0];", header);
+        Assert.Contains("Name = p0.Name,", header);
+        Assert.Contains("IsExpanded = false,", header);
     }
 
     [Fact]

@@ -238,12 +238,89 @@ public partial class EstimateView
             tab.Delta=Task.Run(()=>article.Articles.WithRootLiterals(terminal,numbers,CancellationToken.None,article.Read.MixedFinancial));
         }
         tab.ImageCurrent = current;
+        var firstImage=tab.Burst.Arrival switch
+        {
+            WarmInputPrefix {Prepared:{Count:1} prior}=>prior.Image,
+            WarmSummaryRoot prior=>prior.Image,
+            _=>null
+        };
         if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)
             warm.Prepared=(tab.Burst.Accepted.Count,image,current);
         if(tab.Mode=="summary" && tab.Burst.Arrival is WarmSummaryRoot cost && summary is not null)
             cost.Prepared=(tab.Burst.Accepted.Count,tab.Burst.Accepted[^1],image,summary);
         tab.SummaryAmounts = summary;
+        if(firstImage is not null) CaptureWarmPairReturn(tab,firstImage,image);
         if (tab.Navigated) ShowAcceptedMoney(tab);
+    }
+
+    // Only the two already painted opposing fields of one root can carry
+    // this frame back to КП. Observe the real visibility transition using
+    // the same visit lease as standalone accepted money. No carried editor.
+    private void CaptureWarmPairReturn(AcceptedCellTab tab,EstimateDocument firstImage,EstimateDocument image)
+    {
+        var burst=tab.Burst;
+        if(tab.BeginOwnMove is not null || tab.StandaloneCurrent is not null || !tab.Navigated ||
+            tab.Mode!=_visibleEstimateMode || tab.Mode is not ("materials" or "summary") ||
+            burst.Accepted is not [var first,var second] || first.Id!=second.Id || first.Field==second.Field ||
+            first.Field is not ("qty" or "price") || second.Field is not ("qty" or "price") ||
+            !ReferenceEquals(first.NumericSuccessor,second) || second.OtherFieldOriginal is not {} other ||
+            first.Command.Adapter is not SqlPurchasePriceKeyCommand predecessor ||
+            second.Command.Adapter is not SqlPurchasePriceKeyCommand successor || !successor.FollowsLiteralEstimateField(predecessor,other) ||
+            WarmPaintPrefix(tab,tab.Mode,_scopedCellReadbacks.Count) is not {} prefix ||
+            !HasMixedRootDraft(first) || _scopedCells is not {} kp ||
+            first.Id is <=0 or >int.MaxValue || _rowViewIndex is not {} index ||
+            !ReferenceEquals(index.MountedPosition((int)first.Id),prefix.Source)) return;
+        var at=prefix.Source.Source.SortKey;
+        if(at<0 || at>=firstImage.Rows.Count || at>=image.Rows.Count ||
+            firstImage.Rows[at].Id!=first.Id || image.Rows[at].Id!=first.Id) return;
+
+        var row=prefix.Source; var before=firstImage.Rows[at];
+        var firstValue=first.Field=="qty"?before.Qty:before.Price;
+        var cost=tab.Mode=="materials"?_scopedMaterialsCells:_scopedSummaryNumbers;
+        var session=_scopedSession; var queue=_scopedQueue; var identity=_scopedEstimateIdentity;
+        var mat=_materialsData; var built=_materialsBuilt; var matCursor=_scopedMaterialsCursor; var matSeen=_materialsFeedObserved;
+        var matOrder=_materialsOrderVersion; var matSort=_materialsSort;
+        var sum=_costSummaryData; var sumBasis=_summaryAggregateBaseline; var amounts=_summaryPublishedAmounts;
+        var sumCursor=_scopedSummaryCursor; var sumSeen=_summaryFeedObserved; var suppliers=_scopedSummarySuppliers;
+        var sumFilter=_summaryTransportFilterVersion;
+        bool Same(SqlWriteFeedCursor? c) => c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool CostSource() => tab.Mode=="materials"
+            ? _materialsMode=="kp" && !_materialsBusy && !_materialsLoading && ReferenceEquals(cost,_scopedMaterialsCells) &&
+                ReferenceEquals(mat,_materialsData) && ReferenceEquals(built,_materialsBuilt) && matOrder==_materialsOrderVersion && matSort==_materialsSort &&
+                ReferenceEquals(matCursor,_scopedMaterialsCursor) && ReferenceEquals(matCursor,_materialsFeedBasis) && Same(matCursor) &&
+                ReferenceEquals(matSeen,_materialsFeedObserved) && Same(matSeen) && _materialsRevision==_serverRevision
+            : _summaryMode=="kp" && ScopedSummaryUnfiltered && !_summaryLoading && !_summaryBusy &&
+                ReferenceEquals(cost,_scopedSummaryNumbers) && ReferenceEquals(sum,_costSummaryData) &&
+                ReferenceEquals(sumBasis,_summaryAggregateBaseline) && ReferenceEquals(amounts,_summaryPublishedAmounts) &&
+                ReferenceEquals(suppliers,_scopedSummarySuppliers) && sumFilter==_summaryTransportFilterVersion &&
+                ReferenceEquals(burst.Cursor,_scopedSummaryOwner) && ReferenceEquals(sumCursor,_scopedSummaryCursor) && Same(sumCursor) &&
+                ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen) && _summaryRevision==_serverRevision;
+        bool Stable() => ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(tab.Image,image) &&
+            session==_scopedSession && ReferenceEquals(queue,_scopedQueue) && ReferenceEquals(kp,_scopedCells) &&
+            ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
+            ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
+            ReferenceEquals(index.MountedPosition(row.Id),row) && row.OwnsRootNumberPreview(first.Field,firstValue) &&
+            SharedSaleLayout && HasMixedRootDraft(first) && Same(_scopedFeedCursor ?? burst.Cursor) &&
+            ReferenceEquals(tab.Rows,tab.Grid.ItemsSource) && CostSource() &&
+            SameWarmRootNumbers(kp,cost,first.Id,burst.Cursor.ProtocolEpoch) &&
+            burst.Accepted is [var a,var b] && ReferenceEquals(a,first) && ReferenceEquals(b,second) &&
+            ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true);
+        if(!Stable()) return;
+        var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
+            page=>page=="estimate"?EstimateTablePanel.IsVisible:page=="materials"?MaterialsPanel.IsVisible:SummaryPanel.IsVisible);
+        var retired=false;
+        bool Owner()=>!retired && visits.Current && Stable();
+        tab.WarmPairReturn=(firstImage,Owner);
+        tab.ImageCurrent=Owner;
+        tab.BeginOwnMove=(from,to)=>
+        {
+            // A different navigation remains possible, but cannot reuse this
+            // narrowly proved frame or make its old cost editor writable.
+            if(!retired && (from==tab.Mode && to=="estimate" || from=="estimate" && to==tab.Mode) &&
+                visits.Begin(from,to,Stable) is {} finish) return finish;
+            retired=true;
+            return static ()=>{};
+        };
     }
 
     // The existing cell-money worker has already painted the accepted A/root
@@ -517,7 +594,7 @@ public partial class EstimateView
             (ScopedCellInput Input,EditableEstimateRow Source,ScopedCells Cells)? RootSource(bool allowSale=false) =>
                 RootSources(allowSale) is {} source ? (source.Roots[0].Input,source.Roots[0].Source,source.Cells) : null;
 
-            var adopted=burst.AdoptedPrefix;
+            var adopted=burst.Arrival;
             var rootPrefix=burst.ArticleAfterRoot;
             if (mode == "estimate" && SharedSaleLayout && (PreparedGroupMoneyReady || adopted is not null || rootPrefix is not null) && !_estimateProjectionPublishing &&
                 _rowViewIndex is { } index && ReferenceEquals(index.Rows, _rows) && !HasActiveEstimateEdit())
@@ -530,6 +607,18 @@ public partial class EstimateView
                     // The retained original КП editor still paints precisely A. Only B
                     // and the combined header need borrowing on the trip back.
                     if (rootPrefix is not null && rootPrefix.Roots.Any(r=>ReferenceEquals(row,r.Source) && RootPaint(r.Input,row,next))) continue;
+                    if (adopted is not null && ReferenceEquals(row,adopted.Source) && tab.WarmPairReturn is {} returning && returning.Owner())
+                    {
+                        // Only the original КП token may remain on this root;
+                        // the other value and canonical sum are the borrowed pair.
+                        var firstField=adopted.First.Field;
+                        if(!row.OwnsRootNumberPreview(firstField,firstField=="qty"?next.Qty:next.Price) ||
+                            (firstField=="qty" ? row.PreviewPriceText!=row.DisplayPriceText : row.PreviewQtyText!=row.QtyText)) return;
+                        var retain=row.ShareCostPrice(null,Owns,next);
+                        if(!Owns() || row.DisplayAmount!=next.DisplayAmount) { retain(); return; }
+                        undo.Push(retain);
+                        continue;
+                    }
                     if (row.PreviewPriceText != row.DisplayPriceText) return;
                     if (adopted is not null && ReferenceEquals(row,adopted.Source) && adopted.First.Id==old.Id &&
                         row.PreviewQtyText==EstimateVisualPolicy.Quantity(next.Qty) && row.DisplayAmount==next.Amount) continue;
@@ -546,7 +635,14 @@ public partial class EstimateView
                         if(!section.OwnsSectionAmountPreview(next.Amount)) return;
                         continue; // the original КП edit still owns the identical section amount
                     }
-                    undo.Push(() => section.SetEditAmountPreview(false));
+                    if(tab.WarmPairReturn is {} returnFrame && returnFrame.Owner())
+                    {
+                        if(old.SortKey<0 || old.SortKey>=returnFrame.First.Rows.Count ||
+                            returnFrame.First.Rows[old.SortKey] is not {IsSystem:true} priorSection ||
+                            priorSection.SystemId!=old.SystemId || !section.OwnsSectionAmountPreview(priorSection.Amount)) return;
+                        undo.Push(()=>section.SetEditAmountPreview(false,priorSection.Amount));
+                    }
+                    else undo.Push(() => section.SetEditAmountPreview(false));
                     section.SetEditAmountPreview(false, next.Amount);
                 }
                 if (!Owns()) return;
@@ -554,8 +650,13 @@ public partial class EstimateView
                 undo.Push(() =>
                 {
                     if (!ReferenceEquals(delta.Basis, _estimate)) return;
-                    if (_cellMoneyPreviewActive && (rootPrefix is null || !rootPrefix.Basis())) return;
-                    PublishEstimateMoney(_cellMoneyPreviewActive ? rootPrefix!.Image.Document : delta.Basis, preserveEditor: true);
+                    if(_cellMoneyPreviewActive && adopted is not null && tab.WarmPairReturn is {} previousPair && HasMixedRootDraft(adopted.First))
+                        PublishEstimateMoney(previousPair.First,preserveEditor:true);
+                    else
+                    {
+                        if (_cellMoneyPreviewActive && (rootPrefix is null || !rootPrefix.Basis())) return;
+                        PublishEstimateMoney(_cellMoneyPreviewActive ? rootPrefix!.Image.Document : delta.Basis, preserveEditor: true);
+                    }
                     (SmrHintText.Text, SmrHintText.Visibility) = hint;
                 });
                 PublishCellMoneyTotals(image, preserveEditor: true);

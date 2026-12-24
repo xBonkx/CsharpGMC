@@ -116,6 +116,12 @@ public static class SqlServerCostTotals
         internal EstimateDocument? Parent { get; init; }
         internal SummaryOpening? Opening { get; init; }
         internal SqlFinancialArticleSnapshot? MixedFinancial { get; init; }
+        // An own header ACK does not republish a native Summary opening or
+        // authorize a mixed root writer, but may keep its exact client basis.
+        internal SqlFinancialArticleSnapshot? RetainedHeader { get; init; }
+        internal SqlFinancialArticleSnapshot? HeaderBasis => MixedFinancial ?? RetainedHeader;
+        internal bool HasDerivedHeaderBasis(string? nonce) => !HistoryLost && (Original?.SmrMode.Value is "pos" or "systems") &&
+            HeaderBasis?.OwnsHeader(nonce,Original,Cursor,Totals,Document)==true;
 
         // This is the native root/supplier capture, not a reconstruction from the seven
         // displayed figures. Require the exact full journal position, even for an unrelated write.
@@ -146,6 +152,9 @@ public static class SqlServerCostTotals
         SqlWriteExecutionResult Result, Guid Session)
     {
         internal ContractTotals? Document { get; init; }
+        internal SqlFinancialArticleSnapshot? DerivedBasis { get; init; }
+        private bool RetainsDerivedHeader => ReceiptCount==1 && (Before.SmrMode.Value is "pos" or "systems") &&
+            DerivedBasis?.OwnsHeader(Command.FixtureNonce,Before,Published,Data,Document)==true;
 
         private bool Supports(SqlTotalsArticle article) => SqlTotalsArticlePolicy.IsOwnReadbackArticle(article) &&
             (!SqlTotalsArticlePolicy.IsClient(article) || Document is not null) &&
@@ -170,7 +179,7 @@ public static class SqlServerCostTotals
 
         private bool SharesPublication(OwnExpense next) =>
             ReferenceEquals(Data, next.Data) && ReferenceEquals(Before, next.Before) && ReferenceEquals(Published, next.Published) &&
-            ReferenceEquals(Kinds, next.Kinds) && ReferenceEquals(Document, next.Document) && Session == next.Session &&
+            ReferenceEquals(Kinds, next.Kinds) && ReferenceEquals(Document, next.Document) && ReferenceEquals(DerivedBasis,next.DerivedBasis) && Session == next.Session &&
             Command.FixtureNonce == next.Command.FixtureNonce && Command.Intent.ProtocolEpoch == next.Command.Intent.ProtocolEpoch;
 
         // Both views must start at the same complete floor with the same FIFO.
@@ -183,10 +192,14 @@ public static class SqlServerCostTotals
                 Before.ProtocolEpoch != floor.ProtocolEpoch || Command.Intent.ProtocolEpoch != floor.ProtocolEpoch ||
                 Published.Version != floor.Version || !Published.IsCompletedContinuationOf(floor) ||
                 parent.ContractId != Before.ContractId || parent is not { Locked: false, MoneyFromStages: false, RoundRows: not null } ||
-                !SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) || !Before.SmrMode.MatchesNative(parent.SmrMode) || Before.Form.Value is not string form || parent.Form != form ||
+                (!SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) && !RetainsDerivedHeader) ||
+                !Before.SmrMode.MatchesNative(parent.SmrMode) || Before.Form.Value is not string form || parent.Form != form ||
                 Document is not { Kind: "kp" } client || client.Id != parent.ContractId || client.Form != form ||
                 parent.VatTop != Data.VatTop || parent.VatRate != client.VatRate || client != parent.Totals ||
                 Reviewed() is not { } steps) return false;
+            if ((parent.SmrMode is "pos" or "systems") && (steps.Length!=1 || Data.SmrEditable ||
+                steps[0].Article is SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent ||
+                parent.Statistics.Materials!=client.Materials || parent.Statistics.Smr!=client.Smr)) return false;
             if (parent.SmrMode == "percent" && (steps.Any(s => s.Article == SqlTotalsArticle.SmrAmount ||
                 s.Article == SqlTotalsArticle.SmrPercent && (!s.Step.Command.IsDirectOwnInverse || parent.Statistics != EstimateReader.Statistics(client))) ||
                 !MatchesPublishedPercent(parent, client))) return false;
@@ -249,7 +262,7 @@ public static class SqlServerCostTotals
                 command.DirectResult(ack,session) is not { } result || !ReferenceEquals(result.Receipt,own))
                 return null;
             var step = new OwnExpense(publication.Totals,native,publication.Cursor,publication.EnabledKinds,command,result,session)
-                { Document = publication.Document };
+                { Document = publication.Document, DerivedBasis=publication.HeaderBasis };
             return prefix is null ? (!command.RequiresParentSeriesProof && step.Article is not null ? step : null) : prefix.PairWith(step);
         }
 
@@ -276,13 +289,14 @@ public static class SqlServerCostTotals
             if (basis is not null && !CanRetainParent(basis.Document, basis.Floor, basis.Nonce, basis.Writes) ||
                 ProvenField(checkpoint) is not { } field) return null;
             var fresh = readNative();
-            if (Project(field, fresh, out var header, out var percent) is not { } totals) return null;
+            if (Project(field, fresh, out var header, out var percent,out var rebased) is not { } totals) return null;
             var parent = basis?.Document;
             // A direct SMR sum changes the work statistic too, never a position
             // or its stored work price. SourceCheck reads the new totals on demand.
             return new(totals, fresh, checkpoint.Cursor, checkpoint.EnabledKinds, false)
             {
                 Document = header,
+                RetainedHeader=rebased is null ? null : DerivedBasis!.RetainOwnHeader(fresh,checkpoint.Cursor,rebased,totals),
                 Parent = parent is null || header is null ? null :
                     ReferenceEquals(header, Document) ? parent : parent with { Totals = header, SmrPercent = percent ?? parent.SmrPercent,
                         Statistics = parent.Statistics.Smr == header.Smr ? parent.Statistics : parent.Statistics with { Smr = header.Smr } }
@@ -292,12 +306,14 @@ public static class SqlServerCostTotals
         internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh) => Project(field, fresh, out _);
 
         internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh, out ContractTotals? document) =>
-            Project(field, fresh, out document, out _);
+            Project(field, fresh, out document, out _,out _);
 
-        private CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh, out ContractTotals? document, out decimal? percent)
+        private CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh, out ContractTotals? document, out decimal? percent,
+            out GmcSmeta.Core.Domain.Totals.ClientBasis? rebased)
         {
             document = Document;
             percent = null;
+            rebased=null;
             if (Article is not { } selected || SqlTotalsArticlePolicy.Column(selected) != field || Data.Locked ||
                 !Before.SameIdentity(fresh) || !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode) ||
                 Reviewed() is not { } steps || steps.GroupBy(s => s.Article).Select(g => g.Last()).Any(s =>
@@ -305,6 +321,7 @@ public static class SqlServerCostTotals
             var fields = steps.Select(s => s.Article).ToHashSet();
             if (SqlTotalsArticlePolicy.Articles.Any(a => !fields.Contains(a) && !Before.Value(a).Equals(fresh.Value(a))))
                 return null;
+            if (RetainsDerivedHeader && (rebased=DerivedBasis!.ProjectOwnHeader(fresh)) is null) return null;
 
             decimal? Native(SqlTotalsArticle a) => fresh.Value(a).Value is double n ? Money.FromDouble(n) : null;
             CostTotalsData? ApplyExpense(CostTotalsData published, SqlTotalsArticle a) =>
@@ -349,9 +366,11 @@ public static class SqlServerCostTotals
             if (percentChanged) percent = Native(SqlTotalsArticle.SmrPercent) ?? 0m;
             var clientBasis = smrChanged ? basis with { Smr = Native(SqlTotalsArticle.SmrAmount) ?? 0m } :
                 percent is decimal rate ? basis with { Smr = GmcSmeta.Core.Domain.Totals.PercentSmr(basis.Materials, rate) } : basis;
-            var header = document = GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
-                transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
-                pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);
+            var header = rebased?.Document ?? GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
+                    transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
+                    pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);
+            if (header.Materials!=basis.Materials || rebased is not null && header.Smr!=basis.Smr) return null;
+            document=header;
             // All verified native sales enter the same VAT/discount calculation.
             var lines = projected.WithClientLines(k => k switch
             {

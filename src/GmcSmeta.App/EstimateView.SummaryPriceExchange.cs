@@ -169,7 +169,12 @@ public partial class EstimateView
                         // A missing sale projection must not veto an already valid writer or
                         // publish a partial total. The plan confirmation still needs every row.
                         if (paint.Images.Count==ids.Length) money=paint.Images;
-                        if (source.IsPlan) detail=$"Закуп по изменённым строкам ({ids.Length}): {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
+                        if (source.IsPlan)
+                        {
+                            detail=$"Закуп по изменённым строкам ({ids.Length}): {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
+                            if (mixed is not null && mixed.Plan.Rows.Any(r=>prices.ContainsKey(r.Id) && r.DisplayedFact.HasValue))
+                                detail+=" Где есть факт по счёту, изменяется только план; фактическая цена остаётся прежней.";
+                        }
                         if (!Verified()) throw new SqlWriteDependencyException("Изменился исходный снимок цен.");
                     }
                     if (!SummaryRoundTripUi.Confirm(window,preview,detail)) return;
@@ -216,8 +221,11 @@ public partial class EstimateView
             var money=SummaryMoneyForDisplay(r,images);
             Action<PendingCellOutcome>? Plan()
             {
-                if (!plan(r.PositionId)) return null;
-                var unit=SummaryMoneyDisplay.Unit(next.Plan,false,isPrice:false);
+                // This grid shows invoice-over-plan. Changing the hidden
+                // plan must not replace the displayed actual price, even
+                // provisionally; the shared money image retains it.
+                if (!plan(r.PositionId) || next.Fact) return null;
+                var unit=SummaryMoneyDisplay.Unit(next.UCost,false,isPrice:false);
                 return r.BeginSalePricePreview(unit.Text,"m_ucost",marked:unit.Marked,money:money);
             }
             Action<PendingCellOutcome>? Sale()

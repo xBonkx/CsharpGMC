@@ -104,16 +104,7 @@ public static class SqlServerCatalog
             // Preserve the source item's historic prices when merging duplicate keys.
             // FK cascading deletion would otherwise silently erase its price history.
             RedirectCatalogHistory(conn,tx,itemId,mergeInto);
-            using (var redirect = new SqlCommand(
-                "UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id", conn, tx))
-            {
-                redirect.Parameters.Add("@other", SqlDbType.BigInt).Value = mergeInto;
-                redirect.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
-                var redirected = SqlDmlCount.Execute(redirect,
-                    "IF EXISTS (SELECT 1 FROM dbo.positions WHERE catalog_item_id=@id) THROW 51007,'Catalog positions were not redirected.',1;");
-                if (expectedUses is long uses && redirected != uses)
-                    throw new DBConcurrencyException("Состав связанных позиций изменился при объединении.");
-            }
+            RedirectCatalogPositions(conn,tx,itemId,mergeInto,expectedUses);
             MergeRoot(conn,tx,itemId,oldName,otherName);
             SqlServerWorkspace.BumpRevision(conn, tx);
             RequireCatalogLinks(conn, tx, itemId, mergeInto);
@@ -468,6 +459,27 @@ public static class SqlServerCatalog
             row.GetString(0) != key || row.GetString(1) != name || row.GetString(2) != unit ||
             row.Read() || row.NextResult())
             throw new DBConcurrencyException("Сохранённые реквизиты каталога не совпадают с изменением.");
+    }
+
+    // Scoped leaf merge supplies one exact position ID and its previously
+    // held native catalog range. Legacy keeps its original full redirect.
+    internal static void RedirectCatalogPositions(SqlConnection conn,SqlTransaction tx,long itemId,long mergeInto,
+        long? expectedUses,long? position=null,string? index=null)
+    {
+        if(itemId<=0 || mergeInto<=0 || mergeInto==itemId ||
+            position.HasValue && (position<=0 || expectedUses!=1 || string.IsNullOrEmpty(index)))
+            throw new SqlWriteDependencyException("Недоступен точный состав позиций каталога.");
+        using var redirect = new SqlCommand(
+            "UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id"+
+            (position.HasValue?" AND id=@position":""), conn, tx);
+        redirect.Parameters.Add("@other",SqlDbType.BigInt).Value=mergeInto;
+        redirect.Parameters.Add("@id",SqlDbType.BigInt).Value=itemId;
+        if(position is long id) redirect.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
+        var hint=index is null?"":SqlCatalogFillWorkRanges.Seek(index,"catalog_item_id",true);
+        var redirected=SqlDmlCount.Execute(redirect,
+            "IF EXISTS (SELECT 1 FROM dbo.positions "+hint+" WHERE catalog_item_id=@id) THROW 51007,'Catalog positions were not redirected.',1;");
+        if (expectedUses is long uses && redirected != uses)
+            throw new DBConcurrencyException("Состав связанных позиций изменился при объединении.");
     }
 
     // Same native item_id redirect in legacy merge and bounded scoped

@@ -520,7 +520,11 @@ public partial class EstimateView
     private abstract record WarmRootArrival(string Mode,ScopedCellInput First,EditableEstimateRow Source,Func<bool> Basis,Func<bool> Owns):IWarmInput
     {
         // The same root's quantity and sale are two distinct logical keys.
-        internal readonly Dictionary<(long Id,string Field),(object Row,Func<ScopedCellInput,bool,bool> Exact)> Paints=new();
+        internal readonly Dictionary<(long Id,string Field),(object Row,Func<ScopedCellInput,bool,bool,bool> Exact)> Paints=new();
+        // A hidden editor can miss its settlement callback after a visit change.
+        // Only a carried read-only frame with an actual receipt may still use
+        // that exact pending token. The live input gate passes carried=false.
+        internal static bool HoldsSettlement(bool painted,bool settled,bool carried) => painted==settled || carried && settled && !painted;
         internal bool Contains(long id) => id==First.Id || Paints.ContainsKey((id,"price"));
         internal abstract bool ExactCount(EstimateView view,ScopedCellBurst burst);
     }
@@ -588,9 +592,9 @@ public partial class EstimateView
                         joint.PriceUnitText!=Money.PriceUnitText) return;
                     _joint=joint;
                 }
-                Paints.TryAdd((input.Id,"qty"),(Row,(entry,settled)=>ReferenceEquals(entry,input) && ReferenceEquals(owner.Row,Row) &&
+                Paints.TryAdd((input.Id,"qty"),(Row,(entry,settled,carried)=>ReferenceEquals(entry,input) && ReferenceEquals(owner.Row,Row) &&
                     ReferenceEquals(owner,view._costTabPreviews.GetValueOrDefault(slot)) && ReferenceEquals(slot.Current,owner.Edit) &&
-                    owner.Settled==settled && ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money) &&
+                    HoldsSettlement(owner.Settled,settled,carried) && ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money) &&
                     Row.PreviewQtyText==owner.Edit.Text));
             }
         }
@@ -598,8 +602,8 @@ public partial class EstimateView
         internal void RetainFirstSale()
         {
             if(First.Field=="price" && Row.DisplayedPrice(true) is {} paint && ReferenceEquals(Row.ShownMoney.Value,Money))
-                Paints.TryAdd((First.Id,"price"),(Row,(entry,settled)=>ReferenceEquals(entry,First) &&
-                    Row.OwnsSalePaint(paint,settled) && ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money) &&
+                Paints.TryAdd((First.Id,"price"),(Row,(entry,settled,carried)=>ReferenceEquals(entry,First) &&
+                    (Row.OwnsSalePaint(paint,settled) || carried && settled && Row.OwnsSalePaint(paint,false)) && ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money) &&
                     Row.PreviewSalePriceText==Money.PriceUnitText));
         }
 
@@ -616,7 +620,8 @@ public partial class EstimateView
                         !ReferenceEquals(First.NumericSuccessor?.Command,cmd)) return;
                     _joint=money;
                 }
-                Paints.TryAdd((row.PositionId,"price"),(row,(entry,settled)=>ReferenceEquals(cmd,entry.Command) && row.OwnsSalePaint(paint,settled) &&
+                Paints.TryAdd((row.PositionId,"price"),(row,(entry,settled,carried)=>ReferenceEquals(cmd,entry.Command) &&
+                    (row.OwnsSalePaint(paint,settled) || carried && settled && row.OwnsSalePaint(paint,false)) &&
                     ReferenceEquals(money,row.ShownMoney.Value) &&
                     ReferenceEquals(draft,view._summaryMoneyDrafts.GetValueOrDefault(cmd.Intent.OperationId)) &&
                     ReferenceEquals(post,draft.Rows.GetValueOrDefault(entry.Id))));
@@ -641,17 +646,17 @@ public partial class EstimateView
                     !ReferenceEquals(token.Row,row)) return;
                 qty=token;
             }
-            Paints.TryAdd((row.PositionId,quantity?"qty":"price"),(row,(entry,settled)=>
+            Paints.TryAdd((row.PositionId,quantity?"qty":"price"),(row,(entry,settled,carried)=>
                 cell==(entry.Field=="price" ? MaterialDisplayCell.Sale :
                     ReferenceEquals(entry,First) && First.NumericSuccessor?.OtherFieldOriginal is null ?
                     (MaterialDisplayCell?)null : MaterialDisplayCell.Quantity) &&
                 ReferenceEquals(paint,view._materialsSalePreviews.GetValueOrDefault((row,cell))) &&
-                paint.Visit==view._materialsFeedVisit && ReferenceEquals(paint.Snapshot,view._materialsData) &&
-                paint is {Uncertain:false,SupersededFinancial:false,Batch:{} batch} && (paint.SettledAfter!=long.MaxValue)==settled &&
+                (carried || paint.Visit==view._materialsFeedVisit) && ReferenceEquals(paint.Snapshot,view._materialsData) &&
+                paint is {Uncertain:false,SupersededFinancial:false,Batch:{} batch} && HoldsSettlement(paint.SettledAfter!=long.MaxValue,settled,carried) &&
                 ReferenceEquals(batch.NativeWriter,entry.Command) && ReferenceEquals(batch.Inputs,entry.Command.Intent.Changes) &&
                 ReferenceEquals(batch.Before.GetValueOrDefault(entry.Id),row.Source) &&
                 (!quantity || qty is not null && ReferenceEquals(qty,view._costTabPreviews.GetValueOrDefault(qty.Display)) &&
-                    ReferenceEquals(qty.Display.Current,qty.Edit) && qty.Settled==settled && row.PreviewQtyText==qty.Edit.Text)));
+                    ReferenceEquals(qty.Display.Current,qty.Edit) && HoldsSettlement(qty.Settled,settled,carried) && row.PreviewQtyText==qty.Edit.Text)));
         }
     }
     private WarmRootArrival? WarmSiblingInput(ScopedCellBurst burst,string mode,bool probeReadback=false)
@@ -685,26 +690,34 @@ public partial class EstimateView
     private WarmRootArrival? WarmPaintPrefix(AcceptedCellTab tab,string mode,int confirmed)
     {
         var burst=tab.Burst;
-        // Every settled token requires its exact retained native ACK. An unsettled tail
-        // never borrows a receipt or becomes an editor original.
         if (burst.Arrival is not {} prefix || mode!=prefix.Mode || tab.Mode!=mode ||
-            burst.Accepted.Count is <2 or >SqlWriteQueueMode.MaxPendingCommands || confirmed<0 || confirmed>burst.Accepted.Count ||
+            !prefix.Basis() || burst.CostTabOwner?.Invoke()!=true) return null;
+        return ExactWarmPaints(tab,prefix,confirmed,carried:false)?prefix:null;
+    }
+
+    // The common receipt/token proof. The carried mode is for the verified
+    // display lease only, never a new editor, a reservation or readback takeover.
+    private bool ExactWarmPaints(AcceptedCellTab tab,WarmRootArrival prefix,int confirmed,bool carried)
+    {
+        var burst=tab.Burst;
+        if (!ReferenceEquals(burst.Arrival,prefix) || burst.Accepted.Count is <2 or >SqlWriteQueueMode.MaxPendingCommands ||
+            confirmed<0 || confirmed>burst.Accepted.Count ||
             !ReferenceEquals(prefix.First,burst.Accepted[0]) || _scopedCellReadbacks.Count!=confirmed ||
             confirmed!=0 && (_scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
                 _scopedAttachFloor is {} floor && !burst.Cursor.IsCompletedContinuationOf(floor)) ||
-            prefix.Paints.Count!=burst.Accepted.Count || !prefix.ExactCount(this,burst) ||
-            !prefix.Basis() || burst.CostTabOwner?.Invoke()!=true) return null;
+            prefix.Paints.Count!=burst.Accepted.Count || !prefix.ExactCount(this,burst)) return false;
         var ordinal=0;
         foreach(var entry in burst.Accepted)
         {
             var settled=ordinal++<confirmed;
             var isFirst=ReferenceEquals(entry,prefix.First);
-            if((settled ? !ExactInputReceipt(burst,entry) : entry.Completion.IsCompleted || entry.ConfirmedReceipt is not null) || entry.PricePreview is null ||
+            if((settled ? !ExactInputReceipt(burst,entry) : entry.ConfirmedReceipt is not null ||
+                (carried ? !PendingOrConfirmedPrice(entry) : entry.Completion.IsCompleted)) || entry.PricePreview is null ||
                 entry.Field!=(isFirst ? prefix.First.Field : prefix.First.Field=="qty" ? "price" : "qty") ||
                 prefix.First.Field=="price" && (burst.Accepted.Count!=2 || entry.Id!=prefix.First.Id) ||
-                !prefix.Paints.TryGetValue((entry.Id,entry.Field),out var own) || !own.Exact(entry,settled)) return null;
+                !prefix.Paints.TryGetValue((entry.Id,entry.Field),out var own) || !own.Exact(entry,settled,carried)) return false;
         }
-        return ReferenceEquals(tab.Row,prefix.Paints[(burst.Accepted[^1].Id,burst.Accepted[^1].Field)].Row) ? prefix : null;
+        return ReferenceEquals(tab.Row,prefix.Paints[(burst.Accepted[^1].Id,burst.Accepted[^1].Field)].Row);
     }
 
     // Only direct immutable edits enter this widened lane. Use the actual prepared

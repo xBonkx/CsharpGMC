@@ -536,7 +536,13 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         var pendingQty = PendingNumber("qty");
         var pendingPrice = PendingNumber("price");
         var preview = pendingQty.HasValue || pendingPrice.HasValue;
-        if (!preview && (_dirtyText & (DirtyText.Qty | DirtyText.Price)) == 0) return Borrowed?.Sale?.Amount ?? Source.Amount;
+        // A retained cross-tab pair owns the canonical complete row amount.
+        // The original КП token may still own one field; do not calculate it
+        // again (or multiply it by the old other field) when both match.
+        if (Borrowed?.Sale is {} joint &&
+            (pendingQty.HasValue ? pendingQty==joint.Qty : (_dirtyText & DirtyText.Qty)==0) &&
+            (pendingPrice.HasValue ? pendingPrice==joint.Price : (_dirtyText & DirtyText.Price)==0)) return joint.Amount;
+        if (!preview && (_dirtyText & (DirtyText.Qty | DirtyText.Price)) == 0) return Source.Amount;
         var qty = pendingQty ?? ((_dirtyText & DirtyText.Qty) == 0 ? Source.Qty :
             string.IsNullOrWhiteSpace(_qty) ? 0m : _parsedQty.Get(_qty));
         var price = pendingPrice ?? ((_dirtyText & DirtyText.Price) == 0 ? Source.Price :

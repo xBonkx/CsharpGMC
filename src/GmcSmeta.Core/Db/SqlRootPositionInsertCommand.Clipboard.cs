@@ -32,7 +32,8 @@ internal sealed partial class SqlRootPositionInsertCommand
     }
 
     // External table paste may register exact absent catalog keys just like
-    // an ordinary existing-section paste; internal copied/formula families may not.
+    // an ordinary existing-section paste. Internal rows use the separately
+    // verified, explicitly reviewed source path below.
     internal static SqlRootPositionInsertCommand CreateOwnedFirstExcelClipboardTable(string nonce,Original empty,IReadOnlyList<CopiedRow> rows,
         IReadOnlyList<long> catalog,Guid operation,Guid owner)
     {
@@ -54,13 +55,31 @@ internal sealed partial class SqlRootPositionInsertCommand
         return new(nonce,empty with {Members=null},operation,owner,batch:FreezeClipboardGraph(roots,catalog));
     }
 
+    // Register keys from the exact frozen internal source, never a flattened
+    // header/child or incomplete family. A single formula leaf may have the
+    // native four-cell witness instead of a complete family publication.
+    internal static bool SupportsFirstReviewedCatalogKeys(string nonce,Original empty,IReadOnlyList<CopiedRow> roots) =>
+        SupportsFirstClipboardShape(empty,roots) &&
+        (roots is [FirstFormulaCopy {Origin:null} leaf] && leaf.Nonce==nonce && leaf.Children is not {Count:>0} ||
+         ProvenComponentFormulaFamilies(roots,nonce,empty.Identity.ProtocolEpoch,anyVerifiedShape:true));
+
+    internal static SqlRootPositionInsertCommand CreateOwnedFirstReviewedClipboard(string nonce,Original empty,
+        IReadOnlyList<CopiedRow> roots,IReadOnlyList<long> catalog,Guid operation,Guid owner)
+    {
+        if(!SupportsFirstReviewedCatalogKeys(nonce,empty,roots) ||
+            catalog.Count!=roots.Sum(r=>1+(r.Children?.Count??0)) || catalog.Any(id=>id<0) || !catalog.Contains(0))
+            throw new SqlWriteDependencyException("Для новых ключей справочника не подтверждены полные исходные строки.");
+        return new(nonce,empty with {Members=null},operation,owner,batch:FreezeClipboardGraph(roots,catalog));
+    }
+
     private bool ValidFirstClipboardBatch()
     {
-        if (batch is null || batch.Any(r=>r.CatalogId<0 || r.Row is FirstFormulaCopy f && f.Nonce!=FixtureNonce) ||
-            AddsExcelCatalogKeys && batch.Any(r=>r.ParentOrdinal is not null || r.Row.GetType()!=typeof(CopiedRow) ||
-                r.Row.Children is {Count:>0} || !PlainDisplayRoot(r.Row))) return false;
+        if (batch is null || batch.Any(r=>r.CatalogId<0 || r.Row is FirstFormulaCopy f && f.Nonce!=FixtureNonce)) return false;
         var roots=batch.Where(r=>r.ParentOrdinal is null).Select(r=>r.Row).ToArray();
         return SupportsFirstClipboardShape(original,roots) &&
+            (!AddsExcelCatalogKeys || batch.All(r=>r.ParentOrdinal is null && r.Row.GetType()==typeof(CopiedRow) &&
+                r.Row.Children is not {Count:>0} && PlainDisplayRoot(r.Row)) ||
+                SupportsFirstReviewedCatalogKeys(FixtureNonce,original,roots)) &&
             FlattenClipboardFamilies(roots).SequenceEqual(batch.Select(e=>(e.Row,e.ParentOrdinal)));
     }
 

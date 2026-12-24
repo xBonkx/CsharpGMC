@@ -556,10 +556,11 @@ public partial class EstimateView
         SqlWritePreparedCommand inverse)
     {
         if (!TotalsTransportHistoryPublished(step) || !OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null ||
-            _estimate is not { } parent || !SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) ||
+            _estimate is not { } parent ||
             _scopedCursor is not {IsPartial:false} floor || _scopedCells is not { } cells ||
             _scopedCellBurst is not null || _totalsPendingDisplay is not null || _scopedConfirmedReadback is not null ||
             _totalsPublishedRead is not { HistoryLost:false,Original:{ } native,Document:not null } read ||
+            (!SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) && !read.HasDerivedHeaderBasis(_scopedReadNonce)) ||
             !native.SmrMode.MatchesNative(parent.SmrMode) ||
             !ReferenceEquals(read.Original,_scopedTotalsGridOriginal) || !ReferenceEquals(read.Cursor,_totalsPublishedCursor) ||
             !ReferenceEquals(read.Totals,_costTotalsData) || _totalsFeedKinds is not { } kinds || !read.EnabledKinds.SetEquals(kinds) ||
@@ -588,7 +589,7 @@ public partial class EstimateView
             command.Adapter is not SqlTotalsArticleCommand article || article.FixtureNonce!=_scopedReadNonce) return null;
         var read=input.Publication;
         var own=new SqlServerCostTotals.OwnExpense(read.Totals,read.Original!,read.Cursor,read.EnabledKinds,article,result,_scopedSession)
-            { Document=read.Document };
+            { Document=read.Document, DerivedBasis=read.HeaderBasis };
         return own.CanRetainParent(input.Parent,input.Floor,article.FixtureNonce!,[(article,result.Receipt!)]) ? new(input,command,own) : null;
     }
 

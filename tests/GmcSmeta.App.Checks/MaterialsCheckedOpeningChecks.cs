@@ -143,23 +143,27 @@ internal static class MaterialsCheckedOpeningChecks
                 !visible.Select(Signature).SequenceEqual(complete.Select(Signature)))
                 throw new Exception("Flat filtered opening published incorrect matching rows.");
         }
-        // The supplier route proves whole native groups before formatting, skipping
-        // every nonmatching member and even whole leading suppliers. Headers still
-        // carry the unfiltered group's exact IDs/cost, as the normal view does.
+        // Grouped routes prove whole native groups before formatting, skipping
+        // nonmatches, collapsed children and even whole leading suppliers.
+        // Headers still carry their complete unfiltered members and exact sums.
+        top.Add(new CostMaterialsPosition(3301, 2, null, "Уникальная", "шт", 1m, 3m, null, null, "Б", "", "", false));
+        top.Add(new CostMaterialsPosition(3302, 1, null, "Уникальная 2", "шт", 1m, 0m, 0m, null, "А", "", "", false));
+        foreach (var mode in new[] { "sup", "same", "sup_same" })
         foreach (var (query, missing, noPrice, system) in new (string, bool, bool, long?)[] {
             ("Б", false, false, 2), ("Деталь 2", true, false, null), ("Второй", false, true, 2),
-            ("Деталь 200", false, true, 1), ("нет такой детали", false, false, null) })
+            ("Деталь 200", false, true, 1), ("Уникальная", false, false, null),
+            ("Деталь", false, false, null), ("нет такой детали", false, false, null) })
         {
-            var ordered = new MaterialsOrder().Order(1, "sup", "name", top, RowColorPalette.Colors);
-            var baseline = EstimateView.MaterialsBuildOrderedRows(ordered, labels, "sup", default);
+            var ordered = new MaterialsOrder().Order(1, mode, "name", top, RowColorPalette.Colors);
+            var baseline = EstimateView.MaterialsBuildOrderedRows(ordered, labels, mode, default);
             var expected = MaterialsVisibleRows.PrepareDetached(baseline, query, missing, noPrice, system, default).PreparedVisibleRows;
             var filter = MaterialsVisibleRows.OpeningNativeFilter(labels, query, missing, noPrice, system);
             Row[]? first = null;
-            var built = EstimateView.MaterialsBuildOrderedRows(ordered, labels, "sup", default, openingRows: budget,
+            var built = EstimateView.MaterialsBuildOrderedRows(ordered, labels, mode, default, openingRows: budget,
                 gridOpening: part =>
                 {
                     if (first is not null || !part.Select(Signature).SequenceEqual(expected.Take(budget).Select(Signature)))
-                        throw new Exception("Supplier filtered prefix included an unmatched header or member.");
+                        throw new Exception("Grouped filtered prefix included an unmatched header or member.");
                     first = part;
                 }, openingNativeFilter: filter);
             // No private reservation escapes; hidden and visible rows remain in
@@ -169,14 +173,14 @@ internal static class MaterialsCheckedOpeningChecks
                 !complete.Select(Signature).SequenceEqual(expected.Select(Signature)) ||
                 (expected.Count == 0 ? first is not null :
                     first is null || !first.SequenceEqual(complete.Take(budget), ReferenceEqualityComparer.Instance)))
-                throw new Exception("Supplier hidden reservations or first-row identities changed.");
+                throw new Exception("Grouped hidden reservations or first-row identities changed.");
             if (expected.Count < budget) continue;
             using var cancel = new CancellationTokenSource();
             try
             {
-                EstimateView.MaterialsBuildOrderedRows(ordered, labels, "sup", cancel.Token, openingRows: budget,
+                EstimateView.MaterialsBuildOrderedRows(ordered, labels, mode, cancel.Token, openingRows: budget,
                     gridOpening: _ => cancel.Cancel(), openingNativeFilter: filter);
-                throw new Exception("Filtered supplier frame must precede formatting of the hidden and remaining members.");
+                throw new Exception("Filtered grouped frame must precede formatting of the hidden and remaining members.");
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         }

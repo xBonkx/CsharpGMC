@@ -113,6 +113,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlCatalogUnusedMergeCommand catalogMerge || catalogMerge.Kind!=intent.Kind || catalogMerge.FixtureNonce!=prepared.FixtureNonce ||
              !ReferenceEquals(catalogMerge.Intent,intent)))
             throw new InvalidOperationException("Объединение требует своей точной команды справочника.");
+        if(intent.Kind==SqlCatalogLeafMergeCommand.FixtureKind &&
+            (adapter is not SqlCatalogLeafMergeCommand catalogLeaf || catalogLeaf.FixtureNonce!=prepared.FixtureNonce ||
+             !ReferenceEquals(catalogLeaf.Intent,intent)))
+            throw new InvalidOperationException("Объединение требует своей точной команды позиции.");
         if(intent.Kind==SqlCompanyContactCommand.FixtureKind &&
             (adapter is not SqlCompanyContactCommand contacts || contacts.FixtureNonce!=prepared.FixtureNonce ||
              !ReferenceEquals(contacts.Intent,intent)))
@@ -286,6 +290,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(sectionOrder.ApplyAndRecordOwned(conn, tx, intent)), false);
             if (adapter is SqlStandaloneTrashRestoreCommand standaloneRestore)
                 return (SqlWriteJournalResult.Recorded(standaloneRestore.ApplyAndRecord(conn, tx, intent)), false);
+            if(adapter is SqlCatalogLeafMergeCommand mergeLeaf)
+                return (SqlWriteJournalResult.Recorded(mergeLeaf.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCatalogUnusedMergeCommand mergeCatalog)
                 return (SqlWriteJournalResult.Recorded(mergeCatalog.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlCatalogRenameCommand catalogRename)

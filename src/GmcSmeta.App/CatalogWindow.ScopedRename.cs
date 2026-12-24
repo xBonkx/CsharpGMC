@@ -11,13 +11,13 @@ public sealed partial class CatalogWindow
     private readonly OrderedWriteGate _renameOrder = new();
     private SqlCatalogRenameCommand.Basis? _renameBasis;
     private sealed record RenameAttempt(SqlCatalogRenameCommand? Command,SqlCatalogUnusedMergeCommand? Merge,
-        bool IsUndo,SqlWriteExecutionResult? Ack=null)
+        SqlCatalogLeafMergeCommand? Leaf,bool IsUndo,SqlWriteExecutionResult? Ack=null)
     {
-        internal ISqlWriteAdapter Adapter=>Command is not null?Command:Merge!;
-        internal SqlCatalogRenameCommand.Basis Original=>Command?.Original??Merge!.Original;
-        internal SqlWriteIntent Intent=>Command?.Intent??Merge!.Intent;
+        internal ISqlWriteAdapter Adapter=>Command is not null?Command:Merge is not null?Merge:Leaf!;
+        internal SqlCatalogRenameCommand.Basis Original=>Command?.Original??Merge?.Original??Leaf!.Original;
+        internal SqlWriteIntent Intent=>Command?.Intent??Merge?.Intent??Leaf!.Intent;
         internal string FixtureNonce=>Original.Nonce;
-        internal SqlWriteFeedCursor ReviewedAt=>Merge?.Confirmed.Cursor??Original.Cursor;
+        internal SqlWriteFeedCursor ReviewedAt=>Merge?.Confirmed.Cursor??Leaf?.Confirmed.Cursor??Original.Cursor;
     }
     private RenameAttempt? _pendingRename, _undoRename;
 
@@ -65,7 +65,33 @@ public sealed partial class CatalogWindow
                 if (values is not { } pair ||
                     SqlCatalogRenameCommand.FromEditor(basis,pair.Name,pair.Unit,Guid.NewGuid(),_renameSession) is not { } edit) return;
                 command = edit;
-                if((basis.MergeReady||basis.HistoryMergeReady) && edit.Desired.Key!=basis.Item.Key)
+                if(basis.LeafMergeReady && edit.Desired.Key!=basis.Item.Key)
+                {
+                    SqlCatalogLeafMergeCommand.Review? review;
+                    _previewing=true;
+                    try { review=await SqlCatalogLeafMergeCommand.PreviewAsync(_connectionString,basis,edit.Desired.Key); }
+                    finally { _previewing=false; }
+                    if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor)) return;
+                    if(review is not null)
+                    {
+                        if(!review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
+                        var leaf=review.Leaf;
+                        // Show the actual native document, section and leaf from
+                        // this fresh Snapshot, not only the catalog usage count.
+                        var message=$"Объединить «{entry.Name}» с «{review.Target.Name}»?\n"+
+                            $"Объект: {leaf.ObjectName} (ID {leaf.Owner.ObjectId}), КП: {leaf.DocumentName} (ID {leaf.Owner.ContractId}), "+
+                            $"раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}.\n"+
+                            "Будет изменена только её привязка к справочнику. Наименование, количество и цены в КП останутся прежними. "+
+                            "Исходная карточка будет удалена; отмены нет.";
+                        if(MessageBox.Show(this,message,"Справочник",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                        if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor) ||
+                            !review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
+                        var mergeLeaf=new SqlCatalogLeafMergeCommand(basis,review,edit.Desired.Key,Guid.NewGuid(),_renameSession);
+                        await WriteOrResolveRenameAsync(null,false,leaf:mergeLeaf);
+                        return;
+                    }
+                }
+                else if((basis.MergeReady||basis.HistoryMergeReady) && edit.Desired.Key!=basis.Item.Key)
                 {
                     SqlCatalogUnusedMergeCommand.Review? review;
                     _previewing=true;
@@ -98,16 +124,17 @@ public sealed partial class CatalogWindow
         catch (Exception ex) { if (!_closed) WorkspaceWindowUi.Error(this,ex,"Справочник"); }
     }
 
-    private async Task WriteOrResolveRenameAsync(SqlCatalogRenameCommand? command, bool undo,SqlCatalogUnusedMergeCommand? merge=null)
+    private async Task WriteOrResolveRenameAsync(SqlCatalogRenameCommand? command,bool undo,SqlCatalogUnusedMergeCommand? merge=null,
+        SqlCatalogLeafMergeCommand? leaf=null)
     {
         if (_closed || _writing || !_catalogRouteCurrent()) return;
         _writing = true;
         string? status = null;
         try
         {
-            if(command is not null || merge is not null)
+            if(command is not null || merge is not null || leaf is not null)
             {
-                var attempt=new RenameAttempt(command,merge,undo);
+                var attempt=new RenameAttempt(command,merge,leaf,undo);
                 if (_pendingRename is not null || !ReferenceEquals(attempt.Original,_renameBasis)) return;
                 var prepared = SqlWriteExecutor.Prepare(attempt.Intent,attempt.Adapter);
                 var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_renameSession,attempt.Original.Cursor.ProtocolEpoch,
@@ -151,6 +178,8 @@ public sealed partial class CatalogWindow
             SqlWriteFeedCursor cursor;
             if(pending.Merge is { } combined)
                 (matches,cursor)=await combined.ReadbackAsync(_connectionString,floor);
+            else if(pending.Leaf is { } mergedLeaf)
+                (matches,cursor)=await mergedLeaf.ReadbackAsync(_connectionString,floor);
             else
             {
                 command=pending.Command!;
@@ -162,7 +191,7 @@ public sealed partial class CatalogWindow
                 !cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor))) return;
             _undoRename = matches && !pending.IsUndo && pending.Command is not null ? pending : null;
             _pendingRename = null;
-            status = matches ? pending.Merge is not null?"Карточки объединены.":pending.IsUndo ? "Переименование отменено." : "Переименование сохранено." :
+            status = matches ? (pending.Merge is not null || pending.Leaf is not null)?"Карточки объединены.":pending.IsUndo ? "Переименование отменено." : "Переименование сохранено." :
                 "Запись подтверждена журналом, но текущая позиция уже отличается.";
         }
         catch (Exception ex) { if (!_closed) WorkspaceWindowUi.Error(this,ex,"Переименование номенклатуры"); }

@@ -183,13 +183,36 @@ internal static class SummaryPriceExchangeChecks
         Require(purchasedCompanyOffers.Plan is null && purchasedCompanyOffers.Sale!.Rows.All(r=>r.Id!=10) &&
             purchasedCompanyMixed.Plan.Rows.Single(r=>r.Id==10).ProcurementId==91 &&
             purchasedCompanyMixed.Sale.Owner!=purchasedMixed.Sale.Owner,"Company purchase leaked to separate sale/plan offer.");
+        var actualMixedData=purchasedMixedData with {Rows=purchasedMixedData.Rows.Select(r=>r.Id==10?
+            r with {Fact=true,FactPrice=0m,UCost=0m,MCost=0m}:r).ToArray()};
+        var actualProof=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>
+        {
+            [10]=purchasedProof[10] with {NativeInvoiceFact=0d}
+        };
+        var actualMixed=SqlSummaryPriceExchange.CapturePriceOffers(mixedOriginal,actualMixedData,cursor,"server","db",
+            mixedNumbers,actualProof).Mixed??throw new Exception("Missing existing zero-fact mixed source.");
+        var actualCompanyMixed=SqlSummaryPriceExchange.CapturePriceOffers(purchasedCompanyOriginal,actualMixedData,cursor,"server","db",
+            null,actualProof).Mixed??throw new Exception("Missing company zero-fact mixed source.");
+        Require(actualMixed.Plan.Owner!=purchasedMixed.Plan.Owner && actualMixed.Plan.Rows.Single(r=>r.Id==10).DisplayedFact==0m &&
+            actualCompanyMixed.Plan.Owner!=purchasedCompanyMixed.Plan.Owner,"Zero fact is not frozen distinctly from NULL.");
         foreach(var (mixedBasis,currentSource) in new[]{(mixedOriginal,mixedSource),(companyMixedOriginal,companyMixed),
-            (mixedOriginal,purchasedMixed),(purchasedCompanyOriginal,purchasedCompanyMixed)})
+            (mixedOriginal,purchasedMixed),(purchasedCompanyOriginal,purchasedCompanyMixed),(mixedOriginal,actualMixed),
+            (purchasedCompanyOriginal,actualCompanyMixed)})
         using(var mixedBook=SummaryPriceExchangeWorkbook.CreateMixed(currentSource))
         {
             var untouched=SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,currentSource);
             Require(untouched.Sale.Count+untouched.Plan.Count==0 && mixedBook.Worksheets.Count==2,
                 "Mixed workbook changed untouched originals.");
+            if (currentSource.Plan.Rows.Any(r=>r.DisplayedFact.HasValue))
+            {
+                var invoice=mixedBook.Worksheet(2);
+                Require(invoice.Cell("H3").GetString()=="0" && invoice.Cell("H4").GetString()=="нет факта",
+                    "Fact and missing procurement fact were not displayed separately.");
+                invoice.Cell("H3").Value="нет факта";
+                try { SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,currentSource); throw new Exception("Edited fact admitted."); }
+                catch(InvalidDataException) { }
+                invoice.Cell("H3").Value="0";
+            }
             mixedBook.Worksheet(1).Cell("F3").Value=15.75;
             mixedBook.Worksheet(2).Cell("F3").Clear();
             mixedBook.Worksheet(2).Cell("F4").Value=0d;

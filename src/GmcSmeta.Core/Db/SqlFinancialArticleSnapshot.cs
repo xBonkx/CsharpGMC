@@ -26,6 +26,37 @@ public sealed class SqlFinancialArticleSnapshot
     internal bool OwnsOpening(SqlServerCostTotals.SummaryOpening? source) =>
         mixedOpening is not null && ReferenceEquals(mixedOpening,source);
 
+    // A header-only receipt may retain derived SMR from the exact published
+    // raw client basis. This is not a new edit/FIFO or graph publication.
+    internal bool OwnsHeader(string? nonce,SqlTotalsArticleOriginal? original,SqlWriteFeedCursor floor,
+        CostTotalsData totals,ContractTotals? document) =>
+        fixtureNonce is not null && fixtureNonce==nonce && clientBasis is not null && !Cursor.IsPartial &&
+        ReferenceEquals(Original,original) && ReferenceEquals(Cursor,floor) && ReferenceEquals(Totals,totals) &&
+        ReferenceEquals(clientBasis.Document,document) && ReferenceEquals(Summary.DocumentTotals,document);
+
+    // Caller has verified the complete own-only header window and all native
+    // before/after article values. Reprice the same immutable root contributions.
+    internal DomainTotals.ClientBasis? ProjectOwnHeader(SqlTotalsArticleOriginal fresh) =>
+        clientBasis is {} basis && Original.SameIdentity(fresh) && Original.Locked.Equals(fresh.Locked) &&
+        Original.SmrMode.Equals(fresh.SmrMode) && MatchesTerms(basis,Original)
+            ? basis.TryReprice(Mode(fresh),Amount(fresh,SqlTotalsArticle.PnrAmount),Amount(fresh,SqlTotalsArticle.TransportAmount),
+                Amount(fresh,SqlTotalsArticle.SmrAmount),Amount(fresh,SqlTotalsArticle.SmrPercent)) : null;
+
+    // Keep an exact header-only continuation, not a new mixed opening. The
+    // same root map/amount contributions remain immutable; only header/extra
+    // values and their verified cursor advance. No SQL or row scan here.
+    internal SqlFinancialArticleSnapshot? RetainOwnHeader(SqlTotalsArticleOriginal fresh,SqlWriteFeedCursor floor,
+        DomainTotals.ClientBasis basis,CostTotalsData totals,CancellationToken token=default)
+    {
+        if (floor.IsPartial || !floor.IsCompletedContinuationOf(Cursor) || !MatchesTerms(basis,fresh) ||
+            !TryProject(Summary,Totals,fresh,out var summary,out var grid)) return null;
+        var document=basis.Document;
+        summary=summary with { DocumentTotals=document,SmrContract=document.Smr };
+        if (CostSummaryAmounts.TryUpdateSnapshot(Amounts,summary,token) is not {Exact:true} amounts ||
+            !SqlServerCostTotals.ApplyFinancialAmounts(grid,amounts.Amounts,document,amounts.NoCost).SameTotals(totals)) return null;
+        return new(fresh,View,floor,amounts,totals,basis,fixtureNonce);
+    }
+
     internal bool MatchesMixedRoot(EstimateRow row) =>
         !row.IsSystem && !row.IsSub && row.ParentPositionId is null && !row.OutOfKp && !row.IsAreaSummary &&
         View.FinancialRows?.Contains(row.Id) == true && View.FinancialProcurementsByRow is { } purchased &&

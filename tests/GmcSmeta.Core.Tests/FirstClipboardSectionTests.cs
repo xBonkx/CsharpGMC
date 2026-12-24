@@ -177,14 +177,21 @@ public sealed class FirstClipboardSectionTests
         Assert.Contains("family is null ? ClipboardFamilyAtCopy is null : family.Token==token && IsCurrentClipboardFamily(family)",source);
         Assert.Contains("ReferenceEquals(empty,_scopedFirstSectionOriginal)",source);
         var branch=source[source.IndexOf("private async Task PasteScopedFirstClipboardAsync",StringComparison.Ordinal)..];
-        Assert.Contains("CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor,allowMissing:table is not null)",branch);
+        Assert.Contains("CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor,",branch);
+        Assert.Contains("allowMissing:table is not null || reviewedSource",branch);
+        Assert.Contains("internalCopy && SqlRootPositionInsertCommand.SupportsFirstReviewedCatalogKeys(nonce,empty,rows)",branch);
+        Assert.Contains("bool registerInternal=reviewedSource && ids.Contains(0)",branch);
+        Assert.Contains("MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return",branch);
         Assert.Contains("CreateOwnedFirstExcelClipboardTable(nonce,empty,rows,ids",branch);
         Assert.Contains("останутся там при отмене вставки",branch);
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission,cellOutcome:result=>outcome=result",branch);
         var ask=branch.IndexOf("!ConfirmExcelPaste(",StringComparison.Ordinal);
         var paint=branch.IndexOf("display.Begin();",StringComparison.Ordinal);
         var catalog=branch.IndexOf("CaptureClipboardBatchCatalogAsync(",StringComparison.Ordinal);
-        Assert.True(ask>=0 && ask<paint && paint<catalog);
+        var review=branch.IndexOf("if(registerInternal)",StringComparison.Ordinal);
+        var recheck=branch.IndexOf("if(!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;",review,StringComparison.Ordinal);
+        var prepare=branch.IndexOf("CreateOwnedFirstReviewedClipboard(nonce,empty,rows,ids",StringComparison.Ordinal);
+        Assert.True(ask>=0 && ask<paint && paint<catalog && catalog<review && review<recheck && recheck<prepare);
         Assert.Contains("finally { display.Settle(outcome); }",branch);
     }
 }

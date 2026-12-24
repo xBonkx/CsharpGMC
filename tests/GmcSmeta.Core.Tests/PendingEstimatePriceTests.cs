@@ -119,6 +119,27 @@ public sealed class PendingEstimatePriceTests
     [Theory]
     [InlineData("qty")]
     [InlineData("price")]
+    public void ReturningSharedPairUsesThePreparedCanonicalAmountAlongsideItsOriginalKpToken(string first)
+    {
+        var native=new EstimateRow(RowKind.Position,1,1,1,false,"1","x","шт",2m,10m,20m,null,false,"");
+        var row=new EditableEstimateRow(native);
+        var original=first=="qty"?row.BeginNumericPreview("qty","3",3.00001m):row.BeginNumericPreview("price","12",12.00001m);
+        var firstAmount=first=="qty"?30m:24m;
+        Assert.Equal(firstAmount,row.DisplayAmount);
+        // Same immutable calculated row, including its rounding decision.
+        var joint=native with {Qty=first=="qty"?3.00001m:3m,Price=first=="price"?12.00001m:12m,Amount=36.00012m};
+        var own=true; var retire=row.ShareCostPrice(null,()=>own,joint);
+        Assert.Equal(joint.Amount,row.DisplayAmount); // use prepared amount rather than round again
+        original(PendingCellOutcome.Confirmed);
+        Assert.Equal(joint.Amount,row.DisplayAmount);
+        own=false; Assert.Equal(firstAmount,row.DisplayAmount); // source owner gone
+        retire(); Assert.Equal(firstAmount,row.DisplayAmount);
+        Assert.Equal(2m,row.Source.Qty); Assert.Equal(10m,row.Source.Price);
+    }
+
+    [Theory]
+    [InlineData("qty")]
+    [InlineData("price")]
     public void MixedTotalsReturnRequiresExactRetainedRootAndSectionPreview(string field)
     {
         var native=new EstimateRow(RowKind.Position,1,1,1,false,"1","x","шт",2m,3m,6m,null,false,"");
