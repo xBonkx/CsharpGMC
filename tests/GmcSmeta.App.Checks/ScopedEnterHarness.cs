@@ -249,7 +249,7 @@ internal sealed class ScopedEnterHarness : IDisposable
     // A cached container alone does not mean that a person can click it. Test
     // the actual mounted cell/content against the scroll viewport and its hit
     // test, including horizontal clipping and frozen-column occlusion.
-    private static bool TargetVisible(DataGrid grid, object item, DataGridColumn column)
+    internal static DataGridCell? VisibleCell(DataGrid grid, object item, DataGridColumn column)
     {
         if (!grid.IsVisible || column.Visibility != Visibility.Visible ||
             grid.ItemContainerGenerator.ContainerFromItem(item) is not DataGridRow row ||
@@ -259,14 +259,14 @@ internal sealed class ScopedEnterHarness : IDisposable
             column.GetCellContent(item) is not { IsVisible: true, ActualWidth: > 0, ActualHeight: > 0 } content ||
             !viewport.IsAncestorOf(content) ||
             OwningCell(content) is not { IsVisible: true } cell || !ReferenceEquals(cell.Column, column) ||
-            !ReferenceEquals(cell.DataContext, item) || !row.IsAncestorOf(cell)) return false;
+            !ReferenceEquals(cell.DataContext, item) || !row.IsAncestorOf(cell)) return null;
 
         var hitArea = content.TransformToAncestor(viewport).TransformBounds(new Rect(content.RenderSize));
-        if (!double.IsFinite(hitArea.X) || !double.IsFinite(hitArea.Y)) return false;
+        if (!double.IsFinite(hitArea.X) || !double.IsFinite(hitArea.Y)) return null;
         hitArea.Intersect(new Rect(viewport.RenderSize));
-        if (hitArea.IsEmpty || hitArea.Width <= 0 || hitArea.Height <= 0) return false;
+        if (hitArea.IsEmpty || hitArea.Width <= 0 || hitArea.Height <= 0) return null;
         var point = new Point(hitArea.X + hitArea.Width / 2, hitArea.Y + hitArea.Height / 2);
-        return ReferenceEquals(OwningCell(viewport.InputHitTest(point) as DependencyObject), cell);
+        return ReferenceEquals(OwningCell(viewport.InputHitTest(point) as DependencyObject), cell)?cell:null;
     }
 
     private static DataGridCell? OwningCell(DependencyObject? node)
@@ -300,7 +300,7 @@ internal sealed class ScopedEnterHarness : IDisposable
         var source=grid.ItemsSource;
         bool CurrentTarget() => ReferenceEquals(grid.ItemsSource,source) &&
             ReferenceEquals(grid.CurrentCell.Item,row) && ReferenceEquals(grid.CurrentCell.Column,column);
-        var visible=measure is not null && TargetVisible(grid,row,column);
+        var visible=measure is not null && VisibleCell(grid,row,column) is not null;
         Phase(visible?"target_visible":"target_scroll");
         if(!visible)
         {

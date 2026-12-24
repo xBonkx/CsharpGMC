@@ -834,7 +834,7 @@ internal static class GridEditingChecks
         finally { host.Close(); }
     }
 
-    private static TextCompositionEventArgs TypeAtCell(DataGridCell cell, string text)
+    internal static TextCompositionEventArgs TypeAtCell(DataGridCell cell, string text)
     {
         var input = new TextCompositionEventArgs(Keyboard.PrimaryDevice, new TextComposition(InputManager.Current, cell, text))
             { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
@@ -842,7 +842,7 @@ internal static class GridEditingChecks
         return input;
     }
 
-    private static void Click(UIElement source, int count)
+    internal static void Click(UIElement source, int count)
     {
         var down = MouseClickArgs(count);
         source.RaiseEvent(down);

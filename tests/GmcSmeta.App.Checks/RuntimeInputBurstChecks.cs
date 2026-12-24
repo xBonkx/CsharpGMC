@@ -40,8 +40,9 @@ internal static class RuntimeInputBurstChecks
             window.InitializeWorkspaceNavigation(); window.Show();
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
+            bool physicalMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1";
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly?1:2500),"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly || physicalMixed ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
             if(openingOnly)
@@ -51,6 +52,7 @@ internal static class RuntimeInputBurstChecks
                 if(excel is not null || page.CacheReadOrWriteInProgress || page.HasUnsettledCacheWrites)return 1;
                 return 0;
             }
+            if(physicalMixed)return RuntimePhysicalInputChecks.Run(page,cs,lease.Nonce,document);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_PURCHASE_ONLY")=="1") return RuntimeAddressedCostPurchaseChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_PRICE_SERIES_ONLY")=="1") return RuntimeLinkedPriceSeriesChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_COMPANY_TEXT_ONLY")=="1") return RuntimeLinkedCompanyTextChecks.Run(page,cs,lease.Nonce);
@@ -271,7 +273,7 @@ internal static class RuntimeInputBurstChecks
         return decimal.TryParse(normalized,NumberStyles.Number,CultureInfo.GetCultureInfo("ru-RU"),out var actual) &&
             decimal.TryParse(input,NumberStyles.Float,CultureInfo.InvariantCulture,out var expected) && actual==Math.Round(expected,2,MidpointRounding.AwayFromZero);
     }
-    static string? NativeField(string tab,string key)=>tab switch
+    internal static string? NativeField(string tab,string key)=>tab switch
     {
         "Estimate"=>key switch {"name"=>"name","unit"=>"unit","basis"=>"basis","qty"=>"qty","price"=>"price","purchase"=>"purchase_price","work"=>"work_price","note"=>"note","areaUnit"=>"area_manual",_=>null},
         "Materials"=>key switch {"Наименование"=>"name","Ед."=>"unit","Кол-во"=>"qty","Цена клиенту"=>"price","Закуп за ед."=>"purchase_price","Пометки"=>"cost_note",_=>null},
