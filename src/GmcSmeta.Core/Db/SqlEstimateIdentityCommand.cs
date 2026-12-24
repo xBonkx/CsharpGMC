@@ -22,9 +22,13 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly string? groupKey;
     internal bool IsCostTabRootText { get; }
     internal bool IsCostTabFamilyText => IsCostTabRootText && excelReplacementFamily is not null;
-    internal bool RequiresCompanyCostTabLeaf => IsCostTabRootText && !IsCostTabFamilyText && original.Owner.CompanyId is >0 && original.Owner.Form is ("" or "kp") && this.field=="name" &&
+    private bool IsCostTabKindChange => IsCostTabRootText && this.field=="name" &&
         EstimateStatistics.IsWorkName(before[selected[0]].Name.Value as string ?? "") !=
         EstimateStatistics.IsWorkName(after[selected[0]].Name.Value as string ?? "");
+    internal bool RequiresCompanyCostTabLeaf => IsCostTabKindChange && !IsCostTabFamilyText &&
+        original.Owner.CompanyId is >0 && original.Owner.Form is ("" or "kp");
+    internal bool RequiresStandaloneCostTabLeaf => IsCostTabKindChange && !IsCostTabFamilyText &&
+        original.Owner.CompanyId is null && original.Owner.Form is ("" or "kp");
     // Forward DML reuses the already validated editor literal/formula; native FLOAT
     // remains the authoritative value in the intent, SQL parameter and receipt.
     internal string? ForwardQuantityInput { get; private init; }
@@ -59,6 +63,15 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             dependencies = dependencies.Append(new(Target(selected[0], "cost_tab_identity_leaf"), SqlWriteValue.From(true)));
         if (RequiresCompanyCostTabLeaf)
             dependencies = dependencies.Append(new(Target(selected[0],"cost_tab_company_independent_leaf"),SqlWriteValue.From(true)));
+        if (RequiresStandaloneCostTabLeaf)
+            dependencies = dependencies.Append(new(Target(selected[0],"cost_tab_standalone_independent_leaf"),SqlWriteValue.From(true)));
+        if (IsCostTabKindChange && !IsCostTabFamilyText)
+        {
+            if (!RequiresCompanyCostTabLeaf && !RequiresStandaloneCostTabLeaf)
+                throw new SqlWriteDependencyException("Изменить вид можно только у проверенной обычной позиции КП.");
+            dependencies = dependencies.Append(new(Target(selected[0],"cost_tab_kind_empty_components"),SqlWriteValue.From(true)))
+                .Append(new(Target(selected[0],"cost_tab_kind_empty_procurement"),SqlWriteValue.From(true)));
+        }
         if (excelQuantity is { } excel)
             dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, original.Owner.ContractId, "excel_quantity_file"),
                     SqlWriteValue.From(excel.FileFingerprint)))

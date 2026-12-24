@@ -207,7 +207,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
             source.IndexOf("private bool TotalsRowsCurrent(", StringComparison.Ordinal)];
         int dropped = show.IndexOf("_totalsShownData = null;", StringComparison.Ordinal);
         int patched = show.IndexOf("source[i].ApplyPresentation(rows[i]);", StringComparison.Ordinal);
-        int lastTile = show.IndexOf("RenderTotalsTiles(d, view, costSum, sellSum, publicationCurrent)", StringComparison.Ordinal);
+        int lastTile = show.IndexOf("RenderTotalsTiles(d, view, costSum, sellSum, Current)", StringComparison.Ordinal);
         int held = show.IndexOf("_totalsShownData = d;", StringComparison.Ordinal);
         Assert.True(dropped >= 0 && patched > dropped && lastTile > patched && held > lastTile);
     }

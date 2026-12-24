@@ -45,13 +45,70 @@ internal static partial class SqlKpCopyUndoSql
             " ON d.system_id=m.id" + (allowOwn ? " WHERE NOT EXISTS(SELECT 1 FROM @expectedPositions own" +
             " WHERE own.id=d.id AND own.system_id=m.id)" : ""));
 
-    // Collapsed area rows restore to m2_sys in the same contract even when stored
-    // under a different system. The native FK on system_id does not cover that link.
+    // Collapsed rows refer to their native home section through JSON, not
+    // a foreign key. Keep the existing section-local seek for readback
+    // and use the same probe without an owner filter only during deletion.
+    internal static string AreaOriginProbe(string targetSystemsSql,string? documentSql=null,string? allowedOwnSql=null)
+    {
+        var source=documentSql is null ? "dbo.positions d LEFT JOIN dbo.systems sy ON sy.id=d.system_id" :
+            "dbo.systems sy"+SystemCopyHint+" JOIN dbo.positions d"+SystemCopyHint+" ON d.system_id=sy.id";
+        return "SELECT 1 FROM "+source+
+            " CROSS APPLY OPENJSON(CASE WHEN ISJSON(d.extra_json)=1 THEN d.extra_json ELSE N'{}' END) j"+
+            " JOIN ("+targetSystemsSql+") m ON m.id=TRY_CONVERT(bigint,j.value)"+
+            " WHERE j.[key]=N'm2_sys'"+(documentSql is null ? "" : " AND sy.contract_id="+documentSql)+
+            (allowedOwnSql is null ? "" : " AND NOT EXISTS("+allowedOwnSql+")");
+    }
+
     private static string AreaOriginSql(bool allowOwn) =>
-        Reject("SELECT 1 FROM dbo.systems sy" + SystemCopyHint + " JOIN dbo.positions d" + SystemCopyHint +
-            " ON d.system_id=sy.id CROSS APPLY OPENJSON(CASE WHEN ISJSON(d.extra_json)=1 THEN d.extra_json ELSE N'{}' END) j" +
-            " JOIN @systems m ON m.id=TRY_CONVERT(bigint,j.value) WHERE sy.contract_id=@doc AND j.[key]=N'm2_sys'" +
-            (allowOwn ? " AND NOT EXISTS(SELECT 1 FROM @expectedPositions own WHERE own.id=d.id AND own.system_id=d.system_id)" : ""));
+        Reject(AreaOriginProbe("SELECT id FROM @systems","@doc",allowOwn ?
+            "SELECT 1 FROM @expectedPositions own WHERE own.id=d.id AND own.system_id=d.system_id" : null));
+
+    // The native FK/table surface already has exact indexed absence probes.
+    // These are the two additional semantic edges (global stable @position
+    // references and native m2 home sections) that no FK/index can certify.
+    // Call once per actual destructive packet before DML and after journal,
+    // never from a UI/read-only snapshot or once per selected row.
+    internal static void RequireSemanticDeletionEdges(SqlConnection conn,SqlTransaction tx,long contract,
+        IReadOnlyCollection<long> positions,IReadOnlyCollection<long> systems,bool allowOwnedAreaOrigins,
+        bool requireSchema,CancellationToken token,bool verifyRetiredPositions=false)
+    {
+        if(contract<=0 || !ReferenceEquals(tx.Connection,conn) ||
+            tx.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Serializable) ||
+            positions.Count+(long)systems.Count>SqlWriteGeneratedIds.MaxCount ||
+            positions.Any(id=>id<=0) || systems.Any(id=>id<=0) ||
+            positions.Distinct().Count()!=positions.Count || systems.Distinct().Count()!=systems.Count)
+            throw SqlSystemCopyCommand.Changed();
+        var sql=MapsSql+(requireSchema ? SchemaSql(systemOnly:true,requireSeekIndexes:false) : "SELECT CONVERT(bit,1);");
+        if(systems.Count!=0)
+            sql+="SELECT CONVERT(bit,CASE WHEN EXISTS("+AreaOriginProbe("SELECT id FROM @systems",allowedOwnSql:allowOwnedAreaOrigins ?
+                "SELECT 1 FROM @positions own WHERE own.id=d.id AND sy.contract_id=@target" : null)+") THEN 0 ELSE 1 END);";
+        if(verifyRetiredPositions)
+        {
+            // Individual area expansion historically checked this only at
+            // DELETE. Audit/receipt triggers must not introduce new links.
+            var incoming=Incoming.Where(e=>e.Target==Side.Position).Select(e=>(e.Table,e.Column))
+                .Append(("positions","id"));
+            sql+="SELECT CONVERT(bit,CASE WHEN "+string.Join(" OR ",incoming.Select(e=>
+                "EXISTS(SELECT 1 FROM @positions m JOIN dbo."+e.Item1+" d WITH (HOLDLOCK) ON d.["+e.Item2+"]=m.id)"))+
+                " THEN 0 ELSE 1 END);";
+        }
+        if(positions.Count!=0)
+            sql+=SqlActExtraCommand.IncomingExtraReferencesQuery("SELECT id FROM @positions");
+        using var cmd=BindTargets(conn,tx,contract,systems,positions,sql);
+        if(positions.Count!=0)
+            cmd.Parameters.Add("@maxOriginalRowsPlusOne",SqlDbType.Int).Value=SqlActExtraCommand.MaxOriginalRows+1;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if(!reader.Read() || !SqlFlag.Read(reader,0) || reader.Read())
+            throw new SqlWriteDependencyException("Не подтверждены таблицы и входящие связи удаления КП.");
+        if(systems.Count!=0 && (!reader.NextResult() || !reader.Read() || !SqlFlag.Read(reader,0) || reader.Read()))
+            throw new SqlWriteDependencyException("Сохранившаяся позиция м² ссылается на удаляемый раздел.");
+        if(verifyRetiredPositions && (!reader.NextResult() || !reader.Read() || !SqlFlag.Read(reader,0) || reader.Read()))
+            throw new SqlWriteDependencyException("После удаления м² появилась входящая связь.");
+        if(positions.Count!=0)
+            SqlActExtraCommand.RequireNoIncomingExtraReferences(reader,positions.ToHashSet(),token,SqlWriteGeneratedIds.MaxCount);
+        if(reader.NextResult()) throw new InvalidDataException("Неоднозначные внешние ссылки удаления КП.");
+    }
 
     internal static string SystemDependencySql(bool removed) => SystemShapesSql + SystemDependencyProbes(removed);
 
@@ -84,6 +141,8 @@ internal static partial class SqlKpCopyUndoSql
     {
         using var cmd = BindSystemCopy(conn, tx, map, positions, copiedSections, contract, SystemDependencySql(removed));
         cmd.ExecuteNonQuery();
+        if(removed) RequireSemanticDeletionEdges(conn,tx,contract,positions.Select(p=>p.Id).ToArray(),
+            copiedSections.Select(s=>s.Id).ToArray(),allowOwnedAreaOrigins:false,requireSchema:false,default);
     }
 
     // DELETE triggers can add a new dependent between the initial proof and a later
@@ -130,6 +189,8 @@ internal static partial class SqlKpCopyUndoSql
     internal static void RemoveOnlySystemCopy(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,
         IReadOnlyList<Position> positions, IReadOnlyList<Section> copiedSections, long contract, int shifted)
     {
+        RequireSemanticDeletionEdges(conn,tx,contract,positions.Select(p=>p.Id).ToArray(),
+            copiedSections.Select(s=>s.Id).ToArray(),allowOwnedAreaOrigins:true,requireSchema:false,default);
         using var cmd = BindSystemCopy(conn, tx, map, positions, copiedSections, contract, SystemRemovalSql);
         var children = positions.Count(p => p.ParentId is not null);
         cmd.Parameters.Add("@childCount", SqlDbType.Int).Value = children;

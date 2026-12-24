@@ -100,6 +100,57 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
         return selected is null && top is null ? null : new(selected, top);
     }
 
+    internal sealed record KeyedView((string Key, DataGridColumn Column)[] Cells, string? CurrentKey,
+        DataGridColumn? Column, GridViewportOffsets? Offsets,
+        SummaryViewportAnchor.Row? CurrentAnchor, SummaryViewportAnchor.Row? TopAnchor)
+    {
+        internal static KeyedView Capture(DataGrid grid, Func<object, string?> identity)
+        {
+            var selected = GridSelectionScope.CaptureVisibleCells<object>(grid)
+                .Select(cell => (Key: identity(cell.Item), cell.Column))
+                .Where(cell => cell.Key is not null).Select(cell => (cell.Key!, cell.Column)).ToArray();
+            var current = grid.CurrentCell;
+            var currentKey = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? identity(current.Item) : null;
+            var anchors = CaptureReferenceAnchors(grid, currentKey is null ? null : current.Item,
+                item => identity(item) is not null);
+            SummaryViewportAnchor.Row? Keyed(ReferenceAnchor? anchor) =>
+                anchor is { } a && identity(a.Item) is { } key ? new(key, a.Y) : null;
+            var active = Keyed(anchors?.Current);
+            var top = Keyed(anchors?.Top);
+            // A duplicate in the old view cannot become a stable target just
+            // because the replacement contains only one of those rows.
+            var wanted = selected.Select(cell => cell.Item1).ToHashSet(StringComparer.Ordinal);
+            foreach (var key in new[] { currentKey, active?.Key, top?.Key })
+                if (key is not null) wanted.Add(key);
+            var unique = GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted, item => identity(item)!);
+            return new(selected.Where(cell => unique.ContainsKey(cell.Item1)).ToArray(),
+                currentKey is not null && unique.ContainsKey(currentKey) ? currentKey : null,
+                current.Column, GridViewportOffsets.Capture(grid),
+                active is { } a && unique.ContainsKey(a.Key) ? active : null,
+                top is { } t && unique.ContainsKey(t.Key) ? top : null);
+        }
+
+        internal bool Restore(DataGrid grid, Func<object, string?> identity, Func<bool> current)
+        {
+            var source = grid.ItemsSource;
+            bool Owns() => current() && ReferenceEquals(grid.ItemsSource, source) &&
+                !GridEditInteraction.HasLayoutBlockingEdit(grid);
+            if (!Owns()) return false;
+            var wanted = Cells.Select(cell => cell.Key).ToHashSet(StringComparer.Ordinal);
+            foreach (var key in new[] { CurrentKey, CurrentAnchor?.Key, TopAnchor?.Key })
+                if (key is not null) wanted.Add(key);
+            var byKey = GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted, item => identity(item)!);
+            DataGridCellInfo? currentCell = CurrentKey is { } currentKey && Column is { } column &&
+                byKey.TryGetValue(currentKey, out var restoredCurrent) ? new(restoredCurrent, column) : null;
+            if (!GridSelectionScope.TryReplaceResolvedCellsAndCurrent(grid, Cells.Where(cell => byKey.ContainsKey(cell.Key))
+                .Select(cell => new DataGridCellInfo(byKey[cell.Key], cell.Column)), currentCell, Owns)) return false;
+            var anchor = SummaryViewportAnchor.Choose(CurrentAnchor, TopAnchor, byKey.Keys.ToHashSet(StringComparer.Ordinal));
+            var resolved = anchor is { } target ? new ReferenceAnchor(byKey[target.Key], target.Y) : (ReferenceAnchor?)null;
+            if (Owns()) Offsets?.RestoreResolvedAnchor(grid, resolved, Owns);
+            return Owns();
+        }
+    }
+
     internal void RestoreReferenceAnchorDeferred(DataGrid grid, ReferenceAnchors anchors, Func<bool> isCurrent) =>
         RestoreAnchor(grid, () => anchors.Current is { } current && GridSelectionScope.IsCurrentRow(grid, current.Item) ? current :
             anchors.Top is { } top && GridSelectionScope.IsCurrentRow(grid, top.Item) ? top : (ReferenceAnchor?)null,
@@ -115,7 +166,8 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
         var source = grid.ItemsSource;
         var template = grid.Template;
         var viewer = FindScrollViewer(grid);
-        bool Owns() => isCurrent() && ReferenceEquals(source, grid.ItemsSource) &&
+        var selectedCell = grid.CurrentCell;
+        bool Owns() => isCurrent() && ReferenceEquals(source, grid.ItemsSource) && grid.CurrentCell.Equals(selectedCell) &&
             (template is null || ReferenceEquals(template, grid.Template)) && !GridEditInteraction.HasLayoutBlockingEdit(grid);
         void Restore(bool realize)
         {

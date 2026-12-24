@@ -179,7 +179,8 @@ public sealed class KsWorkspaceReuseSourceTests
         var view = Source("ActsEditorView.Viewport.cs");
         Assert.Contains("RememberActViewport();", editor);
         Assert.Contains("if (_connectionString != connectionString) ClearActViewports();", editor);
-        Assert.Contains("RestoreActViewport(generation);", load);
+        Assert.Contains("if (!keptOpeningView) RestoreActViewport(generation);", load);
+        Assert.Contains("opening.Retain && opening.Interacted", view);
         Assert.Contains("ViewportKey(string Connection, int Document, long Act)", view);
         Assert.Contains("GridRestoreIdentity.FindUnique(ActGrid.Items.OfType<KsRowVm>(), wanted,", view);
         Assert.Contains("GridSelectionScope.TryReplaceResolvedCellsAndCurrent(ActGrid,", view);

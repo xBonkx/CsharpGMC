@@ -672,11 +672,11 @@ public partial class ActsEditorView
             RememberReadContext(loaded);
             _publishedActId = loaded.ActId;
             _publishedActRevision = loaded.Revision;
-            CompleteOpeningActRows(generation, _sheet, ScopedReadCursor, _rows);
+            var keptOpeningView = CompleteOpeningActRows(generation, _sheet, ScopedReadCursor, _rows);
             EndActLoadingPresentation();
             if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
-            RestoreActViewport(generation);
+            if (!keptOpeningView) RestoreActViewport(generation);
             if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             publishedTargetsMatch = loaded.ConfirmedTargetsMatch;

@@ -410,6 +410,8 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         if(ReadCreatedId(conn,tx,removal.ConfirmedIdentity,lockForRemoval:true,
             requireProtected:original.RequiresProtectedIdentity)!=removal.PositionId)
             throw new SqlWriteDependencyException("The own created root was replaced.");
+        SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,[removal.PositionId],[],
+            allowOwnedAreaOrigins:false,requireSchema:true,token:default);
         using var cmd=new SqlCommand("""
             SET NOCOUNT ON;
             IF EXISTS (SELECT 1 FROM dbo.positions WITH (UPDLOCK,HOLDLOCK) WHERE parent_id=@id OR stage_src=@id)
@@ -440,6 +442,8 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         if(ReadRemovedId(conn,tx,intent.OperationId)!=removal.PositionId)
             throw new InvalidDataException("Removed root did not match its own native receipt.");
+        SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,[removal.PositionId],[],
+            allowOwnedAreaOrigins:false,requireSchema:true,token:default);
         return receipt;
     }
 

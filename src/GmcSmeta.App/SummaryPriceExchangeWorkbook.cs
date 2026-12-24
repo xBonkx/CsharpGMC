@@ -117,8 +117,8 @@ internal static class SummaryPriceExchangeWorkbook
         if (book.Worksheets.Count!=2 || !book.Worksheets.TryGetWorksheet(SheetName(source.Sale),out var sale) ||
             !book.Worksheets.TryGetWorksheet(SheetName(source.Plan),out var plan)) throw Invalid();
         var sales=SheetChanges(sale,source.Sale);var plans=SheetChanges(plan,source.Plan);
-        if (sales.Count+plans.Count>SqlSummaryPriceExchange.MaxChanges)
-            throw new InvalidDataException($"За один импорт можно изменить не более {SqlSummaryPriceExchange.MaxChanges} цен.");
+        if (sales.Count+plans.Count>source.ChangeLimit)
+            throw new InvalidDataException("Книга содержит изменения вне её исходного состава.");
         return (sales,plans);
     }
 

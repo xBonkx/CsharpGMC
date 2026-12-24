@@ -556,9 +556,10 @@ public partial class EstimateView
     internal sealed record SupplierSelection((string Id, DataGridColumn Column)[] Cells,
         (string Id, DataGridColumn Column)? Current, GridViewportOffsets? Scroll)
     {
-        private static string Key(object item)
+        internal static string Key(object item)
         {
             var r = item is SupplierDisplayRow shadow ? shadow.Display : (MaterialsRow)item;
+            if (r.IsSystemHeader && r.SupplierBranch is null) return "system:" + r.SystemId;
             return !r.IsGroup ? "p" + r.PositionId : (r.IsSystemHeader ? "s:" + r.SupplierBranch : "g") +
                 ":" + string.Join(",", r.MemberIds.Order());
         }

@@ -219,6 +219,8 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         byte[]? created = null;
         long[] logicalIds;
         long? ownedSystem = null;
+        long[]? removedPositions=null;
+        long[] removedSystems=[];
         if (CreatesWhole && !Original.SupportsWholeCreation(conn,tx,default))
             throw new SqlWriteDependencyException("Не подтверждена схема связей для собственного служебного раздела м².");
         if (renewalSource is not null)
@@ -286,6 +288,10 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
             }
             var expanded = ExpansionResult();
             var clearMode = expanded.Length == original.Groups.Count;
+            removedPositions=affected.Select(i=>logicalIds[i]).ToArray();
+            if(clearMode && ownedSystem.HasValue) removedSystems=[ownedSystem.Value];
+            SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,removedPositions,removedSystems,
+                allowOwnedAreaOrigins:false,requireSchema:!CreatesWhole,token:default);
             SqlServerDatabase.ExpandOwnAreaBySystemInTransaction(conn, tx, original, logicalIds, affected,
                 clearMode, protectedOriginal.RequireMetadata, removeOwnedSystem:clearMode ? ownedSystem : null);
             expected = clearMode ? original.Image : original.ProjectExpanded(logicalIds,expanded);
@@ -295,6 +301,8 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
             new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))) { GeneratedIdentity = created };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         RequireCurrent(conn, tx, expected);
+        if(removedPositions is not null) SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,removedPositions,removedSystems,
+            allowOwnedAreaOrigins:false,requireSchema:!CreatesWhole,token:default,verifyRetiredPositions:!CreatesWhole);
         if (ownedSystem.HasValue)
         {
             if (!Original.SupportsWholeCreation(conn,tx,default))

@@ -131,7 +131,7 @@ internal static partial class SqlKpCopyUndoSql
         N'gmc_write_runtime',N'gmc_write_runtime_principals'
         """;
 
-    internal static string SchemaSql(bool systemOnly=false)
+    internal static string SchemaSql(bool systemOnly=false,bool requireSeekIndexes=true)
     {
         var reviewed=Incoming.Concat(Owners).Where(edge=>!systemOnly || edge.Target!=Side.Contract ||
             edge.Table=="systems" && edge.Column=="contract_id").ToArray();
@@ -153,6 +153,7 @@ internal static partial class SqlKpCopyUndoSql
             """ + KnownTables + """
                 )))
             AND NOT EXISTS(SELECT 1 FROM sys.security_policies WHERE is_enabled=1)
+            """ + (requireSeekIndexes ? """
             AND NOT EXISTS(SELECT 1 FROM (VALUES
             """ + string.Join(",",indexKeys.Select(s=>{var p=s.Split('|');return "(N'"+p[0]+"',N'"+p[1]+"')";})) + """
             ) wanted(tbl,col) WHERE NOT EXISTS(
@@ -167,6 +168,7 @@ internal static partial class SqlKpCopyUndoSql
                     AND (wanted.col<>N'id' AND wanted.tbl<>N'meta'
                          OR i.is_unique=1 AND NOT EXISTS(SELECT 1 FROM sys.index_columns other
                              WHERE other.object_id=i.object_id AND other.index_id=i.index_id AND other.key_ordinal>1))))
+            """ : "") + """
             AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys fk
                 WHERE fk.referenced_object_id IN(
             """ + roots + """
@@ -242,6 +244,8 @@ internal static partial class SqlKpCopyUndoSql
         using var cmd=Bind(conn,tx,map,DependencySql(removed));
         cmd.Parameters.Add("@archive",SqlDbType.NVarChar,64).Value=SqlServerWorkspace.OwnKpArchiveKey(map.TargetId);
         cmd.ExecuteNonQuery();
+        RequireSemanticDeletionEdges(conn,tx,map.TargetId,map.Positions.Select(p=>p.Target).ToArray(),
+            map.Sections.Select(s=>s.Target).ToArray(),allowOwnedAreaOrigins:!removed,requireSchema:false,default);
     }
 
     // One NO ACTION delete per table, with explicit mapped rows only. A

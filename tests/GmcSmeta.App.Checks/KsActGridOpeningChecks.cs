@@ -57,6 +57,8 @@ internal static class KsActGridOpeningChecks
                     if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
                     grid.Focus();
                     var focus = grid.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
+                    if (mode == "accept") grid.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 0)
+                        { RoutedEvent = Mouse.PreviewMouseWheelEvent });
                     var firstCount = source.Count;
                     var fresh = mode == "newSource" ? new ObservableCollection<KsRowVm>(
                         ActsEditorView.PrepareActGridRows(sheet, null, false, default).Take(2)) : new();
@@ -70,8 +72,9 @@ internal static class KsActGridOpeningChecks
                     _ = paint.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)), TaskScheduler.Default);
                     Dispatcher.PushFrame(frame);
                     var mounted = paint.GetAwaiter().GetResult();
-                    owner.CompleteOpeningActRows(11, sheet, mode == "cursor" ?
+                    var keptLiveView = owner.CompleteOpeningActRows(11, sheet, mode == "cursor" ?
                         new SqlWriteFeedCursor(cursor.ProtocolEpoch, 12, 1, 8) : cursor, mounted);
+                    if (keptLiveView != (mode == "accept")) throw new Exception("КС: stale cached view would override actual prefix input.");
                     if (mode == "newSource" ?
                         mounted is not null || !ReferenceEquals(grid.ItemsSource, fresh) || fresh.Count != 2 || source.Count != firstCount + 1 :
                         mode == "accept" ? !ReferenceEquals(grid.ItemsSource, source) || source.Count != 2601 ||

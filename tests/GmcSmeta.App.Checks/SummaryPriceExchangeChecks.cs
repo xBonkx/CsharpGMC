@@ -323,7 +323,7 @@ internal static class SummaryPriceExchangeChecks
         BadMember(plan with {Rows=[plan.Rows[0],plan.Rows[1] with {Name="Чужая"}]},batch);
         BadMember(plan with {Rows=[plan.Rows[0],plan.Rows[0]]},batch);
         BadMember(plan,new Dictionary<long,string>{{10,"3.5"},{12,"0"}});
-        var large=plan with {Rows=Enumerable.Range(1,SqlSummaryPriceExchange.MaxPlanChanges)
+        var large=plan with {Rows=Enumerable.Range(1,SqlSummaryPriceExchange.MaxRows)
             .Select(i=>plan.Rows[0] with {Id=i,Price=null}).ToArray()};
         using (var largeBook=SummaryPriceExchangeWorkbook.Create(large))
         {
@@ -331,13 +331,9 @@ internal static class SummaryPriceExchangeChecks
             Require(SummaryPriceExchangeWorkbook.Changes(largeBook,large).Count==large.Rows.Length,
                 "The existing workbook cap must allow a whole plan batch.");
         }
-        var oversized=plan with {Rows=Enumerable.Range(1,SqlSummaryPriceExchange.MaxPlanChanges+1)
+        var oversized=plan with {Rows=Enumerable.Range(1,SqlSummaryPriceExchange.MaxRows+1)
             .Select(i=>plan.Rows[0] with {Id=i,Price=null}).ToArray()};
-        using (var limit=SummaryPriceExchangeWorkbook.Create(oversized))
-        {
-            foreach(var r in oversized.Rows) limit.Worksheet(1).Cell((int)r.Id+2,6).Value="1";
-            InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(limit,oversized));
-        }
+        InvalidPlan(()=>{ using var limit=SummaryPriceExchangeWorkbook.Create(oversized); });
         // One bad suggestion on a second row rejects the whole workbook.
         planSheet.Cell("F4").FormulaA1="2-2";
         InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,plan));
@@ -474,14 +470,17 @@ internal static class SummaryPriceExchangeChecks
             ?? throw new Exception("Wide owned mixed source unavailable.");
         using var book=SummaryPriceExchangeWorkbook.CreateMixed(source);
         var last=rows.Length+2;
-        book.Worksheet(1).Cell("F3").Value=15d;
-        book.Worksheet(2).Cell(last,6).Value=5d;
+        for(var row=3;row<=last;row++)
+        {
+            book.Worksheet(1).Cell(row,6).Value=15d;
+            book.Worksheet(2).Cell(row,6).Value=5d;
+        }
         var path=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".xlsx");
         try
         {
             book.SaveAs(path);
             var (sale,plan)=SummaryPriceExchangeWorkbook.ReadMixed(path,source);
-            Require(sale.Count==1 && plan.Count==1 && plan.TryGetValue(rows[^1].Id,out var input) && input=="5",
+            Require(sale.Count==rows.Length && plan.Count==rows.Length && plan.TryGetValue(rows[^1].Id,out var input) && input=="5",
                 "Wide workbook truncated the last row.");
             var session=Guid.NewGuid();
             var cmd=SqlFinancialGraphCommand.CreateSummaryMixedExchange(source,sale,plan,Guid.NewGuid(),session);

@@ -1565,3 +1565,39 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1352 · №04 · Обычная XLSX-книга на 10 000 исходных позиций · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Partial 04.6. Source cap uses existing EstimateDragPlan.MaxPositions=10000, exact existing graph/receipt/ZIP/scope budgets unchanged; wide ≤256 changed values, small pure plan 2048 unchanged. Wide pure sparse plan also pins every original native procurement ID/fact/range before/after journal/own inverse with same typed graph range, fresh evidence even unchanged cursor; no per-row query. 10k physical two-sheet XLSX and full native source tests. >256 edits in wide mixed files, some >2500 purchased-witness capture, >10k budget remain.
 
 Общие проверки A1346–A1352: Windows-target Release App.Checks 147 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 616/628 адресных проверок, 0 skipped; 12 прежних source assertions (EstimateMutationGateCompletion ×6, KS extra ×2, Destructive ×2, VisibleTotalsTransport ×1, ScopedEstimateTabDraft ×1); новый устаревший settings source assertion обновлён; повторный прогон без новых сбоев. Интеграция disjoint Cells trace/cancel и missing System.Data.Common using. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1353"></a>
+
+- [ ] **№A1353 · №14 · Договорная сумма после зависимой правки Материалов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 14.3.1 admitted ordinary root scope; same PreviewContractInputs/EstimateEditPreview and canonical ClientBasis, source exact system/qty/price/rule/owner. Both qty→sale and sale→qty, own inverse and cross-tab common AcceptedMoneyImage, 4 SMR modes, VAT/rounding/discount and full canonical Totals parity. Group/components/stage cases remain separate 14.4/5/7/8.
+
+<a id="s01-accept-a1354"></a>
+
+- [ ] **№A1354 · №14 · Договорная сумма после зависимой правки Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 14.3.2 admitted ordinary root scope; common PreviewContractInputs previously did not validate literal touched Summary rows; now SelectSummaryPreviewRows checks unique exact ID/system/qty/price and existing formula/graph gates. Equal aggregate alone insufficient. Same canonical arithmetic/own inverse and cross-tab tests as A1353; group/stage cases separate.
+
+<a id="s01-accept-a1355"></a>
+
+- [ ] **№A1355 · №04 · Полный защищённый обмен обычными XLSX на 10 000 позиций · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 04.6 practical owner envelope: exact source cardinality ≤10000, mixed two columns ≤20000 changed values, artificial 256/2048 caps removed. Existing compact native graph/scope/bulk DML and exact all-source roots/procurement range, supplier witness existing 10k native bound + cumulative native string bytes. Shared RequireExchangeGraph preflights exact expected graph and reversed intent bytes for own Undo before DML; no partial or forged receipt. Existing genuine ZIP/byte/scope limits and unsafe shapes still refuse; >10k nested exceptional domain not promised. Live lock acquisition/speed separate.
+
+<a id="s01-accept-a1356"></a>
+
+- [ ] **№A1356 · №10 · Раздельная защита закупки и комплектующих при смене вида строки Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 10.3 ordinary admitted matrix: separate exact native procurement/component expectations and owner for company and standalone no-child/no-proc and family/retained canonical purchase incl actual fact zero. Same before/after/own inverse native receipt, q.* supplier/buy_name/touch/raw fact and child digest preserved, same SummaryRowSale/actual UCost; no purchase DML or old text fallback reclassification. Dirty/invoice/order/issued/movement/act/stage/legal/area/opaque remain 10.7 and other explicit protections.
+
+<a id="s01-accept-a1357"></a>
+
+- [ ] **№A1357 · №13 · Внешние ссылки перед удалением физических строк КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 13.7.1 safety for all admitted structural physical position/section delete and own inverse: root/clipboard/first section, copy section/KP, specification append, position→section, expand area. Shared one exact native batch check before DML and after receipt reuses incoming @ formula reader and m2_sys parser, including foreign/orphan owner, actual deleted ID set not retained existing sections. Existing FK/owner/signed/native shape checks unchanged, no UI scan or per-row SQL. Unadmitted deletion functionality 13.7.2/stage lifecycle 06 remains.
+
+<a id="s01-accept-a1358"></a>
+
+- [ ] **№A1358 · №11 · Сохранение выделения и фокуса при добавлении порции в основных таблицах · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 11.4.1 current five actual staged main grid routes. KP sparse/structural refresh resolves selected unique identity in existing selection pass; Materials exact same-index refs and rebuilt rows/loans use common keyed state, Summary and Totals same shared, KS real prefix input wins over stale cache. Temporary actual mount callback, ambiguous keys reject, exact source/current cell/template guard. No new editor lock/SQL. Future auxiliary window integration remains 11.3.3, P2 separate.
+
+<a id="s01-accept-a1359"></a>
+
+- [ ] **№A1359 · №11 · Сохранение прокрутки при догрузке основных таблиц · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete 11.4.2 current five main grid staged routes. Shared GridViewportOffsets keyed pixel anchor for Summary/Materials/Totals loan/shape, KP existing unique identity pass (no second search), KS actual input on new prefix retains precedence. Warm append exact source, duplicate keys fail, deferred scroll guard exact source/template/current cell, no stale overwrite or fabricated row. Future auxiliary windows remain 11.3.3, live WPF separate.
+
+<a id="s01-accept-a1360"></a>
+
+- [ ] **№A1360 · №09 · Возврат КП ↔ Материалы с независимыми принятыми правками · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Partial 09.7.1. Common AcceptedCostVisits retains KP qty→Materials independent sales B…K and reverse Material sale→KP qty/price another root, exact native fields/token/receipt/owner and canonical row/section/header before/after worker; repeated return reuses Material aggregate and exact old-visit settlement only same native snapshot/token. Single sale/plan display loan after revisits no new admission. Remaining actually admitted Materials purchase_price A→KP independent price/work_price B needs reverse combined owner and exact plan token witness; not claimed full.
+
+Общие проверки A1353–A1360: Windows-target Release App.Checks 147 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 864/873 адресных проверок, 0 skipped; 9 прежних source assertions (4 известны, 5 воспроизведены на базовом source). Первичная проверка выявила 3 устаревшие source assertions изменённых общих путей, они обновлены без production changes; повторный прогон без новых сбоев. Live GUI/SQL/админ подготовка NOT RUN.
+
+Интеграция с независимым main 0b5a0c7: сохранены live-отчёт/diagnostic harness, производственные исходники и Core.Tests в точности совпадают с проверенным пакетом. Повторный Release App.Checks после объединения: 147 warnings / 0 errors. Диагностический Windows SQL прогон проведён отдельно другим исполнителем; результаты [S1_INPUT_BURST.md](S1_INPUT_BURST.md), не приёмка данного пакета.

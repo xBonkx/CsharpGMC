@@ -653,7 +653,7 @@ public partial class EstimateView
     }
 
     private sealed record WarmInputPrefix(string Mode,ScopedCellInput First,EditableEstimateRow Source,
-        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,CostMaterialsData NativeImage,Func<bool> Basis,Func<bool> Owns)
+        MaterialsRow Row,MaterialsRow Money,MaterialMoneyBatch Batch,CostMaterialsData NativeImage,EstimateDocument InitialImage,Func<bool> Basis,Func<bool> Owns)
         :WarmRootArrival(Mode,First,Source,Basis,Owns)
     {
         internal (int Count,EstimateDocument Image,Func<bool> Owns)? Prepared { get; set; }

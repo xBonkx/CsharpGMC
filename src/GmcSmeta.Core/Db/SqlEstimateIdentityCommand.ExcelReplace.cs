@@ -14,7 +14,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     private const string ExcelReplaceKind = "excel_replace";
     internal const int MaxProvenFamilyComponents = 128;
     private sealed record ExcelReplacementFamily(IReadOnlyList<Row> Children, string Digest,
-        IReadOnlyDictionary<long,long>? RetainedPlans=null);
+        IReadOnlyDictionary<long,long>? RetainedPlans=null,IReadOnlySet<long>? RetainedFacts=null,
+        decimal? RetainedRootFact=null);
     private static readonly string[] ExcelReplaceFields = ["name","unit","qty","price","purchase_price","formulas","catalog_item_id"];
     internal sealed record ExcelReplacement(SqlServerDatabase.ReplaceUpdate Input, int Order);
 
@@ -202,7 +203,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static string ReadExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        IReadOnlyList<Row> children,CancellationToken ct,bool pin,bool unlinked=false,IReadOnlyDictionary<long,long>? retainedPlans=null)
+        IReadOnlyList<Row> children,CancellationToken ct,bool pin,bool unlinked=false,IReadOnlyDictionary<long,long>? retainedPlans=null,
+        IReadOnlySet<long>? retainedFacts=null,decimal? retainedRootFact=null)
     {
         using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=owner.ContractId;
@@ -211,7 +213,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         var ids=childIds.Length==0?"NULL":BindExcelReplacementIds(cmd,childIds);
         var rootPlans=retainedPlans?.Keys.Except(childIds).ToArray()??[];
         var procurementIds=ids;
-        var planEligibility=SqlServerRateTransfer.CanonicalRetainedBuyPlan;
+        var planTuple=retainedFacts is {Count:>0} ? SqlServerRateTransfer.RetainedBuyPlanAmountTuple :
+            SqlServerRateTransfer.RetainedBuyPlanTuple;
+        var planEligibility=retainedFacts is {Count:>0} ? planTuple+" AND "+SqlServerRateTransfer.RetainedBuyPlanNameEquality :
+            SqlServerRateTransfer.CanonicalRetainedBuyPlan;
         if(rootPlans.Length!=0)
         {
             var extra=BindExcelReplacementIds(cmd,rootPlans,prefix:"retainedRoot");
@@ -220,7 +225,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             // is an independent retained purchase label, not a propagated
             // position name; q.* proves its exact unchanged native bytes.
             // Unchanged descendants and rate transfer keep name equality.
-            planEligibility=SqlServerRateTransfer.RetainedBuyPlanTuple+" AND (p.id IN ("+extra+") OR ("+
+            planEligibility=planTuple+" AND (p.id IN ("+extra+") OR ("+
                 SqlServerRateTransfer.RetainedBuyPlanNameEquality+"))";
         }
         var hold=pin?" WITH(ROWLOCK,HOLDLOCK,FORCESEEK)":"";
@@ -257,13 +262,19 @@ internal sealed partial class SqlEstimateIdentityCommand
             """;
         using var cancel=SqlReadCancellation.Register(cmd,ct);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
-        return ExcelFamilyDigest(reader,children,ct,unlinked,retainedPlans);
+        return ExcelFamilyDigest(reader,children,ct,unlinked,retainedPlans,retainedFacts,retainedRootFact);
     }
 
     internal static string ExcelFamilyDigest(System.Data.Common.DbDataReader reader,
-        IReadOnlyList<Row> children,CancellationToken ct,bool unlinked=false,IReadOnlyDictionary<long,long>? retainedPlans=null)
+        IReadOnlyList<Row> children,CancellationToken ct,bool unlinked=false,IReadOnlyDictionary<long,long>? retainedPlans=null,
+        IReadOnlySet<long>? retainedFacts=null,decimal? retainedRootFact=null)
     {
-        if(retainedPlans is not null && !unlinked) throw new ArgumentException("Retained clean plans require identity-only proof.");
+        if(retainedPlans is not null && !unlinked || retainedFacts is not null &&
+            (retainedFacts.Count==0 || retainedPlans is null || retainedFacts.Any(id=>!retainedPlans.ContainsKey(id))))
+            throw new ArgumentException("Retained clean plans require identity-only proof.");
+        var rootFacts=retainedFacts?.Except(children.Select(c=>c.Id)).ToArray()??[];
+        if(rootFacts.Length!=(retainedRootFact.HasValue?1:0) || retainedRootFact is <0m)
+            throw new ArgumentException("Exact retained root fact required.");
         using var hash=SHA256.Create();
         using var stream=new CryptoStream(Stream.Null,hash,CryptoStreamMode.Write);
         using var writer=new BinaryWriter(stream);
@@ -314,6 +325,16 @@ internal sealed partial class SqlEstimateIdentityCommand
                     SqlInteger.ReadInt64(reader,reader.GetOrdinal("id"))!=expected ||
                     !plans.Add(expected) || reader.GetInt32(reader.GetOrdinal("clean_plan"))!=1))
                     throw new SqlWriteDependencyException("Комплектующая связана с изменённой закупкой, движением, выдачей или актом.");
+                if(plans is not null && retainedFacts is not null)
+                {
+                    var position=SqlInteger.ReadInt64(reader,reader.GetOrdinal("position_id"));
+                    var column=reader.GetOrdinal("cost_price");
+                    var fact=reader.IsDBNull(column)?(double?)null:reader.GetDouble(column);
+                    if(retainedFacts.Contains(position)!=fact.HasValue ||
+                        fact is double raw && (!double.IsFinite(raw)||raw<0d) ||
+                        rootFacts.Contains(position) && Money.FromDouble(fact!.Value)!=retainedRootFact)
+                        throw new SqlWriteDependencyException("Изменился исходный факт закупки.");
+                }
                 if(set!=0 && reader.GetInt32(reader.FieldCount-1)!=1)
                     throw new SqlWriteDependencyException("Комплектующая связана с чужим, подписанным или закреплённым документом.");
                 writer.Write(++count);
@@ -332,7 +353,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     private void RequireExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,CancellationToken ct,bool pin)
     {
         if(excelReplacementFamily is { } family &&
-            ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,ct,pin,unlinked:IsCostTabFamilyText,retainedPlans:family.RetainedPlans)!=family.Digest)
+            ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,ct,pin,unlinked:IsCostTabFamilyText,retainedPlans:family.RetainedPlans,
+                retainedFacts:family.RetainedFacts,retainedRootFact:family.RetainedRootFact)!=family.Digest)
             throw new SqlWriteDependencyException("Данные комплектующих изменились; замена отменена.");
     }
 

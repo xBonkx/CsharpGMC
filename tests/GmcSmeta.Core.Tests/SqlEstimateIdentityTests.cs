@@ -56,7 +56,7 @@ public sealed class SqlEstimateIdentityTests
         // digest must still prove the canonical plan, supplier and touch values.
         Assert.True(Allows(original,data with { PlanComponents=[new(2,1,11,88,false)] }));
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,0,false)] }));
-        Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,88,true)] }));
+        Assert.True(Allows(original,data with { PlanComponents=[new(2,1,11,88,true)] })); // exact retained fact, not a price mutation
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,null,true)] }));
         var rootPurchase=data with { Rows=[row with { NativeProcurementId=25,Supplier="Поставщик" }] };
         Assert.True(Allows(original,rootPurchase)); // exact own buy_name retained as an independent purchase label
@@ -68,10 +68,20 @@ public sealed class SqlEstimateIdentityTests
         Assert.False(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"unit")); // already admitted material route
         Assert.False(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"name"));
         Assert.False(Allows(single,singlePurchase,"unit"));
-        Assert.Equal(company.HasValue,Allows(single,singlePurchase));
-        Assert.Equal(company.HasValue,SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"name","Монтаж воздуховода"));
+        Assert.True(Allows(single,singlePurchase));
+        Assert.True(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"name","Монтаж воздуховода"));
         Assert.False(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"name","Другое изделие"));
         Assert.False(Allows(single,data with { PlanComponents=[] },"unit"));
+        var actual=singlePurchase.Rows[0] with {Fact=true,FactPrice=0m,UCost=0m};
+        var withFact=singlePurchase with {Rows=[actual]};
+        Assert.True(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,withFact,1,"name","Монтаж воздуховода"));
+        Assert.True(Allows(single,withFact));
+        Assert.False(Allows(single,withFact with {Rows=[actual with {NativeProcurementId=null}]}));
+        Assert.False(Allows(single,withFact with {Rows=[actual with {FactPrice=null}]}));
+        Assert.False(Allows(single,withFact with {Rows=[actual with {UCost=1m}]}));
+        Assert.False(Allows(single,withFact with {Rows=[actual with {FactPrice=-1m,UCost=-1m}]}));
+        Assert.True(Allows(original,rootPurchase with { Rows=[row with { NativeProcurementId=25,Fact=true,FactPrice=2m,UCost=2m }],
+            PlanComponents=[new(2,1,11,88,true)] }));
         // A work row with its retained planned purchase uses the same unit
         // route, without synthesizing a name/kind change or recalculation.
         var work=new SqlEstimateIdentityOriginal(Nonce,owner,[root with { Name=V("Монтаж") }]);
@@ -322,6 +332,39 @@ public sealed class SqlEstimateIdentityTests
         var inverse = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
         Assert.Contains(inverse.Intent.Expectations, e => e.Target.Field == "identity_history_operation" &&
             e.Expected.Equals(V(command.Intent.OperationId.ToString("N"))));
+    }
+
+    [Theory]
+    [InlineData("", "Материал", "Монтаж")]
+    [InlineData("kp", "Монтаж", "Материал")]
+    public void StandaloneKindSwitchRequiresSeparateNativeProcurementAndComponentAbsencesInWriteReceiptAndUndo(
+        string form,string beforeName,string afterName)
+    {
+        var owner=Owner() with {Form=form};
+        var row=R(1,name:beforeName);
+        var original=new SqlEstimateIdentityOriginal(Nonce,owner,[row]);
+        var session=Guid.NewGuid();
+        var command=SqlEstimateIdentityCommand.CreateCostTabRootText(original,1,"name",afterName,Guid.NewGuid(),session);
+        Assert.True(command.RequiresStandaloneCostTabLeaf);
+        foreach(var field in new[]{"cost_tab_standalone_independent_leaf","cost_tab_kind_empty_components","cost_tab_kind_empty_procurement"})
+            Assert.Contains(command.Intent.Expectations,e=>e.Target.Field==field && e.Expected.MatchesNative(true));
+        var after=new SqlEstimateIdentityOriginal(Nonce,owner,[row with {Name=V(afterName),Catalog=V(72L)}]);
+        var receipt=Confirm(command);
+        var generated=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{1,new(71,72)}});
+        Assert.False(command.MatchesRootTextReceipt(receipt.Receipt!,after,generated,false));
+        Assert.True(command.MatchesRootTextReceipt(receipt.Receipt!,after,generated,false,standaloneKindProof:true));
+        Assert.False(command.MatchesRootTextReceipt(receipt.Receipt!,after,generated,true,standaloneKindProof:true));
+        var undo=command.CreateInverse(session,receipt,Guid.NewGuid());
+        Assert.True(undo.RequiresStandaloneCostTabLeaf);
+        Assert.Equal(V(beforeName),Assert.Single(undo.Intent.Changes).Desired);
+        Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="cost_tab_kind_empty_procurement");
+        Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="cost_tab_kind_empty_components");
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateCostTabRootText(
+            new(Nonce,owner with {Form="r4"},[row]),1,"name",afterName,Guid.NewGuid(),session));
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
+        Assert.Contains("RequireIndependentCatalogLeaves(conn,tx,original.Owner,selected,token)",sql);
+        Assert.Contains("standalone.Select(w=>w.Command.selected[0]).ToArray()",sql);
+        Assert.Contains("RequiresStandaloneCostTabLeaf && !standaloneKindProof",sql);
     }
 
     [Theory]

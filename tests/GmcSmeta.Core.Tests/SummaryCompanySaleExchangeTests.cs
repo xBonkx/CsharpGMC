@@ -361,7 +361,7 @@ public sealed class SummaryCompanySaleExchangeTests
     }
 
     [Fact]
-    public void WideWorkbookKeepsEveryNativeRootAndOnlySparseChangesInOneReceipt()
+    public void WideWorkbookKeepsEveryNativeRootAndAllTwoSheetChangesInOneReceipt()
     {
         var (original,data,cursor)=Sample();
         var count=SqlSummaryPriceExchange.MaxRows;
@@ -376,72 +376,80 @@ public sealed class SummaryCompanySaleExchangeTests
             P("qty",2d); P("price",10d); P("purchase_price",null);
             P("parent_id",null); P("stage_src",null); P("out_of_kp",false); P("formulas",null);
             P("work_price",null); P("work_sell",null); P("work_cost",null);
-            return new CostSummaryRow(id,2,"Материал","м",2m,"",0m,20m,0m,0m,true,false,false,false,
-                null,10m,null,null,false,null,false,false) {ProcurementIdentityKnown=true};
+            return new CostSummaryRow(id,2,"Материал","м",2m,"Поставщик",0m,20m,0m,0m,true,false,false,false,
+                null,10m,null,null,false,null,false,false) {ProcurementIdentityKnown=true,NativeProcurementId=100000L+id};
         }).ToArray();
-        original=original with {Graph=new(1,cells),IndependentCompanyQuantities=rows.Select(r=>r.Id).ToHashSet()};
+        original=original with {Graph=new(1,cells),IndependentCompanyQuantities=new HashSet<long>()};
         data=data with {Rows=rows};
+        var suppliers=rows.ToDictionary(r=>r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(r.NativeProcurementId!.Value,
+            17L,"manual","Поставщик",r.SystemId,9L,r.Name,r.Unit,"",null));
         var source=Assert.IsType<SqlSummaryPriceExchange.MixedSource>(SqlSummaryPriceExchange.CapturePriceOffers(
-            original,data,cursor,"server","db",null).Mixed);
+            original,data,cursor,"server","db",null,suppliers).Mixed);
+        var missing=suppliers[rows[^1].Id];suppliers.Remove(rows[^1].Id);
+        Assert.Null(SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null,suppliers).Mixed);
+        suppliers[rows[^1].Id]=missing;
         Assert.Equal(count,source.Sale.Rows.Length);
         Assert.Equal(count,source.Plan.Rows.Length);
-        Assert.Equal(SqlSummaryPriceExchange.MaxChanges,source.Plan.ChangeLimit);
+        Assert.Equal(count,source.Plan.ChangeLimit);
+        Assert.Equal(2*count,source.ChangeLimit);
         Assert.False(source.Plan.ProtectWholePlan); // mixed already owns the complete native guard
         var last=rows[^1].Id;
-        var sales=source.Sale.Rows.Take(SqlSummaryPriceExchange.MaxChanges-1).ToDictionary(r=>r.Id,r=>"15");
-        var plans=new Dictionary<long,string>{{last,"5"}};
+        var sales=source.Sale.Rows.ToDictionary(r=>r.Id,r=>"15");
+        var plans=source.Plan.Rows.ToDictionary(r=>r.Id,r=>"5");
         var session=Guid.NewGuid();
         SqlFinancialGraphCommand Create(IReadOnlyDictionary<long,string> sell)=>
             SqlFinancialGraphCommand.CreateSummaryMixedExchange(source,sell,plans,Guid.NewGuid(),session);
-        Assert.Throws<SqlWriteDependencyException>(()=>Create(sales.Append(new KeyValuePair<long,string>(last,"20")).ToDictionary()));
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(sales.Append(new KeyValuePair<long,string>(last+1,"20")).ToDictionary()));
         Assert.Null(SqlSummaryPriceExchange.CapturePriceOffers(original,data with {Rows=[..rows,rows[^1] with {Id=last+1}]},
-            cursor,"server","db",null).Mixed);
+            cursor,"server","db",null,suppliers).Mixed);
         var command=Create(sales);
         var intent=SqlWriteExecutor.Prepare(command.Intent,command).Intent;
         Assert.Equal(count,intent.Expectations.Count(e=>e.Target.Field=="material_plan_procurement_id"));
-        Assert.Equal(SqlSummaryPriceExchange.MaxChanges,intent.Changes.Count(c=>c.Target.Field is "price" or "purchase_price"));
+        Assert.Equal(source.ChangeLimit,intent.Changes.Count(c=>c.Target.Field is "price" or "purchase_price"));
         Assert.Contains(intent.Changes,c=>c.Target.Id==last && c.Target.Field=="purchase_price" && c.Desired.MatchesNative(5d));
         var lastUntouched=rows[^2].Id;
-        Assert.DoesNotContain(intent.Changes,c=>c.Target.Id==lastUntouched);
+        Assert.Contains(intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,100000+lastUntouched,"cost_price") && e.Expected.MatchesNative(null));
         var scope=command.PrepareScope(intent);
         Assert.InRange(scope.Requests.Count,100000,SqlWriteScopeLocks.MaxFinancialRequests-SqlWriteScopeLocks.ReservedExecutorRequests);
         Assert.InRange(intent.EncodedPayloadBytes,1,SqlWriteBinaryCodec.MaxPayloadBytes);
-        Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,lastUntouched,SqlWriteScopeRole.Field,"price") &&
+        Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,lastUntouched,SqlWriteScopeRole.Field,"qty") &&
             r.Mode==SqlWriteLockMode.Shared);
         Assert.False(SqlSummaryPriceExchange.MatchesMixedCompanySource(source,original with
-            {IndependentCompanyQuantities=rows.Where(r=>r.Id!=lastUntouched).Select(r=>r.Id).ToHashSet()}));
+            {IndependentCompanyQuantities=new HashSet<long>{lastUntouched}}));
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        Assert.InRange(SqlWriteReceiptCodec.Encode(receipt).Length,1,SqlWriteBinaryCodec.MaxPayloadBytes);
         var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        _=SqlWriteExecutor.Prepare(undo.Intent,undo);
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
         Assert.Equal(count,undo.Intent.Expectations.Count(e=>e.Target.Field=="material_plan_procurement_id"));
-        // Pure plan-v1 can export the same wider source, but may not turn
-        // the wider read bound into a larger write; old 2048 all-plan remains.
+        // Pure plan-v1 can export the same wider source and still pin all
+        // original procurement ranges when the user changes only one field.
         var ordinary=original with {Identity=original.Identity with {CompanyId=null},IndependentCompanyQuantities=null};
         var plan=Assert.IsType<SqlSummaryPriceExchange.Source>(SqlSummaryPriceExchange.CapturePrices(
             ordinary,data,cursor,"server","db").Plan);
         Assert.Equal(count,plan.Rows.Length);
         Assert.True(plan.ProtectWholePlan);
-        Assert.Equal(SqlSummaryPriceExchange.MaxChanges,plan.ChangeLimit);
+        Assert.Equal(count,plan.ChangeLimit);
         var sparsePlan=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,new Dictionary<long,string>{{last,"5"}},Guid.NewGuid(),session);
         var sparseIntent=SqlWriteExecutor.Prepare(sparsePlan.Intent,sparsePlan).Intent;
         Assert.Contains(sparseIntent.Changes,c=>c.Target.Id==last && c.Target.Field=="purchase_price" && c.Desired.MatchesNative(5d));
         Assert.Equal(count,sparseIntent.Expectations.Count(e=>e.Target.Field=="material_plan_procurement_id"));
         Assert.Equal(count,sparseIntent.Expectations.Count(e=>e.Target.Field=="summary_plan_independent_root_owner"));
         Assert.DoesNotContain(sparseIntent.Changes,c=>c.Target.Id==lastUntouched);
-        Assert.Contains(sparseIntent.Expectations,e=>e.Target.Id==lastUntouched && e.Target.Field=="material_plan_procurement_id" && e.Expected.MatchesNative(null));
+        Assert.Contains(sparseIntent.Expectations,e=>e.Target.Id==lastUntouched && e.Target.Field=="material_plan_procurement_id" && e.Expected.MatchesNative(100000+lastUntouched));
         var planReceipt=new SqlWriteReceipt(sparseIntent,sparseIntent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         var planUndo=sparsePlan.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,planReceipt),Guid.NewGuid());
         Assert.True(SqlLinkedFinancialGraph.Same(ordinary.Graph,planUndo.ExpectedGraph));
         Assert.Equal(count,planUndo.Intent.Expectations.Count(e=>e.Target.Field=="material_plan_procurement_id"));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(
-            plan,plan.Rows.Take(plan.ChangeLimit+1).ToDictionary(r=>r.Id,r=>"5"),Guid.NewGuid(),session));
+            plan,plan.Rows.ToDictionary(r=>r.Id,r=>"5").Append(new KeyValuePair<long,string>(last+1,"5")).ToDictionary(),Guid.NewGuid(),session));
         var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,independentRoot:true,ordinaryKp:true);
         Assert.Contains("c.id=@owner AND c.kind=N'kp' AND c.locked=0",sql);
         Assert.Contains("c.agreement_id IS NULL AND c.company_id IS NULL",sql);
         Assert.Contains("dbo.contracts d WITH(HOLDLOCK) WHERE d.stage_of=c.id OR d.base_contract_id=c.id",sql);
         Assert.Contains("WITH (HOLDLOCK,FORCESEEK)",sql);
         var targets=plan.Rows.Select(r=>r.PlanProof with {IndependentRootOwner=1,OrdinaryKpIndependentRoot=true}).ToArray();
-        var native=plan.Rows.Select(r=>new object?[]{r.Id,null,null,"{}"}).ToArray();
+        var native=plan.Rows.Select(r=>new object?[]{r.Id,r.ProcurementId,null,"{}"}).ToArray();
         bool Exact()
         {
             using var reader=ScriptedReader.Of((["id","proc","fact","extra"],native));
@@ -450,9 +458,64 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.True(Exact());
         // Unedited row's new procurement, zero actual fact or area is never
         // allowed to sneak through the sparse book's whole source proof.
-        native[^2][1]=71L; Assert.False(Exact()); native[^2][1]=null;
+        native[^2][1]=71L; Assert.False(Exact()); native[^2][1]=100000+lastUntouched;
         native[^2][2]=0d; Assert.False(Exact()); native[^2][2]=null;
         native[^2][3]="{\"m2\":{}}"; Assert.False(Exact());
+    }
+
+    [Fact]
+    public void ExistingSupplierWitnessCaptureRetainsTheFullTenThousandNativeRowsOrNoneOnOverflow()
+    {
+        var names=Enumerable.Range(0,23).Select(i=>"f"+i).ToArray();
+        object?[] Native(long id,string name)
+        {
+            var row=new object?[23];row[2]=name;row[3]="м";row[11]=id%2==0?0d:null;
+            row[12]="Поставщик";row[16]=100000+id;row[17]=17L;row[18]="manual";
+            row[19]=9L;row[20]="";row[22]=1;return row;
+        }
+        CostSummaryRow Shown(long id)=>new CostSummaryRow(id,2,"Материал","м",1m,"Поставщик",0m,10m,0m,0m,true,false,false,false,
+            null,10m,null,null,false,null,false,false) {ProcurementIdentityKnown=true,NativeProcurementId=100000+id};
+        var witnesses=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>();
+        var budget=new SqlFeedProjectionBudget();
+        var count=SqlSummaryPriceExchange.MaxRows;
+        using(var reader=ScriptedReader.Of((names,Enumerable.Range(1,count+1).Select(i=>Native(i,"Материал")).ToArray())))
+        {
+            for(var id=1;id<=count;id++)
+            {
+                Assert.True(reader.Read());
+                Assert.True(SqlServerCostSummary.CaptureExistingSupplierWitness(reader,Shown(id),witnesses,budget));
+            }
+            Assert.Equal(count,witnesses.Count);
+            Assert.Equal(0d,witnesses[count].NativeInvoiceFact);
+            Assert.Null(witnesses[count-1].NativeInvoiceFact);
+            Assert.True(reader.Read());
+            Assert.False(SqlServerCostSummary.CaptureExistingSupplierWitness(reader,Shown(count+1),witnesses,budget));
+            Assert.Empty(witnesses);
+        }
+        var huge=new string('x',900000);budget=new();
+        using(var reader=ScriptedReader.Of((names,Enumerable.Range(1,10).Select(i=>Native(i,huge)).ToArray())))
+        {
+            for(var id=1;id<=9;id++)
+            {
+                Assert.True(reader.Read());
+                Assert.True(SqlServerCostSummary.CaptureExistingSupplierWitness(reader,Shown(id),witnesses,budget));
+            }
+            Assert.True(reader.Read());
+            Assert.False(SqlServerCostSummary.CaptureExistingSupplierWitness(reader,Shown(10),witnesses,budget));
+            Assert.Empty(witnesses);
+        }
+    }
+
+    [Fact]
+    public void WorkbookRejectsAnOversizedInverseBeforeAnyWriteEvenIfTheForwardIntentFits()
+    {
+        var large=SqlWriteValue.From(new string('x',SqlWriteBinaryCodec.MaxTextLength));
+        var original=SqlWriteValue.From(null);
+        var changes=Enumerable.Range(1,5).Select(id=>new SqlWriteChange(new(SqlWriteEntity.Position,id,"formulas"),original,large)).ToArray();
+        var intent=new SqlWriteIntent(Guid.NewGuid(),Guid.NewGuid(),SqlPurchasePriceKeyCommand.FixtureKind,changes,
+            protocolEpoch:Guid.NewGuid());
+        Assert.InRange(intent.EncodedPayloadBytes,1,SqlWriteBinaryCodec.MaxPayloadBytes);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.RequireWorkbookUndoBudget(intent));
     }
 
     private static (SqlFinancialGraphOriginal Original,CostSummaryData Data,SqlWriteFeedCursor Cursor) AddendumSample(bool multipleSystems)

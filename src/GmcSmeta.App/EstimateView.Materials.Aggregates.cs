@@ -181,13 +181,46 @@ public partial class EstimateView
             if (_materialsAggregateHeaders.Remove(header)) header.ShowAggregateMoney(null);
     }
 
+    private void PublishMaterialsAggregate(MaterialAggregate? projected,
+        (decimal Rev,decimal Cost,decimal Cov,int Missing,int NoPrice) baseline,Func<bool> current)
+    {
+        if(!current()) return;
+        var fresh=projected?.Headers;
+        _materialsAggregatePainted=projected is not null;
+        foreach(var header in _materialsAggregateHeaders.ToArray())
+        {
+            if(!current()) return;
+            if(fresh?.ContainsKey(header)!=true && _materialsAggregateHeaders.Remove(header)) header.ShowAggregateMoney(null);
+        }
+        if(fresh is not null) foreach(var (header,amount) in fresh)
+        {
+            if(!current()) return;
+            _materialsAggregateHeaders.Add(header); header.ShowAggregateMoney(amount);
+        }
+        if(current()) MaterialsFillTiles(projected?.Tiles ?? baseline,publicationCurrent:current);
+    }
+
+    private void RestoreOwnMaterialsAggregate(AcceptedCellTab tab)
+    {
+        bool Owner()=>ReferenceEquals(tab,NavigableCellTab) && tab.Mode=="materials" && _visibleEstimateMode=="materials" &&
+            ReferenceEquals(tab.Grid,MaterialsGrid) && ReferenceEquals(tab.Rows,tab.Grid.ItemsSource) &&
+            (tab.WarmPairReturn?.Owner() ?? tab.MaterialsOriginReturn?.Invoke())==true && tab.ImageCurrent?.Invoke()==true;
+        if(tab.Image is not {} image || tab.MaterialsPrepared is not {} aggregate || !Owner()) return;
+        PublishMaterialsAggregate(aggregate,aggregate.Tiles,Owner);
+        if(Owner()) PaintMaterialsContractPreview(image.Totals,image,publicationCurrent:Owner);
+    }
+
     private async void RefreshMaterialsAggregate()
     {
         _materialsAggregateQueued = false;
         using var request = _materialsAggregateWork.Begin();
         var data = _materialsData; var built = _materialsBuilt; var visit = _materialsFeedVisit; var mode = _materialsMode;
         var order = _materialsOrderVersion; var sort = _materialsSort;
-        bool Current() => order == _materialsOrderVersion && sort == _materialsSort && request.IsCurrent && !_detached && _visibleEstimateMode == "materials" && visit == _materialsFeedVisit &&
+        var tab=_acceptedCellTab;
+        bool CarriedVisit()=>tab is not null && ReferenceEquals(tab,NavigableCellTab) &&
+            (tab.WarmPairReturn?.Owner() ?? tab.MaterialsOriginReturn?.Invoke())==true;
+        bool Current() => order == _materialsOrderVersion && sort == _materialsSort && request.IsCurrent && !_detached && _visibleEstimateMode == "materials" &&
+            (visit == _materialsFeedVisit || CarriedVisit()) &&
             mode == _materialsMode && ReferenceEquals(built, _materialsBuilt) && ReferenceEquals(data, _materialsData);
         if (data is null || !Current()) return;
         var retained = _materialsSalePreviews.Where(p => p.Value.Visit == visit && ReferenceEquals(p.Value.Snapshot, data) && p.Value.Financial).ToArray();
@@ -213,22 +246,7 @@ public partial class EstimateView
             ReferenceEquals(observed, _materialsFeedObserved) && cursor is not null && observed is not null &&
             owner is not null && cursor.IsCompletedContinuationOf(owner) && cursor.Version == owner.Version &&
             observed.IsCompletedContinuationOf(cursor) && observed.Version == cursor.Version;
-        void Paint(MaterialAggregate? projected)
-        {
-            var fresh = projected?.Headers;
-            _materialsAggregatePainted = projected is not null;
-            foreach (var header in _materialsAggregateHeaders.ToArray())
-            {
-                if (!Current()) return;
-                if (fresh?.ContainsKey(header) != true && _materialsAggregateHeaders.Remove(header)) header.ShowAggregateMoney(null);
-            }
-            if (fresh is not null) foreach (var (header, amount) in fresh)
-            {
-                if (!Current()) return;
-                _materialsAggregateHeaders.Add(header); header.ShowAggregateMoney(amount);
-            }
-            if (Current()) MaterialsFillTiles(projected?.Tiles ?? baseline);
-        }
+        void Paint(MaterialAggregate? projected) => PublishMaterialsAggregate(projected,baseline,Current);
         SaleCalculation? ready = null;
         try
         {
@@ -249,7 +267,23 @@ public partial class EstimateView
             bool AllPending() => pending.All(v => v.SettledAfter == long.MaxValue);
             // The one actual FIFO may now have an exactly confirmed head and a
             // still-running tail. Do not treat either display values or queue position as an ACK.
-            var tab=_acceptedCellTab;
+            // The first Materials-only literal series already owns the exact
+            // native source. Carry only its display across observed КП visits.
+            if(tab is {Mode:"materials",StandaloneCurrent:null,Burst.Arrival:null,BeginOwnMove:null} &&
+                tab.Burst.Accepted.Count==batches.Length && tab.Burst.Accepted.All(a=>a.Field is ("qty" or "price" or "purchase_price") &&
+                    DirectInput(a.Command) && batches.Any(batch=>ReferenceEquals(batch.NativeWriter,a.Command) &&
+                        ReferenceEquals(batch.Inputs,a.Command.Intent.Changes))))
+            {
+                var accepted=tab.Burst.Accepted.ToArray(); var filter=ExportFilter(); var items=tab.Grid.ItemsSource;
+                bool Stable()=>ReferenceEquals(tab,NavigableCellTab) && SameContractBasis() &&
+                    ReferenceEquals(tab.Grid,MaterialsGrid) && ReferenceEquals(items,tab.Grid.ItemsSource) && ReferenceEquals(tab.Rows,items) &&
+                    ReferenceEquals(built,_materialsBuilt) && mode==_materialsMode && order==_materialsOrderVersion && sort==_materialsSort && filter==ExportFilter() &&
+                    _materialsSalePreviews.Count==retained.Length && retained.All(p=>!p.Value.Uncertain && !p.Value.SupersededFinancial &&
+                        ReferenceEquals(p.Value,_materialsSalePreviews.GetValueOrDefault(p.Key))) &&
+                    accepted.Length==tab.Burst.Accepted.Count && accepted.Select((a,i)=>ReferenceEquals(a,tab.Burst.Accepted[i]) &&
+                        PendingOrConfirmedPrice(a) && (a.ConfirmedReceipt is null || OwnCellReceipt(tab.Burst,a))).All(own=>own);
+                tab.MaterialsOriginReturn=ArmAcceptedCostVisits(tab,"materials",Stable);
+            }
             bool OwnWarm() => tab is {Mode:"materials",Burst.AdoptedPrefix:not null} && RunningWarmPaint(tab,"materials") is not null;
             var warm=OwnWarm();
             // The latest image was produced for this same admitted prefix. Apply
@@ -264,9 +298,9 @@ public partial class EstimateView
             // The first native image/suffix was frozen while the source was
             // visible. A verified return lease may publish the completed image
             // to КП, never start a new source edit or paint a hidden grid.
-            bool Carried() => prepared is {Count:1} first && ReferenceEquals(tab?.WarmPairReturn?.First,first.Image) &&
+            bool Carried() => prepared is {} && ReferenceEquals(tab?.WarmPairReturn?.First,tab?.Burst.AdoptedPrefix?.InitialImage) &&
                 CarriedWarmPair(tab,tab?.Burst.AdoptedPrefix);
-            bool Publishable() => (warm ? OwnWarm() || Carried() : AllPending()) &&
+            bool Publishable() => (warm ? OwnWarm() || Carried() : AllPending() || tab?.MaterialsOriginReturn?.Invoke()==true) &&
                 (suffix is null || prepared is {} basis && (basis.Owns() || Carried()));
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
@@ -329,7 +363,7 @@ public partial class EstimateView
                 if (groupImage is not null) tab.Delta = Task.FromResult<AcceptedMoneyImage?>(groupImage);
                 if (tab.StandaloneCurrent is null || groupImage is not null)
                 {
-                    if (tab.Burst.Accepted.Count==1) tab.MaterialsPrepared=projected;
+                    if (tab.Burst.Accepted.Count==1 || CarriedVisit()) tab.MaterialsPrepared=projected;
                     KeepAcceptedMoney(tab, image, () => SameContractBasis() && retained.All(p => !p.Value.Uncertain &&
                         _materialsSalePreviews.TryGetValue(p.Key,out var now) && ReferenceEquals(p.Value,now)));
                 }
@@ -346,17 +380,18 @@ public partial class EstimateView
         finally { ready?.Complete(false); }
     }
 
-    private void PaintMaterialsContractPreview(ContractTotals contract,EstimateDocument estimate,bool unchanged=false)
+    private void PaintMaterialsContractPreview(ContractTotals contract,EstimateDocument estimate,bool unchanged=false,Func<bool>? publicationCurrent=null)
     {
-        if (MaterialsView is not {} view) return;
+        if (publicationCurrent?.Invoke()==false || MaterialsView is not {} view) return;
         var label=view.MatContractPreview;
         label.Text=unchanged
             ? $"К оплате без изменения: {MatMoney(contract.Total)} ₽ · предварительно"
             : $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
+        if(publicationCurrent?.Invoke()==false) return;
         var vatLabel=estimate.VatTop ? "НДС сверху" : "в том числе НДС";
         label.ToolTip=$"До подтверждения записи: СМР {MatMoney(contract.Smr)} ₽, {vatLabel} {MatMoney(contract.Vat)} ₽, " +
             $"скидка {MatMoney(contract.DiscountAmount)} ₽.";
-        label.Visibility=System.Windows.Visibility.Visible;
+        if(publicationCurrent?.Invoke()!=false) label.Visibility=System.Windows.Visibility.Visible;
     }
 
 }

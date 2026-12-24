@@ -141,7 +141,7 @@ public sealed class CostSummaryReadCancellationSourceTests
     [InlineData("CostSummaryPane.xaml.cs", "data.MaterialOptions == CaptureMaterialOptions()")]
     [InlineData("CostSummaryPane.ViewState.cs", "GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted,")]
     [InlineData("CostSummaryPane.ViewState.cs", "GridViewportOffsets.RealizedRows(viewport)")]
-    [InlineData("EstimateView.CostSummary.cs", "GridViewportOffsets.CaptureReferenceAnchors(grid")]
+    [InlineData("GridViewportOffsets.cs", "CaptureReferenceAnchors(grid, currentKey is null ? null : current.Item")]
     [InlineData("GridViewportOffsets.cs", "else if (child is not DataGrid)")]
     [InlineData("CostSummaryPane.ViewState.cs", "GridEditInteraction.HasLayoutBlockingEdit(grid)")]
     [InlineData("CostSummaryPane.ViewState.cs", "group.MemberIds.OrderBy(id => id)")]

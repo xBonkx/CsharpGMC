@@ -458,23 +458,28 @@ public static partial class SqlServerCostSummary
         bool graphFamily = graphMoney is not null && formulas.Values.Single().Field == "price";
         // Never reconstruct the document from filtered/merged Summary rows. Match each
         // edited native input in the complete estimate before reusing its calculator.
+        var ids = originals.Keys.Select(key => (long)key.Id).Concat(plans.Keys).ToHashSet();
         Dictionary<int, CostMaterialsPosition>? materialInputs = null;
         if (materials is not null)
         {
-            var ids = originals.Keys.Select(key => key.Id).Concat(plans.Keys.Select(id => (int)id)).ToHashSet();
             materialInputs = new(ids.Count);
             foreach (var p in materials.Positions)
             {
                 token.ThrowIfCancellationRequested();
                 if (!graphFamily && p.ParentId is long parent && formulas.ContainsKey(parent)) return null;
-                if (p.Id is > 0 and <= int.MaxValue && ids.Contains((int)p.Id) &&
+                if (p.Id is > 0 and <= int.MaxValue && ids.Contains(p.Id) &&
                     (p.ParentId is not null || p.IsAreaSummary || p.Work || !materialInputs.TryAdd((int)p.Id, p))) return null;
             }
             if (materialInputs.Count != ids.Count) return null;
         }
         // Both views supply the same immutable ordinary-root inputs; only the source lookup differs.
-        var summaryInputs = summary is not null && formulas.Count > 0 ? SelectSummaryPreviewRows(summary,formulas,
-            (r,f) => !r.Kids && !r.Work && (graphMoney is null || f.Field != "qty" || !r.Fact) ? r : null,token) : null;
+        // Equal document totals alone do not prove the same rows (two edits can cancel).
+        // Validate every affected Summary root, just as Materials does; reuse the indexed
+        // row lookup. Formula/graph writers keep their additional leaf/identity checks.
+        var summaryInputs = summary is not null ? SelectSummaryPreviewRows(summary,
+            ids.Concat(formulas.Keys).Distinct().ToDictionary(id => id, id => formulas.GetValueOrDefault(id).Field),
+            (r,field) => field is null || !r.Kids && !r.Work && (graphMoney is null || field != "qty" || !r.Fact) ? r : null,token) : null;
+        if (summary is not null && summaryInputs is null) return null;
         (long System,string Name,string Unit,decimal Qty,decimal Price)? Basis(long id, string field) =>
             materialInputs?.GetValueOrDefault((int)id) is {} m &&
                 (graphMoney is null || field != "qty" || m is { Fact:null,NativeProcurementId:null }) ?
@@ -496,7 +501,9 @@ public static partial class SqlServerCostSummary
             if (row.IsSystem) continue;
             if (!graphFamily && row.ParentPositionId is int parent && formulas.ContainsKey(parent)) return null;
             if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
-                (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price)) return null;
+                (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price) ||
+                summaryInputs?.TryGetValue(row.Id, out var summaryRow) == true &&
+                (summaryRow.SystemId != row.SystemId || summaryRow.Qty != row.Qty || summaryRow.UPrice != row.Price)) return null;
             if (plans.Remove(row.Id,out var plan))
             {
                 if (!Ordinary(row) || row.PurchasePrice != plan ||

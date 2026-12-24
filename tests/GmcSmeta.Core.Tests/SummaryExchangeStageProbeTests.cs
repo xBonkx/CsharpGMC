@@ -92,9 +92,8 @@ public sealed class SummaryExchangeStageProbeTests
     public void PlanWorkbookAtExistingRowLimitKeepsEveryNativeRangeInOneReceiptAndInverse()
     {
         var original=Standalone();
-        var count=SqlSummaryPriceExchange.MaxPlanChanges;
-        Assert.True(count>SqlSummaryPriceExchange.MaxChanges);
-        Assert.InRange(count,257,SqlSummaryPriceExchange.MaxRows);
+        var count=SqlSummaryPriceExchange.MaxRows;
+        Assert.Equal(10000,count);
         var cells=original.Graph.Cells.Where(c=>c.Key.Entity!=SqlWriteEntity.Position).ToDictionary(c=>c.Key,c=>c.Value);
         cells[new(SqlWriteEntity.System,2,"name")]=SqlWriteValue.From("Зал");
         var rows=Enumerable.Range(10,count).Select(i=>
@@ -113,7 +112,7 @@ public sealed class SummaryExchangeStageProbeTests
             {Origin=new(1,"server","db","fixture",false)};
         var (sale,captured)=SqlSummaryPriceExchange.CapturePrices(original,data,cursor,"server","db");
         var source=Assert.IsType<SqlSummaryPriceExchange.Source>(captured);
-        Assert.Equal(SqlSummaryPriceExchange.MaxChanges,sale!.ChangeLimit);
+        Assert.Equal(count,sale!.ChangeLimit);
         Assert.Equal(count,source.ChangeLimit);
         Assert.Equal(count,source.Rows.Length);
         var changes=source.Rows.ToDictionary(r=>r.Id,r=>"5");

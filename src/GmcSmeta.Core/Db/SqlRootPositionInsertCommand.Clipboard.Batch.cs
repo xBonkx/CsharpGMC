@@ -418,6 +418,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             (ids,catalog)=ReadBatchCreated(conn,tx,reverse!.ConfirmedIdentity,null,true,default);
             if(ids[0]!=reverse.PositionId) throw new SqlWriteDependencyException("Изменился исходный пакет отмены.");
+            SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,ids,[],
+                allowOwnedAreaOrigins:false,requireSchema:true,token:default);
             ChangeBatchRows(conn,tx,intent,ids,remove:true);
             ApplyExactOrders(conn,tx,intent);
         }
@@ -457,6 +459,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(!actual.Ids.SequenceEqual(ids) || catalog is not null &&
             (actual.Catalog is null || !actual.Catalog.SequenceEqual(catalog)))
             throw new InvalidDataException("Состав записанного пакета изменился.");
+        if(removing) SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,ids,[],
+            allowOwnedAreaOrigins:false,requireSchema:true,token:default);
         if(createsCatalog) VerifyNewExcelCatalogRows(conn,tx,catalog!);
         if(!removing) RequireCatalogBatchPicks(conn,tx,ids);
         // The copy's triggers must not have changed its live Ctrl+D donor either.

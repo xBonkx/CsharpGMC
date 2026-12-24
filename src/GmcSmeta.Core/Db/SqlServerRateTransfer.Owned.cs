@@ -122,6 +122,7 @@ public static partial class SqlServerRateTransfer
           AND (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=4 AND p.extra_json=N'{}'))
         """;
     internal const string RetainedBuyPlanTuple=RetainedBuyPlanShape+" AND pr.cost_price IS NULL";
+    internal const string RetainedBuyPlanAmountTuple=RetainedBuyPlanShape+" AND (pr.cost_price IS NULL OR pr.cost_price>=0)";
     // A transfer requires the purchase label itself to match the position.
     // Identity-only edits do not rewrite that historical purchase label.
     internal const string RetainedBuyPlanNameEquality = "DATALENGTH(pr.buy_name)=DATALENGTH(p.name)" +
@@ -136,8 +137,8 @@ public static partial class SqlServerRateTransfer
         AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
         """;
     internal const string PlannedPurchaseEligibility = "(pr.id IS NULL OR (" + CanonicalRetainedBuyPlan + ")) " + PurchaseLeafEligibility;
-    internal const string TransferPurchaseEligibility = "(pr.id IS NULL OR (" + RetainedBuyPlanShape +
-        " AND (pr.cost_price IS NULL OR pr.cost_price>=0) AND " + RetainedBuyPlanNameEquality + ")) " + PurchaseLeafEligibility;
+    internal const string TransferPurchaseEligibility = "(pr.id IS NULL OR (" + RetainedBuyPlanAmountTuple +
+        " AND " + RetainedBuyPlanNameEquality + ")) " + PurchaseLeafEligibility;
     private const string PlanCreationShape="DATALENGTH(p.name) BETWEEN 2 AND 512 AND p.unit IS NOT NULL AND " +
         "(p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=4 AND p.extra_json=N'{}'))";
     private static string? OrdinaryCreationForm(string? form)=>form is "" or "kp"?form:null;

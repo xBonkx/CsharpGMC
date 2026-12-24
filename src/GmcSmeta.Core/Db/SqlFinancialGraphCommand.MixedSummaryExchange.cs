@@ -37,7 +37,7 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static SqlFinancialGraphCommand CreateSummaryMixedExchange(SqlSummaryPriceExchange.MixedSource source,
         IReadOnlyDictionary<long,string> sales,IReadOnlyDictionary<long,string> plans,Guid operation,Guid session)
     {
-        if (sales.Count+plans.Count is <1 or >SqlSummaryPriceExchange.MaxChanges) throw InvalidMixed();
+        if (sales.Count+plans.Count<1 || (long)sales.Count+plans.Count>source.ChangeLimit) throw InvalidMixed();
         var basis=RequireMixedBasis(source);
         var (_,targets)=RequireSummaryPlanExchange(source.Plan,plans,includeAll:true);
         var rows=RequireSaleExchangeRows(source.Sale,basis,sales);

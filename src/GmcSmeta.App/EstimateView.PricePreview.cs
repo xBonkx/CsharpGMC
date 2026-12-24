@@ -125,9 +125,11 @@ public partial class EstimateView
     private void ShareCostPriceWithEstimate(AcceptedCellTab tab)
     {
         var burst = tab.Burst;
+        var retained=tab.Mode=="materials" && tab.MaterialsOriginReturn?.Invoke()==true;
         if (!OrdinaryEstimateMoneyOwner || tab.Mode != _visibleEstimateMode || tab.Mode is not ("materials" or "summary") ||
             burst.Accepted is not [{ Field: "purchase_price" or "price", PricePreview: not null } item] ||
-            item.Id is <= 0 or > int.MaxValue || !CostPricePaintCurrent(burst, tab.Mode, item.Id, [item.Command]) ||
+            item.Id is <= 0 or > int.MaxValue || (!CostPricePaintCurrent(burst, tab.Mode, item.Id, [item.Command]) &&
+                !(retained && PendingOrConfirmedPrice(item))) ||
             !SqlServerCostSummary.UnsignedMaterialOwner(item.Command, _contractId) ||
             !HasPublishedIndependentLeaf(item.Id, burst.Cursor, burst.Nonce) ||
             _scopedCells is not { } cells || !cells.Numbers.TryGetValue((item.Id, item.Field), out var basis) ||
@@ -155,9 +157,10 @@ public partial class EstimateView
         SqlWriteFeedCursor? sourceCursor;
         Task<SharedSaleFrame?>? calculation = null;
         decimal? summaryAmount = null;
+        var mayOfferInput=true;
         EditableEstimateRow? section = null;
         if (tab.Row is MaterialsRow m && tab.Mode == "materials" && _materialsSalePreviews.TryGetValue((m, scalar), out var material) &&
-            CurrentMaterialMoneyPair(material, m, item, out var before, out var after) && (sale ? after.Price : after.Plan) == value &&
+            CurrentMaterialMoneyPair(material, m, item, out var before, out var after,displayOnly:retained) && (sale ? after.Price : after.Plan) == value &&
             SqlServerCostSummary.MatchesRootPriceSnapshot(item.Command, before, after))
         {
             if (sale && ((calculation = material.EstimateSale) is null || before.Qty != target.Source.Qty ||
@@ -167,9 +170,10 @@ public partial class EstimateView
                 cost.SystemId==row.SystemId && cost.Qty==row.Qty && cost.Price==row.Price && cost.Name==row.Name && cost.Unit==row.Unit;
             var originals = _scopedMaterialsCells;
             sameRootNative = () => ReferenceEquals(originals,_scopedMaterialsCells) && SameNativeRoot(originals);
+            mayOfferInput=material.Visit==_materialsFeedVisit && material.SettledAfter==long.MaxValue && !item.Completion.IsCompleted;
             token = material.Token;
             sourceCursor = _scopedMaterialsCursor;
-            sourceCurrent = () => !material.Uncertain && (!sale || ReferenceEquals(calculation, material.EstimateSale)) && ReferenceEquals(material.Snapshot, _materialsData) &&
+            sourceCurrent = () => (!retained || tab.MaterialsOriginReturn?.Invoke()==true) && !material.Uncertain && (!sale || ReferenceEquals(calculation, material.EstimateSale)) && ReferenceEquals(material.Snapshot, _materialsData) &&
                 ReferenceEquals(sourceCursor, _scopedMaterialsCursor) && SameFloor(_materialsFeedObserved) &&
                 ReferenceEquals(material, _materialsSalePreviews.GetValueOrDefault((m, scalar)));
         }
@@ -250,7 +254,7 @@ public partial class EstimateView
                 tab.SharedPrice = release;
                 section.SetEditAmountPreview(false, frame.SectionAfter.Amount);
                 if (Current() && ReferenceEquals(tab.SharedPrice, release)) PublishCellMoneyTotals(frame.Header, preserveEditor: true);
-                if (burst.Document.RoundRows==true && tab.Image is {} full &&
+                if (mayOfferInput && burst.Document.RoundRows==true && tab.Image is {} full &&
                     full.Rows.Count==frame.Basis.Rows.Count && full.Totals==frame.Header.Totals && full.Statistics==frame.Header.Statistics &&
                     full.Rows[frame.Before.SortKey]==frame.After && full.Rows[frame.SectionBefore.SortKey]==frame.SectionAfter)
                 {

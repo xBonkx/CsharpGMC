@@ -37,7 +37,7 @@ public partial class EstimateView
 
     private List<SummaryRow>? _summaryConfirmedOrder;
     private bool _summaryReadOnlyShape;
-    private SummaryViewState? _summaryPreFilterSelection;
+    private GridViewportOffsets.KeyedView? _summaryPreFilterSelection;
 
     private long _summaryDraftGeneration;
     private Action? _summaryRetryFrame;

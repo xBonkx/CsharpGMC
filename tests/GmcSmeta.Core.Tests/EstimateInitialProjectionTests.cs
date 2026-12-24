@@ -99,6 +99,8 @@ public sealed class EstimateInitialProjectionTests
         Assert.Contains("_estimateSearchIndex = index;", worker);
         Assert.Contains("preserveReferenceAnchor: _initialEstimateOpening is { ViewChanged: true }", code);
         Assert.Contains("RestoreReferenceAnchorDeferred(grid, anchors, canRestore)", AppResourceSource.ReadSource("EstimateGridRowUpdates.cs"));
+        Assert.Contains("anchors?.Current?.Item as EditableEstimateRow, anchors?.Top?.Item as EditableEstimateRow", AppResourceSource.ReadSource("EstimateGridRowUpdates.cs"));
+        Assert.Contains("Map(currentAnchor), Map(topAnchor)", AppResourceSource.ReadSource("EstimateSelectionRestore.cs"));
     }
 
     [Theory]

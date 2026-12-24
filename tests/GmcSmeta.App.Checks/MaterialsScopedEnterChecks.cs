@@ -21,6 +21,9 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,2,resume:true); Scenario(false,9,resume:true); Scenario(true,9,resume:true);
         Scenario(false,3,mixedAfter:1); Scenario(true,3,mixedAfter:1); Scenario(true,9,rejectMiddle:true,mixedAfter:2);
         Scenario(false,reverse:true); Scenario(true,reverse:true);
+        Scenario(false,reverse:true,returnToMaterials:true);
+        Scenario(true,reverse:true,returnToMaterials:true,returnBeforeLocal:true);
+        Scenario(false,3,returnToKp:true); Scenario(true,9,returnToKp:true);
         Scenario(false,sameRoot:true); Scenario(true,sameRoot:true);
         Scenario(false,reverse:true,sameRoot:true); Scenario(true,reverse:true,sameRoot:true);
         Scenario(false,reverse:true,quantityFirst:true); Scenario(true,reverse:true,quantityFirst:true);
@@ -188,11 +191,14 @@ internal static class MaterialsScopedEnterChecks
             {
                 if(!returnToMaterials) return;
                 if(!afterAck) ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
-                ScopedEnterHarness.Wait(()=>rows[0].PreviewQtyText==NumberText.QtyText(3) &&
-                    rows[0].PendingSaleText==Money.Format(12) && rows[0].PendingAmountText==Money.Format(36) &&
-                    panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                bool pair=sameRoot || quantityFirst;
+                var total=start+(pair?16:14);
+                ScopedEnterHarness.Wait(()=>rows[pair?0:1].PreviewQtyText==NumberText.QtyText(3) &&
+                    rows[0].PendingSaleText==Money.Format(12) && rows[0].PendingAmountText==Money.Format(pair?36:24) &&
+                    (pair || rows[1].PendingAmountText==Money.Format(30)) &&
+                    panel.MatTileRevValue.Text==Money.Format(total) &&
                     panel.MatContractPreview.Visibility==Visibility.Visible &&
-                    panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"return Materials retains opposing КП quantity/price and contract");
+                    panel.MatContractPreview.Text.Contains(Money.Format(total)),"return Materials retains the admitted КП row and contract");
                 Check(h.Submitted.Length==(afterAck?2:1) && ReferenceEquals(source,grid.ItemsSource),
                     "return Materials cannot wait for SQL, replace owner or enqueue a third writer");
                 Check(rows[0].Source is {Qty:2,Price:10} && ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,
@@ -442,6 +448,22 @@ internal static class MaterialsScopedEnterChecks
                     rows[0].PendingAmountText==Money.Format(30) &&
                     Enumerable.Range(1,count-1).All(i=>rows[i].PendingAmountText==Money.Format(2*(11+i))),
                     "Earlier ticket lost its display");
+            }
+            if(returnToKp)
+            {
+                var footer=(TextBlock)h.Page.FindName("MaterialsText");
+                var originalIndex=(EstimateRowViewIndex)typeof(EstimateView).GetProperty("RowViewIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(h.Page)!;
+                ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                ScopedEnterHarness.Wait(()=>a.DisplayAmount==30 && Enumerable.Range(1,count-1).All(i=>
+                    originalIndex.MountedPosition(roots[i].Id)?.DisplayAmount==2*(11+i)) &&
+                    footer.Text==EstimateVisualPolicy.AmountText(targetTotal),"return КП displays all admitted independent Materials prices");
+                Check(h.Submitted.Length==1 && Enumerable.Range(1,count-1).All(i=>originalIndex.MountedPosition(roots[i].Id)?.Source.Price==10),
+                    "return КП borrowed an editor or replaced exact native prices");
+                ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(targetTotal) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible && panel.MatContractPreview.Text.Contains(Money.Format(targetTotal)),
+                    "return Materials reuses canonical aggregate");
+                Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource),"return must not wait for SQL or replace the grid");
             }
             int expected=mixedAfter!=0 ? (rejectMiddle ? mixedAfter+1 : count+1) : rejectMiddle ? (count+1)/2 : count;
             for(var i=1;i<expected;i++)

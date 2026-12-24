@@ -126,6 +126,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         if (RequiresCompanyCostTabLeaf)
             SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,selected.Single(),token);
+        else if (RequiresStandaloneCostTabLeaf)
+            SqlFinancialGraphCommand.RequireIndependentCatalogLeaves(conn,tx,original.Owner,selected,token);
         else if (IsCostTabFamilyText)
         {
             RequireCostTabFamilyRoot(conn,tx,token,pin:writing);
@@ -268,17 +270,31 @@ internal sealed partial class SqlEstimateIdentityCommand
             writes.Select(w => w.Command.selected[0]).Distinct().Count() != writes.Length) return verified;
         var proofs=ReadSingleRowProofBatch(conn,tx,writes,writes.Any(w=>w.Command.IsCostTabRootText),token);
         if(proofs is null) return verified;
+        // A kind switch is more than the old incoming-edge bit: prove the
+        // standalone roots' complete independent range, including procurement
+        // absence. One batch reuses the same guarded native reader as DML.
+        var standalone=writes.Where(w=>w.Command.RequiresStandaloneCostTabLeaf && w.Command.original.Owner==observed.Owner).ToArray();
+        bool standaloneProof=false;
+        if(standalone.Length!=0)
+            try
+            {
+                SqlFinancialGraphCommand.RequireIndependentCatalogLeaves(conn,tx,observed.Owner,
+                    standalone.Select(w=>w.Command.selected[0]).ToArray(),token);
+                standaloneProof=true;
+            }
+            catch(SqlWriteDependencyException) { /* verify unaffected commands separately below */ }
         for(var i=0;i<writes.Length;i++)
         {
             var (command,receipt)=writes[i];
-            if(proofs[i] is { } proof && command.MatchesRootTextReceipt(receipt,observed,proof.Payload,proof.HasReferences,currentCompany))
+            if(proofs[i] is { } proof && command.MatchesRootTextReceipt(receipt,observed,proof.Payload,proof.HasReferences,currentCompany,standaloneProof))
                 verified.Add(command.Intent.OperationId);
         }
         // Normally the authoritative graph in this same Snapshot already
         // proved the independent company rows. Without it, use the existing
         // exact receipt path rather than publish an incomplete proof.
-        if (currentCompany is null)
-            foreach (var (command,receipt) in writes.Where(w=>w.Command.RequiresCompanyCostTabLeaf))
+        if (currentCompany is null || !standaloneProof)
+            foreach (var (command,receipt) in writes.Where(w=>!verified.Contains(w.Receipt.OperationId) &&
+                (currentCompany is null && w.Command.RequiresCompanyCostTabLeaf || !standaloneProof && w.Command.RequiresStandaloneCostTabLeaf)))
                 try
                 {
                     if (receipt.OperationId==command.Intent.OperationId && receipt.ClientSessionId==command.Intent.ClientSessionId &&
@@ -386,12 +402,13 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal bool MatchesRootTextReceipt(SqlWriteReceipt receipt, SqlEstimateIdentityOriginal observed, byte[] payload, bool hasReferences,
-        SqlFinancialGraphOriginal? currentCompany = null)
+        SqlFinancialGraphOriginal? currentCompany = null, bool standaloneKindProof = false)
     {
         if (!IsIndependentRootText || observed.Owner != original.Owner || observed.Nonce != original.Nonce ||
             observed.EstimateCells != original.EstimateCells || receipt.OperationId != Intent.OperationId ||
             receipt.ClientSessionId != Intent.ClientSessionId || receipt.RequestFingerprint != Intent.RequestFingerprint ||
             IsCostTabRootText && hasReferences || !observed.Rows.TryGetValue(selected[0], out var row) ||
+            RequiresStandaloneCostTabLeaf && !standaloneKindProof ||
             RequiresCompanyCostTabLeaf && (currentCompany is null ||
                 !SqlServerCostSummary.MatchesSummaryCompanyRenameSource(observed,currentCompany,row.Id,row.System,
                     row.Name.Value as string ?? "",row.Unit.Value as string ?? ""))) return false;
@@ -439,7 +456,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || RequiresCompanyCostTabLeaf) { return null; }
+        catch (SqlWriteDependencyException) when (resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || RequiresCompanyCostTabLeaf || RequiresStandaloneCostTabLeaf) { return null; }
         catch (SqlException error) when ((resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let

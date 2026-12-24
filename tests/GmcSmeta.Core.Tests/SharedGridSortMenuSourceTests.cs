@@ -61,11 +61,13 @@ public sealed class SharedGridSortMenuSourceTests
     public void CostTabsShareVisibleCellCaptureAndCurrentCellRestore()
     {
         Assert.Contains("GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid)", Read("EstimateView.Materials.cs"));
-        Assert.Contains("GridSelectionScope.CaptureVisibleCells<SummaryRow>(grid)", Read("EstimateView.CostSummary.cs"));
+        Assert.Contains("GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey)", Read("EstimateView.CostSummary.cs"));
+        Assert.Contains("GridSelectionScope.CaptureVisibleCells<object>(grid)", Read("GridViewportOffsets.cs"));
         foreach (var file in new[] { "EstimateView.Materials.cs", "EstimateView.CostSummary.cs" })
         {
             Assert.DoesNotContain("GridSelectionScope.RestoreCurrentCell(grid,", Read(file));
-            Assert.Contains("GridSelectionScope.RestoreResolvedCells(grid,", Read(file));
+            Assert.Contains(file == "EstimateView.CostSummary.cs" ? "GridSelectionScope.TryReplaceResolvedCellsAndCurrent(grid," : "GridSelectionScope.RestoreResolvedCells(grid,",
+                Read(file == "EstimateView.CostSummary.cs" ? "GridViewportOffsets.cs" : file));
         }
         var scope = Read("GridSelectionScope.cs");
         Assert.Contains("columns.Contains(cell.Column)", scope);
@@ -106,7 +108,7 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.True(fence >= 0 && fence < anchorFirst && anchorFirst < afterAnchor &&
             afterAnchor < selected && selected < anchorLast);
         Assert.Contains("return fence.IsCurrent;", restore[anchorLast..]);
-        Assert.Contains("current: currentCell, currentFirst: true", Read("EstimateView.CostSummary.cs"));
+        Assert.Contains("TryReplaceResolvedCellsAndCurrent(grid,", Read("GridViewportOffsets.cs"));
         Assert.Contains("RestoreResolvedCells(grid, selected, IsCurrent, currentCell)", Read("EstimateView.Materials.cs"));
     }
 

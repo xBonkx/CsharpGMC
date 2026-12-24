@@ -226,18 +226,20 @@ public static partial class SqlServerCostSummary
             // Contractual Totals do not depend on this label; the Summary
             // sale column can switch its existing rounding policy.
             if (EstimateStatistics.IsWorkName(row.Name) != row.Work || identity is not { IsCostTabRootText: true } ||
-                !ReferenceEquals(identity.Intent.Changes, changes) || row is not { ProcurementIdentityKnown: true,
-                    Fact: false, FactPrice: null } ||
-                row.UCost != row.Plan || data.DocumentTotals is not { Kind: "kp" } totals ||
+                !ReferenceEquals(identity.Intent.Changes, changes) || row is not { ProcurementIdentityKnown: true } ||
+                row.Fact!=row.FactPrice.HasValue || row.UCost!=EffectiveUnitCost(row.FactPrice,row.Plan) ||
+                data.DocumentTotals is not { Kind: "kp" } totals ||
                 data.Origin?.ContractId != totals.Id || totals.Smr != data.SmrContract) return null;
             if(identity.IsCostTabFamilyText)
                 return identity.MatchesCostTabFamilyRenamePreview(data,row.Id)
                     ? new Dictionary<long,CostSummaryRow> { [row.Id]=Reclassify() } : null;
-            if(row.NativeProcurementId is not null || row.Supplier.Length!=0 || row.Kids || row.ComponentCost!=0m) return null;
+            if(row.NativeProcurementId is not null || row.Fact || row.FactPrice is not null ||
+                row.Supplier.Length!=0 || row.Kids || row.ComponentCost!=0m) return null;
             if (identity.RequiresCompanyCostTabLeaf)
                 return company is not null && totals.Id==company.Identity.ContractId && totals.Form==company.Identity.Form &&
                     identity.MatchesCompanyRenamePreview(company,row)
                     ? new Dictionary<long,CostSummaryRow> { [row.Id]=Reclassify() } : null;
+            if(!identity.RequiresStandaloneCostTabLeaf) return null;
             RenameLeaf? leaf = !work ? WorkRenameLeaf(workQuantity, target.Id, totals.Id, identity.Intent.ProtocolEpoch) :
                 vacant is { IsProcurementAbsent: true, NativeInvoiceFact: null, SupplierId: null,
                     SupplierName: null, Source.Length: 0, Form: "" or "kp" }

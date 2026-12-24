@@ -2102,6 +2102,8 @@ public partial class EstimateView
         {
             _materialsFilterDeferred = false;
             _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
+            if (ContinueStructure() && TakeAcceptedColdView("materials", grid) is { } loanView)
+                loanView.Restore(grid, CostViewportKey, ContinueStructure);
             return;
         }
         if (!ContinueStructure()) return;
@@ -2121,22 +2123,31 @@ public partial class EstimateView
             SupplierSelection.Capture(grid).Swap(grid, preview.Refilter(), preview.SameVisit);
             return;
         }
-        // A search/filter changes membership, not the identity of surviving
-        // rows. Restore only those exact references; never select a deleted row.
+        // Filtering the existing index keeps exact row references. Only a
+        // rebuilt native row (or the retired cold loan) needs semantic identity.
         var selected = GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid);
         var current = grid.CurrentCell;
         var currentItem = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as MaterialsRow : null;
         var viewport = GridViewportOffsets.Capture(grid);
-        var anchor = _checkedMaterialsOpening is { ViewChanged: true } opening &&
-            ReferenceEquals(opening.Source, grid.ItemsSource) ? GridViewportOffsets.CaptureReferenceAnchors(grid, currentItem) : null;
-        // The shared restore checks only the captured live references.
-        // No full-result hash set is needed, even for large projections.
+        var anchor = GridViewportOffsets.CaptureReferenceAnchors(grid, currentItem);
+        bool Retained(object item) => item is MaterialsRow row && index.ContainsReference(row);
+        var sameRows = (currentItem is null || Retained(currentItem)) && selected.All(cell => Retained(cell.Item)) &&
+            (anchor?.Current is not { } active || Retained(active.Item)) &&
+            (anchor?.Top is not { } top || Retained(top.Item));
+        var saved = TakeAcceptedColdView("materials", grid) ?? (previousSource is not null && !sameRows
+            ? GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey) : null);
         var contract = _contractId;
         var source = new ObservableCollection<MaterialsRow>(result);
         if (!ContinueStructure()) return;
         grid.ItemsSource = source;
         bool IsCurrent() => !_detached && _contractId == contract &&
+            ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(index, _materialsVisibleRows) &&
             ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
+        if (saved is not null)
+        {
+            saved.Restore(grid, CostViewportKey, IsCurrent);
+            return;
+        }
         DataGridCellInfo? currentCell = currentItem is not null ? current : null;
         if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent, currentCell)) return;
         if (anchor is not null)

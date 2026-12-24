@@ -161,6 +161,7 @@ public partial class EstimateView
                         var command = source.CompanySaleBasis is not null
                             ? SqlFinancialGraphCommand.CreateSummaryCompanySaleExchange(source,changes,Guid.NewGuid(),session)
                             : SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
+                        if (source.CompanySaleBasis is null) SqlFinancialGraphCommand.RequireExchangeGraph(command,source);
                         return (changes,(IReadOnlyDictionary<long,string>?)null,display,SqlWriteExecutor.Prepare(command.Intent,command));
                     },ct);
                     if (!Current()) throw new SqlWriteDependencyException("Снимок КП изменился. Откройте обмен заново.");

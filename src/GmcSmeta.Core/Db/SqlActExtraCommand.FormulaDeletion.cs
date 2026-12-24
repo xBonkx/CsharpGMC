@@ -121,9 +121,9 @@ internal sealed partial class SqlActExtraCommand
             """;
     }
 
-    internal static void RequireNoIncomingExtraReferences(DbDataReader reader,IReadOnlySet<long> ids,CancellationToken token)
+    internal static void RequireNoIncomingExtraReferences(DbDataReader reader,IReadOnlySet<long> ids,CancellationToken token,int maxTargetCount=MaxOriginalRows)
     {
-        if(ids.Count is <1 or >MaxOriginalRows || ids.Any(id=>id<=0) || !reader.NextResult())
+        if(ids.Count<1 || ids.Count>maxTargetCount || ids.Any(id=>id<=0) || !reader.NextResult())
             throw new SqlWriteDependencyException("Нет полного состава входящих ссылок доппозиций КС-2.");
         var count=0;
         while(reader.Read())

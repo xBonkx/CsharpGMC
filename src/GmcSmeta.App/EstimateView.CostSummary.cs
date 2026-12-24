@@ -471,7 +471,8 @@ public partial class EstimateView
                             }
                             var binding = BindOpeningRows(grid, prefix, Live, lease.Undo, Complete, () => lease.Retain,
                                 static rows => new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget,
-                                mounted: source => lease.Source = source);
+                                mounted: source => lease.Source = source,
+                                interacted: () => SupersedeAcceptedColdView("summary", grid));
                             if (Live() && ReferenceEquals(grid.ItemsSource, lease.Source))
                                 StartupTrace.Mark("embedded_summary_initial_rows_bound");
                             if (await binding && Live()) lease.Rows = await Full();
@@ -655,30 +656,11 @@ public partial class EstimateView
     private static string? SummarySelectionKey(SummaryRow row) =>
         SummarySystemSelection.RowKey(row.Kind, row.SystemId, row.SupplierGroupKey, row.MemberIds);
 
-    private sealed record SummaryViewState((string Key, DataGridColumn Column)[] Cells, string? CurrentKey,
-        DataGridColumn? Column, double Vertical, double Horizontal,
-        SummaryViewportAnchor.Row? CurrentAnchor, SummaryViewportAnchor.Row? TopAnchor);
-    private SummaryViewState? _summaryPendingView;
+    private GridViewportOffsets.KeyedView? _summaryPendingView;
     private long _summaryViewRestoreGeneration;
 
-    private static SummaryViewState CaptureSummaryView(DataGrid grid)
-    {
-        var selected = GridSelectionScope.CaptureVisibleCells<SummaryRow>(grid)
-            .Select(cell => (Key: SummarySelectionKey((SummaryRow)cell.Item), cell.Column))
-            .Where(cell => cell.Key is not null)
-            .Select(cell => (cell.Key!, cell.Column)).ToArray();
-        var current = grid.CurrentCell;
-        var currentKey = current.Item is SummaryRow row && GridSelectionScope.IsCurrentVisibleCell(grid, current)
-            ? SummarySelectionKey(row) : null;
-        var offsets = GridViewportOffsets.Capture(grid);
-        var anchors = GridViewportOffsets.CaptureReferenceAnchors(grid, currentKey is null ? null : current.Item,
-            item => item is SummaryRow candidate && SummarySelectionKey(candidate) is not null);
-        static SummaryViewportAnchor.Row? Keyed(GridViewportOffsets.ReferenceAnchor? anchor) =>
-            anchor is { } a && a.Item is SummaryRow candidate && SummarySelectionKey(candidate) is { } key
-                ? new(key, a.Y) : null;
-        return new(selected, currentKey, current.Column, offsets?.Vertical ?? 0,
-            offsets?.Horizontal ?? 0, Keyed(anchors?.Current), Keyed(anchors?.Top));
-    }
+    private static GridViewportOffsets.KeyedView CaptureSummaryView(DataGrid grid) =>
+        GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey);
 
     private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false, Func<bool, bool>? continuePublication = null, bool orderOnly = false)
     {
@@ -704,6 +686,8 @@ public partial class EstimateView
             return false;
         }
         if (!ContinueSource() || orderOnly && !ContinueStructure()) return;
+        if (!orderOnly && !HasGridEdit(grid) && TakeAcceptedColdView("summary", grid) is { } loanView)
+            _summaryPendingView = loanView;
         if (!forceRebind && !orderOnly && _summaryPendingView is null && _summaryOpening is { } opening &&
             ReferenceEquals(opening.Rows, built) && ReferenceEquals(expectedSource, opening.Source))
         {
@@ -800,27 +784,7 @@ public partial class EstimateView
                 if (!IsCurrent()) return;
                 _summaryPendingView = null;
                 if (HasGridEdit(grid)) return;
-                var byKey = SummaryRowSequence.RestoreCandidates(grid.Items.OfType<SummaryRow>(),
-                    state.Cells.Select(cell => cell.Key).ToHashSet(StringComparer.Ordinal), state.CurrentKey,
-                    state.CurrentAnchor?.Key, state.TopAnchor?.Key);
-
-                DataGridCellInfo? currentCell = state.CurrentKey is { } currentKey && state.Column is { } column &&
-                    byKey.TryGetValue(currentKey, out var restoredCurrent)
-                    ? new DataGridCellInfo(restoredCurrent, column) : null;
-
-                if (!GridSelectionScope.RestoreResolvedCells(grid,
-                    state.Cells.Where(cell => byKey.ContainsKey(cell.Key))
-                        .Select(cell => new DataGridCellInfo(byKey[cell.Key], cell.Column)),
-                    () => IsCurrent() && !HasGridEdit(grid), current: currentCell, currentFirst: true)) return;
-
-                var anchor = SummaryViewportAnchor.Choose(state.CurrentAnchor, state.TopAnchor,
-                    byKey.Keys.ToHashSet(StringComparer.Ordinal));
-
-                var resolved = anchor is { } target
-                    ? new GridViewportOffsets.ReferenceAnchor(byKey[target.Key], target.Y)
-                    : (GridViewportOffsets.ReferenceAnchor?)null;
-                new GridViewportOffsets(state.Vertical, state.Horizontal)
-                    .RestoreResolvedAnchor(grid, resolved, () => IsCurrent() && !HasGridEdit(grid));
+                state.Restore(grid, CostViewportKey, () => IsCurrent() && !HasGridEdit(grid));
             }));
     }
 
@@ -1736,6 +1700,11 @@ public partial class EstimateView
     {
         if (edit.IdentityTextOriginal is not { } original || edit.IdentityTextField is not { } field)
             throw new SqlWriteDependencyException("Недоступен исходный текст Сводной.");
+        // The narrow old no-catalog text fallback is not the native identity
+        // writer that owns a new catalog assignment and the kind dependencies.
+        if (field=="name" && EstimateStatistics.IsWorkName(original.Name.Value as string ?? "")!=
+            EstimateStatistics.IsWorkName(input.Trim()))
+            throw new SqlWriteDependencyException("Изменить вид можно только по подтверждённому снимку позиции КП.");
         var command = SqlSchema32NoteCommand.Create(edit.Nonce, original.WithProjectedIdentityText(field),
             Guid.NewGuid(), _scopedSession, input);
         return SqlWriteExecutor.Prepare(command.Intent, command);

@@ -50,7 +50,7 @@ public partial class EstimateView
     // presentation, not a component/ownership flag. SQL proves ParentId.
     private SqlEstimateIdentityOriginal? SummaryCostTabIdentity(SummaryRow row, string field)
     {
-        if (_summaryMode != "kp" || row.Kind != "pos" || row.IsTransport || row.IsFact ||
+        if (_summaryMode != "kp" || row.Kind != "pos" || row.IsTransport || row.IsFact && field!="name" ||
             row.MemberIds is not [var id] || id != row.PositionId ||
             _summaryFeedObserved?.IsCompletedContinuationOf(_scopedSummaryCursor) != true) return null;
         var native = CostTabRootIdentity(id, row.SystemId, row.Name, row.Unit, field, _scopedSummaryCursor, _summaryFeedKinds);
@@ -58,7 +58,7 @@ public partial class EstimateView
             return _scopedCursor is { } owner && _scopedSummaryCursor?.Version==owner.Version &&
                 SqlEstimateIdentityCommand.SupportsCostTabFamilyText(native,_costSummaryData,id,field)
                     ? native : null;
-        if(row.HasKids) return null;
+        if(row.HasKids || row.IsFact) return null;
         if (!row.IsWork || native is null) return native;
         return field == "name" && row is { SupplierRaw.Length: 0, SupplierMixed: false, SupplierGroupKey: null } &&
             (SummarySupplierSelectionDocument && SqlServerCostSummary.MatchesSummaryWorkRenameSource(native,

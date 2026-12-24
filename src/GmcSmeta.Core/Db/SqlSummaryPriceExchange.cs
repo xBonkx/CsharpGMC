@@ -8,14 +8,10 @@ namespace GmcSmeta.Core.Db;
 // the same originals again in its own transaction before it changes anything.
 internal static class SqlSummaryPriceExchange
 {
-    // Workbook source membership uses the already reviewed ordinary 10k
-    // root selection/financial graph budget, not the smaller one-feed batch.
-    // Wide inputs remain sparse commands; native graph/receipt/ZIP limits stay.
-    private const int FullPlanRows = 2048;
+    // One finite native root envelope, independent of the smaller feed batch.
+    // Each workbook column may change every original; the actual graph,
+    // forward/inverse intent, scope and ZIP byte budgets still gate the whole write.
     internal const int MaxRows = EstimateDragPlan.MaxPositions;
-    internal const int MaxChanges = SqlNoteWriteBaseline.MaxRefreshPositions;
-    internal const int MaxPlanChanges = FullPlanRows < SqlPurchasePriceKeyCommand.MaxOwnedPositions
-        ? FullPlanRows : SqlPurchasePriceKeyCommand.MaxOwnedPositions;
     internal sealed record Row(long Id, long System, string Section, string Name, string Unit, decimal? Price)
     {
         // Only plan workbooks carry this native Snapshot identity; never read it from Excel.
@@ -35,14 +31,17 @@ internal static class SqlSummaryPriceExchange
         internal SqlFinancialGraphOriginal? PlanBasis { get; init; }
         internal SqlFinancialGraphOriginal? CompanySaleBasis { get; init; }
         internal bool IsPlan => PlanBasis is not null;
-        internal int ChangeLimit => IsPlan && Rows.Length<=FullPlanRows ? MaxPlanChanges : MaxChanges;
+        internal int ChangeLimit => Rows.Length;
         // Mixed books already use their own exact all-row native guard. A
-        // newly extended single-plan book must also pin every original,
-        // not only the edited procurement rows; the old bound is unchanged.
+        // large single-plan book also pins every original. Preserve the old
+        // small plan-v1 scope; this is a proof switch, not an edit limit.
         internal bool ProtectWholePlan => IsPlan && (PlanBasis!.Identity.Kind is "main" or "dop" ||
-            Rows.Length>SqlFeedSnapshot.MaxLargeRows && !Owner.StartsWith("mixed-plan:",StringComparison.Ordinal));
+            Rows.Length>SqlNoteWriteBaseline.MaxRefreshPositions && !Owner.StartsWith("mixed-plan:",StringComparison.Ordinal));
     }
-    internal sealed record MixedSource(Source Sale,Source Plan);
+    internal sealed record MixedSource(Source Sale,Source Plan)
+    {
+        internal int ChangeLimit => Sale.ChangeLimit+Plan.ChangeLimit;
+    }
 
     // A mixed book is the intersection of the two exact native sources.
     // Company roots already have an independent range proof in this graph;
@@ -58,16 +57,18 @@ internal static class SqlSummaryPriceExchange
             sale.Graph!=plan.Graph || !MixedOwner(basis,sale)) return null;
         var company=basis.Identity.CompanyId is >0;
         var sell=sale.Rows.ToDictionary(r=>r.Id);
-        var pairs=plan.Rows.Select(p=>p.ProcurementId.HasValue ?
+        var candidates=plan.Rows.Where(p=>sell.TryGetValue(p.Id,out var s) && SameMixedRow(s,p)).ToArray();
+        var pairs=candidates.Select(p=>p.ProcurementId.HasValue ?
                 p with {SupplierProof=suppliers?.GetValueOrDefault(p.Id)} : p)
-            .Where(p=>sell.TryGetValue(p.Id,out var s) && SameMixedRow(s,p) && MixedPlanFactMatches(basis,p) &&
+            .Where(p=>MixedPlanFactMatches(basis,p) &&
                 (p.SupplierProof is not null || (company ? basis.IndependentCompanyQuantities!.Contains(p.Id) :
                     numbers is not null && numbers.TryGetValue((p.Id,"price"),out var price) &&
                     numbers.TryGetValue((p.Id,"purchase_price"),out var purchase) &&
-                    PlainCell(price,s,SqlPositionNumericField.SalePrice) &&
+                    PlainCell(price,sell[p.Id],SqlPositionNumericField.SalePrice) &&
                     PlainCell(purchase,p,SqlPositionNumericField.PurchasePrice) &&
                     SqlPlainPositionRead.SameIdentity(price.Identity,purchase.Identity)))).ToArray();
-        if (pairs.Length==0 || company && !SqlFinancialGraphCommand.SupportsMixedCompanyRows(basis,pairs))
+        if (pairs.Length==0 || candidates.Length>SqlFeedSnapshot.MaxLargeRows && pairs.Length!=candidates.Length ||
+            company && !SqlFinancialGraphCommand.SupportsMixedCompanyRows(basis,pairs))
             return null;
         var stamp=SqlActSignatureCommand.Digest(new {Sale=sale.Owner,Plan=plan.Owner,Ids=pairs.Select(r=>r.Id).ToArray()});
         stamp=PlanProcurementStamp(stamp,pairs);

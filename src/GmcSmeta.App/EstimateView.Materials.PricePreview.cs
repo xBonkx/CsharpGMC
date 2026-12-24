@@ -380,7 +380,10 @@ public partial class EstimateView
         }
         return outcome =>
         {
-            if (!owner.SameVisit(this) ||
+            // A navigation lease is display-only, but the original exact
+            // token must still receive its own receipt after a return. A new
+            // native snapshot/different token must never receive this outcome.
+            if (owner.Contract!=_contractId || owner.Nonce!=_scopedReadNonce || !ReferenceEquals(owner.Snapshot,_materialsData) ||
                 !_materialsSalePreviews.TryGetValue(key, out var current) || !ReferenceEquals(current, preview))
                 return;
             if (outcome == PendingCellOutcome.Rejected) _materialsSalePreviews.Remove(key);
@@ -392,7 +395,10 @@ public partial class EstimateView
             row.CompleteSalePreview(token, outcome);
             if (preview.Financial)
             {
-                if (outcome == PendingCellOutcome.Confirmed) HideMaterialsContractPreview(); // now await native publication
+                if (outcome == PendingCellOutcome.Confirmed)
+                {
+                    if(!_materialsSalePreviews.Values.Any(p=>p.Financial && p.SettledAfter==long.MaxValue)) HideMaterialsContractPreview();
+                }
                 else QueueMaterialsAggregate();
             }
         };
@@ -479,11 +485,11 @@ public partial class EstimateView
     // Scalar price and component quantity require the same unretired local paint,
     // command, native preimage and displayed snapshot before amounts may compose.
     private bool CurrentMaterialMoneyPair(MaterialsSalePreview paint, MaterialsRow row, ScopedCellInput prior,
-        out CostMaterialsPosition shown, out CostMaterialsPosition after)
+        out CostMaterialsPosition shown, out CostMaterialsPosition after, bool displayOnly=false)
     {
         shown = after = null!;
-        return row.PositionId == prior.Id && paint.SettledAfter == long.MaxValue && !paint.Uncertain &&
-            paint.Financial && !paint.SupersededFinancial && paint.Visit == _materialsFeedVisit &&
+        return row.PositionId == prior.Id && (displayOnly || paint.SettledAfter == long.MaxValue && paint.Visit == _materialsFeedVisit) &&
+            !paint.Uncertain && paint.Financial && !paint.SupersededFinancial &&
             ReferenceEquals(paint.Snapshot, _materialsData) && paint.Batch is { NativeWriter: { } writer } batch &&
             ReferenceEquals(writer, prior.Command) && ReferenceEquals(batch.Inputs, writer.Intent.Changes) &&
             batch.Before.Count == 1 && batch.After.Count == 1 && batch.Before.TryGetValue(prior.Id, out var original) &&

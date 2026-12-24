@@ -34,7 +34,7 @@ public partial class ActsEditorView
         internal readonly Func<bool> VisitCurrent = visitCurrent;
         internal readonly Stack<Action> Undo = new();
         internal ObservableCollection<KsRowVm>? Source;
-        internal bool Retain, Closing;
+        internal bool Retain, Closing, Interacted;
     }
 
     private ActGridOpening? _openingGrid;
@@ -56,13 +56,15 @@ public partial class ActsEditorView
         finally { _openingGrid = null; }
     }
 
-    internal void CompleteOpeningActRows(long generation, SqlServerActs.ActSheetData? sheet, SqlWriteFeedCursor? cursor,
+    internal bool CompleteOpeningActRows(long generation, SqlServerActs.ActSheetData? sheet, SqlWriteFeedCursor? cursor,
         ObservableCollection<KsRowVm>? source)
     {
-        if (_openingGrid is not { } opening || opening.Generation != generation) return;
+        if (_openingGrid is not { } opening || opening.Generation != generation) return false;
         opening.Retain = ReferenceEquals(opening.Sheet, sheet) && ReferenceEquals(opening.Cursor, cursor) &&
             source is not null && ReferenceEquals(opening.Source, source) && ReferenceEquals(source, ActGrid.ItemsSource);
+        var keepLiveView = opening.Retain && opening.Interacted;
         ClearOpeningActRows();
+        return keepLiveView;
     }
 
     internal async Task<ObservableCollection<KsRowVm>?> OfferActGridAsync(long generation,
@@ -120,7 +122,7 @@ public partial class ActsEditorView
             }
             if (await OpeningGridRows.Bind(ActGrid, prefix, () => Active() && current(), opening.Undo,
                 Complete, () => opening.Retain, stillOwned: () => Active() && visitCurrent(),
-                mounted: source => opening.Source = source))
+                mounted: source => opening.Source = source, interacted: () => opening.Interacted = true))
                 return opening.Source;
         }
         catch

@@ -98,7 +98,8 @@ public partial class EstimateView
                 return await Full();
             }
             var paint = BindOpeningRows(grid, prefix, Live, visit.Undo, Complete, () => visit.Retain,
-                measuredPrefix: measured, mounted: source => visit.Source = source);
+                measuredPrefix: measured, mounted: source => visit.Source = source,
+                interacted: () => SupersedeAcceptedColdView("materials", grid));
             if (Live() && ReferenceEquals(grid.ItemsSource, visit.Source)) StartupTrace.Mark("embedded_materials_opening_viewport_bound");
             visit.Complete = await paint;
         }

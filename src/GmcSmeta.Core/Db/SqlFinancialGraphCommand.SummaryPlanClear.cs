@@ -227,7 +227,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var wholePlan=source.ProtectWholePlan;
         var command=CreateCellsCore(basis,"purchase_price",changes,operation,session,nullActPriceIsZero:true,summaryPlan:targets,
             preserveLiteralFormulaMap:wholePlan);
-        if (wholePlan) RequireExchangeGraph(command,source);
+        RequireExchangeGraph(command,source);
         return command;
     }
 

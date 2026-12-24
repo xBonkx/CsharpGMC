@@ -1105,9 +1105,18 @@ internal sealed partial class SqlExcelAppendCommand
 
     private void ProveEdges(SqlConnection conn,SqlTransaction tx,SectionProof p,bool absent,bool remove,CancellationToken ct)
     {
-        if(MixedAppend)
+        var mixed=MixedAppend ? DescribeMixed(RootTargets,p,RowCounts,Layout.ParentOrdinals,ExternalParents) : null;
+        if(remove || absent && tx.IsolationLevel is (IsolationLevel.ReadCommitted or IsolationLevel.Serializable))
         {
-            var shape=DescribeMixed(RootTargets,p,RowCounts,Layout.ParentOrdinals,ExternalParents);
+            // Only physically removed sections belong in the section namespace;
+            // append-to-existing targets must not be mistaken for retired sections.
+            long[] removedSections=mixed is null ? (AddsExistingRoot ? [] : p.Ids[..sectionCount]) :
+                mixed.NewIds[..mixed.NewCounts.Length];
+            SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,p.Ids[sectionCount..],
+                removedSections,allowOwnedAreaOrigins:!absent,requireSchema:false,ct);
+        }
+        if(mixed is { } shape)
+        {
             if(shape.ExistingExternalParents is { } spans)
                 SqlKpCopyUndoSql.ProveAppendedChildren(conn,tx,original.Identity.ContractId,shape.ExistingTargets,shape.ExistingRows,shape.ExistingCounts,shape.ExistingParents,spans,absent,remove,ct);
             else SqlKpCopyUndoSql.ProveAppendedRoots(conn,tx,original.Identity.ContractId,shape.ExistingTargets,shape.ExistingRows,shape.ExistingCounts,absent,remove,ct,shape.ExistingParents);
@@ -1123,6 +1132,7 @@ internal sealed partial class SqlExcelAppendCommand
             else SqlKpCopyUndoSql.ProveAppendedRoots(conn,tx,original.Identity.ContractId,targets,p.Ids[sectionCount..],RowCounts,absent,remove,ct,Layout.ParentOrdinals);
         }
         else SqlKpCopyUndoSql.ProveAppendedSections(conn,tx,original.Identity.ContractId,p.Ids,p.Order,RowCounts,absent,remove,ct,Layout.ParentOrdinals);
+
     }
 
     private void VerifySectionContents(SqlConnection conn,SqlTransaction tx,Guid marker,SectionProof p,bool absent,CancellationToken ct)

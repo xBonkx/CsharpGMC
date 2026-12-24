@@ -12,7 +12,7 @@ internal sealed partial class SqlFinancialGraphCommand
             source.Owner.StartsWith("mixed-sale:",StringComparison.Ordinal) ||
             basis.Identity.ContractId!=source.Contract || basis.Identity.ObjectId!=source.Object ||
             basis.Identity.Form!=source.Form || source.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows ||
-            changes.Count is <1 or >SqlSummaryPriceExchange.MaxChanges ||
+            changes.Count<1 || changes.Count>source.ChangeLimit ||
             !SqlSummaryPriceExchange.MatchesCompanySaleSource(source,basis))
             throw InvalidSaleExchange();
 
@@ -26,10 +26,23 @@ internal sealed partial class SqlFinancialGraphCommand
         return command;
     }
 
-    private static void RequireExchangeGraph(SqlFinancialGraphCommand command,SqlSummaryPriceExchange.Source source)
+    internal static void RequireExchangeGraph(SqlFinancialGraphCommand command,SqlSummaryPriceExchange.Source source)
     {
         if (!command.Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Contract,source.Contract,"financial_graph") &&
             e.Expected.MatchesNative(source.Graph))) throw InvalidSaleExchange();
+        // The inverse also retains every changed target as an expectation.
+        // Its exact bytes differ by the before/after scalar-size delta.
+        RequireWorkbookUndoBudget(command.Intent);
+        _=SqlLinkedFinancialGraph.Digest(command.ExpectedGraph); // same bounded native graph encoding used by Undo
+    }
+
+    internal static void RequireWorkbookUndoBudget(SqlWriteIntent intent)
+    {
+        long inverseBytes=intent.EncodedPayloadBytes;
+        foreach(var change in intent.Changes)
+            inverseBytes+=SqlWriteBinaryCodec.ScalarSize(change.Desired)-SqlWriteBinaryCodec.ScalarSize(change.Expected);
+        if(inverseBytes>SqlWriteBinaryCodec.MaxPayloadBytes)
+            throw new SqlWriteDependencyException("Книга превышает размер одной защищённой отмены. Ничего не изменено.");
     }
 
     private static long[] RequireSaleExchangeRows(SqlSummaryPriceExchange.Source source,SqlFinancialGraphOriginal basis,

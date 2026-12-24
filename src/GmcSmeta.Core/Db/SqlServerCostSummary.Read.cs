@@ -330,6 +330,35 @@ public static partial class SqlServerCostSummary
             string.Equals(SupplierName, name, StringComparison.Ordinal);
     }
 
+    // Existing positive procurement witnesses are shared by the workbook
+    // and supplier editors. Their native text budget is independent of the
+    // smaller optional absence/group evidence and its unchanged writer limits.
+    internal static bool CaptureExistingSupplierWitness(IDataRecord reader,CostSummaryRow row,
+        Dictionary<long,SummarySupplierWitness> witnesses,SqlFeedProjectionBudget budget)
+    {
+        if (row.Work || reader.IsDBNull(16) || reader.IsDBNull(18) || reader.GetInt32(22)!=1) return true;
+        var procurement=SqlInteger.ReadInt64(reader,16);
+        long? supplier=reader.IsDBNull(17)?null:SqlInteger.ReadInt64(reader,17);
+        if (procurement<=0 || supplier is <=0 || (supplier is null)!=reader.IsDBNull(12)) return true;
+        try
+        {
+            if(witnesses.Count>=EstimateDragPlan.MaxPositions)
+                throw new SqlWriteDependencyException("Supplier workbook root budget exceeded.");
+            // Charge the exact native strings before a retained witness is constructed.
+            budget.Charge(reader,2);budget.Charge(reader,3);budget.Charge(reader,12);
+            budget.Charge(reader,18);budget.Charge(reader,20);
+        }
+        catch(SqlWriteDependencyException)
+        {
+            witnesses.Clear();return false; // never publish just the retained prefix
+        }
+        string? Exact(int i)=>reader.IsDBNull(i)?null:reader.GetString(i);
+        witnesses.Add(row.Id,new(procurement,supplier,reader.GetString(18),Exact(12),row.SystemId,
+            SqlInteger.ReadInt64(reader,19),Exact(2),Exact(3),Exact(20),reader.IsDBNull(21)?null:SqlInteger.ReadInt64(reader,21))
+            {NativeInvoiceFact=reader.IsDBNull(11)?null:reader.GetDouble(11)});
+        return true;
+    }
+
     private static CostSummaryRow MapSummaryPosition(SqlDataReader r, PlainProbeExclusions? plainProbe = null, bool saleOperands = false)
     {
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
@@ -469,6 +498,7 @@ public static partial class SqlServerCostSummary
         using var command = new SqlCommand(openingSummary ? OpeningSummaryBatch(supplierWitnesses is not null,
             financialProcurements is not null || includeProcurementIdentity, totalsMetadata is not null, saleOperands) : batch, conn);
         var supplierBudgetExceeded = false;
+        var supplierBudget = supplierWitnesses is null ? null : new SqlFeedProjectionBudget();
         // A large set of missing rows must not revoke previously admitted
         // existing-row edits. Budget the opt-in additional evidence separately.
         var supplierAbsences = supplierWitnesses is not null && includeSupplierAbsences
@@ -517,26 +547,8 @@ public static partial class SqlServerCostSummary
                     if (id <= 0 || !financialProcurements.TryAdd(id, row.Id))
                         throw new SqlWriteDependencyException("Ambiguous financial procurement identity.");
                 }
-                if (supplierWitnesses is not null && !supplierBudgetExceeded && !row.Work &&
-                    !r.IsDBNull(16) && !r.IsDBNull(18) && r.GetInt32(22) == 1)
-                {
-                    var procurement = SqlInteger.ReadInt64(r, 16);
-                    long? supplier = r.IsDBNull(17) ? null : SqlInteger.ReadInt64(r, 17);
-                    string? Exact(int i) => r.IsDBNull(i) ? null : r.GetString(i);
-                    var supplierName = Exact(12);
-                    if (procurement > 0 && supplier is not <= 0 && (supplier is null) == (supplierName is null))
-                    {
-                        if (supplierWitnesses.Count == SqlFeedSnapshot.MaxLargeRows)
-                        {
-                            supplierWitnesses.Clear();
-                            supplierBudgetExceeded = true;
-                        }
-                        else supplierWitnesses.Add(row.Id, new(procurement, supplier, r.GetString(18), supplierName,
-                            row.SystemId, SqlInteger.ReadInt64(r, 19), Exact(2), Exact(3), Exact(20),
-                            r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21))
-                            { NativeInvoiceFact = r.IsDBNull(11) ? null : r.GetDouble(11) });
-                    }
-                }
+                if (supplierWitnesses is not null && !supplierBudgetExceeded)
+                    supplierBudgetExceeded=!CaptureExistingSupplierWitness(r,row,supplierWitnesses,supplierBudget!);
                 if (supplierAbsences is not null && !row.Work && r.GetInt32(22) == 1 &&
                     r.IsDBNull(16) && r.IsDBNull(17) && r.IsDBNull(18) && r.IsDBNull(12) &&
                     !r.IsDBNull(2) && !r.IsDBNull(3) && !r.IsDBNull(20) && r.GetString(20) is "" or "kp")

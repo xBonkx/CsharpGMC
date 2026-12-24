@@ -122,8 +122,49 @@ internal static class SummaryOpeningStabilityChecks
             CheckReplacedLease(rows, staged: false, changedSource: true, duringAdd: true, lightweightVisit: false);
             CheckCompetingMount(rows);
             CheckColdAcceptedTargets(rows);
+            CheckKeyedViewport(host);
         }
         finally { SynchronizationContext.SetSynchronizationContext(old); }
+    }
+
+    private static void CheckKeyedViewport(GmcSmeta.App.Checks.ViewportColumnFitChecks.Host host)
+    {
+        var grid = new ProbeGrid { SelectionUnit = DataGridSelectionUnit.Cell, RowHeight = 28, EnableRowVirtualization = true };
+        VirtualizingPanel.SetScrollUnit(grid, ScrollUnit.Pixel);
+        var originals = Enumerable.Range(1, 120).Select(i => new Row { Name = i.ToString() }).ToArray();
+        grid.ItemsSource = originals;
+        host.Layout(grid);
+        var scroll = GridViewportOffsets.FindScrollViewer(grid)!;
+        scroll.ScrollToVerticalOffset(1800); host.Layout(grid);
+        var selected = GridViewportOffsets.VisibleItems(grid).Cast<Row>().Skip(1).First();
+        var column = grid.Columns[0];
+        grid.CurrentCell = new DataGridCellInfo(selected, column);
+        if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
+        host.Layout(grid);
+        string? Key(object item) => item is Row row ? row.Name : null;
+        var view = GridViewportOffsets.KeyedView.Capture(grid, Key);
+        var next = originals.Select(r => new Row { Name = r.Name }).ToArray();
+        grid.ItemsSource = next;
+        host.Layout(grid);
+        var unrelated = new DataGridCellInfo(next[0], column);
+        if (!grid.SelectedCells.Contains(unrelated)) grid.SelectedCells.Add(unrelated);
+        if (!view.Restore(grid, Key, () => ReferenceEquals(grid.ItemsSource, next)))
+            throw new Exception("A same-owner refresh lost its view state.");
+        host.Layout(grid);
+        grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        host.Layout(grid);
+        if (grid.CurrentCell.Item is not Row current || ReferenceEquals(current, selected) || current.Name != selected.Name ||
+            grid.SelectedCells.Count != 1 || !grid.SelectedCells.Contains(grid.CurrentCell) ||
+            !GridViewportOffsets.VisibleItems(grid).Contains(current))
+            throw new Exception("Resolved viewport failed to preserve the same logical row / cell / scroll after refresh.");
+        // An ambiguous old identity is not promoted into a unique new target.
+        grid.ItemsSource = new[] { new Row { Name = "same" }, new Row { Name = "same" } };
+        host.Layout(grid);
+        grid.CurrentCell = new DataGridCellInfo(grid.Items[0], column);
+        if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
+        var ambiguous = GridViewportOffsets.KeyedView.Capture(grid, Key);
+        if (ambiguous.CurrentKey is not null || ambiguous.Cells.Length != 0)
+            throw new Exception("An ambiguous old row acquired a reusable viewport key.");
     }
 
     private sealed class ProbeGrid : DataGrid

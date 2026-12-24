@@ -153,6 +153,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             requireProtected:original.RequiresProtectedIdentity,emitted:null,lockForRemoval:true,default);
         if(created.SectionId!=sectionId || !created.PositionIds.SequenceEqual(positionIds))
             throw new SqlWriteDependencyException("Собственный первый раздел или позиции уже изменены.");
+        SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,positionIds,[sectionId],
+            allowOwnedAreaOrigins:false,requireSchema:true,token:default);
         var marker=SqlActLifecycleCommand.CreationMarker(intent.OperationId);
         var now=DateTime.Now;
         var user=Environment.UserName;
@@ -205,6 +207,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(removed.SectionId!=sectionId || !removed.PositionIds.SequenceEqual(positionIds) ||
             created.CatalogIds is not null && (removed.CatalogIds is null || !removed.CatalogIds.SequenceEqual(created.CatalogIds)))
             throw new InvalidDataException("Удалённый первый раздел не совпал с собственной квитанцией.");
+        SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,original.Identity.ContractId,positionIds,[sectionId],
+            allowOwnedAreaOrigins:false,requireSchema:true,token:default);
         return receipt;
     }
 

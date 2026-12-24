@@ -11,9 +11,9 @@ public partial class EstimateView
     internal Task<bool> BindOpeningRows<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,
         Func<Task<IReadOnlyList<T>>>? completed = null, Func<bool>? retained = null,
         Func<IEnumerable<T>, ObservableCollection<T>>? collection = null, Func<bool>? stillOwned = null,
-        int? measuredPrefix = null, Action<ObservableCollection<T>>? mounted = null) where T : class
+        int? measuredPrefix = null, Action<ObservableCollection<T>>? mounted = null, Action? interacted = null) where T : class
         => OpeningGridRows.Bind(grid, rows, current, undo, completed, retained, collection, stillOwned,
-            () => grid.ActualHeight > 0 ? grid.ActualHeight : DocumentBodyRow.ActualHeight, measuredPrefix, mounted);
+            () => grid.ActualHeight > 0 ? grid.ActualHeight : DocumentBodyRow.ActualHeight, measuredPrefix, mounted, interacted);
 
     private void ConfigureOpeningColumns(EstimateDocument document, EditableEstimateRow[] rows, KpOpening opening)
     {

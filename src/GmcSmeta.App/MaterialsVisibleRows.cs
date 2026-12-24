@@ -144,6 +144,7 @@ internal sealed class MaterialsVisibleRows
         cached.System == system && GridSearchQuery.EquivalentQueries(cached.Query, query) ? cached : null;
 
     internal IReadOnlyList<Row> PreparedVisibleRows => _lastUiFilter!.Rows;
+    internal bool ContainsReference(Row row) => _indexes.ContainsKey(row);
 
     private MaterialsVisibleRows(Entry[] entries, int[] parentIndices,
         IReadOnlyList<Row> sourceRows, Dictionary<Row, int> indexes,

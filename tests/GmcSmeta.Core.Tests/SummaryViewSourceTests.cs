@@ -162,8 +162,8 @@ public sealed class SummaryViewSourceTests
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var logic = File.ReadAllText(Path.Combine(app, "EstimateView.CostSummary.cs"));
-        Assert.Contains("GridViewportOffsets.CaptureReferenceAnchors(grid", logic);
-        Assert.Contains("RestoreResolvedAnchor(grid, resolved, () => IsCurrent() && !HasGridEdit(grid))", logic);
+        Assert.Contains("GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey)", logic);
+        Assert.Contains("state.Restore(grid, CostViewportKey, () => IsCurrent() && !HasGridEdit(grid))", logic);
         Assert.Contains("ReferenceEquals(grid.ItemsSource, source)", logic);
         var viewport = File.ReadAllText(Path.Combine(app, "GridViewportOffsets.cs"));
         Assert.Contains("VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel", viewport);
@@ -209,7 +209,7 @@ public sealed class SummaryViewSourceTests
     }
 
     [Theory]
-    [InlineData("EstimateView.CostSummary.cs", "private static SummaryViewState CaptureSummaryView(", "return new(selected,")]
+    [InlineData("GridViewportOffsets.cs", "internal static KeyedView Capture(", "return new(selected.Where")]
     [InlineData("CostSummaryPane.ViewState.cs", "private void ReplaceCostRows(", "grid.ItemsSource = source;")]
     public void SummaryRefreshDoesNotPromoteStaleCurrentCellToAStableKey(
         string file, string method, string publish)
@@ -243,10 +243,13 @@ public sealed class SummaryViewSourceTests
         var clear = replace.IndexOf("if (!ClearBeforeStructure() || !patch.ApplyStructure", StringComparison.Ordinal);
         var patch = replace.IndexOf("patch.ApplyStructure(source, ContinueStructure)", StringComparison.Ordinal);
         var dispatch = replace.IndexOf("grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded", StringComparison.Ordinal);
-        var restore = replace.IndexOf("RestoreCandidates(grid.Items.OfType<SummaryRow>()", StringComparison.Ordinal);
-        var current = replace.IndexOf("new DataGridCellInfo(restoredCurrent, column)", StringComparison.Ordinal);
-        var fenced = replace.IndexOf("current: currentCell, currentFirst: true", StringComparison.Ordinal);
-        Assert.True(clear >= 0 && patch > clear && dispatch > patch && restore > dispatch && current > restore && fenced > current);
+        var restore = replace.IndexOf("state.Restore(grid, CostViewportKey,", StringComparison.Ordinal);
+        Assert.True(clear >= 0 && patch > clear && dispatch > patch && restore > dispatch);
+        var common = SummarySource("GridViewportOffsets.cs");
+        var candidates = common.IndexOf("GridRestoreIdentity.FindUnique(grid.Items.Cast<object>()", StringComparison.Ordinal);
+        var current = common.IndexOf("new(restoredCurrent, column)", StringComparison.Ordinal);
+        var fenced = common.IndexOf("TryReplaceResolvedCellsAndCurrent(grid,", StringComparison.Ordinal);
+        Assert.True(candidates >= 0 && current > candidates && fenced > current);
         Assert.Contains("grid.UnselectAllCells();", replace);
         Assert.Contains("grid.CurrentCell = default;", replace);
         var guard = replace.IndexOf("if (!ContinueStructure()) return;", replace.IndexOf("if (!orderOnly && !patch.ApplyPresentation", StringComparison.Ordinal), StringComparison.Ordinal);
@@ -254,7 +257,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("if (HasGridEdit(grid)) return;", replace);
         Assert.Contains("() => IsCurrent() && !HasGridEdit(grid)", replace);
         // Horizontal scrolling can raise UI callbacks before vertical restoration.
-        Assert.Contains("RestoreResolvedAnchor(grid, resolved, () => IsCurrent() && !HasGridEdit(grid))", replace);
+        Assert.Contains("RestoreResolvedAnchor(grid, resolved, Owns)", common);
         var offsets = SummarySource("GridViewportOffsets.cs");
         var horizontal = offsets.IndexOf("scroll.ScrollToHorizontalOffset(Horizontal);", StringComparison.Ordinal);
         var recheck = offsets.IndexOf("if (!Owns() || !ReferenceEquals(scroll, FindScrollViewer(grid))) return;", horizontal, StringComparison.Ordinal);

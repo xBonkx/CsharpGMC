@@ -86,8 +86,12 @@ internal static class EstimateGridRowUpdates
 
         var selection = GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().Select(Map).ToArray();
         var current = grid.CurrentCell;
-        var currentRow = GridSelectionScope.IsCurrentVisibleCell(grid, current) &&
-            current.Item is EditableEstimateRow item ? Map(item) : null;
+        var currentOriginal = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as EditableEstimateRow : null;
+        var currentRow = currentOriginal is not null ? Map(currentOriginal) : null;
+        var viewport = GridViewportOffsets.Capture(grid);
+        var anchors = GridViewportOffsets.CaptureReferenceAnchors(grid, currentOriginal);
+        GridViewportOffsets.ReferenceAnchor? Remap(GridViewportOffsets.ReferenceAnchor? anchor) =>
+            anchor is { } a && a.Item is EditableEstimateRow row ? new(Map(row), a.Y) : null;
         // Distinguish an ineligible delta from an interrupted publication.
         // Another editor/source can appear in any CollectionChanged callback.
         attempted = true;
@@ -101,7 +105,9 @@ internal static class EstimateGridRowUpdates
 
         // WPF may drop selected/current items when their model is replaced.
         // Restore only the lost selection and retain the original column.
-        return GridSelectionScope.RestoreResolvedRows(grid, selection, null, currentRow, current.Column, canRestore) && canRestore();
+        if (!GridSelectionScope.RestoreResolvedRows(grid, selection, null, currentRow, current.Column, canRestore)) return false;
+        if (anchors is not null) viewport?.RestoreReferenceAnchorDeferred(grid, new(Remap(anchors.Current), Remap(anchors.Top)), canRestore);
+        return canRestore();
     }
 
     // A small optimistic deletion is a collection delta, not an ItemsSource reset.
@@ -136,8 +142,11 @@ internal static class EstimateGridRowUpdates
         var primaryIndex = primary is null ? -1 : existing.IndexOf(primary);
         var current = grid.CurrentCell;
         var selection = GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().ToArray();
-        var targets = EstimateSelectionRestore.Find(next, selection, primary,
-            GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as EditableEstimateRow : null);
+        var currentRow = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as EditableEstimateRow : null;
+        var viewport = GridViewportOffsets.Capture(grid);
+        var anchors = GridViewportOffsets.CaptureReferenceAnchors(grid, currentRow);
+        var targets = EstimateSelectionRestore.Find(next, selection, primary, currentRow,
+            anchors?.Current?.Item as EditableEstimateRow, anchors?.Top?.Item as EditableEstimateRow);
         var neighbor = primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
             ? NeighborAfterRemoval(existing, next, primaryIndex) : null;
         attempted = true;
@@ -153,7 +162,9 @@ internal static class EstimateGridRowUpdates
             if (!canRestore()) return false;
             existing.RemoveAt(remove[i]);
         }
-        return RestoreDeleteSelection(grid, targets, neighbor, current.Column, canRestore) && canRestore();
+        if (!RestoreDeleteSelection(grid, targets, neighbor, current.Column, canRestore)) return false;
+        if (anchors is not null) viewport?.RestoreReferenceAnchorDeferred(grid, RemapAnchors(anchors, targets), canRestore);
+        return canRestore();
     }
 
     /// <summary>Restore stable identities on full rebind, not temporary
@@ -182,13 +193,15 @@ internal static class EstimateGridRowUpdates
         var previousCell = grid.CurrentCell;
         var current = GridSelectionScope.IsCurrentVisibleCell(grid, previousCell)
             ? previousCell.Item as EditableEstimateRow : null;
-        var anchors = preserveReferenceAnchor && viewport is not null
+        var anchors = (preserveViewport || preserveReferenceAnchor) && viewport is not null
             ? GridViewportOffsets.CaptureReferenceAnchors(grid, current) : null;
         var selection = grid.SelectedItems.Count <= (preserveAllSelection ? 10_000 : MaxReplacements)
             ? GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().ToArray()
             : primary is null ? Array.Empty<EditableEstimateRow>() : new[] { primary };
 
-        var targets = EstimateSelectionRestore.Find(next, selection, primary, current);
+        var targets = EstimateSelectionRestore.Find(next, selection, primary, current,
+            anchors?.Current?.Item as EditableEstimateRow, anchors?.Top?.Item as EditableEstimateRow);
+        if (anchors is not null) anchors = RemapAnchors(anchors, targets);
         var oldRows = selectNeighbor ? grid.ItemsSource as IReadOnlyList<EditableEstimateRow> : null;
         var primaryIndex = selectNeighbor && primary is not null ? grid.Items.IndexOf(primary) : -1;
         var neighbor = oldRows is not null && primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
@@ -210,6 +223,14 @@ internal static class EstimateGridRowUpdates
         // Another publication may supersede this one in a synchronous WPF
         // callback. Its selection and source must not be overwritten.
         return canRestore();
+    }
+
+    private static GridViewportOffsets.ReferenceAnchors RemapAnchors(GridViewportOffsets.ReferenceAnchors anchors,
+        EstimateSelectionRestore.Result targets)
+    {
+        static GridViewportOffsets.ReferenceAnchor? Map(GridViewportOffsets.ReferenceAnchor? anchor, EditableEstimateRow? row) =>
+            anchor is { } a && row is not null ? new(row, a.Y) : null;
+        return new(Map(anchors.Current, targets.CurrentAnchor), Map(anchors.Top, targets.TopAnchor));
     }
 
     // Prefer the next surviving row in the old visual order, then the

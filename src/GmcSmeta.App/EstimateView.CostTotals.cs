@@ -639,25 +639,37 @@ public partial class EstimateView
         _totalsShownData = null;
         var (costSum, sellSum) = d.ArticleSubtotals();
         var rows = BuildTotalsRows(d, costSum, sellSum);
+        var grid = view.TotalsGrid;
+        var saved = TakeAcceptedColdView("totals", grid);
+        object? publishedSource;
         if (preserveRows && view.TotalsGrid.ItemsSource is ObservableCollection<TotalsRow> source &&
             source.Select(row => row.Key).SequenceEqual(rows.Select(row => row.Key)))
         {
+            publishedSource = source;
             for (var i = 0; i < rows.Count; i++)
             {
-                if (publicationCurrent?.Invoke() == false) return;
+                if (publicationCurrent?.Invoke() == false || !ReferenceEquals(grid.ItemsSource, source)) return;
                 source[i].ApplyPresentation(rows[i]);
             }
         }
         else
         {
             if (publicationCurrent?.Invoke() == false) return;
-            view.TotalsGrid.ItemsSource = new ObservableCollection<TotalsRow>(rows);
+            if (grid.ItemsSource is not null) saved ??= GridViewportOffsets.KeyedView.Capture(grid, CostViewportKey);
+            var replacement = new ObservableCollection<TotalsRow>(rows);
+            publishedSource = replacement;
+            grid.ItemsSource = replacement;
         }
 
         // ItemsSource, row notifications and each tile setter can synchronously re-enter navigation.
         // Never resume an obsolete scoped projection on the reused panel.
-        if (RenderTotalsTiles(d, view, costSum, sellSum, publicationCurrent))
+        bool Current() => publicationCurrent?.Invoke() != false && ReferenceEquals(TotalsView, view) &&
+            ReferenceEquals(grid.ItemsSource, publishedSource);
+        if (RenderTotalsTiles(d, view, costSum, sellSum, Current))
+        {
             _totalsShownData = d;
+            saved?.Restore(grid, CostViewportKey, Current);
+        }
     }
 
     private static bool RenderTotalsTiles(CostTotalsData d, EstimateTotalsPanel view,

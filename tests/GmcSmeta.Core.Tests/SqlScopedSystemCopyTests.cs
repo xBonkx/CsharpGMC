@@ -66,6 +66,67 @@ public sealed class SqlScopedSystemCopyTests
     }
 
     [Fact]
+    public void StructuralDeletionChecksStableSemanticLinksAcrossOwnersWithoutExpandingReadback()
+    {
+        const string keys="SELECT id FROM @systems";
+        var global=SqlKpCopyUndoSql.AreaOriginProbe(keys);
+        Assert.Contains("dbo.positions d LEFT JOIN dbo.systems sy",global);
+        Assert.Contains("ISJSON(d.extra_json)",global);
+        Assert.Contains("j.[key]=N'm2_sys'",global);
+        Assert.Contains("m.id=TRY_CONVERT(bigint,j.value)",global);
+        Assert.DoesNotContain("sy.contract_id=",global);
+        Assert.DoesNotContain("HOLDLOCK",global);
+        var scoped=SqlKpCopyUndoSql.AreaOriginProbe(keys,"@doc","SELECT 1 FROM @expectedPositions own WHERE own.id=d.id");
+        Assert.Contains("sy.contract_id=@doc",scoped);
+        Assert.Contains("AND NOT EXISTS(SELECT 1 FROM @expectedPositions own WHERE own.id=d.id)",scoped);
+        var formulas=SqlActExtraCommand.IncomingExtraReferencesQuery("SELECT id FROM @positions");
+        Assert.Contains("extra_reference_ids(id) AS (SELECT id FROM @positions)",formulas);
+        Assert.DoesNotContain("contract_id",formulas);
+        Assert.True(ActQuantityFormulas.ReferencesAnyStoredId("=@00 42+1",new HashSet<long>{42}));
+        Assert.False(ActQuantityFormulas.ReferencesAnyStoredId("@420+@142",new HashSet<long>{42}));
+        var direct=SqlKpCopyUndoSql.SchemaSql(systemOnly:true,requireSeekIndexes:false);
+        Assert.DoesNotContain("wanted(tbl,col)",direct);
+        Assert.Contains("sys.foreign_keys",direct);
+        Assert.Contains("sys.security_policies",direct);
+        Assert.Contains("t.name NOT IN(",direct);
+    }
+
+    [Theory]
+    [InlineData("SqlRootPositionInsertCommand.cs","private SqlWriteReceipt RemoveExactOwnRoot","DELETE p FROM dbo.positions","ReadRemovedId(conn,tx,intent.OperationId)")]
+    [InlineData("SqlRootPositionInsertCommand.Clipboard.Batch.cs","private SqlWriteReceipt ApplyClipboardBatch","ChangeBatchRows(conn,tx,intent,ids,remove:true)","ReadBatchRemoved(conn,tx,identity,default)")]
+    [InlineData("SqlRootPositionInsertCommand.CatalogFirstSection.cs","private SqlWriteReceipt RemoveExactOwnFirstSection","ChangeBatchRows(conn,tx,intent","ReadRemovedFirstSection(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(intent)")]
+    [InlineData("SqlPositionToSectionCommand.cs","internal SqlWriteReceipt ApplyAndRecord","RestoreBatch(conn,tx,own)","RequireTerminal(conn,tx,receipt.GeneratedIdentity")]
+    [InlineData("SqlAreaBySystemCommand.cs","internal SqlWriteReceipt ApplyAndRecord","ExpandOwnAreaBySystemInTransaction","RequireCurrent(conn, tx, expected)")]
+    public void RetiredStructuralRowsHaveSemanticProofBeforeMutationAndAfterJournal(string file,string method,string delete,string check)
+    {
+        var source=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db",file));
+        var start=source.IndexOf(method,StringComparison.Ordinal);
+        Assert.True(start>=0);
+        const string guard="RequireSemanticDeletionEdges(";
+        var first=source.IndexOf(guard,start,StringComparison.Ordinal);
+        var mutation=source.IndexOf(delete,start,StringComparison.Ordinal);
+        var receipt=source.IndexOf("SqlWriteReceiptStore.Record",mutation,StringComparison.Ordinal);
+        var terminal=source.IndexOf(check,receipt,StringComparison.Ordinal);
+        var second=source.IndexOf(guard,first+guard.Length,StringComparison.Ordinal);
+        Assert.True(start<first && first<mutation && mutation<receipt && receipt<terminal && terminal<second);
+    }
+
+    [Fact]
+    public void MixedSpecificationDeletionDoesNotTreatExistingSectionsAsRetiredOrCheckAfterDestruction()
+    {
+        var source=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"..","GmcSmeta.Core","Db",
+            "SqlExcelAppendCommand.Specification.cs"));
+        var start=source.IndexOf("private void ProveEdges",StringComparison.Ordinal);
+        var end=source.IndexOf("private void VerifySectionContents",start,StringComparison.Ordinal);
+        var proof=source[start..end];
+        Assert.Contains("AddsExistingRoot ? [] : p.Ids[..sectionCount]",proof);
+        Assert.Contains("mixed.NewIds[..mixed.NewCounts.Length]",proof);
+        Assert.Contains("p.Ids[sectionCount..]",proof);
+        Assert.True(proof.IndexOf("RequireSemanticDeletionEdges(",StringComparison.Ordinal)<
+            proof.IndexOf("ProveAppendedChildren(",StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void OwnCopyRequiresDenseRootAndPreservesTheOrderOfEveryOtherSection()
     {
         Entry[] original = [new(1, null, 0), new(6, null, 1), new(7, 6, 2)];

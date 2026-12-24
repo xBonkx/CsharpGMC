@@ -258,7 +258,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("PreviewMaterialsContract(basis.Image,suffixMaterials,suffix",aggregate);
         var warm=Read("EstimateView.AcceptedMoney.cs");
         Assert.Contains("nativeImage=updated",warm);
-        Assert.Contains("batch,firstImage,Basis",warm);
+        Assert.Contains("batch,firstImage,image,Basis",warm);
+        Assert.Contains("{Prepared=(1,image,Basis)}",warm);
+        Assert.Contains("WarmInputPrefix material=>material.InitialImage",warm);
     }
 
     [Fact]
@@ -325,12 +327,12 @@ public sealed class ScopedEstimateTabDraftSourceTests
     {
         var money=Read("EstimateView.AcceptedMoney.cs");
         var capture=money.Split("private void CaptureWarmPairReturn(")[1].Split("private async Task OfferRetainedMixedRootAsync(")[0];
-        foreach(var part in new[]{"burst.Accepted is not [var first,var second]", "ReferenceEquals(first.NumericSuccessor,second)",
+        foreach(var part in new[]{"series.Length==2 && first.Id==second.Id", "ReferenceEquals(first.NumericSuccessor,second)",
             "!successor.FollowsLiteralEstimateField(predecessor,other)", "WarmPaintPrefix(tab,tab.Mode,_scopedCellReadbacks.Count)",
             "HasMixedRootDraft(first)", "row.OwnsRootNumberPreview(first.Field,firstValue)",
-            "SameWarmRootNumbers(kp,cost,first.Id,burst.Cursor.ProtocolEpoch)",
+            "CaptureWarmLiteralRoots(burst,series,index,kp,cost)",
             "ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true)", "tab.Image is null ||",
-            "next.Qty==qty && next.Price==price",
+            "expected.Values.All(root=>root.Matches(tab.Image))",
             "visits.Current && OwnedVisit()", "visits.Begin(from,to,OwnedVisit)", "retired=true", "return static ()=>{}"})
             Assert.Contains(part,capture);
         Assert.Contains("tab.WarmPairReturn=(firstImage,Owner)",capture);
@@ -394,9 +396,9 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var frame=money.Split("private void ArmReverseCostReturn(")[1].Split("private async Task OfferRetainedMixedRootAsync(")[0];
         foreach(var guard in new[]{"ReferenceEquals(_bulkMoneyBasis,prefix.Image)", "generation==_cellMoneyGeneration", "tab.Image is null ||",
             "number.ProjectLiteralEstimateNumber()", "PendingOrConfirmedPrice(second)", "OwnCellReceipt(burst,second)",
-            "row.OwnsRootNumberPreview(\"qty\",qty)", "row.OwnsRootNumberPreview(\"price\",price)",
-            "next.Qty==qty && next.Price==price", "row.DisplayAmount==next.DisplayAmount",
-            "ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable,CaptureWarmThird(tab,prefix.Source.Source,kp))"})
+            "RootPainted(first) && RootPainted(second)", "root.Row.OwnsRootNumberPreview(input.Field,input.Field==\"qty\"?root.Qty:root.Price)",
+            "expected.Values.All(root=>root.Matches(tab.Image)", "root.Row.DisplayAmount==tab.Image.Rows[root.Row.Source.SortKey].DisplayAmount",
+            "ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable,first.Id==second.Id?CaptureWarmThird(tab,prefix.Source.Source,kp):null)"})
             Assert.Contains(guard,frame);
         Assert.DoesNotContain("Enqueue",frame);
         var cells=Read("EstimateView.ScopedCells.cs");
@@ -412,6 +414,41 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var prices=Read("EstimateView.CostSummary.SalePreview.cs");
         Assert.Contains("ShownMoney => new(SharedMoney ?? OwnMoney)",prices);
         Assert.Contains("internal SummaryRow OwnMoney => Prices?.Burst",prices);
+    }
+
+    [Fact]
+    public void AlreadyAdmittedIndependentMaterialsWritesKeepTheirCanonicalReturnFrameWithoutAnotherWriter()
+    {
+        var money=Read("EstimateView.AcceptedMoney.cs");
+        var roots=money.Split("private Dictionary<long,WarmLiteralRoot>? CaptureWarmLiteralRoots(")[1]
+            .Split("private void CaptureWarmPairReturn(")[0];
+        foreach(var guard in new[]{"!fields.Add((entry.Id,entry.Field))","!HasPublishedIndependentLeaf(entry.Id,burst.Cursor,burst.Nonce)",
+            "!CanProjectIndependentLeaf(row.Source,entry.Field,kp)","!SameWarmRootNumbers(kp,native,entry.Id,burst.Cursor.ProtocolEpoch)",
+            "before with {Qty=value}:before with {Price=value}"}) Assert.Contains(guard,roots);
+        var capture=money.Split("private void CaptureWarmPairReturn(")[1].Split("private WarmThirdCost? CaptureWarmThird(")[0];
+        foreach(var guard in new[]{"!sameRootPair && tab.Mode!=\"materials\"","series.Length==burst.Accepted.Count",
+            "ReferenceEquals(entry,burst.Accepted[i])","ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true)",
+            "matFilter==ExportFilter()","sameRootPair?CaptureWarmThird(tab,prefix.Source.Source,kp):null"})
+            Assert.Contains(guard,capture);
+        var reverse=money.Split("private WarmCostReturn? CaptureReverseCost(")[1].Split("private WarmMaterialReturn? CaptureReverseMaterials(")[0];
+        foreach(var guard in new[]{"!prefix.SamePeer(target.Source)", "first.Command.DomainScope.ConflictsWith(second.Command.DomainScope)",
+            "!SameWarmRootNumbers(kp,native,second.Id,burst.Cursor.ProtocolEpoch)"}) Assert.Contains(guard,reverse);
+        var aggregate=Read("EstimateView.Materials.Aggregates.cs");
+        foreach(var guard in new[]{"tab.MaterialsOriginReturn=ArmAcceptedCostVisits(tab,\"materials\",Stable)",
+            "ReferenceEquals(a,tab.Burst.Accepted[i])","PendingOrConfirmedPrice(a)","OwnCellReceipt(tab.Burst,a)",
+            "filter==ExportFilter()","ReferenceEquals(tab.Rows,tab.Grid.ItemsSource)",
+            "ReferenceEquals(tab?.WarmPairReturn?.First,tab?.Burst.AdoptedPrefix?.InitialImage)",
+            "PublishMaterialsAggregate(aggregate,aggregate.Tiles,Owner)"}) Assert.Contains(guard,aggregate);
+        Assert.Contains("WarmInputPrefix material=>material.InitialImage",money);
+        var share=Read("EstimateView.PricePreview.cs").Split("private void ShareCostPriceWithEstimate(")[1]
+            .Split("// The common accepted-money frame")[0];
+        Assert.Contains("displayOnly:retained",share);
+        Assert.Contains("if (mayOfferInput &&",share);
+        Assert.Contains("tab.MaterialsOriginReturn?.Invoke()==true",share);
+        Assert.DoesNotContain("Enqueue",roots+capture+reverse+share);
+        var settlement=Read("EstimateView.Materials.PricePreview.cs");
+        Assert.Contains("owner.Contract!=_contractId",settlement);
+        Assert.Contains("ReferenceEquals(owner.Snapshot,_materialsData)",settlement);
     }
 
     [Fact]
@@ -507,7 +544,12 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("SummaryOptionsStillCurrent(options)",owner);
         var paint=code.Split("private async Task ShowAcceptedMoneyAsync")[1];
         Assert.True(paint.IndexOf("CaptureAcceptedColdTarget(mode",StringComparison.Ordinal) < paint.IndexOf("await tab.Delta",StringComparison.Ordinal));
-        Assert.Equal(3,paint.Split("mounted: cold.Mount").Length-1);
+        Assert.Equal(3,paint.Split("mounted: MountCold").Length-1);
+        Assert.Contains("undo.Push(() => KeepAcceptedColdView(target, burst))", paint);
+        Assert.Contains("target.OwnsMountedSource", code);
+        Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(saved.Cursor) == true", code);
+        Assert.Contains("SupersedeAcceptedColdView(\"summary\", grid)", AppResourceSource.ReadSource("EstimateView.CostSummary.cs"));
+        Assert.Contains("SupersedeAcceptedColdView(\"materials\", grid)", AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs"));
         Assert.Contains("BindOpeningRows(coldGrid, prepared.visible, ColdCurrent",paint);
         Assert.Contains("BindOpeningRows(cold.Grid, projection.Result.Rows, ColdCurrent",paint);
         Assert.Contains("BindOpeningRows(cold.Grid, rows, ColdCurrent",paint);

@@ -232,6 +232,8 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
             if(!ReadProtected(conn,tx,sourceReceipt!.Value,default).SequenceEqual(own))
                 throw new SqlWriteDependencyException("Не подтверждён весь пакет своих разделов.");
             RequireState(conn,tx,own,default);
+            SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,sections.Identity.ContractId,[],own,
+                allowOwnedAreaOrigins:false,requireSchema:false,token:default);
             RestoreBatch(conn,tx,own);
             ApplyRanks(conn,tx,intent);
             ids=own;
@@ -248,6 +250,8 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         if(!RequireTerminal(conn,tx,receipt.GeneratedIdentity,default).SequenceEqual(ids))
             throw new SqlWriteDependencyException("Неверная квитанция преобразования.");
+        if(IsUndo) SqlKpCopyUndoSql.RequireSemanticDeletionEdges(conn,tx,sections.Identity.ContractId,[],ids,
+            allowOwnedAreaOrigins:false,requireSchema:false,token:default);
         return receipt;
     }
 

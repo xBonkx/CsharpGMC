@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using GmcSmeta.Core.Domain;
 
@@ -34,7 +35,7 @@ internal static class OpeningGridRows
     internal static async Task<bool> Bind<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,
         Func<Task<IReadOnlyList<T>>>? completed = null, Func<bool>? retained = null,
         Func<IEnumerable<T>, ObservableCollection<T>>? collection = null, Func<bool>? stillOwned = null, Func<double>? height = null,
-        int? measuredPrefix = null, Action<ObservableCollection<T>>? mounted = null) where T : class
+        int? measuredPrefix = null, Action<ObservableCollection<T>>? mounted = null, Action? interacted = null) where T : class
     {
         if (!current() || grid.ItemsSource is not null) return false;
         var adaptive = AdaptiveGridRowHeight.GetEnabled(grid);
@@ -58,6 +59,24 @@ internal static class OpeningGridRows
             if (ReferenceEquals(grid.ItemsSource, visible)) e.Cancel = true;
         }
         grid.BeginningEdit += BlockEdit;
+        // Only actual input to this mounted prefix supersedes a saved viewport.
+        // Programmatic WPF initial current-cell/extent changes are not input.
+        if (interacted is not null)
+        {
+            void SawInput() { if (ReferenceEquals(grid.ItemsSource, visible)) interacted(); }
+            MouseButtonEventHandler mouse = (_, _) => SawInput();
+            MouseWheelEventHandler wheel = (_, _) => SawInput();
+            KeyEventHandler key = (_, _) => SawInput();
+            grid.AddHandler(Mouse.PreviewMouseDownEvent, mouse, true);
+            grid.AddHandler(Mouse.PreviewMouseWheelEvent, wheel, true);
+            grid.AddHandler(Keyboard.PreviewKeyDownEvent, key, true);
+            undo.Push(() =>
+            {
+                grid.RemoveHandler(Mouse.PreviewMouseDownEvent, mouse);
+                grid.RemoveHandler(Mouse.PreviewMouseWheelEvent, wheel);
+                grid.RemoveHandler(Keyboard.PreviewKeyDownEvent, key);
+            });
+        }
         undo.Push(() =>
         {
             grid.BeginningEdit -= BlockEdit;

@@ -734,6 +734,7 @@ public partial class EstimateView : UserControl
         internal CancellationTokenSource? DiscountPreparation;
         internal CostMaterialsData? DiscountMaterials;
         internal MaterialAggregate? MaterialsPrepared;
+        internal Func<bool>? MaterialsOriginReturn;
         internal PreparedSummaryProjection? SummaryPrepared;
         internal WarmCostReturn? ReverseCost;
         internal WarmMaterialReturn? ReverseMaterials => ReverseCost as WarmMaterialReturn;

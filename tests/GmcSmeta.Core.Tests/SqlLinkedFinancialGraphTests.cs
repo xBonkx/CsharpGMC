@@ -802,7 +802,12 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,knownChildrenCount:SqlEstimateIdentityCommand.MaxProvenFamilyComponents+1));
         var familyRoute=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.CostTabFamily.cs");
         Assert.Contains("knownChildren:excelReplacementFamily!.Children.Select(child=>child.Id).ToArray()",familyRoute);
-        Assert.Contains("ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true,retainedPlans:retainedPlans)",familyRoute);
+        Assert.Contains("ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true,retainedPlans:retainedPlans,",familyRoute);
+        Assert.Contains("retainedFacts:retainedFacts,retainedRootFact:rootFact),retainedPlans,retainedFacts,rootFact)",familyRoute);
+        Assert.Contains("SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,root,token,",familyRoute);
+        var familyProof=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
+        Assert.Contains("ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,ct,pin,unlinked:IsCostTabFamilyText,retainedPlans:family.RetainedPlans,",familyProof);
+        Assert.Contains("retainedFacts:family.RetainedFacts,retainedRootFact:family.RetainedRootFact)!=family.Digest",familyProof);
         var guard=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
         Assert.Contains("RequireCostTabFamilyRoot(conn,tx,token,pin:writing);",guard);
         Assert.Contains("RequireExcelReplacementFamily(conn,tx,token,pin:writing);",guard);
