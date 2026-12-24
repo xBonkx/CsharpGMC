@@ -11,7 +11,7 @@ namespace GmcSmeta.Core.Db;
 // never construct the expected terminal graph by reading after DML.
 internal static partial class SqlLinkedFinancialGraph
 {
-    internal sealed class Snapshot
+    internal sealed partial class Snapshot
     {
         internal long OwnerId { get; }
         internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Cells { get; }
@@ -319,8 +319,9 @@ internal static partial class SqlLinkedFinancialGraph
         }
     });
 
-    internal static bool Same(Snapshot expected, Snapshot actual) => ReferenceEquals(expected,actual) || expected.OwnerId == actual.OwnerId &&
-        expected.Cells.Count == actual.Cells.Count && expected.Cells.All(p => actual.Cells.TryGetValue(p.Key, out var v) && p.Value.Equals(v));
+    internal static bool Same(Snapshot expected, Snapshot actual) => ReferenceEquals(expected,actual) ||
+        (TryOverlayChange(expected, actual, out var edge) ? edge.Expected.Equals(edge.Desired) : expected.OwnerId == actual.OwnerId &&
+        expected.Cells.Count == actual.Cells.Count && expected.Cells.All(p => actual.Cells.TryGetValue(p.Key, out var v) && p.Value.Equals(v)));
 
     private static bool OwnLeafGraphOwner(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor, bool companyNote = false) =>
         owner is { Schema32Fixture: true, Kind: "kp", Locked: false, StageOf: null, AgreementId: null,
@@ -537,6 +538,8 @@ internal static partial class SqlLinkedFinancialGraph
 
     internal static IReadOnlyList<SqlWriteChange> Changes(Snapshot before, Snapshot after)
     {
+        if (ReferenceEquals(before, after)) return [];
+        if (TryOverlayChange(before, after, out var edge)) return edge.Expected.Equals(edge.Desired) ? [] : [edge];
         if (before.OwnerId != after.OwnerId || before.Cells.Count != after.Cells.Count || before.Cells.Keys.Any(k => !after.Cells.ContainsKey(k)))
             throw new SqlWriteDependencyException("Изменился состав финансового графа.");
         return before.Cells.Where(p => !p.Value.Equals(after.Cells[p.Key]))
