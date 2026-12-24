@@ -134,7 +134,7 @@ public sealed class KpArchiveLegalPostimageTests
         var body = File.ReadAllText(file);
         var apply = body.IndexOf("ApplyKpArchiveMarker(", StringComparison.Ordinal);
         var journal = body.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
-        var terminal = body.IndexOf("ReadKpArchiveState(", journal, StringComparison.Ordinal);
+        var terminal = body.IndexOf("ReadStates(", journal, StringComparison.Ordinal);
         Assert.True(apply >= 0 && apply < journal && journal < terminal);
         Assert.DoesNotContain("BumpRevision", body);
         Assert.DoesNotContain(".Commit(", body);
@@ -163,10 +163,10 @@ public sealed class KpArchiveLegalPostimageTests
         var pending = dispatch.IndexOf("_kpArchivePending = pending;", disable, StringComparison.Ordinal);
         var reserve = dispatch.IndexOf("_shellTrashOrder.Reserve()", disable, StringComparison.Ordinal);
         var enqueue = dispatch.IndexOf("queue.EnqueueScoped(prepared, ticket)", reserve, StringComparison.Ordinal);
-        var detach = dispatch.IndexOf("ShowEmptyPage()", enqueue, StringComparison.Ordinal);
+        var detach = dispatch.IndexOf("DetachArchiveMembers(command)", enqueue, StringComparison.Ordinal);
         Assert.True(cancel >= 0 && cancel < acquire && acquire < ownLayout && ownLayout < disable &&
             disable < owner && owner < pending && pending < reserve && reserve < enqueue && enqueue < detach);
-        Assert.Contains("bool Current() => CurrentOwner() && CanStartDocumentMutation(doc);", dispatch);
+        Assert.Contains("bool Current() => CurrentOwner() && members.All(CanStartDocumentMutation)", dispatch);
         Assert.Contains("var layoutDisabled = false;", dispatch);
         Assert.Contains("if (layoutDisabled && !_startupClosed) RootLayout.IsEnabled = true;", dispatch);
         Assert.Contains("if (ticket is null || !ticket.HasQueueAdmission) _kpArchivePending = null;", dispatch);
@@ -180,8 +180,11 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.DoesNotContain("ExecutePrepared", recovery);
         var shell = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
         var entry = shell[shell.IndexOf("private async void OpenEstimate(", StringComparison.Ordinal)..];
-        Assert.Contains("archivePending.Command.DocumentId == contractId", entry);
-        Assert.Contains("archivePending.Nonce == ScopedShellNonce && archivePending.Connection == _sqlConnectionString", entry);
+        Assert.Contains("KpArchiveAffects(contractId)", entry);
+        Assert.Contains("pending.Command.DocumentIds.Contains(documentId)", body);
+        Assert.Contains("pending.Connection == _sqlConnectionString", body);
+        Assert.Contains("pending.Nonce == ScopedShellNonce", body);
+        Assert.Contains("!KpArchiveAffects(expected.Id)", File.ReadAllText(Path.Combine(app, "MainWindow.DocumentMutation.cs")));
         Assert.True(entry.IndexOf("await ShowArchivedKpAsync(archivedKp)", StringComparison.Ordinal) <
             entry.IndexOf("OpenScopedEstimate(target", StringComparison.Ordinal));
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce", body);
@@ -197,7 +200,7 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.NotNull(root);
         var body = File.ReadAllText(Path.Combine(root!.FullName, relative)).ReplaceLineEndings("\n");
         Assert.Contains("long Visit, long DataGeneration, object? Page, NavigationMode Mode", body);
-        var detach = body.IndexOf("if (_openDocumentId == doc.Id) ShowEmptyPage();", StringComparison.Ordinal);
+        var detach = body.IndexOf("DetachArchiveMembers(command);", StringComparison.Ordinal);
         var capture = body.IndexOf("if (ticket.HasQueueAdmission)\n                    pending = _kpArchivePending = pending with", detach, StringComparison.Ordinal);
         var awaitCompletion = body.IndexOf("ack = await completion;", capture, StringComparison.Ordinal);
         Assert.True(detach >= 0 && capture > detach && awaitCompletion > capture);
@@ -232,9 +235,10 @@ public sealed class KpArchiveLegalPostimageTests
         var adapter = File.ReadAllText(Path.Combine(root!.FullName, relative));
         Assert.Contains("var archive = !doc.IsKpArchived;", adapter);
         Assert.DoesNotContain("Equals(doc.KpArchivedOn, before.Marker)", adapter);
-        Assert.Contains("""new(Target("kp_archive_marker"), SqlWriteValue.From(before.Marker)""", adapter);
+        Assert.Contains("""new SqlWriteChange(Target(p.Key, "kp_archive_marker"),""", adapter);
+        Assert.Contains("SqlWriteValue.From(p.Value.Marker), SqlWriteValue.From(marker)", adapter);
         Assert.Contains("else if (!before.MarkerExists || before.Marker is null)", adapter);
-        Assert.Contains("archive: Archive, legalEnabled: true", adapter);
+        Assert.Contains("archive: archive, legalEnabled: true", adapter);
         Assert.Contains("MarkerExists = Archive, Marker = marker", adapter);
         Assert.Contains("SELECT [key],[value] FROM dbo.meta WHERE [key]=@key;", adapter);
         Assert.Contains("if (!reader.Read()) return !reader.NextResult() && !archive;", adapter);

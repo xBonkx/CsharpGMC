@@ -27,7 +27,8 @@ public partial class MainWindow
         ScopedShellCursor is { IsPartial: false } floor && estimate.OffersOwnedKpArchive(connection, nonce, floor) &&
         IsCurrentEstimatePage(doc.Id, doc.ObjectId, estimate) && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
         _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
-        !_docs.Any(d => d.StageOf == doc.Id || d.BaseContractId == doc.Id);
+        SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs) is { } stages &&
+        stages.All(CanStartDocumentMutation) && !_docs.Any(d => d.BaseContractId == doc.Id);
 
     internal void ArchiveOwnedKpFromEstimate(DocRow doc, EstimateView estimate, string nonce)
     {
@@ -42,6 +43,13 @@ public partial class MainWindow
             doc.Kind != "kp" || doc.IsStage || doc.StageRest ||
             !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived) ||
             !DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
+        var stages = SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs);
+        if (stages is null || !stages.All(CanStartDocumentMutation))
+        {
+            StatusText.Text = "Не подтверждён полный доступный набор этапов КП.";
+            return;
+        }
+        var members = stages.Prepend(doc).ToArray();
         _kpArchiveBusy = true;
         if (!_kpArchiveCloseGuardInstalled)
         {
@@ -59,17 +67,23 @@ public partial class MainWindow
         var page = PageHost.Content;
         bool CurrentOwner() => !_startupClosed && connection == _sqlConnectionString && nonce == ScopedShellNonce &&
             generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
-            ReferenceEquals(PageHost.Content, page) && DocumentLocallyCurrent(doc) && !ArchiveSharesBusyShell();
-        bool Current() => CurrentOwner() && CanStartDocumentMutation(doc);
+            ReferenceEquals(PageHost.Content, page) && members.All(DocumentLocallyCurrent) && !ArchiveSharesBusyShell();
+        bool Current() => CurrentOwner() && members.All(CanStartDocumentMutation) &&
+            SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(doc, _docs) is { } currentStages &&
+            currentStages.Select(d => d.Id).SequenceEqual(stages.Select(d => d.Id));
         try
         {
             var command = await SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(connection, nonce,
-                RequireScopedShellCursor(), doc, Guid.NewGuid(), _kpArchiveSession);
+                RequireScopedShellCursor(), doc, Guid.NewGuid(), _kpArchiveSession, stages: stages);
             if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             if (MessageBox.Show(this,
-                    command.Archive
-                        ? $"Перенести только КП «{doc.NavigationName}» в архив?\n\nПапка и остальные документы останутся в работе. Все данные КП сохранятся."
-                        : $"Вернуть КП «{doc.NavigationName}» в работу в исходной папке?",
+                    command.IsGroup
+                        ? (command.Archive ? "Перенести в архив КП вместе с его этапами?" : "Вернуть КП вместе с его этапами в работу?") +
+                            $"\n\n«{doc.NavigationName}»\n" + string.Join("\n", stages.Select(d => "• " + d.NavigationName)) +
+                            "\n\nПапка и остальные документы не изменятся."
+                        : command.Archive
+                            ? $"Перенести только КП «{doc.NavigationName}» в архив?\n\nПапка и остальные документы останутся в работе. Все данные КП сохранятся."
+                            : $"Вернуть КП «{doc.NavigationName}» в работу в исходной папке?",
                     command.Archive ? "Архивирование КП" : "Возврат КП в работу", MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
@@ -95,9 +109,7 @@ public partial class MainWindow
                 _kpArchivePending = pending;
                 ticket = _shellTrashOrder.Reserve();
                 var completion = queue.EnqueueScoped(prepared, ticket);
-                if (_openDocumentId == doc.Id) ShowEmptyPage();
-                _estimateCache.Remove(doc.Id);
-                _estimateCacheOrder.Remove(doc.Id);
+                DetachArchiveMembers(command);
                 if (ticket.HasQueueAdmission)
                     pending = _kpArchivePending = pending with
                     {
@@ -134,6 +146,10 @@ public partial class MainWindow
 
     private bool ArchiveSharesBusyShell() => _shellTrashBusy || _shellTrashPending is not null ||
         _excelCreateBusy || _excelCreatePending is not null;
+
+    private bool KpArchiveAffects(int documentId) =>
+        _kpArchivePending is { } pending && pending.Connection == _sqlConnectionString &&
+        pending.Nonce == ScopedShellNonce && pending.Command.DocumentIds.Contains(documentId);
 
     private async Task RecoverOwnedKpArchiveAsync()
     {
@@ -193,15 +209,13 @@ public partial class MainWindow
             }
             if (owner is not null)
             {
-                var actual = owner.Documents.SingleOrDefault(d => d.Id == command.DocumentId);
-                var matches = command.IsPublishedMarker(conn, tx, actual, _kpArchiveSession, result, ct);
+                var matches = command.ArePublishedMarkers(conn, tx, owner.Documents, _kpArchiveSession, result, ct);
                 return (Cursor: cursor, Owner: owner, All: ((List<ObjectRow> Objects, List<DocRow> Documents)?)null, Matches: matches);
             }
             var navigation = Workspace.ReadOwnedNavigationProjection(conn, tx, ct);
-            var current = navigation.Documents.SingleOrDefault(d => d.Id == command.DocumentId);
             return (Cursor: cursor, Owner: (Workspace.ScopedObjectNavigation?)null,
                 All: ((List<ObjectRow> Objects, List<DocRow> Documents)?)navigation,
-                Matches: command.IsPublishedMarker(conn, tx, current, _kpArchiveSession, result, ct));
+                Matches: command.ArePublishedMarkers(conn, tx, navigation.Documents, _kpArchiveSession, result, ct));
         }, default);
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось до публикации архива КП.");
         if (generation != _estimateOpenGeneration || dataGeneration != _navigationDataGeneration ||
@@ -212,11 +226,9 @@ public partial class MainWindow
             StatusText.Text = "Операция с архивом КП подтверждена журналом. Открытая страница изменилась; обновите список через F5.";
             return;
         }
-        if (_openDocumentId == command.DocumentId && PageHost.Content is EstimateView { CanTransferDocument: false })
+        if (command.DocumentIds.Any(id => id == _openDocumentId) && PageHost.Content is EstimateView { CanTransferDocument: false })
             throw new SqlWriteDependencyException("Владелец навигации изменился во время чтения.");
-        if (_openDocumentId == command.DocumentId) ShowEmptyPage();
-        _estimateCache.Remove(command.DocumentId);
-        _estimateCacheOrder.Remove(command.DocumentId);
+        DetachArchiveMembers(command);
         if (loaded.Owner is { } fresh)
         {
             PublishScopedObjectRows(fresh);
@@ -231,8 +243,21 @@ public partial class MainWindow
         }
         RefreshNavigation();
         _kpArchivePending = null;
-        StatusText.Text = loaded.Matches ? (command.Archive ? "КП перенесено в архив" : "КП возвращено в работу") :
-            "Операция подтверждена журналом, но текущее состояние КП уже изменилось.";
+        StatusText.Text = loaded.Matches
+            ? command.IsGroup
+                ? (command.Archive ? "КП с этапами перенесено в архив" : "КП с этапами возвращено в работу")
+                : (command.Archive ? "КП перенесено в архив" : "КП возвращено в работу")
+            : "Операция подтверждена журналом, но текущее состояние КП уже изменилось.";
+    }
+
+    private void DetachArchiveMembers(SqlServerWorkspace.SqlKpArchiveCommand command)
+    {
+        if (command.DocumentIds.Any(id => id == _openDocumentId)) ShowEmptyPage();
+        foreach (var id in command.DocumentIds)
+        {
+            _estimateCache.Remove(id);
+            _estimateCacheOrder.Remove(id);
+        }
     }
 
     private void ToggleKpArchive(DocRow doc)

@@ -417,6 +417,69 @@ public sealed class SqlLinkedFinancialGraphTests
     }
 
     [Theory]
+    [InlineData("ok",1,2)]
+    [InlineData("foreign",0,0)]
+    [InlineData("silent",0,0)]
+    [InlineData("order",0,0)]
+    [InlineData("same-commit",0,0)]
+    [InlineData("duplicate",0,0)]
+    [InlineData("map",0,0)]
+    [InlineData("artifact",0,0)]
+    [InlineData("native-float",0,0)]
+    [InlineData("terms",1,0)]
+    [InlineData("range",1,2)]
+    public void TwoIndependentCompanyKpQuantitiesShareOneExactGraphAndTermsFence(string mode,int termReads,int rootReads)
+    {
+        var graph=CompanyRootQuantity();var cells=graph.Graph.Cells.ToDictionary();
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        cells[P("formulas")]=V("{}");cells[P("name")]=V("Кран");cells[P("unit")]=V("шт");
+        cells[new(SqlWriteEntity.Object,graph.Identity.ObjectId,"archived")]=V(false);
+        foreach(var entry in cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position && p.Key.Id==3).ToArray())
+            cells[new(SqlWriteEntity.Position,4,entry.Key.Field)]=entry.Value;
+        var q4=new SqlWriteTarget(SqlWriteEntity.Position,4,"qty");
+        cells[q4]=V(7d);
+        graph=graph with {Graph=new(1,cells),EstimateCells=true,IndependentCompanyQuantities=new HashSet<long>{3,4}};
+        var row=new SqlEstimateIdentityOriginal.Row(3,2,null,null,false,V("Кран"),V("шт"),V(71L),V(6d),V(null),V("{}"),V("{}"));
+        var row4=row with {Id=4,Catalog=V(72L),Quantity=V(7d)};
+        var before=new SqlEstimateIdentityOriginal(graph.FixtureNonce,graph.Identity,[row,row4]){EstimateCells=true};
+        var session=Guid.NewGuid();
+        var first=SqlEstimateIdentityCommand.Create(before,"qty",[3],"12",Guid.NewGuid(),session);
+        var secondId=mode=="duplicate" ? 3L : 4L;
+        var second=SqlEstimateIdentityCommand.Create(before,"qty",[secondId],"19",Guid.NewGuid(),session);
+        SqlWriteReceipt Receipt(SqlEstimateIdentityCommand command,long id,bool corrupt=false)=>new(command.Intent,
+            command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)))
+            {GeneratedIdentity=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[id]=new(68+id,68+id+(corrupt?1:0))})};
+        var receipt1=Receipt(first,3);var receipt2=Receipt(second,secondId,mode=="artifact");
+        var delta1=receipt1.Changes[1];var delta2=receipt2.Changes[1];
+        var native1=row with {Quantity=delta1.After};var native2=row4 with {Quantity=mode=="native-float" ? V(Math.BitIncrement(19d)) : V(19d),
+            Formulas=mode=="map" ? V("{} ") : row4.Formulas};
+        var advanced=before.AfterOwnCompanyQuantities(before.Nonce,before.Owner,[(native1,delta1),(native2,delta2)]);
+        if(mode is "duplicate" or "map" or "native-float") Assert.Null(advanced);
+        else Assert.NotNull(advanced);
+        var detached=new SqlEstimateIdentityOriginal(before.Nonce,before.Owner,[native1,native2]){EstimateCells=true};
+        var epoch=graph.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var notices=new[] {
+            new SqlWriteNotification(receipt1.OperationId,session,epoch,receipt1.RequestFingerprint,11,[delta1.Target]),
+            new SqlWriteNotification(mode=="foreign"?Guid.NewGuid():receipt2.OperationId,session,epoch,receipt2.RequestFingerprint,mode=="same-commit"?11:12,[delta2.Target]) };
+        if(mode=="order") Array.Reverse(notices);
+        var page=new SqlWriteFeedPage(new(epoch,12,1,7),notices,silentJournalEntries:mode=="silent");
+        var writes=new (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)[] {
+            (first,receipt1,receipt1.Changes.ToDictionary(d=>d.Target,d=>d.After)),
+            (second,receipt2,receipt2.Changes.ToDictionary(d=>d.Target,d=>d.After)) };
+        int roots=0,terms=0;
+        var read=SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantities(before,graph,advanced??detached,floor,page,writes,session,
+            id=>{roots++;return mode!="range" || id!=4;},()=>{terms++;return mode!="terms";});
+        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);
+        if(mode!="ok"){Assert.Null(read);return;}
+        Assert.NotNull(read);Assert.NotNull(advanced);
+        Assert.Equal(V(12d),read.Graph.Cells[P("qty")]);Assert.Equal(V(19d),read.Graph.Cells[q4]);
+        Assert.Equal(V(12d),advanced.Rows[3].Quantity);Assert.Equal(V(19d),advanced.Rows[4].Quantity);
+        Assert.Same(graph.IndependentCompanyQuantities,read.IndependentCompanyQuantities);
+        Assert.All(cells.Where(p=>p.Key!=P("qty") && p.Key!=q4),p=>Assert.Equal(p.Value,read.Graph.Cells[p.Key]));
+        Assert.Equal(V(6d),before.Rows[3].Quantity);Assert.Equal(V(7d),before.Rows[4].Quantity);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData(6d)]
     public void CompanyKpIdentityOwnUndoAndRedoRequireTheActualDisplayedPreimageAndTheirOwnCatalogArtifact(double? initial)

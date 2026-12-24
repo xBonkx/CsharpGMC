@@ -1864,8 +1864,7 @@ public partial class MainWindow : Window
             StatusText.Text = "Сначала сверьте перенос приложения через F5.";
             return;
         }
-        if (_kpArchivePending is { } archivePending && archivePending.Command.DocumentId == contractId &&
-            archivePending.Nonce == ScopedShellNonce && archivePending.Connection == _sqlConnectionString)
+        if (KpArchiveAffects(contractId))
         {
             StatusText.Text = "Сначала сверьте архивирование этого КП через F5.";
             return;

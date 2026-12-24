@@ -238,11 +238,24 @@ internal static partial class SqlKpCopyUndoSql
 
     internal static Position[] AppendedChildrenShape(RootAppendTarget[] targets,long[] parents,long[] positions,int[] counts)
     {
-        if(parents.Length!=targets.Length || parents.Any(parent=>parent is <=0 or >int.MaxValue) ||
-            parents.Distinct().Count()!=parents.Length || positions.Intersect(parents).Any())throw SqlSystemCopyCommand.Changed();
-        var shape=AppendedRootsShape(targets,positions,counts);
-        for(int section=0,index=0;section<targets.Length;section++)
-            for(int row=0;row<counts[section];row++,index++)shape[index]=shape[index] with {ParentId=parents[section]};
+        if(parents.Length!=targets.Length || counts.Length!=targets.Length || counts.Any(n=>n<1) || counts.Sum(n=>(long)n)!=positions.Length)throw SqlSystemCopyCommand.Changed();
+        int index=0;
+        var spans=targets.Select((target,i)=>{
+            var span=new SqlServerExcelPositionBatch.ExternalParent(target.Id,parents[i],index,counts[i],target.Order);
+            index=checked(index+counts[i]);return span;
+        }).ToArray();
+        return AppendedChildrenShape(spans,positions);
+    }
+
+    internal static Position[] AppendedChildrenShape(SqlServerExcelPositionBatch.ExternalParent[] spans,long[] positions)
+    {
+        if(!SqlServerExcelPositionBatch.ValidExternalParents(spans) || spans.Sum(p=>(long)p.Count)!=positions.Length ||
+            positions.Any(id=>id is <=0 or >int.MaxValue) || positions.Distinct().Count()!=positions.Length ||
+            positions.Intersect(spans.Select(p=>p.ParentId)).Any() || (long)positions.Length+spans.Select(p=>p.SystemId).Distinct().Count()>SqlWriteGeneratedIds.MaxCount)
+            throw SqlSystemCopyCommand.Changed();
+        var shape=new Position[positions.Length];
+        foreach(var span in spans)
+            for(int row=0;row<span.Count;row++)shape[span.FirstIndex+row]=new(positions[span.FirstIndex+row],span.ParentId,checked(span.Order+row),span.SystemId);
         return shape;
     }
 
@@ -250,9 +263,9 @@ internal static partial class SqlKpCopyUndoSql
         RootAppendTarget[] targets,long[] positions,int[] counts,bool absent,bool remove,CancellationToken token,int[]? parents=null) =>
         ProveAppendedPositions(conn,tx,contract,AppendedRootsShape(targets,positions,counts,parents),absent,remove,token,ownFamily:parents is not null);
 
-    internal static void ProveAppendedChildren(SqlConnection conn,SqlTransaction tx,long contract,RootAppendTarget[] targets,long[] parents,
-        long[] positions,int[] counts,bool absent,bool remove,CancellationToken token) =>
-        ProveAppendedPositions(conn,tx,contract,AppendedChildrenShape(targets,parents,positions,counts),absent,remove,token,externalChildren:true);
+    internal static void ProveAppendedChildren(SqlConnection conn,SqlTransaction tx,long contract,SqlServerExcelPositionBatch.ExternalParent[] spans,
+        long[] positions,bool absent,bool remove,CancellationToken token) =>
+        ProveAppendedPositions(conn,tx,contract,AppendedChildrenShape(spans,positions),absent,remove,token,externalChildren:true);
 
     private static void ProveAppendedPositions(SqlConnection conn,SqlTransaction tx,long contract,Position[] shape,
         bool absent,bool remove,CancellationToken token,bool ownFamily=false,bool externalChildren=false)

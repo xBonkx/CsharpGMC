@@ -178,18 +178,21 @@ public sealed class ExcelLargeImportTerminalSourceTests
     {
         var batch=Source("SqlServerExcelPositionBatch.cs");
         var duplicate=Source("SqlServerExcelExistingUpdate.cs");
-        Assert.Contains("ep.system_id=r.system_id AND r.parent_idx=-1",batch);
+        Assert.Contains("ep.system_id={row}.system_id AND {row}.idx>=ep.first_idx AND {row}.idx<ep.first_idx+ep.row_count AND {row}.parent_idx=-1",batch);
         Assert.Contains("ExternalParentJoin(\"JOIN\",\"p\")",batch);
         Assert.Contains("ExternalParentJoin(\"LEFT JOIN\",\"parent\")",batch);
         Assert.Contains("BindExternalParents(insertChildren,externalParents)",batch);
         Assert.Contains("BindExternalParents(command,externalParents)",batch);
         Assert.Contains("SqlServerExcelPositionBatch.ExternalParentMapSql",duplicate);
-        Assert.Contains("ep.system_id=n.system_id AND ep.parent_id=p.parent_id",duplicate);
+        Assert.Contains("ExternalParentMatch(\"n\")",duplicate);
+        Assert.Contains("p.parent_id=ep.parent_id",duplicate);
+        Assert.Contains("GROUP BY n.{section}{groupParent}",duplicate);
         var spec=Source("SqlExcelAppendCommand.Specification.cs");
-        Assert.Contains("SqlInteger.ReadInt64(rd,6)!=children[section].Id",spec);
-        Assert.Contains("RootTargets.Zip(ChildTargets)",spec);
-        Assert.Contains("SqlScopedOrderWrite.Apply(conn,tx,orderIntent,SqlWriteEntity.Position,target.Id",spec);
-        Assert.Contains("ChildTargets.Select(parent=>parent.Id).ToArray(),p.Ids[sectionCount..],RowCounts",spec);
+        Assert.Contains("SqlInteger.ReadInt64(rd,6)!=children[spanIndex].ParentId",spec);
+        Assert.Contains("children[spanIndex].Order+index-children[spanIndex].FirstIndex",spec);
+        Assert.Contains("ChildTargetsWithSpans.GroupBy(child=>child.Span!.SectionId)",spec);
+        Assert.Contains("SqlScopedOrderWrite.Apply(conn,tx,orderIntent,SqlWriteEntity.Position,domain.Key",spec);
+        Assert.Contains("ExternalParents!,p.Ids[sectionCount..],absent,remove,ct",spec);
         var writer=spec[spec.IndexOf("private SqlWriteReceipt ApplySpecification",StringComparison.Ordinal)..];
         Assert.Single(writer.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Skip(1));
         Assert.Equal(2,writer.Split("externalParents:ExternalParents",StringSplitOptions.None).Length-1);

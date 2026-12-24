@@ -205,7 +205,7 @@ public static partial class SqlServerRateTransfer
                 {
                     targetObject = SqlInteger.ReadInt64(reader, 1);
                     targetCompany = company;
-                    if(purchase && company is null && !reader.IsDBNull(4)) targetCreationForm=OrdinaryCreationForm(reader.GetString(4));
+                    if(purchase && (company is null or >0) && !reader.IsDBNull(4)) targetCreationForm=OrdinaryCreationForm(reader.GetString(4));
                 }
             }
         }

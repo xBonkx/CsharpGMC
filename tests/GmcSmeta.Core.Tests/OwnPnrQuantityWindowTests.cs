@@ -198,6 +198,15 @@ public sealed class OwnPnrQuantityWindowTests
         bool Proof(SqlWriteFeedPage p)=>p.ProvesMixedRootWrites(Basis,session,5,articles,roots,0);
         Assert.True(Proof(exact));
         Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,roots,1));
+        var between=new SqlWriteFeedPage(cursor,[Event(a,11),Event(header,12),Event(b,13)]);
+        var first=new SqlWriteFeedPage(cursor,[Event(header,11),Event(a,12),Event(b,13)]);
+        Assert.True(between.ProvesMixedRootWrites(Basis,session,5,articles,roots,[0,2]));
+        Assert.True(first.ProvesMixedRootWrites(Basis,session,5,articles,roots,[1,2]));
+        Assert.False(between.ProvesMixedRootWrites(Basis,session,5,articles,roots,[0,1]));
+        Assert.False(between.ProvesMixedRootWrites(Basis,session,5,articles,roots,[2,0]));
+        Assert.False(between.ProvesMixedRootWrites(Basis,session,5,articles,roots,[0,0]));
+        Assert.False(between.ProvesMixedRootWrites(Basis,session,5,articles,roots,[0,3]));
+        Assert.False(between.ProvesMixedRootWrites(Basis,session,5,articles,roots,[0]));
         Assert.False(Proof(new(cursor,[events[0],events[2],events[1]])));
         Assert.False(Proof(new(cursor,events,silentJournalEntries:true)));
         Assert.False(Proof(new(cursor,events,more:true)));

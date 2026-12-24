@@ -239,6 +239,7 @@ public partial class EstimateView
         TotalCaption.Text += " (предварительно)";
         TotalsSummary.Text += " · Сверка с SQL Server…";
         _cellMoneyWaiting = false;
+        if (!preserveEditor && _acceptedCellTab is {} accepted) _=OfferRetainedMixedRootAsync(accepted);
     }
 
     private void PublishCellMoneyWaiting()

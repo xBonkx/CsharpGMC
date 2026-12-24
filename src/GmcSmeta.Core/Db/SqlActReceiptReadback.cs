@@ -28,7 +28,7 @@ internal static class SqlActReceiptReadback
             return true;
         if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActChargeCommand chargeReadback &&
             (chargeReadback.MatchPlainChargeReadback(contractId,actId,receipt,freshCharges,freshQuantities?.Values.FirstOrDefault()?.Header) ??
-             chargeReadback.MatchLinkedFinancialPnrReadback(contractId,actId,command.DomainScope,receipt,freshCharges)) is bool match)
+             chargeReadback.MatchLinkedChargeReadback(contractId,actId,command.DomainScope,receipt,freshCharges)) is bool match)
             return match;
         if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActPropertiesCommand properties &&
             freshProperties is { } currentProperties &&

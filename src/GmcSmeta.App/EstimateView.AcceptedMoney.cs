@@ -230,11 +230,12 @@ public partial class EstimateView
         if (image is null && tab.Burst.Accepted.All(a => a.Field == "purchase_price")) image = tab.Burst.Document;
         if (image is null || tab.Image is not null) return;
         tab.Image = image;
-        if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted.Count==article.Count+1 && tab.Burst.Accepted[^1] is {} number)
+        if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted.Count==article.Count+(article.PriorRoot is null ? 1 : 2))
         {
             var terminal=image;
+            var numbers=tab.Burst.Accepted.Where(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand).Select(a=>a.Command).ToArray();
             if(article.Footer) tab.Burst.HeaderPreview=terminal;
-            tab.Delta=Task.Run(()=>article.Articles.WithRootLiteral(terminal,number.Command,CancellationToken.None,article.Read.MixedFinancial));
+            tab.Delta=Task.Run(()=>article.Articles.WithRootLiterals(terminal,numbers,CancellationToken.None,article.Read.MixedFinancial));
         }
         tab.ImageCurrent = current;
         if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)
@@ -243,6 +244,70 @@ public partial class EstimateView
             cost.Prepared=(tab.Burst.Accepted.Count,tab.Burst.Accepted[^1],image,summary);
         tab.SummaryAmounts = summary;
         if (tab.Navigated) ShowAcceptedMoney(tab);
+    }
+
+    // The existing cell-money worker has already painted the accepted A/root
+    // pair. Offer another disjoint literal only from that exact warm frame.
+    private async Task OfferRetainedMixedRootAsync(AcceptedCellTab tab)
+    {
+        if (tab.Mode!="estimate" || tab.Burst.ArticlePrefix is not {Footer:false,PriorRoot:null,Count:1} ||
+            tab.Burst.Accepted.Count!=2 || tab.Delta is not {} pending) return;
+        try
+        {
+            if (await pending is {} delta)
+                OfferMixedRootContinuation(tab,delta,()=>ReferenceEquals(tab,NavigableCellTab) && tab.ImageCurrent?.Invoke()==true);
+        }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+    }
+
+    private bool MixedEstimateFooter(EstimateDocument image,bool fixedSmr) =>
+        PnrEdit.Text==(image.Totals.Pnr==0m ? "0" : N2(image.Totals.Pnr)) &&
+        TransportEdit.Text==(image.Totals.Transport==0m ? "0" : N2(image.Totals.Transport)) &&
+        (image.SmrMode switch
+        {
+            "percent"=>SmrEdit.Text==GmcSmeta.Core.NumberText.QtyText(image.SmrPercent),
+            "pos" or "systems"=>SmrEdit.Text==N2(image.Totals.Smr),
+            _=>!fixedSmr || SmrEdit.Text==N2(image.Statistics.Smr)
+        }) && TotalText.Text==N2(image.Totals.Total);
+
+    private void OfferMixedRootContinuation(AcceptedCellTab tab,AcceptedMoneyImage delta,Func<bool> owner)
+    {
+        var burst=tab.Burst;
+        if (!owner() || _visibleEstimateMode!="estimate" || !EstimateTablePanel.IsVisible || !OrdinaryEstimateMoneyOwner ||
+            !SharedSaleLayout || _estimateProjectionPublishing || burst.FooterMixed is not null ||
+            burst is not {Running:true,Accepted:[var first,var second]} || first.Completion.IsCompleted ||
+            !burst.Accepted.All(PendingOrConfirmedPrice) || !delta.HasArticles || delta.Positions.Count!=1 ||
+            burst.MixedArticleRead is not {Original:{} native,MixedFinancial:{HasExactClientBasis:true} financial} read ||
+            !ReferenceEquals(read.Cursor,financial.Cursor) || !OwnsMixedArticlePublication(burst,read) ||
+            _scopedCells is not {} kp || !ReferenceEquals(burst.ParentTotalsCells,kp) ||
+            _scopedEstimateIdentity is not {EstimateCells:true} tree || !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) ||
+            tree.Owner!=_scopedStructureIdentity || tree.Owner.ObjectId!=_objectId || tree.Owner.ContractId!=_contractId || tree.Nonce!=burst.Nonce ||
+            _rowViewIndex is not {} index || !ReferenceEquals(index.Rows,_rows)) return;
+        var headerIndex=first.Command.Adapter is SqlTotalsArticleCommand ? 0 : 1;
+        var article=burst.Accepted[headerIndex]; var root=burst.Accepted[1-headerIndex];
+        if (article.Command.Adapter is not SqlTotalsArticleCommand command || root.Command.Adapter is not SqlPurchasePriceKeyCommand ||
+            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(article.Field,out var kind) || kind==SqlTotalsArticle.SmrPercent ||
+            !command.CanPrecedeArticle(kind,native,_scopedSession,mixedRoot:true) || !HasMixedRootDraft(root) ||
+            !delta.Positions.TryGetValue(root.Id,out var pair) || index.MountedPosition((int)root.Id) is not {} row ||
+            row.Source!=pair.Before || !RootPaint(root,row,pair.After) || !financial.MatchesMixedRoot(row.Source)) return;
+        // The reused model is the header-only basis of the ordinary draft
+        // reducer; the existing A root draft remains intact and is not replayed.
+        var header=burst.ArticlePrefix?.Articles ??
+            AcceptedMoneyImage.FromArticles(burst.Document,native,article.Command.Intent.Changes);
+        if (header is null || header.Positions.Count!=0 || !ReferenceEquals(header.Basis,burst.Document) ||
+            !ReferenceEquals(_bulkMoneyBasis,headerIndex==0 ? header.Document : null)) return;
+        var generation=_cellMoneyGeneration; var expectedBasis=_bulkMoneyBasis;
+        bool Basis()=> ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(kp,_scopedCells) &&
+            ReferenceEquals(tree,_scopedEstimateIdentity) && tree.Owner==_scopedStructureIdentity &&
+            ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(burst.Document,_estimate) &&
+            ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
+            generation==_cellMoneyGeneration && ReferenceEquals(expectedBasis,_bulkMoneyBasis) && HasMixedRootDraft(root) &&
+            row.Source==pair.Before && RootPaint(root,row,pair.After) && OwnsMixedArticlePublication(burst,read);
+        bool Owns()=> owner() && Basis() && MixedEstimateFooter(delta.Document,kind==SqlTotalsArticle.SmrAmount) &&
+            delta.Sections.All(p=>index.FindSection(p.Before.SystemId) is {} section &&
+                section.Source==p.Before && section.OwnsSectionAmountPreview(p.After.Amount));
+        if (Owns()) tab.InputPrefix=new WarmEstimateArticle(article,header,read,Basis,Owns,financial.MatchesMixedRoot,
+            HeaderIndex:headerIndex,PriorRoot:root);
     }
 
     private async void ShowAcceptedMoney(AcceptedCellTab tab)
@@ -456,16 +521,10 @@ public partial class EstimateView
                         ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(burst.Document,_estimate) &&
                         OwnsMixedArticlePublication(burst,read);
                     tab.InputPrefix=new WarmEstimateArticle(articleInput,delta,read,Basis,()=>Owns() && Basis() &&
-                        PnrEdit.Text==(image.Totals.Pnr==0m ? "0" : N2(image.Totals.Pnr)) &&
-                        TransportEdit.Text==(image.Totals.Transport==0m ? "0" : N2(image.Totals.Transport)) &&
-                        (image.SmrMode switch
-                        {
-                            "percent"=>SmrEdit.Text==GmcSmeta.Core.NumberText.QtyText(image.SmrPercent),
-                            "pos" or "systems"=>SmrEdit.Text==N2(image.Totals.Smr),
-                            _=>!burst.Accepted.Any(a=>a.Field=="smr_amount") || SmrEdit.Text==N2(image.Statistics.Smr)
-                        }) && TotalText.Text==N2(image.Totals.Total),
+                        MixedEstimateFooter(image,burst.Accepted.Any(a=>a.Field=="smr_amount")),
                         financial.MatchesMixedRoot,Count:burst.Accepted.Count);
                 }
+                else if(painted && rootPrefix is not null) OfferMixedRootContinuation(tab,delta,Owns);
             }
             else if (mode == "materials" && _materialsData is { } materials && _materialsSalePreviews.Count == 0 &&
                 MaterialsGrid is { } grid && !HasGridEdit(grid))

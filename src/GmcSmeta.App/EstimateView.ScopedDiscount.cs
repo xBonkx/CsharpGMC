@@ -205,8 +205,8 @@ public partial class EstimateView
                 CaptureMixedRootReceipts(sparse,mixedPrior,enabled,nonce,cursor.ProtocolEpoch) is {} rootProofs &&
                 mixedPrior.ContractId==_contractId && source.Document==sparse.Document.Totals &&
                 source.Cursor.Version==requiredDisplayed!.Version && source.Cursor.IsCompletedContinuationOf(requiredDisplayed) &&
-                checkpoint.Window?.ProvesMixedRootWrites(requiredDisplayed,literalSession,_contractId,
-                    articleProofs.Select(p=>(p.Kind,p.Receipt)).ToArray(),rootProofs,sparse.MixedRootIndex)==true)
+                sparse.MixedRootSlots is {} rootSlots && checkpoint.Window?.ProvesMixedRootWrites(requiredDisplayed,literalSession,_contractId,
+                    articleProofs.Select(p=>(p.Kind,p.Receipt)).ToArray(),rootProofs,rootSlots)==true)
             {
                 // Capture only the exact root rows and their formula witnesses in
                 // the same bounded native reader. Article receipts are handled separately.
@@ -289,7 +289,7 @@ public partial class EstimateView
                         identityCompany.OwnLiteralCompanyQuantity(companyReceipt,literalSession,displayedIdentity) is not null,
                     _=>false
                 });
-            if (document is null && checkCells && (companySingle || pending is null && (companyGraphs.Length==1 || identityReceipts.Length==1)) && displayedIdentity is not null &&
+            if (document is null && checkCells && (companySingle || pending is null && (companyGraphs.Length==1 || identityReceipts.Length is 1 or 2)) && displayedIdentity is not null &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is { } companyPage)
             {
@@ -590,14 +590,13 @@ public partial class EstimateView
                     identityCells?.Owner == structureIdentity && (sparseCells is not null ||
                         !retainedLiteralStructure && companyGraphs.Length == 1 && !checkpoint.HistoryLost &&
                         probeKinds is not null && enabled.SetEquals(probeKinds)) ? identityCells : null, pairNative, literalSession, sparseCells));
-            IReadOnlySet<Guid>? identityBurstProof = companySparse?.IdentityReceipt is Guid verifiedIdentity ? new HashSet<Guid>{verifiedIdentity} :
-                identityReceipts.Length != 0 && identityCells is not null
+            IReadOnlySet<Guid>? identityBurstProof = companySparse?.IdentityReceipts ?? (identityReceipts.Length != 0 && identityCells is not null
                 ? identityReceipts.All(w => w.Receipt.Changes.Any(c => c.Target.Field == "qty"))
                     ? identityReceipts.Where(w => w.Item1.ReadReceiptValues(conn,tx,_contractId,ct) is { } values &&
                         w.Receipt.Changes.All(c => values.TryGetValue(c.Target,out var value) && value.Equals(c.After)))
                         .Select(w => w.Receipt.OperationId).ToHashSet()
                     : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct,
-                        financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null) : null;
+                        financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null) : null);
             if (companyGraphs.Length > 0 && financialBasis is not null &&
                 SqlFinancialGraphCommand.MatchesCompanyQuantities(companyGraphs,financialBasis.Original))
                 identityBurstProof = companyGraphs.Select(w=>w.Receipt.OperationId).ToHashSet();

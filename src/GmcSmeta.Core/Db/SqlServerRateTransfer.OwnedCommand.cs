@@ -56,7 +56,7 @@ public static partial class SqlServerRateTransfer
             // The legacy transfer never changes a recipient's supplier when the donor has none.
             (donor.Supplier is null || donor.Supplier == recipient.Supplier &&
                 donor.RetainedPlan?.SupplierName == recipient.RetainedPlan?.SupplierName ||
-             SupplierTouchSlot && donor.Supplier is >0 && (recipient.ProcurementId is >0 || recipient.CanCreatePurchase) && donor.Supplier!=recipient.Supplier) &&
+             SupplierTouchSlot && donor.Supplier is >0 && (recipient.ProcurementId is >0 || recipient.CanCreatePurchase && TargetCompany is (null or >0)) && donor.Supplier!=recipient.Supplier) &&
             donor.PurchasePrice is double source && double.IsFinite(source) && source >= 0d &&
             (recipient.PurchasePrice is not double target || double.IsFinite(target) && target >= 0d) &&
             !Data.ProtectedPrices.Contains(recipientId) && EligibleFormulaPair(donor,recipient,"purchase_price");
@@ -396,7 +396,7 @@ public static partial class SqlServerRateTransfer
             var current = ReadCurrent(conn, tx);
             var priorTouch=priorSupplierTouch is { } historyProof?ReadSupplierTouch(conn,tx,historyProof,default):null;
             RequireCurrent(current,priorTouch);
-            RequireCreationRoot(conn,tx,default);
+            RequireCreationRoot(conn,tx,default,CreatesSupplierPlan && history&&!redo?priorTouch?.Id:null);
             UpdateRates(conn, tx,current);
             var touch=supplierSwitch is null?null:UpdateSupplier(conn,tx,priorTouch);
             using (var audit = new SqlCommand("""
@@ -412,11 +412,11 @@ public static partial class SqlServerRateTransfer
                     $" · {original.Data.Source.Title} · {positions.Count} поз.";
                 audit.ExecuteNonQuery();
             }
-            RequireCreationRoot(conn,tx,default);
+            RequireCreationRoot(conn,tx,default,CreatedPlanResultId(touch));
             var applied = RequireResult(current, ReadCurrent(conn, tx),touch);
             var receipt = new SqlWriteReceipt(intent, applied) { GeneratedIdentity=touch is null?null:EncodeSupplierTouch(touch) };
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            RequireCreationRoot(conn,tx,default);
+            RequireCreationRoot(conn,tx,default,CreatedPlanResultId(touch));
             _ = RequireResult(current, ReadCurrent(conn, tx),touch);
             return receipt;
         }

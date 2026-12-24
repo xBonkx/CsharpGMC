@@ -76,7 +76,8 @@ public partial class EstimateView
         batch.Count is (1 or 2) && burst.Accepted.Count(a=>a.Command.Adapter is SqlTotalsArticleCommand)==batch.Count &&
         (burst.Accepted.Count==batch.Count || burst.Accepted.Count<=3 && burst.MixedArticleRead is not null &&
             burst.Accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)==burst.Accepted.Count-batch.Count &&
-            (burst.Accepted.Count==batch.Count+1 || batch.Count==1 && burst.ArticleAfterRoot is {Count:2})) &&
+            (burst.Accepted.Count==batch.Count+1 || batch.Count==1 &&
+                (burst.ArticleAfterRoot is {Count:2} || burst.ArticlePrefix?.PriorRoot is not null))) &&
         batch.All(c=>(c.Outcome is null or PendingCellOutcome.Confirmed) &&
             SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(c.Row.Key,c.Column),out var kind) &&
             (batch.Count==1 || kind!=SqlTotalsArticle.SmrPercent)) &&

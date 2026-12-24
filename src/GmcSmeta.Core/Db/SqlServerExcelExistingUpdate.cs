@@ -768,15 +768,16 @@ public static partial class SqlServerExcelExistingUpdate
         var section=mixedStage ? "system_id" : "sy";
         var existing=mixedStage ? (externalParents is null ? "n.parent_idx IS NULL" : "n.parent_idx=-1")+
             " AND NOT EXISTS(SELECT 1 FROM #excel_sections sy WHERE sy.id=n.system_id) AND " : "";
-        var parentFilter=externalParents is null ? "p.parent_id IS NULL" :
-            $"EXISTS(SELECT 1 FROM {SqlServerExcelPositionBatch.ExternalParentMapSql} ep WHERE ep.system_id=n.system_id AND ep.parent_id=p.parent_id)";
+        var familyJoin=externalParents is null ? "" : $" JOIN {SqlServerExcelPositionBatch.ExternalParentMapSql} ep ON {SqlServerExcelPositionBatch.ExternalParentMatch("n")}";
+        var parentFilter=externalParents is null ? "p.parent_id IS NULL" : "p.parent_id=ep.parent_id";
+        var groupParent=externalParents is null ? "" : ",ep.parent_id";
         using var duplicates=new SqlCommand($"""
-            SELECT (SELECT COUNT_BIG(*) FROM {table} n WHERE {existing}EXISTS(
+            SELECT (SELECT COUNT_BIG(*) FROM {table} n{familyJoin} WHERE {existing}EXISTS(
                 SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
                 WHERE p.system_id=n.{section} AND {parentFilter} AND p.name=n.name AND p.unit=n.unit))
             """+(protectedCatalog ? $"""
-              + (SELECT COUNT_BIG(*) FROM (SELECT n.{section},CONVERT(nvarchar(2000),n.name) name,n.unit FROM {table} n
-                 WHERE {existing}1=1 GROUP BY n.{section},CONVERT(nvarchar(2000),n.name),n.unit HAVING COUNT_BIG(*)>1) duplicates)
+              + (SELECT COUNT_BIG(*) FROM (SELECT n.{section},CONVERT(nvarchar(2000),n.name) name,n.unit FROM {table} n{familyJoin}
+                 WHERE {existing}1=1 GROUP BY n.{section}{groupParent},CONVERT(nvarchar(2000),n.name),n.unit HAVING COUNT_BIG(*)>1) duplicates)
               """ : ""),conn,tx);
         if(externalParents is not null)SqlServerExcelPositionBatch.BindExternalParents(duplicates,externalParents);
         if(SqlInteger.RequireInt64(duplicates.ExecuteScalar())!=0)

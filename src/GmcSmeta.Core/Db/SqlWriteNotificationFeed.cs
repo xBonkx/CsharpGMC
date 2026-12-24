@@ -78,10 +78,12 @@ public sealed record SqlWriteFeedPage
     // Every visible change must belong to this editor's confirmed receipts.
     // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
-        bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false)
+        bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false, bool exactFifo = false)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
-            receipts.Count == 0 || Notifications.Count != receipts.Count) return false;
+            receipts.Count == 0 || Notifications.Count != receipts.Count ||
+            exactFifo && (HasSilentJournalEntries || receipts.Select((r,i) => Notifications[i].OperationId == r.OperationId &&
+                (i==0 || Notifications[i].CommitVersion > Notifications[i-1].CommitVersion)).Any(ok=>!ok))) return false;
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         if (articles is not null)
         {
@@ -135,16 +137,25 @@ public sealed record SqlWriteFeedPage
         IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,SqlWriteReceipt root,SqlPositionNumericField field,int rootIndex) =>
         ProvesMixedRootWrites(basis,session,contractId,articles,[(positionId,field,root)],rootIndex);
 
-    // One contiguous run of one/two independent ordinary roots and one/two
-    // different articles; every accepted intent must occupy its exact slot.
+    // Existing contiguous routes use the same explicit slot verifier.
     internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,
         IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,
-        IReadOnlyList<(long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)> roots,int rootIndex)
+        IReadOnlyList<(long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)> roots,int rootIndex) =>
+        rootIndex>=0 && rootIndex<=articles.Count && roots.Count is (1 or 2) &&
+        ProvesMixedRootWrites(basis,session,contractId,articles,roots,Enumerable.Range(rootIndex,roots.Count).ToArray());
+
+    // At most three independent writes; require the actual FIFO slot of
+    // every root, including the case of a header between two roots.
+    internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,
+        IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,
+        IReadOnlyList<(long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)> roots,IReadOnlyList<int> rootSlots)
     {
         if (articles.Count is <1 or >2 || roots.Count is <1 or >2 || articles.Count+roots.Count>3 ||
-            rootIndex<0 || rootIndex>articles.Count ||
+            rootSlots.Count!=roots.Count || rootSlots.Any(i=>i<0 || i>=articles.Count+roots.Count) ||
+            rootSlots.Count==2 && rootSlots[0]>=rootSlots[1] ||
             session==Guid.Empty || contractId<=0 || basis.IsPartial || MoreInWindow ||
             HasSilentJournalEntries || !HasValidContinuationFrom(basis) || Notifications.Count!=articles.Count+roots.Count) return false;
+        var articleSlots=Enumerable.Range(0,Notifications.Count).Where(i=>!rootSlots.Contains(i)).ToArray();
         bool Exact(SqlWriteNotification n,SqlWriteReceipt r,SqlWriteTarget changed) =>
             ContainsNotificationAfter(basis,n) && n.OperationId==r.OperationId && n.ClientSessionId==session &&
             n.RequestFingerprint==r.RequestFingerprint && n.Targets is [var target] && target==changed;
@@ -162,7 +173,7 @@ public sealed record SqlWriteFeedPage
                     { Target:{ Entity:SqlWriteEntity.Position } q,Before.Value:null or double,After.Value:double } number] ||
                 f.Field!=SqlPositionNumericPolicy.FormulaTarget(field) || q.Field!=SqlPositionNumericPolicy.Column(field) ||
                 f.Id!=positionId || q.Id!=positionId || number.Before.Equals(number.After) ||
-                !Exact(Notifications[rootIndex+i],root,q)) return false;
+                !Exact(Notifications[rootSlots[i]],root,q)) return false;
         }
         var kinds=new HashSet<SqlTotalsArticle>();
         for(var i=0;i<articles.Count;i++)
@@ -173,7 +184,7 @@ public sealed record SqlWriteFeedPage
                 article.GeneratedIdentity is not null || article.ClientSessionId!=session ||
                 article.Changes is not [{Target:{Entity:SqlWriteEntity.Contract} p,Before.Value:null or double} amount] ||
                 p.Id!=contractId || p.Field!=SqlTotalsArticlePolicy.Column(kind) || amount.Before.Equals(amount.After) ||
-                !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,amount.After) || !Exact(Notifications[i<rootIndex ? i : i+roots.Count],article,p)) return false;
+                !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,amount.After) || !Exact(Notifications[articleSlots[i]],article,p)) return false;
         }
         return true;
     }

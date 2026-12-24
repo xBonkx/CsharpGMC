@@ -111,6 +111,8 @@ internal static class SqlSchema32NoteWriterChecks
                 """, tx);
             if (kpArchiveFixture)
             {
+                // Same bounded relationship indexes as the normal runtime.
+                Exec(SqlRuntimeInstaller.LegalIndexDdl, tx);
                 // A historical standalone KP with existing legal/base links.
                 // Legacy return permits both, unlike archive creation. The
                 // base Pilot schema is NOT NULL; this optional fixture models
@@ -1062,6 +1064,94 @@ internal static class SqlSchema32NoteWriterChecks
                 Pass("s1_schema32_kp_restore_historical_link_exact_marker_terminal_absence_and_stale_peer");
                 Pass("s1_schema32_kp_archive_exact_marker_receipt_and_stale_peer_refusal");
                 Pass("s1_schema32_kp_archive_restore_nocount_provisional_rollback");
+                var groupRoot = SqlInteger.RequireInt32(Scalar(
+                    "SELECT id FROM dbo.contracts WHERE name=N'S1 stage supplier KP';")!);
+                var groupStage = SqlInteger.RequireInt32(Scalar(
+                    "SELECT id FROM dbo.contracts WHERE name=N'S1 stage supplier KP copy';")!);
+                var groupIds = new[] { groupRoot, groupStage }.Order().ToArray();
+                (SqlWriteFeedCursor Cursor, GmcSmeta.Core.Domain.DocRow[] Rows) ReadArchiveGroup() =>
+                    SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+                        (SqlFeedSnapshot.CaptureSchema32ReadCursor(c, t, token),
+                         groupIds.Select(id => GmcSmeta.Core.Domain.Workspace.ReadDocumentMetadata(c, id, token, t)
+                            ?? throw new InvalidOperationException("Missing KP/stage fixture.")).ToArray()),
+                        default).GetAwaiter().GetResult();
+                SqlServerWorkspace.SqlKpArchiveCommand CaptureGroup(
+                    (SqlWriteFeedCursor Cursor, GmcSmeta.Core.Domain.DocRow[] Rows) value, Guid session) =>
+                    SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, value.Cursor,
+                        value.Rows.Single(d => d.Id == groupRoot), Guid.NewGuid(), session,
+                        stages: value.Rows.Where(d => d.Id == groupStage).ToArray()).GetAwaiter().GetResult();
+                var groupBefore = ReadArchiveGroup();
+                var groupArchive = CaptureGroup(groupBefore, owner);
+                var peerArchive = CaptureGroup(groupBefore, staleWriterSession);
+                Check(groupArchive.IsGroup && groupArchive.DocumentIds.SequenceEqual(groupIds) &&
+                    groupArchive.Intent.Changes.Count == 2, "The complete KP/stage group was not pinned.");
+                foreach (var id in groupIds)
+                    Check(groupArchive.PrepareScope(groupArchive.Intent).TryGetMode(
+                        new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), out var mode) &&
+                        mode == SqlWriteLockMode.Exclusive, "Archive missed a group member's state scope.");
+                // An after-journal fault that suppresses one marker must abort
+                // the entire archive, not acknowledge a partially archived tree.
+                using (var fault = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    var prepared = SqlWriteExecutor.Prepare(groupArchive.Intent, groupArchive);
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn, fault, nonce);
+                    _ = SqlWritePreparation.Read(conn, fault, prepared.ExecutionScope, groupArchive.Intent,
+                        admitMissing: true, schema32FixtureNonce: nonce);
+                    Exec($"""
+                        CREATE TRIGGER dbo.s1_fixture_kp_group_archive_fault
+                        ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            DELETE dbo.meta WHERE [key]=N'gmc_kp_archived:{groupStage}';
+                        END;
+                        """, fault);
+                    var failed = false;
+                    try { _ = groupArchive.ApplyAndRecord(conn, fault, groupArchive.Intent); }
+                    catch (Exception ex) when (ex is SqlWriteDependencyException or DBConcurrencyException)
+                    {
+                        failed = true;
+                        Check(SqlWriteReceiptStore.Lookup(conn, fault, groupArchive.Intent).State == SqlWriteJournalState.Recorded,
+                            "Group fault did not reach the after-journal proof.");
+                    }
+                    finally { fault.Rollback(); }
+                    Check(failed, "Archive accepted only one persisted marker.");
+                }
+                Check(ReadArchiveGroup().Rows.SequenceEqual(groupBefore.Rows), "Fault left partial archive state.");
+                var groupAck = SqlWriteExecutor.Execute(cs, groupArchive.Intent, groupArchive);
+                var groupReceipt = SqlWriteReceipt.RequireConfirmed(owner, groupArchive.Intent, groupAck);
+                Check(groupReceipt.Changes.Count == 2 && groupReceipt.Changes.All(c => c.Before.Value is null &&
+                    c.After.Equals(groupReceipt.Changes[0].After)), "Incomplete group archive receipt.");
+                var groupArchived = ReadArchiveGroup();
+                Check(groupArchived.Rows.All(d => d.IsKpArchived) &&
+                    groupArchived.Rows.Select(d => d with { KpArchivedOn = "" }).SequenceEqual(groupBefore.Rows),
+                    "Group archive changed member data or failed to hide a stage.");
+                Check(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+                    groupArchive.ArePublishedMarkers(c, t, groupArchived.Rows, owner, groupAck, token),
+                    default).GetAwaiter().GetResult(), "Group archive did not publish every native marker.");
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, groupArchive.Intent).AlreadyRecorded &&
+                    SqlWriteExecutor.Execute(cs, peerArchive.Intent, peerArchive).State == SqlWriteExecutionState.Rejected,
+                    "Group archive peer or unknown-COMMIT protection failed.");
+                var rootOnlyRefused = false;
+                try
+                {
+                    _ = SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, groupArchived.Cursor,
+                        groupArchived.Rows.Single(d => d.Id == groupRoot), Guid.NewGuid(), owner).GetAwaiter().GetResult();
+                }
+                catch (SqlWriteDependencyException) { rootOnlyRefused = true; }
+                Check(rootOnlyRefused, "Group root could be restored separately.");
+                var groupRestore = CaptureGroup(groupArchived, owner);
+                var peerRestore = CaptureGroup(groupArchived, staleWriterSession);
+                var groupRestoreAck = SqlWriteExecutor.Execute(cs, groupRestore.Intent, groupRestore);
+                var groupRestoreReceipt = SqlWriteReceipt.RequireConfirmed(owner, groupRestore.Intent, groupRestoreAck);
+                Check(groupRestoreReceipt.Changes.Count == 2 && groupRestoreReceipt.Changes.All(c => c.After.Value is null) &&
+                    ReadArchiveGroup().Rows.SequenceEqual(groupBefore.Rows), "Group restore lost an exact native member.");
+                Check(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
+                    groupRestore.ArePublishedMarkers(c, t, groupBefore.Rows, owner, groupRestoreAck, token),
+                    default).GetAwaiter().GetResult(), "Group restore did not prove physical marker absence.");
+                Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, groupRestore.Intent).AlreadyRecorded &&
+                    SqlWriteExecutor.Execute(cs, peerRestore.Intent, peerRestore).State == SqlWriteExecutionState.Rejected &&
+                    SqlServerDatabase.Revision(conn) == rev, "Group restore peer/receipt or global revision guard failed.");
+                Pass("s1_schema32_kp_archive_complete_stage_group_atomic_receipt_restore_peer_fault");
             }
             finally
             {

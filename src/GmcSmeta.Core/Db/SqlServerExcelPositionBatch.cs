@@ -11,18 +11,39 @@ namespace GmcSmeta.Core.Db;
 /// receipt and COMMIT. No connection or transaction is opened here.</summary>
 internal static class SqlServerExcelPositionBatch
 {
-    // One previously verified parent per existing physical section. The same
-    // immutable map is used in the collision check, child MERGE and terminal SQL.
-    internal readonly record struct ExternalParent(long SystemId,long ParentId);
-    internal const string ExternalParentMapSql="OPENJSON(@externalParents) WITH(system_id bigint '$.SystemId',parent_id bigint '$.ParentId')";
-    internal static bool ValidExternalParents(ExternalParent[] parents,long[]? sections=null) =>
-        parents.Length>0 && parents.All(p=>p.SystemId is >0 and <=int.MaxValue && p.ParentId is >0 and <=int.MaxValue) &&
-        parents.Select(p=>p.SystemId).Distinct().Count()==parents.Length && parents.Select(p=>p.ParentId).Distinct().Count()==parents.Length &&
-        (sections is null || parents.Select(p=>p.SystemId).SequenceEqual(sections));
+    // Range of generated source ordinals, exact existing native parent and
+    // insertion ranks. Used by the collision probe, child MERGE and terminal SQL.
+    internal readonly record struct ExternalParent(long SystemId,long ParentId,int FirstIndex,int Count,int Order);
+    internal const string ExternalParentMapSql="OPENJSON(@externalParents) WITH(system_id bigint '$.SystemId',parent_id bigint '$.ParentId',first_idx int '$.FirstIndex',row_count int '$.Count')";
+    internal static string ExternalParentMatch(string row) =>
+        $"ep.system_id={row}.system_id AND {row}.idx>=ep.first_idx AND {row}.idx<ep.first_idx+ep.row_count AND {row}.parent_idx=-1";
+    internal static bool ValidExternalParents(ExternalParent[] parents,long[]? sections=null)
+    {
+        if(parents.Length==0 || parents.Select(p=>p.ParentId).Distinct().Count()!=parents.Length)return false;
+        int index=0;
+        foreach(var p in parents)
+        {
+            if(p.SystemId is <=0 or >int.MaxValue || p.ParentId is <=0 or >int.MaxValue || p.FirstIndex!=index ||
+                p.Count<1 || p.Order<0 || (long)p.Order+p.Count-1>int.MaxValue || (long)index+p.Count>SqlWriteGeneratedIds.MaxCount)return false;
+            index+=p.Count;
+        }
+        var domains=parents.GroupBy(p=>p.SystemId).ToArray();
+        if(!parents.SequenceEqual(domains.SelectMany(g=>g)) || sections is not null && !domains.Select(g=>g.Key).SequenceEqual(sections))return false;
+        foreach(var domain in domains)
+        {
+            long end=-1;
+            foreach(var p in domain.OrderBy(p=>p.Order))
+            {
+                if(p.Order<end)return false;
+                end=(long)p.Order+p.Count;
+            }
+        }
+        return true;
+    }
     internal static void BindExternalParents(SqlCommand command,ExternalParent[] parents) =>
         command.Parameters.Add("@externalParents",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(parents);
     private static string ExternalParentJoin(string join,string alias) =>
-        $"{join} {ExternalParentMapSql} ep ON ep.system_id=r.system_id AND r.parent_idx=-1 {join} dbo.positions {alias} ON {alias}.id=ep.parent_id AND {alias}.system_id=r.system_id AND {alias}.parent_id IS NULL";
+        $"{join} {ExternalParentMapSql} ep ON {ExternalParentMatch("r")} {join} dbo.positions {alias} ON {alias}.id=ep.parent_id AND {alias}.system_id=r.system_id AND {alias}.parent_id IS NULL";
 
     internal static void ValidateBlock(ExcelImportBlock block, CancellationToken token)
     {
@@ -187,6 +208,7 @@ internal static class SqlServerExcelPositionBatch
             externalParents is not null && (targets is null || !ValidExternalParents(externalParents,targets.Select(t=>t.Id).ToArray())))
             throw new DBConcurrencyException("Не подтверждён состав смешанного добавления Excel.");
         var mapped = new Dictionary<string, long>(StringComparer.Ordinal);
+        var externalBySection=externalParents?.ToLookup(p=>p.SystemId);
         var roots = 0;
         void Stage(DataTable rows) => StageRows(conn, tx, rows);
         using var insert = new SqlCommand("""
@@ -211,7 +233,21 @@ internal static class SqlServerExcelPositionBatch
             if(target is {Id:>0} existing)
             {
                 if(section.Parent.Length!=0)throw new DBConcurrencyException("Не подтверждены новые корневые позиции Excel.");
-                roots=checked(roots+AddSectionRows(data,existing.Id,section,ref nextIndex,ref bufferedTextChars,Stage,token,existing.Order,existingSourceHash,externalChildren:externalParents is not null));
+                if(externalParents is null)
+                    roots=checked(roots+AddSectionRows(data,existing.Id,section,ref nextIndex,ref bufferedTextChars,Stage,token,existing.Order,existingSourceHash));
+                else
+                {
+                    int offset=0;
+                    foreach(var span in externalBySection![existing.Id])
+                    {
+                        if(span.FirstIndex!=nextIndex || (long)offset+span.Count>section.Positions.Count)throw new DBConcurrencyException("Не подтверждён состав комплектующих Excel.");
+                        var family=new ExcelImportSection{Name=section.Name};
+                        family.Positions.AddRange(section.Positions.GetRange(offset,span.Count));
+                        roots=checked(roots+AddSectionRows(data,existing.Id,family,ref nextIndex,ref bufferedTextChars,Stage,token,span.Order,existingSourceHash,externalChildren:true));
+                        offset+=span.Count;
+                    }
+                    if(offset!=section.Positions.Count)throw new DBConcurrencyException("Не подтверждён состав комплектующих Excel.");
+                }
                 continue;
             }
             if(target is {Id:0} created && created.Order!=order)throw new DBConcurrencyException("Порядок новых разделов Excel изменился.");

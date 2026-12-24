@@ -17,12 +17,12 @@ public static partial class SqlServerRateTransfer
                 receipt.OperationId != Intent.OperationId || receipt.ClientSessionId != Intent.ClientSessionId ||
                 receipt.RequestFingerprint != Intent.RequestFingerprint || receipt.Changes.Count != Intent.Changes.Count)
                 return false;
-            try { RequireCreationRoot(conn,tx,token); }
-            catch(SqlWriteDependencyException) { return false; }
             ProcurementTouch? touch=null;
             if(supplierSwitch is not null)
                 try { touch=ReadSupplierTouch(conn,tx,new(Intent),token,receipt.GeneratedIdentity); }
                 catch (Exception error) when(error is InvalidDataException or SqlWriteDependencyException) { return false; }
+            try { RequireCreationRoot(conn,tx,token,CreatedPlanResultId(touch)); }
+            catch(SqlWriteDependencyException) { return false; }
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.TargetObject;

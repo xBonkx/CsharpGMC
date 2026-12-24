@@ -107,15 +107,16 @@ public static partial class SqlServerWorkspace
         bool? Locked, bool MarkerExists, string? Marker, SqlWriteValue[] Header);
 
     private static KpArchiveState ReadKpArchiveState(SqlConnection conn, SqlTransaction tx,
-        long documentId, string key, bool archive, bool legalEnabled, bool snapshot = false)
+        long documentId, string key, bool archive, bool legalEnabled, bool snapshot = false, long? groupRoot = null)
     {
         // Read the marker and owner together, preserving an absent key vs a
-        // physical row with NULL. Only archive needs the dependent range fence;
-        // restoration deliberately permits existing dependencies.
+        // physical row with NULL. The standalone archive needs the dependent
+        // range fence; restoration permits historical dependencies. The group
+        // command separately proves every root/child range, in both directions.
         var sql =
             @"SELECT c.object_id,c.name,c.kind,c.stage_of,c.stage_rest,c.base_contract_id,o.archived,
                      km.[key],km.[value],c.locked"
-            + (archive
+            + (archive && !groupRoot.HasValue
                 ? @",CASE WHEN EXISTS (SELECT 1 FROM dbo.contracts d WITH (UPDLOCK,HOLDLOCK)
                     WHERE d.stage_of=@id OR d.base_contract_id=@id) THEN 1 ELSE 0 END"
                 : ",0")
@@ -135,12 +136,14 @@ public static partial class SqlServerWorkspace
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
         cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
         using var r = cmd.ExecuteReader();
-        if (!r.Read() || r.IsDBNull(2) || r.GetString(2) != "kp" || !r.IsDBNull(3) ||
+        if (!r.Read() || r.IsDBNull(2) || r.GetString(2) != "kp" ||
+            (r.IsDBNull(3) ? (long?)null : SqlInteger.RequireInt64(r.GetValue(3))) !=
+                (documentId == groupRoot ? null : groupRoot) ||
             (!r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4))))
             throw new InvalidOperationException("Архивировать отдельно можно только самостоятельное КП.");
         if (!r.IsDBNull(6) && Convert.ToBoolean(r.GetValue(6)))
             throw new InvalidOperationException("Папка в архиве. Сначала верните папку в работу.");
-        if (archive && !r.IsDBNull(5))
+        if ((archive || groupRoot.HasValue) && !r.IsDBNull(5))
             throw new InvalidOperationException("КП связано с другим документом. Отдельное архивирование недоступно.");
         if (r.GetInt32(10) != 0)
             throw new InvalidOperationException("У КП есть связанные этапы или документы. Отдельное архивирование пока недоступно.");

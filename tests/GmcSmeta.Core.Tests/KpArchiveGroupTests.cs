@@ -1,0 +1,75 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class KpArchiveGroupTests
+{
+    private static DocRow Root(int id = 100) => new(id, 1, "kp", "КП", "КП", "КП", "", "", false,
+        0, 0, 0, 0) { LegalIdentity = new(null, false, "", "", null, "") };
+
+    private static DocRow Stage(int id, int number = 1) => Root(id) with { StageOf = 100, StageNo = number };
+
+    [Fact]
+    public void FullPhysicalGroupMovesBetweenModesWithoutFlatteningOrAffectingSiblings()
+    {
+        var root = Root();
+        var stage1 = Stage(11);
+        var stage2 = Stage(22, 2);
+        var unrelated = Root(99);
+        var obj = new ObjectRow(1, "Object", "", "", false, "");
+        var all = new[] { stage2, root, unrelated, stage1 };
+        Assert.Equal(new[] { stage1, stage2 },
+            SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, all));
+        var archived = all.Select(d => d.Id != unrelated.Id ? d with { KpArchivedOn = "2026-12-24" } : d).ToArray();
+        var archivedRoot = archived.Single(d => d.Id == root.Id);
+        var archivedStages = SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(archivedRoot, archived);
+        Assert.Equal(new[] { 11, 22 }, archivedStages!.Select(d => d.Id));
+        Assert.Equal(unrelated, Assert.Single(Navigation.VisibleDocuments(obj, archived, NavigationMode.Kp)));
+        var archiveTree = Assert.Single(Navigation.Documents(Navigation.VisibleDocuments(obj, archived, NavigationMode.Archive).ToArray()));
+        Assert.Equal(root.Id, archiveTree.Document.Id);
+        Assert.Equal(new[] { 11, 22 }, archiveTree.Children.Select(d => d.Document.Id));
+        Assert.Equal(4, Navigation.VisibleDocuments(obj, all, NavigationMode.Kp).Count());
+        Assert.Empty(Navigation.VisibleDocuments(obj, all, NavigationMode.Archive));
+    }
+
+    [Fact]
+    public void GroupDoesNotAbsorbForeignLegalLockedRestNestedOrPartiallyArchivedMember()
+    {
+        var root = Root();
+        var stage = Stage(11);
+        foreach (var bad in new[]
+        {
+            stage with { ObjectId = 2 }, stage with { Kind = "dop" }, stage with { Locked = true },
+            stage with { StageRest = true }, stage with { BaseContractId = 200 },
+            stage with { CompanyId = 9 }, stage with { KpArchivedOn = "2026-12-24" },
+            stage with { LegalIdentity = new(7, true, "7", "", null, "") },
+            stage with { LegalIdentity = new(null, false, "", "", null, "A") },
+            stage with { StageNo = 0 }, stage with { LegalIdentity = null }
+        })
+            Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, bad]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
+            [root, stage, Root(33) with { StageOf = stage.Id }]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
+            [root, stage, Root(33) with { BaseContractId = stage.Id }]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
+            [root, stage, Root(33) with { BaseContractId = root.Id }]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, stage, stage]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
+            Enumerable.Range(1, SqlServerWorkspace.SqlKpArchiveCommand.MaxStages + 1).Select(i => Stage(i))));
+    }
+
+    [Fact]
+    public void RestoreRequiresAllArchivedStagesOrUsesHistoricalRootOnlyRoute()
+    {
+        var root = Root() with { KpArchivedOn = "2026-12-24" };
+        var first = Stage(11) with { KpArchivedOn = root.KpArchivedOn };
+        var active = Stage(22, 2);
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, first, active]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
+            [root, first, active with { KpArchivedOn = "2026-12-23" }]));
+        Assert.Empty(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, active])!);
+        Assert.Empty(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root])!);
+        Assert.Equal(new[] { first }, SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, [root, first]));
+    }
+}

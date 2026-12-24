@@ -69,11 +69,11 @@ public static partial class EstimateReader
         if (ids is null) return null;
         if (identityReady is not null)
         {
-            if (ids.Count!=1 || schema32Snapshot is null || current.NativePositionOrders?.Count!=current.Positions) return null;
+            if (ids.Count is not (1 or 2) || schema32Snapshot is null || current.NativePositionOrders?.Count!=current.Positions) return null;
             SqlFeedSnapshot.RequireSnapshot(conn,schema32Snapshot);
         }
-        SqlEstimateIdentityOriginal.Row? identity=null;
-        SqlWriteValue? nativeSale=null;
+        var nativeRows=identityReady is null ? null : new Dictionary<long,(SqlEstimateIdentityOriginal.Row Identity,SqlWriteValue Sale)>(2);
+        var identityBudget=identityReady is null ? null : new SqlFeedProjectionBudget();
         var fresh = new Dictionary<int, PositionRow>(ids.Count);
         // Same bounded SQL batch size as the stage/financial row readers.
         // 2,500 changed rows require five round trips, not twenty-five.
@@ -85,21 +85,24 @@ public static partial class EstimateReader
             while (await r.ReadAsync(token).ConfigureAwait(false))
             {
                 var p=ReadPositionCurrent(r,saleRead is not null,clipboard:identityReady is not null);
-                if (identityReady is not null)
+                if (nativeRows is not null)
                 {
-                    if (identity is not null || !current.NativePositionOrders!.TryGetValue(p.Id,out var old) ||
+                    if (nativeRows.ContainsKey(p.Id) || !current.NativePositionOrders!.TryGetValue(p.Id,out var old) ||
                         old!=(p.SystemId,p.ParentId,p.OrderWasNull ? (int?)null : p.Order,p.StageSource,p.OutOfKpWasNull ? (bool?)null : p.OutOfKp)) return null;
-                    try { identity=SqlEstimateIdentityOriginal.ReadDisplayRow(r,new SqlFeedProjectionBudget()); }
+                    SqlEstimateIdentityOriginal.Row? identity;
+                    try { identity=SqlEstimateIdentityOriginal.ReadDisplayRow(r,identityBudget!); }
                     catch (SqlWriteDependencyException) { return null; }
                     if (identity is null) return null;
-                    nativeSale=SqlWriteValue.From(r.IsDBNull(7) ? null : r.GetValue(7)); // same native price as the display
+                    var nativeSale=SqlWriteValue.From(r.IsDBNull(7) ? null : r.GetValue(7)); // same native price as the display
+                    nativeRows.Add(p.Id,(identity,nativeSale));
                 }
                 fresh[p.Id]=p;
             }
         }
         var document=WithSparseSqlTotals(conn,contractId,token,schema32Snapshot,
             (totals,rules) => TryBuildSparse(current,fresh,totals,rules,ids.Count,token,saleRead:saleRead),saleRead);
-        if (document is not null && identity is not null && nativeSale is not null) identityReady!(identity,nativeSale);
+        if (document is not null && nativeRows is not null)
+            foreach (var p in nativeRows.Values) identityReady!(p.Identity,p.Sale);
         return document;
     }
 

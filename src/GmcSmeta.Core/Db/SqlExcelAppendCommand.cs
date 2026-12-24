@@ -53,15 +53,15 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         blocks = Array.AsReadOnly(step is null ? submitted.Select(CopyBlock).ToArray() : submitted.ToArray());
         sectionCount = blocks.Sum(b => b.Sections.Count);
         if(step?.ChildParents is { } multi && (multi.Length<2 || step.ChildParent is not null) ||
-            ChildOnly && (!AddsExistingRoot || ChildTargets.Length!=sectionCount || RootTargets.Length!=sectionCount ||
+            ChildOnly && (!AddsExistingRoot || ChildTargets.Length<sectionCount || RootTargets.Length!=sectionCount ||
                 !SqlServerExcelPositionBatch.ValidExternalParents(ExternalParents!,RootTargets.Select(t=>t.Id).ToArray())))throw Stale();
         keys = SqlServerExcelAppend.ValidateInput(sourceFile, blocks, default);
         payloadDigest = SqlActSignatureCommand.Digest(new { Keys = keys, Blocks = blocks });
         var id = original.Identity.ContractId;
         var target = new SqlWriteTarget(SqlWriteEntity.Contract, id, "excel_append_operation");
         var shifts=ChildShifts??[];
-        var shiftedSections=shifts.Length==0 ? Array.Empty<long>() : RootTargets.Zip(ChildTargets)
-            .Where(pair=>pair.Second.Shifts is {Length:>0}).Select(pair=>pair.First.Id).ToArray();
+        var shiftedSections=shifts.Length==0 ? Array.Empty<long>() : ChildTargetsWithSpans
+            .Where(child=>child.Shifts is {Length:>0}).Select(child=>child.Span!.SectionId).Distinct().ToArray();
         var orders=shifts.Select(shift=>new SqlWriteChange(new(SqlWriteEntity.Position,shift.Id,"order"),
             SqlWriteValue.From(step!.Removing ? shift.After : shift.Before),SqlWriteValue.From(step.Removing ? shift.Before : shift.After)));
         Intent = new(operation, owner, FixtureKind,

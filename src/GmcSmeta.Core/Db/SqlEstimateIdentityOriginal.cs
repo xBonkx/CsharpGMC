@@ -62,7 +62,13 @@ internal sealed class SqlEstimateIdentityOriginal
     // leave the previous immutable identity map unchanged except for quantity.
     // The financial command separately confirms its range and current terms.
     internal SqlEstimateIdentityOriginal? AfterOwnCompanyQuantity(string nonce,SqlSectionIdentity owner,Row native,SqlWriteAppliedChange quantity) =>
-        MatchesOwnCompanyQuantity(nonce,owner,native,quantity) ? new(this,native) : null;
+        AfterOwnCompanyQuantities(nonce,owner,[(native,quantity)]);
+
+    internal SqlEstimateIdentityOriginal? AfterOwnCompanyQuantities(string nonce,SqlSectionIdentity owner,
+        IReadOnlyList<(Row Native,SqlWriteAppliedChange Quantity)> changes) =>
+        changes.Count is 1 or 2 && changes.Select(c=>c.Native.Id).Distinct().Count()==changes.Count &&
+        changes.All(c=>MatchesOwnCompanyQuantity(nonce,owner,c.Native,c.Quantity))
+            ? new(this,changes.Select(c=>c.Native)) : null;
 
     internal bool MatchesOwnCompanyQuantity(string nonce,SqlSectionIdentity owner,Row native,SqlWriteAppliedChange quantity) =>
         OwnCompanyLeaf(nonce,owner,native) && quantity.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") &&
@@ -83,10 +89,14 @@ internal sealed class SqlEstimateIdentityOriginal
             BaseContractId:null, CompanyId:>0, AgreementId:null } && !HasChildren(native.Id) &&
         native is { Parent:null, StageSource:null, Outside:false };
 
-    private SqlEstimateIdentityOriginal(SqlEstimateIdentityOriginal source, Row replaced)
+    private SqlEstimateIdentityOriginal(SqlEstimateIdentityOriginal source,Row replaced) : this(source,[replaced]) { }
+
+    private SqlEstimateIdentityOriginal(SqlEstimateIdentityOriginal source,IEnumerable<Row> replaced)
     {
         Nonce = source.Nonce; Owner = source.Owner; EstimateCells = source.EstimateCells; parents = source.parents;
-        Rows = new ReadOnlyDictionary<long,Row>(new Dictionary<long,Row>(source.Rows) { [replaced.Id] = replaced });
+        var rows=new Dictionary<long,Row>(source.Rows);
+        foreach (var row in replaced) rows[row.Id]=row;
+        Rows = new ReadOnlyDictionary<long,Row>(rows);
     }
 
     // The full displayed KP already transports the native identity fields in its

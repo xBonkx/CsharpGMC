@@ -51,7 +51,7 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("b9a9f12a925b9e6b6aab9aa6627b89e6f3b9efd3d8c6d4734f5442c865889ec8",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(75, command.Parameters.Count); // 44 keys, one count, thirty named extensions.
+        Assert.Equal(76, command.Parameters.Count); // 44 keys, one count, thirty-one named extensions.
         Assert.Equal(SqlOrderIssueCommand.FixtureKind, command.Parameters["@manifestOrderIssueKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestOrderIssueKind)", sql);
         Assert.Equal(SqlOwnedAgreementSubjectCommand.AddressKind,command.Parameters["@manifestAgreementAddressKind"].Value);
@@ -84,7 +84,9 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Contains("THEN CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestExcelCreateKind)", sql);
         Assert.Contains("THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN", sql);
         Assert.Equal(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind, command.Parameters["@manifestKpArchiveKind"].Value);
-        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestKpArchiveKind)", sql);
+        Assert.Contains(" + CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND " +
+            "DATALENGTH(kind)=DATALENGTH(@manifestKpArchiveKind) AND CONVERT(varbinary(128),kind)=" +
+            "CONVERT(varbinary(128),@manifestKpArchiveKind)) THEN 1 ELSE 0 END", sql);
         Assert.Equal(SqlOwnedAgreementSubjectCommand.FixtureKind, command.Parameters["@manifestAgreementSubjectKind"].Value);
         Assert.Equal(SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind, command.Parameters["@manifestObjectArchiveKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestObjectArchiveKind)", sql);

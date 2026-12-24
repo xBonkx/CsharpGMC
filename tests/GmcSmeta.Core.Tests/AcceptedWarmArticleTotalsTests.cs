@@ -169,6 +169,13 @@ public sealed class AcceptedWarmArticleTotalsTests
             var three=Assert.IsType<AcceptedMoneyImage>(ready.WithMixedArticle(original,preparedHeader));
             var expected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(articleImage.Document,[edit,editB]));
             Assert.Equal(expected.Totals,three.Document.Totals);
+            var articleFirst=Assert.IsType<AcceptedMoneyImage>(articleImage.WithRootLiterals(expected,[root,next],default,financial));
+            Assert.Equal(three.Document.Totals,articleFirst.Document.Totals);
+            Assert.Equal(three.Positions[a.Id],articleFirst.Positions[a.Id]);
+            Assert.Equal(three.Positions[b.Id],articleFirst.Positions[b.Id]);
+            Assert.Null(articleImage.WithRootLiterals(expected,[root,root],default,financial));
+            Assert.Null(articleImage.WithRootLiterals(expected,[root,next,next],default,financial));
+            if(derived) Assert.Null(articleImage.WithRootLiterals(expected,[root,next],default));
             Assert.Equal(2,three.Positions.Count);
             Assert.Same(roots.Positions,three.Positions);
             Assert.Same(doc,three.Basis);

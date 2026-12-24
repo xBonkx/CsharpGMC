@@ -17,6 +17,7 @@ public static partial class SqlServerRateTransfer
         private readonly SqlWriteChange? supplierChange;
         private readonly SqlWriteGeneratedIds.RequestIdentity? priorSupplierTouch;
         private bool CreatesSupplierPlan=>supplierSwitch is { } selected && original.Rows[selected.Position].ProcurementId is null;
+        private long? CreatedPlanResultId(ProcurementTouch? touch)=>CreatesSupplierPlan && !(history&&!redo)?touch?.Id:null;
         private static readonly int TouchHeaderBytes=SqlWriteGeneratedIds.PayloadBytes(1);
         private static readonly int TouchProofBytes=TouchHeaderBytes+SqlMaterialSupplierCreateCommand.NativeTouchBytes;
 
@@ -121,25 +122,41 @@ public static partial class SqlServerRateTransfer
             return DecodeSupplierTouch(bytes,identity);
         }
 
-        // A first assignment retains its stricter ordinary/no-company owner
-        // rule. The transfer's locked native graph already proves all row and
-        // procurement ranges; this existing first-supplier predicate adds
-        // the exact document/form and owner checks, before/after/journal/ACK.
-        private void RequireCreationRoot(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+        // A first assignment preserves the original plain-owner check.
+        // Company KP reuse the independent root writer's exact native ranges,
+        // with only the proven generated procurement ID excepted after create
+        // or immediately before its own inverse. Price/receipt comparisons
+        // separately verify that plan's complete tuple and touch.
+        internal static string CreationRootSql(bool company,bool hold,bool retainedPlan)
+        {
+            if(company)
+                return SqlFinancialGraphCommand.DirectCompanyQuantitySql(hold,exactPosition:true,
+                    retainedRootPlan:retainedPlan,rootIdentity:true).TrimEnd().TrimEnd(';')+" AND "+PlanCreationShape+";";
+            var hint=hold?" WITH(HOLDLOCK)":"";
+            return $"""
+                SELECT p.system_id,p.name,p.unit,c.form FROM dbo.positions p{hint}
+                JOIN dbo.systems sy{hint} ON sy.id=p.system_id JOIN dbo.contracts c{hint} ON c.id=sy.contract_id
+                JOIN dbo.objects o{hint} ON o.id=c.object_id WHERE p.id=@position AND c.id=@owner AND c.object_id=@object
+                {SqlPlainPositionRead.MaterialSupplierCreateOwner} AND {PlanCreationShape};
+                """;
+        }
+
+        private void RequireCreationRoot(SqlConnection conn,SqlTransaction tx,CancellationToken token,long? retainedPlan)
         {
             if(!CreatesSupplierPlan) return;
             var root=original.Rows[supplierSwitch!.Position];
             var shown=original.Data.Target.Rows.Single(r=>r.Id==root.Id);
-            var hold=tx.IsolationLevel==IsolationLevel.Snapshot?"":" WITH(HOLDLOCK)";
-            using var cmd=new SqlCommand($"""
-                SELECT p.system_id,p.name,p.unit,c.form FROM dbo.positions p{hold}
-                JOIN dbo.systems sy{hold} ON sy.id=p.system_id JOIN dbo.contracts c{hold} ON c.id=sy.contract_id
-                JOIN dbo.objects o{hold} ON o.id=c.object_id WHERE p.id=@position AND c.id=@cid AND c.object_id=@object
-                {SqlPlainPositionRead.MaterialSupplierCreateOwner} AND {PlanCreationShape};
-                """,conn,tx);
+            var company=original.TargetCompany;
+            if(company is <=0 || retainedPlan is <=0) throw new SqlWriteDependencyException("Не подтверждён владелец закупки.");
+            using var cmd=new SqlCommand(CreationRootSql(company.HasValue,tx.IsolationLevel!=IsolationLevel.Snapshot,retainedPlan.HasValue),conn,tx);
             cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=root.Id;
-            cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=root.Owner;
+            cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=root.Owner;
             cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.TargetObject;
+            if(company is long companyId)
+            {
+                cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=companyId;
+                if(retainedPlan is long retainedId) cmd.Parameters.Add("@retainedRootPlan",SqlDbType.BigInt).Value=retainedId;
+            }
             using var cancellation=SqlReadCancellation.Register(cmd,token);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
             if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=root.System || reader.IsDBNull(1) || reader.GetString(1)!=shown.Name ||

@@ -107,5 +107,6 @@ public partial class MainWindow
 
     private bool CanStartDocumentMutation(DocRow expected) =>
         !KpCopyUndoAffects(expected.Id) && !EmptyKpTrashAffects(expected.Id) && !LegalTransferAffects(expected.Id) &&
+        !KpArchiveAffects(expected.Id) &&
         (!_estimateCache.TryGetValue(expected.Id, out var cached) || cached.CanTransferDocument);
 }

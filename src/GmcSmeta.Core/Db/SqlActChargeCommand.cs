@@ -965,21 +965,22 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             ? MatchNativeChargeReadback(before,observed,receipt) : null;
     }
 
-    // The independently editable linked PNR already captured the same
-    // financial native graph as MatchesFinancialReadback in this Snapshot.
-    // Its exact metadata, local protected header, own and peer lines must
-    // still match. Graph absence or drift is not proof: keep the SQL fallback.
-    internal bool? MatchLinkedFinancialPnrReadback(long contractId,long actId,SqlWriteScopePlan domainScope,
+    // Independent charges in a linked ordinary act share the same native
+    // financial graph: @financial=1 masks all three local charge columns.
+    // ReadEditable captured that graph (or proved its keys absent) in this
+    // Snapshot. The native owner and exact one-field receipt remain separate.
+    internal bool? MatchLinkedChargeReadback(long contractId,long actId,SqlWriteScopePlan domainScope,
         SqlWriteReceipt receipt,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges)
     {
-        if(originals is not [var before] || before is not {Field:SqlActChargeField.Pnr,FullRestOnly:false,
-                SpecialFinancialCharge:true,DisplayedOpeningGraph:{FinancialStorage:{Length:>0}} graph} ||
+        if(originals is not [var before] || before is not {FullRestOnly:false, ExtraFinancialStorageDigest:null,
+                OrdinaryInitialSignedPeer:null} ||
             before.Identity is not {Signed:false,Form:"",SpecialForm:null,DocumentKind:"dop",BaseContractId:>0,
-                LinkedInitialNet:null,GrossAdjustmentCents:0,SectionJson:""} h ||
+                LinkedInitialNet:null,GrossAdjustmentCents:0} h ||
             before.ActId!=actId || h.ContractId!=contractId ||
-            freshCharges?.Where(c=>c.Field==SqlActChargeField.Pnr).Take(2).ToArray() is not [var observed] ||
-            observed is not {AllowExtras:true,FullRestOnly:false,SpecialFinancialCharge:true,
-                ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} || observed.DisplayedOpeningGraph!=graph ||
+            !SqlActChargeOriginal.SupportsMode(before.Field,h.SmrMode,h.SectionJson.Length>0) ||
+            freshCharges?.Where(c=>c.Field==before.Field).Take(2).ToArray() is not [var observed] ||
+            observed is not {AllowExtras:true,FullRestOnly:false,ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} ||
+            !SameLinkedChargeGraph(before,observed) ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Object,h.ObjectId,SqlWriteScopeRole.State),out _) ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.State),out _) ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Contract,contractId,SqlWriteScopeRole.State),out _) ||
@@ -987,6 +988,13 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             !domainScope.TryGetMode(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.State),out _)) return null;
         return MatchNativeChargeReadback(before,observed,receipt);
     }
+
+    private static bool SameLinkedChargeGraph(SqlActChargeOriginal before,SqlActChargeOriginal observed) =>
+        before.SpecialFinancialCharge==observed.SpecialFinancialCharge &&
+        (before.SpecialFinancialCharge
+            ? before.DisplayedOpeningGraph is {FinancialStorage:{Length:>0}}
+            : before is {DisplayedOpeningGraph:null,Identity:{ExplicitGroup:null,GroupFingerprint:null}}) &&
+        before.DisplayedOpeningGraph==observed.DisplayedOpeningGraph;
 
     private bool? MatchNativeChargeReadback(SqlActChargeOriginal before,SqlActChargeOriginal observed,SqlWriteReceipt receipt)=>
         observed.Field==before.Field && observed.ActId==before.ActId && observed.Identity.SameNative(before.Identity) &&

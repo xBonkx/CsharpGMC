@@ -248,7 +248,7 @@ internal sealed class SqlSectionOrderOriginal
           AND c.locked=0
         """ + "\n" + IndependentExtraDeleteBeforeAct + IndependentExtraDeleteStructureGraph;
 
-    private const string OwnedStructureGraphSql =
+    internal const string OwnedStructureGraphSql =
         OwnedStructureGraphBeforeAct + " OR a.signed<>0" + OwnedStructureGraphAfterAct;
 
     private const string OwnedStructureGraphBeforeAct =

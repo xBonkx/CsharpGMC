@@ -15,7 +15,7 @@ public sealed class RetainedProcurementRateTests
             existing ? new("Кран",supplier.HasValue?"Завод":null) : null);
 
     private SqlServerRateTransfer.OwnedOriginal Snapshot(SqlServerRateTransfer.NativeRateRow s,SqlServerRateTransfer.NativeRateRow t,
-        bool protectedPrice=false,long? reviewedSupplier=null,bool supplierTouchSlot=false)
+        bool protectedPrice=false,long? reviewedSupplier=null,bool supplierTouchSlot=false,long? targetCompany=null)
     {
         RateDocument Document(SqlServerRateTransfer.NativeRateRow r,bool donor)
         {
@@ -25,7 +25,7 @@ public sealed class RetainedProcurementRateTests
         }
         var data=new TransferData(Document(s,true),Document(t,false),protectedPrice?[21]:[]);
         if(supplierTouchSlot) data=SqlServerRateTransfer.WithNativeSupplierNames(data,[s,t]);
-        return new(Nonce,_epoch,data,true,[s,t],101,202,reviewedObjects:new(101,202),supplierTouchSlot:supplierTouchSlot);
+        return new(Nonce,_epoch,data,true,[s,t],101,202,targetCompany:targetCompany,reviewedObjects:new(101,202),supplierTouchSlot:supplierTouchSlot);
     }
     private SqlServerRateTransfer.OwnedCommand Prepare(SqlServerRateTransfer.OwnedOriginal b) =>
         b.PreparePurchaseRates([new(11,21,[(RateFields.PurchasePrice,17.25m)])],false,Guid.NewGuid(),_session);
@@ -214,14 +214,17 @@ public sealed class RetainedProcurementRateTests
     }
 
     [Theory]
-    [InlineData("",false)]
-    [InlineData("kp",true)]
-    public void FirstSupplierAndPriceUseGeneratedProcurementProofAndDeleteOnlyThatPlan(string form,bool replace)
+    [InlineData("",false,null)]
+    [InlineData("kp",true,null)]
+    [InlineData("",false,79L)]
+    [InlineData("kp",true,79L)]
+    public void FirstSupplierAndPriceUseGeneratedProcurementProofAndDeleteOnlyThatPlan(string form,bool replace,long? company)
     {
         var s=Row(true,true,17); var t=Row(false,false) with { PlanCreationForm=form,PurchasePrice=replace?8d:null };
-        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow target)=>Snapshot(s,target,supplierTouchSlot:true);
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow target)=>Snapshot(s,target,supplierTouchSlot:true,targetCompany:company);
         var before=Observe(t);
         Assert.True(before.HasOwnedPurchaseRatePair(11,21));
+        Assert.False(Snapshot(s,t,supplierTouchSlot:true,targetCompany:0).HasOwnedPurchaseRatePair(11,21));
         Assert.Equal("Завод",before.Data.Source.Rows.Single().Supplier); // exact native preview, no directory re-query
         Assert.False(Snapshot(s,t).HasOwnedPurchaseRatePair(11,21));
         Assert.False(Observe(t with { PlanCreationForm=null }).HasOwnedPurchaseRatePair(11,21));
@@ -233,6 +236,7 @@ public sealed class RetainedProcurementRateTests
         Assert.Null(supplier.Expected.Value); Assert.Equal(17L,supplier.Desired.Value);
         Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position,21,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive),cmd.PrepareScope(cmd.Intent).Requests);
         cmd.RequireCurrent(before);
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(Snapshot(s,t,supplierTouchSlot:true,targetCompany:80)));
         var touch=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(14),"Записал",901);
         var created=t with { PurchasePrice=17.25,ProcurementId=901,Supplier=17,UpdatedAt=touch.At,UpdatedBy=touch.By,RetainedPlan=new("Кран","Завод") };
         var after=Observe(created);
@@ -260,6 +264,28 @@ public sealed class RetainedProcurementRateTests
         var redone=new SqlWriteReceipt(redo.Intent,redo.RequireResult(before,Observe(newTarget),newTouch)){GeneratedIdentity=redo.EncodeSupplierTouch(newTouch)};
         Assert.Equal(newTouch,redo.DecodeSupplierTouch(redone.GeneratedIdentity!,new(redo.Intent)));
         Assert.True(redo.MatchesTargetReadbackRows(redone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,newTarget}}));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompanyFirstAssignmentUsesTheExistingIndependentRootRangesAndOnlyItsReceiptPlan(bool writing)
+    {
+        var before=SqlServerRateTransfer.OwnedCommand.CreationRootSql(true,writing,false);
+        var after=SqlServerRateTransfer.OwnedCommand.CreationRootSql(true,writing,true);
+        var independent=SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,rootIdentity:true).TrimEnd().TrimEnd(';');
+        Assert.StartsWith(independent+" AND ",before);
+        Assert.Equal(before.Replace("WHERE pr.position_id=p.id)","WHERE pr.position_id=p.id AND pr.id<>@retainedRootPlan)"),after);
+        foreach(var predicate in new[]{"c.company_id=@company","c.object_id=@object","p.id=@position",
+            "p.system_id,p.name,p.unit,c.form","sy.stage_sys_src IS NULL","p.parent_id IS NULL",
+            "linked.stage_of=c.id OR linked.base_contract_id=c.id","al.position_id=p.id",
+            "sl.position_id=p.id","mv.position_id=p.id","DATALENGTH(p.name) BETWEEN 2 AND 512"})
+            Assert.Contains(predicate,before);
+        Assert.DoesNotContain("@retainedRootPlan",before);
+        Assert.Contains("c.company_id IS NULL",SqlServerRateTransfer.OwnedCommand.CreationRootSql(false,writing,false));
+        Assert.DoesNotContain("c.company_id=@company",SqlServerRateTransfer.OwnedCommand.CreationRootSql(false,writing,true));
+        if(writing) Assert.Contains("WITH(UPDLOCK,HOLDLOCK)",before);
+        else Assert.DoesNotContain("HOLDLOCK",before);
     }
 
     [Fact]

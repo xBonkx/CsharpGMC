@@ -23,7 +23,9 @@ public sealed class OwnedEstimateKpArchiveSourceTests
             shell.IndexOf("private async void RunOwnedKpArchive(", StringComparison.Ordinal)];
         Assert.Contains("Locked: false, IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null", gate);
         Assert.Contains("doc.LegalIdentity?.AgreementId is null", gate);
-        Assert.Contains("d.StageOf == doc.Id || d.BaseContractId == doc.Id", gate);
+        Assert.Contains("SelectDisplayedStages(doc, _docs)", gate);
+        Assert.Contains("stages.All(CanStartDocumentMutation)", gate);
+        Assert.Contains("d.BaseContractId == doc.Id", gate);
         Assert.Contains("IsCurrentEstimatePage(doc.Id, doc.ObjectId, estimate)", gate);
         Assert.Contains("!o.Archived", gate);
         Assert.Contains("CanStartDocumentMutation(doc)", gate);
@@ -48,7 +50,7 @@ public sealed class OwnedEstimateKpArchiveSourceTests
         Assert.Contains("else RunOwnedKpArchive(doc, nonce);", shell);
         var adapter = Source("src/GmcSmeta.Core/Db/SqlKpArchiveCommand.cs");
         Assert.Contains("var archive = !doc.IsKpArchived;", adapter);
-        Assert.Contains("if (!SameNativeState(original, before))", adapter);
+        Assert.Contains("if (!SameNativeState(originals[id], native))", adapter);
         Assert.Contains("MarkerExists = Archive, Marker = marker", adapter);
         Assert.Contains("if (!reader.Read()) return !reader.NextResult() && !archive;", adapter);
     }

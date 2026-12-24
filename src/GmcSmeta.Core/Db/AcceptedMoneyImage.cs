@@ -39,25 +39,37 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         ReferenceEquals(proof.Positions,Positions) && ReferenceEquals(proof.Changes,Changes);
 
     internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token,
+        SqlFinancialArticleSnapshot? financial=null) => WithRootLiterals(result,[input],token,financial);
+
+    // Independent roots use the unchanged header image and the same ordinary
+    // row-map reduction, whether their native receipts surround the article or not.
+    internal AcceptedMoneyImage? WithRootLiterals(EstimateDocument result,IReadOnlyList<SqlWritePreparedCommand> inputs,CancellationToken token,
         SqlFinancialArticleSnapshot? financial=null)
     {
-        if (Changes.Length is <1 or >2 || ArticleSource is not {} native || !HasArticles ||
+        if (Changes.Length is <1 or >2 || inputs.Count is <1 or >2 || inputs.Count+Changes.Length>3 ||
+            ArticleSource is not {} native || !HasArticles ||
             Positions.Count!=0 || !ReferenceEquals(Basis.Rows,Document.Rows) ||
             Changes.Select(c=>c.Target).Distinct().Count()!=Changes.Length ||
             Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Contract ||
                 !SqlTotalsArticlePolicy.TryFindMixedRootArticle(c.Target.Field,out var kind) ||
-                Changes.Length>1 && kind==SqlTotalsArticle.SmrPercent ||
+                inputs.Count+Changes.Length>2 && kind==SqlTotalsArticle.SmrPercent ||
                 !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,c.Desired) ||
                 c.Expected.Equals(c.Desired) || !MatchesMixedHeaderMode(native,kind)) ||
-            input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
-            number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
-            change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) ||
             result.Totals.Pnr!=Document.Totals.Pnr || result.Totals.Transport!=Document.Totals.Transport ||
             result.SmrMode!=Document.SmrMode || result.SmrPercent!=Document.SmrPercent ||
             (Document.SmrMode=="percent" && result.Totals.Smr!=Totals.PercentSmr(result.Totals.Materials,Document.SmrPercent) ||
-                Document.SmrMode is ("sum" or "systems") && result.Totals.Smr!=Document.Totals.Smr) ||
-            Create(Document,result,[input.Intent.Changes],token) is not {} rows || rows.Positions.Count!=1 ||
-            !rows.Positions.ContainsKey(scalar.PositionId)) return null;
+                Document.SmrMode is ("sum" or "systems") && result.Totals.Smr!=Document.Totals.Smr)) return null;
+        var ids=new HashSet<long>(); SqlPositionNumericField? field=null;
+        foreach(var input in inputs)
+        {
+            if (input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
+                number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
+                change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) || !ids.Add(scalar.PositionId) ||
+                field is {} previous && previous!=scalar.Field) return null;
+            field=scalar.Field;
+        }
+        if (Create(Document,result,inputs.Select(i=>i.Intent.Changes).ToArray(),token) is not {} rows ||
+            !ids.SetEquals(rows.Positions.Keys)) return null;
         var composed=rows with {Prefix=this,Basis=this.Basis};
         return composed.WithVerifiedMixedRoot(ReferenceEquals(financial?.Original,native) ? financial : null,token);
     }
