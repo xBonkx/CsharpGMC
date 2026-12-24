@@ -143,7 +143,9 @@ internal static class RuntimeAddressedCostPurchaseChecks
             var dataKey=material?"_materialsData":"_costSummaryData";
             Program.PumpUntil(()=>Idle() && Field(tabFinancial) is not null && Field(dataKey) is not null,tab+" authoritative snapshot");
             var grid=(DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_GRID_CACHE_TEST")=="1")RuntimeViewportCacheOption.Apply(grid);
             page.UpdateLayout();
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_GRID_CACHE_TEST")=="1")RuntimeViewportCacheOption.Report(grid,"before_series");
             string EditorKey()=> material?"_addressedMaterialsPurchase":"_addressedSummaryPurchase";
             var col=grid.Columns.SingleOrDefault(c=>!c.IsReadOnly && c.Visibility==Visibility.Visible &&
                 (material ? c.Header?.ToString()=="Закуп за ед." : c.SortMemberPath=="m_ucost"));
@@ -434,6 +436,7 @@ internal static class RuntimeAddressedCostPurchaseChecks
                 double p95=next.Length==0?double.NaN:next[(int)Math.Ceiling(next.Length*.95)-1];
                 Console.WriteLine($"TARGET {tab} {target} n={next.Length} next_p95_ms={p95:F1} next_max_ms={(next.Length==0?double.NaN:next[^1]):F1} enter_max_ms={(group.Length==0?double.NaN:group.Max(t=>t.Enter)):F1}");
             }
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_GRID_CACHE_TEST")=="1")RuntimeViewportCacheOption.Report(grid,"after_series");
             var settle=Stopwatch.StartNew();
             Program.PumpUntil(Idle,tab+" SQL/readback settle");
             Console.WriteLine($"SETTLED {tab} submitted={actual.Count}/{quota} ms={settle.Elapsed.TotalMilliseconds:F1} {State()}");

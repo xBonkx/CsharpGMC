@@ -1640,3 +1640,12 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1369"></a>
 
 - [ ] **№A1369 · №01.5 · Связанный КП fixed stage: независимые literal цены клиента в едином FIFO · 24.12.2026 · CODE DONE (узкий admission + immediate root amount + exact full terminal), real WPF/SQL functional PASS.** Precomputed native eligible roots at same displayed checkpoint, 3/3 real first-attempt independent inputs while previous preparation/write pending. Same common reservation/FIFO sequential full graph prepare from positive own receipt, no weakened ownership or signed-stage gates. Each root price/amount immediate; complete Stage/graph terminal, exact receipts and own history, full native Same in actual snapshot. Background 22.8s full graph still slow; derived totals waiting, scroll max135ms, Enter max61.6. NOT finished speed optimization or all fields; targeted linked scope, canonical immediate derived totals, real Undo/peer/unknown and cross-tab remain.
+
+
+<a id="s01-accept-a1370"></a>
+
+- [ ] **№A1370 · №01.3 · Материалы/Сводная: независимая закупочная ячейка при своей активной native сверке · 24.12.2026 · CODE DONE (узкий same active cost tab), actual WPF/SQL PASS.** Same shared own InputReadback lease with real mounted exact candidate, same row denied with lease intact, next distinct consumes only unpublished own read, A+B immediately correct, 2/2 SQL+journal each tab, new checkpoint, shared sparse publication. Visible next 9.1/21.0ms; Enter max38.4/20.5, settle931/840ms. Others/foreign/signed/mixed remain guarded.
+
+<a id="s01-accept-a1371"></a>
+
+- [ ] **№A1371 · №01.3 · Материалы/Сводная: отмена нового черновика после прерывания собственной сверки · 24.12.2026 · CODE DONE (узкий), actual WPF/SQL PASS.** Old confirmed A retained; actual B opens same owned lease then CancelEdit(Cell/Row), no B reservation or journal, exactly 1/1 actual operation each tab, B unchanged native/display, mandatory A-read settles and checkpoint advances. No new queue; rejected/unknown protection retained.

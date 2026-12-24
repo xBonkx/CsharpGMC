@@ -45,6 +45,7 @@ internal static class RuntimeInputBurstChecks
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_PURCHASE_ONLY")=="1") return RuntimeAddressedCostPurchaseChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_PRICE_SERIES_ONLY")=="1") return RuntimeLinkedPriceSeriesChecks.Run(page,cs,lease.Nonce);
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_COMPANY_TEXT_ONLY")=="1") return RuntimeLinkedCompanyTextChecks.Run(page,cs,lease.Nonce);
             object? Field(string n)=>typeof(EstimateView).GetField(n,Private)!.GetValue(page);
             bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
             // Collect only transitions in actual admission/publication state. No re-invocation
@@ -77,6 +78,7 @@ internal static class RuntimeInputBurstChecks
                 Program.PumpUntil(()=>tab=="Estimate" || (tab=="Materials"?Field("_materialsLoading") is false && Field("_materialsData") is not null:Field("_summaryLoading") is false && Field("_costSummaryData") is not null),tab);
                 page.UpdateLayout();
                 var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):(DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
+                if(Environment.GetEnvironmentVariable("GMC_INPUT_GRID_CACHE_TEST")=="1") { RuntimeViewportCacheOption.Apply(grid); grid.UpdateLayout(); RuntimeViewportCacheOption.Report(grid,"before_series"); }
                 Console.WriteLine($"TAB {tab} start={t0:O} ready={DateTime.UtcNow:O} ms={timer.Elapsed.TotalMilliseconds:F1}");
                 if(tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled) {purchase.IsChecked=true;page.UpdateLayout();}
                 long Id(object r)=>r switch {EditableEstimateRow x when !x.IsSystem=>x.Id,EstimateView.MaterialsRow {IsSystemHeader:false,IsGroup:false,IsSub:false,HasChildren:false} m=>m.PositionId,EstimateView.SummaryRow {Kind:"pos",HasKids:false} s=>s.PositionId,_=>0};
@@ -211,6 +213,7 @@ internal static class RuntimeInputBurstChecks
                     var next=group.Select(x=>x.Next).Order().ToArray();
                     Console.WriteLine($"TARGET {tab} {group.Key} n={next.Length} next_p95_ms={next[(int)Math.Ceiling(next.Length*.95)-1]:F1} next_max_ms={next[^1]:F1} enter_max_ms={group.Max(x=>x.Enter):F1}");
                 }
+                if(Environment.GetEnvironmentVariable("GMC_INPUT_GRID_CACHE_TEST")=="1")RuntimeViewportCacheOption.Report(grid,"after_series");
                 var settle=Stopwatch.StartNew(); Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle();},tab+" SQL/readback settle");
                 Console.WriteLine($"SETTLE {tab} utc={DateTime.UtcNow:O} ms={settle.Elapsed.TotalMilliseconds:F1} submitted={edits.Count}");
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
