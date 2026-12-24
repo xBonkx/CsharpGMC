@@ -20,17 +20,18 @@ internal sealed partial class SqlFinancialGraphCommand
             original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,"formulas"),out var raw))
         {
             var next=SqlServerDatabase.PrepareScopedPurchasePrice(price,raw,input,"price");
-            if(next.Formulas.Equals(raw))
-                proof=AddressedLinkedSale.TryCreate(original,indexes,position,
-                    new(new(SqlWriteEntity.Position,position,"price"),price,next.Price));
+            proof=AddressedLinkedSale.TryCreate(original,indexes,position,
+                new(new(SqlWriteEntity.Position,position,"price"),price,next.Price),
+                new(new(SqlWriteEntity.Position,position,"formulas"),raw,next.Formulas));
         }
         return CreateCellsCore(original,"price",new Dictionary<long,string>{{position,input}},operation,session,
             nullActPriceIsZero:true,addressedLinkedSale:proof);
     }
     // One fixed-stage sale whose existing linked price UPDATE has no effects.
-    // The full canonical planner still supplies the expected postimage. This
-    // proof replaces only graph-wide locks/native CAS for a rigorously bounded
-    // operation; no stage/act/proportional-money writer may enter this route.
+    // A fixed non-rest target suppresses proportional money, and all incoming
+    // copies are excluded or exact SQL <> no-ops. The canonical scalar writer
+    // can therefore use a structural root price/raw-map edge, not copy the full
+    // graph. This remains explicit opt-in; no stage/act writer enters it.
     internal sealed partial class AddressedLinkedSale
     {
         private const int MaxMembers=64;
@@ -80,7 +81,8 @@ internal sealed partial class SqlFinancialGraphCommand
         // the authoritative Snapshot; stage/copy membership comes from that
         // same complete native graph. Current SQL must match the WHOLE incoming
         // root range (not merely the copy IDs that happen to be written).
-        internal static AddressedLinkedSale? TryCreate(SqlFinancialGraphOriginal original,Indexes indexes,long id,SqlWriteChange amount)
+        internal static AddressedLinkedSale? TryCreate(SqlFinancialGraphOriginal original,Indexes indexes,long id,
+            SqlWriteChange amount,SqlWriteChange? formulaChange=null)
         {
             if(original is not {EstimateCells:true,SummaryLink:null,AddressedPurchases:{ } roots} ||
                 original.Identity is not {Schema32Fixture:true,Kind:"kp",CompanyId:>0,AgreementId:null,BaseContractId:null,
@@ -99,43 +101,41 @@ internal sealed partial class SqlFinancialGraphCommand
                 !Is(P,id,"parent_id",null) || !Is(P,id,"stage_src",null) || !Is(P,id,"out_of_kp",false) ||
                 Cell(P,id,"system_id")?.Value is not long sy || sy<=0 || !Is(S,sy,"contract_id",owner.ContractId) ||
                 !Is(S,sy,"stage_sys_src",null) || Cell(P,id,"price") is not {Value:null or double} price || !price.Equals(amount.Expected) ||
-                Cell(P,id,"qty") is not {Value:null or double} qty || Cell(P,id,"formulas") is not {Value:string} map)
+                Cell(P,id,"qty") is not {Value:null or double} qty || Cell(P,id,"formulas") is not {Value:null or string} map)
                 return null;
 
+            var formulaTarget=new SqlWriteTarget(P,id,"formulas");
+            var formula=formulaChange??new SqlWriteChange(formulaTarget,map,map);
+            if(formula.Target!=formulaTarget || !formula.Expected.Equals(map) || !LiteralMap(map,formula.Desired))return null;
+
+            var topology=original.Graph.LinkedTopology();
+            var incoming=topology.Incoming(id);
+            if(topology.Parents.Contains(id) || topology.ActPositions.Contains(id) ||
+                topology.StageHeaders.Count>MaxMembers || incoming.Count>MaxMembers)return null;
             var stages=new Dictionary<long,Stage>();
-            var incoming=new List<long>();
-            var actPositions=new HashSet<long>();var protectedOwners=new HashSet<long>();
-            foreach(var (key,value) in cells)
+            foreach(var (stageId,value) in topology.StageHeaders)
             {
-                if(key.Entity==C && key.Field=="stage_of" && key.Id!=owner.ContractId)
-                {
-                    if(!value.MatchesNative(owner.ContractId) || stages.Count==MaxMembers ||
-                        Cell(C,key.Id,"object_id") is not { } obj || !obj.MatchesNative(owner.ObjectId) ||
-                        Cell(C,key.Id,"kind") is not { } kind || !kind.MatchesNative("kp") ||
-                        Cell(C,key.Id,"stage_rest") is not {Value:bool} rest ||
-                        Cell(C,key.Id,"stage_sum") is not {Value:null or double} sum ||
-                        Cell(C,key.Id,"locked") is not {Value:bool} locked) return null;
-                    stages.Add(key.Id,new(key.Id,obj,kind,value,rest,sum,locked));
-                }
-                else if(key.Entity==P && key.Field=="stage_src" && value.MatchesNative(id))
-                { if(incoming.Count==MaxMembers)return null;incoming.Add(key.Id); }
-                else if(key.Entity==P && key.Field=="parent_id" && value.MatchesNative(id)) return null;
-                else if(key.Entity==SqlWriteEntity.ActLine && key.Field=="position_id" && value.Value is long pos) actPositions.Add(pos);
-                else if(key.Entity==SqlWriteEntity.Act && key.Field=="contract_id" && value.Value is long contract &&
-                    !Is(SqlWriteEntity.Act,key.Id,"signed",false)) protectedOwners.Add(contract);
+                if(!value.MatchesNative(owner.ContractId) ||
+                    Cell(C,stageId,"object_id") is not { } obj || !obj.MatchesNative(owner.ObjectId) ||
+                    Cell(C,stageId,"kind") is not { } kind || !kind.MatchesNative("kp") ||
+                    Cell(C,stageId,"stage_rest") is not {Value:bool} rest ||
+                    Cell(C,stageId,"stage_sum") is not {Value:null or double} sum ||
+                    Cell(C,stageId,"locked") is not {Value:bool} locked)return null;
+                stages.Add(stageId,new(stageId,obj,kind,value,rest,sum,locked));
             }
-            if(!stages.Values.Any(s=>s.Fixed) || actPositions.Contains(id))return null;
+            if(!stages.Values.Any(s=>s.Fixed))return null;
             var copies=new List<Copy>();
             foreach(long copy in incoming)
             {
                 if(Cell(P,copy,"system_id")?.Value is not long system || system<=0 ||
                     Cell(S,system,"contract_id")?.Value is not long contract || !stages.TryGetValue(contract,out var stage) ||
                     Cell(P,copy,"parent_id") is not { } parent || Cell(P,copy,"out_of_kp") is not { } outside ||
-                    Cell(P,copy,"stage_src") is not { } source || stage.Rest.MatchesNative(true))return null;
+                    Cell(P,copy,"stage_src") is not { } source ||
+                    stage.Rest.MatchesNative(true) && stage.Sum.Value is null)return null;
                 SqlWriteValue? eligiblePrice=null;
                 if(stage.Eligible)
                 {
-                    if(protectedOwners.Contains(contract) || actPositions.Contains(copy) ||
+                    if(topology.ProtectedOwners.Contains(contract) || topology.ActPositions.Contains(copy) ||
                         Cell(P,copy,"price") is not {Value:null or double} old ||
                         old.Value is double n && n!=desired) return null;
                     // Preserve SQL NULL/<> behavior. A signed or fixed copy
@@ -146,6 +146,37 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             return new(original,root,indexes,stages.Values.OrderBy(s=>s.Id).ToArray(),
                 copies.OrderBy(c=>c.Id).ToArray(),price,qty,map);
+        }
+
+        // Keep the old exact raw map when there is no price key. If a PRICE
+        // formula is replaced, allow only its logical removal as produced by
+        // the existing scalar writer; no unrelated key mutation/normalization.
+        private static bool LiteralMap(SqlWriteValue before,SqlWriteValue after)
+        {
+            try
+            {
+                var key=SqlFormulaKeyEvidence.Read(before,"price");
+                if(key.Value is null)
+                    // The native legacy scalar writer emits {} for a changed
+                    // literal over an empty/NULL map. There are no unrelated
+                    // keys in this case. Restore the exact original bytes.
+                    return before.Equals(after) || (before.Value is null ||
+                        before.Value is string text && string.IsNullOrWhiteSpace(text)) && after.MatchesNative("{}");
+                return SqlFormulaKeyEvidence.Patch(before,"price",key,SqlWriteValue.From(null)).Equals(after);
+            }
+            catch(Exception ex) when(ex is ArgumentException or InvalidDataException){return false;}
+        }
+
+        internal SqlLinkedFinancialGraph.Snapshot ProjectExpected(IReadOnlyList<SqlWriteChange> direct)
+        {
+            var amount=direct.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,Position,"price"));
+            var formula=direct.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,Position,"formulas"));
+            if(direct.Count!=2 || amount is null || formula is null || !amount.Expected.Equals(price) ||
+                amount.Desired.Value is not double value || amount.Expected.Equals(amount.Desired) ||
+                !formula.Expected.Equals(map) || !LiteralMap(map,formula.Desired) ||
+                copies.Any(c=>c.EligiblePrice?.Value is double old && old!=value))throw Invalid();
+            return formula.Expected.Equals(formula.Desired)?basis.Graph.ProjectCell(amount):
+                basis.Graph.ProjectCells([amount,formula]);
         }
 
         internal bool CanApply(SqlFinancialGraphOriginal original,SqlLinkedFinancialGraph.Snapshot expected,
@@ -159,10 +190,11 @@ internal sealed partial class SqlFinancialGraphCommand
             var amount=changes.SingleOrDefault(c=>c.Target==target);
             var f=changes.SingleOrDefault(c=>c.Target==formula);
             return amount is not null && f is not null && amount.Expected.Equals(price) && !price.Equals(amount.Desired) &&
-                amount.Desired.Value is (null or double) && f.Expected.Equals(map) && f.Desired.Equals(map) &&
-                (inverse || amount.Desired.Value is double value &&
+                amount.Desired.Value is (null or double) && f.Expected.Equals(map) &&
+                (inverse || amount.Desired.Value is double value && LiteralMap(map,f.Desired) &&
                     copies.All(c=>c.EligiblePrice?.Value is not double old || old==value)) &&
-                expected.Cells[target].Equals(amount.Desired);
+                (f.Expected.Equals(f.Desired)?SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,amount):
+                    SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,changes));
         }
 
         internal IEnumerable<SqlWriteExpectation> Dependencies(IReadOnlySet<SqlWriteTarget> writes) =>
@@ -198,7 +230,8 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         internal AddressedLinkedSale Advance(SqlLinkedFinancialGraph.Snapshot expected)=>
-            new(basis with {Graph=expected},root.Advance(expected),indexes,stages,copies,
-                expected.Cells[new(SqlWriteEntity.Position,Position,"price")],qty,map);
+            new(basis with {Graph=expected},root.AdvancePriceSeriesRoot(expected),indexes,stages,copies,
+                expected.Cells[new(SqlWriteEntity.Position,Position,"price")],qty,
+                expected.Cells[new(SqlWriteEntity.Position,Position,"formulas")]);
     }
 }

@@ -18,7 +18,7 @@ public sealed class SqlAddressedLinkedSaleTests
             "IX_s1_subject_stage","ix_positions_stage_src","ix_positions_parent_id","IX_act_position",
             "IX_s1_subject_acts","IX_proc_position","IX_ship_position","IX_move_position"}]);
     }
-    private static SqlFinancialGraphOriginal Basis()
+    private static SqlFinancialGraphOriginal Basis(string? rawFormulas="{}")
     {
         var owner=new SqlSectionIdentity(1,2,Guid.NewGuid(),"","kp",8,null,null,"",null,null,null,false,true);
         var nonce=Guid.NewGuid().ToString("N");
@@ -40,7 +40,7 @@ public sealed class SqlAddressedLinkedSaleTests
             {
                 [P(id,"system_id")]=V(3L),[P(id,"parent_id")]=V(null),[P(id,"stage_src")]=V(null),
                 [P(id,"out_of_kp")]=V(false),[P(id,"name")]=V("A"),[P(id,"unit")]=V("m"),
-                [P(id,"catalog_item_id")]=V(null),[P(id,"purchase_price")]=V(3d),[P(id,"formulas")]=V("{}"),
+                [P(id,"catalog_item_id")]=V(null),[P(id,"purchase_price")]=V(3d),[P(id,"formulas")]=V(rawFormulas),
                 [new(SqlWriteEntity.System,3,"name")]=V("S"),[new(SqlWriteEntity.System,3,"contract_id")]=V(1L),
                 [new(SqlWriteEntity.Contract,1,"name")]=V("KP")
             };
@@ -157,4 +157,102 @@ public sealed class SqlAddressedLinkedSaleTests
             indexes.Hold("positions","stage_src"));
         Assert.Throws<ArgumentException>(()=>indexes.Hold("positions","price"));
     }
+
+    [Theory]
+    [InlineData("","{}")]
+    [InlineData(null,"{}")]
+    [InlineData("  \t ","{}")]
+    [InlineData(" { \"price\":\"=3+4\", \"qty\":\"=2*1\" } ","{\"qty\":\"=2*1\"}")]
+    public void FixedLockedLeafNormalizesOnlyEmptyMapOrReplacesOwnPriceKeyWithExactInverse(
+        string? raw,string desiredMap)
+    {
+        var basis=Basis(raw);var cells=basis.Graph.Cells.ToDictionary();
+        // Both existing copies of selected root in eligible stage are absent.
+        // Another leaf does have a Rest copy: the selected root may not alter it.
+        foreach(var key in cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Position && k.Id is 110 or 120).ToArray())
+            cells.Remove(key);
+        void C(string field,object? value)=>cells[new(SqlWriteEntity.Contract,7,field)]=V(value);
+        C("object_id",2L);C("kind","kp");C("stage_of",1L);C("stage_rest",true);C("stage_sum",null);C("locked",false);
+        cells[new(SqlWriteEntity.System,70,"contract_id")]=V(7L);
+        cells[P(220,"system_id")]=V(70L);cells[P(220,"stage_src")]=V(20L);
+        cells[P(220,"parent_id")]=V(null);cells[P(220,"out_of_kp")]=V(false);cells[P(220)]=V(22d);
+        basis=basis with {Graph=new(1,cells)};
+        var indexes=Indexes();var session=Guid.NewGuid();
+        var canonical=SqlFinancialGraphCommand.CreateCells(basis,"price",new Dictionary<long,string>{{10,"8"}},Guid.NewGuid(),session);
+        var command=SqlFinancialGraphCommand.CreateAddressedLinkedSaleOrFull(basis,indexes,10,"8",Guid.NewGuid(),session);
+        Assert.True(command.IsAddressedLinkedSale);
+        Assert.Same(basis.Graph.Cells.Keys,command.ExpectedGraph.Cells.Keys);
+        Assert.True(SqlLinkedFinancialGraph.Same(canonical.ExpectedGraph,command.ExpectedGraph));
+        Assert.Equal(canonical.Intent.Changes.ToArray(),command.Intent.Changes.ToArray());
+        Assert.Equal(V(desiredMap),command.ExpectedGraph.Cells[P(10,"formulas")]);
+        Assert.Equal(V(raw),basis.Graph.Cells[P(10,"formulas")]);
+        Assert.Equal(V(22d),command.ExpectedGraph.Cells[P(220)]);
+        Assert.Equal(V(9d),command.ExpectedGraph.Cells[P(130)]);
+        Assert.Equal(V(11d),command.ExpectedGraph.Cells[P(140)]);
+        Assert.True(SqlLinkedFinancialGraph.IsExactCellChanges(basis.Graph,command.ExpectedGraph,command.Intent.Changes));
+        Assert.DoesNotContain(command.Intent.Expectations,e=>e.Target.Field=="financial_graph");
+        Assert.DoesNotContain(command.Intent.Changes,c=>c.Target.Id!=10);
+        Assert.DoesNotContain(command.PrepareScope(command.Intent).Requests,
+            r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,220,SqlWriteScopeRole.Field,"price"));
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,
+            r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Contract,7,SqlWriteScopeRole.Membership) && r.Mode==SqlWriteLockMode.Shared);
+        var inverse=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.True(inverse.IsAddressedLinkedSale);
+        Assert.Equal(V(raw),inverse.ExpectedGraph.Cells[P(10,"formulas")]);
+        Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,inverse.ExpectedGraph));
+        var redo=inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(command.ExpectedGraph,redo.ExpectedGraph));
+    }
+
+    [Theory]
+    [InlineData(" { \"qty\":\"=2*1\" } ")]
+    [InlineData("{\"PRICE\":\"=3+4\"}")]
+    public void NonemptyUnrelatedNormalizationOrAmbiguousLogicalKeyRetainsFullWriter(string raw)
+    {
+        var basis=Basis(raw);
+        var command=SqlFinancialGraphCommand.CreateAddressedLinkedSaleOrFull(basis,Indexes(),10,"8",Guid.NewGuid(),Guid.NewGuid());
+        Assert.False(command.IsAddressedLinkedSale);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="financial_graph");
+    }
+
+    [Theory]
+    [InlineData("changed-copy")]
+    [InlineData("rest-link")]
+    [InlineData("signed-stage")]
+    public void FormulaRemovalDoesNotWidenAnyLinkedCopyOrSignedGuard(string mode)
+    {
+        var basis=Basis("{\"price\":\"=3+4\",\"qty\":\"=2*1\"}");
+        var cells=basis.Graph.Cells.ToDictionary();
+        if(mode=="changed-copy")cells[P(110)]=V(7d);
+        if(mode=="rest-link")cells[new(SqlWriteEntity.Contract,5,"stage_rest")]=V(true);
+        if(mode=="signed-stage")
+        {
+            cells[new(SqlWriteEntity.Act,8,"contract_id")]=V(5L);
+            cells[new(SqlWriteEntity.Act,8,"signed")]=V(true);
+        }
+        basis=basis with {Graph=new(1,cells)};
+        var command=SqlFinancialGraphCommand.CreateAddressedLinkedSaleOrFull(basis,Indexes(),10,"8",Guid.NewGuid(),Guid.NewGuid());
+        Assert.False(command.IsAddressedLinkedSale);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="financial_graph");
+    }
+
+    [Fact]
+    public void LinkedTopologyIsReusedOnlyAcrossExactNumericOrMapEdges()
+    {
+        var basis=Basis();var graph=basis.Graph;
+        var topology=graph.LinkedTopology();
+        Assert.Same(topology,graph.LinkedTopology());
+        var price=graph.ProjectCell(new(P(10),V(7d),V(8d)));
+        Assert.Same(topology,price.LinkedTopology());
+        var map=price.ProjectCell(new(P(10,"formulas"),V("{}"),V("{\"qty\":\"=2\"}")));
+        Assert.Same(topology,map.LinkedTopology());
+        var membership=graph.ProjectCell(new(P(140,"stage_src"),V(10L),V(20L)));
+        var changed=membership.LinkedTopology();
+        Assert.NotSame(topology,changed);
+        Assert.Contains(140L,topology.Incoming(10));
+        Assert.DoesNotContain(140L,changed.Incoming(10));
+        Assert.Contains(140L,changed.Incoming(20));
+        Assert.Same(topology,graph.LinkedTopology());
+    }
+
 }

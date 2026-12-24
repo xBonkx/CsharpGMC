@@ -511,6 +511,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             ? o.Graph.ProjectCell(direct.Single(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==addressedPurchase.Position && c.Target.Field=="purchase_price"))
             : addressedFinancialRoot is not null
                 ? o.Graph.ProjectCell(direct.Single(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==addressedFinancialRoot.Position && c.Target.Field==addressedFinancialRoot.Field))
+                : addressedLinkedSale is not null ? addressedLinkedSale.ProjectExpected(direct)
                 : SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
         // The worker verifies this whole graph after taking the owner's membership scope,
         // and verifies the whole postimage after its journal write. With no stage there is

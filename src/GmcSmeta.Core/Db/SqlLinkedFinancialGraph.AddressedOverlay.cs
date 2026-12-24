@@ -1,6 +1,8 @@
 using System.Collections;
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 
 namespace GmcSmeta.Core.Db;
 
@@ -17,6 +19,21 @@ internal static partial class SqlLinkedFinancialGraph
         }
 
         internal Snapshot ProjectCell(SqlWriteChange change) => ProjectCells([change]);
+
+        // Linked membership is immutable at this owner/checkpoint. Share the
+        // indexed evidence between the existing price-series capture and the
+        // exact addressed proof. Only a structurally proven numeric/map edge
+        // may inherit it; any membership/header/act change builds a new index.
+        internal LinkedSaleTopology LinkedTopology(CancellationToken token=default)
+        {
+            token.ThrowIfCancellationRequested();
+            if(linkedTopologies.TryGetValue(this,out var cached))return cached;
+            if(Cells is AddressedCells edge && edge.Changes.All(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                c.Target.Field is "price" or "purchase_price" or "qty" or "formulas") &&
+                edge.TryGetSource(out var previous) && linkedTopologies.TryGetValue(previous,out var retained))
+                return linkedTopologies.GetValue(this,_=>retained);
+            return linkedTopologies.GetValue(this,g=>LinkedSaleTopology.Build(g,token));
+        }
 
         // A root quantity may change its number and its raw formula map atomically.
         // Freeze the exact bounded edge, not two weak intermediate snapshots.
@@ -61,6 +78,7 @@ internal static partial class SqlLinkedFinancialGraph
         }
 
         internal bool IsFrom(Snapshot before) => source.TryGetTarget(out var parent) && ReferenceEquals(parent, before);
+        internal bool TryGetSource([NotNullWhen(true)] out Snapshot? before)=>source.TryGetTarget(out before);
         public int Count => original.Count;
         public IEnumerable<SqlWriteTarget> Keys => original.Keys;
         public IEnumerable<SqlWriteValue> Values => this.Select(p => p.Value);
@@ -75,6 +93,49 @@ internal static partial class SqlLinkedFinancialGraph
                 yield return replacements.TryGetValue(pair.Key, out var value) ? new(pair.Key, value) : pair;
         }
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static readonly ConditionalWeakTable<Snapshot,LinkedSaleTopology> linkedTopologies=new();
+
+    // Raw adjacency evidence only: the canonical stage-price and money
+    // eligibility policies remain with their current consumers.
+    internal sealed class LinkedSaleTopology
+    {
+        internal IReadOnlyList<(long Id,SqlWriteValue Source)> StageHeaders {get;}
+        internal IReadOnlyList<(long Position,long Root)> Links {get;}
+        internal IReadOnlySet<long> Parents {get;}
+        internal IReadOnlySet<long> ActPositions {get;}
+        internal IReadOnlySet<long> ProtectedOwners {get;}
+        private readonly FrozenDictionary<long,IReadOnlyList<long>> incoming;
+
+        private LinkedSaleTopology(List<(long Id,SqlWriteValue Source)> stages,List<(long Position,long Root)> links,
+            HashSet<long> parents,HashSet<long> actPositions,HashSet<long> protectedOwners)
+        {
+            StageHeaders=stages.AsReadOnly();Links=links.AsReadOnly();Parents=parents.ToFrozenSet();
+            ActPositions=actPositions.ToFrozenSet();ProtectedOwners=protectedOwners.ToFrozenSet();
+            incoming=links.GroupBy(p=>p.Root).ToFrozenDictionary(g=>g.Key,
+                g=>(IReadOnlyList<long>)Array.AsReadOnly(g.Select(p=>p.Position).ToArray()));
+        }
+
+        internal IReadOnlyList<long> Incoming(long root)=>incoming.GetValueOrDefault(root)??Array.Empty<long>();
+
+        internal static LinkedSaleTopology Build(Snapshot graph,CancellationToken token)
+        {
+            var stages=new List<(long,SqlWriteValue)>();var links=new List<(long,long)>();
+            var parents=new HashSet<long>();var actPositions=new HashSet<long>();var protectedOwners=new HashSet<long>();
+            foreach(var (key,value) in graph.Cells)
+            {
+                token.ThrowIfCancellationRequested();
+                if(key.Entity==SqlWriteEntity.Contract && key.Field=="stage_of" && key.Id!=graph.OwnerId)stages.Add((key.Id,value));
+                else if(key.Entity==SqlWriteEntity.Position && key.Field=="parent_id" && value.Value is long parent)parents.Add(parent);
+                else if(key.Entity==SqlWriteEntity.Position && key.Field=="stage_src" && value.Value is long root)links.Add((key.Id,root));
+                else if(key.Entity==SqlWriteEntity.ActLine && key.Field=="position_id" && value.Value is long position)actPositions.Add(position);
+                else if(key.Entity==SqlWriteEntity.Act && key.Field=="contract_id" && value.Value is long owner &&
+                    (!graph.Cells.TryGetValue(new(SqlWriteEntity.Act,key.Id,"signed"),out var signed) || !signed.MatchesNative(false)))
+                    protectedOwners.Add(owner);
+            }
+            return new(stages,links,parents,actPositions,protectedOwners);
+        }
     }
 
     // A structural certificate requires the actual parent reference, not a matching scalar,

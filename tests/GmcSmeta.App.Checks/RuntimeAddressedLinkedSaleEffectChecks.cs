@@ -66,12 +66,15 @@ internal static class RuntimeAddressedLinkedSaleEffectChecks
                 long id,string input,Guid session)
             {
                 var command=SqlFinancialGraphCommand.CreateAddressedLinkedSaleOrFull(original,indexes,id,input,Guid.NewGuid(),session);
+                var mapTarget=new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas");
+                var beforeMap=original.Graph.Cells[mapTarget];
+                var nextMap=SqlServerDatabase.PrepareScopedPurchasePrice(original.Graph.Cells[Price(id)],beforeMap,input,"price").Formulas;
                 if(!command.IsAddressedLinkedSale ||
                     command.Intent.Changes.Count!=2 ||
                     command.Intent.Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Id!=id ||
                         c.Target.Field is not ("price" or "formulas")) ||
                     !command.Intent.Changes.Any(c=>c.Target==Price(id) && !c.Expected.Equals(c.Desired)) ||
-                    !command.Intent.Changes.Any(c=>c.Target.Field=="formulas" && c.Expected.Equals(c.Desired)))
+                    !command.Intent.Changes.Any(c=>c.Target==mapTarget && c.Expected.Equals(beforeMap) && c.Desired.Equals(nextMap)))
                     throw new InvalidOperationException($"Position {id}: linked sale outside zero-copy proof; no alternate DML");
                 return command;
             }

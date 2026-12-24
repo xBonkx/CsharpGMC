@@ -11,6 +11,16 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         internal bool MatchesPriceSeriesRoot(SqlFinancialGraphOriginal original, long id) =>
             Position == id && Matches(original);
+
+        // This reviewed zero-copy sale reuses the already captured root
+        // identity/absence proof but may replace the price formula key. Keep
+        // its exact raw native postimage for the terminal guard and own inverse.
+        internal AddressedPurchase AdvancePriceSeriesRoot(SqlLinkedFinancialGraph.Snapshot expected)
+        {
+            var next=native.ToDictionary(p=>p.Key,p=>p.Value);
+            next[Target("formulas")]=expected.Cells[Target("formulas")];
+            return new(owner,nonce,Position,next);
+        }
     }
 
     private LinkedLiteralPriceSeries? priceSeries;
@@ -105,32 +115,15 @@ internal sealed partial class SqlFinancialGraphCommand
             // A fixed non-rest stage suppresses the entire proportional money
             // refresh (PlanMoney/StageMoneyRefreshFrom). Mere absence of a linked
             // row cannot prove that the owner's price will not reallocate money.
-            bool fixedStage=false;
-            var blocked=new HashSet<long>();
-            var actPositions=new HashSet<long>();
-            var protectedStageOwners=new HashSet<long>();
-            var links=new List<(long Position,long Root)>();
-            foreach(var (key,value) in cells)
-            {
-                token.ThrowIfCancellationRequested();
-                if(key.Entity==C && key.Field=="stage_of" && key.Id!=owner.ContractId && value.MatchesNative(owner.ContractId) &&
-                    Is(C,key.Id,"stage_rest",false) && Cell(C,key.Id,"stage_sum")?.Value is double target && double.IsFinite(target))
-                    fixedStage=true;
-                else if(key.Entity==P && key.Field=="parent_id" && value.Value is long parent)
-                    blocked.Add(parent);
-                else if(key.Entity==P && key.Field=="stage_src" && value.Value is long root)
-                    links.Add((key.Id,root));
-                else if(key.Entity==SqlWriteEntity.ActLine && key.Field=="position_id" && value.Value is long actPosition)
-                    actPositions.Add(actPosition);
-                else if(key.Entity==SqlWriteEntity.Act && key.Field=="contract_id" && value.Value is long actOwner &&
-                    !Is(SqlWriteEntity.Act,key.Id,"signed",false))
-                    protectedStageOwners.Add(actOwner);
-            }
-            if(!fixedStage) return null;
-            blocked.UnionWith(actPositions);
+            var topology=basis.Graph.LinkedTopology(token);
+            bool fixedStage=topology.StageHeaders.Any(h=>h.Source.MatchesNative(owner.ContractId) &&
+                Is(C,h.Id,"stage_rest",false) && Cell(C,h.Id,"stage_sum")?.Value is double target && double.IsFinite(target));
+            if(!fixedStage)return null;
+            var blocked=topology.Parents.ToHashSet();
+            blocked.UnionWith(topology.ActPositions);
 
             var stagePrices=new Dictionary<long,HashSet<long>>();
-            foreach(var (position,root) in links)
+            foreach(var (position,root) in topology.Links)
             {
                 token.ThrowIfCancellationRequested();
                 if (Cell(P,position,"system_id")?.Value is not long sy || sy<=0 ||
@@ -143,7 +136,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 // excluded from the canonical linked price UPDATE. Do not
                 // admit any change to a rest/locked/signed stage or act.
                 if(target.Value is double || !rest && locked) continue;
-                if(rest || locked || protectedStageOwners.Contains(stage) || actPositions.Contains(position))
+                if(rest || locked || topology.ProtectedOwners.Contains(stage) || topology.ActPositions.Contains(position))
                 { blocked.Add(root); continue; }
                 if(!stagePrices.TryGetValue(root,out var allowed)) stagePrices.Add(root,allowed=new());
                 allowed.Add(position);
