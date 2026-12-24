@@ -203,11 +203,16 @@ public partial class EstimateView
     private sealed record PassiveFinancialTarget(string Mode,ScopedFinancialBasis Basis,Border Panel,
         DataGrid Grid,object Rows,object Data);
     private sealed record CrossFinancialRootPaint(Func<bool> Current,Action<PendingCellOutcome> Complete,Func<bool> Owner);
+    // Only a successful authoritative SetDocument cost publication may
+    // attach this witness. Equal version alone is not evidence of publication.
+    private sealed record PassiveFinancialTerminalCost(SqlWriteFeedCursor Cursor,ScopedFinancialBasis Basis,
+        DataGrid Grid,object Rows,object Data);
     private sealed record PassiveFinancialRoot(ScopedCellBurst Burst,PassiveFinancialTarget Target,
         Guid Session,AcceptedCostVisits Visits,Func<bool> Owner)
     {
         internal bool Current=>Visits.Current && Owner();
         internal bool Loading;
+        internal PassiveFinancialTerminalCost? TerminalCost;
         internal bool PaintAttempted;
         internal CrossFinancialRootPaint? Paint;
         internal bool Active;

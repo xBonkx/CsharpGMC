@@ -22,4 +22,31 @@ public sealed class FinancialRootCrossReadbackSourceTests
         Assert.Contains("!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent)",nav);
         Assert.Contains("!PassiveFinancialCovered(_visibleEstimateMode)",nav);
     }
+
+    [Fact]
+    public void SuccessfulSameSnapshotCostPublicationPreventsOnlyItsOwnDuplicateForceLoad()
+    {
+        var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
+        var nav=AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        Assert.Contains("PassiveFinancialTerminalCost? TerminalCost",roots);
+        Assert.Contains("else RetainFinancialRootPassiveTerminal(scopedInsert,\"materials\")",nav);
+        Assert.Contains("else RetainFinancialRootPassiveTerminal(scopedInsert,\"summary\")",nav);
+        Assert.Contains("AddressedCostReadback is not {Source.CrossTab:true} published",nav);
+        Assert.Contains("!ReferenceEquals(published.Source.Tab,passive.Target.Basis)",nav);
+        Assert.Contains("!ReferenceEquals(published.Source.Readback.Document,passive.Burst.Document)",nav);
+        Assert.Contains("ReferenceEquals(terminal.Cursor,cursor)",nav);
+        Assert.Contains("ReferenceEquals(terminal.Basis.Original.Graph,_scopedEstimateFinancial?.Original.Graph)",nav);
+        Assert.Contains("ReferenceEquals(terminal.Cursor,_scopedMaterialsCursor)",nav);
+        Assert.Contains("ReferenceEquals(terminal.Cursor,_scopedSummaryCursor)",nav);
+        Assert.Contains("ReferenceEquals(terminal.Data,_materialsData)",nav);
+        Assert.Contains("ReferenceEquals(terminal.Data,_costSummaryData)",nav);
+        Assert.Contains("ReferenceEquals(terminal.Rows,terminal.Grid.ItemsSource)",nav);
+        var completion=nav.IndexOf("private void CompleteFinancialRootPassiveParent()",StringComparison.Ordinal);
+        var reuse=nav.IndexOf("if(ParentCurrent() && TargetCurrent() && PublishedTerminalCurrent())",completion,StringComparison.Ordinal);
+        var fallback=nav.IndexOf("LoadMaterialsAsync(force:true)",completion,StringComparison.Ordinal);
+        Assert.True(completion>=0 && reuse>completion && fallback>reuse);
+        Assert.Contains("financial_root_cross_cost_terminal_reused",nav);
+        Assert.Contains("bool parent=ParentCurrent(),target=TargetCurrent()",nav);
+        Assert.Contains("if(parent && target)ClearFinancialRootPassive()",nav);
+    }
 }

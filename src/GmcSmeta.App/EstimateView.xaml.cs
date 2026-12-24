@@ -440,15 +440,25 @@ public partial class EstimateView : UserControl
 
         // Undo snapshot was captured with the estimate on the background thread
         // and applied by ReloadDocumentAsync, after checking the SQL revision.
-        if (_visibleEstimateMode == "summary" && !TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
+        if (_visibleEstimateMode == "summary")
         {
-            if(retainedSummary)InvalidateCostSummary();
-            if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync();
+            if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
+            {
+                if(retainedSummary)InvalidateCostSummary();
+                if(!PassiveFinancialCovered("summary")) _ = LoadCostSummaryAsync();
+            }
+            else RetainFinancialRootPassiveTerminal(scopedInsert,"summary");
         }
         if (_visibleEstimateMode == "totals" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&
             !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync();
-        if (_visibleEstimateMode == "materials" && !TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent) &&
-            !PassiveFinancialCovered("materials")) _ = LoadMaterialsAsync();
+        if (_visibleEstimateMode == "materials")
+        {
+            if(!TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
+            {
+                if(!PassiveFinancialCovered("materials")) _ = LoadMaterialsAsync();
+            }
+            else RetainFinancialRootPassiveTerminal(scopedInsert,"materials");
+        }
         if (_inlineStagesOn)
         {
             if (!_stageReadbackRequired) _ = RefreshInlineStagesAsync();
@@ -1142,6 +1152,32 @@ public partial class EstimateView : UserControl
         if(cross?.Paint is {} paint) NotifyPendingCellOutcome(paint.Complete,PendingCellOutcome.Confirmed);
     }
 
+    // Called only AFTER TryPublishAddressedCostReadback returned true.
+    // The parent is already authoritative, but its receipts and the cover
+    // still settle on the ordinary completion edge. Retain the actual new
+    // mounted target, not a cursor guess or a predicted borrowed paint.
+    private void RetainFinancialRootPassiveTerminal(EstimateLoad? loaded,string mode)
+    {
+        if(_financialRootPassive is not {} passive ||
+            loaded?.AddressedCostReadback is not {Source.CrossTab:true} published ||
+            _visibleEstimateMode!=mode || mode!=passive.Target.Mode || !PassiveFinancialCovered(mode) ||
+            passive.Session!=_scopedSession || published.Source.Session!=passive.Session ||
+            !ReferenceEquals(published.Source.Tab,passive.Target.Basis) ||
+            !ReferenceEquals(published.Source.Parent,passive.Burst.FinancialRootBasis) ||
+            !ReferenceEquals(published.Source.Readback.Document,passive.Burst.Document) ||
+            !ReferenceEquals(published.Parent.Cursor,_scopedCursor))return;
+        if(mode=="materials" && published.Materials is {Financial:{} financial} material &&
+            ReferenceEquals(material.Cursor,published.Parent.Cursor) && ReferenceEquals(material.Cursor,_scopedMaterialsCursor) &&
+            ReferenceEquals(material.Data,_materialsData) && ReferenceEquals(financial,_scopedMaterialsFinancial) &&
+            MaterialsGrid is {ItemsSource:{} rows} grid)
+            passive.TerminalCost=new(material.Cursor,financial,grid,rows,material.Data);
+        else if(mode=="summary" && published.Summary is {Financial:{} summaryFinancial} summary &&
+            ReferenceEquals(published.Parent.Cursor,_scopedSummaryCursor) &&
+            ReferenceEquals(summary.Data,_costSummaryData) && ReferenceEquals(summaryFinancial,_scopedSummaryFinancial) &&
+            SummaryGrid is {ItemsSource:{} sumRows} sumGrid)
+            passive.TerminalCost=new(published.Parent.Cursor,summaryFinancial,sumGrid,sumRows,summary.Data);
+    }
+
     private void CompleteFinancialRootPassiveParent()
     {
         if(_financialRootPassive is not {} passive || passive.Loading || _scopedCellBurst is not null ||
@@ -1153,29 +1189,48 @@ public partial class EstimateView : UserControl
             _estimate is not {} document || document.ContractId!=passive.Burst.Document.ContractId)return;
         if(_visibleEstimateMode=="estimate" || !PassiveFinancialCovered(_visibleEstimateMode))
         {ClearFinancialRootPassive();return;}
+        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==cursor.Version && c.IsCompletedContinuationOf(cursor);
+        bool ParentCurrent()=>ReferenceEquals(passive,_financialRootPassive) &&
+            !_detached && !_serverConflict && !_saveAwaitingReadback && _saveError is null &&
+            _scopedUnresolved is null && _scopedCellBurst is null && passive.Session==_scopedSession &&
+            ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) &&
+            _visibleEstimateMode==passive.Target.Mode && _publishedEstimateRevision==_serverRevision;
+        bool TargetCurrent()=>passive.Target.Mode=="materials"
+            ? MaterialsPreparedCurrent && Same(_scopedMaterialsCursor) && ReferenceEquals(_scopedMaterialsCursor,_materialsFeedBasis) &&
+                Same(_materialsFeedObserved)
+            : SummaryDisplayOwnerCurrent && Same(_scopedSummaryCursor) && ReferenceEquals(_scopedSummaryOwner,cursor) &&
+                ReferenceEquals(_scopedSummaryCursor,_summaryFeedBasis) && Same(_summaryFeedObserved) &&
+                _summaryPublishedAmounts is {} amounts && ReferenceEquals(amounts.Data,_costSummaryData) &&
+                ReferenceEquals(amounts,_summaryAggregateBaseline?.AmountSnapshot);
+        bool PublishedTerminalCurrent()=>passive.TerminalCost is {} terminal && ReferenceEquals(terminal.Cursor,cursor) &&
+            ReferenceEquals(terminal.Basis.Cursor,cursor) &&
+            ReferenceEquals(terminal.Basis.Original.Graph,_scopedEstimateFinancial?.Original.Graph) &&
+            (passive.Target.Mode=="materials"
+                ? ReferenceEquals(terminal.Cursor,_scopedMaterialsCursor) && ReferenceEquals(terminal.Basis,_scopedMaterialsFinancial) &&
+                    ReferenceEquals(terminal.Data,_materialsData) && ReferenceEquals(terminal.Grid,MaterialsGrid)
+                : ReferenceEquals(terminal.Cursor,_scopedSummaryCursor) && ReferenceEquals(terminal.Basis,_scopedSummaryFinancial) &&
+                    ReferenceEquals(terminal.Data,_costSummaryData) && ReferenceEquals(terminal.Grid,SummaryGrid)) &&
+            ReferenceEquals(terminal.Rows,terminal.Grid.ItemsSource);
+        if(ParentCurrent() && TargetCurrent() && PublishedTerminalCurrent())
+        {
+            // The same Snapshot already published the complete cost owner.
+            // There is nothing to load again; retire the borrowed display.
+            StartupTrace.Mark("financial_root_cross_cost_terminal_reused");
+            ClearFinancialRootPassive();
+            return;
+        }
         passive.Loading=true;
         _=Load();
         async Task Load()
         {
             try
             {
-                // SetDocument did not load this covered destination. Reuse its
-                // normal one load only after the parent receipts were settled.
+                // Missing/retired cost publication retains the original
+                // authoritative one-load fallback behind the cover.
                 if(passive.Target.Mode=="materials")await LoadMaterialsAsync(force:true);
                 else await LoadCostSummaryAsync(force:true);
                 if(!ReferenceEquals(passive,_financialRootPassive))return;
-                bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==cursor.Version && c.IsCompletedContinuationOf(cursor);
-                bool parent=!_detached && !_serverConflict && !_saveAwaitingReadback && _saveError is null &&
-                    _scopedUnresolved is null && _scopedCellBurst is null && passive.Session==_scopedSession &&
-                    ReferenceEquals(document,_estimate) && ReferenceEquals(cursor,_scopedCursor) &&
-                    _visibleEstimateMode==passive.Target.Mode && _publishedEstimateRevision==_serverRevision;
-                bool target=passive.Target.Mode=="materials"
-                    ? MaterialsPreparedCurrent && Same(_scopedMaterialsCursor) && ReferenceEquals(_scopedMaterialsCursor,_materialsFeedBasis) &&
-                        Same(_materialsFeedObserved)
-                    : SummaryDisplayOwnerCurrent && Same(_scopedSummaryCursor) && ReferenceEquals(_scopedSummaryOwner,cursor) &&
-                        ReferenceEquals(_scopedSummaryCursor,_summaryFeedBasis) && Same(_summaryFeedObserved) &&
-                        _summaryPublishedAmounts is {} amounts && ReferenceEquals(amounts.Data,_costSummaryData) &&
-                        ReferenceEquals(amounts,_summaryAggregateBaseline?.AmountSnapshot);
+                bool parent=ParentCurrent(),target=TargetCurrent();
                 if(parent && target)ClearFinancialRootPassive();
                 else PassiveFinancialReadbackFailed();
             }
