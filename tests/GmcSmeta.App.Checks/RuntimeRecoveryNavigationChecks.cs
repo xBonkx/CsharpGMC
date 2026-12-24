@@ -45,6 +45,9 @@ internal static class RuntimeRecoveryNavigationChecks
         grid.ScrollIntoView(row, col); grid.UpdateLayout();
         var cell = ScopedEnterHarness.VisibleCell(grid, row, col) ?? throw new Exception("Price cell not visible.");
         var price = row.PriceText;
+        var displayPrice = row.PreviewPriceText;
+        var nativePrice = row.Source.Price;
+        var displayAmount = row.DisplayAmountText;
         GridEditingChecks.Click(cell, 1);
         if (!GridEditingChecks.TypeAtCell(cell, "x").Handled ||
             GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)) is not { Text: "x" })
@@ -52,10 +55,19 @@ internal static class RuntimeRecoveryNavigationChecks
         ScopedEnterHarness.Enter(grid);
         Program.PumpUntil(() => editor.CanOfferDocumentSwitchRecovery, "definite rejected price settled");
         var failure = ledger.Snapshot().Single();
-        if (failure.UnknownCommit || failure.Edit.Field != "price" ||
-            !failure.Edit.PositionIds.SequenceEqual(new[]{ position }) || failure.Edit.Input != "x" ||
-            row.PriceText != price || editor.CanTransferDocument)
-            throw new Exception("Rejected price, prior value or owner protection lost.");
+        var settledRow = grid.Items.OfType<EditableEstimateRow>().Single(r => r.Id == position && !r.IsSystem);
+        bool PriceRestored(EditableEstimateRow current) =>
+            current.PriceText == price && current.PreviewPriceText == displayPrice &&
+            current.Source.Price == nativePrice && current.DisplayAmountText == displayAmount;
+        bool singlePosition = failure.Edit.PositionIds.SequenceEqual(new[]{ position });
+        Console.WriteLine($"RECOVERY_REJECT unknown={failure.UnknownCommit} field={failure.Edit.Field} " +
+            $"exact_position={singlePosition} positions={string.Join(",",failure.Edit.PositionIds)} exact_input={failure.Edit.Input == "x"} " +
+            $"same_row={ReferenceEquals(row,settledRow)} group={settledRow.IsGroup} raw_ok={settledRow.PriceText == price} " +
+            $"display_ok={settledRow.PreviewPriceText == displayPrice} native_ok={settledRow.Source.Price == nativePrice} " +
+            $"amount_ok={settledRow.DisplayAmountText == displayAmount} transfer={editor.CanTransferDocument}");
+        if (failure.UnknownCommit || failure.Edit.Field != "price" || !singlePosition ||
+            failure.Edit.Input != "x" || !PriceRestored(settledRow) || editor.CanTransferDocument)
+            throw new Exception("Rejected price, prior value or owner protection lost; see RECOVERY_REJECT flags.");
         to.BringIntoView(); window.UpdateLayout(); to.ApplyTemplate();
         var header = (FrameworkElement)to.Template.FindName("HeaderBorder", to);
         if (header is null || !header.IsVisible) throw new Exception("Target sidebar header not visible.");
@@ -100,7 +112,7 @@ internal static class RuntimeRecoveryNavigationChecks
         ClickAndAnswer(true);
         Program.PumpUntil(() => host.Content is EstimateView dest && dest.MatchesDocumentIdentity(second) &&
             dest.CanTransferDocument && dest.CacheRowWeight > 0, "explicit resolution navigates to requested KP");
-        if (!confirmed || ledger.Count != 0 || !ReferenceEquals(tree.SelectedItem, to) || row.PriceText != price)
+        if (!confirmed || ledger.Count != 0 || !ReferenceEquals(tree.SelectedItem, to) || !PriceRestored(settledRow))
             throw new Exception("Destination, resolution or saved price changed unexpectedly.");
         Console.WriteLine($"RECOVERY_NAV source={first.Id} invalid_price_row={position} deferred_retained=True " +
             $"explicit_discard_confirmed=True target={second.Id} clipboard_untouched=True prior_price_retained=True");
