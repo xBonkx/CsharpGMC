@@ -31,6 +31,12 @@ internal static class RuntimeAddressedCostPurchaseChecks
         var shown=row.ShownMoney.Value;
         return new(shown.MCostText,shown.MSellText,shown.MatMarginText,shown.TotalCostText,shown.TotalSellText);
     }
+    private static Paint ReadPrice(object row)=>row switch
+    {
+        EstimateView.MaterialsRow m=>new(m.PendingCostText,m.PendingPurchaseAmount,m.PendingMarginText,m.PendingSaleText),
+        EstimateView.SummaryRow s=>new(s.PreviewCostText,s.ShownMoney.Value.MCostText,s.ShownMoney.Value.MatMarginText,s.ShownMoney.Value.MSellText),
+        _=>throw new InvalidOperationException("Unexpected row")
+    };
     private static object? Get(object o,string key)=>o.GetType().GetField(key,Members)?.GetValue(o) ??
         o.GetType().GetProperty(key,Members)?.GetValue(o);
 
@@ -94,10 +100,38 @@ internal static class RuntimeAddressedCostPurchaseChecks
             return original;
         }
 
+        HashSet<Guid> SessionOperations()
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+            using var cmd=new Microsoft.Data.SqlClient.SqlCommand(
+                "SELECT operation_id FROM dbo.gmc_write_operations WHERE client_session_id=@session",conn);
+            cmd.Parameters.AddWithValue("@session",session);
+            using var reader=cmd.ExecuteReader();
+            var ids=new HashSet<Guid>();
+            while(reader.Read())if(!ids.Add(reader.GetGuid(0)))throw new InvalidOperationException("Duplicate session operation");
+            return ids;
+        }
+        bool ExactFirstAck(object? burst,Candidate a)
+        {
+            if(burst is null || Get(burst,"CompanyRows") is not HashSet<long> ids || !ids.SetEquals([a.Id]) ||
+                Get(burst,"Accepted") is not System.Collections.IEnumerable accepted ||
+                accepted.Cast<object>().Take(2).ToArray() is not [var entry] || !Equals(Get(entry,"Id"),a.Id) ||
+                Get(entry,"Command") is not SqlWritePreparedCommand cmd || cmd.Adapter is not SqlFinancialGraphCommand {IsAddressedPurchase:true} ||
+                !cmd.Intent.Changes.Contains(a.Change) || Get(entry,"ConfirmedReceipt") is not SqlWriteReceipt receipt ||
+                Get(entry,"Completion") is not Task<ContractCellSaveQueue.Receipt> {IsCompletedSuccessfully:true} task ||
+                task.Result.ScopedResult is not {} result) return false;
+            return SqlWriteReceipt.IsConfirmed(session,cmd.Intent,result) && ReferenceEquals(receipt,result.Receipt);
+        }
+
         bool groupOnly=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_SUMMARY_GROUP_ONLY")=="1";
-        int quota=groupOnly && Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_COUNT") is {} count
+        bool ownRead=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_OWN_READBACK")=="1";
+        bool ownEsc=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_OWN_ESC")=="1";
+        bool ownLease=ownRead||ownEsc;
+        if(ownRead&&ownEsc || ownLease&&groupOnly)throw new InvalidOperationException("Run the continuation, canceled draft and group scenarios independently");
+        int quota=ownLease?(ownEsc?1:2):groupOnly && Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_GROUP_COUNT") is {} count
             ? int.Parse(count,CultureInfo.InvariantCulture):Count;
         if(quota is <1 or >Count)throw new InvalidOperationException("Group measurement count must be 1..30");
+        int candidateQuota=ownLease?2:quota;
         bool failed=false;
         foreach(var tab in groupOnly?new[]{"Summary"}:new[]{"Materials","Summary"})
         {
@@ -186,11 +220,18 @@ internal static class RuntimeAddressedCostPurchaseChecks
                         Sum(p.MCost),SummaryMoneyDisplay.Margin(p.MCost,p.MSell).Text,Sum(p.MSell));
                 }
                 candidates.Add(new(id,row,input,price!,paint,summaryPost,sp));
-                if(candidates.Count==quota)break;
+                if(candidates.Count==candidateQuota)break;
             }
-            Console.WriteLine($"CANDIDATES {tab} selected={candidates.Count}/{quota} parent_proofs={proofs.Count} skipped_before_quota="+
+            Console.WriteLine($"CANDIDATES {tab} selected={candidates.Count}/{candidateQuota} parent_proofs={proofs.Count} skipped_before_quota="+
                 string.Join(",",skips.Select(p=>$"{p.Key}:{p.Value}")));
-            if(candidates.Count!=quota) failed=true;
+            if(candidates.Count!=candidateQuota)
+            {
+                failed=true;
+                if(ownLease){Console.WriteLine($"OWN_READBACK {tab} blocker=requires_two_distinct_real_roots");continue;}
+            }
+            var oldOperations=ownLease?SessionOperations():null;
+            Candidate? escrowCandidate=ownEsc?candidates[1]:null;
+            Paint? escrowBefore=escrowCandidate is null?null:ReadPrice(escrowCandidate.Row);
             // Prepare independent authoritative expectations before the timing
             // loop, by calculating the full real document for each exact prefix.
             // The product's fast delta/preview method is never the oracle.
@@ -218,8 +259,16 @@ internal static class RuntimeAddressedCostPurchaseChecks
             var phases=new List<(string Name,double Ms)>();
             var messages=new List<string>();
             Stopwatch? previousEnter=null;
+            object? heldLease=null, heldBurst=null;
+            CancellationTokenSource? heldRead=null;
+            bool sameGuard=false,resumed=false,escrowCanceled=false;
+            bool LeaseStillCurrent()=>heldLease is not null && ReferenceEquals(Field("_inputReadback"),heldLease) &&
+                ReferenceEquals(Field("_scopedCellBurst"),heldBurst) && heldRead is {IsCancellationRequested:false};
             foreach(var c in candidates)
             {
+                bool resuming=ownLease&&actual.Count==1;
+                if(resuming && !LeaseStillCurrent())
+                {messages.Add($"OWN_READBACK {tab} blocker=lease_retired_before_distinct_begin {State()}");failed=true;break;}
                 string targetVisibility="unknown";
                 bool transition=previousEnter is not null;
                 var begin=Stopwatch.StartNew();
@@ -240,8 +289,48 @@ internal static class RuntimeAddressedCostPurchaseChecks
                     if(editor is not null || GridEditInteraction.EditingCellContent(grid) is not null)
                     {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
                     failed=true;previousEnter=null;
-                    if(groupOnly)break; // an exact prefix, never replay a blocked input
+                    if(groupOnly||ownLease)break; // an exact prefix, never replay a blocked input
                     continue;
+                }
+                if(resuming)
+                {
+                    var active=Field("_scopedCellBurst");
+                    resumed=c.Id!=actual[0].Id && active is not null && ReferenceEquals(active,heldBurst) &&
+                        ReferenceEquals(Get(active,"SupersededOwnRead"),heldLease) && Field("_inputReadback") is null &&
+                        heldRead is {IsCancellationRequested:true} && ExactFirstAck(active,actual[0]) &&
+                        ReadPrice(actual[0].Row)==actual[0].Expected;
+                    messages.Add($"OWN_READBACK {tab} distinct_row={c.Id} first_attempt=true consumed_same_lease={resumed} begin_ms={beginMs:F1} target={targetVisibility}");
+                    if(!resumed)
+                    {
+                        grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+                        failed=true;break;
+                    }
+                    if(ownEsc)
+                    {
+                        int cellCancels=0,rowCancels=0;
+                        void CellCanceled(object? _,DataGridCellEditEndingEventArgs e)
+                        {if(ReferenceEquals(e.Row.Item,c.Row) && ReferenceEquals(e.Column,col) && e.EditAction==DataGridEditAction.Cancel && !e.Cancel)cellCancels++;}
+                        void RowCanceled(object? _,DataGridRowEditEndingEventArgs e)
+                        {if(ReferenceEquals(e.Row.Item,c.Row) && e.EditAction==DataGridEditAction.Cancel && !e.Cancel)rowCancels++;}
+                        grid.CellEditEnding+=CellCanceled;grid.RowEditEnding+=RowCanceled;
+                        bool cellOk,rowOk,rowWasPending;
+                        try
+                        {
+                            editor.Text=c.Input; // discard a changed real draft, not an untouched editor
+                            cellOk=grid.CancelEdit(DataGridEditingUnit.Cell);
+                            rowWasPending=GridEditInteraction.HasPendingEdit(grid);
+                            rowOk=grid.CancelEdit(DataGridEditingUnit.Row);
+                        }
+                        finally {grid.CellEditEnding-=CellCanceled;grid.RowEditEnding-=RowCanceled;}
+                        escrowCanceled=cellOk && (!rowWasPending||rowOk) && cellCancels==1 && !GridEditInteraction.HasPendingEdit(grid) &&
+                            GridEditInteraction.EditingCellContent(grid) is null && Field(EditorKey()) is null &&
+                            ExactFirstAck(heldBurst,actual[0]) && ReadPrice(actual[0].Row)==actual[0].Expected &&
+                            ReadPrice(c.Row)==escrowBefore;
+                        messages.Add($"OWN_ESC {tab} row={c.Id} cell_cancel_events={cellCancels} row_cancel_events={rowCancels} row_was_pending={rowWasPending} "+
+                            $"draft_discarded_no_reservation={escrowCanceled} no_enter=true mandatory_readback_pending={Field("_saveAwaitingReadback") is true}");
+                        if(!escrowCanceled)failed=true;
+                        break; // independent single-write ESC scenario; never submit B
+                    }
                 }
                 editor.Text=c.Input;
                 var enter=Stopwatch.StartNew();previousEnter=enter;
@@ -249,7 +338,8 @@ internal static class RuntimeAddressedCostPurchaseChecks
                 double enterMs=enter.Elapsed.TotalMilliseconds;
                 var burst=Field("_scopedCellBurst");
                 var admitted=burst is not null && Get(burst,"AddressedPurchaseLane") is true &&
-                    Get(burst,"CompanyRows") is HashSet<long> ids && ids.Contains(c.Id);
+                    Get(burst,"CompanyRows") is HashSet<long> ids && ids.Contains(c.Id) &&
+                    (!resuming || ReferenceEquals(burst,heldBurst) && ids.SetEquals(actual.Select(a=>a.Id).Append(c.Id)));
                 if(!admitted)
                 {
                     if(GridEditInteraction.EditingCellContent(grid) is not null)
@@ -258,12 +348,7 @@ internal static class RuntimeAddressedCostPurchaseChecks
                     failed=true;break;
                 }
                 bursts.Add(burst!);actual.Add(c);
-                Paint show=c.Row switch
-                {
-                    EstimateView.MaterialsRow m=>new(m.PendingCostText,m.PendingPurchaseAmount,m.PendingMarginText,m.PendingSaleText),
-                    EstimateView.SummaryRow s=>new(s.PreviewCostText,s.ShownMoney.Value.MCostText,s.ShownMoney.Value.MatMarginText,s.ShownMoney.Value.MSellText),
-                    _=>throw new InvalidOperationException("Unexpected row")
-                };
+                Paint show=ReadPrice(c.Row);
                 // No dispatcher pump between Enter and this check: pending amount and margin
                 // must already have been painted by the real WPF commit handler.
                 bool exact=show==c.Expected;
@@ -292,6 +377,46 @@ internal static class RuntimeAddressedCostPurchaseChecks
                 messages.Add($"ENTER {tab} row={c.Id} first_attempt=true target={targetVisibility} enter_ms={enterMs:F1} next_ms={next:F1} begin_ms={beginMs:F1} immediate={exact} "+
                     $"shown={show} expected={c.Expected}");
                 if(!exact || enterMs>BudgetMs || actual.Count>1 && next>BudgetMs)failed=true;
+                if(resuming)
+                {
+                    bool prefix=ReadPrice(actual[0].Row)==actual[0].Expected && exact;
+                    messages.Add($"OWN_READBACK {tab} both_immediate={prefix} distinct_row={c.Id}");
+                    if(!prefix)failed=true;
+                }
+                if(ownLease && actual.Count==1)
+                {
+                    var wait=Stopwatch.StartNew();
+                    Program.PumpUntil(()=>Field("_inputReadback") is not null || Idle(),tab+" actual own ACK readback lease");
+                    heldLease=Field("_inputReadback");heldBurst=burst;heldRead=heldLease is null?null:Get(heldLease,"Read") as CancellationTokenSource;
+                    bool armed=heldLease is not null && ReferenceEquals(Get(heldLease,"Burst"),burst) &&
+                        Equals(Get(heldLease,"Mode"),tab.ToLowerInvariant()) && Equals(Get(heldLease,"Count"),1) &&
+                        LeaseStillCurrent() && ExactFirstAck(burst,c) && ReadPrice(c.Row)==c.Expected;
+                    messages.Add($"OWN_READBACK {tab} actual_lease={armed} row={c.Id} wait_ms={wait.Elapsed.TotalMilliseconds:F1} excluded_from_latency=true");
+                    previousEnter=null; // deliberate ACK/readback wait is not input latency
+                    if(!armed){failed=true;break;}
+
+                    // Observe the actual BeginningEdit event after the production
+                    // handler, not a reflected admission method or artificial gate.
+                    int attempts=0;bool denied=false;
+                    void ObserveSame(object? _,DataGridBeginningEditEventArgs e)
+                    {
+                        if(ReferenceEquals(e.Row.Item,c.Row) && ReferenceEquals(e.Column,col))
+                        {attempts++;denied=e.Cancel;}
+                    }
+                    grid.BeginningEdit+=ObserveSame;
+                    TextBox? sameEditor;
+                    try{sameEditor=ScopedEnterHarness.Begin(grid,c.Row,col,(_,_)=>{});}
+                    finally{grid.BeginningEdit-=ObserveSame;}
+                    sameGuard=attempts==1 && denied && sameEditor is null && Field(EditorKey()) is null &&
+                        LeaseStillCurrent() && Get(burst!,"SupersededOwnRead") is null && ExactFirstAck(burst,c);
+                    messages.Add($"OWN_READBACK {tab} same_row={c.Id} beginning_edit_events={attempts} denied={denied} intact_lease={sameGuard}");
+                    if(!sameGuard)
+                    {
+                        if(sameEditor is not null || GridEditInteraction.EditingCellContent(grid) is not null)
+                        {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
+                        failed=true;break;
+                    }
+                }
             }
             foreach(var message in messages)Console.WriteLine(message);
             foreach(var group in phases.GroupBy(x=>x.Name))
@@ -313,6 +438,14 @@ internal static class RuntimeAddressedCostPurchaseChecks
             Program.PumpUntil(Idle,tab+" SQL/readback settle");
             Console.WriteLine($"SETTLED {tab} submitted={actual.Count}/{quota} ms={settle.Elapsed.TotalMilliseconds:F1} {State()}");
             if(Failed())failed=true;
+            bool settledOwnRead=!ownLease || heldBurst is not null && Get(heldBurst,"Cursor") is SqlWriteFeedCursor floor &&
+                Field("_scopedCursor") is SqlWriteFeedCursor current && current.IsCompletedContinuationOf(floor) &&
+                current.Version>floor.Version && Field("_inputReadback") is null && Field("_saveAwaitingReadback") is not true && Idle();
+            if(ownLease)
+            {
+                Console.WriteLine($"OWN_READBACK {tab} completed_new_checkpoint={settledOwnRead} mode={(ownEsc?"esc":"continue")}");
+                if(!sameGuard || !resumed || ownEsc&&!escrowCanceled || actual.Count!=quota || !settledOwnRead)failed=true;
+            }
             var nativeAfter=ReadNative();
             var effects=SqlLinkedFinancialGraph.Changes(before.Graph,nativeAfter.Graph).ToDictionary(c=>c.Target);
             var expected=actual.ToDictionary(c=>c.Change.Target,c=>c.Change);
@@ -340,6 +473,15 @@ internal static class RuntimeAddressedCostPurchaseChecks
                 };
                 Console.WriteLine($"PUBLISHED {tab} row={c.Id} native_plan_and_visible_amounts={final}");
                 if(!final)failed=true;
+            }
+
+            if(ownEsc && escrowCandidate is {} draft)
+            {
+                var published=finalRows[draft.Id].Take(2).ToArray() is [var one]?one:null;
+                bool unchanged=published is not null && ReadPrice(published)==escrowBefore &&
+                    nativeAfter.Graph.Cells.TryGetValue(draft.Change.Target,out var value) && value.Equals(draft.Change.Expected);
+                Console.WriteLine($"OWN_ESC {tab} discarded_row={draft.Id} native_and_published_unchanged={unchanged} mandatory_a_readback_settled={settledOwnRead}");
+                if(!unchanged)failed=true;
             }
 
             // Read the real retained operation records after settling; then compare them
@@ -378,6 +520,16 @@ internal static class RuntimeAddressedCostPurchaseChecks
                     if(exact && committed)confirmed++;else failed=true;
                 }
             if(!acceptedIds.SetEquals(actual.Select(c=>c.Id)))failed=true;
+            if(ownLease)
+            {
+                var now=SessionOperations();
+                var expectedOps=accepted.Select(a=>((SqlWritePreparedCommand)Get(a,"Command")!).Intent.OperationId).ToHashSet();
+                var added=now.Except(oldOperations!).ToHashSet();
+                bool exactOperations=oldOperations!.IsSubsetOf(now) && added.SetEquals(expectedOps) &&
+                    added.Count==quota && confirmed==quota;
+                Console.WriteLine($"OWN_READBACK {tab} mode={(ownEsc?"esc":"continue")} actual_new_journal={added.Count}/{quota} exact_new_operations={exactOperations}");
+                if(!exactOperations)failed=true;
+            }
             if(timings.Count>0)
             {
                 var next=timings.Skip(1).Select(t=>t.Next).Order().ToArray();
