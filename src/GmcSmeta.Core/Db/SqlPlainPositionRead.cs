@@ -1128,7 +1128,7 @@ internal static class SqlPlainPositionRead
         token.ThrowIfCancellationRequested();
         if (literalDisplay && (!schema32Fixture || includeEstimateFields || includeCostNote || manualAreaIds is not null ||
             ownedRoots != OwnedRootProjection.Strict || targets.Count is <1 or >2 ||
-            targets.Any(t=>t.ContractId!=targets[0].ContractId || t.Fields!=targets[0].Fields ||
+            targets.Any(t=>t.ContractId!=targets[0].ContractId ||
                 t.Fields is not (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice)) ||
             targets.Select(t=>t.PositionId).Distinct().Count()!=targets.Count))
             throw new ArgumentException("Only one/two independent owned estimate prices or quantities carry their display rows.");

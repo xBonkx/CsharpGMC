@@ -2,7 +2,7 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [A1214–A1219](docs/S1_ACCEPT_A1000.md#s01-accept-a1214): same-section multi-parent append, all linked independent charges, two roots+article orders, company first supplier transfer, КП+stage group archive/restore, sparse two company qty. Release/App и Pilot.E2E build 0 ошибок; Core.Tests 1613/1625, 12 прежних сбоев. Открытая очередь №01–15; приёмка отдельно, без выпуска.
+24.12.2026 · [A1220–A1225](docs/S1_ACCEPT_A1000.md#s01-accept-a1220): mixed child append, linked adjustment, qty+sale+article all orders, bulk supplier switch, archive with rest, two company cost-tab qty. Release/App и Pilot.E2E build 0 ошибок; Core.Tests 1665/1677, 12 прежних сбоев. Открытая очередь №01–15; приёмка отдельно, без выпуска.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

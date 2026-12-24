@@ -27,6 +27,9 @@ public sealed class RetainedProcurementRateTests
         if(supplierTouchSlot) data=SqlServerRateTransfer.WithNativeSupplierNames(data,[s,t]);
         return new(Nonce,_epoch,data,true,[s,t],101,202,targetCompany:targetCompany,reviewedObjects:new(101,202),supplierTouchSlot:supplierTouchSlot);
     }
+    private static IReadOnlyDictionary<long,SqlServerRateTransfer.ProcurementTouch> Touches(SqlServerRateTransfer.ProcurementTouch touch)=>
+        new Dictionary<long,SqlServerRateTransfer.ProcurementTouch>{{21,touch}};
+
     private SqlServerRateTransfer.OwnedCommand Prepare(SqlServerRateTransfer.OwnedOriginal b) =>
         b.PreparePurchaseRates([new(11,21,[(RateFields.PurchasePrice,17.25m)])],false,Guid.NewGuid(),_session);
 
@@ -185,32 +188,102 @@ public sealed class RetainedProcurementRateTests
         var touch=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(91),"Записал");
         var changed=t with { PurchasePrice=17.25d,Supplier=17,RetainedPlan=new("Кран","Завод"),UpdatedAt=touch.At,UpdatedBy=touch.By };
         var after=Observe(changed);
-        var payload=cmd.EncodeSupplierTouch(touch);
-        Assert.Equal(touch,cmd.DecodeSupplierTouch(payload,new(cmd.Intent)));
-        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after,touch)){GeneratedIdentity=payload};
+        var payload=cmd.EncodeSupplierTouches(Touches(touch));
+        Assert.Equal(touch,cmd.DecodeSupplierTouches(payload,new(cmd.Intent))[21]);
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after,Touches(touch))){GeneratedIdentity=payload};
         var rows=new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,changed}};
         Assert.True(cmd.MatchesTargetReadbackRows(receipt,rows));
         var recovered=new SqlWriteReceipt(cmd.Intent,receipt.Changes);
         Assert.False(cmd.MatchesTargetReadbackRows(recovered,rows)); // touch must be read from durable journal
-        Assert.True(cmd.MatchesTargetReadbackRows(recovered,rows,touch));
+        Assert.True(cmd.MatchesTargetReadbackRows(recovered,rows,Touches(touch)));
         var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,recovered));
         Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(after));
-        undo.RequireCurrent(after,touch);
+        undo.RequireCurrent(after,Touches(touch));
         var oldTouch=new SqlServerRateTransfer.ProcurementTouch(t.UpdatedAt!.Value,t.UpdatedBy!);
-        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before,oldTouch)){GeneratedIdentity=undo.EncodeSupplierTouch(oldTouch)};
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before,Touches(oldTouch))){GeneratedIdentity=undo.EncodeSupplierTouches(Touches(oldTouch))};
         var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone));
-        redo.RequireCurrent(before,oldTouch);
-        Assert.Throws<InvalidDataException>(()=>redo.DecodeSupplierTouch(payload,new(redo.Intent)));
+        redo.RequireCurrent(before,Touches(oldTouch));
+        Assert.Throws<InvalidDataException>(()=>redo.DecodeSupplierTouches(payload,new(redo.Intent)));
         foreach(var dirty in new[]{changed with { UpdatedAt=touch.At.AddTicks(1) },changed with { UpdatedBy="Коллега" },
             changed with { ProcurementId=999 },changed with { Supplier=55 },changed with { RetainedPlan=new("Кран","Другое имя") },
             changed with { PlannedPurchaseEligible=false }})
         {
-            Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(before,Observe(dirty),touch));
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(before,Observe(dirty),Touches(touch)));
             Assert.False(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,dirty}}));
-            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(dirty),touch));
+            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(dirty),Touches(touch)));
         }
         Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(Snapshot(s with { UpdatedBy="Чужой" },t,supplierTouchSlot:true)));
         Assert.False(Snapshot(s,Row(false,false),supplierTouchSlot:true).HasOwnedPurchaseRatePair(11,21));
+    }
+
+    [Fact]
+    public void TwoExistingSupplierSwitchesShareOneOrderedReceiptAndAtomicInverse()
+    {
+        var s1=Row(true,true,17);
+        var s2=Row(true,true,27) with { Id=12,ProcurementId=112,RetainedPlan=new("Муфта","Завод 2"),PurchasePrice=21d,Formulas=null };
+        var t1=Row(false,true,18) with { RetainedPlan=new("Кран","Старый"),PurchasePrice=8d };
+        var t2=Row(false,true) with { Id=22,ProcurementId=122,RetainedPlan=new("Муфта",null),UpdatedAt=Stamp.AddTicks(3) };
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a,SqlServerRateTransfer.NativeRateRow b)
+        {
+            var basis=Snapshot(s1,a,supplierTouchSlot:true);
+            RateRow Second(RateRow first,SqlServerRateTransfer.NativeRateRow n)=>first with {
+                Id=(int)n.Id,Lineage=(int)n.Id,Name="Муфта",Prices=[null,null,(decimal?)n.PurchasePrice,null],
+                Formulas=n.Formulas??"",SupplierId=n.Supplier,Supplier=n.RetainedPlan?.SupplierName??"" };
+            var data=new TransferData(basis.Data.Source with { Rows=[basis.Data.Source.Rows.Single(),Second(basis.Data.Source.Rows.Single(),s2)] },
+                basis.Data.Target with { Rows=[basis.Data.Target.Rows.Single(),Second(basis.Data.Target.Rows.Single(),b)] },[]);
+            return new(Nonce,_epoch,data,true,[s1,s2,a,b],101,202,reviewedObjects:new(101,202),supplierTouchSlot:true);
+        }
+        var original=Observe(t1,t2);
+        var pairs=RateTransfer.MakePreview(original.Data,[RateFields.PurchasePrice],overwrite:true);
+        Assert.Equal(2,pairs.Count(p=>p.SupplierChange is not null && p.Changes.Length==1));
+        var selected=pairs.AsEnumerable().Reverse().Select(p=>new SqlServerRateTransfer.OwnedOriginal.RateSelection(p.Source.Id,p.Target!.Id,p.Changes,p.SupplierChange)).ToArray();
+        var cmd=original.PreparePurchaseRates(selected,true,Guid.NewGuid(),_session);
+        Assert.Equal(4,cmd.Intent.Changes.Count);
+        Assert.Equal(2,cmd.Intent.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Procurement));
+        Assert.Equal(cmd.Intent.OperationId,cmd.Intent.AtomicGroupId);
+        cmd.RequireCurrent(original);
+        var touch1=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(17),"Записал");
+        var touch2=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(27),"Записал");
+        var touches=new Dictionary<long,SqlServerRateTransfer.ProcurementTouch>{{22,touch2},{21,touch1}};
+        var post1=t1 with { PurchasePrice=17.25d,Supplier=17,RetainedPlan=s1.RetainedPlan,UpdatedAt=touch1.At,UpdatedBy=touch1.By };
+        var post2=t2 with { PurchasePrice=21d,Supplier=27,RetainedPlan=s2.RetainedPlan,UpdatedAt=touch2.At,UpdatedBy=touch2.By };
+        var after=Observe(post1,post2);
+        var payload=cmd.EncodeSupplierTouches(touches);
+        var decoded=cmd.DecodeSupplierTouches(payload,new(cmd.Intent));
+        Assert.Equal(touch1,decoded[21]); Assert.Equal(touch2,decoded[22]);
+        var badPadding=(byte[])payload.Clone();
+        var firstPadding=SqlWriteGeneratedIds.PayloadBytes(2)+sizeof(long)+sizeof(int)+touch1.By.Length*sizeof(ushort);
+        badPadding[firstPadding]=1;
+        Assert.Throws<InvalidDataException>(()=>cmd.DecodeSupplierTouches(badPadding,new(cmd.Intent)));
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(original,after,touches)){GeneratedIdentity=payload};
+        var rows=new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,post1},{22,post2}};
+        Assert.True(cmd.MatchesTargetReadbackRows(receipt,rows));
+        var recovered=new SqlWriteReceipt(cmd.Intent,receipt.Changes);
+        Assert.False(cmd.MatchesTargetReadbackRows(recovered,rows));
+        Assert.True(cmd.MatchesTargetReadbackRows(recovered,rows,touches));
+        var incomplete=new Dictionary<long,SqlServerRateTransfer.ProcurementTouch>{{21,touch1}};
+        Assert.Throws<InvalidDataException>(()=>cmd.EncodeSupplierTouches(incomplete));
+        Assert.False(cmd.MatchesTargetReadbackRows(recovered,rows,incomplete));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(original,after,incomplete));
+        var badIds=(byte[])payload.Clone();
+        var ids=SqlWriteGeneratedIds.PayloadBytes(2)-2*sizeof(long);
+        BitConverter.GetBytes(122L).CopyTo(badIds,ids); BitConverter.GetBytes(121L).CopyTo(badIds,ids+sizeof(long));
+        Assert.Throws<InvalidDataException>(()=>cmd.DecodeSupplierTouches(badIds,new(cmd.Intent)));
+        var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,recovered));
+        Assert.Equal(2,undo.Intent.Expectations.Count(e=>e.Target.Field=="transfer_touch_operation"));
+        undo.RequireCurrent(after,touches);
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(after,incomplete));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(post1,post2 with { UpdatedAt=touch2.At.AddTicks(1) }),touches));
+        Assert.False(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,post1},{22,post2 with { Supplier=98 }}}));
+        var restored=new Dictionary<long,SqlServerRateTransfer.ProcurementTouch>{
+            {21,new(t1.UpdatedAt!.Value,t1.UpdatedBy!)},{22,new(t2.UpdatedAt!.Value,t2.UpdatedBy!)}};
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,original,restored)){GeneratedIdentity=undo.EncodeSupplierTouches(restored)};
+        Assert.True(undo.MatchesTargetReadbackRows(undone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,t1},{22,t2}}));
+        var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone));
+        redo.RequireCurrent(original,restored);
+        Assert.Throws<InvalidDataException>(()=>redo.DecodeSupplierTouches(payload,new(redo.Intent)));
+        var absent=t2 with { ProcurementId=null,RetainedPlan=null,UpdatedAt=null,UpdatedBy=null,PlanCreationForm="" };
+        Assert.Throws<SqlWriteDependencyException>(()=>Observe(t1,absent).PreparePurchaseRates(selected,true,Guid.NewGuid(),_session));
     }
 
     [Theory]
@@ -240,29 +313,29 @@ public sealed class RetainedProcurementRateTests
         var touch=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(14),"Записал",901);
         var created=t with { PurchasePrice=17.25,ProcurementId=901,Supplier=17,UpdatedAt=touch.At,UpdatedBy=touch.By,RetainedPlan=new("Кран","Завод") };
         var after=Observe(created);
-        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after,touch)){GeneratedIdentity=cmd.EncodeSupplierTouch(touch)};
-        Assert.Equal(touch,cmd.DecodeSupplierTouch(receipt.GeneratedIdentity!,new(cmd.Intent)));
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after,Touches(touch))){GeneratedIdentity=cmd.EncodeSupplierTouches(Touches(touch))};
+        Assert.Equal(touch,cmd.DecodeSupplierTouches(receipt.GeneratedIdentity!,new(cmd.Intent))[21]);
         var post=new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,created}};
         Assert.True(cmd.MatchesTargetReadbackRows(receipt,post));
         var recovered=new SqlWriteReceipt(cmd.Intent,receipt.Changes);
         Assert.False(cmd.MatchesTargetReadbackRows(recovered,post));
-        Assert.True(cmd.MatchesTargetReadbackRows(recovered,post,touch)); // loaded durable artifact
+        Assert.True(cmd.MatchesTargetReadbackRows(recovered,post,Touches(touch))); // loaded durable artifact
         var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,recovered));
         Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(after));
-        undo.RequireCurrent(after,touch);
-        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before,touch)){GeneratedIdentity=undo.EncodeSupplierTouch(touch)};
+        undo.RequireCurrent(after,Touches(touch));
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before,Touches(touch))){GeneratedIdentity=undo.EncodeSupplierTouches(Touches(touch))};
         Assert.True(undo.MatchesTargetReadbackRows(undone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,t}}));
-        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireResult(after,before,touch with { Id=902 }));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireResult(after,before,Touches(touch with { Id=902 })));
         foreach(var changed in new[]{created with { ProcurementId=902 },created with { UpdatedAt=touch.At.AddTicks(1) },
             created with { Supplier=22 },created with { RetainedPlan=new("Кран","Другой") },created with { PlannedPurchaseEligible=false }})
-            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(changed),touch));
+            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(changed),Touches(touch)));
         var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone));
-        redo.RequireCurrent(before,touch);
+        redo.RequireCurrent(before,Touches(touch));
         var newTouch=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(91),"Записал",950);
         var newTarget=created with { ProcurementId=newTouch.Id,UpdatedAt=newTouch.At,UpdatedBy=newTouch.By };
-        Assert.Throws<SqlWriteDependencyException>(()=>redo.RequireCurrent(Observe(created),touch));
-        var redone=new SqlWriteReceipt(redo.Intent,redo.RequireResult(before,Observe(newTarget),newTouch)){GeneratedIdentity=redo.EncodeSupplierTouch(newTouch)};
-        Assert.Equal(newTouch,redo.DecodeSupplierTouch(redone.GeneratedIdentity!,new(redo.Intent)));
+        Assert.Throws<SqlWriteDependencyException>(()=>redo.RequireCurrent(Observe(created),Touches(touch)));
+        var redone=new SqlWriteReceipt(redo.Intent,redo.RequireResult(before,Observe(newTarget),Touches(newTouch))){GeneratedIdentity=redo.EncodeSupplierTouches(Touches(newTouch))};
+        Assert.Equal(newTouch,redo.DecodeSupplierTouches(redone.GeneratedIdentity!,new(redo.Intent))[21]);
         Assert.True(redo.MatchesTargetReadbackRows(redone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,newTarget}}));
     }
 

@@ -289,7 +289,7 @@ public partial class EstimateView
                         identityCompany.OwnLiteralCompanyQuantity(companyReceipt,literalSession,displayedIdentity) is not null,
                     _=>false
                 });
-            if (document is null && checkCells && (companySingle || pending is null && (companyGraphs.Length==1 || identityReceipts.Length is 1 or 2)) && displayedIdentity is not null &&
+            if (document is null && checkCells && (companySingle || pending is null && (companyGraphs.Length is 1 or 2 || identityReceipts.Length is 1 or 2)) && displayedIdentity is not null &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is { } companyPage)
             {
@@ -597,7 +597,7 @@ public partial class EstimateView
                         .Select(w => w.Receipt.OperationId).ToHashSet()
                     : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct,
                         financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null) : null);
-            if (companyGraphs.Length > 0 && financialBasis is not null &&
+            if (companySparse?.IdentityReceipts is null && companyGraphs.Length > 0 && financialBasis is not null &&
                 SqlFinancialGraphCommand.MatchesCompanyQuantities(companyGraphs,financialBasis.Original))
                 identityBurstProof = companyGraphs.Select(w=>w.Receipt.OperationId).ToHashSet();
             if (financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) &&

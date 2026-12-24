@@ -154,15 +154,16 @@ public sealed class AcceptedWarmArticleTotalsTests
             _=>27.12m
         },firstRoot.Document.Totals.Smr);
         if(kind!=SqlTotalsArticle.SmrPercent)
+        foreach(var nextField in new[]{SqlPositionNumericField.Quantity,SqlPositionNumericField.SalePrice})
         {
             var nextLeaf=new SqlNoteWriteBaseline(reader,before.Id,b.Id,true);
             var nextNumber=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,
-                new SqlScopedNumericCell(nextLeaf,field,SqlWriteValue.From((double)(field==SqlPositionNumericField.Quantity ? b.Qty : b.Price)),SqlWriteValue.From(null)),
+                new SqlScopedNumericCell(nextLeaf,nextField,SqlWriteValue.From((double)(nextField==SqlPositionNumericField.Quantity ? b.Qty : b.Price)),SqlWriteValue.From(null)),
                 Guid.NewGuid(),f.Session,"6.25",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
             var next=SqlWriteExecutor.Prepare(nextNumber.Intent,nextNumber);
             Assert.False(next.DomainScope.ConflictsWith(root.DomainScope));
             Assert.False(next.DomainScope.ConflictsWith(preparedHeader.DomainScope));
-            var editB=new EstimateEditPreview.Edit(b.Id,SqlPositionNumericPolicy.Column(field),"6.25");
+            var editB=new EstimateEditPreview.Edit(b.Id,SqlPositionNumericPolicy.Column(nextField),"6.25");
             var rootsOnly=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,[edit,editB]));
             var roots=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(doc,rootsOnly,[number.Intent.Changes,nextNumber.Intent.Changes],default));
             var ready=Assert.IsType<AcceptedMoneyImage>(roots.WithVerifiedMixedRoot(financial,default));

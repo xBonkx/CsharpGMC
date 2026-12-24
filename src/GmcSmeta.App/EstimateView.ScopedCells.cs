@@ -218,8 +218,7 @@ public partial class EstimateView
                     (burst.ArticlePrefix is null || ReferenceEquals(burst.ArticlePrefix.Input,headers[0])) &&
                     (burst.ArticleAfterRoot is null || burst.ArticleAfterRoot.Roots.Select(r=>r.Input).SequenceEqual(roots.Take(burst.ArticleAfterRoot.Count)))) &&
                 roots.All(b=>b.Command.Adapter is SqlPurchasePriceKeyCommand bn && bn.ProjectLiteralEstimateNumber() is {} scalar &&
-                    scalar.PositionId==b.Id && b.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==b.Field &&
-                    b.Field==roots[0].Field) && roots.Select(r=>r.Id).Distinct().Count()==roots.Length &&
+                    scalar.PositionId==b.Id && b.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==b.Field) && roots.Select(r=>r.Id).Distinct().Count()==roots.Length &&
                 headers.All(h=>h.ConfirmedReceipt is {Changes:[var article]} && SqlTotalsArticlePolicy.TryFindMixedRootArticle(article.Target.Field,out var kind) &&
                     (burst.Accepted.Count==2 || kind!=SqlTotalsArticle.SmrPercent)) && headers.Select(h=>h.Field).Distinct().Count()==headers.Length)
                 return new(document,cells,[..headers.Concat(roots).Select(h=>(h.Command.Adapter,h.ConfirmedReceipt!))],MixedTotals:read,
@@ -254,17 +253,20 @@ public partial class EstimateView
                 fifo.GroupBy(i => i.Receipt.Changes[0].Target).Select(g => g.Last()).ToHashSet().SetEquals(latest))
                 return new(document,cells,latest,ParentFifo:fifo,HeaderOriginal:original);
         }
-        // A bounded independent company quantity burst entered in КП uses the
-        // identity writer, including each generated catalog artifact. Retain
-        // the accepted FIFO, not the dictionary's terminal order.
-        if (burst.CompanyRows is { Count:1 or 2 } && burst.CostTabOwner is null &&
+        // A bounded company quantity burst uses the identity writer in КП,
+        // or a chained graph writer in Materials/Summary. Keep the accepted
+        // FIFO and every exact receipt; dictionary order is not that proof.
+        if (burst.CompanyRows is { Count:1 or 2 } &&
             burst.Accepted.Count==burst.CompanyRows.Count && latest.Length==burst.Accepted.Count &&
             ReferenceEquals(_scopedIdentityCursor,cursor) && _scopedEstimateIdentity is { } heldIdentity &&
             burst.CompanyRows.SetEquals(burst.Accepted.Select(i=>i.Id)) &&
-            burst.Accepted.All(companyInput=>companyInput.Command.Adapter is SqlEstimateIdentityCommand companyIdentity &&
-                companyInput.ConfirmedReceipt is { } companyReceipt && OwnCellReceipt(burst,companyInput) &&
-                companyIdentity.OwnLiteralCompanyQuantity(companyReceipt,_scopedSession,heldIdentity)?.Target.Id==companyInput.Id))
+            burst.Accepted.All(companyInput=>companyInput.ConfirmedReceipt is { } companyReceipt && OwnCellReceipt(burst,companyInput) &&
+                (burst.CostTabOwner is null && companyInput.Command.Adapter is SqlEstimateIdentityCommand companyIdentity &&
+                    companyIdentity.OwnLiteralCompanyQuantity(companyReceipt,_scopedSession,heldIdentity)?.Target.Id==companyInput.Id ||
+                 burst.CostTabOwner is not null && companyInput.Command.Adapter is SqlFinancialGraphCommand companyGraph &&
+                    companyGraph.OwnLiteralCompanyQuantity(companyReceipt,_scopedSession)?.Target.Id==companyInput.Id)))
             return new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray());
+        if (burst.CompanyRows is {Count:2}) return null; // no unordered or incomplete company pair proof
         if (latest.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);
         // Final native values cannot prove the intermediate operations. Preserve the
@@ -311,7 +313,7 @@ public partial class EstimateView
                 number.Intent.OperationId!=receipt.OperationId || number.Intent.RequestFingerprint!=receipt.RequestFingerprint ||
                 number.ProjectLiteralEstimateNumber() is not {Field:SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice} leaf ||
                 leaf.ContractId!=prior.ContractId || leaf.Identity.ObjectId!=prior.ObjectId ||
-                roots.Any(r=>r.Position==leaf.PositionId || r.Field!=leaf.Field)) return null;
+                roots.Any(r=>r.Position==leaf.PositionId)) return null;
             roots.Add((leaf.PositionId,leaf.Field,receipt));
         }
         return roots.ToArray();
@@ -377,9 +379,23 @@ public partial class EstimateView
             companyNote.Nonce == nonce && companyNote.Intent.ProtocolEpoch == epoch && companyNote.Intent.ClientSessionId == _scopedSession &&
             basis.Cells.Notes.TryGetValue(noteTarget.Id, out var beforeNote) && beforeNote.IsIndependentCompanyRootNote &&
             beforeNote.ProtocolEpoch == epoch && beforeNote.ContractId == _contractId ? [noteTarget.Id] : null;
+        // Two different literal fields are still a single bounded root read.
+        // Each requested mask comes from its own accepted native adapter/ID;
+        // never expand the other row's editable fields to the union mask.
+        Dictionary<long,SqlPositionFeedFields>? literalMasks=null;
+        if (captureSingleNative is not null && sale is null && pairNative is null &&
+            fields==(SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice) && ids.Count==2 && basis.Writes.Length==2)
+        {
+            literalMasks=new(2);
+            foreach(var (adapter,_) in basis.Writes)
+                if (adapter is not SqlPurchasePriceKeyCommand number ||
+                    number.ProjectLiteralEstimateNumber() is not {Field:SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice} root ||
+                    !ids.Contains(root.PositionId) || !literalMasks.TryAdd(root.PositionId,SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(root.Field))))
+                    return null;
+        }
         var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, companyNotes is null ? ids : [], fields, token,
             includeEstimateFields: companyNotes is not null, expectedEpoch: epoch, estimateNoteIds: companyNotes,
-            manualAreaIds: plainAreaIds, captureSingleNative: captureSingleNative, pairNative: pairNative);
+            manualAreaIds: plainAreaIds, captureSingleNative: captureSingleNative, pairNative: pairNative,literalMasks:literalMasks);
         if (fresh is null || sale is not null && !sale.Matches(fresh) ||
             !basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))) return null;
         return basis.Cells with
@@ -745,7 +761,7 @@ public partial class EstimateView
     private WarmEstimateArrival? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field) =>
         WarmEstimateInput(burst) is {} prefix && (field=="qty" || field=="price" && prefix is (WarmEstimateSale or WarmEstimateArticle)) &&
         (prefix is WarmEstimateArticle article ? article.PriorRoot is null ||
-            article.PriorRoot.Id!=row.Id && article.PriorRoot.Field==field : prefix.Input.Id!=row.Id) &&
+            article.PriorRoot.Id!=row.Id : prefix.Input.Id!=row.Id) &&
         row is { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } &&
         ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&
         _scopedCells is {} kp && CanProjectIndependentLeaf(row.Source,field,kp) && !NeedsFinancialEditorGraph([row.Id],field) &&
@@ -1369,7 +1385,8 @@ public partial class EstimateView
         bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null,
         IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null,
         List<SqlPurchasePriceOriginal>? pairNative = null, SqlPlainPositionRead.MaterialRootReview? materialRootReview = null,
-        bool combineEstimateRoots = false, SqlMaterialsSnapshotRead.PlainRoots? materialOpening = null)
+        bool combineEstimateRoots = false, SqlMaterialsSnapshotRead.PlainRoots? materialOpening = null,
+        IReadOnlyDictionary<long,SqlPositionFeedFields>? literalMasks = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -1384,6 +1401,12 @@ public partial class EstimateView
         if (componentAreaIds is not null && expectedEpoch is null)
             throw new ArgumentException("Component area originals require the displayed unsigned Snapshot.");
         var ids = candidates.Distinct().Take(maxRows + 1).ToArray();
+        if (literalMasks is not null && (ids.Length!=2 || literalMasks.Count!=2 || captureSingleNative is null ||
+            pairNative is not null || manualAreaIds is not null || includeEstimateFields || includeCostNote ||
+            fields!=(SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice) ||
+            ids.Any(id=>!literalMasks.TryGetValue(id,out var mask) || mask is not (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice)) ||
+            literalMasks.Values.Distinct().Count()!=2))
+            return null;
         var colorIds = estimateColorIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var noteIds = estimateNoteIds?.Distinct().Take(maxRows + 1).ToArray() ?? Array.Empty<long>();
         var componentIds = componentNumericIds?.Distinct().Take(maxRows + 1).ToHashSet() ?? new HashSet<long>();
@@ -1460,17 +1483,17 @@ public partial class EstimateView
                 foreach(var batch in batches)
                 {
                     var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
-                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
+                        batch.Select(id => (id, literalMasks is null ? fields : literalMasks[id])).ToArray(), token, budget, schema32Fixture: true,
                         includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote,
                         manualAreaIds: manualAreaIds, literalDisplay: captureSingleNative is not null && ids.Length is (1 or 2) &&
-                            manualAreaIds is null && fields is (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice),
+                            manualAreaIds is null && (literalMasks is not null || fields is (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice)),
                         ownedRoots: ownedRoots);
                     yield return (projection,combinedRoots ? projection.ProjectedRows : batch.Count);
                 }
             }
             foreach(var (projection,rows) in ReadRootProjections())
             {
-                var requiredNumbers = rows * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
+                var requiredNumbers = literalMasks is not null ? rows : rows * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
                 var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? rows : 0;
                 if (projection.Notes.Count != requiredNotes ||
                     ((includeEstimateFields || manualAreaIds is not null)

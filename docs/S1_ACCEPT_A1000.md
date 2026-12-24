@@ -987,3 +987,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1219 · №15.4 · Два независимых количества КП компании: точечная сверка · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Two distinct company KP own qty via existing SqlEstimateIdentityCommand, same parent identity+raw map; one bounded native SELECT both rows, one identity clone/Graph.Project, one terms check and two exact range/durable catalog receipt proofs, strict ordered own journal/owner. No full N-row display/identity/financial graph repeat; verified receipt IDs reused in publication. Cost-tab pair, >2, mixed/formula/peer fallback.
 
 Общие проверки A1214–A1219: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 1613/1625 PASS, 0 skipped. Все 12 прежних failures как в A1196–A1213, новых нет; устаревший manifest count (76, а не 75 уже на cac25a1) исправлен с независимой проверкой optional archive. Pilot.E2E Release build 1 warning/0 errors (NuGetAudit=false только при restore из-за недоступного локального cache аудита). E2E не запускался. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1220"></a>
+
+- [ ] **№A1220 · №03 · Смешанное добавление комплектующих и новых семей в разных разделах · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing exact parent child-only + new ordinary roots/full direct families in separate existing root sections, shared sparse source ordinal span map and grouped rank proof, native OUTPUT actual parent chosen from exact existing span or new root, one stage MERGE, receipt/audit/Undo, child-first inverse. Old parent/manual fields untouched. Same-section mixed, new whole sections, disputed/nested/formulas separately.
+
+<a id="s01-accept-a1221"></a>
+
+- [ ] **№A1221 · №12 · КС: корректировки связанных ДС и ручного распределения · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary linked DS without stored financial keys uses fresh common NativeBasis (pos complete raw graph) −1 opening header SELECT and −2 receipt SELECT after own correction/system flag/Undo/Redo. After native «СМР и транспорт по разделам» (main/linked), fresh Adjustment raw amount/protected header/lines + PNR current owner/ledger/scope/absence keys, exact SectionJson; −2 additional SELECT. Legacy structural no Undo; stored keys/peer/owner mismatch fallback.
+
+<a id="s01-accept-a1222"></a>
+
+- [ ] **№A1222 · №09/15.3 · Количество и цена двух разных строк КП плюс статья Итогов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Different roots qty/sale (both permutations), one direct article any of three positions before ACK. Shared warm ownership/AcceptedMoneyImage/ordered rootSlots/FIFO/own Undo; one bounded native read with exact per-ID Quantity OR SalePrice mask, no union on both rows. Existing mixed finance/canonical sparse display handles distinct masks. 4+, same root dependent fields, repeated, linked/cold separately.
+
+<a id="s01-accept-a1223"></a>
+
+- [ ] **№A1223 · №02 · Пакетный перенос закупочных цен со сменой поставщиков · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Selected exact clean existing plans, known reviewed distinct source suppliers, previous known/NULL target supplier; one atomic intent/receipt/Undo. Set-based parameterized UPDATE/OUTPUT same single and multi, durable native generated payload exact ordered procurement IDs + actual touch, protected map required for ACK/inverse. GUI confirms number and old/new names. Single create unchanged; bulk/mixed create, supplier-only without price change, dirty/fact separately.
+
+<a id="s01-accept-a1224"></a>
+
+- [ ] **№A1224 · №06 · Архивирование и восстановление КП со штатным Остатком · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete bounded ordinary KP stages + one actual physical computed locked rest, exact native automatic lock marker/locked_at/stage_sum NULL, no signed/legal/acts/foreign. Same multi-marker receipt/cache/navigation and existing ReadStageDistributionCore / StageGraphSql / VerifyStageGraph / AppendRestDigestRead before/after journal; rest stays locked. Nested unsupported by legacy graph, signed/legal/trash/copy separately.
+
+<a id="s01-accept-a1225"></a>
+
+- [ ] **№A1225 · №15.4 · Два изменения количества из Материалов/Сводной КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Two distinct existing company root qty commands via QueueCompanyQuantity; first Original.Graph matches retained КП, second matches first ExpectedGraph, final writer graph exact; both native rows/raw/formula/catalog/order and point ranges, one terms and bounded two-row read A1219, exact ordered own journal/receipts. Full N-display/identity/graph sets not repeated; sale/mixed/longer/formula/peer fallback.
+
+Общие проверки A1220–A1225: Windows-target Release App.Checks 134 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors. Core.Tests 1665/1677 PASS, 0 skipped. 12 прежних failures как в A1196–A1219. При первом прогоне обнаружен actual fixed-length touch packing defect multi supplier, исправлен exact per-record seek, добавлена проверка padding; повторный прогон новых tests проходит. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

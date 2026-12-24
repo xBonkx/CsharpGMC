@@ -64,7 +64,9 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Contains("LEFT JOIN dbo.catalog_items c ON c.[key]=r.catalog_key",verify);
         Assert.Contains("c.id<>COALESCE(root.catalog_id,child.catalog_id)",verify);
         Assert.Contains("SELECT p.system_id,p.parent_id,p.catalog_item_id",verify);
-        Assert.Contains("COALESCE(m.parent_id,parent.id),COALESCE(root.catalog_id,child.catalog_id)",verify);
+        Assert.Contains("COALESCE(m.parent_id,",verify);
+        Assert.Contains("var childParent=externalParents is null ? \"parent.id\" : \"COALESCE(parent.id,ext.id)\";",verify);
+        Assert.Contains("),COALESCE(root.catalog_id,child.catalog_id)",verify);
         Assert.Contains("THROW 51007,'Excel inserted row differs from source after DML',1",verify);
     }
 
@@ -179,8 +181,10 @@ public sealed class ExcelLargeImportTerminalSourceTests
         var batch=Source("SqlServerExcelPositionBatch.cs");
         var duplicate=Source("SqlServerExcelExistingUpdate.cs");
         Assert.Contains("ep.system_id={row}.system_id AND {row}.idx>=ep.first_idx AND {row}.idx<ep.first_idx+ep.row_count AND {row}.parent_idx=-1",batch);
-        Assert.Contains("ExternalParentJoin(\"JOIN\",\"p\")",batch);
-        Assert.Contains("ExternalParentJoin(\"LEFT JOIN\",\"parent\")",batch);
+        Assert.Contains("LEFT JOIN #excel_ids p ON p.idx=r.parent_idx",batch);
+        Assert.Contains("ExternalParentJoin(\"LEFT JOIN\",\"ext\")",batch);
+        Assert.Contains("COALESCE(p.id,ext.id)",batch);
+        Assert.Contains("COALESCE(parent.id,ext.id)",batch);
         Assert.Contains("BindExternalParents(insertChildren,externalParents)",batch);
         Assert.Contains("BindExternalParents(command,externalParents)",batch);
         Assert.Contains("SqlServerExcelPositionBatch.ExternalParentMapSql",duplicate);
@@ -188,17 +192,18 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Contains("p.parent_id=ep.parent_id",duplicate);
         Assert.Contains("GROUP BY n.{section}{groupParent}",duplicate);
         var spec=Source("SqlExcelAppendCommand.Specification.cs");
-        Assert.Contains("SqlInteger.ReadInt64(rd,6)!=children[spanIndex].ParentId",spec);
-        Assert.Contains("children[spanIndex].Order+index-children[spanIndex].FirstIndex",spec);
+        Assert.Contains("SqlInteger.ReadInt64(rd,6)!=parentSpan.ParentId",spec);
+        Assert.Contains("span.Order+index-span.FirstIndex",spec);
         Assert.Contains("ChildTargetsWithSpans.GroupBy(child=>child.Span!.SectionId)",spec);
         Assert.Contains("SqlScopedOrderWrite.Apply(conn,tx,orderIntent,SqlWriteEntity.Position,domain.Key",spec);
-        Assert.Contains("ExternalParents!,p.Ids[sectionCount..],absent,remove,ct",spec);
+        Assert.Contains("targets,p.Ids[sectionCount..],RowCounts,Layout.ParentOrdinals,ExternalParents!,absent,remove,ct",spec);
         var writer=spec[spec.IndexOf("private SqlWriteReceipt ApplySpecification",StringComparison.Ordinal)..];
         Assert.Single(writer.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Skip(1));
         Assert.Equal(2,writer.Split("externalParents:ExternalParents",StringSplitOptions.None).Length-1);
         var inverse=Source("SqlServerSystemCopy.UndoProof.cs");
         Assert.Contains("e.parent_id AND parent.system_id=e.system_id",inverse);
-        Assert.Contains("if(remove)sql+=externalChildren ? OwnChildRemovalSql",inverse);
+        Assert.Contains("externalChildren && shape.All(p=>p.ParentId is not null) ? OwnChildRemovalSql : ownFamily || externalChildren ? OwnPositionRemovalSql",inverse);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM @positions own WHERE own.id=e.parent_id)",inverse);
     }
 
     [Fact]

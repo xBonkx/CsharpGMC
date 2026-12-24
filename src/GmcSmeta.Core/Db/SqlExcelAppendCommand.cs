@@ -53,8 +53,8 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         blocks = Array.AsReadOnly(step is null ? submitted.Select(CopyBlock).ToArray() : submitted.ToArray());
         sectionCount = blocks.Sum(b => b.Sections.Count);
         if(step?.ChildParents is { } multi && (multi.Length<2 || step.ChildParent is not null) ||
-            ChildOnly && (!AddsExistingRoot || ChildTargets.Length<sectionCount || RootTargets.Length!=sectionCount ||
-                !SqlServerExcelPositionBatch.ValidExternalParents(ExternalParents!,RootTargets.Select(t=>t.Id).ToArray())))throw Stale();
+            HasExternalChildren && (!AddsExistingRoot || MixedAppend || RootTargets.Length!=sectionCount ||
+                !SqlServerExcelPositionBatch.ValidExternalParents(ExternalParents!,RootTargets.Select(t=>t.Id).ToArray(),allowGaps:!ChildOnly)))throw Stale();
         keys = SqlServerExcelAppend.ValidateInput(sourceFile, blocks, default);
         payloadDigest = SqlActSignatureCommand.Digest(new { Keys = keys, Blocks = blocks });
         var id = original.Identity.ContractId;
@@ -375,7 +375,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         return ids.ToArray();
     }
 
-    private string MarkerPrefix(Guid? operation = null) => (ChangedQuantities>0 ? "ExcelQuantityAppendV2|" : ChildOnly ? "ExcelChildAppendV2|" : MixedAppend ? "ExcelMixedAppendV2|" : AddsExistingRoot ? "ExcelRootAppendV2|" : "ExcelAppendV2|") +
+    private string MarkerPrefix(Guid? operation = null) => (ChangedQuantities>0 ? "ExcelQuantityAppendV2|" : HasExternalChildren ? (ChildOnly ? "ExcelChildAppendV2|" : "ExcelMixedChildAppendV2|") : MixedAppend ? "ExcelMixedAppendV2|" : AddsExistingRoot ? "ExcelRootAppendV2|" : "ExcelAppendV2|") +
         (operation ?? Intent.OperationId).ToString("N") + "|" + payloadDigest + "|";
 
     private void WriteMarker(SqlConnection conn, SqlTransaction tx, string sectionIds, string digest)

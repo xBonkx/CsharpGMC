@@ -94,7 +94,7 @@ public partial class RateTransferDialog : Window
         if (_owned is not null)
         {
             AllObjects.Visibility = _docs.Any(d => d.ObjectId != _targetObject) ? Visibility.Visible : Visibility.Collapsed;
-            MaterialsCheck.Content = "Закупочные цены без смены поставщика";
+            MaterialsCheck.Content = "Закупочные цены и поставщики";
             PreviewGrid.SelectionMode = DataGridSelectionMode.Extended;
             SmrCheck.IsChecked = false;
             SmrCheck.Content = "Вместо цены клиента: расценки СМР";
@@ -440,6 +440,10 @@ public partial class RateTransferDialog : Window
     private bool OwnedRowReady(TransferRow row) =>
         !_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row) && row.Changes.Length > 0;
 
+    private bool OwnedBatchRowReady(TransferRow row) => OwnedRowReady(row) &&
+        (row.SupplierChange is null || OwnedPurchaseMode && row.Target is { } target &&
+            _ownedOriginal is { } original && original.Rows.TryGetValue(target.Id,out var native) && native.ProcurementId is >0);
+
     private bool _restoringRateSelection;
     private void PreviewSelection_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -463,8 +467,8 @@ public partial class RateTransferDialog : Window
             ? "Заполнить выбранные нулевые цены" : "Заполнить нулевую цену";
         if (_owned is not null && _data is not null)
             ApplyButton.IsEnabled = PreviewGrid.SelectedItems.Count > 0 &&
-                PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => OwnedRowReady(item.Row) &&
-                    (PreviewGrid.SelectedItems.Count==1 || item.Row.SupplierChange is null));
+                PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => PreviewGrid.SelectedItems.Count==1
+                    ? OwnedRowReady(item.Row) : OwnedBatchRowReady(item.Row));
         else if (_owned is not null)
             ApplyButton.IsEnabled = false;
     }
@@ -685,7 +689,7 @@ public partial class RateTransferDialog : Window
         var manual = new Dictionary<int, int>(_manual);
         if (selection.Length < 2 || selection.Length != PreviewGrid.SelectedItems.Count ||
             !owned.Ready() || !owned.SourceCurrent(sourceId) ||
-            selection.Any(row => !OwnedRowReady(row) || row.SupplierChange is not null)) return;
+            selection.Any(row => !OwnedBatchRowReady(row))) return;
         bool SelectionCurrent() => OwnedSelection().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
         var zero = new HashSet<int>();
         var replaced = 0;
@@ -712,15 +716,17 @@ public partial class RateTransferDialog : Window
                 else if (!overwrite) return;
                 replaced++;
             }
-            chosen.Add(new(row.Source.Id, target.Id, row.Changes));
+            chosen.Add(new(row.Source.Id, target.Id, row.Changes,row.SupplierChange));
         }
         var values = selection.Sum(row => row.Changes.Length);
+        var supplierChanges=selection.Count(row=>row.SupplierChange is not null);
         var formulas=selection.Sum(row=>row.Changes.Count(c=>reviewed.HasTargetRateFormula(row.Target!.Id,c.Field)));
         if (MessageBox.Show(this,
                 (reviewed.SourceObject != reviewed.TargetObject ? CrossObjectCaption(reviewed) :
                     $"Из: {reviewed.Data.Source.Title}\nВ: {reviewed.Data.Target.Title}\n") +
                 $"Выделено строк: {chosen.Count}. Цен: {values}, из них замен: {replaced}.\n" +
                 (formulas==0 ? "" : $"Формул получателя, заменяемых числом: {formulas}.\n") +
+                (supplierChanges==0 ? "" : $"Поставщики в {supplierChanges} закупках будут заменены на указанных в источнике (см. предпросмотр).\n") +
                 "Перенести весь выделенный набор одной операцией?",
                 "Подтвердить перенос расценок", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;

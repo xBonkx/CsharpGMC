@@ -58,7 +58,12 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status", dialog);
         Assert.Contains("selected.ZeroReview && !OwnedPairUnavailable(selected)", dialog);
         Assert.Contains("ZeroButton.IsEnabled = canReview && !pairUnavailable", dialog);
-        Assert.Contains("All(item => OwnedRowReady(item.Row))", dialog);
+        Assert.Contains("!_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row) && row.Changes.Length > 0",dialog);
+        Assert.Contains("OwnedBatchRowReady(TransferRow row) => OwnedRowReady(row)",dialog);
+        Assert.Contains("PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => PreviewGrid.SelectedItems.Count==1",dialog);
+        Assert.Contains("? OwnedRowReady(item.Row) : OwnedBatchRowReady(item.Row)",dialog);
+        Assert.Contains("selection.Length != PreviewGrid.SelectedItems.Count",dialog);
+        Assert.Contains("selection.Any(row => !OwnedBatchRowReady(row))",dialog);
         Assert.Contains("WriteAttempted || !ApplyButton.IsEnabled", dialog);
         Assert.Contains("OwnedPairUnavailable(row) || _excluded.Contains(row.Source.Id)", dialog);
     }
@@ -102,11 +107,14 @@ public sealed class RateTransferOwnedUiSourceTests
     public void PurchaseModeCapturesItsOwnProtectedPreviewAndUsesTheOwnedWriterForOneOrMany()
     {
         var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
-        Assert.Contains("Закупочные цены без смены поставщика", dialog);
+        Assert.Contains("Закупочные цены и поставщики", dialog);
         Assert.Contains("if (purchase != OwnedPurchaseMode)", dialog);
         Assert.Contains("original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id)", dialog);
-        Assert.Contains("reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes)]", dialog);
+        Assert.Contains("reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes, row.SupplierChange)]", dialog);
         Assert.Contains("reviewed.PreparePurchaseRates(chosen, overwrite", dialog);
+        Assert.Contains("OwnedBatchRowReady",dialog);
+        Assert.Contains("chosen.Add(new(row.Source.Id, target.Id, row.Changes,row.SupplierChange))",dialog);
+        Assert.Contains("Поставщики в {supplierChanges} закупках будут заменены",dialog);
         var sql = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.OwnedBatch.cs");
         Assert.Contains("SET purchase_price=v.purchase_price", sql);
         Assert.Contains("IF @@ROWCOUNT<>@purchase", sql);

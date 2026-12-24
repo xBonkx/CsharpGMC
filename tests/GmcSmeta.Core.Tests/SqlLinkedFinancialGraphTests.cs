@@ -223,6 +223,70 @@ public sealed class SqlLinkedFinancialGraphTests
     }
 
     [Theory]
+    [InlineData("ok",1,2)]
+    [InlineData("foreign",0,0)]
+    [InlineData("silent",0,0)]
+    [InlineData("order",0,0)]
+    [InlineData("broken-chain",0,0)]
+    [InlineData("previous",0,0)]
+    [InlineData("membership",0,0)]
+    [InlineData("same-id",0,0)]
+    [InlineData("session",0,0)]
+    [InlineData("formula",0,0)]
+    [InlineData("native-float",0,0)]
+    [InlineData("map",0,0)]
+    [InlineData("terms",1,0)]
+    [InlineData("range",1,2)]
+    public void CompanyCostTabQuantityPairRetainsItsActualChainedTerminalGraph(string mode,int termReads,int rootReads)
+    {
+        var source=CompanyRootQuantity();var cells=source.Graph.Cells.ToDictionary();
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        cells[P("formulas")]=V("{}");cells[P("name")]=V("Кран");cells[P("unit")]=V("шт");
+        cells[new(SqlWriteEntity.Object,source.Identity.ObjectId,"archived")]=V(false);
+        foreach(var entry in cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position && p.Key.Id==3).ToArray())
+            cells[new(SqlWriteEntity.Position,4,entry.Key.Field)]=entry.Value;
+        var q4=new SqlWriteTarget(SqlWriteEntity.Position,4,"qty");
+        cells[q4]=V(7d);
+        source=source with { Graph=new(1,cells),IndependentCompanyQuantities=new HashSet<long>{3L,4L} };
+        var session=Guid.NewGuid();
+        var first=SqlFinancialGraphCommand.CreateDirectCompanyQuantity(source,3,"12",Guid.NewGuid(),session);
+        static SqlWriteReceipt Receipt(SqlFinancialGraphCommand command)=>
+            new(command.Intent,command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+        var a=Receipt(first);
+        var middle=first.Advance(session,new(SqlWriteExecutionState.ConfirmedApplied,a));
+        if(mode=="membership") middle=middle with {IndependentCompanyQuantities=new HashSet<long>{4}};
+        var secondId=mode=="same-id" ? 3L : 4L;
+        var second=SqlFinancialGraphCommand.CreateDirectCompanyQuantity(mode=="broken-chain" ? source : middle,secondId,
+            mode=="formula" ? "10+9" : "19",Guid.NewGuid(),mode=="session" ? Guid.NewGuid() : session);
+        var b=Receipt(second);
+        var parent=source with {EstimateCells=true};
+        if(mode=="previous") parent=WithCompanyQuantityCell(parent,P("qty"),5d);
+        var beforeRow=new SqlEstimateIdentityOriginal.Row(3,2,null,null,false,V("Кран"),V("шт"),V(71L),V(6d),V(null),V("{}"),V("{}"));
+        var row4=beforeRow with {Id=4,Catalog=V(72L),Quantity=V(7d)};
+        var before=new SqlEstimateIdentityOriginal(source.FixtureNonce,source.Identity,[beforeRow,row4]){EstimateCells=true};
+        var native=new SqlEstimateIdentityOriginal(before.Nonce,before.Owner,[
+            beforeRow with { Quantity=V(12d) },
+            row4 with { Quantity=mode=="native-float" ? V(Math.BitIncrement(19d)) : V(19d),
+                Formulas=mode=="map" ? V("{} ") : row4.Formulas }]){EstimateCells=true};
+        var epoch=source.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        SqlWriteNotification Notice(SqlWriteReceipt r,int version,bool foreign=false)=>new(foreign?Guid.NewGuid():r.OperationId,
+            r.ClientSessionId,epoch,r.RequestFingerprint,version,r.Changes.Where(d=>!d.Before.Equals(d.After)).Select(d=>d.Target).ToArray());
+        var notices=new[]{Notice(a,11),Notice(b,12,mode=="foreign")};
+        if(mode=="order") Array.Reverse(notices);
+        var page=new SqlWriteFeedPage(new(epoch,12,1,7),notices,silentJournalEntries:mode=="silent");
+        int terms=0,roots=0;
+        var read=SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(parent,native,floor,page,[(first,a),(second,b)],session,
+            id=>{roots++;return mode!="range" || id!=4;},()=>{terms++;return mode!="terms";});
+        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);
+        if(mode!="ok"){Assert.Null(read);return;}
+        Assert.NotNull(read);Assert.Same(second.ExpectedGraph,read.Graph);
+        Assert.Same(parent.IndependentCompanyQuantities,read.IndependentCompanyQuantities);
+        Assert.True(read.EstimateCells);Assert.True(SqlFinancialGraphCommand.MatchesCompanyQuantities([(first,a),(second,b)],read));
+        Assert.Equal(V(12d),read.Graph.Cells[P("qty")]);Assert.Equal(V(19d),read.Graph.Cells[q4]);
+        Assert.Equal(V(6d),parent.Graph.Cells[P("qty")]);Assert.Equal(V(7d),parent.Graph.Cells[q4]);
+    }
+
+    [Theory]
     [InlineData("ok",1,1)]
     [InlineData("terms",1,0)]
     [InlineData("range",1,1)]

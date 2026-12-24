@@ -200,11 +200,36 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlWriteReceipt receipt, Guid session, Func<long,bool> currentRoot, Func<bool> termsCurrent,SqlWriteValue? nativeSale=null)
     {
         var value=OwnLiteralCompanyQuantity(receipt,session) ?? (nativeSale is not null ? OwnLiteralCompanySale(receipt,session) : null);
-        if (value is null || displayed.Identity!=original.Identity ||
-            displayed.FixtureNonce!=FixtureNonce || original.IndependentCompanyQuantities is null ||
-            displayed.IndependentCompanyQuantities?.SetEquals(original.IndependentCompanyQuantities)!=true ||
+        if (value is null || !MatchesOwnCompanyGraphOriginal(displayed) ||
             !SqlLinkedFinancialGraph.Same(original.Graph,displayed.Graph)) return null;
         return ConfirmOwnCompanyScalarGraph(displayed,native,floor,page,receipt,value,receipt.Changes[0].After,expected,currentRoot,termsCurrent,nativeSale);
+    }
+
+    private bool MatchesOwnCompanyGraphOriginal(SqlFinancialGraphOriginal displayed) =>
+        displayed.Identity==original.Identity && displayed.FixtureNonce==FixtureNonce &&
+        original.IndependentCompanyQuantities is not null &&
+        displayed.IndependentCompanyQuantities?.SetEquals(original.IndependentCompanyQuantities)==true;
+
+    // Materials/Summary prepare the next independent root from the previous
+    // confirmed command's exact ExpectedGraph. Reuse that chain, not a second
+    // projection or a synthetic graph from rounded display values.
+    internal static SqlFinancialGraphOriginal? AfterOwnCompanyGraphQuantities(
+        SqlFinancialGraphOriginal displayed,SqlEstimateIdentityOriginal native,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
+        (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session,Func<long,bool> currentRoot,Func<bool> termsCurrent)
+    {
+        if(writes.Length!=2 || !page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true) ||
+            !SqlLinkedFinancialGraph.Same(writes[0].Command.original.Graph,displayed.Graph)) return null;
+        var terminal=writes[^1].Command.expected;
+        if(!MatchesCompanyQuantities(writes,displayed with {Graph=terminal})) return null;
+        var rows=new List<(SqlWriteAppliedChange Value,SqlWriteValue NativeMap,SqlWriteValue? NativeSale)>(writes.Length);
+        foreach(var (command,receipt) in writes)
+        {
+            if(!command.MatchesOwnCompanyGraphOriginal(displayed) ||
+                command.OwnLiteralCompanyQuantity(receipt,session) is not { } quantity ||
+                rows.Any(r=>r.Value.Target.Id==quantity.Target.Id)) return null;
+            rows.Add((quantity,receipt.Changes[0].After,null));
+        }
+        return ConfirmOwnCompanyScalarRows(displayed,native,floor,rows,terminal,currentRoot,termsCurrent);
     }
 
     // The identity writer owns the logical qty formula key, not the full

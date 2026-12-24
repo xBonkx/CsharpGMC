@@ -60,6 +60,33 @@ public sealed class KpArchiveGroupTests
     }
 
     [Fact]
+    public void ExactlyOneLockedRemainderTravelsWithWholeGroupAndStaysReadOnly()
+    {
+        var root = Root();
+        var stage = Stage(11);
+        var rest = Stage(22, 2) with { StageRest = true, Locked = true };
+        var all = new[] { root, rest, stage };
+        Assert.Equal(new[] { stage, rest }, SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root, all));
+        var archived = all.Select(d => d with { KpArchivedOn = "2026-12-24" }).ToArray();
+        var archivedRoot = archived.Single(d => d.Id == root.Id);
+        var archiveTree = Assert.Single(Navigation.Documents(Navigation.VisibleDocuments(
+            new ObjectRow(1, "Object", "", "", false, ""), archived, NavigationMode.Archive).ToArray()));
+        Assert.Equal(new[] { stage.Id, rest.Id }, archiveTree.Children.Select(d => d.Document.Id));
+        Assert.True(archiveTree.Children.Last().Document.Locked);
+        Assert.True(archiveTree.Children.Last().Document.StageRest);
+        Assert.Equal("Остаток", StageMutationPolicy.DisplayName(archiveTree.Children.Last().Document, archivedRoot));
+        Assert.Equal(2, SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(archivedRoot, archived)!.Length);
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
+            [root, stage, rest, rest with { Id = 33, StageNo = 3 }]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
+            [root, stage, rest with { Locked = false }]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(root,
+            [root, stage with { Locked = true }, rest]));
+        Assert.Null(SqlServerWorkspace.SqlKpArchiveCommand.SelectDisplayedStages(archivedRoot,
+            [archivedRoot, archived.Single(d => d.Id == stage.Id), rest]));
+    }
+
+    [Fact]
     public void RestoreRequiresAllArchivedStagesOrUsesHistoricalRootOnlyRoute()
     {
         var root = Root() with { KpArchivedOn = "2026-12-24" };

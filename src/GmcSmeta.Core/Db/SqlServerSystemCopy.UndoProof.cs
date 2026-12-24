@@ -249,13 +249,42 @@ internal static partial class SqlKpCopyUndoSql
 
     internal static Position[] AppendedChildrenShape(SqlServerExcelPositionBatch.ExternalParent[] spans,long[] positions)
     {
-        if(!SqlServerExcelPositionBatch.ValidExternalParents(spans) || spans.Sum(p=>(long)p.Count)!=positions.Length ||
-            positions.Any(id=>id is <=0 or >int.MaxValue) || positions.Distinct().Count()!=positions.Length ||
-            positions.Intersect(spans.Select(p=>p.ParentId)).Any() || (long)positions.Length+spans.Select(p=>p.SystemId).Distinct().Count()>SqlWriteGeneratedIds.MaxCount)
-            throw SqlSystemCopyCommand.Changed();
-        var shape=new Position[positions.Length];
-        foreach(var span in spans)
-            for(int row=0;row<span.Count;row++)shape[span.FirstIndex+row]=new(positions[span.FirstIndex+row],span.ParentId,checked(span.Order+row),span.SystemId);
+        if(!SqlServerExcelPositionBatch.ValidExternalParents(spans) || spans.Sum(p=>(long)p.Count)!=positions.Length)throw SqlSystemCopyCommand.Changed();
+        var domains=spans.GroupBy(p=>p.SystemId).ToArray();
+        return AppendedRootsAndChildrenShape(domains.Select(g=>new RootAppendTarget(g.Key,g.First().Order)).ToArray(),positions,
+            domains.Select(g=>g.Sum(p=>p.Count)).ToArray(),null,spans);
+    }
+
+    internal static Position[] AppendedRootsAndChildrenShape(RootAppendTarget[] targets,long[] positions,int[] counts,int[]? parents,
+        SqlServerExcelPositionBatch.ExternalParent[] spans)
+    {
+        if(!SqlServerExcelPositionBatch.ValidExternalParents(spans,targets.Select(t=>t.Id).ToArray(),allowGaps:true) ||
+            positions.Intersect(spans.Select(p=>p.ParentId)).Any() || targets.Length!=counts.Length)throw SqlSystemCopyCommand.Changed();
+        var external=spans.ToLookup(p=>p.SystemId);
+        // For external-only sections the source order can differ from physical
+        // order. Their exact rank windows below replace the contiguous-root shape.
+        var shape=AppendedRootsShape(targets.Select(t=>external.Contains(t.Id) ? t with {Order=0} : t).ToArray(),positions,counts,parents);
+        int index=0;
+        for(int section=0;section<targets.Length;section++)
+        {
+            int end=checked(index+counts[section]);
+            if(external.Contains(targets[section].Id))
+            {
+                var domain=external[targets[section].Id];
+                if(domain.First().Order!=targets[section].Order)throw SqlSystemCopyCommand.Changed();
+                foreach(var span in domain)
+                {
+                    if(span.FirstIndex!=index || (long)index+span.Count>end)throw SqlSystemCopyCommand.Changed();
+                    for(int row=0;row<span.Count;row++,index++)
+                    {
+                        if(shape[index].ParentId is not null)throw SqlSystemCopyCommand.Changed();
+                        shape[index]=shape[index] with {ParentId=span.ParentId,Order=checked(span.Order+row)};
+                    }
+                }
+                if(index!=end)throw SqlSystemCopyCommand.Changed();
+            }
+            else index=end;
+        }
         return shape;
     }
 
@@ -263,9 +292,10 @@ internal static partial class SqlKpCopyUndoSql
         RootAppendTarget[] targets,long[] positions,int[] counts,bool absent,bool remove,CancellationToken token,int[]? parents=null) =>
         ProveAppendedPositions(conn,tx,contract,AppendedRootsShape(targets,positions,counts,parents),absent,remove,token,ownFamily:parents is not null);
 
-    internal static void ProveAppendedChildren(SqlConnection conn,SqlTransaction tx,long contract,SqlServerExcelPositionBatch.ExternalParent[] spans,
-        long[] positions,bool absent,bool remove,CancellationToken token) =>
-        ProveAppendedPositions(conn,tx,contract,AppendedChildrenShape(spans,positions),absent,remove,token,externalChildren:true);
+    internal static void ProveAppendedChildren(SqlConnection conn,SqlTransaction tx,long contract,RootAppendTarget[] targets,long[] positions,int[] counts,
+        int[]? parents,SqlServerExcelPositionBatch.ExternalParent[] spans,bool absent,bool remove,CancellationToken token) =>
+        ProveAppendedPositions(conn,tx,contract,AppendedRootsAndChildrenShape(targets,positions,counts,parents,spans),absent,remove,token,
+            ownFamily:parents is not null,externalChildren:true);
 
     private static void ProveAppendedPositions(SqlConnection conn,SqlTransaction tx,long contract,Position[] shape,
         bool absent,bool remove,CancellationToken token,bool ownFamily=false,bool externalChildren=false)
@@ -281,9 +311,9 @@ internal static partial class SqlKpCopyUndoSql
             (absent ? Reject("SELECT 1 FROM @positions m JOIN dbo.positions d"+SystemCopyHint+" ON d.id=m.id") :
                 Reject("SELECT 1 FROM @expectedPositions e WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p"+SystemCopyHint+
                     " JOIN dbo.systems sy"+SystemCopyHint+" ON sy.id=p.system_id WHERE "+exact+")"));
-        if(externalChildren)sql+=Reject("SELECT 1 FROM (SELECT DISTINCT parent_id,system_id FROM @expectedPositions) e WHERE NOT EXISTS(SELECT 1 FROM dbo.positions parent"+SystemCopyHint+
+        if(externalChildren)sql+=Reject("SELECT 1 FROM (SELECT DISTINCT parent_id,system_id FROM @expectedPositions) e WHERE e.parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM @positions own WHERE own.id=e.parent_id) AND NOT EXISTS(SELECT 1 FROM dbo.positions parent"+SystemCopyHint+
             " JOIN dbo.systems sy"+SystemCopyHint+" ON sy.id=parent.system_id WHERE parent.id=e.parent_id AND parent.system_id=e.system_id AND parent.parent_id IS NULL AND parent.stage_src IS NULL AND sy.contract_id=@doc AND sy.parent_id IS NULL AND sy.stage_sys_src IS NULL)");
-        if(remove)sql+=externalChildren ? OwnChildRemovalSql : ownFamily ? OwnPositionRemovalSql :
+        if(remove)sql+=externalChildren && shape.All(p=>p.ParentId is not null) ? OwnChildRemovalSql : ownFamily || externalChildren ? OwnPositionRemovalSql :
             "DELETE p FROM @expectedPositions e JOIN dbo.positions p ON p.id=e.id JOIN dbo.systems sy ON sy.id=p.system_id WHERE "+exact+
             " OPTION(FORCE ORDER,LOOP JOIN);\nIF @@ROWCOUNT<>@rootCount THROW 51007,N'Не подтверждено удаление собственных позиций Excel',1;";
         using var cmd=BindTargets(conn,tx,shape[0].SystemId,[],shape.Select(p=>p.Id),sql);

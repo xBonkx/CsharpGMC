@@ -137,6 +137,10 @@ internal static class Program
             orderedRootsOutcome is ("confirm" or "refuse") && orderedRootsField is ("qty" or "price") && articleIndex is ("0" or "1"))
             return OwnedPnrQuantityChecks.Run(orderedRootsManifest,orderedRootsOutcome=="refuse",sale:orderedRootsField=="price",
                 reverse:articleIndex=="1",twoRoots:true,twoRootArticleIndex:articleIndex=="0" ? 0 : 1);
+        if (args is ["--s01-owned-mixed-fields-article-check",var mixedFieldsManifest,var mixedFieldsOutcome,var firstField,var mixedArticleIndex] &&
+            mixedFieldsOutcome is ("confirm" or "refuse") && firstField is ("qty" or "price") && mixedArticleIndex is ("0" or "1" or "2"))
+            return OwnedPnrQuantityChecks.Run(mixedFieldsManifest,mixedFieldsOutcome=="refuse",sale:firstField=="price",
+                reverse:mixedArticleIndex!="0",twoRoots:true,twoRootArticleIndex:int.Parse(mixedArticleIndex),oppositeRootField:true);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

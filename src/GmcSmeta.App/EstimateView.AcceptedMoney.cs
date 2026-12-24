@@ -446,7 +446,7 @@ public partial class EstimateView
                 for(var i=0;i<roots.Length;i++)
                 {
                     var input=burst.Accepted[i];
-                    if (input.Field is not ("qty" or "price") || input.Field!=burst.Accepted[0].Field ||
+                    if (input.Field is not ("qty" or "price") ||
                         input.Field=="price" && !allowSale || input.PricePreview is null ||
                         input.Command.Adapter is not SqlPurchasePriceKeyCommand number || number.ProjectLiteralEstimateNumber() is not {} edit ||
                         SqlPositionNumericPolicy.Column(edit.Field)!=input.Field || edit.PositionId!=input.Id ||

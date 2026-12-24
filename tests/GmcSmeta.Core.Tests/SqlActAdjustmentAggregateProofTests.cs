@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -43,9 +44,14 @@ public sealed class SqlActAdjustmentAggregateProofTests
         Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(h,pnr:-1d)));
         Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,[exact[0],Charges(h with {Epoch=Guid.NewGuid()})[1],exact[2]]));
         foreach(var blocked in new[]{h with {Signed=true},h with {SmrMode="pos"},h with {Form="dns"},
-            h with {BaseContractId=40,DocumentKind="dop"},h with {SectionJson="{}"},h with {ExplicitGroup="group"},
+            h with {BaseContractId=40},h with {DocumentKind="dop"},h with {SectionJson="{}"},h with {ExplicitGroup="group"},
             h with {GroupFingerprint="digest"},h with {GrossAdjustmentCents=1},h with {LinkedInitialNet="1"}})
             Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(blocked)));
+        var linked=h with {DocumentKind="dop",BaseContractId=40,BaseNumber="BASE",DocumentNumber="DS-1",AnnexNumber="1"};
+        var linkedBasis=SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(linked,pnr:pnr));
+        Assert.NotNull(linkedBasis);
+        Assert.Equal(linked,linkedBasis.Value.Identity);
+        Assert.Equal(basis.Value.Values,linkedBasis.Value.Values);
         var special=Charges(h);
         typeof(SqlActChargeOriginal).GetProperty("SpecialFinancialCharge",System.Reflection.BindingFlags.Instance|
             System.Reflection.BindingFlags.NonPublic)!.SetValue(special[0],true);
@@ -85,15 +91,20 @@ public sealed class SqlActAdjustmentAggregateProofTests
     }
 
     [Theory]
-    [InlineData("percent","sum")]
-    [InlineData("total","sum")]
-    [InlineData("flag","sum")]
-    [InlineData("percent","pos")]
-    [InlineData("total","pos")]
-    [InlineData("flag","pos")]
-    public void OwnAdjustmentUsesExactFreshNativeBasisAndFallsBackOnPeerOrMissingEvidence(string mode,string smrMode)
+    [InlineData("percent","sum",false)]
+    [InlineData("total","sum",false)]
+    [InlineData("flag","sum",false)]
+    [InlineData("percent","pos",false)]
+    [InlineData("total","pos",false)]
+    [InlineData("flag","pos",false)]
+    [InlineData("percent","sum",true)]
+    [InlineData("total","sum",true)]
+    [InlineData("flag","sum",true)]
+    [InlineData("percent","pos",true)]
+    public void OwnAdjustmentUsesExactFreshNativeBasisAndFallsBackOnPeerOrMissingEvidence(string mode,string smrMode,bool linked)
     {
         var h=PlainScope(smrMode);
+        if(linked) h=h with {DocumentKind="dop",BaseContractId=40,BaseNumber="BASE",DocumentNumber="DS-1",AnnexNumber="1"};
         var (beforeCharges,beforeGraph)=AdjustmentInputs(h);
         var prior=SqlActAdjustmentCommand.PlainEditableBasis(41,51,beforeCharges,beforeGraph)!.Value.Values;
         var original=new SqlActAdjustmentCommand.Original(h,51,prior,"before",1,"lines","header",null);
@@ -141,6 +152,42 @@ public sealed class SqlActAdjustmentAggregateProofTests
         witness.SetValue(undo,(original with {Projection=""},budget));
         var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
         Assert.True(redo.ProvesPlainAdjustmentReadback(41,51,Receipt(redo),after,afterCharges,afterGraph));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SectionAdjustmentReadbackPreservesExactAllocationAndFreshIndependentOwner(bool linked)
+    {
+        var h=PlainScope("sum");
+        if(linked) h=h with {DocumentKind="dop",BaseContractId=40,BaseNumber="BASE",DocumentNumber="DS-1",AnnexNumber="1"};
+        var prior=SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(h))!.Value.Values;
+        var original=new SqlActAdjustmentCommand.Original(h,51,prior,"before",1,"lines","header",null);
+        var empty=new KsActAllocation.SectionAmounts(new Dictionary<long,decimal>(),new Dictionary<long,decimal>());
+        var sections=new SqlServerActs.Schema31Sections(51,41,"","sum",false,false,true,25.125m,12.25m,false,"",
+            [new(71,null,100m)],new(100m,100m,new Dictionary<long,decimal>{{71,100m}}),empty,empty);
+        var amounts=new KsActAllocation.SectionAmounts(new Dictionary<long,decimal>{{71,15m}},new Dictionary<long,decimal>{{71,7m}});
+        var validated=SqlServerActs.ValidateSections(sections,amounts);
+        var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
+        var command=SqlActAdjustmentCommand.Sections(nonce,new(original,sections,"limits"),amounts,Guid.NewGuid(),session);
+        var own=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var afterScope=h with {SmrBySystem=true,SectionJson=validated.Json};
+        // Models the complete fresh ReadBasis, not derived or rounded UI totals.
+        var after=original with {Identity=afterScope,Values=prior with {Smr=15d,Transport=7d,BySystem=true,Json=validated.Json},Projection="after"};
+        var pnr=Charges(afterScope)[0];
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,[pnr]));
+        Assert.True(command.ProvesPlainAdjustmentReadback(41,51,own,after,[pnr]));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,[]));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,[Charges(afterScope,pnr:Math.BitIncrement(0d))[0]]));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,[Charges(afterScope with {SectionJson=validated.Json+" "})[0]]));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,[Charges(afterScope with {BaseContractId=99})[0]]));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after with {NativeLinesDigest="peer"},[pnr]));
+        var metadata=Charges(afterScope)[0];
+        typeof(SqlActChargeOriginal).GetProperty("SpecialFinancialCharge",System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic)!.SetValue(metadata,true);
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,[metadata]));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(session,
+            new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid()));
     }
 
     [Theory]

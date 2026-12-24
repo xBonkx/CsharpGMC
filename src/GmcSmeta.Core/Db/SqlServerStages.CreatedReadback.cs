@@ -53,6 +53,33 @@ public static partial class SqlServerStages
             throw new InvalidDataException("Изменились исходные количества или состав этапов после создания остатка.");
     }
 
+    // Archive changes only member markers. The caller owns the complete
+    // group's State/Identity/Structure/Membership/Aggregate scopes and exact
+    // native headers. Prove the existing derived remainder without requiring
+    // an active marker (the same proof runs after journalled archive).
+    internal static string ReadRestArchiveProof(SqlConnection conn, SqlTransaction tx,
+        long fullId, long restId, CancellationToken token)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted) ||
+            fullId <= 0 || restId <= 0 || fullId == restId)
+            throw new SqlWriteDependencyException("Не подтверждён снимок остатка.");
+        var distribution = ReadStageDistributionCore(conn, fullId, tx, token);
+        if (distribution.Remaining?.Id != restId)
+            throw new SqlWriteDependencyException("Изменился документ остатка.");
+        using var cmd = new SqlCommand(StageGraphSql, conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = restId;
+        cmd.Parameters.Add("@rest", SqlDbType.Bit).Value = true;
+        cmd.Parameters.Add("@existingCopy", SqlDbType.Bit).Value = true;
+        SqlStageCreationCommand.AppendRestDigestRead(cmd, includeExistingRest: true);
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        VerifyStageGraph(reader, true, distribution.Rows, existingCopy: true, token);
+        if (!reader.NextResult()) throw new InvalidDataException("Нет полного исходного снимка остатка.");
+        return SqlStageCreationCommand.ReadRestDigestResults(reader, token);
+    }
+
     private const string StageGraphSql = """
             SELECT p.id,p.stage_src,p.parent_id,pr.stage_src,sy.stage_sys_src,src.system_id,src.parent_id,
                    p.qty,src.qty,p.formulas,src.formulas,

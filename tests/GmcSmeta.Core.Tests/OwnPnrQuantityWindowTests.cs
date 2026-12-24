@@ -184,14 +184,16 @@ public sealed class OwnPnrQuantityWindowTests
     }
 
     [Theory]
-    [InlineData(SqlPositionNumericField.Quantity)]
-    [InlineData(SqlPositionNumericField.SalePrice)]
-    public void TwoIndependentRootsThenArticleProvesEachNativeSlot(SqlPositionNumericField field)
+    [InlineData(SqlPositionNumericField.Quantity,SqlPositionNumericField.Quantity)]
+    [InlineData(SqlPositionNumericField.SalePrice,SqlPositionNumericField.SalePrice)]
+    [InlineData(SqlPositionNumericField.Quantity,SqlPositionNumericField.SalePrice)]
+    [InlineData(SqlPositionNumericField.SalePrice,SqlPositionNumericField.Quantity)]
+    public void TwoIndependentRootsThenArticleProvesEachNativeSlot(SqlPositionNumericField field,SqlPositionNumericField nextField)
     {
-        var a=Receipt(false,id:42,field:field); var b=Receipt(false,id:43,field:field,after:5);
+        var a=Receipt(false,id:42,field:field); var b=Receipt(false,id:43,field:nextField,after:5);
         var header=Receipt(true);
         var cursor=new SqlWriteFeedCursor(epoch,13,1,7);
-        (long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)[] roots=[(42,field,a),(43,field,b)];
+        (long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)[] roots=[(42,field,a),(43,nextField,b)];
         (SqlTotalsArticle Kind,SqlWriteReceipt Receipt)[] articles=[(SqlTotalsArticle.PnrAmount,header)];
         var events=new[]{Event(a,11),Event(b,12),Event(header,13)};
         var exact=new SqlWriteFeedPage(cursor,events);
@@ -210,14 +212,16 @@ public sealed class OwnPnrQuantityWindowTests
         Assert.False(Proof(new(cursor,[events[0],events[2],events[1]])));
         Assert.False(Proof(new(cursor,events,silentJournalEntries:true)));
         Assert.False(Proof(new(cursor,events,more:true)));
-        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a),(42,field,b)],0));
-        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(43,field,b),(42,field,a)],0));
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a),(42,nextField,b)],0));
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(43,nextField,b),(42,field,a)],0));
         Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a)],0));
-        var peer=Receipt(false,id:43,field:field,owner:Guid.NewGuid());
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a),
+            (43,nextField==SqlPositionNumericField.Quantity ? SqlPositionNumericField.SalePrice : SqlPositionNumericField.Quantity,b)],0));
+        var peer=Receipt(false,id:43,field:nextField,owner:Guid.NewGuid());
         Assert.False(new SqlWriteFeedPage(cursor,[events[0],Event(peer,12),events[2]]).ProvesMixedRootWrites(
-            Basis,session,5,articles,[(42,field,a),(43,field,peer)],0));
-        var replaced=Receipt(false,id:43,field:field,after:6,operation:b.OperationId);
-        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a),(43,field,replaced)],0));
+            Basis,session,5,articles,[(42,field,a),(43,nextField,peer)],0));
+        var replaced=Receipt(false,id:43,field:nextField,after:6,operation:b.OperationId);
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,[(42,field,a),(43,nextField,replaced)],0));
     }
 
 }

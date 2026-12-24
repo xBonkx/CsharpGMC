@@ -156,8 +156,8 @@ public partial class EstimateView
         {
             var value=command switch
             {
-                SqlFinancialGraphCommand company when sparse.Writes.Length==1 =>
-                    company.OwnLiteralCompanyQuantity(receipt,session) ?? company.OwnLiteralCompanySale(receipt,session),
+                SqlFinancialGraphCommand company => company.OwnLiteralCompanyQuantity(receipt,session) ??
+                    (sparse.Writes.Length==1 ? company.OwnLiteralCompanySale(receipt,session) : null),
                 SqlEstimateIdentityCommand identity when sparse.Writes.Length==1 || identity.ForwardQuantityInput is not null =>
                     identity.OwnLiteralCompanyQuantity(receipt,session,before),
                 _=>null
@@ -188,6 +188,15 @@ public partial class EstimateView
                     nativeRows[values[0].Target.Id].Sale);
                 return financial is null ? null : new(document,metadata,advanced,new(cursor,financial));
             }
+            bool RootCurrent(long id)=>CurrentCompanyRoot(conn,tx,advanced.Owner,id,token);
+            bool TermsCurrent()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,prior.Original.Graph,token);
+            if (sparse.Writes.Length==2 && sparse.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand))
+            {
+                var writes=sparse.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
+                var terminal=SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(prior.Original,advanced,floor,page,writes,session,RootCurrent,TermsCurrent);
+                return terminal is null ? null : new(document,metadata,advanced,new(cursor,terminal),
+                    writes.Select(w=>w.Receipt.OperationId).ToHashSet());
+            }
             // Each identity command owns its durable generated-catalog
             // artifact. Verify every receipt once before the shared graph.
             var verified=new List<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)>(values.Count);
@@ -198,9 +207,8 @@ public partial class EstimateView
                     return null;
                 verified.Add((ownIdentity,own,nativeReceipt));
             }
-            bool RootCurrent(long id)=>CurrentCompanyRoot(conn,tx,advanced.Owner,id,token);
             var projected=SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantities(before,prior.Original,advanced,floor,page,verified,session,
-                RootCurrent,()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,prior.Original.Graph,token));
+                RootCurrent,TermsCurrent);
             return projected is null ? null : new(document,metadata,advanced,new(cursor,projected),
                 verified.Select(v=>v.Receipt.OperationId).ToHashSet(),verified.Count==1 ? verified[0].Verified : null);
         }

@@ -118,9 +118,9 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     }
 
     private static bool PlainIdentity(SqlActChargeOriginal.Scope h)=>h is
-        {Signed:false,Form:"",DocumentKind:"main",BaseContractId:null,SpecialForm:null,
-         ExplicitGroup:null,GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0,SectionJson:"",
-         SmrMode:"sum" or "percent" or "systems" or "pos"};
+        {Signed:false,Form:"",SpecialForm:null,ExplicitGroup:null,GroupFingerprint:null,LinkedInitialNet:null,
+         GrossAdjustmentCents:0,SmrMode:"sum" or "percent" or "systems" or "pos"} &&
+        h is {DocumentKind:"main",BaseContractId:null} or {DocumentKind:"dop",BaseContractId:>0};
 
     // Only fresh ReadEditable and complete quantity graph originals from
     // the same publication Snapshot. Positional SMR is not an editable
@@ -132,7 +132,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         if(freshCharges is not {Count:2 or 3}) return null;
         var h=freshCharges.First().Identity;
         var positional=h.SmrMode=="pos";
-        if(h.ContractId!=contract || !PlainIdentity(h) || freshCharges.Count!=(positional?2:3) || freshCharges.Any(c=>
+        if(h.ContractId!=contract || !PlainIdentity(h) || h.SectionJson.Length!=0 ||
+            freshCharges.Count!=(positional?2:3) || freshCharges.Any(c=>
             c is not {AllowExtras:true,FullRestOnly:false,SpecialFinancialCharge:false,DisplayedOpeningGraph:null,
                 ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} || c.ActId!=act ||
             !c.Identity.SameNative(h) || !ValidAmount(c.Value) || !SqlActChargeOriginal.SupportsMode(c.Field,h.SmrMode)) ||
@@ -439,13 +440,28 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             fresh.GrossAdjustmentCents!=original.GrossAdjustmentCents || fresh.LineCount!=original.LineCount ||
             fresh.NativeLinesDigest!=original.NativeLinesDigest || fresh.ProtectedHeaderDigest!=original.ProtectedHeaderDigest ||
             fresh.ProtectedTagId!=original.ProtectedTagId ||
-            PlainEditableBasis(contract,act,freshCharges,freshGraph) is not { } native ||
-            !native.Identity.SameNative(expected) || !MatchesNative(native.Values,fresh.Values) ||
+            !MatchesPublishedBasis(contract,act,fresh,freshCharges,freshGraph) ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
             receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count!=Intent.Changes.Count) return false;
         // The receipt constructor already requires all exact intent targets
         // and native before/after values. No second per-field receipt mapping.
         return true;
+    }
+
+    private static bool MatchesPublishedBasis(long contract,long act,Original fresh,
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges,SqlActQuantityCommand.Original? freshGraph)
+    {
+        if(PlainEditableBasis(contract,act,freshCharges,freshGraph) is { } native)
+            return native.Identity.SameNative(fresh.Identity) && MatchesNative(native.Values,fresh.Values);
+        // With a manual allocation the only independent editor is PNR.
+        // FromProjection still read all three raw charges via ReadBasis;
+        // PNR proves the fresh exact owner and absence of the financial keys,
+        // not an old legal permission or a projection of the allocated money.
+        if(fresh.Identity.SectionJson.Length==0 || freshCharges is not {Count:1}) return false;
+        return freshCharges.Single() is {Field:SqlActChargeField.Pnr,AllowExtras:true,FullRestOnly:false,
+            SpecialFinancialCharge:false,DisplayedOpeningGraph:null,ExtraFinancialStorageDigest:null,
+            OrdinaryInitialSignedPeer:null} pnr && pnr.ActId==act && pnr.Identity.SameNative(fresh.Identity) &&
+            pnr.Value.MatchesNative(fresh.Values.Pnr);
     }
 
     private static SqlActChargeOriginal.Scope ExpectedIdentity(SqlActChargeOriginal.Scope original,Native desired)=>

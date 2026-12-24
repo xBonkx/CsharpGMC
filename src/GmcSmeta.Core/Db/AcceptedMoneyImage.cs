@@ -59,14 +59,12 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             result.SmrMode!=Document.SmrMode || result.SmrPercent!=Document.SmrPercent ||
             (Document.SmrMode=="percent" && result.Totals.Smr!=Totals.PercentSmr(result.Totals.Materials,Document.SmrPercent) ||
                 Document.SmrMode is ("sum" or "systems") && result.Totals.Smr!=Document.Totals.Smr)) return null;
-        var ids=new HashSet<long>(); SqlPositionNumericField? field=null;
+        var ids=new HashSet<long>();
         foreach(var input in inputs)
         {
             if (input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
                 number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
-                change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) || !ids.Add(scalar.PositionId) ||
-                field is {} previous && previous!=scalar.Field) return null;
-            field=scalar.Field;
+                change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) || !ids.Add(scalar.PositionId)) return null;
         }
         if (Create(Document,result,inputs.Select(i=>i.Intent.Changes).ToArray(),token) is not {} rows ||
             !ids.SetEquals(rows.Positions.Keys)) return null;
@@ -84,8 +82,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal AcceptedMoneyImage? WithMixedArticles(SqlTotalsArticleOriginal native,IReadOnlyList<SqlWritePreparedCommand> inputs)
     {
         if (HasArticles || Positions.Count is <1 or >2 || Changes.Length!=Positions.Count ||
-            Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field!=Changes[0].Target.Field ||
-                c.Target.Field is not ("qty" or "price")) || Changes.Select(c=>c.Target.Id).Distinct().Count()!=Positions.Count ||
+            Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field is not ("qty" or "price")) || Changes.Select(c=>c.Target.Id).Distinct().Count()!=Positions.Count ||
             inputs.Count is <1 or >2 || inputs.Count+Positions.Count>3 || !HasMixedRootProof(native)) return null;
         var kinds=new HashSet<SqlTotalsArticle>();
         var changes=new List<SqlWriteChange>(inputs.Count);

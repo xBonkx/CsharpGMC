@@ -36,6 +36,30 @@ public sealed class OwnedEstimateKpArchiveSourceTests
     }
 
     [Fact]
+    public void ArchiveOfRemainderPinsTheExistingDistributionAndNativeDigestWithoutUnlocking()
+    {
+        var archive = Source("src/GmcSmeta.Core/Db/SqlKpArchiveCommand.cs");
+        Assert.Contains("s.Locked != s.StageRest", archive);
+        Assert.Contains("rest.Header[28].MatchesNative(SqlServerStages.RestAutomaticLockOwner)", archive);
+        Assert.Contains("s.Header[20].Value is not null", archive);
+        Assert.Contains("!StringComparer.Ordinal.Equals(originalRestProof, beforeRestProof)", archive);
+        Assert.Contains("!StringComparer.Ordinal.Equals(beforeRestProof, afterRestProof)", archive);
+        var journal = archive.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        Assert.True(journal >= 0 && archive.IndexOf("out var afterRestProof", StringComparison.Ordinal) > journal);
+        var verifier = Source("src/GmcSmeta.Core/Db/SqlServerStages.CreatedReadback.cs");
+        var helper = verifier[verifier.IndexOf("internal static string ReadRestArchiveProof(", StringComparison.Ordinal)..
+            verifier.IndexOf("private const string StageGraphSql", StringComparison.Ordinal)];
+        Assert.Contains("ReadStageDistributionCore(conn, fullId, tx, token)", helper);
+        Assert.Contains("SqlStageCreationCommand.AppendRestDigestRead(cmd, includeExistingRest: true)", helper);
+        Assert.Contains("VerifyStageGraph(reader, true, distribution.Rows, existingCopy: true, token)", helper);
+        Assert.Contains("SqlStageCreationCommand.ReadRestDigestResults(reader, token)", helper);
+        Assert.DoesNotContain("KpArchiveExists", helper);
+        Assert.DoesNotContain("UPDATE ", helper);
+        var creator = Source("src/GmcSmeta.Core/Db/SqlServerStages.cs");
+        Assert.Contains("""update.Parameters.Add("@by", SqlDbType.NVarChar, 64).Value = RestAutomaticLockOwner;""", creator);
+    }
+
+    [Fact]
     public void EstimateAndArchivedPreviewUseTheExistingConfirmedReversibleArchiveRoute()
     {
         var shell = Source("src/GmcSmeta.App/MainWindow.KpArchive.cs");

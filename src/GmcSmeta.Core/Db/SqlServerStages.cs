@@ -14,6 +14,7 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerStages
 {
     private const double Eps = 1e-6;
+    internal const string RestAutomaticLockOwner = "этапы — количества считаются сами";
 
     public sealed record StageInfo(long Id, int No, bool Rest, string Name, string Title, decimal? StageSum)
     {
@@ -821,7 +822,7 @@ public static partial class SqlServerStages
                 "locked_by=@by, locked_at=@at WHERE id=@id", conn, tx))
             {
                 update.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = restName;
-                update.Parameters.Add("@by", SqlDbType.NVarChar, 64).Value = "этапы — количества считаются сами";
+                update.Parameters.Add("@by", SqlDbType.NVarChar, 64).Value = RestAutomaticLockOwner;
                 update.Parameters.Add("@at", SqlDbType.DateTime2).Value = DateTime.Now;
                 update.Parameters.Add("@id", SqlDbType.BigInt).Value = restId.Value;
                 if (SqlDmlCount.Execute(update) != 1)

@@ -257,6 +257,69 @@ public sealed class SqlExcelKeptFamilyTests
     }
 
     [Fact]
+    public void ChildOnlyAndNewRootFamilyInSeparateExistingSectionsShareSparseNativeMapAndOwnInverse()
+    {
+        var root=Root with {SourceRow=6};var member=Member with {SourceRow=7};
+        var standalone=Root with {Id=201,SystemId=15,SectionPath="П2",Number="2",Name="Старый шкаф",SourceRow=3,
+            HasChildren=false,ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"СП-2\"}","Старый шкаф",1)};
+        var block=new ExcelImportBlock {Sheet="Лист 1",FirstRow=2,LastRow=9};
+        var ordinary=new ExcelImportSection{Name="П2"};var external=new ExcelImportSection{Name="П1"};
+        block.Sections.Add(ordinary);block.Sections.Add(external);
+        var kept=new ExcelImportPosition {Name=standalone.Name,Number=standalone.Number,Unit=standalone.Unit,Quantity=standalone.Quantity,Price=standalone.Price,SourceRow=3};
+        kept.Extra["basis"]="СП-2";ordinary.Positions.Add(kept);
+        var newRoot=new ExcelImportPosition{Name="Новая установка",Number="3",Unit="шт",Quantity=1,Price=200,SourceRow=4};
+        newRoot.Children.Add(new(){Name="Регулятор",Unit="шт",Quantity=2,SourceRow=5});ordinary.Positions.Add(newRoot);
+        var oldRoot=new ExcelImportPosition{Name=root.Name,Number=root.Number,Unit=root.Unit,Quantity=root.Quantity,Price=root.Price,SourceRow=6};
+        oldRoot.Extra["basis"]="СП-1";external.Positions.Add(oldRoot);
+        var oldChild=new ExcelImportPosition{Name=member.Name,Unit=member.Unit,Quantity=member.Quantity,SourceRow=7};
+        oldChild.Extra["basis"]="ТУ-1";oldRoot.Children.Add(oldChild);
+        oldRoot.Children.Add(new(){Name="Регулятор",Unit="шт",Quantity=2,SourceRow=8});
+        oldRoot.Children.Add(new(){Name="Датчик",Unit="шт",Quantity=3,SourceRow=9});
+        SqlExcelAppendCommand.SectionSelection? Select()
+        {
+            var projection=new ExcelExistingAreaProjection("",[root,member,standalone],new Dictionary<long,string>{{14,"П1"},{15,"П2"}},["П1","П2"])
+                {NativeSections=[new(14,null,"П1",null),new(15,null,"П2",null)]};
+            var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),projection.Rows,
+                ExcelExistingUpdatePlan.Flatten([block]),projection.InsertionSystems);
+            return SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,projection.NativeSections);
+        }
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select());
+        Assert.Equal(new[]{15L,14L},selected.ExistingSections);
+        var parent=Assert.Single(selected.ParentTargets);
+        Assert.Equal((root.Id,14L,2),(parent.Id,parent.Span!.SectionId,parent.Span.Count));
+        Assert.Equal(new[]{standalone.Id,root.Id,member.Id},selected.Kept.Select(x=>x.Existing.Id));
+        Assert.Equal(new[]{2,3,6,7},selected.Appended!.Select(p=>p.Ordinal));
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+        Assert.Equal(new[]{2,2},layout.RowsPerSection);
+        Assert.Equal(new[]{0,1,0,0},layout.ParentOrdinals);
+        var rank=SqlExcelAppendCommand.PlanChildOrder([(root.Id,null,4,false),(member.Id,root.Id,5,false),(301,null,6,false)],parent,2);
+        Assert.Equal(6,rank.Order);Assert.Equal(new[]{new SqlExcelAppendCommand.ChildOrderShift(301,6,8)},rank.Shifts);
+        SqlKpCopyUndoSql.RootAppendTarget[] targets=[new(15,8),new(14,rank.Order)];
+        SqlServerExcelPositionBatch.ExternalParent[] spans=[new(14,root.Id,2,2,rank.Order)];
+        Assert.True(SqlServerExcelPositionBatch.ValidExternalParents(spans,selected.ExistingSections,allowGaps:true));
+        Assert.False(SqlServerExcelPositionBatch.ValidExternalParents(spans,selected.ExistingSections));
+        // A sparse source ordinal cannot be mistaken for a generated root index.
+        using var stage=SqlServerExcelPositionBatch.NewTable();int index=0;long chars=0;
+        Assert.Equal(1,SqlServerExcelPositionBatch.AddSectionRows(stage,15,selected.Added.Sections[0],ref index,ref chars,_=>throw new InvalidOperationException(),default,8,"hash"));
+        SqlServerExcelPositionBatch.AddSectionRows(stage,14,selected.Added.Sections[1],ref index,ref chars,_=>throw new InvalidOperationException(),default,6,"hash",externalChildren:true);
+        Assert.Equal(new[]{(0,15L,(int?)null,8),(1,15L,(int?)0,9),(2,14L,(int?)-1,6),(3,14L,(int?)-1,7)},stage.Rows.Cast<System.Data.DataRow>().Select(r=>
+            ((int)r["idx"],(long)r["system_id"],r.IsNull("parent_idx") ? null : (int?)r["parent_idx"],(int)r["row_order"])));
+        long[] ids=[501,502,601,602];
+        var shape=SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,spans);
+        Assert.Equal(new[]{(501L,15L,(long?)null,8),(502L,15L,(long?)501,9),(601L,14L,(long?)root.Id,6),(602L,14L,(long?)root.Id,7)},
+            shape.Select(row=>(row.Id,row.SystemId,row.ParentId,row.Order)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0] with {FirstIndex=1}]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0] with {Count=1}]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0] with {ParentId=501}]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0] with {Order=7}]));
+        // New roots still cannot share an external-family rank domain in this packet.
+        external.Positions.Add(new(){Name="Новая строка",Number="5",Unit="шт",Quantity=1,SourceRow=10});
+        block.LastRow=10;Assert.Null(Select());external.Positions.RemoveAt(1);
+        var unsupported=new ExcelImportSection{Name="П3"};unsupported.Positions.Add(new(){Name="Новая строка",Unit="шт",Quantity=1,SourceRow=10});
+        block.Sections.Add(unsupported);Assert.Null(Select()); // new physical sections not silently dropped
+    }
+
+    [Fact]
     public void PreviouslyImportedStandaloneTailRootCanReceiveItsFirstExactDirectChildrenWithoutRewritingIt()
     {
         IReadOnlyList<IReadOnlyList<object?>> rows=[

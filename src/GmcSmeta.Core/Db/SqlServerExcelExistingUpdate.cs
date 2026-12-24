@@ -766,10 +766,10 @@ public static partial class SqlServerExcelExistingUpdate
         // roots need the collision check against the pre-existing names.
         var table=mixedStage ? "#excel_rows" : "#excel_new";
         var section=mixedStage ? "system_id" : "sy";
-        var existing=mixedStage ? (externalParents is null ? "n.parent_idx IS NULL" : "n.parent_idx=-1")+
+        var existing=mixedStage ? (externalParents is null ? "n.parent_idx IS NULL" : "(n.parent_idx IS NULL OR n.parent_idx=-1 AND ep.parent_id IS NOT NULL)")+
             " AND NOT EXISTS(SELECT 1 FROM #excel_sections sy WHERE sy.id=n.system_id) AND " : "";
-        var familyJoin=externalParents is null ? "" : $" JOIN {SqlServerExcelPositionBatch.ExternalParentMapSql} ep ON {SqlServerExcelPositionBatch.ExternalParentMatch("n")}";
-        var parentFilter=externalParents is null ? "p.parent_id IS NULL" : "p.parent_id=ep.parent_id";
+        var familyJoin=externalParents is null ? "" : $" LEFT JOIN {SqlServerExcelPositionBatch.ExternalParentMapSql} ep ON {SqlServerExcelPositionBatch.ExternalParentMatch("n")}";
+        var parentFilter=externalParents is null ? "p.parent_id IS NULL" : "(n.parent_idx IS NULL AND p.parent_id IS NULL OR p.parent_id=ep.parent_id)";
         var groupParent=externalParents is null ? "" : ",ep.parent_id";
         using var duplicates=new SqlCommand($"""
             SELECT (SELECT COUNT_BIG(*) FROM {table} n{familyJoin} WHERE {existing}EXISTS(

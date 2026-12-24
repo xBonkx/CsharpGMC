@@ -17,18 +17,23 @@ internal static class SqlServerExcelPositionBatch
     internal const string ExternalParentMapSql="OPENJSON(@externalParents) WITH(system_id bigint '$.SystemId',parent_id bigint '$.ParentId',first_idx int '$.FirstIndex',row_count int '$.Count')";
     internal static string ExternalParentMatch(string row) =>
         $"ep.system_id={row}.system_id AND {row}.idx>=ep.first_idx AND {row}.idx<ep.first_idx+ep.row_count AND {row}.parent_idx=-1";
-    internal static bool ValidExternalParents(ExternalParent[] parents,long[]? sections=null)
+    internal static bool ValidExternalParents(ExternalParent[] parents,long[]? sections=null,bool allowGaps=false)
     {
         if(parents.Length==0 || parents.Select(p=>p.ParentId).Distinct().Count()!=parents.Length)return false;
         int index=0;
         foreach(var p in parents)
         {
-            if(p.SystemId is <=0 or >int.MaxValue || p.ParentId is <=0 or >int.MaxValue || p.FirstIndex!=index ||
-                p.Count<1 || p.Order<0 || (long)p.Order+p.Count-1>int.MaxValue || (long)index+p.Count>SqlWriteGeneratedIds.MaxCount)return false;
-            index+=p.Count;
+            if(p.SystemId is <=0 or >int.MaxValue || p.ParentId is <=0 or >int.MaxValue || p.FirstIndex<index || !allowGaps && p.FirstIndex!=index ||
+                p.Count<1 || p.Order<0 || (long)p.Order+p.Count-1>int.MaxValue || (long)p.FirstIndex+p.Count>SqlWriteGeneratedIds.MaxCount)return false;
+            index=p.FirstIndex+p.Count;
         }
         var domains=parents.GroupBy(p=>p.SystemId).ToArray();
-        if(!parents.SequenceEqual(domains.SelectMany(g=>g)) || sections is not null && !domains.Select(g=>g.Key).SequenceEqual(sections))return false;
+        if(!parents.SequenceEqual(domains.SelectMany(g=>g)))return false;
+        if(sections is not null)
+        {
+            var keys=domains.Select(g=>g.Key).ToHashSet();
+            if(!domains.Select(g=>g.Key).SequenceEqual(allowGaps ? sections.Where(keys.Contains) : sections))return false;
+        }
         foreach(var domain in domains)
         {
             long end=-1;
@@ -205,7 +210,7 @@ internal static class SqlServerExcelPositionBatch
         ref long bufferedTextChars, bool importSmr, CancellationToken token,RootTarget[]? targets=null,string? existingSourceHash=null,ExternalParent[]? externalParents=null)
     {
         if(targets is not null && (targets.Length!=block.Sections.Count || existingSourceHash is null || importSmr) ||
-            externalParents is not null && (targets is null || !ValidExternalParents(externalParents,targets.Select(t=>t.Id).ToArray())))
+            externalParents is not null && (targets is null || !ValidExternalParents(externalParents,targets.Select(t=>t.Id).ToArray(),allowGaps:true)))
             throw new DBConcurrencyException("Не подтверждён состав смешанного добавления Excel.");
         var mapped = new Dictionary<string, long>(StringComparer.Ordinal);
         var externalBySection=externalParents?.ToLookup(p=>p.SystemId);
@@ -233,7 +238,7 @@ internal static class SqlServerExcelPositionBatch
             if(target is {Id:>0} existing)
             {
                 if(section.Parent.Length!=0)throw new DBConcurrencyException("Не подтверждены новые корневые позиции Excel.");
-                if(externalParents is null)
+                if(externalBySection?.Contains(existing.Id)!=true)
                     roots=checked(roots+AddSectionRows(data,existing.Id,section,ref nextIndex,ref bufferedTextChars,Stage,token,existing.Order,existingSourceHash));
                 else
                 {
@@ -243,7 +248,7 @@ internal static class SqlServerExcelPositionBatch
                         if(span.FirstIndex!=nextIndex || (long)offset+span.Count>section.Positions.Count)throw new DBConcurrencyException("Не подтверждён состав комплектующих Excel.");
                         var family=new ExcelImportSection{Name=section.Name};
                         family.Positions.AddRange(section.Positions.GetRange(offset,span.Count));
-                        roots=checked(roots+AddSectionRows(data,existing.Id,family,ref nextIndex,ref bufferedTextChars,Stage,token,span.Order,existingSourceHash,externalChildren:true));
+                        AddSectionRows(data,existing.Id,family,ref nextIndex,ref bufferedTextChars,Stage,token,span.Order,existingSourceHash,externalChildren:true);
                         offset+=span.Count;
                     }
                     if(offset!=section.Positions.Count)throw new DBConcurrencyException("Не подтверждён состав комплектующих Excel.");
@@ -320,7 +325,9 @@ internal static class SqlServerExcelPositionBatch
         int expectedRoots, CancellationToken token, string? newCatalogSeek = null,bool mixedExisting=false,ExternalParent[]? externalParents=null)
     {
         if (!ReferenceEquals(tx.Connection, conn) || (externalParents is null ? expectedRoots<=0 :
-            !mixedExisting || expectedRoots!=0 || totalRows<=0 || !ValidExternalParents(externalParents)) ||
+            !mixedExisting || expectedRoots<0 || totalRows<=0 || !ValidExternalParents(externalParents,allowGaps:expectedRoots>0) ||
+            (long)externalParents[^1].FirstIndex+externalParents[^1].Count>totalRows || (long)expectedRoots+externalParents.Sum(p=>(long)p.Count)>totalRows ||
+            expectedRoots==0 && externalParents.Sum(p=>(long)p.Count)!=totalRows) ||
             expectedRoots > totalRows || data.Rows.Count > totalRows)
             throw new InvalidOperationException("Excel import requires an active caller transaction and exact row counts.");
         // Only transport is chunked. All catalog/root/child DML below still uses
@@ -331,7 +338,7 @@ internal static class SqlServerExcelPositionBatch
 
         // MERGE is used ONLY for INSERT: unlike INSERT..OUTPUT it can reliably output the
         // source idx, allowing children to reference their actual parent identity.
-        if(externalParents is null)
+        if(expectedRoots>0)
         using (var insertTop = new SqlCommand(
             @"MERGE dbo.positions AS target
               USING (SELECT r.*,c.id AS catalog_id FROM #excel_rows r
@@ -352,12 +359,15 @@ internal static class SqlServerExcelPositionBatch
         }
         token.ThrowIfCancellationRequested();
         if(mixedExisting && expectedRoots==totalRows)return; // no zero-row child DML
-        // Use a separate OUTPUT map: the child source reads the root map.
+        // The global ordinal identifies a new parent through its OUTPUT map or
+        // an existing parent through the disjoint external-family source range.
+        var childParent=externalParents is null ? "p.id" : "COALESCE(p.id,ext.id)";
         using (var insertChildren = new SqlCommand(
             @"MERGE dbo.positions AS target
-              USING (SELECT r.*,p.id AS parent_id,c.id AS catalog_id FROM #excel_rows r
-                     " + (externalParents is null ? "JOIN #excel_ids p ON p.idx=r.parent_idx" : ExternalParentJoin("JOIN","p")) + @"
-                     JOIN dbo.catalog_items c ON c.[key]=r.catalog_key WHERE r.parent_idx IS NOT NULL) AS src
+              USING (SELECT r.*,"+childParent+@" AS parent_id,c.id AS catalog_id FROM #excel_rows r
+                     " + (externalParents is null ? "JOIN #excel_ids p ON p.idx=r.parent_idx" :
+                         "LEFT JOIN #excel_ids p ON p.idx=r.parent_idx " + ExternalParentJoin("LEFT JOIN","ext")) + @"
+                     JOIN dbo.catalog_items c ON c.[key]=r.catalog_key WHERE r.parent_idx IS NOT NULL AND "+childParent+@" IS NOT NULL) AS src
               ON 1=0
               WHEN NOT MATCHED THEN INSERT
                 (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
@@ -385,7 +395,8 @@ internal static class SqlServerExcelPositionBatch
     {
         token.ThrowIfCancellationRequested();
         if(existingSections is not null && (completeContracts || owner is not >0) ||
-            externalParents is not null && (existingSections is null || !ValidExternalParents(externalParents,existingSections)))throw new DBConcurrencyException("Не подтверждены существующие разделы Excel.");
+            externalParents is not null && (existingSections is null || !ValidExternalParents(externalParents,existingSections,allowGaps:true)))throw new DBConcurrencyException("Не подтверждены существующие разделы Excel.");
+        var childParent=externalParents is null ? "parent.id" : "COALESCE(parent.id,ext.id)";
         using var command = new SqlCommand("""
             IF EXISTS (
                 SELECT 1 FROM #excel_sections e LEFT JOIN dbo.systems s ON s.id=e.id
@@ -461,7 +472,8 @@ internal static class SqlServerExcelPositionBatch
                 """)+"\n"+"""
                 LEFT JOIN #excel_ids root ON root.idx=r.idx
                 LEFT JOIN #excel_child_ids child ON child.idx=r.idx
-            """+"\n"+(externalParents is null ? "LEFT JOIN #excel_ids parent ON parent.idx=r.parent_idx" : ExternalParentJoin("LEFT JOIN","parent"))+"\n"+"""
+                LEFT JOIN #excel_ids parent ON parent.idx=r.parent_idx
+            """+"\n"+(externalParents is null ? "" : ExternalParentJoin("LEFT JOIN","ext"))+"\n"+"""
                 LEFT JOIN dbo.positions p ON p.id=COALESCE(root.id,child.id)
                 LEFT JOIN #excel_area_moves m ON m.id=p.id
                 LEFT JOIN dbo.catalog_items c ON c.[key]=r.catalog_key
@@ -470,7 +482,9 @@ internal static class SqlServerExcelPositionBatch
                  OR p.id IS NULL OR p.id<=0 OR c.id IS NULL
                    OR c.id<>COALESCE(root.catalog_id,child.catalog_id)
                    OR (r.parent_idx IS NULL AND (root.id IS NULL OR child.id IS NOT NULL))
-                   OR (r.parent_idx IS NOT NULL AND (parent.id IS NULL OR child.id IS NULL OR root.id IS NOT NULL))
+                   OR (r.parent_idx IS NOT NULL AND (
+            """+" "+childParent+" "+"""
+                       IS NULL OR child.id IS NULL OR root.id IS NOT NULL))
                    OR EXISTS (
                      SELECT p.system_id,p.parent_id,p.catalog_item_id,p.[order],p.source_row,
                             p.qty,p.price,p.purchase_price,p.work_price,p.out_of_kp,
@@ -483,7 +497,9 @@ internal static class SqlServerExcelPositionBatch
                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.note)),DATALENGTH(CONVERT(nvarchar(max),p.note)),
                             CONVERT(varbinary(max),CONVERT(nvarchar(max),p.extra_json)),DATALENGTH(CONVERT(nvarchar(max),p.extra_json))
                      EXCEPT
-                     SELECT COALESCE(m.system_id,r.system_id),COALESCE(m.parent_id,parent.id),COALESCE(root.catalog_id,child.catalog_id),
+                     SELECT COALESCE(m.system_id,r.system_id),COALESCE(m.parent_id,
+            """+childParent+"""
+                            ),COALESCE(root.catalog_id,child.catalog_id),
                             r.row_order,r.source_row,
                             r.qty,r.price,r.purchase_price,r.work_price,0,
                             NULL,NULL,NULL,NULL,0,0,0,

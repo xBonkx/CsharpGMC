@@ -139,7 +139,8 @@ public static partial class SqlServerWorkspace
         if (!r.Read() || r.IsDBNull(2) || r.GetString(2) != "kp" ||
             (r.IsDBNull(3) ? (long?)null : SqlInteger.RequireInt64(r.GetValue(3))) !=
                 (documentId == groupRoot ? null : groupRoot) ||
-            (!r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4))))
+            ((!groupRoot.HasValue || documentId == groupRoot) &&
+                !r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4))))
             throw new InvalidOperationException("Архивировать отдельно можно только самостоятельное КП.");
         if (!r.IsDBNull(6) && Convert.ToBoolean(r.GetValue(6)))
             throw new InvalidOperationException("Папка в архиве. Сначала верните папку в работу.");

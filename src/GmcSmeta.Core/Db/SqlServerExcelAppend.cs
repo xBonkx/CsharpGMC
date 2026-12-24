@@ -124,7 +124,7 @@ public static class SqlServerExcelAppend
         foreach (var b in blocks)
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
                 conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken,targets,existingSourceHash,externalParents));
-        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, externalParents is null ? addedRoots : 0, cancellationToken, newCatalogSeek,mixedExisting:targets is not null,externalParents:externalParents);
+        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken, newCatalogSeek,mixedExisting:targets is not null,externalParents:externalParents);
         RecordAudit(conn,tx,contractId,objectId,keys,cancellationToken,retainedAuditId,captureAudit);
         return objectId;
     }

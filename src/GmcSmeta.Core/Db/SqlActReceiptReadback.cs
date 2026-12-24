@@ -40,6 +40,8 @@ internal static class SqlActReceiptReadback
             freshAdjustment is { } currentAdjustment &&
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Object,currentAdjustment.Identity.ObjectId,SqlWriteScopeRole.State),out _) &&
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement,currentAdjustment.Identity.AgreementId,SqlWriteScopeRole.State),out _) &&
+            (currentAdjustment.Identity.BaseContractId is not long adjustmentParent ||
+                command.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,adjustmentParent,SqlWriteScopeRole.State),out _)) &&
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.State),out _) &&
             adjustmentReadback.ProvesPlainAdjustmentReadback(contractId,actId,receipt,currentAdjustment,freshCharges,freshGraph))
             return true;
