@@ -1,0 +1,184 @@
+using System.Collections.Frozen;
+using System.Collections.Immutable;
+using System.Data;
+using System.Diagnostics.CodeAnalysis;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlFinancialGraphCommand
+{
+    private FinancialRootSeries? financialRootSeries;
+    private ImmutableHashSet<long>? financialRootRows;
+    internal bool IsAddressedFinancialRoot=>addressedFinancialRoot is not null;
+
+    // One company KP, ordinary independent roots with an existing procurement
+    // row and NULL invoice fact. No sale/plan writer is inferred from visible
+    // text, and the same raw formula map survives a literal change.
+    internal sealed class FinancialRootSeries
+    {
+        private readonly SqlFinancialGraphOriginal basis;
+        private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase);
+        private readonly FrozenDictionary<long,Root> roots;
+        internal IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands{get;}
+
+        private FinancialRootSeries(SqlFinancialGraphOriginal basis,Dictionary<long,Root> roots)
+        {
+            this.basis=basis;this.roots=roots.ToFrozenDictionary();
+            Operands=roots.ToFrozenDictionary(p=>p.Key,p=>p.Value.Row);
+        }
+
+        private static bool Owner(SqlFinancialGraphOriginal original)=>
+            original.SummaryLink is null && IsIndependentCompanyQuantityOwner(original.Identity) &&
+            original.Graph.OwnerId==original.Identity.ContractId && !original.Graph.HasOtherContract &&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(original.FixtureNonce) &&
+            original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Object,original.Identity.ObjectId,"archived"),out var archived) &&
+            archived.MatchesNative(false);
+
+        private static (HashSet<long> Roots,HashSet<long> Blocked) CandidateIds(SqlFinancialGraphOriginal original,CancellationToken token)
+        {
+            var cells=original.Graph.Cells;var roots=new HashSet<long>();var blocked=new HashSet<long>();
+            foreach(var (target,value) in cells)
+            {
+                token.ThrowIfCancellationRequested();
+                if(target.Entity==SqlWriteEntity.Position && target.Field=="system_id" && value.Value is long sy && sy>0 &&
+                    cells.TryGetValue(new(SqlWriteEntity.System,sy,"contract_id"),out var owner) &&
+                    owner.MatchesNative(original.Identity.ContractId) &&
+                    Is(target.Id,"parent_id",null) && Is(target.Id,"stage_src",null) && Is(target.Id,"out_of_kp",false) &&
+                    cells.TryGetValue(new(SqlWriteEntity.System,sy,"stage_sys_src"),out var source) && source.Value is null)
+                    roots.Add(target.Id);
+                else if(target.Entity==SqlWriteEntity.Position && target.Field is "parent_id" or "stage_src" && value.Value is long parent)
+                    blocked.Add(parent);
+                else if(target.Entity==SqlWriteEntity.ActLine && target.Field=="position_id" && value.Value is long pos)
+                    blocked.Add(pos);
+            }
+            return (roots,blocked);
+            bool Is(long id,string field,object? value)=>cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var raw)&&raw.MatchesNative(value);
+        }
+
+        // Initial parent estimate load: one native operand batch in the SAME
+        // Snapshot. Cost tabs already owning operands call Capture directly.
+        internal static FinancialRootSeries? CaptureNative(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal original,CancellationToken token=default)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(!Owner(original))return null;
+            var (candidate,blocked)=CandidateIds(original,token);
+            candidate.ExceptWith(blocked);
+            if(candidate.Count is <1 or >SqlPurchasePriceKeyCommand.MaxOwnedPositions)return null;
+            try
+            {
+                var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,original.Identity.ContractId,candidate.Order().ToArray(),
+                    snapshotRead:true,token:token).ToDictionary(r=>r.PositionId);
+                return Capture(original,operands,candidate,token);
+            }
+            catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
+            { return null; }
+        }
+
+        internal static FinancialRootSeries? Capture(SqlFinancialGraphOriginal original,
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,CancellationToken token=default)
+        {
+            if(!Owner(original))return null;
+            var (candidate,blocked)=CandidateIds(original,token);candidate.ExceptWith(blocked);
+            return Capture(original,operands,candidate,token);
+        }
+
+        private static FinancialRootSeries? Capture(SqlFinancialGraphOriginal original,
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> operands,HashSet<long> candidate,CancellationToken token)
+        {
+            var roots=new Dictionary<long,Root>();
+            foreach(var (id,row) in operands)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!candidate.Contains(id) || id!=row.PositionId || !AddressedFinancialRoot.MatchesGraph(original,row))continue;
+                try
+                {
+                    if(row.Plan.Formulas.Value is string text && text.Length>4096)continue;
+                    var keys=SqlFormulaKeyEvidence.ReadSelected(row.Plan.Formulas,["price","purchase_price"]);
+                    bool sale=keys["price"].Value is null,purchase=keys["purchase_price"].Value is null;
+                    if(sale||purchase)roots.Add(id,new(row,sale,purchase));
+                }
+                catch(Exception ex) when(ex is InvalidDataException or ArgumentException) { }
+            }
+            return roots.Count!=0?new(original,roots):null;
+        }
+
+        internal bool CanReserve(SqlFinancialGraphOriginal original,long position,string field)=>
+            ReferenceEquals(basis,original) && roots.TryGetValue(position,out var root) &&
+            (field=="price"?root.Sale:field=="purchase_price" && root.Purchase);
+
+        internal bool TryLiteral(SqlFinancialGraphOriginal original,long position,string field,string input,
+            [NotNullWhen(true)] out SqlWriteChange? change)
+        {
+            change=null;
+            if(!CanReserve(original,position,field) || string.IsNullOrWhiteSpace(input) || input.Length>32 ||
+                input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null)return false;
+            var row=roots[position].Row;var old=field=="price"?row.Sale:row.Plan;
+            try
+            {
+                var next=SqlServerDatabase.PrepareScopedPurchasePrice(old.Price,old.Formulas,input,field,preserveLiteralFormulaMap:true);
+                if(next.Price.Value is not double || old.Price.Equals(next.Price) || !next.Formulas.Equals(old.Formulas))return false;
+                change=new(new(SqlWriteEntity.Position,position,field),old.Price,next.Price);return true;
+            }
+            catch(Exception ex) when(ex is ArgumentException or OverflowException){return false;}
+        }
+
+        internal SqlFinancialGraphCommand Prepare(SqlFinancialGraphOriginal original,long position,string field,string input,
+            Guid operation,Guid session,SqlFinancialGraphCommand? predecessor=null,SqlWriteExecutionResult? confirmation=null)
+        {
+            if(!TryLiteral(original,position,field,input,out var amount) || session==Guid.Empty)throw InvalidRoot();
+            var visited=ImmutableHashSet<long>.Empty;var current=original;
+            if(predecessor is not null)
+            {
+                if(!ReferenceEquals(predecessor.financialRootSeries,this) || predecessor.financialRootRows is not { } prior ||
+                    prior.Count>=SqlWriteQueueMode.MaxPendingCommands || prior.Contains(position) ||
+                    !SqlWriteReceipt.IsConfirmed(session,predecessor.Intent,confirmation))throw InvalidRoot();
+                current=predecessor.Advance(session,confirmation);visited=prior;
+            }
+            else if(confirmation is not null)throw InvalidRoot();
+            var row=roots[position].Row;
+            if(!AddressedFinancialRoot.MatchesGraph(current,row) || !current.Graph.Cells[amount.Target].Equals(amount.Expected))
+                throw InvalidRoot();
+            var proof=new AddressedFinancialRoot(current,row,field);
+            var command=CreateCellsCore(current,field,new Dictionary<long,string>{{position,input}},operation,session,
+                nullActPriceIsZero:true,preserveLiteralFormulaMap:true,addressedFinancialRoot:proof);
+            command.financialRootSeries=this;command.financialRootRows=visited.Add(position);
+            return command;
+        }
+
+        internal bool OwnsCommand(SqlFinancialGraphCommand command,SqlFinancialGraphOriginal original,long position,string field)=>
+            ReferenceEquals(basis,original) && ReferenceEquals(command.financialRootSeries,this) &&
+            command.addressedFinancialRoot is { } proof && proof.Position==position && proof.Field==field &&
+            command.financialRootRows?.Contains(position)==true;
+
+        internal bool OwnsReceipt(SqlFinancialGraphCommand command,SqlWriteReceipt receipt,Guid session)=>
+            ReferenceEquals(command.financialRootSeries,this) && command.OwnFinancialRootValue(receipt,session) is not null;
+
+        // Only a verified own-read terminal graph is handed back here. Reuse
+        // untouched candidates, replacing exact native read operands of the
+        // accepted roots; no new SQL or owner-wide graph scan on the fast path.
+        internal FinancialRootSeries? AdvanceOwn(SqlFinancialGraphOriginal terminal,
+            IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
+            IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed,Guid session)
+        {
+            if(!ExactFinancialRootChain(basis,writes,session,out var last) ||
+                terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
+                !ReferenceEquals(terminal.Graph,last.ExpectedGraph) || changed.Count!=writes.Count)return null;
+            var next=roots.ToDictionary(p=>p.Key,p=>p.Value);
+            foreach(var (command,receipt) in writes)
+            {
+                var proof=command.addressedFinancialRoot!;
+                if(command.financialRootSeries is not { } actual || !actual.roots.TryGetValue(proof.Position,out var prior) ||
+                    !AddressedFinancialRoot.SameOperands(prior.Row,proof.Row) ||
+                    next.TryGetValue(proof.Position,out var previous) && !AddressedFinancialRoot.SameOperands(previous.Row,proof.Row) ||
+                    !changed.TryGetValue(proof.Position,out var operand) ||
+                    !proof.Advance(command.ExpectedGraph).MatchesNative(operand))return null;
+                next[proof.Position]=prior with {Row=operand};
+            }
+            return new(terminal,next);
+        }
+    }
+
+    private static SqlWriteDependencyException InvalidRoot()=>new("Exact financial root or own receipt changed.");
+}

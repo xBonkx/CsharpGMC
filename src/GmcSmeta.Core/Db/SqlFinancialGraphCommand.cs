@@ -260,6 +260,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
     private readonly AddressedPurchase? addressedPurchase;
     private readonly AddressedLinkedSale? addressedLinkedSale;
+    private readonly AddressedFinancialRoot? addressedFinancialRoot;
     private readonly Action<SqlConnection,SqlTransaction,List<SqlServerStages.StageMoneyRefresh>>? forward;
     private readonly SqlCostGroupOriginal? group;
     private readonly bool inverse;
@@ -285,11 +286,12 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         long? estimateRootQuantity=null,IReadOnlyCollection<long>? summaryMarkupActWrites=null,bool numberedMainPrice=false,
         SqlMaterialMarkupOriginal? materialsPlannedPurchase=null,bool directCompanyQuantity=false,
         SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false,bool summaryMainSaleClear=false,bool catalogPurchase=false,
-        bool independentWorkbookGuard=false, AddressedPurchase? addressedPurchase=null,AddressedLinkedSale? addressedLinkedSale=null)
+        bool independentWorkbookGuard=false, AddressedPurchase? addressedPurchase=null,AddressedLinkedSale? addressedLinkedSale=null,AddressedFinancialRoot? addressedFinancialRoot=null)
     {
         this.catalogPurchase=catalogPurchase;
         this.addressedPurchase=addressedPurchase;
         this.addressedLinkedSale=addressedLinkedSale;
+        this.addressedFinancialRoot=addressedFinancialRoot;
         this.materialsPlannedPurchase=materialsPlannedPurchase;
         this.summaryPlanClear=summaryPlanClear;
         this.independentWorkbookGuard=independentWorkbookGuard;
@@ -305,19 +307,24 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         var effectTargets=effectChanges.Select(c=>c.Target).ToHashSet();
         var changes=effectChanges.Concat((witnesses??[]).Where(w=>!effectTargets.Contains(w.Target))).ToArray();
         if(changes.Length==0) throw new ArgumentException("Финансовые значения не изменились.");
-        if(addressedPurchase is not null && (!addressedPurchase.CanApply(original,expected,changes) || group is not null ||
+        if(addressedPurchase is not null && (addressedLinkedSale is not null || addressedFinancialRoot is not null || !addressedPurchase.CanApply(original,expected,changes) || group is not null ||
             externalGuard is not null || this.extraDependencies.Length!=0 || summaryMarkupActWrites is not null ||
             estimateRootQuantity is not null || numberedMainPrice || materialsPlannedPurchase is not null || summaryPlanClear is not null ||
             catalogPurchase || independentWorkbookGuard || summaryWorkClear || summaryMainSaleClear))
             throw new SqlWriteDependencyException("Addressed purchase proof does not cover this operation.");
-        if(addressedLinkedSale is not null && (addressedPurchase is not null || !addressedLinkedSale.CanApply(original,expected,changes,inverse) ||
+        if(addressedLinkedSale is not null && (addressedPurchase is not null || addressedFinancialRoot is not null || !addressedLinkedSale.CanApply(original,expected,changes,inverse) ||
             group is not null || externalGuard is not null || this.extraDependencies.Length!=0 || summaryMarkupActWrites is not null ||
             estimateRootQuantity is not null || numberedMainPrice || materialsPlannedPurchase is not null || summaryPlanClear is not null ||
             catalogPurchase || independentWorkbookGuard || summaryWorkClear || summaryMainSaleClear))
             throw new SqlWriteDependencyException("Addressed linked sale proof does not cover this operation.");
+        if(addressedFinancialRoot is not null && (addressedPurchase is not null || addressedLinkedSale is not null || !addressedFinancialRoot.CanApply(original,expected,changes) ||
+            group is not null || externalGuard is not null || this.extraDependencies.Length!=0 || summaryMarkupActWrites is not null ||
+            estimateRootQuantity is not null || numberedMainPrice || materialsPlannedPurchase is not null || summaryPlanClear is not null ||
+            catalogPurchase || independentWorkbookGuard || summaryWorkClear || summaryMainSaleClear))
+            throw InvalidRoot();
         var writes=changes.Select(c=>c.Target).ToHashSet();
         Intent=new(operation,session,FixtureKind,changes,
-            (addressedPurchase?.Dependencies(writes) ?? addressedLinkedSale?.Dependencies(writes) ??
+            (addressedPurchase?.Dependencies(writes) ?? addressedLinkedSale?.Dependencies(writes) ?? addressedFinancialRoot?.Dependencies(writes) ??
                 new[]{new SqlWriteExpectation(new(SqlWriteEntity.Contract,original.Identity.ContractId,"financial_graph"),SqlWriteValue.From(SqlLinkedFinancialGraph.Digest(original.Graph)))})
                 .Concat(original.Identity.Dependencies()).Concat(this.extraDependencies),protocolEpoch:original.Identity.ProtocolEpoch);
         // SyncActWork physically updates these headers even when their
@@ -325,7 +332,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         // route without fabricating a receipt change or an Undo write.
         if(summaryMarkupActWrites is not null)
             foreach(var act in summaryMarkupActWrites) writes.Add(new(SqlWriteEntity.Act,act,"smr_amount"));
-        scope=addressedPurchase?.Scope(writes) ?? addressedLinkedSale?.Scope(writes) ?? new(original.Graph.Cells.Select(e=>SqlPlainPositionRead.FieldScope(e.Key,writes.Contains(e.Key)?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared))
+        scope=addressedPurchase?.Scope(writes) ?? addressedLinkedSale?.Scope(writes) ?? addressedFinancialRoot?.Scope(writes) ?? new(original.Graph.Cells.Select(e=>SqlPlainPositionRead.FieldScope(e.Key,writes.Contains(e.Key)?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared))
             .Concat(this.extraDependencies.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
             .Concat(this.extraDependencies.Select(e=>(e.Target.Entity,e.Target.Id)).Distinct().Select(k=>new SqlWriteScopeRequest(new(k.Entity,k.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)))
             .Concat(original.Graph.Cells.Keys.Select(k=>(k.Entity,k.Id)).Distinct().SelectMany(k=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Structure}
@@ -479,7 +486,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private static SqlFinancialGraphCommand CreateCellsCore(SqlFinancialGraphOriginal o,string field,
         IReadOnlyDictionary<long,string> inputs,Guid operation,Guid session,bool nullActPriceIsZero,
         SqlMaterialMarkupOriginal? materialsPlan=null, SummaryPlanClearTarget[]? summaryPlan=null, bool summaryMainSaleClear=false,
-        long[]? companySaleRows=null,bool preserveLiteralFormulaMap=false,AddressedPurchase? addressedPurchase=null,AddressedLinkedSale? addressedLinkedSale=null)
+        long[]? companySaleRows=null,bool preserveLiteralFormulaMap=false,AddressedPurchase? addressedPurchase=null,AddressedLinkedSale? addressedLinkedSale=null,AddressedFinancialRoot? addressedFinancialRoot=null)
     {
         if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
         if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
@@ -495,11 +502,13 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         // all other graph operations retain the old complete projection.
         var expected=addressedPurchase is not null
             ? o.Graph.ProjectCell(direct.Single(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==addressedPurchase.Position && c.Target.Field=="purchase_price"))
-            : SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
+            : addressedFinancialRoot is not null
+                ? o.Graph.ProjectCell(direct.Single(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==addressedFinancialRoot.Position && c.Target.Field==addressedFinancialRoot.Field))
+                : SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
         // The worker verifies this whole graph after taking the owner's membership scope,
         // and verifies the whole postimage after its journal write. With no stage there is
         // nothing to sync: RefreshLinkedPrices would return an empty @stages result only.
-        var probeStages = addressedLinkedSale is null && refresh && (o.SummaryLink is not null ||
+        var probeStages = addressedLinkedSale is null && addressedFinancialRoot is null && refresh && (o.SummaryLink is not null ||
             companySaleRows is null && !SqlSummaryPriceExchange.OnlyOrdinaryOwner(o));
         return new(o,expected,operation,session,(conn,tx,money)=>
         {
@@ -517,7 +526,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
                 materialsPlan is null ? null : MaterialsPlannedPurchaseDependencies(materialsPlan),
             witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan,
             summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear,
-            independentWorkbookGuard:companySaleRows is not null,addressedPurchase:addressedPurchase,addressedLinkedSale:addressedLinkedSale)
+            independentWorkbookGuard:companySaleRows is not null,addressedPurchase:addressedPurchase,addressedLinkedSale:addressedLinkedSale,addressedFinancialRoot:addressedFinancialRoot)
             { directCompanySale=field=="price" && inputs.Count==1 && nullActPriceIsZero && summaryPlan is null &&
                 materialsPlan is null && !summaryMainSaleClear && companySaleRows is null && o.Identity.CompanyId is >0 };
     }
@@ -641,16 +650,17 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         // so no intervening native quantity/role write can become our baseline.
         if (estimateRootQuantity is not null || catalogPurchase || independentWorkbookGuard) externalGuard?.Invoke(conn,tx);
         if(ReadCurrentIdentity(conn,tx)!=original.Identity ||
-            addressedPurchase is null && addressedLinkedSale is null && !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
+            addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Финансовый оригинал изменился.");
         addressedPurchase?.RequireCurrent(conn,tx);
         addressedLinkedSale?.RequireCurrent(conn,tx);
+        addressedFinancialRoot?.RequireCurrent(conn,tx);
         group?.RequireCurrent(conn,tx);
         if (estimateRootQuantity is null && !catalogPurchase && !independentWorkbookGuard) externalGuard?.Invoke(conn,tx);
         var money=new List<SqlServerStages.StageMoneyRefresh>();
         if(inverse)
         {
-            if(addressedPurchase is null && addressedLinkedSale is null) SqlLinkedFinancialGraph.Restore(conn,tx,expected,original.Graph,estimateRootQuantity);
+            if(addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null) SqlLinkedFinancialGraph.Restore(conn,tx,expected,original.Graph,estimateRootQuantity);
             else SqlLinkedFinancialGraph.RestoreChanges(conn,tx,expected,original.Graph,estimateRootQuantity);
             SqlServerDatabase.WriteFinancialRestoreAudit(conn,tx,original.Identity.ContractId,original.Identity.ObjectId,
                 SqlLinkedFinancialGraph.Changes(original.Graph,expected));
@@ -662,10 +672,11 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         group?.RequireCurrent(conn,tx);
         if(money.Count>0) SqlServerStages.VerifyLinkedPriceMoney(conn,tx,original.Identity.ContractId,money);
         if(ReadCurrentIdentity(conn,tx)!=original.Identity ||
-            addressedPurchase is null && addressedLinkedSale is null && !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
+            addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Не подтверждён окончательный финансовый граф.");
         addressedPurchase?.Advance(expected).RequireCurrent(conn,tx);
         addressedLinkedSale?.Advance(expected).RequireCurrent(conn,tx,terminal:true);
+        addressedFinancialRoot?.Advance(expected).RequireCurrent(conn,tx);
         return receipt;
     }
     internal SqlFinancialGraphCommand CreateInverse(Guid ownerSession,SqlWriteExecutionResult result,Guid operation)
@@ -678,7 +689,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
             summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase,
-            independentWorkbookGuard:independentWorkbookGuard,addressedPurchase:addressedPurchase?.Advance(expected),addressedLinkedSale:addressedLinkedSale?.Advance(expected))
+            independentWorkbookGuard:independentWorkbookGuard,addressedPurchase:addressedPurchase?.Advance(expected),addressedLinkedSale:addressedLinkedSale?.Advance(expected),addressedFinancialRoot:addressedFinancialRoot?.Advance(expected))
             {PriceDiscountSmrMode=PriceDiscountSmrMode,directCompanySale=directCompanySale};
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
