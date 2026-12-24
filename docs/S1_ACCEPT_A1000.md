@@ -1014,3 +1014,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1225 · №15.4 · Два изменения количества из Материалов/Сводной КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Two distinct existing company root qty commands via QueueCompanyQuantity; first Original.Graph matches retained КП, second matches first ExpectedGraph, final writer graph exact; both native rows/raw/formula/catalog/order and point ranges, one terms and bounded two-row read A1219, exact ordered own journal/receipts. Full N-display/identity/graph sets not repeated; sale/mixed/longer/formula/peer fallback.
 
 Общие проверки A1220–A1225: Windows-target Release App.Checks 134 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors. Core.Tests 1665/1677 PASS, 0 skipped. 12 прежних failures как в A1196–A1219. При первом прогоне обнаружен actual fixed-length touch packing defect multi supplier, исправлен exact per-record seek, добавлена проверка padding; повторный прогон новых tests проходит. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1226"></a>
+
+- [ ] **№A1226 · №03 · Смешанный импорт новых разделов и комплектующих к существующим позициям · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing exact parent(s) child-only, complete new root sections with direct families + new roots/families in other existing sections. One shared sparse ordinal map, grouped existing rank proof, native OUTPUT and one receipt. DescribeMixed rebases ext spans only in existing partition, exact prior parent IDs/ranks retained, new sections own whole inverse and existing children/roots own inverse. Same-section child-only+root mixed/disputed/nested/formulas separately.
+
+<a id="s01-accept-a1227"></a>
+
+- [ ] **№A1227 · №11 · Открытие КС: общий native снимок строк · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same Snapshot ReadNativeDeletionLines digest reused by sign/delete → adjusted/manual/tagged properties → adjustment. PublishedNativeLines exact current owner incl epoch/version/signed/base/group, act/count/gross, no conflicting digest; 3→1 full native line SELECT with lifecycle+properties+adjustment, 2→1 other applicable openings. Protected header/permissions/writer remain, fallback mismatch; stored adjustment proof not presumed.
+
+<a id="s01-accept-a1228"></a>
+
+- [ ] **№A1228 · №09/15.3 · Четыре независимые правки в общей очереди · 24.12.2026 · CODE READY, live acceptance NOT RUN.** One literal root plus three direct articles, or two distinct roots + two direct articles (incl separate qty/sale), block orders roots→articles and articles→roots. Current Warm prefixes, same owner/cursor, disjoint scopes, common FitsMixedRootSeries max4 and AcceptedMoneyImage/WithRootLiterals map, exact ordered receipts, one bounded native row read and OR article masks, own inverses. Alternating orders/5+/same-row/linked/cold separately.
+
+<a id="s01-accept-a1229"></a>
+
+- [ ] **№A1229 · №02 · Пакетное создание закупок и смешанная смена поставщиков · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Multiple absent clean plans with price or mixed existing clean switch+create (company and standalone exact owner guard), one intent/receipt/Undo. Reuse shared MaterialSupplierInsertSql grouped by supplier with OUTPUT actual position/id/touch + set-based update existing; shared exact pairs inverse deletes only generated own rows, protected touch map for all. One shared guard APPLY, no extra per-row roundtrip, UI exact complete packet confirmation. Supplier-only/dirty/fact/stage/other forms separately.
+
+<a id="s01-accept-a1230"></a>
+
+- [ ] **№A1230 · №06 · Пустое ДС в корзину и обратно при других ДС того же MAIN · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Selected one empty DS with other ordinary direct same-card/same-main DS, existing single envelope/receipt/generated ID and actual restore to MAIN. ReadLegalMembers→ReadDsBases retained membership exact indexed base/stage/acts seeks and full identity/order/header digest before/after journal, only removed/generated ID excluded. Retained siblings unchanged, locked/foreign/nested/act/archive mismatches refuse. Multi-root whole MAIN/DS, nonempty/signed/staged siblings/final forget separately.
+
+<a id="s01-accept-a1231"></a>
+
+- [ ] **№A1231 · №15.4 · Количество КП с организацией: штатная серия до 128 независимых строк · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing MaxPendingCommands qty FIFO (KP typed identity and cost tabs graph) up to 128 distinct ordinary roots exact owner/raw formulas/ordered receipts. One bounded sparse native SELECT and one map/graph/terms, same DirectCompanyQuantitySql predicate in single batch range SELECT (128→1 point reads at 128), writer locks unchanged; identity generated receipts each retained. Full N-display/identity/8-result graph not repeated. Sale/mixed/formula/linked/repeated fallback.
+
+Общие проверки A1226–A1231: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors. Core.Tests 1741/1754 PASS, 0 skipped; 12 прежних сбоев, один таймаут RepeatedTotalsPnrReadbackTests, повтор отдельно 65/65 PASS. Устаревший отрицательный сценарий смешанного импорта обновлён с сохранением проверок подмены/потери/вложенности. Production hash неизменен после исправления теста. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

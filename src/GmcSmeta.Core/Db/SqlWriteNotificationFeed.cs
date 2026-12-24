@@ -144,13 +144,13 @@ public sealed record SqlWriteFeedPage
         rootIndex>=0 && rootIndex<=articles.Count && roots.Count is (1 or 2) &&
         ProvesMixedRootWrites(basis,session,contractId,articles,roots,Enumerable.Range(rootIndex,roots.Count).ToArray());
 
-    // At most three independent writes; require the actual FIFO slot of
+    // One bounded mixed series; require the actual FIFO slot of
     // every root, including the case of a header between two roots.
     internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,
         IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,
         IReadOnlyList<(long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)> roots,IReadOnlyList<int> rootSlots)
     {
-        if (articles.Count is <1 or >2 || roots.Count is <1 or >2 || articles.Count+roots.Count>3 ||
+        if (!SqlTotalsArticlePolicy.FitsMixedRootSeries(roots.Count,articles.Count) ||
             rootSlots.Count!=roots.Count || rootSlots.Any(i=>i<0 || i>=articles.Count+roots.Count) ||
             rootSlots.Count==2 && rootSlots[0]>=rootSlots[1] ||
             session==Guid.Empty || contractId<=0 || basis.IsPartial || MoreInWindow ||

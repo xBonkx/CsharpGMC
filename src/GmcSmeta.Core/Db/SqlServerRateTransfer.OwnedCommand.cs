@@ -175,10 +175,9 @@ public static partial class SqlServerRateTransfer
                 if(fields is [RateFields.PurchasePrice] && NeedsSupplierSwitch(donorId,recipientId))
                 {
                     if(!SupplierTouchSlot || pair.Changes.Length==0 || pair.SupplierChange is null ||
-                        selection.Count!=1 && recipient.ProcurementId is null ||
                         donor.RetainedPlan?.SupplierName!=pair.SupplierChange || !(recipient.ProcurementId is >0 || recipient.CanCreatePurchase) ||
                         !string.Equals(recipient.RetainedPlan?.SupplierName??"",pair.Target!.Supplier,StringComparison.Ordinal))
-                        throw new SqlWriteDependencyException("Назначение поставщика требует проверенной закупки и цены. Первое назначение пока переносится отдельно.");
+                        throw new SqlWriteDependencyException("Назначение поставщика требует проверенной закупки и цены.");
                     supplierSwitches.Add(new(recipientId,donorId));
                     changes.Add(new(SupplierTarget(recipient),SqlWriteValue.From(recipient.Supplier),SqlWriteValue.From(donor.Supplier)));
                 }
@@ -290,7 +289,7 @@ public static partial class SqlServerRateTransfer
                 .Concat(intent.Changes.Where(c => c.Target.Field is "price" or "purchase_price").Select(c => SqlPlainPositionRead.FieldScope(
                     new(SqlWriteEntity.Position, c.Target.Id, "formula_" + c.Target.Field), SqlWriteLockMode.Shared)))
                 .Concat(this.retained.SelectMany(KeepPlanScopes))
-                .Concat(CreatesSupplierPlan?[new SqlWriteScopeRequest(new(SqlWriteEntity.Position,CreatedSwitch.Position,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)]:[]));
+                .Concat(CreatedSwitches.Select(pair=>new SqlWriteScopeRequest(new(SqlWriteEntity.Position,pair.Position,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive))));
             _ = scopes.WithExecutorPrefix(intent.OperationId); // reject oversized atomics, never split a reviewed operation
         }
 
@@ -398,7 +397,7 @@ public static partial class SqlServerRateTransfer
             var current = ReadCurrent(conn, tx);
             var priorTouches=priorSupplierTouch is { } historyProof?ReadSupplierTouches(conn,tx,historyProof,default):null;
             RequireCurrent(current,priorTouches);
-            RequireCreationRoot(conn,tx,default,CreatesSupplierPlan && history&&!redo?priorTouches?.GetValueOrDefault(CreatedSwitch.Position)?.Id:null);
+            RequireCreationRoots(conn,tx,default,history&&!redo?priorTouches:null);
             UpdateRates(conn, tx,current);
             var touches=supplierSwitches.Length==0?null:UpdateSuppliers(conn,tx,priorTouches);
             using (var audit = new SqlCommand("""
@@ -414,11 +413,11 @@ public static partial class SqlServerRateTransfer
                     $" · {original.Data.Source.Title} · {positions.Count} поз.";
                 audit.ExecuteNonQuery();
             }
-            RequireCreationRoot(conn,tx,default,CreatedPlanResultId(touches));
+            RequireCreationRoots(conn,tx,default,history&&!redo?null:touches);
             var applied = RequireResult(current, ReadCurrent(conn, tx),touches);
             var receipt = new SqlWriteReceipt(intent, applied) { GeneratedIdentity=touches is null?null:EncodeSupplierTouches(touches) };
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            RequireCreationRoot(conn,tx,default,CreatedPlanResultId(touches));
+            RequireCreationRoots(conn,tx,default,history&&!redo?null:touches);
             _ = RequireResult(current, ReadCurrent(conn, tx),touches);
             return receipt;
         }
@@ -427,13 +426,14 @@ public static partial class SqlServerRateTransfer
         {
             if(supplierSwitches.Length>0 && !HasCompleteTouches(touches))
                 throw new SqlWriteDependencyException("Нет полного подтверждения закупок.");
-            if(CreatesSupplierPlan && history&&!redo)
-            {
-                var oldPlan=before.Rows[CreatedSwitch.Position];
-                var deleted=touches![CreatedSwitch.Position];
-                if(deleted.Id!=oldPlan.ProcurementId || deleted.At!=oldPlan.UpdatedAt || deleted.By!=oldPlan.UpdatedBy)
-                    throw new SqlWriteDependencyException("Не подтверждён точный ID и отметка удалённой закупки.");
-            }
+            if(history&&!redo)
+                foreach(var created in CreatedSwitches)
+                {
+                    var oldPlan=before.Rows[created.Position];
+                    var deleted=touches![created.Position];
+                    if(deleted.Id!=oldPlan.ProcurementId || deleted.At!=oldPlan.UpdatedAt || deleted.By!=oldPlan.UpdatedBy)
+                        throw new SqlWriteDependencyException("Не подтверждён точный ID и отметка удалённой закупки.");
+                }
             static RateDocument Shape(RateDocument doc) => doc with {
                 Rows = doc.Rows.Select(r => r with { Prices = [], Formulas = "", SupplierId = null, Supplier = "" }).ToArray() };
             var beforeShape = new TransferData(Shape(before.Data.Source), Shape(before.Data.Target), before.Data.ProtectedPrices);

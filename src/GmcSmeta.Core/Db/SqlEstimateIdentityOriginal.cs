@@ -66,7 +66,7 @@ internal sealed class SqlEstimateIdentityOriginal
 
     internal SqlEstimateIdentityOriginal? AfterOwnCompanyQuantities(string nonce,SqlSectionIdentity owner,
         IReadOnlyList<(Row Native,SqlWriteAppliedChange Quantity)> changes) =>
-        changes.Count is 1 or 2 && changes.Select(c=>c.Native.Id).Distinct().Count()==changes.Count &&
+        changes.Count is >=1 and <=SqlWriteQueueMode.MaxPendingCommands && changes.Select(c=>c.Native.Id).Distinct().Count()==changes.Count &&
         changes.All(c=>MatchesOwnCompanyQuantity(nonce,owner,c.Native,c.Quantity))
             ? new(this,changes.Select(c=>c.Native)) : null;
 

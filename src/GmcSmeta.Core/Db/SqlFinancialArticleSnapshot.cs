@@ -87,8 +87,8 @@ public sealed class SqlFinancialArticleSnapshot
     internal SqlFinancialArticleRefresh? ReadMixedRootWindow(SqlConnection conn, SqlTransaction tx,
         string nonce, SqlWriteFeedPage page,IReadOnlyList<(long Id,SqlPositionNumericField Field)> positions,IReadOnlyList<SqlTotalsArticle> articles,CancellationToken token)
     {
-        if (positions.Count is <1 or >2 || positions.Select(p=>p.Id).Distinct().Count()!=positions.Count ||
-            articles.Count is <1 or >2 || articles.Count+positions.Count>3 || articles.Distinct().Count()!=articles.Count ||
+        if (!SqlTotalsArticlePolicy.FitsMixedRootSeries(positions.Count,articles.Count) ||
+            positions.Select(p=>p.Id).Distinct().Count()!=positions.Count || articles.Distinct().Count()!=articles.Count ||
             articles.Any(a=>!SqlTotalsArticlePolicy.AllowsMixedRootMode(a,Original.SmrMode.Value) ||
                 articles.Count+positions.Count>2 && a==SqlTotalsArticle.SmrPercent) ||
             fixtureNonce != nonce || clientBasis is null || page.RequiresResync || page.MoreInWindow ||

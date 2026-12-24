@@ -181,6 +181,20 @@ public sealed class AcceptedWarmArticleTotalsTests
             Assert.Same(roots.Positions,three.Positions);
             Assert.Same(doc,three.Basis);
             Assert.Null(ready.WithMixedArticles(original,[preparedHeader,preparedHeader]));
+            var otherKind=kind==SqlTotalsArticle.PnrAmount ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount;
+            var other=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),f.Session,
+                new Dictionary<SqlTotalsArticle,decimal?>{{otherKind,41.25m}});
+            var otherPrepared=SqlWriteExecutor.Prepare(other.Intent,other);
+            var four=Assert.IsType<AcceptedMoneyImage>(ready.WithMixedArticles(original,[preparedHeader,otherPrepared]));
+            var twoHeaders=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,original,
+                [..preparedHeader.Intent.Changes,..otherPrepared.Intent.Changes]));
+            var fourExpected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(twoHeaders.Document,[edit,editB]));
+            var fourReverse=Assert.IsType<AcceptedMoneyImage>(twoHeaders.WithRootLiterals(fourExpected,[root,next],default,financial));
+            Assert.Equal(fourExpected.Totals,four.Document.Totals);
+            Assert.Equal(four.Document.Totals,fourReverse.Document.Totals);
+            Assert.Same(roots.Positions,four.Positions);
+            Assert.Equal(four.Positions[b.Id],fourReverse.Positions[b.Id]);
+            Assert.Null(ready.WithMixedArticles(original,[preparedHeader,otherPrepared,preparedHeader]));
         }
         Assert.Equal(rootOnly.Totals.Materials,firstRoot.Document.Totals.Materials);
         Assert.Equal(kind==SqlTotalsArticle.SmrPercent ? 27.12m : doc.SmrPercent,firstRoot.Document.SmrPercent);
@@ -215,6 +229,20 @@ public sealed class AcceptedWarmArticleTotalsTests
             Assert.Same(doc,triple.Basis);
             Assert.Null(verified.WithMixedArticles(original,[preparedHeader,preparedHeader])); // no replay/same field
             Assert.Null(verified.WithMixedArticles(original,[preparedHeader,second,second]));
+            var thirdKind=SqlTotalsArticlePolicy.Articles.First(a=>a!=kind && a!=other && SqlTotalsArticlePolicy.ExpenseLine(a) is not null);
+            var thirdHeader=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),f.Session,
+                new Dictionary<SqlTotalsArticle,decimal?>{{thirdKind,41.25m}});
+            var third=SqlWriteExecutor.Prepare(thirdHeader.Intent,thirdHeader);
+            var four=Assert.IsType<AcceptedMoneyImage>(verified.WithMixedArticles(original,[preparedHeader,second,third]));
+            var threeHeaders=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,original,
+                [..preparedHeader.Intent.Changes,..second.Intent.Changes,..third.Intent.Changes]));
+            var fourDoc=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(threeHeaders.Document,[edit]));
+            var fourReverse=Assert.IsType<AcceptedMoneyImage>(threeHeaders.WithRootLiteral(fourDoc,root,default,financial));
+            Assert.Equal(fourDoc.Totals,four.Document.Totals);
+            Assert.Equal(four.Document.Totals,fourReverse.Document.Totals);
+            Assert.Same(verified.Positions,four.Positions);
+            Assert.Equal(four.Positions[a.Id],fourReverse.Positions[a.Id]);
+            Assert.Null(verified.WithMixedArticles(original,[preparedHeader,second,third,preparedHeader]));
         }
 
         Assert.Equal(kind==SqlTotalsArticle.PnrAmount ? 27.12m : rootOnly.Totals.Pnr,firstRoot.Document.Totals.Pnr);

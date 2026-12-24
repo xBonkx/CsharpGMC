@@ -53,7 +53,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         blocks = Array.AsReadOnly(step is null ? submitted.Select(CopyBlock).ToArray() : submitted.ToArray());
         sectionCount = blocks.Sum(b => b.Sections.Count);
         if(step?.ChildParents is { } multi && (multi.Length<2 || step.ChildParent is not null) ||
-            HasExternalChildren && (!AddsExistingRoot || MixedAppend || RootTargets.Length!=sectionCount ||
+            HasExternalChildren && (!AddsExistingRoot || RootTargets.Length!=sectionCount ||
                 !SqlServerExcelPositionBatch.ValidExternalParents(ExternalParents!,RootTargets.Select(t=>t.Id).ToArray(),allowGaps:!ChildOnly)))throw Stale();
         keys = SqlServerExcelAppend.ValidateInput(sourceFile, blocks, default);
         payloadDigest = SqlActSignatureCommand.Digest(new { Keys = keys, Blocks = blocks });

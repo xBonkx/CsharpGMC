@@ -147,7 +147,7 @@ public partial class EstimateView
             !before.EstimateCells || before.Nonce!=nonce || prior.Original.Identity!=before.Owner ||
             prior.Original is not { EstimateCells:true, SummaryLink:null } || prior.Original.FixtureNonce!=nonce ||
             sparse is not { Journal:null, Expense:null, HeaderOriginal:null, MixedTotals:null } ||
-            sparse.Writes.Length is not (1 or 2) ||
+            sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
             sparse.Document.ContractId!=contract || sparse.Document.Locked || sparse.Document.MoneyFromStages ||
             sparse.Document.SmrMode is not ("sum" or "pos" or "percent")) return null;
         if (!page.ProvesCellWrites(floor,sparse.Writes.Select(w=>w.Receipt).ToArray(),exactFifo:sparse.Writes.Length>1)) return null;
@@ -163,9 +163,10 @@ public partial class EstimateView
                 _=>null
             };
             if(value is null || values.Any(v=>v.Target.Id==value.Target.Id) || sparse.Cells.Numbers.ContainsKey((value.Target.Id,value.Target.Field)) ||
-                !before.Rows.ContainsKey(value.Target.Id) || !SqlFinancialGraphCommand.SupportsDirectCompanyQuantity(prior.Original,value.Target.Id)) return null;
+                !before.Rows.ContainsKey(value.Target.Id)) return null;
             values.Add(value);
         }
+        if(!SqlFinancialGraphCommand.SupportsDirectCompanyQuantities(prior.Original,values.Select(v=>v.Target.Id))) return null;
         try
         {
             if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)) return null;
@@ -188,12 +189,12 @@ public partial class EstimateView
                     nativeRows[values[0].Target.Id].Sale);
                 return financial is null ? null : new(document,metadata,advanced,new(cursor,financial));
             }
-            bool RootCurrent(long id)=>CurrentCompanyRoot(conn,tx,advanced.Owner,id,token);
+            bool RootsCurrent(IReadOnlyList<long> ids)=>SqlFinancialGraphCommand.IndependentCompanyRowsCurrent(conn,tx,advanced.Owner,ids,token);
             bool TermsCurrent()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,prior.Original.Graph,token);
-            if (sparse.Writes.Length==2 && sparse.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand))
+            if (sparse.Writes.Length>1 && sparse.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand))
             {
                 var writes=sparse.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
-                var terminal=SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(prior.Original,advanced,floor,page,writes,session,RootCurrent,TermsCurrent);
+                var terminal=SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(prior.Original,advanced,floor,page,writes,session,RootsCurrent,TermsCurrent);
                 return terminal is null ? null : new(document,metadata,advanced,new(cursor,terminal),
                     writes.Select(w=>w.Receipt.OperationId).ToHashSet());
             }
@@ -208,7 +209,7 @@ public partial class EstimateView
                 verified.Add((ownIdentity,own,nativeReceipt));
             }
             var projected=SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantities(before,prior.Original,advanced,floor,page,verified,session,
-                RootCurrent,TermsCurrent);
+                RootsCurrent,TermsCurrent);
             return projected is null ? null : new(document,metadata,advanced,new(cursor,projected),
                 verified.Select(v=>v.Receipt.OperationId).ToHashSet(),verified.Count==1 ? verified[0].Verified : null);
         }

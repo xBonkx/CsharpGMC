@@ -18,11 +18,16 @@ internal sealed partial class SqlFinancialGraphCommand
     // native owner. The same absence predicates run under locks before the
     // write and after the journal (including inverse and no-op).
     internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
-        int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false)
+        int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false, bool rootIdentity = false, int snapshotPositionsCount = 0)
     {
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
-        var position = lockAbsence || exactPosition ? "AND p.id=@position" : "";
+        if(snapshotPositionsCount is <0 or >SqlWriteQueueMode.MaxPendingCommands || snapshotPositionsCount!=0 &&
+            (lockAbsence || exactPosition || summaryOperands || knownChildrenCount!=0 || companyFreeFamily || retainedRootPlan || rootIdentity))
+            throw new ArgumentException("Only a bounded independent Snapshot read may select multiple roots.");
+        var position = snapshotPositionsCount!=0
+            ? "AND p.id IN ("+string.Join(",",Enumerable.Range(0,snapshotPositionsCount).Select(i=>"@root"+i))+")"
+            : lockAbsence || exactPosition ? "AND p.id=@position" : "";
         if(knownChildrenCount is <0 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || (knownChildrenCount!=0 || retainedRootPlan) && (!exactPosition || summaryOperands) ||
             companyFreeFamily && knownChildrenCount==0 && !retainedRootPlan)
             throw new ArgumentException("Known children require one exact root and its protected family proof.");
@@ -68,15 +73,19 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false,
-        IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null)
+        IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null,IReadOnlyList<long>? snapshotPositions=null)
     {
         if(retainedRootPlan is <=0 || knownChildren is not null && (knownChildren.Count>SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Count==0 && retainedRootPlan is null || knownChildren.Any(child=>child<=0 || child==position) ||
             knownChildren.Distinct().Count()!=knownChildren.Count))
             throw new SqlWriteDependencyException("Не подтверждены ID комплектующих КП.");
+        if(snapshotPositions is not null && (tx.IsolationLevel!=IsolationLevel.Snapshot || position is not null ||
+            snapshotPositions.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || snapshotPositions.Any(id=>id<=0) ||
+            snapshotPositions.Distinct().Count()!=snapshotPositions.Count))
+            throw new SqlWriteDependencyException("Не подтверждены самостоятельные строки КП.");
         var companyFreeFamily=knownChildren is not null && identity.CompanyId is null;
         var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null && tx.IsolationLevel!=IsolationLevel.Snapshot,
             summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0,
-            companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue),conn,tx);
+            companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue,snapshotPositionsCount:snapshotPositions?.Count??0),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         if(!companyFreeFamily) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
@@ -85,7 +94,32 @@ internal sealed partial class SqlFinancialGraphCommand
         if(retainedRootPlan is long plan) cmd.Parameters.Add("@retainedRootPlan",SqlDbType.BigInt).Value=plan;
         if(knownChildren is not null)
             for(var i=0;i<knownChildren.Count;i++) cmd.Parameters.Add("@child"+i,SqlDbType.BigInt).Value=knownChildren[i];
+        if(snapshotPositions is not null)
+            for(var i=0;i<snapshotPositions.Count;i++) cmd.Parameters.Add("@root"+i,SqlDbType.BigInt).Value=snapshotPositions[i];
         return cmd;
+    }
+
+    // Same native range proof as the point readback, once for the exact FIFO
+    // roots. No full-owner selection, no changes to writer locks or families.
+    internal static bool IndependentCompanyRowsCurrent(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
+        IReadOnlyList<long> positions,CancellationToken token=default)
+    {
+        if(!IsIndependentCompanyQuantityOwner(owner)) return false;
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        try
+        {
+            using var cmd=CompanyQuantityCommand(conn,tx,owner,null,snapshotPositions:positions);
+            using var cancellation=SqlReadCancellation.Register(cmd,token);
+            using var reader=cmd.ExecuteReader();
+            var remaining=positions.ToHashSet();var budget=new SqlFeedProjectionBudget();
+            while(reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if(!remaining.Remove(SqlInteger.ReadInt64(reader,0)) || !IsOrdinaryQuantityRow(reader,budget)) return false;
+            }
+            return remaining.Count==0 && !reader.NextResult();
+        }
+        catch(SqlWriteDependencyException) { return false; }
     }
 
     private static bool IsOrdinaryQuantityRow(SqlDataReader reader,SqlFeedProjectionBudget budget, int extra = 1)
@@ -153,14 +187,14 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlFinancialGraphCommand? prior = null;
         foreach (var (command,receipt) in writes)
         {
-            if (!command.directCompanyQuantity || command.inverse || command.estimateRootQuantity is not long id ||
+            if (!command.directCompanyQuantity || command.inverse || command.estimateRootQuantity is null ||
                 receipt.OperationId != command.Intent.OperationId || receipt.ClientSessionId != command.Intent.ClientSessionId ||
                 receipt.RequestFingerprint != command.Intent.RequestFingerprint ||
-                prior is not null && !ReferenceEquals(prior.expected,command.original.Graph) ||
-                !SupportsDirectCompanyQuantity(current,id)) return false;
+                prior is not null && !ReferenceEquals(prior.expected,command.original.Graph)) return false;
             prior = command;
         }
-        return prior?.MatchesReadback(current) == true;
+        return prior is not null && SupportsDirectCompanyQuantities(current,writes.Select(w=>w.Command.estimateRootQuantity!.Value)) &&
+            prior.MatchesReadback(current);
     }
 
     // One exact own literal receipt; the physical formula map is unchanged.
@@ -208,16 +242,17 @@ internal sealed partial class SqlFinancialGraphCommand
     private bool MatchesOwnCompanyGraphOriginal(SqlFinancialGraphOriginal displayed) =>
         displayed.Identity==original.Identity && displayed.FixtureNonce==FixtureNonce &&
         original.IndependentCompanyQuantities is not null &&
-        displayed.IndependentCompanyQuantities?.SetEquals(original.IndependentCompanyQuantities)==true;
+        (ReferenceEquals(displayed.IndependentCompanyQuantities,original.IndependentCompanyQuantities) ||
+         displayed.IndependentCompanyQuantities?.SetEquals(original.IndependentCompanyQuantities)==true);
 
     // Materials/Summary prepare the next independent root from the previous
     // confirmed command's exact ExpectedGraph. Reuse that chain, not a second
     // projection or a synthetic graph from rounded display values.
     internal static SqlFinancialGraphOriginal? AfterOwnCompanyGraphQuantities(
         SqlFinancialGraphOriginal displayed,SqlEstimateIdentityOriginal native,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
-        (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session,Func<long,bool> currentRoot,Func<bool> termsCurrent)
+        (SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session,Func<IReadOnlyList<long>,bool> currentRoots,Func<bool> termsCurrent)
     {
-        if(writes.Length!=2 || !page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true) ||
+        if(writes.Length is <2 or >SqlWriteQueueMode.MaxPendingCommands || !page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true) ||
             !SqlLinkedFinancialGraph.Same(writes[0].Command.original.Graph,displayed.Graph)) return null;
         var terminal=writes[^1].Command.expected;
         if(!MatchesCompanyQuantities(writes,displayed with {Graph=terminal})) return null;
@@ -229,7 +264,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 rows.Any(r=>r.Value.Target.Id==quantity.Target.Id)) return null;
             rows.Add((quantity,receipt.Changes[0].After,null));
         }
-        return ConfirmOwnCompanyScalarRows(displayed,native,floor,rows,terminal,currentRoot,termsCurrent);
+        return ConfirmOwnCompanyScalarRows(displayed,native,floor,rows,terminal,currentRoots,termsCurrent);
     }
 
     // The identity writer owns the logical qty formula key, not the full
@@ -239,15 +274,15 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlEstimateIdentityOriginal before,SqlFinancialGraphOriginal displayed,SqlEstimateIdentityOriginal native,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteReceipt receipt,Guid session,
         IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> verifiedReceipt,Func<long,bool> currentRoot,Func<bool> termsCurrent) =>
-        AfterOwnIdentityCompanyQuantities(before,displayed,native,floor,page,[(command,receipt,verifiedReceipt)],session,currentRoot,termsCurrent);
+        AfterOwnIdentityCompanyQuantities(before,displayed,native,floor,page,[(command,receipt,verifiedReceipt)],session,ids=>ids.All(currentRoot),termsCurrent);
 
     internal static SqlFinancialGraphOriginal? AfterOwnIdentityCompanyQuantities(
         SqlEstimateIdentityOriginal before,SqlFinancialGraphOriginal displayed,SqlEstimateIdentityOriginal native,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)> writes,
-        Guid session,Func<long,bool> currentRoot,Func<bool> termsCurrent)
+        Guid session,Func<IReadOnlyList<long>,bool> currentRoots,Func<bool> termsCurrent)
     {
-        if(writes.Count is not (1 or 2) || displayed.Identity!=before.Owner || displayed.FixtureNonce!=before.Nonce ||
+        if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || displayed.Identity!=before.Owner || displayed.FixtureNonce!=before.Nonce ||
             !page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:writes.Count>1)) return null;
         var changes=new List<SqlWriteChange>(writes.Count);
         var rows=new List<(SqlWriteAppliedChange Value,SqlWriteValue NativeMap,SqlWriteValue? NativeSale)>(writes.Count);
@@ -256,7 +291,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(writes.Count>1 && command.ForwardQuantityInput is null ||
                 verified.Count!=receipt.Changes.Count || !receipt.Changes.All(c=>verified.TryGetValue(c.Target,out var value) && value.Equals(c.After)) ||
                 command.OwnLiteralCompanyQuantity(receipt,session,before) is not { } quantity ||
-                changes.Any(c=>c.Target==quantity.Target) || !SupportsDirectCompanyQuantity(displayed,quantity.Target.Id) ||
+                changes.Any(c=>c.Target==quantity.Target) ||
                 !native.Rows.TryGetValue(quantity.Target.Id,out var row) || !before.MatchesOwnCompanyQuantity(native.Nonce,native.Owner,row,quantity) ||
                 !displayed.Graph.Cells.TryGetValue(quantity.Target,out var preimage) || !preimage.Equals(quantity.Before) ||
                 !displayed.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,quantity.Target.Id,"formulas"),out var map) ||
@@ -264,8 +299,9 @@ internal sealed partial class SqlFinancialGraphCommand
             changes.Add(new(quantity.Target,quantity.Before,quantity.After));
             rows.Add((quantity,map,null));
         }
+        if(!SupportsDirectCompanyQuantities(displayed,changes.Select(c=>c.Target.Id))) return null;
         var terminal=SqlLinkedFinancialGraph.Project(displayed.Graph,changes,true,false,[]);
-        return ConfirmOwnCompanyScalarRows(displayed,native,floor,rows,terminal,currentRoot,termsCurrent);
+        return ConfirmOwnCompanyScalarRows(displayed,native,floor,rows,terminal,currentRoots,termsCurrent);
     }
 
     private static SqlFinancialGraphOriginal? ConfirmOwnCompanyScalarGraph(SqlFinancialGraphOriginal displayed,
@@ -273,20 +309,21 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlWriteAppliedChange value,SqlWriteValue nativeMap,SqlLinkedFinancialGraph.Snapshot terminal,
         Func<long,bool> currentRoot,Func<bool> termsCurrent,SqlWriteValue? nativeSale=null) =>
         page.ProvesCellWrites(floor,[receipt]) ?
-            ConfirmOwnCompanyScalarRows(displayed,native,floor,[(value,nativeMap,nativeSale)],terminal,currentRoot,termsCurrent) : null;
+            ConfirmOwnCompanyScalarRows(displayed,native,floor,[(value,nativeMap,nativeSale)],terminal,ids=>ids.All(currentRoot),termsCurrent) : null;
 
     private static SqlFinancialGraphOriginal? ConfirmOwnCompanyScalarRows(SqlFinancialGraphOriginal displayed,
         SqlEstimateIdentityOriginal native,SqlWriteFeedCursor floor,
         IReadOnlyList<(SqlWriteAppliedChange Value,SqlWriteValue NativeMap,SqlWriteValue? NativeSale)> rows,
-        SqlLinkedFinancialGraph.Snapshot terminal,Func<long,bool> currentRoot,Func<bool> termsCurrent)
+        SqlLinkedFinancialGraph.Snapshot terminal,Func<IReadOnlyList<long>,bool> currentRoots,Func<bool> termsCurrent)
     {
+        var ids=rows.Select(r=>r.Value.Target.Id).ToArray();
         if (!displayed.EstimateCells || displayed.SummaryLink is not null || !native.EstimateCells || native.Nonce!=displayed.FixtureNonce ||
-            native.Owner!=displayed.Identity || floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch) return null;
+            native.Owner!=displayed.Identity || floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
+            !SupportsDirectCompanyQuantities(displayed,ids)) return null;
         foreach(var (value,nativeMap,nativeSale) in rows)
         {
             var id=value.Target.Id;
-            if (!SupportsDirectCompanyQuantity(displayed,id) ||
-                !native.Rows.TryGetValue(id,out var row) || native.HasChildren(id) || row is not { Parent:null,StageSource:null,Outside:false } ||
+            if (!native.Rows.TryGetValue(id,out var row) || native.HasChildren(id) || row is not { Parent:null,StageSource:null,Outside:false } ||
                 (value.Target.Field=="price" ? nativeSale is null || !nativeSale.Equals(value.After) || !Matches("qty",row.Quantity) :
                     value.Target.Field!="qty" || !row.Quantity.Equals(value.After)) || !row.Formulas.Equals(nativeMap) ||
                 !terminal.Cells.TryGetValue(value.Target,out var post) || !post.Equals(value.After) ||
@@ -294,27 +331,34 @@ internal sealed partial class SqlFinancialGraphCommand
             bool Matches(string field,SqlWriteValue value) => terminal.Cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var cell) && cell.Equals(value);
         }
         if(!SqlLinkedFinancialGraph.OwnLeafTermsCurrent(displayed.Graph,displayed.Identity,termsCurrent) ||
-            !rows.All(r=>currentRoot(r.Value.Target.Id))) return null;
+            !currentRoots(ids)) return null;
         // Same immutable membership: only native quantities or one sale price
         // changed, not an owner, procurement, dependency, or area/formula witness.
         return displayed with { Graph=terminal };
     }
 
-    internal static bool SupportsDirectCompanyQuantity(SqlFinancialGraphOriginal o,long position)
+    internal static bool SupportsDirectCompanyQuantity(SqlFinancialGraphOriginal o,long position) =>
+        SupportsDirectCompanyQuantities(o,[position]);
+
+    internal static bool SupportsDirectCompanyQuantities(SqlFinancialGraphOriginal o,IEnumerable<long> positions)
     {
-        if(position<=0 || !IsIndependentCompanyQuantityOwner(o.Identity) || o.Graph.OwnerId!=o.Identity.ContractId ||
-            o.IndependentCompanyQuantities?.Contains(position)!=true) return false;
-        bool Is(string field,object? value)=>o.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,field),out var cell) &&
-            cell.MatchesNative(value);
-        return Is("parent_id",null) && Is("stage_src",null) && Is("out_of_kp",false) &&
-            o.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,"system_id"),out var system) &&
-            system.Value is long id && id>0 &&
-            o.Graph.Cells.TryGetValue(new(SqlWriteEntity.System,id,"contract_id"),out var owner) &&
-            owner.MatchesNative(o.Identity.ContractId) &&
-            !o.Graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is
+        var ids=positions.ToHashSet();
+        if(ids.Count==0 || !IsIndependentCompanyQuantityOwner(o.Identity) || o.Graph.OwnerId!=o.Identity.ContractId ||
+            o.IndependentCompanyQuantities is null || !ids.IsSubsetOf(o.IndependentCompanyQuantities)) return false;
+        foreach(long position in ids)
+        {
+            bool Is(string field,object? value)=>o.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,field),out var cell) &&
+                cell.MatchesNative(value);
+            if(position<=0 || !Is("parent_id",null) || !Is("stage_src",null) || !Is("out_of_kp",false) ||
+                !o.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,"system_id"),out var system) ||
+                system.Value is not long id || id<=0 ||
+                !o.Graph.Cells.TryGetValue(new(SqlWriteEntity.System,id,"contract_id"),out var owner) ||
+                !owner.MatchesNative(o.Identity.ContractId)) return false;
+        }
+        return !o.Graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is
                 (SqlWriteEntity.Contract,"stage_of") && p.Value.MatchesNative(o.Identity.ContractId) ||
                 ((p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"parent_id" or "stage_src") or
-                    (SqlWriteEntity.ActLine,"position_id")) && p.Value.MatchesNative(position));
+                    (SqlWriteEntity.ActLine,"position_id")) && p.Value.Value is long id && ids.Contains(id));
     }
 
     internal static SqlFinancialGraphCommand CreateDirectCompanyQuantity(SqlFinancialGraphOriginal o,long position,

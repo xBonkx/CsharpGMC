@@ -79,7 +79,16 @@ public sealed class SqlExcelKeptFamilyTests
     public void ACountAloneCannotAdmitMissingSubstitutedNestedOrChangedMembers()
     {
         var b=Parse(more:true);
-        Assert.Null(Select(b,Root,Member).Selection);
+        // Both existing physical members are exact; the genuinely new child
+        // and the new section must now enter the SAME packet, not be dropped.
+        var exact=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(b,Root,Member).Selection);
+        Assert.Equal(new[]{14L,0L},exact.ExistingSections);
+        Assert.Equal(new[]{Root.Id,Member.Id},exact.Kept.Select(row=>row.Existing.Id));
+        Assert.Equal((Root.Id,14L,1),(Assert.Single(exact.ParentTargets).Id,exact.ParentTargets[0].Span!.SectionId,exact.ParentTargets[0].Span!.Count));
+        Assert.Equal(new[]{"Регулятор","Шкаф"},exact.Appended!.Select(row=>row.Name));
+        var replaced=Parse(more:true);
+        replaced.Sections[0].Positions[0].Children.RemoveAt(0);
+        Assert.Null(Select(replaced,Root,Member).Selection); // same child count, but an existing member was substituted
         Assert.Null(Select(Parse(),Root,Member,Second).Selection);
         var absent=Second with {Id=200,Name="Не указанная в файле деталь",SourceRow=17,
             ExtraJson=ExcelSourceIdentity.Initial("{}","Не указанная в файле деталь",3)};
@@ -315,8 +324,66 @@ public sealed class SqlExcelKeptFamilyTests
         // New roots still cannot share an external-family rank domain in this packet.
         external.Positions.Add(new(){Name="Новая строка",Number="5",Unit="шт",Quantity=1,SourceRow=10});
         block.LastRow=10;Assert.Null(Select());external.Positions.RemoveAt(1);
-        var unsupported=new ExcelImportSection{Name="П3"};unsupported.Positions.Add(new(){Name="Новая строка",Unit="шт",Quantity=1,SourceRow=10});
-        block.Sections.Add(unsupported);Assert.Null(Select()); // new physical sections not silently dropped
+        // Whole newly unmatched sections can now enter the SAME packet. A full
+        // family before the existing child span and a second new section after
+        // it force the inverse to rebase source ordinals, not native parent IDs.
+        var created=new ExcelImportSection{Name="П3"};
+        var family=new ExcelImportPosition {Name="Новый узел",Number="1",Unit="шт",Quantity=1,SourceRow=1};
+        family.Children.Add(new(){Name="Крепёж",Unit="шт",Quantity=2,SourceRow=2});created.Positions.Add(family);
+        block.FirstRow=1;block.Sections.Insert(0,created);
+        var another=new ExcelImportSection{Name="П4"};another.Positions.Add(new(){Name="Новая строка",Unit="шт",Quantity=1,SourceRow=10});
+        block.Sections.Add(another);
+        var whole=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select());
+        Assert.Equal(new[]{0L,15L,14L,0L},whole.ExistingSections);
+        Assert.Equal((root.Id,14L,2),(Assert.Single(whole.ParentTargets).Id,whole.ParentTargets[0].Span!.SectionId,whole.ParentTargets[0].Span!.Count));
+        Assert.Equal(new[]{standalone.Id,root.Id,member.Id},whole.Kept.Select(x=>x.Existing.Id));
+        var wholeLayout=SqlExcelAppendCommand.DescribeFamilies(whole.Added);
+        Assert.Equal(new[]{2,2,2,1},wholeLayout.RowsPerSection);
+        Assert.Equal(new[]{0,1,0,3,0,0,0},wholeLayout.ParentOrdinals);
+        SqlKpCopyUndoSql.RootAppendTarget[] allTargets=[new(0,10),new(15,8),new(14,rank.Order),new(0,11)];
+        SqlServerExcelPositionBatch.ExternalParent[] allSpans=[new(14,root.Id,4,2,rank.Order)];
+        // System identity may numerically equal a retained POSITION identity.
+        var allIds=new[]{root.Id,15L,14L,72L,801L,802L,501L,502L,601L,602L,901L};
+        var proof=new SqlExcelAppendCommand.SectionProof(allIds,10,23,new string('A',64),new string('B',64));
+        var partition=SqlExcelAppendCommand.DescribeMixed(allTargets,proof,wholeLayout.RowsPerSection,wholeLayout.ParentOrdinals,allSpans);
+        Assert.Equal(new[]{root.Id,72L,801L,802L,901L},partition.NewIds);
+        Assert.Equal(new[]{2,1},partition.NewCounts);Assert.Equal(new[]{0,1,0},partition.NewParents);
+        Assert.Equal(new[]{501L,502L,601L,602L},partition.ExistingRows);
+        Assert.Equal(new[]{2,2},partition.ExistingCounts);Assert.Equal(new[]{0,1,0,0},partition.ExistingParents);
+        Assert.Equal(new[]{spans[0]},partition.ExistingExternalParents); // global idx=4 becomes existing-only idx=2
+        var ownExisting=SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(partition.ExistingTargets,partition.ExistingRows,
+            partition.ExistingCounts,partition.ExistingParents,partition.ExistingExternalParents!);
+        Assert.Equal(shape,ownExisting);
+        var ownNew=SqlKpCopyUndoSql.AppendedShape(partition.NewIds,partition.NewOrder,partition.NewCounts,partition.NewParents);
+        Assert.Equal(new[]{(801L,root.Id,(long?)null),(802L,root.Id,(long?)801),(901L,72L,(long?)null)},
+            ownNew.Rows.Select(p=>(p.Id,p.SystemId,p.ParentId)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.DescribeMixed(allTargets,proof,wholeLayout.RowsPerSection,wholeLayout.ParentOrdinals,[allSpans[0] with {FirstIndex=2}]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.DescribeMixed(allTargets,proof,wholeLayout.RowsPerSection,wholeLayout.ParentOrdinals,[allSpans[0] with {ParentId=802}]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.DescribeMixed(allTargets,proof,wholeLayout.RowsPerSection,wholeLayout.ParentOrdinals,[allSpans[0] with {Count=1}]));
+        var wrongParents=wholeLayout.ParentOrdinals!.ToArray();wrongParents[5]=5;
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.DescribeMixed(allTargets,proof,wholeLayout.RowsPerSection,wrongParents,allSpans));
+        var op=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");var epoch=Guid.NewGuid();
+        var marker=new SqlWriteChange(new(SqlWriteEntity.Contract,42,"excel_append_operation"),SqlWriteValue.From(null),SqlWriteValue.From(op.ToString("N")));
+        var changes=new[]{marker}.Concat(rank.Shifts.Select(shift=>new SqlWriteChange(new(SqlWriteEntity.Position,shift.Id,"order"),
+            SqlWriteValue.From(shift.Before),SqlWriteValue.From(shift.After))));
+        SqlWriteIntent Intent(SqlServerExcelPositionBatch.ExternalParent[] map)=>new(op,session,SqlExcelAppendCommand.FixtureKind,changes,
+            [new(new(SqlWriteEntity.Contract,42,"excel_spec_history"),SqlWriteValue.From(SqlActSignatureCommand.Digest(new{allTargets,map})))],protocolEpoch:epoch);
+        var intent=Intent(allSpans);var packet=SqlExcelAppendCommand.PackSection(intent,nonce,proof,wholeLayout.RowsPerSection,wholeLayout.ParentOrdinals,independentOrders:true);
+        Assert.Equal(allIds,SqlExcelAppendCommand.UnpackSection(packet,new(intent),nonce,allIds.Length,wholeLayout.RowsPerSection,wholeLayout.ParentOrdinals,independentOrders:true).Ids);
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,new(Intent([allSpans[0] with {FirstIndex=2}])),
+            nonce,allIds.Length,wholeLayout.RowsPerSection,wholeLayout.ParentOrdinals,independentOrders:true));
+        // Ordinary portion may contain ONLY newly allocated sections; the
+        // existing inverse is then exclusively the external child span.
+        ordinary.Positions.Remove(newRoot);
+        var allNewRest=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select());
+        Assert.Equal(new[]{0L,14L,0L},allNewRest.ExistingSections);
+        var restLayout=SqlExcelAppendCommand.DescribeFamilies(allNewRest.Added);
+        var restIds=new[]{root.Id,14L,72L,801L,802L,601L,602L,901L};
+        var rest=SqlExcelAppendCommand.DescribeMixed([new(0,10),new(14,rank.Order),new(0,11)],
+            proof with {Ids=restIds},restLayout.RowsPerSection,restLayout.ParentOrdinals,[allSpans[0] with {FirstIndex=2}]);
+        Assert.Equal(new[]{601L,602L},rest.ExistingRows);
+        Assert.Equal(new[]{allSpans[0] with {FirstIndex=0}},rest.ExistingExternalParents);
+        Assert.Null(rest.ExistingParents);
     }
 
     [Fact]

@@ -232,7 +232,7 @@ public partial class EstimateView
                         metadata.KindTitle==mixedParent.KindTitle && metadata.KpPhase==mixedParent.KpPhase)
                     {
                         document=mixedParent; sparseCells=verifiedCells; mixedFinancial=mixedRead with { Parent=mixedParent };
-                        var articleLabel=articleProofs.Length==2 ? "two_articles" : articleProofs[0].Kind switch
+                        var articleLabel=articleProofs.Length==3 ? "three_articles" : articleProofs.Length==2 ? "two_articles" : articleProofs[0].Kind switch
                         {SqlTotalsArticle.PnrAmount=>"pnr",SqlTotalsArticle.TransportAmount=>"transport",_=>SqlTotalsArticlePolicy.Column(articleProofs[0].Kind)};
                         StartupTrace.Mark($"estimate_scoped_{articleLabel}_{SqlPositionNumericPolicy.Column(rootProofs[0].Field)}_sparse");
                     }
@@ -289,7 +289,7 @@ public partial class EstimateView
                         identityCompany.OwnLiteralCompanyQuantity(companyReceipt,literalSession,displayedIdentity) is not null,
                     _=>false
                 });
-            if (document is null && checkCells && (companySingle || pending is null && (companyGraphs.Length is 1 or 2 || identityReceipts.Length is 1 or 2)) && displayedIdentity is not null &&
+            if (document is null && checkCells && (companySingle || pending is null && (companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands || identityReceipts.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands)) && displayedIdentity is not null &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is { } companyPage)
             {

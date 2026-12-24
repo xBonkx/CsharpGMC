@@ -93,13 +93,15 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     }
 
     internal static Native ReadNative(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        CancellationToken token=default,SqlServerActs.ActInfo? displayedAct=null,string displayedForm="")
+        CancellationToken token=default,SqlServerActs.ActInfo? displayedAct=null,string displayedForm="",
+        SqlActSignatureCommand.Original? freshLines=null)
     {
         if(displayedAct is not null && (displayedAct.Id!=act || displayedAct.ContractId!=contract || displayedAct.Signed))
             throw new SqlWriteDependencyException("Изменился исходный акт для реквизитов.");
         var adjusted=displayedAct is not null && (displayedAct.ManualTotalCents>=0 || displayedAct.GrossAdjustmentCents!=0);
         var tagged=!adjusted && displayedAct is not null && displayedForm.Length!=0;
-        var result=ReadNativeCore(conn,tx,contract,act,token,false,out _,adjusted || tagged,displayedAct?.GrossAdjustmentCents??0);
+        if(freshLines is not null) SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        var result=ReadNativeCore(conn,tx,contract,act,token,false,out _,adjusted || tagged,displayedAct?.GrossAdjustmentCents??0,freshLines);
         if(tagged && result.Identity.Form!=displayedForm)
             throw new SqlWriteDependencyException("Изменилась форма отображённого КС-2.");
         if((adjusted || tagged) && displayedAct is not null && (result.Adjusted!.LineCount!=displayedAct.Lines ||
@@ -109,7 +111,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     }
 
     private static Native ReadNativeCore(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        CancellationToken token,bool captureAmounts,out SqlActChargeOriginal header,bool protectOriginal=false,long gross=0)
+        CancellationToken token,bool captureAmounts,out SqlActChargeOriginal header,bool protectOriginal=false,long gross=0,
+        SqlActSignatureCommand.Original? freshLines=null)
     {
         header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
             requireUnstaged:false,captureUnselected:true,allowSpecialForms:true,allowExtras:true,
@@ -126,8 +129,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             var fields=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
             var protectedHeader=SqlActAdjustmentCommand.ReadProtectedHeader(conn,tx,header.Identity,act,
                 out var tag,out var budget,token,propertiesEdit:true);
-            evidence=new(count,SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,count,token),
-                protectedHeader,tag,budget,Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Smr)]),
+            evidence=new(count,SqlActLifecycleCommand.PublishedNativeLines(header.Identity,act,count,freshLines) ??
+                SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,count,token),protectedHeader,tag,budget,Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Smr)]),
                 Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Transport)]),Bits(header.Value));
         }
         using var cmd=new SqlCommand("SELECT ds_no,ds_date,ds_extra FROM dbo.acts WHERE id=@act AND contract_id=@cid AND signed=0",conn,tx);

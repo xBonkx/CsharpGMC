@@ -440,10 +440,6 @@ public partial class RateTransferDialog : Window
     private bool OwnedRowReady(TransferRow row) =>
         !_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row) && row.Changes.Length > 0;
 
-    private bool OwnedBatchRowReady(TransferRow row) => OwnedRowReady(row) &&
-        (row.SupplierChange is null || OwnedPurchaseMode && row.Target is { } target &&
-            _ownedOriginal is { } original && original.Rows.TryGetValue(target.Id,out var native) && native.ProcurementId is >0);
-
     private bool _restoringRateSelection;
     private void PreviewSelection_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -467,8 +463,7 @@ public partial class RateTransferDialog : Window
             ? "Заполнить выбранные нулевые цены" : "Заполнить нулевую цену";
         if (_owned is not null && _data is not null)
             ApplyButton.IsEnabled = PreviewGrid.SelectedItems.Count > 0 &&
-                PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => PreviewGrid.SelectedItems.Count==1
-                    ? OwnedRowReady(item.Row) : OwnedBatchRowReady(item.Row));
+                PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => OwnedRowReady(item.Row));
         else if (_owned is not null)
             ApplyButton.IsEnabled = false;
     }
@@ -689,7 +684,7 @@ public partial class RateTransferDialog : Window
         var manual = new Dictionary<int, int>(_manual);
         if (selection.Length < 2 || selection.Length != PreviewGrid.SelectedItems.Count ||
             !owned.Ready() || !owned.SourceCurrent(sourceId) ||
-            selection.Any(row => !OwnedBatchRowReady(row))) return;
+            selection.Any(row => !OwnedRowReady(row))) return;
         bool SelectionCurrent() => OwnedSelection().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
         var zero = new HashSet<int>();
         var replaced = 0;
@@ -726,7 +721,7 @@ public partial class RateTransferDialog : Window
                     $"Из: {reviewed.Data.Source.Title}\nВ: {reviewed.Data.Target.Title}\n") +
                 $"Выделено строк: {chosen.Count}. Цен: {values}, из них замен: {replaced}.\n" +
                 (formulas==0 ? "" : $"Формул получателя, заменяемых числом: {formulas}.\n") +
-                (supplierChanges==0 ? "" : $"Поставщики в {supplierChanges} закупках будут заменены на указанных в источнике (см. предпросмотр).\n") +
+                (supplierChanges==0 ? "" : $"Поставщики в {supplierChanges} закупках будут назначены или заменены на указанных в источнике (см. предпросмотр).\n") +
                 "Перенести весь выделенный набор одной операцией?",
                 "Подтвердить перенос расценок", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;

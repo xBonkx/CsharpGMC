@@ -69,10 +69,10 @@ public static partial class EstimateReader
         if (ids is null) return null;
         if (identityReady is not null)
         {
-            if (ids.Count is not (1 or 2) || schema32Snapshot is null || current.NativePositionOrders?.Count!=current.Positions) return null;
+            if (ids.Count>SqlWriteQueueMode.MaxPendingCommands || schema32Snapshot is null || current.NativePositionOrders?.Count!=current.Positions) return null;
             SqlFeedSnapshot.RequireSnapshot(conn,schema32Snapshot);
         }
-        var nativeRows=identityReady is null ? null : new Dictionary<long,(SqlEstimateIdentityOriginal.Row Identity,SqlWriteValue Sale)>(2);
+        var nativeRows=identityReady is null ? null : new Dictionary<long,(SqlEstimateIdentityOriginal.Row Identity,SqlWriteValue Sale)>(ids.Count);
         var identityBudget=identityReady is null ? null : new SqlFeedProjectionBudget();
         var fresh = new Dictionary<int, PositionRow>(ids.Count);
         // Same bounded SQL batch size as the stage/financial row readers.

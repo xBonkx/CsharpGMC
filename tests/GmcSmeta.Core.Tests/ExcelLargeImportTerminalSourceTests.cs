@@ -197,6 +197,9 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.Contains("ChildTargetsWithSpans.GroupBy(child=>child.Span!.SectionId)",spec);
         Assert.Contains("SqlScopedOrderWrite.Apply(conn,tx,orderIntent,SqlWriteEntity.Position,domain.Key",spec);
         Assert.Contains("targets,p.Ids[sectionCount..],RowCounts,Layout.ParentOrdinals,ExternalParents!,absent,remove,ct",spec);
+        Assert.Contains("projected!.Add(span with {FirstIndex=existingRows.Count+offset})",spec);
+        Assert.Contains("shape.ExistingParents,spans,absent,remove,ct",spec);
+        Assert.Contains("shape.NewIds,shape.NewOrder,shape.NewCounts,absent,remove,ct,shape.NewParents",spec);
         var writer=spec[spec.IndexOf("private SqlWriteReceipt ApplySpecification",StringComparison.Ordinal)..];
         Assert.Single(writer.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Skip(1));
         Assert.Equal(2,writer.Split("externalParents:ExternalParents",StringSplitOptions.None).Length-1);

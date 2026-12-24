@@ -187,13 +187,15 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("if (companySparse is null && checkCells",parent);
         Assert.Contains("SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity",parent);
         Assert.Contains("var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication",parent);
-        Assert.Contains("companyGraphs.Length is 1 or 2",parent);
+        Assert.Contains("companyGraphs.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands",parent);
         Assert.Contains("companySparse?.IdentityReceipts is null && companyGraphs.Length > 0",parent);
-        Assert.Contains("SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(prior.Original,advanced,floor,page,writes,session,RootCurrent,TermsCurrent)",sparse);
+        Assert.Contains("SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(prior.Original,advanced,floor,page,writes,session,RootsCurrent,TermsCurrent)",sparse);
         Assert.Contains("writes.Select(w=>w.Receipt.OperationId).ToHashSet()",sparse);
+        Assert.Contains("IndependentCompanyRowsCurrent(conn,tx,advanced.Owner,ids,token)",sparse);
+        Assert.Contains("SupportsDirectCompanyQuantities(prior.Original,values.Select(v=>v.Target.Id))",sparse);
         var reader=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Domain","EstimateReader.Sparse.cs"));
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn,schema32Snapshot)",reader);
-        Assert.Contains("ids.Count is not (1 or 2)",reader);
+        Assert.Contains("ids.Count>SqlWriteQueueMode.MaxPendingCommands",reader);
         Assert.Contains("current.NativePositionOrders!.TryGetValue(p.Id,out var old)",reader);
         Assert.Contains("SqlEstimateIdentityOriginal.ReadDisplayRow(r,identityBudget!)",reader);
         Assert.Contains("WithSparseSqlTotals(conn,contractId,token,schema32Snapshot",reader);
@@ -207,7 +209,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.NotNull(root);
         string App(string file)=>File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App",file));
         var collector=App("EstimateView.ScopedCells.cs").Split("private CellReadback? CollectCellReadback()")[1].Split("private ScopedCells? ReadCellOriginals(")[0];
-        Assert.Contains("burst.CompanyRows is { Count:1 or 2 }",collector);
+        Assert.Contains("burst.CompanyRows is { Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands }",collector);
         Assert.Contains("burst.CostTabOwner is null && companyInput.Command.Adapter is SqlEstimateIdentityCommand",collector);
         Assert.Contains("burst.CostTabOwner is not null && companyInput.Command.Adapter is SqlFinancialGraphCommand",collector);
         Assert.Contains("companyGraph.OwnLiteralCompanyQuantity(companyReceipt,_scopedSession)",collector);

@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerTrash
 {
-    /// <summary>Restores only a verified first empty DS to its exact, still-active MAIN and legal card.
+    /// <summary>Restores only a verified empty DS to its exact, still-active MAIN and legal card.
     /// There is no standalone/replacement object path. Register only with its paired trash adapter.</summary>
     internal sealed class SqlEmptyDopTrashRestoreCommand : ISqlWriteAdapter
     {

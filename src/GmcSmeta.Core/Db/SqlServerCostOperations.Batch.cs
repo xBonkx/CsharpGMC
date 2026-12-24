@@ -111,10 +111,10 @@ public static partial class SqlServerCostOperations
 
     // Both protocols insert the same legacy defaults. The owned caller
     // supplies only a fixed parameter name and its exact OUTPUT INTO clause.
-    internal static string MaterialSupplierInsertSql(string positions, string output) =>
+    internal static string MaterialSupplierInsertSql(string positions, string output,string supplier="@supplier") =>
         "INSERT dbo.procurement (position_id,supplier_id,source,stage,order_ref,invoice_ref," +
         "responsible,replacement,direct_to_site,note,buy_name,updated_at,updated_by) " + output +
-        "SELECT p.id,@supplier,N'buy',N'plan',N'',N'',N'',N'',0,N'',p.name,SYSDATETIME(),@user " +
+        "SELECT p.id,"+supplier+",N'buy',N'plan',N'',N'',N'',N'',0,N'',p.name,SYSDATETIME(),@user " +
         "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
         "WHERE sy.contract_id=@cid AND p.id IN (" + positions + ") " +
         "AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WITH(UPDLOCK,HOLDLOCK) " +

@@ -701,7 +701,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private static SqlServerSuppliers.Identity? OldSupplier(SqlProcurementFieldOriginal row) =>
         row.Value.Value is long id ? new(id, row.SupplierName!) : null;
 
-    private static string ExactPairs(int count) => string.Join(" OR ", Enumerable.Range(0, count)
+    internal static string ExactPairs(int count) => string.Join(" OR ", Enumerable.Range(0, count)
         .Select(i => $"(pr.id=@procurement{i} AND pr.position_id=@position{i})"));
 
     internal static string ReassignmentSql(int count)

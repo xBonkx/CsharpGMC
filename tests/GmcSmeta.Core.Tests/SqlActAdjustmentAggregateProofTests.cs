@@ -23,6 +23,48 @@ public sealed class SqlActAdjustmentAggregateProofTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PublicationReusesWholeNativeActLinesAcrossLifecyclePropertiesAndAdjustment(bool taggedLinked)
+    {
+        var owner=PlainScope("sum");
+        if(taggedLinked) owner=owner with {DocumentKind="dop",BaseContractId=40,BaseNumber="BASE",DocumentNumber="DS-1",
+            AnnexNumber="1",Form="custom",SpecialForm=SqlActChargeOriginal.RequireSpecialForm("custom",5,"custom","{}",20d,true),
+            GrossAdjustmentCents=137};
+        var signature=new SqlActSignatureCommand.Original(Charges(owner)[0],"report","audit",3,
+            NativeLinesDigest:"native-lines",GrossAdjustmentCents:owner.GrossAdjustmentCents);
+        var deletion=signature with {NativeLinesDigest=null,DeletionLinesDigest="native-lines"};
+        var properties=new SqlActPropertiesCommand.Native(owner,51,"","","",
+            new(3,"native-lines","protected",owner.SpecialForm?.Id,new(null,null,null),0,0,0));
+        string? Read(SqlActSignatureCommand.Original? lifecycle,SqlActPropertiesCommand.Native? props=null)=>
+            SqlActLifecycleCommand.PublishedNativeLines(owner,51,3,lifecycle,props);
+        Assert.Equal("native-lines",Read(signature));
+        Assert.Equal("native-lines",Read(deletion));
+        Assert.Equal("native-lines",Read(null,properties));
+        Assert.Equal("native-lines",Read(signature,properties));
+        Assert.Null(Read(null));
+        Assert.Null(Read(signature with {NativeLinesDigest=null}));
+        Assert.Null(Read(signature with {DeletionLinesDigest="other"},properties));
+        Assert.Null(Read(signature,properties with {Adjusted=properties.Adjusted! with {Lines="different"}}));
+        Assert.Null(Read(signature with {LineCount=2}));
+        Assert.Null(Read(signature with {GrossAdjustmentCents=owner.GrossAdjustmentCents+1}));
+        Assert.Null(Read(signature with {Header=Charges(owner,act:52)[0]}));
+        Assert.Null(Read(null,properties with {ActId=52}));
+        Assert.Null(Read(null,properties with {Adjusted=properties.Adjusted! with {LineCount=4}}));
+        Assert.Null(Read(null,properties with {Adjusted=null}));
+        foreach(var changed in new[]{owner with {Epoch=Guid.NewGuid()},owner with {ObjectId=9},owner with {AgreementId=9},
+            owner with {ContractId=9},owner with {BaseContractId=99},owner with {Signed=true},owner with {GroupFingerprint="other"},
+            owner with {Discount=Math.BitIncrement(owner.Discount)},owner with {SectionJson="{}"}})
+        {
+            Assert.Null(Read(signature with {Header=Charges(changed)[0]}));
+            Assert.Null(Read(null,properties with {Identity=changed}));
+        }
+        // If a lifecycle original is ineligible, the exact independently
+        // loaded adjusted properties can still supply the native line witness.
+        Assert.Equal("native-lines",Read(signature with {LineCount=2},properties));
+    }
+
+    [Theory]
     [InlineData("sum")]
     [InlineData("percent")]
     [InlineData("systems")]

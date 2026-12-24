@@ -274,16 +274,81 @@ public sealed class SqlLinkedFinancialGraphTests
         var notices=new[]{Notice(a,11),Notice(b,12,mode=="foreign")};
         if(mode=="order") Array.Reverse(notices);
         var page=new SqlWriteFeedPage(new(epoch,12,1,7),notices,silentJournalEntries:mode=="silent");
-        int terms=0,roots=0;
+        int terms=0,roots=0,batches=0;
         var read=SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(parent,native,floor,page,[(first,a),(second,b)],session,
-            id=>{roots++;return mode!="range" || id!=4;},()=>{terms++;return mode!="terms";});
-        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);
+            ids=>{batches++;roots+=ids.Count;return mode!="range" || !ids.Contains(4);},()=>{terms++;return mode!="terms";});
+        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);Assert.Equal(rootReads==0?0:1,batches);
         if(mode!="ok"){Assert.Null(read);return;}
         Assert.NotNull(read);Assert.Same(second.ExpectedGraph,read.Graph);
         Assert.Same(parent.IndependentCompanyQuantities,read.IndependentCompanyQuantities);
         Assert.True(read.EstimateCells);Assert.True(SqlFinancialGraphCommand.MatchesCompanyQuantities([(first,a),(second,b)],read));
         Assert.Equal(V(12d),read.Graph.Cells[P("qty")]);Assert.Equal(V(19d),read.Graph.Cells[q4]);
         Assert.Equal(V(6d),parent.Graph.Cells[P("qty")]);Assert.Equal(V(7d),parent.Graph.Cells[q4]);
+    }
+
+    [Theory]
+    [InlineData(3,false)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands,false)]
+    [InlineData(3,true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands,true)]
+    public void CompanyQuantityFifoUsesOneNativeRangeAndOneTermsFenceForTheWholeAdmittedQueue(int count,bool estimate)
+    {
+        var source=CompanyRootQuantity();var cells=source.Graph.Cells.ToDictionary();
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        cells[P("formulas")]=V("{}");cells[P("name")]=V("Кран");cells[P("unit")]=V("шт");
+        cells[new(SqlWriteEntity.Object,source.Identity.ObjectId,"archived")]=V(false);
+        var ids=Enumerable.Range(3,count).Select(i=>(long)i).ToArray();
+        var template=cells.Where(p=>p.Key.Entity==SqlWriteEntity.Position && p.Key.Id==3).ToArray();
+        foreach(var id in ids.Skip(1))
+            foreach(var entry in template) cells[new(SqlWriteEntity.Position,id,entry.Key.Field)]=entry.Value;
+        source=source with {Graph=new(1,cells),IndependentCompanyQuantities=ids.ToHashSet()};
+        var parent=source with {EstimateCells=true};
+        Assert.True(SqlFinancialGraphCommand.SupportsDirectCompanyQuantities(parent,ids));
+        Assert.False(SqlFinancialGraphCommand.SupportsDirectCompanyQuantities(parent,ids.Append(10000L)));
+        var rows=ids.Select(id=>new SqlEstimateIdentityOriginal.Row(id,2,null,null,false,V("Кран"),V("шт"),V(1000L+id),
+            V(6d),V(null),V("{}"),V("{}"))).ToArray();
+        var before=new SqlEstimateIdentityOriginal(source.FixtureNonce,source.Identity,rows){EstimateCells=true};
+        var session=Guid.NewGuid();var epoch=source.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var graphWrites=new List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>();
+        var identityWrites=new List<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)>();
+        var changed=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange Quantity)>();
+        var notifications=new List<SqlWriteNotification>();
+        var next=source;
+        foreach(var row in rows)
+        {
+            SqlWriteReceipt receipt;
+            if(estimate)
+            {
+                var command=SqlEstimateIdentityCommand.Create(before,"qty",[row.Id],"12",Guid.NewGuid(),session);
+                receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)))
+                    {GeneratedIdentity=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[row.Id]=new(1000+row.Id,1000+row.Id)})};
+                identityWrites.Add((command,receipt,receipt.Changes.ToDictionary(d=>d.Target,d=>d.After)));
+            }
+            else
+            {
+                var command=SqlFinancialGraphCommand.CreateDirectCompanyQuantity(next,row.Id,"12",Guid.NewGuid(),session);
+                receipt=new(command.Intent,command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+                graphWrites.Add((command,receipt));
+                next=command.Advance(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+            }
+            var qty=receipt.Changes.Single(d=>d.Target.Field=="qty");
+            changed.Add((row with {Quantity=qty.After},qty));
+            notifications.Add(new(receipt.OperationId,session,epoch,receipt.RequestFingerprint,10+notifications.Count+1,[qty.Target]));
+        }
+        var native=before.AfterOwnCompanyQuantities(before.Nonce,before.Owner,changed);
+        Assert.NotNull(native);
+        var page=new SqlWriteFeedPage(new(epoch,10+count,1,7),notifications);
+        int ranges=0,terms=0;
+        bool Roots(IReadOnlyList<long> actual){ranges++;Assert.Equal(ids,actual);return true;}
+        bool Terms(){terms++;return true;}
+        var projected=estimate
+            ? SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantities(before,parent,native,floor,page,identityWrites,session,Roots,Terms)
+            : SqlFinancialGraphCommand.AfterOwnCompanyGraphQuantities(parent,native,floor,page,graphWrites.ToArray(),session,Roots,Terms);
+        Assert.NotNull(projected);Assert.Equal(1,ranges);Assert.Equal(1,terms);
+        if(!estimate) Assert.Same(next.Graph,projected.Graph);
+        Assert.All(ids,id=>Assert.Equal(V(12d),projected.Graph.Cells[new(SqlWriteEntity.Position,id,"qty")]));
+        Assert.All(before.Rows.Values,row=>Assert.Equal(V(6d),row.Quantity));
+        Assert.Same(parent.IndependentCompanyQuantities,projected.IndependentCompanyQuantities);
     }
 
     [Theory]
@@ -530,10 +595,10 @@ public sealed class SqlLinkedFinancialGraphTests
         var writes=new (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)[] {
             (first,receipt1,receipt1.Changes.ToDictionary(d=>d.Target,d=>d.After)),
             (second,receipt2,receipt2.Changes.ToDictionary(d=>d.Target,d=>d.After)) };
-        int roots=0,terms=0;
+        int roots=0,terms=0,batches=0;
         var read=SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantities(before,graph,advanced??detached,floor,page,writes,session,
-            id=>{roots++;return mode!="range" || id!=4;},()=>{terms++;return mode!="terms";});
-        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);
+            ids=>{batches++;roots+=ids.Count;return mode!="range" || !ids.Contains(4);},()=>{terms++;return mode!="terms";});
+        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);Assert.Equal(rootReads==0?0:1,batches);
         if(mode!="ok"){Assert.Null(read);return;}
         Assert.NotNull(read);Assert.NotNull(advanced);
         Assert.Equal(V(12d),read.Graph.Cells[P("qty")]);Assert.Equal(V(19d),read.Graph.Cells[q4]);
@@ -637,6 +702,21 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Contains("p.id=@position",writer);
         Assert.Contains("DATALENGTH(c.annex_number)=0",writer);
         Assert.DoesNotContain("N'rev'",writer);
+    }
+
+    [Fact]
+    public void CompanySeriesRangeBindsOnlyRequestedNativeRowsWithoutChangingPointOrWriterPredicates()
+    {
+        var point=SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,exactPosition:true);
+        var batch=SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:3);
+        Assert.Equal(point.Replace("AND p.id=@position","AND p.id IN (@root0,@root1,@root2)",StringComparison.Ordinal),batch);
+        var maximum=SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:SqlWriteQueueMode.MaxPendingCommands);
+        Assert.Contains("@root"+(SqlWriteQueueMode.MaxPendingCommands-1)+")",maximum);
+        Assert.DoesNotContain("HOLDLOCK",maximum);
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,snapshotPositionsCount:2));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,exactPosition:true,snapshotPositionsCount:2));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,summaryOperands:true,snapshotPositionsCount:2));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,snapshotPositionsCount:SqlWriteQueueMode.MaxPendingCommands+1));
     }
 
     [Theory]

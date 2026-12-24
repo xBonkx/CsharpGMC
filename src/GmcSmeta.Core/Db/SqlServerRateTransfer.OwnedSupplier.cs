@@ -19,10 +19,8 @@ public static partial class SqlServerRateTransfer
         private readonly IReadOnlyDictionary<long,SqlWriteChange> supplierChanges;
         private readonly IReadOnlyDictionary<SqlWriteTarget,long> supplierPositions;
         private readonly SqlWriteGeneratedIds.RequestIdentity? priorSupplierTouch;
-        private bool CreatesSupplierPlan=>supplierSwitches.Length==1 && original.Rows[supplierSwitches[0].Position].ProcurementId is null;
-        private SupplierSwitch CreatedSwitch=>supplierSwitches.Single();
-        private long? CreatedPlanResultId(IReadOnlyDictionary<long,ProcurementTouch>? touches)=>
-            CreatesSupplierPlan && !(history&&!redo)?touches?.GetValueOrDefault(CreatedSwitch.Position)?.Id:null;
+        private bool CreatesSupplierPlan(long position)=>original.Rows[position].ProcurementId is null;
+        private IEnumerable<SupplierSwitch> CreatedSwitches=>supplierSwitches.Where(pair=>CreatesSupplierPlan(pair.Position));
         private int TouchHeaderBytes=>SqlWriteGeneratedIds.PayloadBytes(supplierSwitches.Length);
         private int TouchProofBytes=>TouchHeaderBytes+supplierSwitches.Length*SqlMaterialSupplierCreateCommand.NativeTouchBytes;
 
@@ -39,7 +37,7 @@ public static partial class SqlServerRateTransfer
                 if(!original.Rows.TryGetValue(pair.Position,out var recipient) || !original.Rows.TryGetValue(pair.Donor,out var donor) ||
                     !original.HasOwnedPurchaseRatePair(checked((int)pair.Donor),checked((int)pair.Position)) ||
                     !original.NeedsSupplierSwitch(checked((int)pair.Donor),checked((int)pair.Position)) ||
-                    (recipient.ProcurementId is not >0 && (!recipient.CanCreatePurchase || selected.Length!=1 || rates.Any(c=>c.Target.Id!=pair.Position))) ||
+                    (recipient.ProcurementId is not >0 && !recipient.CanCreatePurchase) ||
                     !changes.TryGetValue(SupplierTarget(recipient),out var change) ||
                     !change.Expected.MatchesNative(history&&!redo?donor.Supplier:recipient.Supplier) ||
                     !change.Desired.MatchesNative(history&&!redo?recipient.Supplier:donor.Supplier) ||
@@ -73,7 +71,7 @@ public static partial class SqlServerRateTransfer
             var source=original.Rows[supplierSwitches.Single(s=>s.Position==row.Id).Donor];
             var previous=original.Rows[row.Id];
             var name=id==source.Supplier?source.RetainedPlan!.SupplierName:previous.RetainedPlan?.SupplierName;
-            if(CreatesSupplierPlan)
+            if(CreatesSupplierPlan(row.Id))
             {
                 if(touch.Id is not >0) throw new SqlWriteDependencyException("Нет подтверждённого ID созданной закупки.");
                 var itemName=original.Data.Target.Rows.Single(r=>r.Id==row.Id).Name;
@@ -87,7 +85,7 @@ public static partial class SqlServerRateTransfer
         {
             if(!supplierChanges.TryGetValue(row.Id,out var change) || !history) return row;
             if(prior is null) throw new SqlWriteDependencyException("Нет подтверждённой отметки закупки.");
-            if(CreatesSupplierPlan && redo)
+            if(CreatesSupplierPlan(row.Id) && redo)
                 return prior.Id is >0?row:throw new SqlWriteDependencyException("Нет подтверждения удалённой закупки.");
             var expected=WithSupplier(row,change.Expected,prior);
             if(redo && !SameCoordinates(row,expected)) throw new SqlWriteDependencyException("История закупки изменилась.");
@@ -98,7 +96,7 @@ public static partial class SqlServerRateTransfer
         {
             if(!supplierChanges.TryGetValue(row.Id,out var change)) return row;
             if(touch is null) throw new SqlWriteDependencyException("Нет подтверждения изменения закупки.");
-            if(CreatesSupplierPlan && history&&!redo)
+            if(CreatesSupplierPlan(row.Id) && history&&!redo)
             {
                 if(touch.Id is not >0) throw new SqlWriteDependencyException("Нет подтверждения удалённой закупки.");
                 return row with { ProcurementId=null,Supplier=null,UpdatedAt=null,UpdatedBy=null,RetainedPlan=null };
@@ -110,7 +108,7 @@ public static partial class SqlServerRateTransfer
 
         private bool HasCompleteTouches(IReadOnlyDictionary<long,ProcurementTouch>? touches)=>touches is not null &&
             touches.Count==supplierSwitches.Length && supplierSwitches.All(pair=>touches.TryGetValue(pair.Position,out var touch) &&
-                touch.By.Length is >0 and <=64 && (CreatesSupplierPlan?touch.Id is >0:touch.Id is null));
+                touch.By.Length is >0 and <=64 && (CreatesSupplierPlan(pair.Position)?touch.Id is >0:touch.Id is null));
 
         // One ordered, operation-bound native artifact for the entire transfer.
         // Same single-row binary format; each slot owns a different procurement.
@@ -118,7 +116,7 @@ public static partial class SqlServerRateTransfer
         {
             if(!HasCompleteTouches(touches)) throw new InvalidDataException("Нет полного подтверждения закупок.");
             var bytes=new byte[TouchProofBytes];
-            var ids=supplierSwitches.Select(pair=>CreatesSupplierPlan?touches[pair.Position].Id!.Value:supplierChanges[pair.Position].Target.Id).ToArray();
+            var ids=supplierSwitches.Select(pair=>CreatesSupplierPlan(pair.Position)?touches[pair.Position].Id!.Value:supplierChanges[pair.Position].Target.Id).ToArray();
             SqlWriteGeneratedIds.Encode(Intent,FixtureNonce,ids).CopyTo(bytes,0);
             using var stream=new MemoryStream(bytes,writable:true){Position=TouchHeaderBytes};
             using var writer=new BinaryWriter(stream);
@@ -143,11 +141,11 @@ public static partial class SqlServerRateTransfer
             for(var i=0;i<ids.Length;i++)
             {
                 var position=supplierSwitches[i].Position;
-                if(!CreatesSupplierPlan && ids[i]!=supplierChanges[position].Target.Id)
+                if(!CreatesSupplierPlan(position) && ids[i]!=supplierChanges[position].Target.Id)
                     throw new InvalidDataException("Квитанция относится к другой закупке.");
                 var (at,by)=SqlMaterialSupplierCreateCommand.ReadTouch(reader);
                 if(by.Length==0) throw new InvalidDataException("Неверная отметка закупки.");
-                result.Add(position,new(at,by,CreatesSupplierPlan?ids[i]:null));
+                result.Add(position,new(at,by,CreatesSupplierPlan(position)?ids[i]:null));
             }
             if(stream.Position!=stream.Length) throw new InvalidDataException("Неверная длина подтверждения закупок.");
             return result;
@@ -181,70 +179,125 @@ public static partial class SqlServerRateTransfer
                 """;
         }
 
-        private void RequireCreationRoot(SqlConnection conn,SqlTransaction tx,CancellationToken token,long? retainedPlan)
+        // CROSS APPLY the same exact point proof to the reviewed position/plan
+        // tuples. One bounded read for all creations, preserving each existing
+        // owner predicate and excluding only its own proven native plan ID.
+        internal static string CreationRootsSql(bool company,bool hold,bool retainedPlan,int count)
         {
-            if(!CreatesSupplierPlan) return;
-            var root=original.Rows[CreatedSwitch.Position];
-            var shown=original.Data.Target.Rows.Single(r=>r.Id==root.Id);
-            var company=original.TargetCompany;
-            if(company is <=0 || retainedPlan is <=0) throw new SqlWriteDependencyException("Не подтверждён владелец закупки.");
-            using var cmd=new SqlCommand(CreationRootSql(company.HasValue,tx.IsolationLevel!=IsolationLevel.Snapshot,retainedPlan.HasValue),conn,tx);
-            cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=root.Id;
-            cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=root.Owner;
-            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.TargetObject;
-            if(company is long companyId)
-            {
-                cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=companyId;
-                if(retainedPlan is long retainedId) cmd.Parameters.Add("@retainedRootPlan",SqlDbType.BigInt).Value=retainedId;
-            }
-            using var cancellation=SqlReadCancellation.Register(cmd,token);
-            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-            if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=root.System || reader.IsDBNull(1) || reader.GetString(1)!=shown.Name ||
-                reader.IsDBNull(2) || reader.GetString(2)!=shown.Unit || reader.IsDBNull(3) || reader.GetString(3)!=root.PlanCreationForm || reader.Read() || reader.NextResult())
-                throw new SqlWriteDependencyException("Не подтверждён исходный владелец назначения закупки.");
+            if(count is <1 or >SqlWriteScopeLocks.MaxDomainRequests) throw new ArgumentOutOfRangeException(nameof(count));
+            var values=string.Join(",",Enumerable.Range(0,count).Select(i=>$"(@position{i},@procurement{i})"));
+            var point=CreationRootSql(company,hold,retainedPlan).TrimEnd().TrimEnd(';')
+                .Replace("@position","requested.position_id",StringComparison.Ordinal)
+                .Replace("@retainedRootPlan","requested.procurement_id",StringComparison.Ordinal);
+            return $"""
+                SELECT requested.position_id,proof.system_id,proof.name,proof.unit,proof.form
+                FROM (VALUES {values}) requested(position_id,procurement_id)
+                CROSS APPLY ({point}) proof;
+                """;
         }
 
-        private ProcurementTouch UpdateCreatedPlan(SqlConnection conn,SqlTransaction tx,ProcurementTouch? prior)
+        private void RequireCreationRoots(SqlConnection conn,SqlTransaction tx,CancellationToken token,
+            IReadOnlyDictionary<long,ProcurementTouch>? retained)
         {
+            var created=CreatedSwitches.ToArray();
+            if(created.Length==0) return;
+            var company=original.TargetCompany;
+            if(company is <=0) throw new SqlWriteDependencyException("Не подтверждён владелец закупок.");
+            using var cmd=new SqlCommand(CreationRootsSql(company.HasValue,tx.IsolationLevel!=IsolationLevel.Snapshot,retained is not null,created.Length),conn,tx);
+            var expected=new Dictionary<long,NativeRateRow>();
+            for(var i=0;i<created.Length;i++)
+            {
+                var root=original.Rows[created[i].Position];
+                var plan=retained?.GetValueOrDefault(root.Id)?.Id;
+                if(retained is not null && plan is not >0) throw new SqlWriteDependencyException("Не подтверждена созданная закупка.");
+                cmd.Parameters.Add("@position"+i,SqlDbType.BigInt).Value=root.Id;
+                cmd.Parameters.Add("@procurement"+i,SqlDbType.BigInt).Value=(object?)plan??DBNull.Value;
+                expected.Add(root.Id,root);
+            }
+            cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=original.Data.Target.Id;
+            cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.TargetObject;
+            if(company is long companyId) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=companyId;
+            var shown=original.Data.Target.Rows.ToDictionary(r=>(long)r.Id);
+            using var cancellation=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            while(reader.Read())
+            {
+                var id=SqlInteger.ReadInt64(reader,0);
+                if(!expected.Remove(id,out var root) || SqlInteger.ReadInt64(reader,1)!=root.System || reader.IsDBNull(2) || reader.GetString(2)!=shown[id].Name ||
+                   reader.IsDBNull(3) || reader.GetString(3)!=shown[id].Unit || reader.IsDBNull(4) || reader.GetString(4)!=root.PlanCreationForm)
+                    throw new SqlWriteDependencyException("Не подтверждён исходный владелец назначения закупки.");
+            }
+            if(expected.Count!=0 || reader.NextResult()) throw new SqlWriteDependencyException("Не подтверждены все владельцы назначения закупок.");
+        }
+
+        private Dictionary<long,ProcurementTouch> UpdateCreatedPlans(SqlConnection conn,SqlTransaction tx,
+            IReadOnlyDictionary<long,ProcurementTouch>? prior)
+        {
+            var created=CreatedSwitches.ToArray();
+            var result=new Dictionary<long,ProcurementTouch>(created.Length);
+            if(created.Length==0) return result;
             var deletion=history&&!redo;
-            using var cmd=new SqlCommand(deletion?SqlMaterialSupplierCreateCommand.ExactOwnProcurementDeleteSql:
-                "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY,updated_at datetime2(7) NOT NULL,updated_by nvarchar(64) NOT NULL); "+
-                SqlServerCostOperations.MaterialSupplierInsertSql("@position","OUTPUT inserted.id,inserted.updated_at,inserted.updated_by INTO @created ")+
-                " SELECT id,updated_at,updated_by FROM @created;",conn,tx);
-            cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=CreatedSwitch.Position;
+            using var cmd=new SqlCommand { Connection=conn,Transaction=tx };
+            var indices=created.Select((pair,i)=>(pair.Position,i)).ToDictionary(x=>x.Position,x=>x.i);
+            foreach(var pair in created)
+                cmd.Parameters.Add("@position"+indices[pair.Position],SqlDbType.BigInt).Value=pair.Position;
             if(deletion)
             {
-                if(prior?.Id is not >0) throw new SqlWriteDependencyException("Нет квитанции созданной закупки.");
-                cmd.Parameters.Add("@procurement",SqlDbType.BigInt).Value=prior.Id.Value;
+                foreach(var pair in created)
+                {
+                    var proof=prior?.GetValueOrDefault(pair.Position);
+                    if(proof?.Id is not >0) throw new SqlWriteDependencyException("Нет квитанции созданной закупки.");
+                    cmd.Parameters.Add("@procurement"+indices[pair.Position],SqlDbType.BigInt).Value=proof.Id.Value;
+                    result.Add(pair.Position,proof);
+                }
+                cmd.Parameters.Add("@count",SqlDbType.Int).Value=created.Length;
+                cmd.CommandText=$"DELETE pr FROM dbo.procurement pr WHERE {SqlMaterialSupplierCreateCommand.ExactPairs(created.Length)}; "+
+                    "IF @@ROWCOUNT<>@count THROW 51006,'Exact own procurement rows required',1;";
                 cmd.ExecuteNonQuery();
-                return prior;
+                return result;
             }
             cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=original.Data.Target.Id;
-            cmd.Parameters.Add("@supplier",SqlDbType.BigInt).Value=supplierChanges[CreatedSwitch.Position].Desired.Value!;
             var user=Environment.UserName;
             if(user.Length is <1 or >64) throw new SqlWriteDependencyException("Неверная отметка пользователя закупки.");
             cmd.Parameters.Add("@user",SqlDbType.NVarChar,64).Value=user;
+            var inserts=new System.Text.StringBuilder("DECLARE @created TABLE(position_id bigint NOT NULL PRIMARY KEY,id bigint NOT NULL UNIQUE,updated_at datetime2(7) NOT NULL,updated_by nvarchar(64) NOT NULL); ");
+            var iGroup=0;
+            foreach(var group in created.GroupBy(pair=>(long)supplierChanges[pair.Position].Desired.Value!))
+            {
+                var supplier="@supplier"+iGroup++;
+                cmd.Parameters.Add(supplier,SqlDbType.BigInt).Value=group.Key;
+                var positions=string.Join(",",group.Select(pair=>"@position"+indices[pair.Position]));
+                inserts.Append(SqlServerCostOperations.MaterialSupplierInsertSql(positions,
+                    "OUTPUT inserted.position_id,inserted.id,inserted.updated_at,inserted.updated_by INTO @created ",supplier));
+            }
+            cmd.CommandText=inserts.Append(" SELECT position_id,id,updated_at,updated_by FROM @created;").ToString();
             using var reader=cmd.ExecuteReader();
-            if(!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2))
-                throw new SqlWriteDependencyException("Нет точного ID и отметки созданной закупки.");
-            var result=new ProcurementTouch(reader.GetDateTime(1),reader.GetString(2),SqlInteger.ReadInt64(reader,0));
-            if(result.Id is not >0 || result.By!=user || reader.Read() || reader.NextResult())
-                throw new SqlWriteDependencyException("Не подтверждена созданная закупка.");
+            while(reader.Read())
+            {
+                var position=SqlInteger.ReadInt64(reader,0);
+                if(!indices.ContainsKey(position) || reader.IsDBNull(1) || reader.IsDBNull(2) || reader.IsDBNull(3))
+                    throw new SqlWriteDependencyException("Нет точного ID и отметки созданной закупки.");
+                var proof=new ProcurementTouch(reader.GetDateTime(2),reader.GetString(3),SqlInteger.ReadInt64(reader,1));
+                if(proof.Id is not >0 || proof.By!=user || !result.TryAdd(position,proof))
+                    throw new SqlWriteDependencyException("Не подтверждена созданная закупка.");
+            }
+            if(result.Count!=created.Length || reader.NextResult()) throw new SqlWriteDependencyException("Не подтверждены все созданные закупки.");
             return result;
         }
 
         private IReadOnlyDictionary<long,ProcurementTouch> UpdateSuppliers(SqlConnection conn,SqlTransaction tx,
             IReadOnlyDictionary<long,ProcurementTouch>? prior)
         {
-            if(CreatesSupplierPlan)
-                return new Dictionary<long,ProcurementTouch>{{CreatedSwitch.Position,UpdateCreatedPlan(conn,tx,prior?.GetValueOrDefault(CreatedSwitch.Position))}};
+            var result=UpdateCreatedPlans(conn,tx,prior);
+            var existing=supplierSwitches.Where(pair=>!CreatesSupplierPlan(pair.Position)).ToArray();
+            if(existing.Length==0) return result;
             // The same server touch and native Undo as the single-row route.
             // One bounded set-based UPDATE, one OUTPUT, no individual commits.
             var restore=history&&!redo;
             using var cmd=new SqlCommand { Connection=conn,Transaction=tx };
-            var values=new List<string>(supplierSwitches.Length);
+            var values=new List<string>(existing.Length);
             var wanted=new Dictionary<long,(long Position,string Actor,DateTime? Stamp)>();
-            foreach(var pair in supplierSwitches)
+            foreach(var pair in existing)
             {
                 var change=supplierChanges[pair.Position];
                 var row=original.Rows[pair.Position];
@@ -272,7 +325,6 @@ public static partial class SqlServerRateTransfer
                 SELECT id,updated_at,updated_by FROM @touch;
                 """;
             using var reader=cmd.ExecuteReader();
-            var result=new Dictionary<long,ProcurementTouch>(wanted.Count);
             while(reader.Read())
             {
                 var id=SqlInteger.ReadInt64(reader,0);
@@ -282,7 +334,7 @@ public static partial class SqlServerRateTransfer
                 if(actual.By!=expected.Actor || restore && actual.At!=expected.Stamp || !result.TryAdd(expected.Position,actual))
                     throw new SqlWriteDependencyException("Не подтверждена отметка изменения закупки.");
             }
-            if(result.Count!=wanted.Count || reader.NextResult()) throw new SqlWriteDependencyException("Не подтверждён весь набор закупок.");
+            if(result.Count!=supplierSwitches.Length || reader.NextResult()) throw new SqlWriteDependencyException("Не подтверждён весь набор закупок.");
             return result;
         }
     }

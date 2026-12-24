@@ -245,13 +245,15 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
 
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
         SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token=default,
-        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null)=>
-        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token,freshCharges,freshGraph);
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null,
+        SqlActSignatureCommand.Original? freshLines=null,SqlActPropertiesCommand.Native? freshProperties=null)=>
+        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token,freshCharges,freshGraph,freshLines,freshProperties);
 
     private static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
         SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
         out ContractBudget budget,CancellationToken token,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,
-        SqlActQuantityCommand.Original? freshGraph=null)
+        SqlActQuantityCommand.Original? freshGraph=null,SqlActSignatureCommand.Original? freshLines=null,
+        SqlActPropertiesCommand.Native? freshProperties=null)
     {
         if(info.Id!=act || info.ContractId!=contract || details.Id!=act || details.ContractId!=contract ||
             details.Signed || details.ContractLocked)
@@ -259,7 +261,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         var lines=sheet.Positions.Where(p=>p.LineId is not null).ToArray();
         if(lines.Length!=info.Lines || lines.Select(p=>p.LineId).Distinct().Count()!=lines.Length)
             throw new SqlWriteDependencyException("Отображён не весь состав строк КС-2.");
-        if(freshCharges is not null) SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(freshCharges is not null || freshLines is not null || freshProperties is not null)
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
         var basis=(info.GrossAdjustmentCents==0 && freshCharges is not null
             ? PlainEditableBasis(contract,act,freshCharges,freshGraph) : null) ??
             ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token);
@@ -269,7 +272,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             bySystemOnly:!details.SupportsAdjustment);
         return new(basis.Identity,act,basis.Values,
             SqlActSignatureCommand.ProjectionDigest(info,details,sheet),info.Lines,
-            SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,info.Lines,token),
+            SqlActLifecycleCommand.PublishedNativeLines(basis.Identity,act,info.Lines,freshLines,freshProperties) ??
+                SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,info.Lines,token),
             protectedHeader,tagId,info.GrossAdjustmentCents,BySystemOnly:!details.SupportsAdjustment);
     }
 

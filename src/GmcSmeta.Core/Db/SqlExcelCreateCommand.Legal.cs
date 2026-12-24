@@ -105,18 +105,29 @@ internal sealed partial class SqlExcelCreateCommand
             _ => v
         }).ToArray());
 
-    // Only the first ordinary child is admitted. Prove the same isolated
-    // parent before and after the journal from bounded, leading-key probes.
-    internal static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
-        long objectId, long? parent, long? generated, CancellationToken token,
-        bool lockExactParent = true, bool requireUnlocked = false)
+    // Creation still admits the first ordinary child only. The paired empty
+    // DS lifecycle may pass its exact retained member IDs from the legal-card
+    // range: they must be actual ordinary direct children, not just ignored.
+    private const string DsNativeColumns = """
+        c.id,c.object_id,c.agreement_id,c.company_id,c.kind,c.name,c.number,c.[date],
+        c.locked,c.stage_of,c.stage_no,c.stage_rest,c.base_contract_id,c.[order],c.annex_number
+        """;
+
+    internal static SqlCommand BindDsBaseRead(long objectId, long? parent, long? generated,
+        bool lockExactParent, bool requireUnlocked, long[] retained)
     {
+        if (retained.Length != 0 && (!parent.HasValue || !requireUnlocked ||
+            retained.Length >= SqlEmptyKpCreateCommand.MaxMembers ||
+            retained.Any(id => id <= 0 || id == parent || id == generated) ||
+            retained.Distinct().Count() != retained.Length))
+            throw new SqlWriteDependencyException("Не подтверждён набор других ДС основания.");
+        var keys = retained.Select((_, i) => "@retainedDop" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        var inRetained = string.Join(",", keys);
         bool locked = parent.HasValue && lockExactParent;
         var hold = locked ? ",HOLDLOCK" : "";
         var root = locked ? " WITH (HOLDLOCK) " : " WITH (FORCESEEK(IX_s1_subject_object_docs(object_id))) ";
-        using var cmd = new SqlCommand($$"""
-            SELECT TOP(101) c.id,c.object_id,c.agreement_id,c.company_id,c.kind,c.name,c.number,c.[date],
-                c.locked,c.stage_of,c.stage_no,c.stage_rest,c.base_contract_id,c.[order],c.annex_number
+        var cmd = new SqlCommand($$"""
+            SELECT TOP(101) {{DsNativeColumns}}
             FROM dbo.contracts c{{root}}
             WHERE c.object_id=@owner AND c.kind=N'main'
               AND CONVERT(varbinary(32),c.kind)=0x6D00610069006E00 AND DATALENGTH(c.kind)=8
@@ -125,33 +136,83 @@ internal sealed partial class SqlExcelCreateCommand
               {{(parent.HasValue ? "AND c.id=@parent" : "")}}
               {{(requireUnlocked ? "AND c.locked=0" : "")}}
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
-                    WHERE base_contract_id=c.id AND (@added IS NULL OR id<>@added))
+                    WHERE base_contract_id=c.id AND (@added IS NULL OR id<>@added)
+                    {{(retained.Length == 0 ? "" : "AND id NOT IN (" + inRetained + ")")}})
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_stage(stage_of)){{hold}})
                     WHERE stage_of=c.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.acts WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){{hold}})
                     WHERE contract_id=c.id)
             ORDER BY c.id;
-            """, conn, tx);
+            """);
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = objectId;
-        if (parent is long id) cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = id;
+        if (parent is long parentId) cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = parentId;
         cmd.Parameters.Add("@added", SqlDbType.BigInt).Value = (object?)generated ?? DBNull.Value;
+        if (retained.Length != 0)
+        {
+            // Complete native positive proof of every allowed sibling in the
+            // same base range. A foreign, nested, locked or act-bearing member
+            // cannot be hidden behind its legal ID.
+            var archive = locked ? SqlServerWorkspace.KpArchiveExistsForContractSql :
+                SqlServerWorkspace.KpArchiveExistsInSnapshotSql;
+            cmd.CommandText += $$"""
+                SELECT {{DsNativeColumns}}
+                FROM dbo.contracts c WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
+                JOIN dbo.contracts p ON p.id=c.base_contract_id AND p.object_id=c.object_id
+                    AND p.agreement_id=c.agreement_id AND p.company_id=c.company_id
+                WHERE c.base_contract_id=@parent AND c.object_id=@owner AND c.id IN ({{inRetained}})
+                  AND CONVERT(varbinary(32),c.kind)=0x64006F007000 AND DATALENGTH(c.kind)=6
+                  AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_sum IS NULL AND c.stage_rest=0
+                  AND c.locked=0 AND DATALENGTH(c.annex_number)=0 AND NOT {{archive}}
+                  AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links WITH(FORCESEEK{{hold}})
+                        WHERE document_id=c.id AND agreement_id<>c.agreement_id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
+                        WHERE base_contract_id=c.id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_stage(stage_of)){{hold}})
+                        WHERE stage_of=c.id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.acts WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){{hold}})
+                        WHERE contract_id=c.id)
+                ORDER BY c.id;
+                """;
+            for (var i = 0; i < keys.Length; i++)
+                cmd.Parameters.Add(keys[i], SqlDbType.BigInt).Value = retained[i];
+        }
+        return cmd;
+    }
+
+    internal static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
+        long objectId, long? parent, long? generated, CancellationToken token,
+        bool lockExactParent = true, bool requireUnlocked = false, IReadOnlyList<long>? retainedDops = null)
+    {
+        var retained = retainedDops?.ToArray() ?? [];
+        using var cmd = BindDsBaseRead(objectId, parent, generated, lockExactParent, requireUnlocked, retained);
+        cmd.Connection = conn;
+        cmd.Transaction = tx;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new Dictionary<long, string>();
-        while (reader.Read())
+        bool ReadRows(int limit)
         {
-            token.ThrowIfCancellationRequested();
-            if (rows.Count == 100) return []; // never expose a partial list
-            var values = new object[reader.FieldCount];
-            for (var i = 0; i < values.Length; i++)
+            var count = 0;
+            while (reader.Read())
             {
-                if (reader.GetFieldType(i) == typeof(string) && !reader.IsDBNull(i) &&
-                    reader.GetChars(i, 0, null, 0, 0) > 4000)
-                    throw new SqlWriteDependencyException("Реквизиты основания превышают проверенный предел импорта Excel.");
-                values[i] = reader.GetValue(i);
+                token.ThrowIfCancellationRequested();
+                if (count++ == limit) return false; // never expose a partial list
+                var values = new object[reader.FieldCount];
+                for (var i = 0; i < values.Length; i++)
+                {
+                    if (reader.GetFieldType(i) == typeof(string) && !reader.IsDBNull(i) &&
+                        reader.GetChars(i, 0, null, 0, 0) > 4000)
+                        throw new SqlWriteDependencyException("Реквизиты основания превышают проверенный предел импорта Excel.");
+                    values[i] = reader.GetValue(i);
+                }
+                rows.Add(SqlInteger.ReadInt64(reader, 0), LegalNativeDigest(values));
             }
-            rows.Add(SqlInteger.ReadInt64(reader, 0), LegalNativeDigest(values));
+            return true;
         }
+        if (!ReadRows(100)) return [];
+        if (retained.Length != 0 && (!reader.NextResult() || !ReadRows(retained.Length) ||
+            rows.Count != retained.Length + 1 || !rows.ContainsKey(parent!.Value) || retained.Any(id => !rows.ContainsKey(id))))
+            throw new SqlWriteDependencyException("Не подтверждён полный состав прямых ДС основания.");
         if (reader.NextResult()) throw new DBConcurrencyException("Неоднозначное основание ДС Excel.");
         return rows;
     }

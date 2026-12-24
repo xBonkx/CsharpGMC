@@ -323,6 +323,27 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // Keep an exact native witness in the displayed deletion snapshot. The
     // normal sheet rounds doubles to six decimals and is not sufficient for
     // an irreversible removal. Stream through the shared bounded codec.
+    // A native whole-act line witness is identical for deletion, signing,
+    // adjusted properties and adjustment. Only publication callers pass
+    // these freshly read originals from the same owned Snapshot. Never
+    // substitute their permission, report data or rounded display rows.
+    internal static string? PublishedNativeLines(SqlActChargeOriginal.Scope owner,long act,int count,
+        SqlActSignatureCommand.Original? reviewed,SqlActPropertiesCommand.Native? properties=null)
+    {
+        string? lifecycle=null,adjusted=null;
+        if(reviewed is not null && reviewed.Header.ActId==act && reviewed.Header.Identity.SameNative(owner) &&
+            reviewed.LineCount==count && reviewed.GrossAdjustmentCents==owner.GrossAdjustmentCents)
+        {
+            if(reviewed.NativeLinesDigest is not null && reviewed.DeletionLinesDigest is not null &&
+                reviewed.NativeLinesDigest!=reviewed.DeletionLinesDigest) return null;
+            lifecycle=reviewed.NativeLinesDigest??reviewed.DeletionLinesDigest;
+        }
+        if(properties is {Adjusted:{ } witness} && properties.ActId==act && properties.Identity.SameNative(owner) &&
+            witness.LineCount==count) adjusted=witness.Lines;
+        if(!string.IsNullOrEmpty(lifecycle) && !string.IsNullOrEmpty(adjusted) && lifecycle!=adjusted) return null;
+        return !string.IsNullOrEmpty(lifecycle) ? lifecycle : !string.IsNullOrEmpty(adjusted) ? adjusted : null;
+    }
+
     internal static string ReadNativeDeletionLines(SqlConnection conn,SqlTransaction tx,long actId,int expectedCount,
         CancellationToken token=default,long? agreementId=null,int? expectedPeerActs=null,
         bool signedPeersOnly=false,bool boundByCapturedCount=false)

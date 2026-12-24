@@ -53,6 +53,66 @@ public sealed class PairedEmptyDopTrashWriteTests
     }
 
     [Fact]
+    public void OtherDirectDsArePinnedByExactNativeIdsAndHeaders()
+    {
+        const long main = 11;
+        var native = new Dictionary<long, string> { [11] = "MAIN", [19] = "ДС A", [33] = "ДС B" };
+        var approved = SqlServerTrash.EmptyDopFamilyNativeDigest(main, [11, 19, 33], native);
+        // Same retained card immediately before/after delete and reinsert of
+        // the selected DS; a new generated selected ID is excluded upstream.
+        Assert.Equal(approved, SqlServerTrash.EmptyDopFamilyNativeDigest(main, [33, 11, 19], native));
+        Assert.Equal("MAIN", SqlServerTrash.EmptyDopFamilyNativeDigest(main, [11],
+            new Dictionary<long, string> { [11] = "MAIN" }));
+        Assert.NotEqual(approved, SqlServerTrash.EmptyDopFamilyNativeDigest(main, [11, 19, 33],
+            new Dictionary<long, string> { [11] = "MAIN", [19] = "ДС A ", [33] = "ДС B" }));
+        foreach (var members in new long[][] { [11, 19], [11, 19, 33, 44], [11, 19, 19], [11, 19, 44], [19, 33] })
+            Assert.Throws<SqlWriteDependencyException>(() => SqlServerTrash.EmptyDopFamilyNativeDigest(main, members, native));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlServerTrash.EmptyDopFamilyNativeDigest(main, [11, 19, 33],
+            new Dictionary<long, string> { [11] = "MAIN", [19] = "ДС A" }));
+    }
+
+    [Fact]
+    public void SiblingReadUsesExactBothWayNativeProofWithoutChangingFirstDsCreation()
+    {
+        using var first = SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, true, true, []);
+        Assert.DoesNotContain("@retainedDop", first.CommandText);
+        Assert.Contains("WHERE base_contract_id=c.id AND (@added IS NULL OR id<>@added)", first.CommandText);
+        Assert.DoesNotContain("JOIN dbo.contracts p ON p.id=c.base_contract_id", first.CommandText);
+        using var family = SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, true, true, [19, 33]);
+        Assert.Equal(11L, family.Parameters["@parent"].Value);
+        Assert.Equal(15L, family.Parameters["@added"].Value);
+        Assert.Equal(19L, family.Parameters["@retainedDop0"].Value);
+        Assert.Equal(33L, family.Parameters["@retainedDop1"].Value);
+        Assert.Contains("AND id NOT IN (@retainedDop0,@retainedDop1)", family.CommandText);
+        Assert.Contains("c.id IN (@retainedDop0,@retainedDop1)", family.CommandText);
+        Assert.Contains("FORCESEEK(IX_s1_subject_base(base_contract_id)),HOLDLOCK", family.CommandText);
+        Assert.Contains("p.object_id=c.object_id", family.CommandText);
+        Assert.Contains("p.agreement_id=c.agreement_id AND p.company_id=c.company_id", family.CommandText);
+        Assert.Contains("c.stage_sum IS NULL AND c.stage_rest=0", family.CommandText);
+        Assert.Contains("c.locked=0 AND DATALENGTH(c.annex_number)=0", family.CommandText);
+        Assert.Contains("WHERE document_id=c.id AND agreement_id<>c.agreement_id", family.CommandText);
+        Assert.Contains("NOT " + SqlServerWorkspace.KpArchiveExistsForContractSql, family.CommandText);
+        Assert.Contains("FORCESEEK(IX_s1_subject_acts(contract_id)),HOLDLOCK", family.CommandText);
+        using var snapshot = SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, false, true, [19, 33]);
+        Assert.DoesNotContain("HOLDLOCK", snapshot.CommandText);
+        foreach (var bad in new long[][] { [11], [15], [19, 19], [0], [-1] })
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, true, true, bad));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlExcelCreateCommand.BindDsBaseRead(7, null, 15, false, true, [19]));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, true, false, [19]));
+        var db = Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db");
+        var write = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopWrite.cs"));
+        Assert.Contains("forWrite, expectedChildId, token", write);
+        Assert.Contains("retainedDops: retained", write);
+        Assert.Contains("EmptyDopFamilyNativeDigest(evidence.ParentMainId, members, native)", write);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token) != original.Family", write);
+        var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token) != original.Family", restore);
+    }
+
+    [Fact]
     public void CommittedTrashIdIsBoundToExactPayloadAndOriginalOperation()
     {
         const string nonce = "e8f820f8daec4d42b7a605da87ff624f";

@@ -46,7 +46,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal AcceptedMoneyImage? WithRootLiterals(EstimateDocument result,IReadOnlyList<SqlWritePreparedCommand> inputs,CancellationToken token,
         SqlFinancialArticleSnapshot? financial=null)
     {
-        if (Changes.Length is <1 or >2 || inputs.Count is <1 or >2 || inputs.Count+Changes.Length>3 ||
+        if (!SqlTotalsArticlePolicy.FitsMixedRootSeries(inputs.Count,Changes.Length) ||
             ArticleSource is not {} native || !HasArticles ||
             Positions.Count!=0 || !ReferenceEquals(Basis.Rows,Document.Rows) ||
             Changes.Select(c=>c.Target).Distinct().Count()!=Changes.Length ||
@@ -77,13 +77,13 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal AcceptedMoneyImage? WithMixedArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input) =>
         WithMixedArticles(native,[input]);
 
-    // Root first, then at most two distinct direct article edits. Fold the actual
+    // Root first, then the bounded number of distinct direct article edits. Fold the actual
     // native intents into one immutable header; never seed B from A's formatted tile.
     internal AcceptedMoneyImage? WithMixedArticles(SqlTotalsArticleOriginal native,IReadOnlyList<SqlWritePreparedCommand> inputs)
     {
         if (HasArticles || Positions.Count is <1 or >2 || Changes.Length!=Positions.Count ||
             Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field is not ("qty" or "price")) || Changes.Select(c=>c.Target.Id).Distinct().Count()!=Positions.Count ||
-            inputs.Count is <1 or >2 || inputs.Count+Positions.Count>3 || !HasMixedRootProof(native)) return null;
+            !SqlTotalsArticlePolicy.FitsMixedRootSeries(Positions.Count,inputs.Count) || !HasMixedRootProof(native)) return null;
         var kinds=new HashSet<SqlTotalsArticle>();
         var changes=new List<SqlWriteChange>(inputs.Count);
         foreach (var input in inputs)

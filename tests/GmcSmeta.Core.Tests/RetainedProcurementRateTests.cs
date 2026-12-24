@@ -216,13 +216,21 @@ public sealed class RetainedProcurementRateTests
         Assert.False(Snapshot(s,Row(false,false),supplierTouchSlot:true).HasOwnedPurchaseRatePair(11,21));
     }
 
-    [Fact]
-    public void TwoExistingSupplierSwitchesShareOneOrderedReceiptAndAtomicInverse()
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(false,true)]
+    [InlineData(true,true)]
+    public void MixedAndNewSupplierPlansShareOneOrderedReceiptAndAtomicInverse(bool createFirst,bool createSecond)
     {
         var s1=Row(true,true,17);
         var s2=Row(true,true,27) with { Id=12,ProcurementId=112,RetainedPlan=new("Муфта","Завод 2"),PurchasePrice=21d,Formulas=null };
         var t1=Row(false,true,18) with { RetainedPlan=new("Кран","Старый"),PurchasePrice=8d };
         var t2=Row(false,true) with { Id=22,ProcurementId=122,RetainedPlan=new("Муфта",null),UpdatedAt=Stamp.AddTicks(3) };
+        SqlServerRateTransfer.NativeRateRow Absent(SqlServerRateTransfer.NativeRateRow row)=>row with {
+            ProcurementId=null,Supplier=null,RetainedPlan=null,UpdatedAt=null,UpdatedBy=null,PlanCreationForm="kp" };
+        if(createFirst) t1=Absent(t1);
+        if(createSecond) t2=Absent(t2);
         SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a,SqlServerRateTransfer.NativeRateRow b)
         {
             var basis=Snapshot(s1,a,supplierTouchSlot:true);
@@ -239,14 +247,16 @@ public sealed class RetainedProcurementRateTests
         var selected=pairs.AsEnumerable().Reverse().Select(p=>new SqlServerRateTransfer.OwnedOriginal.RateSelection(p.Source.Id,p.Target!.Id,p.Changes,p.SupplierChange)).ToArray();
         var cmd=original.PreparePurchaseRates(selected,true,Guid.NewGuid(),_session);
         Assert.Equal(4,cmd.Intent.Changes.Count);
-        Assert.Equal(2,cmd.Intent.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Procurement));
+        Assert.Equal((createFirst?0:1)+(createSecond?0:1),cmd.Intent.Changes.Count(c=>c.Target.Entity==SqlWriteEntity.Procurement));
+        foreach(var target in new[]{t1,t2}.Where(row=>row.ProcurementId is null))
+            Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position,target.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive),cmd.PrepareScope(cmd.Intent).Requests);
         Assert.Equal(cmd.Intent.OperationId,cmd.Intent.AtomicGroupId);
         cmd.RequireCurrent(original);
-        var touch1=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(17),"Записал");
-        var touch2=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(27),"Записал");
+        var touch1=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(17),"Записал",createFirst?901L:null);
+        var touch2=new SqlServerRateTransfer.ProcurementTouch(Stamp.AddTicks(27),"Записал",createSecond?902L:null);
         var touches=new Dictionary<long,SqlServerRateTransfer.ProcurementTouch>{{22,touch2},{21,touch1}};
-        var post1=t1 with { PurchasePrice=17.25d,Supplier=17,RetainedPlan=s1.RetainedPlan,UpdatedAt=touch1.At,UpdatedBy=touch1.By };
-        var post2=t2 with { PurchasePrice=21d,Supplier=27,RetainedPlan=s2.RetainedPlan,UpdatedAt=touch2.At,UpdatedBy=touch2.By };
+        var post1=t1 with { PurchasePrice=17.25d,Supplier=17,ProcurementId=touch1.Id??t1.ProcurementId,RetainedPlan=s1.RetainedPlan,UpdatedAt=touch1.At,UpdatedBy=touch1.By };
+        var post2=t2 with { PurchasePrice=21d,Supplier=27,ProcurementId=touch2.Id??t2.ProcurementId,RetainedPlan=s2.RetainedPlan,UpdatedAt=touch2.At,UpdatedBy=touch2.By };
         var after=Observe(post1,post2);
         var payload=cmd.EncodeSupplierTouches(touches);
         var decoded=cmd.DecodeSupplierTouches(payload,new(cmd.Intent));
@@ -267,8 +277,13 @@ public sealed class RetainedProcurementRateTests
         Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(original,after,incomplete));
         var badIds=(byte[])payload.Clone();
         var ids=SqlWriteGeneratedIds.PayloadBytes(2)-2*sizeof(long);
-        BitConverter.GetBytes(122L).CopyTo(badIds,ids); BitConverter.GetBytes(121L).CopyTo(badIds,ids+sizeof(long));
-        Assert.Throws<InvalidDataException>(()=>cmd.DecodeSupplierTouches(badIds,new(cmd.Intent)));
+        BitConverter.GetBytes(post2.ProcurementId!.Value).CopyTo(badIds,ids); BitConverter.GetBytes(post1.ProcurementId!.Value).CopyTo(badIds,ids+sizeof(long));
+        if(createFirst && createSecond)
+        {
+            var swapped=cmd.DecodeSupplierTouches(badIds,new(cmd.Intent));
+            Assert.False(cmd.MatchesTargetReadbackRows(recovered,rows,swapped));
+        }
+        else Assert.Throws<InvalidDataException>(()=>cmd.DecodeSupplierTouches(badIds,new(cmd.Intent)));
         var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,recovered));
         Assert.Equal(2,undo.Intent.Expectations.Count(e=>e.Target.Field=="transfer_touch_operation"));
         undo.RequireCurrent(after,touches);
@@ -276,14 +291,22 @@ public sealed class RetainedProcurementRateTests
         Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(post1,post2 with { UpdatedAt=touch2.At.AddTicks(1) }),touches));
         Assert.False(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,post1},{22,post2 with { Supplier=98 }}}));
         var restored=new Dictionary<long,SqlServerRateTransfer.ProcurementTouch>{
-            {21,new(t1.UpdatedAt!.Value,t1.UpdatedBy!)},{22,new(t2.UpdatedAt!.Value,t2.UpdatedBy!)}};
+            {21,createFirst?touch1:new(t1.UpdatedAt!.Value,t1.UpdatedBy!)},
+            {22,createSecond?touch2:new(t2.UpdatedAt!.Value,t2.UpdatedBy!)}};
         var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,original,restored)){GeneratedIdentity=undo.EncodeSupplierTouches(restored)};
         Assert.True(undo.MatchesTargetReadbackRows(undone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,t1},{22,t2}}));
         var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone));
         redo.RequireCurrent(original,restored);
         Assert.Throws<InvalidDataException>(()=>redo.DecodeSupplierTouches(payload,new(redo.Intent)));
-        var absent=t2 with { ProcurementId=null,RetainedPlan=null,UpdatedAt=null,UpdatedBy=null,PlanCreationForm="" };
-        Assert.Throws<SqlWriteDependencyException>(()=>Observe(t1,absent).PreparePurchaseRates(selected,true,Guid.NewGuid(),_session));
+        var dirty=Absent(t2) with { PlanCreationForm=null };
+        Assert.Throws<SqlWriteDependencyException>(()=>Observe(t1,dirty).PreparePurchaseRates(selected,true,Guid.NewGuid(),_session));
+        var redoTouch1=touch1 with { At=Stamp.AddTicks(71),Id=createFirst?951L:null };
+        var redoTouch2=touch2 with { At=Stamp.AddTicks(72),Id=createSecond?952L:null };
+        var redone1=post1 with { UpdatedAt=redoTouch1.At,ProcurementId=redoTouch1.Id??t1.ProcurementId };
+        var redone2=post2 with { UpdatedAt=redoTouch2.At,ProcurementId=redoTouch2.Id??t2.ProcurementId };
+        var redoTouches=new Dictionary<long,SqlServerRateTransfer.ProcurementTouch>{{21,redoTouch1},{22,redoTouch2}};
+        var redone=new SqlWriteReceipt(redo.Intent,redo.RequireResult(original,Observe(redone1,redone2),redoTouches)){GeneratedIdentity=redo.EncodeSupplierTouches(redoTouches)};
+        Assert.True(redo.MatchesTargetReadbackRows(redone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,redone1},{22,redone2}}));
     }
 
     [Theory]
@@ -355,6 +378,11 @@ public sealed class RetainedProcurementRateTests
             "sl.position_id=p.id","mv.position_id=p.id","DATALENGTH(p.name) BETWEEN 2 AND 512"})
             Assert.Contains(predicate,before);
         Assert.DoesNotContain("@retainedRootPlan",before);
+        var batch=SqlServerRateTransfer.OwnedCommand.CreationRootsSql(true,writing,true,2);
+        Assert.Contains("(@position0,@procurement0),(@position1,@procurement1)",batch);
+        Assert.Contains("CROSS APPLY ("+after.TrimEnd().TrimEnd(';')
+            .Replace("@position","requested.position_id").Replace("@retainedRootPlan","requested.procurement_id"),batch);
+        Assert.Contains("pr.id<>requested.procurement_id",batch);
         Assert.Contains("c.company_id IS NULL",SqlServerRateTransfer.OwnedCommand.CreationRootSql(false,writing,false));
         Assert.DoesNotContain("c.company_id=@company",SqlServerRateTransfer.OwnedCommand.CreationRootSql(false,writing,true));
         if(writing) Assert.Contains("WITH(UPDLOCK,HOLDLOCK)",before);

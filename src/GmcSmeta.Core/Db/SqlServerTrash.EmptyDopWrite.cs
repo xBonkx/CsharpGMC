@@ -23,9 +23,22 @@ public static partial class SqlServerTrash
         });
     }
 
-    // Reuse the reviewed first-DS range in both directions. The sole MAIN and
-    // selected DS are the whole legal card; unrelated documents in the object
-    // are not modified and are frozen in the folder witness.
+    // Normalize only the selected/deleted/restored member away. The exact
+    // owner MAIN and every retained ordinary DS keep their native identity.
+    internal static string EmptyDopFamilyNativeDigest(long main, IReadOnlyList<long> members,
+        IReadOnlyDictionary<long, string> native)
+    {
+        if (main <= 0 || members.Count == 0 || members.Count > SqlEmptyKpCreateCommand.MaxMembers ||
+            members.Any(id => id <= 0) || members.Distinct().Count() != members.Count ||
+            !native.TryGetValue(main, out var nativeMain) || !members.Contains(main) ||
+            !native.Keys.ToHashSet().SetEquals(members))
+            throw new SqlWriteDependencyException("Не подтверждён полный состав ДС основания.");
+        return members.Count == 1 ? nativeMain : SqlActSignatureCommand.Digest(members.Order()
+            .Select(id => new { Id = id, Native = native[id] }).ToArray());
+    }
+
+    // Reuse the reviewed base and legal-card range in both directions. Other
+    // direct ordinary DS stay in the same card and are frozen in the witness.
     internal static EmptyDopFamilyWitness ReadEmptyDopFamilyWitness(SqlConnection conn, SqlTransaction tx,
         SqlWriteFeedCursor cursor, EmptyDopEvidence evidence, long? expectedChildId, bool forWrite,
         CancellationToken token)
@@ -34,16 +47,19 @@ public static partial class SqlServerTrash
             !SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, token, ds: true) ||
             Workspace.ReadDocumentMetadata(conn, checked((int)evidence.ParentMainId), token, tx) is not { } main ||
             !SqlEmptyDopCreateCommand.SupportsParent(main) || main.ObjectId != evidence.ObjectId ||
-            main.LegalIdentity!.AgreementId != evidence.AgreementId || main.CompanyId != evidence.CompanyId ||
-            !SqlExcelCreateCommand.ReadDsBases(conn, tx, evidence.ObjectId, evidence.ParentMainId, expectedChildId,
-                token, lockExactParent: forWrite, requireUnlocked: true).TryGetValue(evidence.ParentMainId, out var nativeMain))
+            main.LegalIdentity!.AgreementId != evidence.AgreementId || main.CompanyId != evidence.CompanyId)
             throw new SqlWriteDependencyException("Изменилось исходное основное приложение.");
         var card = SqlExcelCreateCommand.ReadLegal(conn, tx, evidence.ObjectId, evidence.AgreementId, forWrite, token)
             .SingleOrDefault();
         var members = SqlExcelCreateCommand.ReadLegalMembers(conn, tx, evidence.ObjectId, evidence.AgreementId,
             forWrite, expectedChildId, token);
-        if (card?.Company.Id != evidence.CompanyId || members.Length != 1 || members[0] != evidence.ParentMainId)
-            throw new SqlWriteDependencyException("Корзина доступна только для первого пустого ДС отдельного договора.");
+        if (card?.Company.Id != evidence.CompanyId || !members.Contains(evidence.ParentMainId) ||
+            members.Length > SqlEmptyKpCreateCommand.MaxMembers)
+            throw new SqlWriteDependencyException("Изменилось исходное юридическое основание ДС.");
+        var retained = members.Where(id => id != evidence.ParentMainId).ToArray();
+        var native = SqlExcelCreateCommand.ReadDsBases(conn, tx, evidence.ObjectId, evidence.ParentMainId, expectedChildId,
+            token, lockExactParent: forWrite, requireUnlocked: true, retainedDops: retained);
+        var nativeFamily = EmptyDopFamilyNativeDigest(evidence.ParentMainId, members, native);
 
         // Restoring this pair preserves the saved document form, not the folder default.
         var folder = SqlEmptyKpCreateCommand.Read(conn, tx, evidence.ObjectId, cursor, forWrite, token, allowTaggedFolder: true);
@@ -51,7 +67,7 @@ public static partial class SqlServerTrash
                 folder.Members.Count(e => e.Id == child && e.Order == evidence.Order && e.CompanyId == evidence.CompanyId) != 1 ||
             folder.Members.Any(e => e.Id != expectedChildId && e.Order == evidence.Order))
             throw new SqlWriteDependencyException("Исходное место ДС в объекте изменилось или уже занято.");
-        return new(nativeMain, card.Native, EmptyDopFolderNativeDigest(folder, expectedChildId), folder.Name);
+        return new(nativeFamily, card.Native, EmptyDopFolderNativeDigest(folder, expectedChildId), folder.Name);
     }
 
     internal sealed class SqlEmptyDopTrashCommand : ISqlWriteAdapter

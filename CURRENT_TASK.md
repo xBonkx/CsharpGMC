@@ -4,7 +4,7 @@
 
 24.12.2026 · [S‑01 · прогресс по сценариям](docs/S1_START.md#как-читать-прогресс). Отмечать законченные подпункты в том же коммите, родительские вопросы остаются открыты.
 
-24.12.2026 · [A1220–A1225](docs/S1_ACCEPT_A1000.md#s01-accept-a1220): mixed child append, linked adjustment, qty+sale+article all orders, bulk supplier switch, archive with rest, two company cost-tab qty. Release/App и Pilot.E2E build 0 ошибок; Core.Tests 1665/1677, 12 прежних сбоев. Открытая очередь №01–15; приёмка отдельно, без выпуска.
+24.12.2026 · [A1226–A1231](docs/S1_ACCEPT_A1000.md#s01-accept-a1226): mixed child+new sections, KS opening 3→1, 4 mixed independent edits, bulk mixed supplier create/switch, empty DS retained siblings, company qty up to 128. Release/App и Pilot.E2E build 0 ошибок; Core.Tests 1741/1754, 12 прежних сбоев и один таймаут (повтор 65/65). Открытая очередь №01–15; приёмка отдельно, без выпуска.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

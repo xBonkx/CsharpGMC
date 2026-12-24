@@ -72,16 +72,19 @@ public partial class EstimateView
 
     // The pending rows must be exactly the actual typed FIFO articles, in
     // order even when the sole literal root was entered between the headers.
-    private static bool IsMixedArticleBatch(ScopedCellBurst burst,IReadOnlyList<TotalsBatchCell> batch) =>
-        batch.Count is (1 or 2) && burst.Accepted.Count(a=>a.Command.Adapter is SqlTotalsArticleCommand)==batch.Count &&
-        (burst.Accepted.Count==batch.Count || burst.Accepted.Count<=3 && burst.MixedArticleRead is not null &&
-            burst.Accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)==burst.Accepted.Count-batch.Count &&
-            (burst.Accepted.Count==batch.Count+1 || batch.Count==1 &&
-                (burst.ArticleAfterRoot is {Count:2} || burst.ArticlePrefix?.PriorRoot is not null))) &&
-        batch.All(c=>(c.Outcome is null or PendingCellOutcome.Confirmed) &&
-            SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(c.Row.Key,c.Column),out var kind) &&
-            (batch.Count==1 || kind!=SqlTotalsArticle.SmrPercent)) &&
-        batch.Select(c=>TotalsField(c.Row.Key,c.Column)).Distinct().Count()==batch.Count;
+    private static bool IsMixedArticleBatch(ScopedCellBurst burst,IReadOnlyList<TotalsBatchCell> batch)
+    {
+        var roots=burst.Accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand);
+        return burst.Accepted.Count(a=>a.Command.Adapter is SqlTotalsArticleCommand)==batch.Count &&
+            burst.Accepted.Count==roots+batch.Count &&
+            (roots==0 ? batch.Count is >=1 and <SqlTotalsArticlePolicy.MaxMixedSeries :
+                SqlTotalsArticlePolicy.FitsMixedRootSeries(roots,batch.Count) && burst.MixedArticleRead is not null &&
+                (roots==1 || burst.ArticleAfterRoot?.Count==roots || burst.ArticlePrefix?.PriorRoot is not null)) &&
+            batch.All(c=>(c.Outcome is null or PendingCellOutcome.Confirmed) &&
+                SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(c.Row.Key,c.Column),out var kind) &&
+                (batch.Count==1 || kind!=SqlTotalsArticle.SmrPercent)) &&
+            batch.Select(c=>TotalsField(c.Row.Key,c.Column)).Distinct().Count()==batch.Count;
+    }
 
     private static bool OwnsMixedArticleCell(ScopedCellBurst burst,SqlTotalsArticleOriginal original,TotalsBatchCell cell,ScopedCellInput entry) =>
         entry.Command is {Adapter:SqlTotalsArticleCommand article} cmd &&
@@ -179,16 +182,19 @@ public partial class EstimateView
         _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
         (_scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true || PendingArticlePredecessor(row,column) is not null);
 
-    // The root stays pending, the first article already owns its actual row
-    // and exact figures. A third, distinct field uses the same native cut.
-    private WarmTotalsRoot? PendingSecondMixedArticle(ScopedCellBurst burst) =>
-        burst is {Running:true,ArticleAfterRoot:{} root,Accepted:[var first,var article]} &&
-        ReferenceEquals(root.Input,first) && !first.Completion.IsCompleted && PendingOrConfirmedPrice(article) &&
+    // The exact warm root run remains pending while the actual, distinct
+    // direct article rows own their displayed values. Add another article
+    // only within the same bounded series and native cut.
+    private WarmTotalsRoot? PendingMixedArticleContinuation(ScopedCellBurst burst) =>
+        burst is {Running:true,ArticleAfterRoot:{} root,ArticlePrefix:null,FooterMixed:null} && !root.Image.HasArticles &&
+        burst.Accepted.Count>root.Count && SqlTotalsArticlePolicy.FitsMixedRootSeries(root.Count,burst.Accepted.Count-root.Count+1) &&
+        root.Roots.Select(r=>r.Input).SequenceEqual(burst.Accepted.Take(root.Count)) && !root.Input.Completion.IsCompleted &&
+        burst.Accepted.Skip(root.Count).All(a=>a.Command.Adapter is SqlTotalsArticleCommand && PendingOrConfirmedPrice(a)) &&
         root.Basis() && ScopedCellBurstCurrent(burst,"totals") && OwnsMixedArticlePublication(burst,root.Read)
             ? root : null;
 
     private bool TotalsArticleBurstOpen => _scopedCellBurst is { } burst &&
-        (WarmTotalsInput(burst) is not null || PendingSecondMixedArticle(burst) is not null || _totalsPendingDisplay?.Batch is not null && burst.MixedArticleRead is null &&
+        (WarmTotalsInput(burst) is not null || PendingMixedArticleContinuation(burst) is not null || _totalsPendingDisplay?.Batch is not null && burst.MixedArticleRead is null &&
         (burst.Running || _saveAwaitingReadback) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
         ScopedCellBurstCurrent(burst, "totals"));
 
@@ -213,7 +219,7 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
             { CostTabOwner = transport.OwnerCurrent, CostTabReadOwner = transport.ReadOwnerCurrent, ParentTotalsCells = _scopedCells, TotalsBasis = basis };
         var firstRoot=WarmTotalsInput(burst);
-        var root=firstRoot ?? PendingSecondMixedArticle(burst);
+        var root=firstRoot ?? PendingMixedArticleContinuation(burst);
         if(root is null && burst.Accepted.Any(a=>a.Command.Adapter is not SqlTotalsArticleCommand)) return false;
         AcceptedMoneyImage? combined=null;
         if(root is not null)

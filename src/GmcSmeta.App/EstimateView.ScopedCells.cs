@@ -198,7 +198,7 @@ public partial class EstimateView
         var latest = _scopedCellReadbacks.Values.ToArray();
         if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
             ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
-            burst.Accepted.Count is (2 or 3) && (burst.Accepted.Count==2 || burst.FooterMixed is null) &&
+            burst.Accepted.Count is >=2 and <=SqlTotalsArticlePolicy.MaxMixedSeries && (burst.Accepted.Count==2 || burst.FooterMixed is null) &&
             latest.Length==burst.Accepted.Count && _scopedIdentityCursor is {} treeFloor && ReferenceEquals(treeFloor,cursor) &&
             _scopedEstimateIdentity is { EstimateCells:true } tree && tree.Owner==_scopedStructureIdentity && tree.Nonce==burst.Nonce &&
             burst.Accepted.All(item=>item.ConfirmedReceipt is {} own && own.ClientSessionId==_scopedSession &&
@@ -212,7 +212,7 @@ public partial class EstimateView
                 .Where(i=>burst.Accepted[i].Command.Adapter is SqlPurchasePriceKeyCommand).ToArray();
             var roots=rootSlots.Select(i=>burst.Accepted[i]).ToArray();
             var headers=burst.Accepted.Where(item=>item.Command.Adapter is SqlTotalsArticleCommand).ToArray();
-            if (roots.Length is (1 or 2) && headers.Length is (1 or 2) && roots.Length+headers.Length==burst.Accepted.Count &&
+            if (SqlTotalsArticlePolicy.FitsMixedRootSeries(roots.Length,headers.Length) && roots.Length+headers.Length==burst.Accepted.Count &&
                 (burst.FooterMixed is {} footer ? ReferenceEquals(footer.First,burst.Accepted[0]) &&
                     ReferenceEquals(footer.Original,_scopedArticleOriginal) && ReferenceEquals(footer.Read,read) && ReferenceEquals(footer.Cells,cells) :
                     (burst.ArticlePrefix is null || ReferenceEquals(burst.ArticlePrefix.Input,headers[0])) &&
@@ -256,7 +256,7 @@ public partial class EstimateView
         // A bounded company quantity burst uses the identity writer in КП,
         // or a chained graph writer in Materials/Summary. Keep the accepted
         // FIFO and every exact receipt; dictionary order is not that proof.
-        if (burst.CompanyRows is { Count:1 or 2 } &&
+        if (burst.CompanyRows is { Count:>=1 and <=SqlWriteQueueMode.MaxPendingCommands } &&
             burst.Accepted.Count==burst.CompanyRows.Count && latest.Length==burst.Accepted.Count &&
             ReferenceEquals(_scopedIdentityCursor,cursor) && _scopedEstimateIdentity is { } heldIdentity &&
             burst.CompanyRows.SetEquals(burst.Accepted.Select(i=>i.Id)) &&
@@ -266,7 +266,7 @@ public partial class EstimateView
                  burst.CostTabOwner is not null && companyInput.Command.Adapter is SqlFinancialGraphCommand companyGraph &&
                     companyGraph.OwnLiteralCompanyQuantity(companyReceipt,_scopedSession)?.Target.Id==companyInput.Id)))
             return new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray());
-        if (burst.CompanyRows is {Count:2}) return null; // no unordered or incomplete company pair proof
+        if (burst.CompanyRows is {Count:>1}) return null; // no unordered or incomplete company series proof
         if (latest.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);
         // Final native values cannot prove the intermediate operations. Preserve the
@@ -284,10 +284,10 @@ public partial class EstimateView
     private static MixedArticleReceipt[]? CaptureMixedArticleReceipts(CellReadback sparse,SqlTotalsArticleOriginal original,
         IReadOnlySet<string> enabled,string nonce,Guid epoch,Guid session)
     {
-        if(sparse.Writes.Length is <2 or >3 || sparse.MixedRootCount is <1 or >2 || sparse.MixedRootCount>=sparse.Writes.Length ||
-            sparse.Writes.Length==3 && sparse.HeaderOriginal is not null ||
+        if(!SqlTotalsArticlePolicy.FitsMixedRootSeries(sparse.MixedRootCount,sparse.Writes.Length-sparse.MixedRootCount) ||
+            sparse.Writes.Length>2 && sparse.HeaderOriginal is not null ||
             sparse.HeaderOriginal is {} header && !header.SameMixedHeader(original)) return null;
-        var result=new List<MixedArticleReceipt>(2);
+        var result=new List<MixedArticleReceipt>(sparse.Writes.Length-sparse.MixedRootCount);
         foreach (var (adapter,receipt) in sparse.Writes.AsSpan(0,sparse.Writes.Length-sparse.MixedRootCount))
         {
             if(adapter is not SqlTotalsArticleCommand article || !enabled.Contains(article.Kind) || article.FixtureNonce!=nonce ||

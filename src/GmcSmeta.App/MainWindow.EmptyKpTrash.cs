@@ -106,7 +106,7 @@ public partial class MainWindow
         try
         {
             // Same Snapshot as on a direct invocation: both adapters, receipt slot,
-            // sole MAIN/child, payload, negative references and legal state. No write.
+            // exact MAIN and retained DS, payload, negative references and legal state. No write.
             var command = await CaptureEmptyTrashAsync(connection, nonce, shown, doc, dop: true, token: probe.Token);
             var review = new DopMenuReview(doc, page, server, connection, nonce, shown, visit, generation, command);
             if (probe.IsCancellationRequested || !ReferenceEquals(item.Tag, probe) || !menuCurrent() ||

@@ -21,7 +21,7 @@ public static partial class SqlServerRateTransfer
             if(supplierSwitches.Length>0)
                 try { touches=ReadSupplierTouches(conn,tx,new(Intent),token,receipt.GeneratedIdentity); }
                 catch (Exception error) when(error is InvalidDataException or SqlWriteDependencyException) { return false; }
-            try { RequireCreationRoot(conn,tx,token,CreatedPlanResultId(touches)); }
+            try { RequireCreationRoots(conn,tx,token,history&&!redo?null:touches); }
             catch(SqlWriteDependencyException) { return false; }
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
