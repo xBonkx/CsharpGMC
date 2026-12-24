@@ -40,6 +40,12 @@ internal static class RuntimeInputBurstChecks
             window.InitializeWorkspaceNavigation(); window.Show();
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_OVERLAP")=="1")
+            {
+                var destination=int.Parse(Env("GMC_INPUT_SECOND_DOCUMENT"));
+                return RuntimeOpeningOverlapChecks.Run(window,cs,
+                    lease.Documents.Single(d=>d.Id==document),lease.Documents.Single(d=>d.Id==destination));
+            }
             bool physicalMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1" ||
                 Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1";
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
