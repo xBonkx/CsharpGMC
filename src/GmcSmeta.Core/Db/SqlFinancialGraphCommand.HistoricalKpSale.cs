@@ -18,7 +18,37 @@ internal sealed partial class SqlFinancialGraphCommand
         private sealed record Row(long Id,long System,SqlWriteValue Quantity,SqlWriteValue Price,SqlWriteValue Map,long? Plan);
         private readonly Link link;
         private readonly Dictionary<long,Row> rows;
-        private HistoricalKpSale(Link link,Dictionary<long,Row> rows) => (this.link,this.rows)=(link,rows);
+        private readonly NativeRanges ranges;
+        private HistoricalKpSale(Link link,Dictionary<long,Row> rows,NativeRanges ranges) =>
+            (this.link,this.rows,this.ranges)=(link,rows,ranges);
+
+        // A complete owner proof must not scan peer scalar rows after this transaction owns X on
+        // its selected price. The reviewed native leading-range metadata is already shared with
+        // catalog writes; require the same index addresses before the write and after its receipt.
+        private sealed class NativeRanges(Dictionary<int,string> names)
+        {
+            private static readonly (string Table,string Key)[] Keys=
+            [
+                ("positions","id"),("positions","stage_src"),("positions","parent_id"),
+                ("act_lines","position_id"),("procurement","position_id"),
+                ("shipment_lines","position_id"),("movements","position_id")
+            ];
+            private static readonly string IndexSql=SqlCatalogFillWorkRanges.BuildLeadingRangeProof(Keys);
+            internal static NativeRanges? Read(SqlConnection c,SqlTransaction tx,CancellationToken token)
+            {
+                var found=SqlCatalogFillWorkRanges.IndexNames(c,tx,IndexSql,token);
+                return Enumerable.Range(1,Keys.Length).All(i=>found.TryGetValue(i,out var name) &&
+                    name.Length is >0 and <=128)?new(found):null;
+            }
+            internal bool Same(NativeRanges other)=>names.Count==other.Names.Count &&
+                names.All(p=>other.Names.TryGetValue(p.Key,out var value)&&StringComparer.Ordinal.Equals(value,p.Value));
+            private Dictionary<int,string> Names=>names;
+            internal string Seek(int slot,bool hold=false,bool update=false)
+            {
+                var sql=SqlCatalogFillWorkRanges.Seek(names[slot],Keys[slot-1].Key,hold);
+                return update?One(sql,"WITH (","WITH (UPDLOCK,"):sql;
+            }
+        }
 
         // One legacy DOP refers directly to this unlocked KP as its legal base. That edge is NOT
         // a price-copy edge: the native stage-price writer follows stage_of/stage_src only.
@@ -58,6 +88,26 @@ internal sealed partial class SqlFinancialGraphCommand
         private static string IdentitySql => One(SqlSectionOrderOriginal.EstimateCellIdentitySql,
             "d.base_contract_id=c.id AND c.kind<>N'main'","d.base_contract_id=c.id AND c.kind<>N'main' AND d.id<>@child");
 
+        private static string AddressedIdentitySql(NativeRanges ranges)
+        {
+            // Keep every original owner, structure, foreign-stage/act and schema predicate.
+            // Start the position proofs at NON-NULL stage references and actual act lines,
+            // then look up only the referenced native ID. An eligible ordinary selected root
+            // has neither link, so these checks cannot wait on a different eligible price root.
+            // FORCE ORDER prevents the optimizer from reversing the proof into a PK/owner scan.
+            // No HOLDLOCK is added to the global positive reference ranges: the original
+            // read-committed structural proof, shared legal scopes and selected native ranges remain.
+            var id=ranges.Seek(1);var stage=ranges.Seek(2);
+            var sql=One(IdentitySql,"FROM dbo.positions p JOIN dbo.systems sy",$"FROM dbo.positions p {stage} JOIN dbo.systems sy");
+            sql=One(sql,"LEFT JOIN dbo.positions src ON src.id=p.stage_src",$"LEFT JOIN dbo.positions src {id} ON src.id=p.stage_src");
+            sql=One(sql,"FROM dbo.positions linked JOIN dbo.positions p ON p.id=linked.stage_src",
+                $"FROM dbo.positions linked {stage} JOIN dbo.positions p {id} ON p.id=linked.stage_src");
+            const string act="JOIN dbo.positions p ON p.id=al.position_id";
+            if(sql.Split(act,StringSplitOptions.None).Length!=3)throw InvalidRoot();
+            sql=sql.Replace(act,$"JOIN dbo.positions p {id} ON p.id=al.position_id",StringComparison.Ordinal);
+            return sql.TrimEnd().TrimEnd(';')+" OPTION(FORCE ORDER);";
+        }
+
         private static Link? ReadLink(SqlConnection c,SqlTransaction tx,long doc,bool locked,CancellationToken token)
         {
             using var cmd=new SqlCommand(HeaderSql(locked),c,tx);
@@ -69,9 +119,10 @@ internal sealed partial class SqlFinancialGraphCommand
             return !r.Read() && !r.NextResult()?value:null;
         }
 
-        private static SqlSectionIdentity ReadOwner(SqlConnection c,SqlTransaction tx,long doc,Link link,CancellationToken token)
+        private static SqlSectionIdentity ReadOwner(SqlConnection c,SqlTransaction tx,long doc,Link link,CancellationToken token,
+            NativeRanges? ranges=null)
         {
-            using var cmd=new SqlCommand(IdentitySql,c,tx);
+            using var cmd=new SqlCommand(ranges is null?IdentitySql:AddressedIdentitySql(ranges),c,tx);
             cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=doc;cmd.Parameters.Add("@child",SqlDbType.BigInt).Value=link.Child;
             using var cancel=SqlReadCancellation.Register(cmd,token);using var r=SqlReadCancellation.ExecuteReader(cmd,token);
             var identity=SqlSectionIdentity.ReadOwned(r,doc,token);
@@ -80,9 +131,10 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         private static Dictionary<long,Row> ReadRows(SqlConnection c,SqlTransaction tx,SqlSectionIdentity o,
-            Link link,long? position,CancellationToken token)
+            Link link,long? position,CancellationToken token,NativeRanges? ranges=null)
         {
             var locked=position.HasValue;
+            if(locked!=(ranges is not null))throw InvalidRoot();
             var h=locked?" WITH(HOLDLOCK)":"";
             var sql=DirectCompanyQuantitySql(locked,exactPosition:locked);
             // Sale changes neither the plan nor the invoice. Retain the exact (possibly missing)
@@ -91,6 +143,16 @@ internal sealed partial class SqlFinancialGraphCommand
             sql=One(sql,"WHERE c.id=@owner",$"LEFT JOIN dbo.procurement pr{h} ON pr.position_id=p.id\nWHERE c.id=@owner");
             sql=One(sql,$"AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr{h} WHERE pr.position_id=p.id)","AND pr.cost_price IS NULL");
             sql=One(sql,$"linked{h} WHERE linked.base_contract_id=c.id",$"linked{h} WHERE linked.base_contract_id=c.id AND linked.id<>@child");
+            if(ranges is not null)
+            {
+                sql=One(sql,"dbo.positions p WITH(UPDLOCK,HOLDLOCK)",$"dbo.positions p {ranges.Seek(1,hold:true,update:true)}");
+                sql=One(sql,$"dbo.positions child{h} WHERE child.parent_id",$"dbo.positions child {ranges.Seek(3,hold:true)} WHERE child.parent_id");
+                sql=One(sql,$"dbo.positions child{h} WHERE child.stage_src",$"dbo.positions child {ranges.Seek(2,hold:true)} WHERE child.stage_src");
+                sql=One(sql,$"dbo.act_lines al{h}",$"dbo.act_lines al {ranges.Seek(4,hold:true)}");
+                sql=One(sql,$"dbo.procurement pr{h}",$"dbo.procurement pr {ranges.Seek(5,hold:true)}");
+                sql=One(sql,$"dbo.shipment_lines sl{h}",$"dbo.shipment_lines sl {ranges.Seek(6,hold:true)}");
+                sql=One(sql,$"dbo.movements mv{h}",$"dbo.movements mv {ranges.Seek(7,hold:true)}");
+            }
             using var cmd=new SqlCommand(sql,c,tx);
             cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=o.ContractId;cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=o.ObjectId;
             cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=o.CompanyId!.Value;cmd.Parameters.Add("@child",SqlDbType.BigInt).Value=link.Child;
@@ -117,12 +179,13 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             SqlFeedSnapshot.RequireSnapshot(c,tx);
             if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || ReadLink(c,tx,doc,false,token) is not {} link)return null;
+            if(NativeRanges.Read(c,tx,token) is not {} ranges)return null;
             var id=ReadOwner(c,tx,doc,link,token);
             if(id.ProtocolEpoch!=epoch)return null;
             var graph=SqlLinkedFinancialGraph.Read(c,tx,doc);if(graph.HasOtherContract)return null;
             var rows=ReadRows(c,tx,id,link,null,token);
             if(rows.Count==0)return null;
-            var proof=new HistoricalKpSale(link,rows);
+            var proof=new HistoricalKpSale(link,rows,ranges);
             return new(nonce,id,graph){HistoricalSale=proof};
         }
 
@@ -194,12 +257,13 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             internal void RequireCurrent(SqlConnection c,SqlTransaction tx,SqlFinancialGraphOriginal o)
             {
-                if(ReadLink(c,tx,o.Identity.ContractId,true,default)!=proof.link ||
-                    ReadOwner(c,tx,o.Identity.ContractId,proof.link,default)!=o.Identity ||
-                    ReadRows(c,tx,o.Identity,proof.link,id,default).GetValueOrDefault(id)!=row)throw InvalidRoot();
+                if(NativeRanges.Read(c,tx,default) is not {} current || !proof.ranges.Same(current) ||
+                    ReadLink(c,tx,o.Identity.ContractId,true,default)!=proof.link ||
+                    ReadOwner(c,tx,o.Identity.ContractId,proof.link,default,proof.ranges)!=o.Identity ||
+                    ReadRows(c,tx,o.Identity,proof.link,id,default,proof.ranges).GetValueOrDefault(id)!=row)throw InvalidRoot();
             }
             internal bool Matches(SqlFinancialGraphOriginal current)=>current.HistoricalSale is {} other && other.link==proof.link &&
-                other.rows.GetValueOrDefault(id)==row && other.CanEdit(current,id);
+                proof.ranges.Same(other.ranges) && other.rows.GetValueOrDefault(id)==row && other.CanEdit(current,id);
         }
     }
 }
