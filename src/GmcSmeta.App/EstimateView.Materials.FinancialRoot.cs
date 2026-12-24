@@ -7,43 +7,55 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     // One ordinary physical root with the SAME existing procurement row and
-    // an actual SQL NULL invoice cost. Other purchases (including actual zero,
-    // component/group, signed and linked stage rows) keep their old admission.
+    // an actual SQL NULL invoice cost. Actual zero, component/group, signed
+    // and linked stage rows retain their established admissions.
     private (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)?
-        MaterialsFinancialRootPlan(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
+        MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
     {
-        if(field!="purchase_price" || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
+        if(field is not ("purchase_price" or "price" or "qty") || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
             _materialsFilterDeferred || _materialsLoading || _materialsBusy || _inlineStagesOn ||
             _estimate is not {Locked:false} || !_isKp || _doc.IsStage ||
             row is not { IsGroup:false,IsSub:false,IsSystemHeader:false,HasChildren:false,HasFact:false,
                 Source:{ParentId:null,NativeProcurementId:>0,Fact:null,Work:false,IsAreaSummary:false} source } ||
             source.Id!=row.PositionId || _scopedMaterialsFinancial is not {} basis ||
             !FinancialBasisCurrent(basis,cursor) || !FinancialRootAvailable(row.PositionId,"materials",basis,field) ||
-            ScopedMaterialsFinancialPlan(row,field,cursor) is not {} plan ||
-            !ReferenceEquals(basis,plan.Financial) || plan.Original.ProcurementId!=source.NativeProcurementId ||
-            plan.Original.Fact.Value is not null) return null;
-        return plan;
+            (field=="qty" && _scopedMaterialsCells?.Numbers.ContainsKey((source.Id,field))==true ||
+             field is ("price" or "purchase_price") && ScopedExistingMaterialsPrice(row,field,cursor) is not null) ||
+            _scopedMaterialsMarkup is not {} snapshot || !ReferenceEquals(snapshot.Cursor,cursor) ||
+            !snapshot.Originals.TryGetValue(source.Id,out var operand) ||
+            basis.FinancialRoots?.Operands.TryGetValue(source.Id,out var native)!=true || !ReferenceEquals(native,operand) ||
+            operand.ProcurementId!=source.NativeProcurementId || operand.Fact.Value is not null ||
+            !_materialsById.TryGetValue(source.Id,out var shown) || !ReferenceEquals(shown,source) ||
+            !MatchesScopedMaterialsMarkup(source.Id,snapshot) || row.Name!=source.Name || row.Unit!=source.Unit ||
+            row.Plan!=source.Plan || row.UnitCost!=source.Plan || row.CostRaw!=MaterialsPlanInput(source) ||
+            row.Price!=source.Price || row.PriceRaw!=MaterialsSaleInput(source) ||
+            row.QtyRaw!=source.Qty.ToString("0.############################",Ru) ||
+            !basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,source.Id,"qty"),out var qty) ||
+            !(qty.Value is double raw && double.IsFinite(raw) && Money.FromDouble(raw)==source.Qty ||
+              qty.Value is null && source.Qty==0m)) return null;
+        if(field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
+        return (basis,snapshot,operand);
     }
 
     // A null offer means the original (idle) formula/graph editor may handle
     // the input. Never fall into it while a prior independent series owns FIFO.
-    private bool? TryQueueMaterialsFinancialPlan(ScopedMaterialsEditor editor,string input)
+    private bool? TryQueueMaterialsFinancialRoot(ScopedMaterialsEditor editor,string input)
     {
         var row=editor.Row;var field=editor.Field;
-        // The common financial FIFO currently reserves non-empty literal inputs.
-        // Clear/formula keep their original idle route; never force a new writer.
-        if(string.IsNullOrWhiteSpace(input) || editor.FinancialPlan is not {} plan || MaterialsFinancialRootPlan(row,field,editor.Cursor) is not {} current ||
+        if(editor.FinancialRoot is not {} plan) return _scopedCellBurst?.FinancialRootBasis is not null?false:null;
+        if(MaterialsFinancialRootOperand(row,field,editor.Cursor) is not {} current ||
             !ReferenceEquals(plan.Financial,current.Financial) || !ReferenceEquals(plan.Snapshot,current.Snapshot) ||
-            !ReferenceEquals(plan.Original,current.Original) ||
-            !TryFinancialRootLiteral(plan.Financial,row.PositionId,field,input,out var price) || price is null)
-            return _scopedCellBurst?.FinancialRootBasis is not null ? false : null;
+            !ReferenceEquals(plan.Original,current.Original)) return false;
+        // Materials has historically treated an empty quantity edit as zero.
+        var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;
+        if(!TryFinancialRootLiteral(plan.Financial,row.PositionId,field,literal,out var price) || price is null)
+            return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty" ? false : null;
         if(row.Source is not {} source || MaterialsGrid is not {} grid)return false;
         // Exact same native price change drives the canonical existing Material
         // display math before the command preparation/SQL. No optimistic receipt.
         var painted=ProjectMaterialsMoney([price],field,new Dictionary<long,CostMaterialsPosition>{{source.Id,source}},[row])
             .GetValueOrDefault(row);
-        if(painted?.PreparedMoneyBatch is null)
-            return _scopedCellBurst?.FinancialRootBasis is not null ? false : null;
+        if(painted?.PreparedMoneyBatch is not {} batch) return false;
 
         var owner=_scopedCursor;var observed=_materialsFeedObserved;var kinds=_materialsFeedKinds;
         var session=_scopedSession;var connection=_sqlConnectionString;var items=grid.ItemsSource;
@@ -73,9 +85,37 @@ public partial class EstimateView
         // A later own pending display does not become a new native original.
         bool Admitting()=>Owns() &&
             row.Name==source.Name && row.Unit==source.Unit && row.Plan==source.Plan &&
-            row.UnitCost==source.Plan && row.Price==source.Price && row.CostRaw==MaterialsPlanInput(source) && !row.HasFact;
+            row.UnitCost==source.Plan && row.Price==source.Price && row.CostRaw==MaterialsPlanInput(source) &&
+            row.PriceRaw==MaterialsSaleInput(source) && row.QtyRaw==source.Qty.ToString("0.############################",Ru) && !row.HasFact;
         if(!Admitting())return false;
-        return QueueFinancialRoot(row,source.Id,"materials",field,input,"Материалы: "+row.Name,plan.Financial,Owns,
-            ()=>Admitting()?BeginMaterialsCellDisplay(editor,painted.CostText,MaterialDisplayCell.Cost,painted):null);
+        var cell=field switch {"qty"=>MaterialDisplayCell.Quantity,"price"=>MaterialDisplayCell.Sale,_=>MaterialDisplayCell.Cost};
+        var text=field switch {"qty"=>painted.QtyText,"price"=>painted.PriceText,_=>painted.CostText};
+        Action<PendingCellOutcome>? Paint()
+        {
+            if(!Admitting())return null;
+            var money=BeginMaterialsCellDisplay(editor,text,cell,painted);
+            if(money is null)return null;
+            if(field!="qty")return money;
+            if(!Owns()){money(PendingCellOutcome.Rejected);return null;}
+            var quantity=BeginCostTabIdentityPreview(row,"qty",painted.QtyText);
+            if(Owns())return outcome=>{try{quantity(outcome);}finally{money(outcome);}};
+            quantity(PendingCellOutcome.Rejected);money(PendingCellOutcome.Rejected);return null;
+        }
+        Action<PendingCellOutcome>? Prepared(SqlWritePreparedCommand prepared)
+        {
+            // Promote the exact same preview rows to the real command proof.
+            // Replace, rather than mutate, the batch captured by any older
+            // aggregate worker; QueueMaterialsAggregate cancels that frame.
+            if(Owns() && prepared.Adapter is SqlFinancialGraphCommand graph &&
+                plan.Financial.FinancialRoots!.OwnsCommand(graph,plan.Financial.Original,source.Id,field) &&
+                prepared.Intent.Changes.Contains(price) && _materialsSalePreviews.TryGetValue((row,null),out var preview) &&
+                ReferenceEquals(preview.Batch,batch))
+            {
+                preview.Batch=batch with {Inputs=prepared.Intent.Changes,NativeWriter=prepared};
+                QueueMaterialsAggregate();
+            }
+            return null;
+        }
+        return QueueFinancialRoot(row,source.Id,"materials",field,literal,"Материалы: "+row.Name,plan.Financial,Owns,Paint,Prepared);
     }
 }

@@ -174,6 +174,7 @@ public partial class EstimateView
         internal DiscountNoteOffer? DiscountNote { get; init; }
         internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
+        internal (ScopedFinancialBasis Financial,ScopedMaterialsMarkupBasis Snapshot,SqlMaterialMarkupOriginal Original)? FinancialRoot { get; init; }
     }
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
 
@@ -351,7 +352,7 @@ public partial class EstimateView
                 (direct.Cell.Value.Value is not null || direct.Cell.FormulaEvidence.Value is not null)
                 ? [row.PositionId] : null;
         // Only this frozen typed root may reopen or extend a financial-series read.
-        if ((inline || probeReadback) && MaterialsFinancialRootPlan(row,field,cursor) is not null) return [row.PositionId];
+        if ((inline || probeReadback) && MaterialsFinancialRootOperand(row,field,cursor) is not null) return [row.PositionId];
         // This extra typed original belongs only to a literal single inline price,
         // never the name/unit alias, menu clear, percent or grouped operations.
         if (inline && ScopedMaterialsCompanyQuantityBasis(row, field, cursor) is not null) return [row.PositionId];
@@ -489,7 +490,7 @@ public partial class EstimateView
         if (_scopedCellBurst is {} textBurst && (probeReadback || textBurst.SupersededOwnRead is not null) &&
             OrdinaryIdentityTextPrefix(textBurst) && field is not ("name" or "unit")) return false;
         if (_scopedCellBurst?.FinancialRootBasis is not null)
-            return _scopedMaterialsCursor is { } financialCursor && MaterialsFinancialRootPlan(row,field,financialCursor) is not null;
+            return _scopedMaterialsCursor is { } financialCursor && MaterialsFinancialRootOperand(row,field,financialCursor) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)
             return !probeReadback && CompanyQuantityAvailable(row.PositionId, "materials") &&
                 _scopedMaterialsCursor is { } cursorForQuantity && ScopedMaterialsCompanyQuantityBasis(row, field, cursorForQuantity) is not null;
@@ -804,6 +805,10 @@ public partial class EstimateView
             if (validation.Error is { } error) SetStatus(error, true);
             return false;
         }
+        if (editor.FinancialRoot is not null)
+        {
+            if(TryQueueMaterialsFinancialRoot(editor,input) is bool submitted)return submitted;
+        }
         if (editor.CompanyQuantityBasis is not null)
         {
             if (!ReferenceEquals(editor.CompanyQuantityBasis, ScopedMaterialsCompanyQuantityBasis(row, field, editor.Cursor)))
@@ -822,7 +827,6 @@ public partial class EstimateView
             if (ScopedMaterialsFinancialPlan(row, field, editor.Cursor) is not { } current ||
                 !ReferenceEquals(plan.Financial, current.Financial) || !ReferenceEquals(plan.Snapshot, current.Snapshot) ||
                 !ReferenceEquals(plan.Original, current.Original)) return false;
-            if(TryQueueMaterialsFinancialPlan(editor,input) is bool submitted)return submitted;
             _ = SubmitScopedMaterialsFinancialPriceAsync(editor, input);
             return true;
         }
@@ -2343,6 +2347,7 @@ public partial class EstimateView
                    (MaterialsCostTabIdentity(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsFinancialSale(scopedRow, field, financialCursor) is not null ||
                     ScopedMaterialsFinancialPlan(scopedRow, field, financialCursor) is not null ||
+                     MaterialsFinancialRootOperand(scopedRow,field,financialCursor) is not null ||
                     ScopedMaterialsCompanyQuantityBasis(scopedRow, field, financialCursor) is not null))) ||
                 _scopedMaterialsCursor is not { } cursor)
             {
@@ -2354,6 +2359,7 @@ public partial class EstimateView
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
                 ScopedMaterialsFinancialPlan(scopedRow, field, cursor), MaterialsCostTabIdentity(scopedRow, field, cursor))
             { CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
+                FinancialRoot = MaterialsFinancialRootOperand(scopedRow,field,cursor),
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);

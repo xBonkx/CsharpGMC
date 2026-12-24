@@ -156,7 +156,7 @@ public partial class EstimateView
         internal bool SupersededFinancial { get; init; }
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
         internal bool Uncertain { get; set; }
-        internal MaterialMoneyBatch? Batch { get; init; }
+        internal MaterialMoneyBatch? Batch { get; set; }
         internal long SettledAfter { get; set; } = long.MaxValue;
     }
 
