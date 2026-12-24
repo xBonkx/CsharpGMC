@@ -16,17 +16,20 @@ public partial class EstimateView
         SummaryProjectionOptions Options, SummaryPreparationCache Cache);
     private sealed record AddressedCostRead(ScopedFinancialBasis Parent, CellReadback Readback,
         ScopedFinancialBasis Tab, IReadOnlySet<string> Kinds, Guid Session, Func<bool> ViewCurrent,
-        AddressedMaterialsSeed? Materials = null, AddressedSummarySeed? Summary = null);
+        AddressedMaterialsSeed? Materials = null, AddressedSummarySeed? Summary = null, bool CrossTab = false);
     private sealed record AddressedCostReadback(AddressedCostRead Source, ScopedFinancialBasis Parent,
         ScopedMaterialsSnapshot? Materials = null, MaterialsPreparedProjection? MaterialsProjection = null,
         OwnedSummarySnapshot? Summary = null, PreparedSummaryProjection? SummaryProjection = null);
 
     // Used by the parent exact-prefix collector; the common FIFO and receipt
     // barriers still provide the actual per-operation admission.
-    private bool CostAddressedPurchaseOwnerCurrent(ScopedCellBurst burst,bool financialPlanSeries=false)
+    private bool CostAddressedPurchaseOwnerCurrent(ScopedCellBurst burst,bool financialPlanSeries=false,PassiveFinancialRoot? cross=null)
     {
         if ((!financialPlanSeries && !burst.AddressedPurchaseLane || financialPlanSeries &&
-             (burst.FinancialRootBasis is null || burst.AddressedPurchaseLane)) || burst.CostTabOwner?.Invoke()!=true ||
+             (burst.FinancialRootBasis is null || burst.AddressedPurchaseLane)) ||
+            (cross is null ? burst.CostTabOwner?.Invoke()!=true :
+                !financialPlanSeries || burst.CostTabOwner is not null || !ReferenceEquals(_financialRootPassive,cross) ||
+                !ReferenceEquals(cross.Burst,burst) || cross.Target.Mode!=_visibleEstimateMode) ||
             burst.Arrival is not null || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
             _scopedEstimateFinancial is not {} parent || !ReferenceEquals(parent.Cursor,burst.Cursor))
         { StartupTrace.Mark("addressed_cost_prefix_owner_refused"); return false; }
@@ -37,7 +40,7 @@ public partial class EstimateView
         var seen=summary?_summaryFeedObserved:_materialsFeedObserved;
         var kinds=summary?_summaryFeedKinds:_materialsFeedKinds;
         if(basis is null || cursor is null || seen is null ||
-            financialPlanSeries && !ReferenceEquals(basis,burst.FinancialRootBasis))
+            financialPlanSeries && !ReferenceEquals(basis,cross?.Target.Basis??burst.FinancialRootBasis))
         { StartupTrace.Mark("addressed_cost_prefix_native_missing"); return false; }
         if(!ReferenceEquals(cursor,basis.Cursor) || !cursor.IsCompletedContinuationOf(burst.Cursor) || cursor.Version!=burst.Cursor.Version)
         { StartupTrace.Mark("addressed_cost_prefix_cursor_refused"); return false; }
@@ -51,6 +54,31 @@ public partial class EstimateView
         StartupTrace.Mark("addressed_cost_prefix_exact"); return true;
     }
 
+    // The active warm handoff retains the KP as the sole writer. Freeze
+    // this exception only for the two actual confirmed tickets from that
+    // exact source/target visit, never for a passive or predicted cursor.
+    private PassiveFinancialRoot? CaptureConfirmedCrossCostOwner(ScopedCellBurst burst,CellReadback read,
+        ScopedFinancialBasis parent,SqlWriteFeedCursor floor)
+    {
+        if(burst.CostTabOwner is not null || _financialRootPassive is not
+            {Active:true,Paint:not null,Prefix:{} prefix,TargetWriterOwner:not null} cross ||
+            !ReferenceEquals(cross.Burst,burst) || cross.Session!=_scopedSession ||
+            cross.Target.Mode!=_visibleEstimateMode || !cross.Current ||
+            !ReferenceEquals(parent,burst.FinancialRootBasis) ||
+            !ReferenceEquals(parent.Original,read.FinancialRootOriginal) ||
+            !ReferenceEquals(burst.Cursor,floor) || !ReferenceEquals(burst.Document,read.Document) ||
+            burst.FinancialReservations is not [var first,var second] || !ReferenceEquals(first,prefix) ||
+            first.Position==second.Position || first.Field is not ("price" or "qty") ||
+            read.Writes.Length!=2 || burst.Accepted is not [var source,var target] ||
+            source.Id!=first.Position || target.Id!=second.Position ||
+            !ReferenceEquals(read.Writes[0].Adapter,source.Command.Adapter) ||
+            !ReferenceEquals(read.Writes[1].Adapter,target.Command.Adapter) ||
+            !ReferenceEquals(read.Writes[0].Receipt,source.ConfirmedReceipt) ||
+            !ReferenceEquals(read.Writes[1].Receipt,target.ConfirmedReceipt) ||
+            !ExactFinancialRootPrefix(burst))return null;
+        return cross;
+    }
+
     // Freeze ONLY the currently mounted cost table. The other tabs retain their
     // ordinary invalidation rules; a tab/filter/visit change falls back to SQL.
     private AddressedCostRead? CaptureAddressedCostRead(CellReadback? readback,
@@ -60,7 +88,8 @@ public partial class EstimateView
             !ReferenceEquals(parent.Cursor,floor) || _scopedCellBurst is not {} burst || read.Writes.Length==0)
             return null;
         bool financialPlanSeries=read.FinancialRootOriginal is not null;
-        if(!CostAddressedPurchaseOwnerCurrent(burst,financialPlanSeries) ||
+        var cross=financialPlanSeries?CaptureConfirmedCrossCostOwner(burst,read,parent,floor):null;
+        if(!CostAddressedPurchaseOwnerCurrent(burst,financialPlanSeries,cross) ||
             (financialPlanSeries ? !ReferenceEquals(read.FinancialRootOriginal,burst.FinancialRootBasis?.Original) ||
                 read.Writes.Any(w=>w.Adapter is not SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} root ||
                     root.OwnFinancialRootValue(w.Receipt,_scopedSession) is not {Target.Field:"purchase_price" or "price" or "qty"})
@@ -102,7 +131,8 @@ public partial class EstimateView
                 ReferenceEquals(old.Suppliers?.InvoiceFact,_scopedMaterialsInvoiceFact) &&
                 ReferenceEquals(old.Markup,_scopedMaterialsMarkup) && ReferenceEquals(old.Palette,_scopedMaterialsPalette) &&
                 ReferenceEquals(old.OrdinarySales,_publishedMaterialsOrdinarySales) && ReferenceEquals(old.PlanLeaf,_materialsPlanLeaf);
-            return new(parent,read,tab,kinds,session,Current,Materials:new(old,options,CaptureMaterialsPreparationCounts(),CaptureMaterialsSalePreviewReadback()));
+            return new(parent,read,tab,kinds,session,Current,Materials:new(old,options,CaptureMaterialsPreparationCounts(),CaptureMaterialsSalePreviewReadback()),
+                CrossTab:cross is not null);
         }
         if(_visibleEstimateMode=="summary" && _summaryMode=="kp" && ScopedSummaryUnfiltered &&
             !_summaryLoading && !_summaryBusy && !_summaryReadOnlyShape && !_summarySearchDirty &&
@@ -134,7 +164,7 @@ public partial class EstimateView
                 ReferenceEquals(old.Rules,_scopedSummaryTotalsRules) && ReferenceEquals(old.Suppliers,_scopedSummarySuppliers) &&
                 ReferenceEquals(old.NumberedPlan,_scopedSummaryNumberedPlan) && ReferenceEquals(old.Plans,_scopedSummaryPlans) &&
                 Equals(old.OrdinarySales,_summaryOrdinarySales);
-            return new(parent,read,financial,enabled,session,Current,Summary:new(old,options,cache));
+            return new(parent,read,financial,enabled,session,Current,Summary:new(old,options,cache),CrossTab:cross is not null);
         }
         return null;
     }
@@ -195,7 +225,7 @@ public partial class EstimateView
             var oldPlans=source.Materials?.Original.Markup?.Originals ?? source.Summary?.Original.Plans;
             var oldSeries=source.Tab.FinancialRoots;
             if(financialPlanSeries && (oldPlans is null || oldSeries is null || financialRead is null ||
-                !ReferenceEquals(source.Readback.FinancialRootOriginal,source.Tab.Original) ||
+                !ReferenceEquals(source.Readback.FinancialRootOriginal,source.CrossTab?source.Parent.Original:source.Tab.Original) ||
                 !ReferenceEquals(financialRead.Financial.Cursor,verified.Financial.Cursor) ||
                 !ReferenceEquals(financialRead.Financial.Original.Graph,after.Graph) ||
                 !financialRead.Operations.SetEquals(operations) ||
@@ -274,13 +304,16 @@ public partial class EstimateView
             {
                 if(old.Original.AddressedPurchases is not null || old.EstimateSales is not null ||
                     old.Cursor.Version!=source.Parent.Cursor.Version || !old.Cursor.IsCompletedContinuationOf(source.Parent.Cursor) ||
-                    (financialPlanSeries ? !ReferenceEquals(old,source.Tab) || !ReferenceEquals(old.Original,source.Readback.FinancialRootOriginal)
+                    (financialPlanSeries ? !ReferenceEquals(old,source.Tab) ||
+                        !ReferenceEquals(source.CrossTab?source.Parent.Original:old.Original,source.Readback.FinancialRootOriginal)
                         : !SameGraph(old.Original)))throw new InvalidDataException("Unproved cost graph role");
                 var advanced=old with {Cursor=verified.Financial.Cursor,Original=old.Original with {Graph=after.Graph}};
                 if(!financialPlanSeries)return advanced;
-                // The parent core reader has already proved all actual roots
-                // and this exact initial tab graph. Retain the same typed
-                // candidate map; replace only its changed native operands.
+                // The parent core reader proved all actual roots. AdvanceOwn
+                // additionally compares the entire original Tab graph when
+                // the warm target was captured separately, and checks its
+                // own exact native operands against every receipt. Retain the
+                // typed candidate map, replacing only affected native roots.
                 var next=oldSeries!.AdvanceOwn(advanced.Original,financialRead!.Writes,financialRead.Operands,source.Session);
                 return next is not null?advanced with {FinancialRoots=next}:
                     throw new InvalidDataException("Unproved cost financial root continuation");

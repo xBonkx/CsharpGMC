@@ -138,6 +138,58 @@ public sealed class SqlFinancialRootSeriesTests
     }
 
     [Fact]
+    public void ConfirmedParentAndWarmTargetShareOneTerminalGraphOnlyWhenBothOldNativeBasesAgree()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;
+        var source=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        var session=Guid.NewGuid();
+        var first=source.Prepare(basis,3,"price","18",Guid.NewGuid(),session);
+        var second=source.Prepare(basis,4,"purchase_price","9",Guid.NewGuid(),session,first,Confirm(first));
+        var writes=new[]{(first,Receipt(first)),(second,Receipt(second))};
+        var changed=new Dictionary<long,SqlMaterialMarkupOriginal>
+        {
+            [3]=Operand(epoch,3,sale:18),[4]=Operand(epoch,4,plan:9)
+        };
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,12,1,7);
+        var events=writes.Select((w,i)=>SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(w.Item2,epoch),w.Item2.OperationId,session,epoch,w.Item2.RequestFingerprint,11+i)).ToArray();
+        var terminal=SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,new(end,events),end,
+            ()=>true,roots=>roots.SequenceEqual(new[]{(3L,503L),(4L,504L)}));
+        Assert.NotNull(terminal);
+
+        // A warm sibling may have its own immutable graph and native
+        // operands, not the same object instance or an estimate write role.
+        var tab=basis with {EstimateCells=false,Graph=new(10,basis.Graph.Cells.ToDictionary())};
+        var tabOperands=operands.Keys.ToDictionary(id=>id,id=>Operand(epoch,id));
+        Assert.NotSame(basis.Graph,tab.Graph);Assert.NotSame(operands[3],tabOperands[3]);
+        var warm=SqlFinancialGraphCommand.FinancialRootSeries.Capture(tab,tabOperands)!;
+        var tabTerminal=tab with {Graph=terminal.Graph};
+        var retained=warm.AdvanceOwn(tabTerminal,writes,changed,session);
+        Assert.NotNull(retained);
+        Assert.Equal(V(18d),retained.Operands[3].Sale.Price);
+        Assert.Equal(V(9d),retained.Operands[4].Plan.Price);
+        Assert.Equal(V(12d),warm.Operands[3].Sale.Price);
+        Assert.Equal(V(4d),warm.Operands[4].Plan.Price);
+        Assert.Same(tabOperands[5],retained.Operands[5]);
+        Assert.True(retained.CanReserve(tabTerminal,5,"price"));
+        Assert.Null(warm.AdvanceOwn(tabTerminal,[writes[1]],changed,session));
+        Assert.Null(warm.AdvanceOwn(tabTerminal,writes.Reverse().ToArray(),changed,session));
+        Assert.Null(warm.AdvanceOwn(tabTerminal,writes,changed,Guid.NewGuid()));
+
+        // Matching affected scalar values are NOT enough: a foreign change
+        // to an untouched graph cell or the selected native procurement
+        // original must withhold the retained target's next cursor.
+        var foreignCells=tab.Graph.Cells.ToDictionary();foreignCells[P(5,"price")]=V(13d);
+        var foreignTab=tab with {Graph=new(10,foreignCells)};
+        var foreignOperands=new Dictionary<long,SqlMaterialMarkupOriginal>(tabOperands){[5]=Operand(epoch,5,sale:13)};
+        var foreign=SqlFinancialGraphCommand.FinancialRootSeries.Capture(foreignTab,foreignOperands)!;
+        Assert.Null(foreign.AdvanceOwn(foreignTab with {Graph=terminal.Graph},writes,changed,session));
+        var differentProc=new Dictionary<long,SqlMaterialMarkupOriginal>(tabOperands){[4]=Operand(epoch,4,procurement:999)};
+        var wrongProc=SqlFinancialGraphCommand.FinancialRootSeries.Capture(tab,differentProc)!;
+        Assert.Null(wrongProc.AdvanceOwn(tabTerminal,writes,changed,session));
+    }
+
+    [Fact]
     public void ActualFormulaKeyOrFactOrInboundLinkDoesNotGetLiteralCapability()
     {
         var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;
