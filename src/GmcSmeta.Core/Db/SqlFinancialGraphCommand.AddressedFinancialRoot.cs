@@ -13,7 +13,17 @@ internal sealed partial class SqlFinancialGraphCommand
         internal long Position=>row.PositionId;
         internal string Field=>rootField;
         internal SqlMaterialMarkupOriginal Row=>row;
-        private SqlPurchasePriceOriginal Amount=>rootField=="price"?row.Sale:row.Plan;
+        private SqlWriteValue? Amount=>rootField=="qty"?row.Quantity:rootField=="price"?row.Sale.Price:row.Plan.Price;
+
+        // Reuse the owned identity quantity semantics: preserve all unrelated
+        // logical keys and exact raw bytes when the quantity key is unchanged.
+        internal static (SqlWriteValue Price,SqlWriteValue Formulas) PrepareQuantity(
+            SqlWriteValue original,SqlWriteValue raw,string input)
+        {
+            var key=SqlFormulaKeyEvidence.Read(raw,"qty");
+            var desired=SqlPositionNumericPolicy.Prepare(SqlPositionNumericField.Quantity,original,key,input);
+            return (desired.Value,SqlFormulaKeyEvidence.Patch(raw,"qty",key,desired.Formula));
+        }
 
         internal static bool MatchesGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row)
         {
@@ -34,6 +44,7 @@ internal sealed partial class SqlFinancialGraphCommand
             return P("parent_id",null) && P("stage_src",null) && P("out_of_kp",false) &&
                 P("system_id",identity.SystemId) && P("name",identity.Name.Value) && P("unit",identity.Unit.Value) &&
                 P("price",row.Sale.Price.Value) && P("purchase_price",row.Plan.Price.Value) &&
+                (row.Quantity is null || P("qty",row.Quantity.Value)) &&
                 P("formulas",row.Plan.Formulas.Value) &&
                 Is(SqlWriteEntity.System,identity.SystemId,"contract_id",owner.ContractId) &&
                 Is(SqlWriteEntity.System,identity.SystemId,"stage_sys_src",null) &&
@@ -49,7 +60,8 @@ internal sealed partial class SqlFinancialGraphCommand
             left.Sale.Price.Equals(right.Sale.Price) && left.Plan.Price.Equals(right.Plan.Price) &&
             left.Sale.Formulas.Equals(right.Sale.Formulas) && left.Plan.Formulas.Equals(right.Plan.Formulas);
 
-        internal bool CanApply(SqlFinancialGraphOriginal original,SqlLinkedFinancialGraph.Snapshot expected,IReadOnlyList<SqlWriteChange> changes)
+        internal bool CanApply(SqlFinancialGraphOriginal original,SqlLinkedFinancialGraph.Snapshot expected,
+            IReadOnlyList<SqlWriteChange> changes,bool inverse)
         {
             if(!ReferenceEquals(basis.Graph,original.Graph) || original.Identity!=basis.Identity || original.FixtureNonce!=basis.FixtureNonce ||
                 changes.Count!=2 || !MatchesGraph(original,row))return false;
@@ -57,9 +69,15 @@ internal sealed partial class SqlFinancialGraphCommand
             var map=new SqlWriteTarget(SqlWriteEntity.Position,Position,"formulas");
             var amount=changes.SingleOrDefault(c=>c.Target==target);
             var formula=changes.SingleOrDefault(c=>c.Target==map);
-            return amount is not null && formula is not null && amount.Expected.Equals(Amount.Price) &&
-                formula.Expected.Equals(Amount.Formulas) && formula.Desired.Equals(Amount.Formulas) &&
-                SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,amount);
+            if(amount is null || formula is null || Amount is not { } native || !amount.Expected.Equals(native) ||
+                !formula.Expected.Equals(row.Plan.Formulas))return false;
+            if(rootField!="qty")
+                return formula.Desired.Equals(row.Plan.Formulas) && SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,amount);
+            // Exact inverse is constructed only from the confirmed previous
+            // command. It may restore the original raw bytes, not a normalized map.
+            return SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,changes) &&
+                (inverse || amount.Desired.Value is double && formula.Desired.Equals(SqlFormulaKeyEvidence.Patch(
+                    formula.Expected,"qty",SqlFormulaKeyEvidence.Read(formula.Expected,"qty"),SqlWriteValue.From(null))));
         }
 
         internal IEnumerable<SqlWriteExpectation> Dependencies(IReadOnlySet<SqlWriteTarget> writes)
@@ -77,7 +95,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 new SqlWriteExpectation(new(SqlWriteEntity.Contract,id.ContractId,"name"),SqlWriteValue.From(id.ContractName)),
                 new SqlWriteExpectation(new(SqlWriteEntity.Procurement,row.ProcurementId!.Value,"cost_price"),row.Fact)
             };
-            return values.Where(e=>!writes.Contains(e.Target));
+            return (rootField=="qty"?values.Append(P("area_summary",false)):values).Where(e=>!writes.Contains(e.Target));
         }
 
         internal SqlWriteScopePlan Scope(IReadOnlySet<SqlWriteTarget> writes)
@@ -93,7 +111,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 .Concat(writes.Select(t=>SqlPlainPositionRead.FieldScope(t,SqlWriteLockMode.Exclusive))),estimateColorSelection:false,financialSelection:true);
         }
 
-        internal bool MatchesNative(SqlMaterialMarkupOriginal actual)=>SameOperands(row,actual);
+        internal bool MatchesNative(SqlMaterialMarkupOriginal actual)=>SameOperands(row,actual) &&
+            (rootField!="qty" || row.Quantity is not null && row.Quantity.Equals(actual.Quantity));
 
         // Existing independent-company guard has exactly this retained-plan
         // exception; it locks the root and all native absence ranges. The
@@ -102,7 +121,7 @@ internal sealed partial class SqlFinancialGraphCommand
         internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)
         {
             RequireIndependentCompanyRow(conn,tx,basis.Identity,Position,retainedRootPlan:row.ProcurementId);
-            var actual=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,basis.Identity.ContractId,[Position]).Single();
+            var actual=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,basis.Identity.ContractId,[Position],includeQuantity:rootField=="qty").Single();
             if(!MatchesNative(actual))throw InvalidRoot();
         }
 
@@ -110,10 +129,12 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             var price=expected.Cells[new(SqlWriteEntity.Position,Position,"price")];
             var plan=expected.Cells[new(SqlWriteEntity.Position,Position,"purchase_price")];
+            var map=expected.Cells[new(SqlWriteEntity.Position,Position,"formulas")];
             return new(basis with {Graph=expected},row with
             {
-                Sale=new SqlPurchasePriceOriginal(row.Sale.Identity,price,row.Sale.Formulas,SqlPositionNumericField.SalePrice),
-                Plan=new SqlPurchasePriceOriginal(row.Plan.Identity,plan,row.Plan.Formulas,SqlPositionNumericField.PurchasePrice)
+                Sale=new SqlPurchasePriceOriginal(row.Sale.Identity,price,map,SqlPositionNumericField.SalePrice),
+                Plan=new SqlPurchasePriceOriginal(row.Plan.Identity,plan,map,SqlPositionNumericField.PurchasePrice),
+                Quantity=row.Quantity is null?null:expected.Cells[new(SqlWriteEntity.Position,Position,"qty")]
             },rootField);
         }
     }

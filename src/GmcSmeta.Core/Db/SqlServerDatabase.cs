@@ -452,7 +452,7 @@ public static partial class SqlServerDatabase
                 update.Parameters.Add("@v", SqlDbType.Float).Value = scopedQuantity is { } nativeQuantity
                     ? nativeQuantity.Value.Value ?? DBNull.Value
                     : value is null ? DBNull.Value : (object)(double)value.Value;
-                update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = newFormulas!;
+                update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = (object?)newFormulas ?? DBNull.Value;
             }
             else
             {

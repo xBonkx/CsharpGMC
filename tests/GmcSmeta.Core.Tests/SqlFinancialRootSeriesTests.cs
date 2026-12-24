@@ -155,4 +155,98 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.Null(SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis with {Identity=basis.Identity with {Locked=true}},operands));
         Assert.Null(SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis with {Identity=basis.Identity with {CompanyId=null}},operands));
     }
+
+    [Theory]
+    [InlineData("9",9d,2)]
+    [InlineData("8",8d,1)]
+    public void MixedQtyOwnsExactRawPairAndPreservesOtherRootAndUnrelatedLogicalKeys(
+        string input,double value,int changedCount)
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;
+        operands[3]=operands[3] with {Quantity=V(8d)};
+        operands[4]=operands[4] with {Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.False(series.CanReserve(basis,5,"qty")); // uncaptured native qty, not SQL NULL
+        Assert.True(series.CanReserve(basis,3,"qty"));
+        Assert.False(series.TryLiteral(basis,3,"qty","2*4",out _));
+        Assert.True(series.TryLiteral(basis,3,"qty",input,out var predicted));
+        var session=Guid.NewGuid();
+        var sale=series.Prepare(basis,4,"price","18",Guid.NewGuid(),session);
+        var qty=series.Prepare(basis,3,"qty",input,Guid.NewGuid(),session,sale,Confirm(sale));
+        Assert.True(qty.IsAddressedFinancialRoot);
+        Assert.True(series.OwnsCommand(qty,basis,3,"qty"));
+        Assert.True(series.OwnsReceipt(qty,Receipt(qty),session));
+        Assert.Equal(predicted!.Desired,qty.OwnFinancialRootValue(Receipt(qty),session)!.After);
+        Assert.Equal(V(value),qty.ExpectedGraph.Cells[P(3,"qty")]);
+        var patched=qty.ExpectedGraph.Cells[P(3,"formulas")];
+        Assert.Equal(V(null),SqlFormulaKeyEvidence.Read(patched,"qty"));
+        Assert.Equal(SqlFormulaKeyEvidence.Read(V(Raw),"work_price"),SqlFormulaKeyEvidence.Read(patched,"work_price"));
+        Assert.Equal(V(18d),qty.ExpectedGraph.Cells[P(4,"price")]);
+        Assert.Equal(changedCount,SqlLinkedFinancialGraph.Changes(sale.ExpectedGraph,qty.ExpectedGraph).Count);
+        Assert.Equal(SqlLinkedFinancialGraph.Digest(qty.ExpectedGraph),
+            SqlLinkedFinancialGraph.Digest(new(10,qty.ExpectedGraph.Cells.ToDictionary())));
+        Assert.Contains(qty.Intent.Expectations,e=>e.Target==P(3,"catalog_item_id") && e.Expected.Value is null);
+        Assert.Contains(qty.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,503,"cost_price") && e.Expected.Value is null);
+        Assert.DoesNotContain(qty.Intent.Expectations,e=>e.Target.Field=="financial_graph");
+        Assert.False(sale.PrepareScope(sale.Intent).ConflictsWith(qty.PrepareScope(qty.Intent)));
+
+        var inverse=qty.CreateInverse(session,Confirm(qty),Guid.NewGuid());
+        var redo=inverse.CreateInverse(session,Confirm(inverse),Guid.NewGuid());
+        Assert.True(inverse.IsAddressedFinancialRoot && redo.IsAddressedFinancialRoot);
+        Assert.True(SqlLinkedFinancialGraph.Same(sale.ExpectedGraph,inverse.ExpectedGraph));
+        Assert.True(SqlLinkedFinancialGraph.Same(qty.ExpectedGraph,redo.ExpectedGraph));
+        Assert.Equal(V(Raw),inverse.ExpectedGraph.Cells[P(3,"formulas")]);
+        Assert.DoesNotContain(inverse.Intent.Changes,c=>c.Target.Id==4);
+
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,12,1,7);
+        var writes=new[]{(sale,Receipt(sale)),(qty,Receipt(qty))};
+        var receipts=writes.Select(w=>w.Item2).ToArray();
+        var page=new SqlWriteFeedPage(end,receipts.Select((r,i)=>SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(r,epoch),r.OperationId,session,epoch,r.RequestFingerprint,11+i)));
+        Assert.False(page.ProvesCellWrites(floor,receipts,exactFifo:true)); // unchanged default policy
+        var changed=new Dictionary<long,SqlMaterialMarkupOriginal>
+        {
+            [3]=Operand(epoch,3,formulas:(string?)patched.Value) with {Quantity=V(value)},
+            [4]=Operand(epoch,4,sale:18) with {Quantity=V(8d)}
+        };
+        SqlFinancialGraphOriginal? Read(SqlWriteFeedPage actual)=>
+            SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,actual,end,
+                ()=>true,roots=>roots.SequenceEqual(new[]{(4L,504L),(3L,503L)}));
+        var terminal=Read(page);Assert.NotNull(terminal);
+        Assert.Same(qty.ExpectedGraph,terminal.Graph);
+        var next=series.AdvanceOwn(terminal,writes,changed,session);
+        Assert.NotNull(next);Assert.True(next.CanReserve(terminal,3,"qty"));
+        Assert.Equal(patched,next.Operands[3].Plan.Formulas);Assert.Equal(V(value),next.Operands[3].Quantity);
+        Assert.Null(Read(new(end,page.Notifications,silentJournalEntries:true)));
+        changed[3]=changed[3] with {Quantity=null};
+        Assert.Null(Read(page));
+        changed[3]=changed[3] with {Quantity=V(value+1)};
+        Assert.Null(Read(page));
+        changed[3]=Operand(epoch,3) with {Quantity=V(value)};
+        Assert.Null(Read(page));
+    }
+
+    [Fact]
+    public void SqlNullQuantityAndRawMapRemainNativeThroughOwnReceiptAndInverse()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;
+        var cells=basis.Graph.Cells.ToDictionary();
+        cells[P(3,"qty")]=V(null);cells[P(3,"formulas")]=V(null);
+        basis=basis with {Graph=new(10,cells)};
+        operands[3]=Operand(epoch,3,formulas:null) with {Quantity=V(null)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.True(series.CanReserve(basis,3,"qty"));
+        var session=Guid.NewGuid();
+        var qty=series.Prepare(basis,3,"qty","9",Guid.NewGuid(),session);
+        Assert.Equal(V(null),qty.ExpectedGraph.Cells[P(3,"formulas")]);
+        Assert.Equal(V(9d),qty.ExpectedGraph.Cells[P(3,"qty")]);
+        Assert.Equal(V(null),qty.OwnFinancialRootValue(Receipt(qty),session)!.Before);
+        var inverse=qty.CreateInverse(session,Confirm(qty),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(basis.Graph,inverse.ExpectedGraph));
+        Assert.Equal(V(null),inverse.ExpectedGraph.Cells[P(3,"qty")]);
+        Assert.Equal(V(null),inverse.ExpectedGraph.Cells[P(3,"formulas")]);
+        Assert.Contains("pr.id,pr.cost_price,p.id,p.qty ",SqlMaterialMarkupOriginal.MaterialOperandSql(true,includeQuantity:true));
+        Assert.DoesNotContain("pr.id,pr.cost_price,p.id,p.qty ",SqlMaterialMarkupOriginal.MaterialOperandSql(true));
+    }
+
 }

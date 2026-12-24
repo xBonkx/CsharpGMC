@@ -16,34 +16,48 @@ internal static partial class SqlLinkedFinancialGraph
             Cells = cells;
         }
 
-        internal Snapshot ProjectCell(SqlWriteChange change)
+        internal Snapshot ProjectCell(SqlWriteChange change) => ProjectCells([change]);
+
+        // A root quantity may change its number and its raw formula map atomically.
+        // Freeze the exact bounded edge, not two weak intermediate snapshots.
+        internal Snapshot ProjectCells(IReadOnlyList<SqlWriteChange> changes)
         {
-            if (!Cells.TryGetValue(change.Target, out var current) || !current.Equals(change.Expected) || change.Desired is null)
-                throw new SqlWriteDependencyException("Изменилась адресная ячейка финансового графа.");
-            return new(this, new AddressedCells(this, change with { Expected = current }));
+            if (changes.Count is <1 or >2 || changes.Select(c=>c.Target).Distinct().Count()!=changes.Count)
+                throw new ArgumentException("Exact one- or two-cell financial projection required.");
+            var frozen=new SqlWriteChange[changes.Count];
+            for(int i=0;i<changes.Count;i++)
+            {
+                var change=changes[i];
+                if (!Cells.TryGetValue(change.Target, out var current) || !current.Equals(change.Expected) || change.Desired is null)
+                    throw new SqlWriteDependencyException("Изменилась адресная ячейка финансового графа.");
+                frozen[i]=change with {Expected=current};
+            }
+            return new(this,new AddressedCells(this,frozen));
         }
     }
 
-    // Only Snapshot.ProjectCell can publish this map. The original, privately frozen map is
+    // Only Snapshot.ProjectCells can publish this map. The original, privately frozen map is
     // shared; a persistent index for edited values avoids a lookup/enumeration chain in a burst.
     private sealed class AddressedCells : IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>
     {
         private static readonly ImmutableDictionary<SqlWriteTarget, SqlWriteValue> Empty =
             ImmutableDictionary<SqlWriteTarget, SqlWriteValue>.Empty.WithComparers(null, ReferenceEqualityComparer.Instance);
-        internal readonly SqlWriteChange Change;
+        internal readonly IReadOnlyList<SqlWriteChange> Changes;
         private readonly WeakReference<Snapshot> source;
         private readonly IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> original;
         private readonly ImmutableDictionary<SqlWriteTarget, SqlWriteValue> replacements;
 
-        internal AddressedCells(Snapshot before, SqlWriteChange change)
+        internal AddressedCells(Snapshot before, SqlWriteChange[] changes)
         {
             source = new(before);
-            Change = change;
+            Changes = Array.AsReadOnly(changes);
             var previous = before.Cells as AddressedCells;
             original = previous?.original ?? before.Cells;
             var values = previous?.replacements ?? Empty;
-            replacements = ReferenceEquals(original[change.Target], change.Desired)
-                ? values.Remove(change.Target) : values.SetItem(change.Target, change.Desired);
+            foreach(var change in changes)
+                values = ReferenceEquals(original[change.Target], change.Desired)
+                    ? values.Remove(change.Target) : values.SetItem(change.Target, change.Desired);
+            replacements=values;
         }
 
         internal bool IsFrom(Snapshot before) => source.TryGetTarget(out var parent) && ReferenceEquals(parent, before);
@@ -65,19 +79,27 @@ internal static partial class SqlLinkedFinancialGraph
 
     // A structural certificate requires the actual parent reference, not a matching scalar,
     // owner, digest or count. The reverse edge is valid for this command's own inverse.
-    private static bool TryOverlayChange(Snapshot before, Snapshot after, [NotNullWhen(true)] out SqlWriteChange? change)
+    private static bool TryOverlayChanges(Snapshot before, Snapshot after,
+        [NotNullWhen(true)] out IReadOnlyList<SqlWriteChange>? changes)
     {
-        if (after.Cells is AddressedCells forward && forward.IsFrom(before)) { change = forward.Change; return true; }
+        if (after.Cells is AddressedCells forward && forward.IsFrom(before)) { changes = forward.Changes; return true; }
         if (before.Cells is AddressedCells reverse && reverse.IsFrom(after))
         {
-            var c = reverse.Change;
-            change = new(c.Target, c.Desired, c.Expected);
+            changes=reverse.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)).ToArray();
             return true;
         }
-        change = null;
+        changes=null;
         return false;
     }
 
     internal static bool IsExactCellChange(Snapshot before, Snapshot after, SqlWriteChange expected) =>
-        TryOverlayChange(before, after, out var actual) && actual == expected && !actual.Expected.Equals(actual.Desired);
+        TryOverlayChanges(before,after,out var actual) && actual.Count==1 && actual[0]==expected &&
+        !expected.Expected.Equals(expected.Desired);
+
+    internal static bool IsExactCellChanges(Snapshot before,Snapshot after,IReadOnlyList<SqlWriteChange> expected)
+    {
+        if(!TryOverlayChanges(before,after,out var actual) || actual.Count!=expected.Count ||
+            !expected.Any(c=>!c.Expected.Equals(c.Desired)))return false;
+        return expected.Select(c=>c.Target).Distinct().Count()==expected.Count && expected.All(actual.Contains);
+    }
 }

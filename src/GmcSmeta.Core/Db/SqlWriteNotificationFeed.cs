@@ -78,12 +78,19 @@ public sealed record SqlWriteFeedPage
     // Every visible change must belong to this editor's confirmed receipts.
     // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
-        bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false, bool exactFifo = false)
+        bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null, bool percentHeader = false,
+        bool exactFifo = false,IReadOnlySet<SqlWriteTarget>? ownedQtyMaps=null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count ||
             exactFifo && (HasSilentJournalEntries || receipts.Select((r,i) => Notifications[i].OperationId == r.OperationId &&
                 (i==0 || Notifications[i].CommitVersion > Notifications[i-1].CommitVersion)).Any(ok=>!ok))) return false;
+        // Only the typed financial-root verifier supplies these exact raw-map
+        // addresses after proving the whole native qty/formula pair.
+        if(ownedQtyMaps is not null && (!exactFifo || articles is not null || singleMaterialNote ||
+            ownedQtyMaps.Any(t=>t.Entity!=SqlWriteEntity.Position || t.Field!="formulas" ||
+                !receipts.Any(r=>r.Changes.Count==2 && r.Changes.Any(c=>c.Target==t) &&
+                    r.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,t.Id,"qty"))))))return false;
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
         if (articles is not null)
         {
@@ -108,7 +115,8 @@ public sealed record SqlWriteFeedPage
         bool AcceptedTarget(SqlWriteTarget t) => articles is not null
             ? t.Entity == SqlWriteEntity.Contract // one exact distinct field per direct FIFO receipt
             : t.Entity == SqlWriteEntity.Position && (t.Field is "price" or "qty" or "purchase_price" or
-              "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note");
+              "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note" ||
+                ownedQtyMaps?.Contains(t)==true);
         var pending = new Dictionary<Guid, SqlWriteReceipt>();
         foreach (var receipt in receipts)
             if (!pending.TryAdd(receipt.OperationId, receipt)) return false;

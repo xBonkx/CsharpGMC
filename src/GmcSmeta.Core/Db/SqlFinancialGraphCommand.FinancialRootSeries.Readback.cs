@@ -21,8 +21,10 @@ internal sealed partial class SqlFinancialGraphCommand
         var target=new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,proof.Field);
         var map=new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,"formulas");
         var amount=receipt.Changes.SingleOrDefault(c=>c.Target==target);
-        return amount is not null && !amount.Before.Equals(amount.After) &&
-            receipt.Changes.Any(c=>c.Target==map && c.Before.Equals(c.After)) ? amount:null;
+        var formula=receipt.Changes.SingleOrDefault(c=>c.Target==map);
+        return amount is not null && formula is not null &&
+            (proof.Field=="qty" ? !amount.Before.Equals(amount.After) || !formula.Before.Equals(formula.After) :
+                !amount.Before.Equals(amount.After) && formula.Before.Equals(formula.After)) ? amount:null;
     }
 
     private static bool ExactFinancialRootChain(SqlFinancialGraphOriginal displayed,
@@ -52,7 +54,9 @@ internal sealed partial class SqlFinancialGraphCommand
     private static bool OwnPage(SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes)=>
         currentCursor.Version==page.Cursor.Version && currentCursor.IsCompletedContinuationOf(page.Cursor) &&
-        page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true);
+        page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,
+            ownedQtyMaps:writes.Where(w=>w.Command.addressedFinancialRoot?.Field=="qty")
+                .Select(w=>new SqlWriteTarget(SqlWriteEntity.Position,w.Command.addressedFinancialRoot!.Position,"formulas")).ToHashSet());
 
     internal static SqlFinancialGraphOriginal? AfterOwnFinancialRootSeries(SqlFinancialGraphOriginal displayed,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,

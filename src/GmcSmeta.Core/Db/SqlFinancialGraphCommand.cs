@@ -317,9 +317,10 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             estimateRootQuantity is not null || numberedMainPrice || materialsPlannedPurchase is not null || summaryPlanClear is not null ||
             catalogPurchase || independentWorkbookGuard || summaryWorkClear || summaryMainSaleClear))
             throw new SqlWriteDependencyException("Addressed linked sale proof does not cover this operation.");
-        if(addressedFinancialRoot is not null && (addressedPurchase is not null || addressedLinkedSale is not null || !addressedFinancialRoot.CanApply(original,expected,changes) ||
+        if(addressedFinancialRoot is not null && (addressedPurchase is not null || addressedLinkedSale is not null || !addressedFinancialRoot.CanApply(original,expected,changes,inverse) ||
             group is not null || externalGuard is not null || this.extraDependencies.Length!=0 || summaryMarkupActWrites is not null ||
-            estimateRootQuantity is not null || numberedMainPrice || materialsPlannedPurchase is not null || summaryPlanClear is not null ||
+            estimateRootQuantity!=(addressedFinancialRoot.Field=="qty"?(long?)addressedFinancialRoot.Position:null) ||
+            directCompanyQuantity || numberedMainPrice || materialsPlannedPurchase is not null || summaryPlanClear is not null ||
             catalogPurchase || independentWorkbookGuard || summaryWorkClear || summaryMainSaleClear))
             throw InvalidRoot();
         var writes=changes.Select(c=>c.Target).ToHashSet();
@@ -436,20 +437,23 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     }
 
     private static SqlFinancialGraphCommand CreateGraphRootQuantity(SqlFinancialGraphOriginal o,long position,
-        string input,Guid operation,Guid session,Action<SqlConnection,SqlTransaction>? independentGuard=null)
+        string input,Guid operation,Guid session,Action<SqlConnection,SqlTransaction>? independentGuard=null,
+        AddressedFinancialRoot? addressedFinancialRoot=null)
     {
         var target=new SqlWriteTarget(SqlWriteEntity.Position,position,"qty");
         var formulas=new SqlWriteTarget(SqlWriteEntity.Position,position,"formulas");
         var old=o.Graph.Cells[target];
         var raw=o.Graph.Cells[formulas];
-        var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input,"qty");
+        var next=addressedFinancialRoot is null ? SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input,"qty"):
+            AddressedFinancialRoot.PrepareQuantity(old,raw,input);
         var direct=new[]{new SqlWriteChange(target,old,next.Price),new SqlWriteChange(formulas,raw,next.Formulas)};
         var changed=!old.Equals(next.Price)||!raw.Equals(next.Formulas);
         // Legacy SaveCellCore only propagates linked prices/work rates;
         // qty refreshes an area parent only when parent_id is present.
         // For this exact root there is no secondary DML, and the unchanged
         // stage allocations, money and acts are covered by the same graph.
-        var expected=changed ? SqlLinkedFinancialGraph.Project(o.Graph,direct,true,false,[]) : o.Graph;
+        var expected=!changed?o.Graph:addressedFinancialRoot is not null?o.Graph.ProjectCells(direct):
+            SqlLinkedFinancialGraph.Project(o.Graph,direct,true,false,[]);
         void RequireOrdinaryRoot(SqlConnection conn,SqlTransaction tx)
         {
             using var cmd=new SqlCommand("""
@@ -470,13 +474,16 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             if (!changed) return;
             var error=SqlServerDatabase.ValidateCellInput("qty",input,out var numeric,out var trimmed,out var value);
             if(error is not null) throw new SqlWriteDependencyException(error);
-            var saved=SqlServerDatabase.SaveCellCore(conn,tx,position,o.Identity.ContractId,"qty",input,numeric,trimmed,value,"",out _);
+            var saved=SqlServerDatabase.SaveCellCore(conn,tx,position,o.Identity.ContractId,"qty",input,numeric,trimmed,value,"",out _,
+                scopedQuantity:addressedFinancialRoot is null?null:(next.Price,SqlFormulaKeyEvidence.Read(next.Formulas,"qty")));
             if(!saved.Saved) throw new SqlWriteDependencyException(saved.Error??"Количество не сохранено.");
-        },externalGuard:independentGuard ?? RequireOrdinaryRoot,extraDependencies:
+        },externalGuard:addressedFinancialRoot is null?(independentGuard ?? RequireOrdinaryRoot):null,
+            extraDependencies:addressedFinancialRoot is not null?null:
         [
             new(new(SqlWriteEntity.Position,position,"area_summary"),SqlWriteValue.From(false)),
             new(new(SqlWriteEntity.Contract,o.Identity.ContractId,"locked"),SqlWriteValue.From(false))
-        ],witnesses:direct,estimateRootQuantity:position,directCompanyQuantity:independentGuard is not null);
+        ],witnesses:direct,estimateRootQuantity:position,directCompanyQuantity:independentGuard is not null,
+            addressedFinancialRoot:addressedFinancialRoot);
     }
 
     internal static SqlFinancialGraphCommand CreateCells(SqlFinancialGraphOriginal o,string field,IReadOnlyDictionary<long,string> inputs,

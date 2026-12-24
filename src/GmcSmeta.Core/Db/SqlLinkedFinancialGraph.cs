@@ -320,7 +320,7 @@ internal static partial class SqlLinkedFinancialGraph
     });
 
     internal static bool Same(Snapshot expected, Snapshot actual) => ReferenceEquals(expected,actual) ||
-        (TryOverlayChange(expected, actual, out var edge) ? edge.Expected.Equals(edge.Desired) : expected.OwnerId == actual.OwnerId &&
+        (TryOverlayChanges(expected, actual, out var edge) ? edge.All(c=>c.Expected.Equals(c.Desired)) : expected.OwnerId == actual.OwnerId &&
         expected.Cells.Count == actual.Cells.Count && expected.Cells.All(p => actual.Cells.TryGetValue(p.Key, out var v) && p.Value.Equals(v)));
 
     private static bool OwnLeafGraphOwner(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor, bool companyNote = false) =>
@@ -539,7 +539,7 @@ internal static partial class SqlLinkedFinancialGraph
     internal static IReadOnlyList<SqlWriteChange> Changes(Snapshot before, Snapshot after)
     {
         if (ReferenceEquals(before, after)) return [];
-        if (TryOverlayChange(before, after, out var edge)) return edge.Expected.Equals(edge.Desired) ? [] : [edge];
+        if (TryOverlayChanges(before, after, out var edge)) return edge.Where(c=>!c.Expected.Equals(c.Desired)).ToArray();
         if (before.OwnerId != after.OwnerId || before.Cells.Count != after.Cells.Count || before.Cells.Keys.Any(k => !after.Cells.ContainsKey(k)))
             throw new SqlWriteDependencyException("Изменился состав финансового графа.");
         return before.Cells.Where(p => !p.Value.Equals(after.Cells[p.Key]))

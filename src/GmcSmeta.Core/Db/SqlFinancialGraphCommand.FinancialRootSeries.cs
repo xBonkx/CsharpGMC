@@ -19,7 +19,7 @@ internal sealed partial class SqlFinancialGraphCommand
     internal sealed class FinancialRootSeries
     {
         private readonly SqlFinancialGraphOriginal basis;
-        private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase);
+        private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase,bool Quantity);
         private readonly FrozenDictionary<long,Root> roots;
         internal IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands{get;}
 
@@ -69,7 +69,7 @@ internal sealed partial class SqlFinancialGraphCommand
             try
             {
                 var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,original.Identity.ContractId,candidate.Order().ToArray(),
-                    snapshotRead:true,token:token).ToDictionary(r=>r.PositionId);
+                    snapshotRead:true,token:token,includeQuantity:true).ToDictionary(r=>r.PositionId);
                 return Capture(original,operands,candidate,token);
             }
             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
@@ -95,9 +95,10 @@ internal sealed partial class SqlFinancialGraphCommand
                 try
                 {
                     if(row.Plan.Formulas.Value is string text && text.Length>4096)continue;
-                    var keys=SqlFormulaKeyEvidence.ReadSelected(row.Plan.Formulas,["price","purchase_price"]);
+                    var keys=SqlFormulaKeyEvidence.ReadSelected(row.Plan.Formulas,["price","purchase_price","qty"]);
                     bool sale=keys["price"].Value is null,purchase=keys["purchase_price"].Value is null;
-                    if(sale||purchase)roots.Add(id,new(row,sale,purchase));
+                    bool quantity=row.Quantity is not null && row.Quantity.Value is null or double;
+                    if(sale||purchase||quantity)roots.Add(id,new(row,sale,purchase,quantity));
                 }
                 catch(Exception ex) when(ex is InvalidDataException or ArgumentException) { }
             }
@@ -106,7 +107,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
         internal bool CanReserve(SqlFinancialGraphOriginal original,long position,string field)=>
             ReferenceEquals(basis,original) && roots.TryGetValue(position,out var root) &&
-            (field=="price"?root.Sale:field=="purchase_price" && root.Purchase);
+            (field switch {"price"=>root.Sale,"purchase_price"=>root.Purchase,"qty"=>root.Quantity,_=>false});
 
         internal bool TryLiteral(SqlFinancialGraphOriginal original,long position,string field,string input,
             [NotNullWhen(true)] out SqlWriteChange? change)
@@ -114,14 +115,18 @@ internal sealed partial class SqlFinancialGraphCommand
             change=null;
             if(!CanReserve(original,position,field) || string.IsNullOrWhiteSpace(input) || input.Length>32 ||
                 input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null)return false;
-            var row=roots[position].Row;var old=field=="price"?row.Sale:row.Plan;
+            var row=roots[position].Row;
+            var old=field=="qty"?row.Quantity!:field=="price"?row.Sale.Price:row.Plan.Price;
+            var raw=row.Plan.Formulas;
             try
             {
-                var next=SqlServerDatabase.PrepareScopedPurchasePrice(old.Price,old.Formulas,input,field,preserveLiteralFormulaMap:true);
-                if(next.Price.Value is not double || old.Price.Equals(next.Price) || !next.Formulas.Equals(old.Formulas))return false;
-                change=new(new(SqlWriteEntity.Position,position,field),old.Price,next.Price);return true;
+                var next=field=="qty"?AddressedFinancialRoot.PrepareQuantity(old,raw,input):
+                    SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input,field,preserveLiteralFormulaMap:true);
+                if(next.Price.Value is not double || old.Equals(next.Price) && next.Formulas.Equals(raw) ||
+                    field!="qty" && !next.Formulas.Equals(raw))return false;
+                change=new(new(SqlWriteEntity.Position,position,field),old,next.Price);return true;
             }
-            catch(Exception ex) when(ex is ArgumentException or OverflowException){return false;}
+            catch(Exception ex) when(ex is ArgumentException or OverflowException or InvalidDataException){return false;}
         }
 
         internal SqlFinancialGraphCommand Prepare(SqlFinancialGraphOriginal original,long position,string field,string input,
@@ -141,8 +146,9 @@ internal sealed partial class SqlFinancialGraphCommand
             if(!AddressedFinancialRoot.MatchesGraph(current,row) || !current.Graph.Cells[amount.Target].Equals(amount.Expected))
                 throw InvalidRoot();
             var proof=new AddressedFinancialRoot(current,row,field);
-            var command=CreateCellsCore(current,field,new Dictionary<long,string>{{position,input}},operation,session,
-                nullActPriceIsZero:true,preserveLiteralFormulaMap:true,addressedFinancialRoot:proof);
+            var command=field=="qty"?CreateGraphRootQuantity(current,position,input,operation,session,addressedFinancialRoot:proof):
+                CreateCellsCore(current,field,new Dictionary<long,string>{{position,input}},operation,session,
+                    nullActPriceIsZero:true,preserveLiteralFormulaMap:true,addressedFinancialRoot:proof);
             command.financialRootSeries=this;command.financialRootRows=visited.Add(position);
             return command;
         }
@@ -171,10 +177,12 @@ internal sealed partial class SqlFinancialGraphCommand
                 var proof=command.addressedFinancialRoot!;
                 if(command.financialRootSeries is not { } actual || !actual.roots.TryGetValue(proof.Position,out var prior) ||
                     !AddressedFinancialRoot.SameOperands(prior.Row,proof.Row) ||
-                    next.TryGetValue(proof.Position,out var previous) && !AddressedFinancialRoot.SameOperands(previous.Row,proof.Row) ||
+                    proof.Field=="qty" && !Equals(prior.Row.Quantity,proof.Row.Quantity) ||
+                    next.TryGetValue(proof.Position,out var previous) && (!AddressedFinancialRoot.SameOperands(previous.Row,proof.Row) ||
+                        proof.Field=="qty" && !Equals(previous.Row.Quantity,proof.Row.Quantity)) ||
                     !changed.TryGetValue(proof.Position,out var operand) ||
                     !proof.Advance(command.ExpectedGraph).MatchesNative(operand))return null;
-                next[proof.Position]=prior with {Row=operand};
+                next[proof.Position]=prior with {Row=operand,Quantity=prior.Quantity && operand.Quantity is not null};
             }
             return new(terminal,next);
         }

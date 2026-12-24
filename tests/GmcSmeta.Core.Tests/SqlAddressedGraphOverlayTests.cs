@@ -93,4 +93,27 @@ public sealed class SqlAddressedGraphOverlayTests
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - start, 0L, 2_000_000L);
         Assert.Equal(desired, graph.Cells[Price(1)]); Assert.Equal(old, graph.Cells[Price(31)]);
     }
+
+    [Fact]
+    public void NativeQuantityPairHasAnExactFrozenForwardAndInverseEdge()
+    {
+        var qty=new SqlWriteTarget(SqlWriteEntity.Position,1,"qty");
+        var map=new SqlWriteTarget(SqlWriteEntity.Position,1,"formulas");
+        var basis=new SqlLinkedFinancialGraph.Snapshot(8,new Dictionary<SqlWriteTarget,SqlWriteValue>
+            {[qty]=V(2d),[map]=V("{\"qty\":\"=2\"}"),[Price(1)]=V(5d)});
+        var a=new SqlWriteChange(qty,V(2d),V(3d));var b=new SqlWriteChange(map,basis.Cells[map],V("{}"));
+        SqlWriteChange[] changes=[a,b];
+        var after=basis.ProjectCells(changes);
+        changes[0]=new(qty,V(2d),V(99d));
+        Assert.Same(basis.Cells.Keys,after.Cells.Keys);
+        Assert.True(SqlLinkedFinancialGraph.IsExactCellChanges(basis,after,[a,b]));
+        Assert.True(SqlLinkedFinancialGraph.IsExactCellChanges(after,basis,[Inverse(a),Inverse(b)]));
+        Assert.Equal(new[]{a,b},SqlLinkedFinancialGraph.Changes(basis,after));
+        Assert.Equal(new[]{Inverse(a),Inverse(b)},SqlLinkedFinancialGraph.Changes(after,basis));
+        Assert.False(SqlLinkedFinancialGraph.IsExactCellChange(basis,after,a));
+        Assert.False(SqlLinkedFinancialGraph.IsExactCellChanges(basis,after,[a,a]));
+        Assert.True(SqlLinkedFinancialGraph.Same(after,new SqlLinkedFinancialGraph.Snapshot(8,after.Cells.ToDictionary())));
+        Assert.Equal(V(5d),after.Cells[Price(1)]);
+    }
+
 }
