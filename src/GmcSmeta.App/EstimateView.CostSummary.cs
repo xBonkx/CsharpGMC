@@ -1328,6 +1328,8 @@ public partial class EstimateView
     // graphs, grouped rows and a second edit of the same target retain their fence.
     private bool SummaryBurstScalarReady(SummaryRow row, string column, bool resumingRead = false)
     {
+        if (_scopedCellBurst?.FinancialRootBasis is not null)
+            return _estimate is { } financialEstimate && SummaryFinancialRoot(row,column,financialEstimate) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)
             return !resumingRead && _estimate is { } estimate && ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null;
         // A confirmed but unpublished read can be relinquished only for an exact new row
@@ -1510,6 +1512,7 @@ public partial class EstimateView
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
         if (_scopedCellBurst is not null) return SummaryBurstScalarReady(row, column);
+        if (SummaryFinancialRoot(row,column,estimate) is not null) return true;
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
         if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null ||
@@ -1742,6 +1745,7 @@ public partial class EstimateView
     {
         internal string? NativeLiteral { get; set; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
+        internal SummaryFinancialRootOffer? FinancialRoot { get; init; }
         internal string? SingleWorkSupplier { get; init; }
         internal SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier { get; init; }
     }
@@ -1929,7 +1933,13 @@ public partial class EstimateView
             ReferenceEquals(SummaryGrid.ItemContainerGenerator.ItemFromContainer(e.Row), candidate) &&
             SummaryCommandPolicy.CanEdit(candidate.Kind, column, candidate.IsTransport, candidate.IsWork,
                 candidate.MemberIds.Length, candidate.PositionId, false) && SummaryBurstScalarReady(candidate, column, resumingRead: true))
-            TryContinueScopedInputReadback("summary");
+        {
+            if (_scopedCellBurst?.FinancialRootBasis is not null)
+            {
+                if (!TryContinueScopedInputReadback("summary",candidate.PositionId)) { e.Cancel=true; return; }
+            }
+            else TryContinueScopedInputReadback("summary");
+        }
         if (_scopedReadNonce is not null && _scopedWritePending &&
             (e.Row.Item is not SummaryRow quantity || !SummaryBurstScalarReady(quantity, SummaryColumnKey(e.Column))))
         {
@@ -1965,7 +1975,9 @@ public partial class EstimateView
         var identityTextOriginal = identityTextField is not null ? ScopedSummaryIdentityTextOriginal(row) : null;
         var costTabIdentity = identityTextField is null ? null : SummaryCostTabIdentity(row, identityTextField);
         if (identityTextField is not null && identityTextOriginal is null && costTabIdentity is null) return null;
-        var singlePlan = _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
+        var root = _estimate is { } rootEstimate ? SummaryFinancialRoot(row,column,rootEstimate) : null;
+        var singlePlan = column=="m_ucost" && root is not null ? root.Operand :
+            _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
         return new(row, gridColumn, SummaryRowSequence.Identity(row),
             row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode, cursor, owner, observed,
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
@@ -1974,11 +1986,12 @@ public partial class EstimateView
             row.IsTransport || column == "supplier" && _summaryMode == "sup" ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
                 SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
-            singlePlan is null
-                ? _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) ??
-                    ScopedSummarySingleWorkBasis(row, column, estimate) : null
-                : _scopedSummaryFinancial, singlePlan, costTabIdentity)
+            singlePlan is not null ? _scopedSummaryFinancial :
+                column=="m_uprice" && root is not null ? root.Basis :
+                _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) ??
+                    ScopedSummarySingleWorkBasis(row, column, estimate) : null, singlePlan, costTabIdentity)
         {
+            FinancialRoot = root,
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column)
@@ -2159,6 +2172,15 @@ public partial class EstimateView
                         () => ScopedSummaryInlineAdmissionCurrent(edit) &&
                             ReferenceEquals(identity, SummaryCostTabIdentity(row, edit.Field)));
                     return;
+                }
+                if (edit.FinancialRoot is not null)
+                {
+                    if (TryQueueSummaryFinancialRoot(edit,text) is bool submitted)
+                    {
+                        e.Cancel=!submitted;
+                        if(submitted)_scopedSummaryInlineEdit=null;
+                        return;
+                    }
                 }
                 if (edit.CompanyQuantityBasis is not null)
                 {

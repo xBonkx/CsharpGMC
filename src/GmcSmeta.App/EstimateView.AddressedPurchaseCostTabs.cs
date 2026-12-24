@@ -260,87 +260,100 @@ public partial class EstimateView
             ReferenceEquals(data,_costSummaryData) && ReferenceEquals(items,grid.ItemsSource) &&
             row.MemberIds is [var current] && current==id && row.PositionId==id && row.Name==native.Name && row.Unit==native.Unit &&
             row.QtyRaw==qtyRaw && row.PriceUnitRaw==saleRaw && row.CostUnitRaw==costRaw && GridSelectionScope.IsCurrentRow(grid,row);
-        CostPurchasePaint? Project(SqlWriteChange change)
-        {
-            // Use the reader's rounding and fact/plan rules, on one already proven row.
-            var money=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],[change]);
-            if (money.GetValueOrDefault(id) is not {} post) return null;
-            var shown=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
-            SummaryProjection? aggregate=null;
-            SummaryMoneyDraft? early=null;
-            Guid displayKey=Guid.Empty;
-            bool OwnDraft()=>early is not null && _summaryMoneyDrafts.TryGetValue(displayKey,out var own) && ReferenceEquals(own,early);
-            void Settle(PendingCellOutcome outcome)
-            {
-                if(!OwnDraft() || aggregate is null)return;
-                if(outcome==PendingCellOutcome.Rejected)
-                {
-                    _summaryMoneyDrafts.Remove(displayKey);
-                    if(ReferenceEquals(aggregate,_summaryAggregateBaseline) && !TryPaintAddressedSummaryDrafts(aggregate))
-                        RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
-                }
-                else if(outcome==PendingCellOutcome.Uncertain)
-                {
-                    _summaryMoneyDrafts[displayKey]=early! with {Complete=false};
-                    if(ReferenceEquals(aggregate,_summaryAggregateBaseline))RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
-                }
-                else ScheduleSummaryDeferredFrame();
-            }
-            Action<PendingCellOutcome>? Begin()
-            {
-                if (!Owns()) return null;
-                if (_scopedCellBurst is null) ClearSummarySalePreview(_summarySalePreviewOwner);
-                if (!Owns()) return null;
-                var token=_summarySalePreviewOwner ??= new([]);
-                var complete=row.BeginSalePricePreview(shown.CostUnitText,"m_ucost",marked:shown.CostMark,money:new(()=>shown));
-                if (!Owns() || !ReferenceEquals(token,_summarySalePreviewOwner)) { complete(PendingCellOutcome.Rejected); return null; }
-                token.Cells.Add(complete);
-                if(_summaryAggregateBaseline is {} baseline && Owns())
-                {
-                    // A provisional display key remains local; SQL creates the
-                    // real operation only after this synchronous paint returns.
-                    aggregate=baseline; displayKey=Guid.NewGuid();
-                    early=new(money,true,true,Inputs:[change]);
-                    _addressedSummaryBefore.Add(early,native);
-                    _summaryMoneyDrafts.Add(displayKey,early);
-                    var paintGeneration=_summaryDraftGeneration;
-                    if(!TryPaintAddressedSummaryDrafts(baseline))
-                    {
-                        if(OwnDraft())_summaryMoneyDrafts.Remove(displayKey);
-                        early=null;
-                        // Normally the fast admission failed before any paint.
-                        // A reentrant view replacement gets the regular recovery.
-                        if((!Owns() || paintGeneration!=_summaryDraftGeneration) && ReferenceEquals(baseline,_summaryAggregateBaseline))
-                            RefreshSummaryMoneyDrafts(baseline,discardPrevious:true);
-                    }
-                    else StartupTrace.Mark("summary_addressed_group_immediate");
-                }
-                return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};
-            }
-            return new(Begin, prepared =>
-            {
-                if(!Owns() || prepared.Adapter is not SqlFinancialGraphCommand {IsAddressedPurchase:true} ||
-                    !prepared.Intent.Changes.Contains(change))return null;
-                if(OwnDraft() && aggregate is not null && ReferenceEquals(aggregate,_summaryAggregateBaseline) &&
-                    prepared.Intent.Changes.Count==2 && prepared.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") && c.Expected.Equals(c.Desired)))
-                {
-                    // Promote the exact same row image, not another calculation.
-                    var key=prepared.Intent.OperationId;
-                    var admitted=early! with {Inputs=prepared.Intent.Changes,FinishIdleRow=CaptureSummaryDisplayIdleRow(prepared,aggregate)};
-                    if(_summaryMoneyDrafts.TryAdd(key,admitted))
-                    {
-                        _addressedSummaryBefore.Add(admitted,native);
-                        _summaryMoneyDrafts.Remove(displayKey);displayKey=key;early=admitted;
-                        return null; // original paint callback consumes this receipt
-                    }
-                }
-                if(OwnDraft())_summaryMoneyDrafts.Remove(displayKey);
-                early=null;
-                return WithSummaryAggregate(null,prepared,money);
-            });
-        }
         return CaptureCostPurchase(row,e.Column,id,row.SystemId,row.Name,row.Unit,native.Qty,native.UPrice,native.Plan,
-            row.CostUnitRaw,"summary",Owns,Project);
+            row.CostUnitRaw,"summary",Owns,change=>ProjectSummaryRootMoney(row,native,data,change,Owns,graph=>graph.IsAddressedPurchase));
+    }
+
+    // Both native purchase lanes and the ordinary financial-root lane use the
+    // canonical existing row finalizer, one paint owner and one draft ledger.
+    // Only a fixed document purchase may publish an *early* aggregate; price
+    // and quantity additionally depend on the prepared authoritative graph.
+    private CostPurchasePaint? ProjectSummaryRootMoney(SummaryRow row,CostSummaryRow native,
+        CostSummaryData data,SqlWriteChange change,Func<bool> owns,Func<SqlFinancialGraphCommand,bool> ownsCommand)
+    {
+        var id=native.Id;
+        var field=change.Target.Field;
+        var column=field switch {"purchase_price"=>"m_ucost","price"=>"m_uprice","qty"=>"qty",_=>null};
+        if(column is null || change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,id,field))return null;
+        // Use the reader's rounding and fact/plan rules, on one already proven row.
+        var money=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],[change]);
+        if (money.GetValueOrDefault(id) is not {} post) return null;
+        var shown=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
+        SummaryProjection? aggregate=null;
+        SummaryMoneyDraft? early=null;
+        Guid displayKey=Guid.Empty;
+        bool OwnDraft()=>early is not null && _summaryMoneyDrafts.TryGetValue(displayKey,out var own) && ReferenceEquals(own,early);
+        void Settle(PendingCellOutcome outcome)
+        {
+            if(!OwnDraft() || aggregate is null)return;
+            if(outcome==PendingCellOutcome.Rejected)
+            {
+                _summaryMoneyDrafts.Remove(displayKey);
+                if(ReferenceEquals(aggregate,_summaryAggregateBaseline) && !TryPaintAddressedSummaryDrafts(aggregate))
+                    RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
+            }
+            else if(outcome==PendingCellOutcome.Uncertain)
+            {
+                _summaryMoneyDrafts[displayKey]=early! with {Complete=false};
+                if(ReferenceEquals(aggregate,_summaryAggregateBaseline))RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
+            }
+            else ScheduleSummaryDeferredFrame();
+        }
+        Action<PendingCellOutcome>? Begin()
+        {
+            if (!owns()) return null;
+            if (_scopedCellBurst is null) ClearSummarySalePreview(_summarySalePreviewOwner);
+            if (!owns()) return null;
+            var token=_summarySalePreviewOwner ??= new([]);
+            var complete=field=="qty"
+                ? BeginCostTabIdentityPreview(row,"qty",shown.QtyRaw,new(()=>shown))
+                : row.BeginSalePricePreview(field=="price"?shown.PriceUnitText:shown.CostUnitText,column,
+                    marked:field=="price"?shown.PriceMark:shown.CostMark,money:new(()=>shown));
+            if (!owns() || !ReferenceEquals(token,_summarySalePreviewOwner)) { complete(PendingCellOutcome.Rejected); return null; }
+            token.Cells.Add(complete);
+            if(field=="purchase_price" && _summaryAggregateBaseline is {} baseline && owns())
+            {
+                // A provisional display key remains local; SQL creates the
+                // real operation only after this synchronous paint returns.
+                aggregate=baseline; displayKey=Guid.NewGuid();
+                early=new(money,true,true,Inputs:[change]);
+                _addressedSummaryBefore.Add(early,native);
+                _summaryMoneyDrafts.Add(displayKey,early);
+                var paintGeneration=_summaryDraftGeneration;
+                if(!TryPaintAddressedSummaryDrafts(baseline))
+                {
+                    if(OwnDraft())_summaryMoneyDrafts.Remove(displayKey);
+                    early=null;
+                    // Normally the fast admission failed before any paint.
+                    // A reentrant view replacement gets the regular recovery.
+                    if((!owns() || paintGeneration!=_summaryDraftGeneration) && ReferenceEquals(baseline,_summaryAggregateBaseline))
+                        RefreshSummaryMoneyDrafts(baseline,discardPrevious:true);
+                }
+                else StartupTrace.Mark("summary_addressed_group_immediate");
+            }
+            return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};
+        }
+        return new(Begin, prepared =>
+        {
+            if(!owns() || prepared.Adapter is not SqlFinancialGraphCommand graph || !ownsCommand(graph) ||
+                !prepared.Intent.Changes.Contains(change))return null;
+            if(OwnDraft() && aggregate is not null && ReferenceEquals(aggregate,_summaryAggregateBaseline) &&
+                prepared.Intent.Changes.Count==2 && prepared.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") && c.Expected.Equals(c.Desired)))
+            {
+                // Promote the exact same row image, not another calculation.
+                var key=prepared.Intent.OperationId;
+                var admitted=early! with {Inputs=prepared.Intent.Changes,FinishIdleRow=CaptureSummaryDisplayIdleRow(prepared,aggregate)};
+                if(_summaryMoneyDrafts.TryAdd(key,admitted))
+                {
+                    _addressedSummaryBefore.Add(admitted,native);
+                    _summaryMoneyDrafts.Remove(displayKey);displayKey=key;early=admitted;
+                    return null; // original paint callback consumes this receipt
+                }
+            }
+            if(OwnDraft())_summaryMoneyDrafts.Remove(displayKey);
+            early=null;
+            return WithSummaryAggregate(null,prepared,money);
+        });
     }
 
     // Only the real BeginningEdit handler may retire this tab's unpublished ACK read.

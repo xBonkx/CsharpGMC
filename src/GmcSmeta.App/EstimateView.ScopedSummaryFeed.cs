@@ -203,6 +203,11 @@ public partial class EstimateView
                 LegalAddendumSummaryPlanProven = planBasis.Original.SummaryLink?.BaseAnnex == "" &&
                     SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(planBasis.Original)
             };
+        // The markup operands and financial graph were proved in this same
+        // Snapshot. The ready literal-root lane uses them without another read.
+        var plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, cursor, token);
+        if (!checkpoint.HistoryLost)
+            financial = WithFinancialRootSeries(financial, plans, token);
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
             Financial = financial,
@@ -211,7 +216,7 @@ public partial class EstimateView
                 SqlServerCostSummary.CaptureOrdinarySales(conn,tx,contract,nonce,cursor,summary,rules,plainProbe,financial.Original,token) is { } sales
                 ? (nonce,sales) : null,
             NumberedPlan = numberedPlan,
-            Plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, cursor, token)
+            Plans = plans
         };
     }
 
