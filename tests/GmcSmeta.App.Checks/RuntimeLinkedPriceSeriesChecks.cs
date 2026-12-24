@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -33,6 +34,13 @@ internal static class RuntimeLinkedPriceSeriesChecks
             Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")!="13" ||
             Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_PRICE_SERIES_ONLY")!="1")
             throw new InvalidOperationException("Linked price series diagnostic requires the authorized disposable real KP 13");
+        bool narrowOnly=Environment.GetEnvironmentVariable("GMC_LINKED_PRICE_SERIES_NARROW_ONLY")=="1";
+        var exactIds=narrowOnly?
+            (Environment.GetEnvironmentVariable("GMC_LINKED_SALE_EFFECT_POSITIONS")??"6361,6378,6394,6410")
+                .Split(',').Select(x=>long.Parse(x,CultureInfo.InvariantCulture)).ToHashSet():new HashSet<long>();
+        if(narrowOnly&&(exactIds.Count is <2 or >30||exactIds.Any(id=>id<=0)))
+            throw new InvalidOperationException("Choose 2-30 reviewed native linked roots");
+        int targetCount=narrowOnly?exactIds.Count:Count;
         object? Field(string key)=>Get(page,key);
         bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
         bool Failed()=>Field("_serverConflict") is true || Field("_saveError") is not null || Field("_scopedUnresolved") is not null;
@@ -60,7 +68,7 @@ internal static class RuntimeLinkedPriceSeriesChecks
             throw new InvalidOperationException("Expected actual large unsigned linked company KP 13");
         if(series is null)
         {
-            Console.WriteLine("LINKED_CANDIDATES ready=0 literal=0 selected=0/3 blocker=no_captured_linked_price_series");
+            Console.WriteLine($"LINKED_CANDIDATES ready=0 literal=0 selected=0/{targetCount} blocker=no_captured_linked_price_series");
             return 1;
         }
         var grid=(DataGrid)page.FindName("EstimateGrid");
@@ -68,7 +76,7 @@ internal static class RuntimeLinkedPriceSeriesChecks
         var col=grid.Columns.SingleOrDefault(c=>c.SortMemberPath=="price" && !c.IsReadOnly && c.Visibility==Visibility.Visible);
         if(col is null)
         {
-            Console.WriteLine("LINKED_CANDIDATES ready=0 literal=0 selected=0/3 blocker=price_column_hidden_or_readonly");
+            Console.WriteLine($"LINKED_CANDIDATES ready=0 literal=0 selected=0/{targetCount} blocker=price_column_hidden_or_readonly");
             return 1;
         }
         var readyMethod=typeof(EstimateView).GetMethod("LinkedPriceSeriesEditorReady",Members)!;
@@ -82,8 +90,15 @@ internal static class RuntimeLinkedPriceSeriesChecks
             if(row.IsSystem || row.IsGroup || row.IsSub || row.IsVirtual || row.IsAreaSummary || row.OutOfKp ||
                 !seen.Add(row.Id))continue;
             displayed++;
-            object?[] args=[row,null,null];
-            if(readyMethod.Invoke(page,args) is not true || !ReferenceEquals(args[1],financial) || !ReferenceEquals(args[2],series))continue;
+            if(narrowOnly)
+            {
+                if(!exactIds.Contains(row.Id))continue;
+            }
+            else
+            {
+                object?[] args=[row,null,null];
+                if(readyMethod.Invoke(page,args) is not true || !ReferenceEquals(args[1],financial) || !ReferenceEquals(args[2],series))continue;
+            }
             readyCount++;
             string input;
             try {input=Money.Round2(row.Source.Price+1.25m).ToString("0.00",CultureInfo.InvariantCulture);}
@@ -93,15 +108,15 @@ internal static class RuntimeLinkedPriceSeriesChecks
             var price=Money.FromDouble(desired);
             var amount=Money.Amount(row.Source.Qty,price);
             literalCount++;
-            if(candidates.Count<Count)candidates.Add(new(row,input,change,price,amount));
+            if(candidates.Count<targetCount)candidates.Add(new(row,input,change,price,amount));
         }
-        Console.WriteLine($"LINKED_CANDIDATES displayed_roots={displayed} ready={readyCount} literal={literalCount} selected={candidates.Count}/{Count}");
-        if(candidates.Count<2)
+        Console.WriteLine($"LINKED_CANDIDATES displayed_roots={displayed} ready={readyCount} literal={literalCount} selected={candidates.Count}/{targetCount} narrow_only={narrowOnly}");
+        if(candidates.Count<2 || narrowOnly&&candidates.Count!=targetCount)
         {
-            Console.WriteLine("LINKED_BLOCKER fewer than two actual eligible distinct literal roots");
+            Console.WriteLine("LINKED_BLOCKER exact reviewed linked candidates not all eligible; no alternate write");
             return 1;
         }
-        bool failed=candidates.Count!=Count, latency=true;
+        bool failed=candidates.Count!=targetCount, latency=true;
         if(failed)Console.WriteLine("LINKED_BLOCKER fewer than three eligible literal roots; two-root evidence only");
         var session=(Guid)Field("_scopedSession")!;
         var oldHistory=History();
@@ -122,7 +137,29 @@ internal static class RuntimeLinkedPriceSeriesChecks
             bool pendingBefore=Outstanding(burst);
             string target="unknown";
             var begin=Stopwatch.StartNew();
-            var editor=ScopedEnterHarness.Begin(grid,c.Row,col,(name,ms)=>
+            TextBox? editor;
+            if(narrowOnly)
+            {
+                // A real normal click and first/remainder text composition.
+                // No private BeginEdit call or editor.Text assignment.
+                var cell=ScopedEnterHarness.VisibleCell(grid,c.Row,col);
+                target=cell is null?"target_scroll":"target_visible";
+                if(cell is null){grid.ScrollIntoView(c.Row,col);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,c.Row,col);}
+                editor=null;
+                if(cell is not null)
+                {
+                    GridEditingChecks.Click(cell,1);
+                    var typed=GridEditingChecks.TypeAtCell(cell,c.Input[..1]);
+                    var actualEditor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+                    if(typed.Handled&&actualEditor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&actualEditor.Text==c.Input[..1]&&
+                        ReferenceEquals(grid.CurrentCell.Item,c.Row)&&ReferenceEquals(grid.CurrentCell.Column,col))
+                    {
+                        if(c.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,actualEditor,c.Input[1..]));
+                        if(NumberText.Parse(actualEditor.Text)==c.Price)editor=actualEditor;
+                    }
+                }
+            }
+            else editor=ScopedEnterHarness.Begin(grid,c.Row,col,(name,ms)=>
             {
                 phases.Add((name,ms));
                 if(name is "target_visible" or "target_scroll")target=name;
@@ -138,7 +175,7 @@ internal static class RuntimeLinkedPriceSeriesChecks
                 failed=true;break; // no retry, fallback or replay
             }
             if(target=="unknown" || transition && (!pendingBefore || !pendingAtEditor))failed=true;
-            editor.Text=c.Input;
+            if(!narrowOnly)editor.Text=c.Input;
             var enter=Stopwatch.StartNew();previousEnter=enter;
             ScopedEnterHarness.Enter(grid);
             double enterMs=enter.Elapsed.TotalMilliseconds;
@@ -176,8 +213,8 @@ internal static class RuntimeLinkedPriceSeriesChecks
         }
         var settle=Stopwatch.StartNew();
         Program.PumpUntil(Idle,"linked price real SQL/graph readback");
-        Console.WriteLine($"LINKED_SETTLED submitted={actual.Count}/{Count} ms={settle.Elapsed.TotalMilliseconds:F1} {State()}");
-        if(Failed() || actual.Count!=Count)failed=true;
+        Console.WriteLine($"LINKED_SETTLED submitted={actual.Count}/{targetCount} ms={settle.Elapsed.TotalMilliseconds:F1} {State()}");
+        if(Failed() || actual.Count!=targetCount)failed=true;
 
         var entries=burst is null?Array.Empty<object>():Accepted(burst);
         var history=History();
@@ -203,7 +240,9 @@ internal static class RuntimeLinkedPriceSeriesChecks
                     ReferenceEquals(Get(graph,"priceSeries"),series) &&
                     SqlLinkedFinancialGraph.Same(terminal,graph.Original.Graph) &&
                     terminal.Cells.TryGetValue(mapTarget,out var map) &&
-                    cmd.Intent.Changes.Contains(new(mapTarget,map,map)) &&
+                    cmd.Intent.Changes.Contains(new(mapTarget,map,narrowOnly?
+                        SqlServerDatabase.PrepareScopedPurchasePrice(c.Change.Expected,map,c.Input,"price").Formulas:map)) &&
+                    (!narrowOnly||graph.IsAddressedLinkedSale&&graph.PrepareScope(graph.Intent).Requests.Count<=512) &&
                     cmd.Intent.Changes.Contains(c.Change) &&
                     graph.ExpectedGraph.Cells.TryGetValue(c.Change.Target,out var post) && post.Equals(c.Change.Desired) &&
                     receipt is not null && task.IsCompletedSuccessfully && task.Result.ScopedResult is { } result &&
@@ -229,7 +268,8 @@ internal static class RuntimeLinkedPriceSeriesChecks
                     var persisted=SqlWriteReceiptCodec.Decode((byte[])reader.GetValue(4),cmd.Intent);
                     committed=receipt is not null && persisted.Changes.SequenceEqual(receipt.Changes) && !reader.Read();
                 }
-                Console.WriteLine($"LINKED_RECEIPT row={c.Id} exact_ack_chain={exact} own_history={ownHistory} exact_journal={committed}");
+                var scoped=cmd.Adapter as SqlFinancialGraphCommand;
+                Console.WriteLine($"LINKED_RECEIPT row={c.Id} exact_ack_chain={exact} own_history={ownHistory} exact_journal={committed} addressed={scoped?.IsAddressedLinkedSale} scope_count={scoped?.PrepareScope(scoped.Intent).Requests.Count}");
                 if(exact && ownHistory && committed)confirmed++;else failed=true;
             }
             var native=SqlLinkedFinancialGraph.Read(conn,tx,13);
@@ -240,11 +280,32 @@ internal static class RuntimeLinkedPriceSeriesChecks
                 .ToLookup(r=>(long)r.Id);
             bool published=actual.All(c=>finalRows[c.Id].Take(2).ToArray() is [var row] &&
                 row.Source.Price==c.Price && row.Source.Amount==c.Amount && Paint(c,row));
-            if(!nativeExact || !nativeRoots || !historyExact || !published || confirmed!=Count)failed=true;
+            if(!nativeExact || !nativeRoots || !historyExact || !published || confirmed!=targetCount)failed=true;
             var allNext=timings.Where(t=>t.Transition).Select(t=>t.Next).Order().ToArray();
-            Console.WriteLine($"RESULT LinkedPrice confirmed={confirmed}/{Count} native_exact={nativeExact} native_roots={nativeRoots} "+
+            Console.WriteLine($"RESULT LinkedPrice confirmed={confirmed}/{targetCount} native_exact={nativeExact} native_roots={nativeRoots} "+
                 $"history_exact={historyExact} published={published} functional_pass={!failed} latency_budget_pass={latency} "+
                 $"p95_next_ms={P95(allNext):F1} max_next_ms={Max(allNext):F1} max_enter_ms={Max(timings.Select(t=>t.Enter).ToArray()):F1} budget_ms={BudgetMs}");
+        }
+        if(narrowOnly&&!failed&&history.Length>oldHistory.Length&&history[^1].Command.Adapter is SqlFinancialGraphCommand last)
+        {
+            // Own Undo/Redo actually execute; compare all native cells to the
+            // pre-last and terminal graph, not just displayed text.
+            foreach(bool inverse in new[]{true,false})
+            {
+                string name=inverse?"UndoButton":"RedoButton";
+                if(Failed()||page.FindName(name) is not Button {IsEnabled:true} button)
+                {failed=true;Console.WriteLine($"LINKED_HISTORY {name} blocked=true");break;}
+                int before=History().Length;
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Program.PumpUntil(()=>Idle()&&History().Length==before+(inverse?-1:1),"linked own "+name);
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
+                using var tx=conn.BeginTransaction(IsolationLevel.Snapshot);
+                var actualGraph=SqlLinkedFinancialGraph.Read(conn,tx,13);
+                bool exact=SqlLinkedFinancialGraph.Same(inverse?last.Original.Graph:terminal,actualGraph);
+                tx.Commit();
+                Console.WriteLine($"LINKED_HISTORY {name} native_full_exact={exact} other_roots_preserved={exact}");
+                if(!exact||Failed()){failed=true;break;}
+            }
         }
         return failed||!latency?1:0;
     }
