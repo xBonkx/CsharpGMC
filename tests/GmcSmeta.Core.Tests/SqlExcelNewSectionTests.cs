@@ -146,7 +146,7 @@ public sealed class SqlExcelNewSectionTests
         block.Sections[0].Positions.Add(new(){Name="Ещё",Unit="шт.",Quantity=1,SourceRow=6});
         Assert.Equal(2,Assert.Single(Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old)).Added.Sections).Positions.Count);
         block.Sections.Add(Sample().Sections[0]);
-        Assert.Null(SelectMixed(block,old)); // mixed packet is not split into receipts
+        Assert.Null(SelectMixed(block,old)); // reused physical source row remains ambiguous
     }
 
     [Fact]
@@ -212,6 +212,48 @@ public sealed class SqlExcelNewSectionTests
     }
 
     [Fact]
+    public void MixedOrdinaryAppendKeepsOneMapAcrossNewAndExistingSectionsAndOwnInverse()
+    {
+        var (block,old)=MixedBlock();
+        block.Sections[0].Positions.Add(new(){Name="Автомат",Unit="шт.",Number="2",Quantity=1,SourceRow=4});
+        var result=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old));
+        Assert.Equal(new[]{14L,0L},result.ExistingSections);
+        Assert.Equal(old,Assert.Single(result.Kept).Existing);
+        Assert.Equal(new[]{1,2},SqlExcelAppendCommand.DescribeFamilies(result.Added).RowsPerSection);
+        Assert.Equal(SqlServerExcelAppend.ValidateInput("файл.xlsx",[block],default).Single(),
+            SqlServerExcelAppend.ValidateInput("файл.xlsx",[result.Added],default).Single());
+
+        var intent=Intent();var nonce=Guid.NewGuid().ToString("N");var request=new SqlWriteGeneratedIds.RequestIdentity(intent);
+        SqlKpCopyUndoSql.RootAppendTarget[] targets=[new(14,9),new(0,3)];
+        var proof=new SqlExcelAppendCommand.SectionProof([14,71,71,14,92],9,41,new string('A',64),new string('B',64));
+        var stored=SqlExcelAppendCommand.PackSection(intent,nonce,proof,[1,2],independentOrders:true);
+        var saved=SqlExcelAppendCommand.UnpackSection(stored,request,nonce,5,[1,2],independentOrders:true);
+        var shape=SqlExcelAppendCommand.DescribeMixed(targets,saved,[1,2]);
+        Assert.Equal("[71]",shape.NewSections);Assert.Equal("[71]",shape.ExistingPositions); // coincident system and position IDs
+        Assert.Equal(new[]{(71L,14L,9)},SqlKpCopyUndoSql.AppendedRootsShape(shape.ExistingTargets,shape.ExistingRows,shape.ExistingCounts)
+            .Select(p=>(p.Id,p.SystemId,p.Order)));
+        var added=SqlKpCopyUndoSql.AppendedShape(shape.NewIds,shape.NewOrder,shape.NewCounts);
+        Assert.Equal((71L,3),(Assert.Single(added.Sections).Id,Assert.Single(added.Sections).Order));
+        Assert.Equal(new[]{(14L,71L,0),(92L,71L,1)},added.Rows.Select(p=>(p.Id,p.SystemId,p.Order)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.DescribeMixed([new(15,9),new(0,3)],saved,[1,2]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.DescribeMixed(targets,saved with {Ids=[14,14,71,14,92]},[1,2]));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(stored,request,nonce,5,[2,1],independentOrders:true));
+
+        using var stage=SqlServerExcelPositionBatch.NewTable();
+        int index=0;long chars=0;
+        SqlServerExcelPositionBatch.AddSectionRows(stage,14,result.Added.Sections[0],ref index,ref chars,_=>throw new InvalidOperationException(),default,9,"hash");
+        SqlServerExcelPositionBatch.AddSectionRows(stage,71,result.Added.Sections[1],ref index,ref chars,_=>throw new InvalidOperationException(),default);
+        var staged=stage.Rows.Cast<System.Data.DataRow>().ToArray();
+        Assert.Equal(new[]{(0,14L,9),(1,71L,0),(2,71L,1)},staged.Select(r=>((int)r["idx"],(long)r["system_id"],(int)r["row_order"])));
+        Assert.Contains("excel_source_sha256",(string)staged[0]["extra_json"]);
+        Assert.DoesNotContain("excel_source_sha256",(string)staged[1]["extra_json"]);
+
+        block.Sections[1].Positions[0].Children.Add(new(){Name="Деталь",Unit="шт.",Quantity=1,SourceRow=6});
+        Assert.Null(SelectMixed(block,old)); // mixed families are not yet a proved inverse
+        Assert.Null(SelectMixed(block,old with {Quantity=9m}));
+    }
+
+    [Fact]
     public void ManualQuantityPriceNoteIdentityAndCompositionMustAllBeUnchanged()
     {
         var (b,old)=MixedBlock();
@@ -221,7 +263,9 @@ public sealed class SqlExcelNewSectionTests
             old with {HasChildren=true}, old with {Formulas="{\"qty\":\"=2.5\"}"} })
             Assert.Null(SelectMixed(b,changed));
         b.Sections[0].Positions.Add(new() { Name="Ещё одна", Unit="шт.",SourceRow=4 });
-        Assert.Null(SelectMixed(b,old)); // addition INSIDE existing section cannot be silently ignored
+        var all=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(b,old));
+        Assert.Equal(new[]{14L,0L},all.ExistingSections);
+        Assert.Equal(3,all.Added.PositionCount); // whole mixed packet, not only new sections
     }
 
     [Fact]

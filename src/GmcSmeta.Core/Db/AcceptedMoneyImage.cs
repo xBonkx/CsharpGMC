@@ -25,8 +25,8 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     }
 
     // The opposite arrival: the already prepared root image remains the first
-    // postimage. Project only the independent client article on its exact header.
-    internal AcceptedMoneyImage? WithClientArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
+    // postimage. Project only the independent article on its exact header.
+    internal AcceptedMoneyImage? WithMixedArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
     {
         if (HasArticles || Positions.Count!=1 || Document.SmrMode!="sum" ||
             Changes is not [{Target.Field:"qty" or "price"}] ||
@@ -198,10 +198,21 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal CostTotalsData TotalsView(CostTotalsData source, CostSummaryAmounts.Snapshot amounts) =>
         FinishTotals(SqlServerCostTotals.ApplyFinancialAmounts(source, amounts.Amounts, Document.Totals, amounts.NoCost));
 
-    private CostTotalsData FinishTotals(CostTotalsData next) => HasArticles ? next.WithClientLines(k => k switch
+    private CostTotalsData FinishTotals(CostTotalsData next)
     {
-        "pnr" => Document.Totals.Pnr, "trans" => Document.Totals.Transport, _ => null
-    }) : next;
+        if (!HasArticles) return next;
+        // The article may be before or after the root image. Its native
+        // cost remains on that article image, not the derived material sum.
+        var articles=ArticleValues is not null ? this : Prefix;
+        if (articles is {ArticleValues:{} values})
+            foreach (var a in SqlTotalsArticlePolicy.Articles)
+                if (SqlTotalsArticlePolicy.ExpenseLine(a) is {} key && articles.Changes.Any(c=>c.Target.Field==SqlTotalsArticlePolicy.Column(a)))
+                    next=next.WithExpense(key,values[(int)a]);
+        return next.WithClientLines(k => k switch
+        {
+            "pnr" => Document.Totals.Pnr, "trans" => Document.Totals.Transport, _ => null
+        });
+    }
 
     // Header edits cannot change membership, purchase costs or the missing-cost count. The
     // authoritative warm seven-line snapshot already holds those exact Summary aggregates.
@@ -212,7 +223,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         if (ArticleSource is not {} source || !HasArticles || Positions.Count!=0 || Sections.Count!=0 ||
             !ReferenceEquals(Basis.Rows,Document.Rows) || !ReferenceEquals(Basis.PositionsInOrder,Document.PositionsInOrder) ||
             Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Contract || c.Target.Id!=Basis.ContractId ||
-                c.Target.Field is not ("pnr_amount" or "transport_amount" or "smr_percent" or "smr_amount")) ||
+                c.Target.Field is not ("pnr_amount" or "transport_amount" or "smr_percent" or "smr_amount" or "transport_cost")) ||
             floor.IsPartial || read.HistoryLost || read.Cursor.Version!=floor.Version || !read.Cursor.IsCompletedContinuationOf(floor) ||
             !read.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) ||
             read.Original is not {Locked.Value:false,StageGroup:false,LegalOwner:null} native || !source.SameIdentity(native) ||
@@ -222,7 +233,9 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             data.Vat!=SqlServerCostTotals.DisplayVat(before,data.VatTop) || data.Total!=before.Total || data.DiscountPercent!=before.DiscountPercent ||
             data.Lines is not [{Key:"mat",Cost:decimal material} m,{Key:"smr",Cost:decimal work} s,
                 {Key:"pnr"} p,{Key:"trans"} t,{Key:"consumables"},{Key:"other"},{Key:"reserve"}] ||
-            m.Sell!=before.Materials || s.Sell!=before.Smr || p.Sell!=before.Pnr || t.Sell!=before.Transport) return null;
+            m.Sell!=before.Materials || s.Sell!=before.Smr || p.Sell!=before.Pnr || t.Sell!=before.Transport ||
+            Changes.Any(c=>c.Target.Field=="transport_cost") &&
+                !data.MatchesShownArticle("trans","cost",native.Value(SqlTotalsArticle.TransportCost))) return null;
         return FinishTotals(SqlServerCostTotals.ApplyFinancialAmounts(data,material,work,Document.Totals,data.NoCost));
     }
 

@@ -62,12 +62,16 @@ public sealed class OwnPnrQuantityWindowTests
     [Theory]
     [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.PnrAmount,true)]
     [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.TransportAmount,true)]
+    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.TransportCost,true)]
     [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.PnrAmount,true)]
     [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.TransportAmount,true)]
+    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.TransportCost,true)]
     [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.PnrAmount,false)]
     [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.TransportAmount,false)]
+    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.TransportCost,false)]
     [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.PnrAmount,false)]
     [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.TransportAmount,false)]
+    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.TransportCost,false)]
     public void OnlyTheTwoOrderedOwnLiteralReceiptsCanEstablishTheMixedCut(SqlPositionNumericField field,SqlTotalsArticle kind,bool articleFirst)
     {
         var a=Receipt(true,kind:kind); var b=Receipt(false,field:field);

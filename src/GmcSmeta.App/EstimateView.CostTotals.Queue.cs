@@ -51,7 +51,7 @@ public partial class EstimateView
         ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
         ReferenceEquals(read,_totalsPublishedRead) && read.Totals.SameTotals(_totalsShownData) &&
         (batch.Count == burst.Accepted.Count || ReferenceEquals(read,burst.MixedArticleRead) &&
-            burst.Accepted.Count==2 && batch is [{Column:"sell"} mixed] &&
+            burst.Accepted.Count==2 && batch is [var mixed] &&
             SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(mixed.Row.Key,mixed.Column),out _)) && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
 
     private bool OwnsMixedArticlePublication(ScopedCellBurst burst, SqlServerCostTotals.OwnedTotals read) =>
@@ -62,7 +62,7 @@ public partial class EstimateView
         _totalsFeedObserved is {} seen && seen.Version==read.Cursor.Version && seen.IsCompletedContinuationOf(read.Cursor) &&
         ReferenceEquals(burst.Cursor,_totalsFeedOwner) && _totalsRevision==_serverRevision &&
         _scopedFeedKinds is {} kinds && read.EnabledKinds.SetEquals(kinds) && read.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-        _totalsPendingDisplay is {Batch:[{Column:"sell",Outcome:null or PendingCellOutcome.Confirmed} cell]} pending &&
+        _totalsPendingDisplay is {Batch:[{Outcome:null or PendingCellOutcome.Confirmed} cell]} pending &&
         ReferenceEquals(pending.Writer,burst) &&
         (pending.ExactFiguresCurrent?.Invoke()==true || pending.HiddenArticleFrameCurrent?.Invoke()==true) &&
         read.Original is {Locked.Value:false,StageGroup:false,LegalOwner:null} original && original.ObjectId==_objectId &&
@@ -72,7 +72,8 @@ public partial class EstimateView
         SqlTotalsArticlePolicy.TryFindMixedRootArticle(c.Target.Field,out var kind) && article.IsIndependentArticle(c.Target.Field) &&
         TotalsField(cell.Row.Key,cell.Column)==c.Target.Field &&
         original.Target(kind)==c.Target && original.Value(kind).Equals(c.Expected) &&
-        cell.NativeDisplay==GmcSmeta.Core.Money.FromDouble(amount) && cell.Row.SellDisplay==GmcSmeta.Core.Money.Format(cell.NativeDisplay!.Value);
+        cell.NativeDisplay==GmcSmeta.Core.Money.FromDouble(amount) &&
+        (cell.Column=="cost" ? cell.Row.CostDisplay : cell.Row.SellDisplay)==GmcSmeta.Core.Money.Format(cell.NativeDisplay!.Value);
 
     private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
     {
@@ -190,7 +191,7 @@ public partial class EstimateView
             if (!SqlTotalsArticlePolicy.TryFindMixedRootArticle(field,out var directKind) || transport.Article!=directKind ||
                 !ReferenceEquals(root.Read,basis) || !root.Basis() ||
                 !root.Paint.MatchesShownArticle(transport.Row.Key,column,transport.Original.Value(directKind)) ||
-                root.Image.WithClientArticle(transport.Original,prepared) is not {} image) return false;
+                root.Image.WithMixedArticle(transport.Original,prepared) is not {} image) return false;
             combined=image;
         }
         else if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
@@ -309,7 +310,7 @@ public partial class EstimateView
                 var visit = _totalsFeedVisit; var owner = _scopedCursor; var nonce = _scopedReadNonce;
                 bool SameFrame() => isOwned() && SameDisplay() && ReferenceEquals(owner,_scopedCursor) && nonce==_scopedReadNonce && !_detached;
                 pending.ExactFiguresCurrent = () => SameFrame() && (pending.Writer is null ? visit : pending.Visit) == _totalsFeedVisit;
-                if (pending.Batch is [{Column:"sell"} client] && SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(client.Row.Key,client.Column),out _) &&
+                if (pending.Batch is [var client] && SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(client.Row.Key,client.Column),out _) &&
                     pending.Writer is {} writer)
                     pending.HiddenArticleFrameCurrent = () => SameFrame() && !TotalsPanel.IsVisible && _visibleEstimateMode=="estimate" &&
                         pending.Visit+1==_totalsFeedVisit && ReferenceEquals(writer,_scopedCellBurst);

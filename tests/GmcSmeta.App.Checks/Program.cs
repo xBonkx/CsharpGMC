@@ -93,11 +93,13 @@ internal static class Program
         if (args is ["--s01-runtime-admission-contract"]) return S01RuntimeAdmissionChecks.Run();
         if (args is [var mixed, var manifest, var outcome] && mixed is ("--s01-owned-pnr-quantity-check" or "--s01-owned-pnr-sale-check" or
             "--s01-owned-quantity-pnr-check" or "--s01-owned-sale-pnr-check" or "--s01-owned-transport-quantity-check" or
-            "--s01-owned-transport-sale-check" or "--s01-owned-quantity-transport-check" or "--s01-owned-sale-transport-check") &&
+            "--s01-owned-transport-sale-check" or "--s01-owned-quantity-transport-check" or "--s01-owned-sale-transport-check" or
+            "--s01-owned-expense-quantity-check" or "--s01-owned-expense-sale-check" or
+            "--s01-owned-quantity-expense-check" or "--s01-owned-sale-expense-check") &&
             outcome is ("confirm" or "refuse"))
             return OwnedPnrQuantityChecks.Run(manifest, outcome=="refuse",sale:mixed.Contains("sale",StringComparison.Ordinal),
                 reverse:mixed.StartsWith("--s01-owned-quantity-",StringComparison.Ordinal) || mixed.StartsWith("--s01-owned-sale-",StringComparison.Ordinal),
-                transport:mixed.Contains("transport",StringComparison.Ordinal));
+                transport:mixed.Contains("transport",StringComparison.Ordinal),expense:mixed.Contains("expense",StringComparison.Ordinal));
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

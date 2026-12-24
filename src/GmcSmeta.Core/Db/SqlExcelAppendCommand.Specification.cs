@@ -28,7 +28,12 @@ internal sealed partial class SqlExcelAppendCommand
     internal bool RemovesSection => spec is { Removing:true };
     internal bool AddsExistingRoot => spec?.ExistingSection is not null || spec?.ExistingTargets is not null;
     private RootTarget[] RootTargets => spec!.ExistingTargets ?? [new(spec.ExistingSection!.Value,spec.ExistingOrder!.Value)];
-    internal string SectionDescription => AddsExistingRoot
+    private bool MixedAppend => spec?.ExistingTargets is { } targets && targets.Any(t=>t.Id==0);
+    private HashSet<string>? existingPaths;
+    internal bool AddsToExistingSection(string name) => AddsExistingRoot && (!MixedAppend ||
+        LazyInitializer.EnsureInitialized(ref existingPaths,()=>blocks.Single().Sections.Zip(RootTargets)
+            .Where(pair=>pair.Second.Id>0).Select(pair=>pair.First.Name).ToHashSet(StringComparer.Ordinal)).Contains(name));
+    internal string SectionDescription => MixedAppend ? $"позиции ({SectionRows}) в новые и существующие разделы ({sectionCount})" : AddsExistingRoot
         ? (SectionRows==1 ? $"позицию «{blocks[0].Sections[0].Positions[0].Name}»" : $"позиции ({SectionRows})")+
             (sectionCount==1 ? $" в раздел «{blocks[0].Sections[0].Name}»" : $" в существующие разделы ({sectionCount})") : sectionCount == 1
         ? $"раздел «{blocks[0].Sections[0].Name}»" : $"разделы ({sectionCount})";
@@ -159,10 +164,9 @@ internal sealed partial class SqlExcelAppendCommand
                 {
                     if (!family && PlainOrBasis(p) && ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(diff))
                     {
-                        // Existing targets share one ordered root packet. Never mix
-                        // newly created sections, ambiguous matches or quantity edits.
-                        if (duplicateKeys.Contains(Key(section.Name,p.Name,p.Unit)) || oldKeys.Contains(Key(section.Name,p.Name,p.Unit)) ||
-                            existingSections.Count==0 && added.Sections.Count!=0)return null;
+                        // The ordered target list reserves zero for a new section; mixed
+                        // packets remain ordinary roots only, with no changed quantities.
+                        if (duplicateKeys.Contains(Key(section.Name,p.Name,p.Unit)) || oldKeys.Contains(Key(section.Name,p.Name,p.Unit)))return null;
                         if(selected is null)
                         {
                             if(!seenExistingSections.Add(owner!.Value.Id))return null;
@@ -229,11 +233,14 @@ internal sealed partial class SqlExcelAppendCommand
             }
             if (!exists)
             {
-                if(existingSections.Count!=0)return null;
+                existingSections.Add(0);
                 added.Sections.Add(section);
             }
         }
-        return added.Sections.Count==0 ? null : new(CopyBlock(added),keep.AsReadOnly(),existingSections.ToArray());
+        if(added.Sections.Count==0)return null;
+        bool existing=existingSections.Any(id=>id>0);
+        if(existing && existingSections.Contains(0) && added.Sections.Any(s=>s.Positions.Any(p=>p.Children.Count!=0)))return null;
+        return new(CopyBlock(added),keep.AsReadOnly(),existing ? existingSections.ToArray() : []);
     }
 
     // The matcher's decimal projection can hide a one-bit difference in SQL FLOAT.
@@ -312,8 +319,7 @@ internal sealed partial class SqlExcelAppendCommand
         var created=PlanCatalogCreations(selection.Added,absent);
         if(created is not null)_=SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx);
         var catalog=CatalogWitness(conn,tx,keys.Except(absent,StringComparer.Ordinal),ct);
-        RootTarget[] targets=selection.ExistingSections.Length==0 ? [] : ReadExistingRootTargets(conn,tx,owner.ContractId,
-            selection.ExistingSections,selection.Added,ct);
+        RootTarget[] targets=selection.ExistingSections.Length==0 ? [] : ReadRootTargets(conn,tx,owner.ContractId,selection.ExistingSections,selection.Added,ct);
         // Keep the historical single-target intent/receipt byte-compatible.
         var command=new SqlExcelAppendCommand(nonce,original,file,[selection.Added],Guid.NewGuid(),Guid.NewGuid(),new(hash,catalog,false,null,Kept:kept,Created:created,
             ExistingSection:targets.Length==1 ? targets[0].Id : null,ExistingOrder:targets.Length==1 ? targets[0].Order : null,
@@ -472,6 +478,20 @@ internal sealed partial class SqlExcelAppendCommand
         return DigestRows(cmd,ct);
     }
 
+    private static RootTarget[] ReadRootTargets(SqlConnection conn,SqlTransaction tx,long doc,long[] sections,
+        ExcelImportBlock block,CancellationToken ct,bool writing=false)
+    {
+        if(!sections.Contains(0))return ReadExistingRootTargets(conn,tx,doc,sections,block,ct);
+        if(sections.Length!=block.Sections.Count || !sections.Any(id=>id>0))throw Stale();
+        var kept=new ExcelImportBlock();
+        for(int i=0;i<sections.Length;i++)if(sections[i]>0)kept.Sections.Add(block.Sections[i]);
+        var existing=ReadExistingRootTargets(conn,tx,doc,sections.Where(id=>id>0).ToArray(),kept,ct);
+        var order=SqlServerExcelAppend.ReadNextSectionOrder(conn,tx,doc,writing);
+        if(order<0 || (long)order+sections.Count(id=>id==0)-1>int.MaxValue)throw Stale();
+        int index=0,created=0;
+        return sections.Select(id=>id>0 ? existing[index++] : new RootTarget(0,checked(order+created++))).ToArray();
+    }
+
     private static RootTarget[] ReadExistingRootTargets(SqlConnection conn,SqlTransaction tx,long doc,
         long[] sections,ExcelImportBlock block,CancellationToken ct)
     {
@@ -537,7 +557,9 @@ internal sealed partial class SqlExcelAppendCommand
     private SectionProof GeneratedSection(SqlConnection conn,SqlTransaction tx,long? ownAudit)
     {
         var parents=Layout.ParentOrdinals;
-        var rows=parents is null ?
+        var targets=MixedAppend ? RootTargets : null;
+        bool extended=parents is not null || targets is not null;
+        var rows=!extended ?
             "SELECT i.idx,i.id,r.system_id,r.row_order FROM #excel_ids i JOIN #excel_rows r ON r.idx=i.idx ORDER BY i.idx;" :
             """
             SELECT i.idx,i.id,r.system_id,r.row_order,r.parent_idx,i.child,p.parent_id FROM
@@ -552,26 +574,28 @@ internal sealed partial class SqlExcelAppendCommand
         using var cmd=new SqlCommand("SELECT id,row_order FROM #excel_sections ORDER BY row_order; "+rows+" "+
             GeneratedAuditSql(ownAudit.HasValue),conn,tx);
         if (ownAudit.HasValue)cmd.Parameters.Add("@audit",SqlDbType.BigInt).Value=ownAudit.Value;
-        int order=0; long audit; var counts=RowCounts; var ids=new long[IdCount];
+        int order=targets?[0].Order??0; long audit; var counts=RowCounts; var ids=new long[IdCount];
         using (var rd=cmd.ExecuteReader())
         {
             for (int section=0; section<sectionCount; section++)
             {
+                if(targets?[section] is {Id:>0} existing) {ids[section]=existing.Id;continue;}
                 if (!rd.Read())throw Stale();
                 ids[section]=SqlInteger.ReadInt64(rd,0);
                 var rank=SqlInteger.ReadInt32(rd,1);
-                if (section==0)order=rank;
-                if (rank<0 || rank!=(long)order+section)throw Stale();
+                if (targets is null && section==0)order=rank;
+                if (rank<0 || rank!=(targets is null ? (long)order+section : targets[section].Order))throw Stale();
             }
             if (rd.Read() || !rd.NextResult()) throw Stale();
             for (int section=0,index=0; section<sectionCount; section++)
                 for (int row=0;row<counts[section];row++,index++)
                 {
                     if (!rd.Read() || SqlInteger.ReadInt32(rd,0)!=index ||
-                        SqlInteger.ReadInt64(rd,2)!=ids[section] || SqlInteger.ReadInt32(rd,3)!=row)throw Stale();
-                    if (parents is not null)
+                        SqlInteger.ReadInt64(rd,2)!=ids[section] ||
+                        SqlInteger.ReadInt32(rd,3)!=(targets?[section] is {Id:>0} existing ? (long)existing.Order+row : row))throw Stale();
+                    if (extended)
                     {
-                        int parent=parents[index];
+                        int parent=parents?[index]??0;
                         if (!MatchesGeneratedParent(parent,parent==0 ? null : ids[sectionCount+parent-1],
                             rd.IsDBNull(4) ? null : SqlInteger.ReadInt32(rd,4),SqlInteger.ReadInt32(rd,5),
                             rd.IsDBNull(6) ? null : SqlInteger.ReadInt64(rd,6)))throw Stale();
@@ -582,8 +606,10 @@ internal sealed partial class SqlExcelAppendCommand
             audit=SqlInteger.ReadInt64(rd,0);
             if (audit<=0 || rd.Read() || rd.NextResult())throw Stale();
         }
-        var graph=ImportedDigest(conn,tx,original.Identity.ContractId,JsonSerializer.Serialize(ids.Take(sectionCount).Order()),default);
-        return new(ids,order,audit,graph,RetainedAudit(conn,tx,audit,default));
+        var proof=new SectionProof(ids,order,audit,"",RetainedAudit(conn,tx,audit,default));
+        var graph=targets is null ? ImportedDigest(conn,tx,original.Identity.ContractId,MarkerSections(proof),default) :
+            MixedGraph(conn,tx,proof,default);
+        return proof with {Graph=graph};
     }
 
     private static int CheckedPartition(int idCount,int[]? rows,int[]? parents)
@@ -656,9 +682,60 @@ internal sealed partial class SqlExcelAppendCommand
         return p;
     }
 
+    internal sealed record MixedShape(long[] NewIds,int[] NewCounts,int NewOrder,RootTarget[] ExistingTargets,long[] ExistingRows,int[] ExistingCounts)
+    {
+        internal string NewSections => JsonSerializer.Serialize(NewIds.Take(NewCounts.Length).Order());
+        internal string ExistingPositions => JsonSerializer.Serialize(ExistingRows.Order());
+    }
+
+    internal static MixedShape DescribeMixed(RootTarget[] targets,SectionProof proof,int[] counts)
+    {
+        if(targets.Length!=counts.Length || !targets.Any(t=>t.Id==0) || !targets.Any(t=>t.Id>0) ||
+            counts.Any(n=>n<1) || counts.Sum(n=>(long)n)+targets.Length!=proof.Ids.Length || proof.Order!=targets[0].Order ||
+            targets.Any(t=>t.Id<0 || t.Order<0) || proof.Ids.Any(id=>id is <=0 or >int.MaxValue))
+            throw Stale();
+        var newSections=new List<long>();var newRows=new List<long>();var newCounts=new List<int>();
+        var existing=new List<RootTarget>();var existingRows=new List<long>();var existingCounts=new List<int>();
+        int order=0;
+        for(int section=0,index=targets.Length;section<targets.Length;section++)
+        {
+            var target=targets[section];
+            var rows=proof.Ids.AsSpan(index,counts[section]).ToArray();
+            if(target.Id==0)
+            {
+                if(newSections.Count==0)order=target.Order;
+                if(target.Order!=(long)order+newSections.Count)throw Stale();
+                newSections.Add(proof.Ids[section]);newRows.AddRange(rows);newCounts.Add(rows.Length);
+            }
+            else
+            {
+                if(target.Id!=proof.Ids[section])throw Stale();
+                existing.Add(target);existingRows.AddRange(rows);existingCounts.Add(rows.Length);
+            }
+            index+=rows.Length;
+        }
+        // Both existing shape validators also protect the range, namespace and rank maps.
+        if(proof.Ids.Take(targets.Length).Distinct().Count()!=targets.Length ||
+            proof.Ids.Skip(targets.Length).Distinct().Count()!=proof.Ids.Length-targets.Length)throw Stale();
+        return new(newSections.Concat(newRows).ToArray(),newCounts.ToArray(),order,existing.ToArray(),existingRows.ToArray(),existingCounts.ToArray());
+    }
+
+    private string MixedGraph(SqlConnection conn,SqlTransaction tx,SectionProof p,CancellationToken ct)
+    {
+        var shape=DescribeMixed(RootTargets,p,RowCounts);
+        return ImportedDigest(conn,tx,original.Identity.ContractId,shape.NewSections,ct,shape.ExistingPositions);
+    }
+
     private void ProveEdges(SqlConnection conn,SqlTransaction tx,SectionProof p,bool absent,bool remove,CancellationToken ct)
     {
-        if(AddsExistingRoot)
+        if(MixedAppend)
+        {
+            if(Layout.ParentOrdinals is not null)throw Stale();
+            var shape=DescribeMixed(RootTargets,p,RowCounts);
+            SqlKpCopyUndoSql.ProveAppendedRoots(conn,tx,original.Identity.ContractId,shape.ExistingTargets,shape.ExistingRows,shape.ExistingCounts,absent,remove,ct);
+            SqlKpCopyUndoSql.ProveAppendedSections(conn,tx,original.Identity.ContractId,shape.NewIds,shape.NewOrder,shape.NewCounts,absent,remove,ct);
+        }
+        else if(AddsExistingRoot)
         {
             var targets=RootTargets;
             if(p.Ids.Length!=IdCount || targets.Length!=sectionCount || p.Order!=targets[0].Order ||
@@ -672,12 +749,14 @@ internal sealed partial class SqlExcelAppendCommand
     {
         long doc=original.Identity.ContractId;
         var json=MarkerSections(p);
+        var mixed=MixedAppend ? DescribeMixed(RootTargets,p,RowCounts) : null;
         if (ReadIndependentIdentity(conn,tx,doc,ct,out var protectedGraph)!=original.Identity || !protectedGraph ||
             CatalogWitness(conn,tx,ExistingCatalogKeys(),ct)!=spec!.Catalog ||
             ReadMarker(conn,tx,ct,false,marker)!=(json,p.Graph) || RetainedAudit(conn,tx,p.Audit,ct)!=p.AuditDigest ||
-            ExistingDigest(conn,tx,doc,false,ct,absent || AddsExistingRoot ? null : json,
-                !absent && AddsExistingRoot ? json : null)!=original.Digest ||
-            !absent && (AddsExistingRoot ? RootDigest(conn,tx,json,ct) : ImportedDigest(conn,tx,doc,json,ct))!=p.Graph)throw Stale();
+            ExistingDigest(conn,tx,doc,false,ct,absent ? null : mixed?.NewSections ?? (AddsExistingRoot ? null : json),
+                absent ? null : mixed?.ExistingPositions ?? (AddsExistingRoot ? json : null))!=original.Digest ||
+            !absent && (mixed is not null ? ImportedDigest(conn,tx,doc,mixed.NewSections,ct,mixed.ExistingPositions) :
+                AddsExistingRoot ? RootDigest(conn,tx,json,ct) : ImportedDigest(conn,tx,doc,json,ct))!=p.Graph)throw Stale();
     }
 
     internal string? RequireSpecOriginal(SqlConnection conn,SqlTransaction tx,CancellationToken ct,bool writing=false)
@@ -687,8 +766,8 @@ internal sealed partial class SqlExcelAppendCommand
         if(AddsExistingRoot)
         {
             var targets=RootTargets;
-            if(!ReadExistingRootTargets(conn,tx,original.Identity.ContractId,targets.Select(t=>t.Id).ToArray(),
-                blocks.Single(),ct).SequenceEqual(targets))throw Stale();
+            if(!ReadRootTargets(conn,tx,original.Identity.ContractId,targets.Select(t=>t.Id).ToArray(),
+                blocks.Single(),ct,writing).SequenceEqual(targets))throw Stale();
         }
         if(spec.Created is not { } created)return null;
         var all=SpecificationCatalogKeys(blocks.Single());
@@ -741,10 +820,11 @@ internal sealed partial class SqlExcelAppendCommand
         {
             p=prior ?? throw Stale();
         }
-        else if(AddsExistingRoot)p=InsertExistingRoots(conn,tx,prior?.Audit,seek);
+        else if(AddsExistingRoot && !MixedAppend)p=InsertExistingRoots(conn,tx,prior?.Audit,seek);
         else
         {
-            SqlServerExcelAppend.ApplyInTransaction(conn,tx,doc,blocks,keys,default,prior?.Audit,captureAudit:prior is null,newCatalogSeek:seek);
+            SqlServerExcelAppend.ApplyInTransaction(conn,tx,doc,blocks,keys,default,prior?.Audit,captureAudit:prior is null,newCatalogSeek:seek,targets:MixedAppend ? RootTargets : null,
+                existingSourceHash:MixedAppend ? step.FileHash : null);
             p=GeneratedSection(conn,tx,prior?.Audit);
         }
         WriteMarker(conn,tx,MarkerSections(p),p.Graph);
@@ -754,13 +834,14 @@ internal sealed partial class SqlExcelAppendCommand
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         if (!step.Removing)
         {
-            if(AddsExistingRoot)
+            if(AddsExistingRoot && !MixedAppend)
             {
                 using var verify=new SqlCommand(SqlServerExcelExistingUpdate.VerifyOrdinaryAdditionsSql,conn,tx);
                 verify.Parameters.Add("@contract",SqlDbType.BigInt).Value=doc;
                 verify.ExecuteNonQuery();
             }
-            else SqlServerExcelPositionBatch.Verify(conn,tx,default);
+            else SqlServerExcelPositionBatch.Verify(conn,tx,default,existingSections:MixedAppend ? RootTargets.Where(t=>t.Id>0).Select(t=>t.Id).ToArray() : null,
+                owner:MixedAppend ? doc : null);
         }
         if(seek is not null)VerifyCreatedCatalog(conn,tx,step.Created!);
         var stored=SqlWriteGeneratedIds.ReadPayload(conn,tx,intent,ProofBytes,default);

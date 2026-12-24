@@ -75,6 +75,22 @@ internal sealed class SqlEstimateIdentityOriginal
         reader.FieldCount==20 && reader.GetName(18)=="stage_src" && reader.GetName(19)=="identity_catalog_item_id" &&
         reader.IsDBNull(18) ? ReadRow(reader,budget,DisplayOrdinals) : null;
 
+    private static bool IndependentDisplayOwner(EstimateDocument document,DocRow? owner) =>
+        owner is { Kind:"kp", Locked:false, IsStage:false, StageRest:false, IsKpArchived:false,
+            CompanyId:null or >0, BaseContractId:null } &&
+        owner.Id==document.ContractId && !document.Locked && !document.MoneyFromStages;
+
+    // Company-backed KP has the same native position layout. Its identity must
+    // still prove the exact customer ID, not its visible company name or the
+    // absence of an agreement. This only reuses reading, never writer admission.
+    internal static bool MatchesDisplayOwner(EstimateDocument document,DocRow owner,SqlSectionIdentity identity,SqlWriteFeedCursor cursor) =>
+        IndependentDisplayOwner(document,owner) &&
+        identity is { Schema32Fixture:true, Kind:"kp", Locked:false, StageOf:null,
+            BaseContractId:null, AgreementId:null, AnnexNumber:"" } &&
+        identity.ContractId==document.ContractId && identity.ObjectId==owner.ObjectId &&
+        identity.CompanyId==owner.CompanyId && identity.Form==document.Form &&
+        !cursor.IsPartial && cursor.ProtocolEpoch!=Guid.Empty && identity.ProtocolEpoch==cursor.ProtocolEpoch;
+
     internal sealed class DisplayRead(SqlTransaction tx,long contract,string nonce,SqlWriteFeedCursor cursor)
     {
         private List<Row>? rows;
@@ -108,10 +124,8 @@ internal sealed class SqlEstimateIdentityOriginal
 
         internal void Seal(EstimateDocument document,DocRow? owner)
         {
-            if (rows is null || owner is not { Kind:"kp", Locked:false, IsStage:false, StageRest:false,
-                    IsKpArchived:false, CompanyId:null, BaseContractId:null } ||
-                owner.Id!=contract || document.ContractId!=contract || document.Locked ||
-                document.MoneyFromStages || rows.Count!=document.Positions)
+            if (rows is null || !IndependentDisplayOwner(document,owner) ||
+                document.ContractId!=contract || rows.Count!=document.Positions)
             { rows=null; return; }
             image=document; metadata=owner;
         }
@@ -123,10 +137,7 @@ internal sealed class SqlEstimateIdentityOriginal
             if (rows is null || !ReferenceEquals(image,document) || !ReferenceEquals(metadata,owner) ||
                 !ReferenceEquals(tx,transaction) || !ReferenceEquals(tx.Connection,conn) ||
                 tx.IsolationLevel!=IsolationLevel.Snapshot || !ReferenceEquals(cursor,current) ||
-                identity is not { Schema32Fixture:true, Kind:"kp", Locked:false, StageOf:null, CompanyId:null,
-                    BaseContractId:null, AgreementId:null, AnnexNumber:"" } ||
-                identity.ContractId!=contract || identity.ObjectId!=owner.ObjectId ||
-                identity.ProtocolEpoch!=cursor.ProtocolEpoch || identity.Form!=document.Form)
+                identity.ContractId!=contract || !MatchesDisplayOwner(document,owner,identity,cursor))
                 return null;
             // Keep the original Capture order (native id), including hidden rows.
             return new(nonce,identity,rows.OrderBy(r=>r.Id)) { EstimateCells=true };

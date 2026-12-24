@@ -86,10 +86,13 @@ public partial class ActsEditorView
     private static bool IsSavedEmptyExtra(SqlServerActs.ActSheetRow row) =>
         row is {OutOfKp:true,LineId:>0,NativeLineBits:(0L,_,0L),QtyByKp:0m,ClosedByOthers:0m,LineFormula.Length:0};
 
-    private static bool NestedPayableGroup(SqlServerActs.ActSheetData sheet,SqlServerActs.ActSheetRow[] rows) =>
-        rows.Length>1 && rows.All(row=>row.SystemId==rows[0].SystemId) &&
-        sheet.Systems.Any(s=>s.SystemId==rows[0].SystemId && s.ParentId>0 &&
-            sheet.Systems.Any(parent=>parent.SystemId==s.ParentId && parent.ParentId==0));
+    private static bool NestedPayableGroup(SqlServerActs.ActSheetData sheet,SqlServerActs.ActSheetRow[] rows)
+    {
+        if(rows.Length<2) return false;
+        var roots=sheet.Systems.Where(s=>s.ParentId==0).Select(s=>s.SystemId).ToHashSet();
+        var children=sheet.Systems.Where(s=>roots.Contains(s.ParentId)).Select(s=>s.SystemId).ToHashSet();
+        return rows.All(row=>children.Contains(row.SystemId));
+    }
 
     private static SqlServerActs.ActSheetRow[] ManualDeleteCandidates(SqlServerActs.ActSheetData sheet,long cents)
     {
@@ -492,9 +495,15 @@ public partial class ActsEditorView
                     if(!native.MatchesPayableHierarchy(sheet) || native.Header.Identity.Form!=sheet.Form || native.Header.Identity.ActNumber!=details.Number ||
                         native.Header.Identity.ManualTotalCents!=details.ManualTotalCents) return null;
                     SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,native);
-                    return payable ? SqlActExtraCommand.AdmitPrivatePayables(native,rows.Select(row=>row.PositionId),token) :
-                        SqlActExtraCommand.CanDeleteSavedManualEmpty(native,first.PositionId)
-                            ? new Dictionary<long,SqlActExtraCommand.Original>{{first.PositionId,native}} : null;
+                    if(!payable) return SqlActExtraCommand.CanDeleteSavedManualEmpty(native,first.PositionId)
+                        ? new Dictionary<long,SqlActExtraCommand.Original>{{first.PositionId,native}} : null;
+                    // In a nested package the same displayed subsection must
+                    // also survive the removal. The native index independently
+                    // proves another owned extra or ordinary root remains.
+                    var survivors=nested ? sheet.Positions.GroupBy(p=>p.SystemId).Where(g=>g.Count()>1)
+                        .Select(g=>g.Key).ToHashSet() : null;
+                    return SqlActExtraCommand.AdmitPrivatePayables(native,rows.Where(row=>survivors is null ||
+                        survivors.Contains(row.SystemId)).Select(row=>row.PositionId),token);
                 }
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
                 { return null; } // an unproven optional deletion never blocks viewing the act

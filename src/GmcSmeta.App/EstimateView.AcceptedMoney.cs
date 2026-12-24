@@ -669,7 +669,8 @@ public partial class EstimateView
                         TotalsGrid is {} totalsGrid && _totalsShownData is {} confirmed && confirmed.SameTotals(original) &&
                         delta.Positions.TryGetValue(warm.Input.Id,out var rootImage) && RootPaint(warm.Input,warm.Source,rootImage.After) &&
                         (projection.MatchesShownArticle("pnr","sell",native.Value(SqlTotalsArticle.PnrAmount)) ||
-                         projection.MatchesShownArticle("trans","sell",native.Value(SqlTotalsArticle.TransportAmount))))
+                         projection.MatchesShownArticle("trans","sell",native.Value(SqlTotalsArticle.TransportAmount)) ||
+                         projection.MatchesShownArticle("trans","cost",native.Value(SqlTotalsArticle.TransportCost))))
                     {
                         var visit=_totalsFeedVisit; var items=totalsGrid.ItemsSource;
                         bool Basis() => ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(native,_scopedTotalsGridOriginal) &&

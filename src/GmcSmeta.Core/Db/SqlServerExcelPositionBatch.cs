@@ -1,4 +1,6 @@
 using System.Data;
+using System.Text.Json;
+using RootTarget = GmcSmeta.Core.Db.SqlKpCopyUndoSql.RootAppendTarget;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -55,16 +57,17 @@ internal static class SqlServerExcelPositionBatch
     internal const int StagingBufferTextChars = 4 * 1024 * 1024;
 
     internal static int AddSectionRows(DataTable data, long systemId, ExcelImportSection section,
-        ref int nextIndex, ref long bufferedTextChars, Action<DataTable> stage, CancellationToken token)
+        ref int nextIndex, ref long bufferedTextChars, Action<DataTable> stage, CancellationToken token,
+        int firstOrder=0,string? sourceHash=null)
     {
-        var order = 0;
+        var startIndex = nextIndex;
         var index = nextIndex;
         var textChars = bufferedTextChars;
         void Add(int? parent, ExcelImportPosition position)
         {
             token.ThrowIfCancellationRequested();
-            AddPosition(data, index, parent, systemId, order++, position,
-                ref textChars, stage, token);
+            AddPosition(data, index, parent, systemId, checked(firstOrder+(index-startIndex)), position,
+                ref textChars, stage, token,sourceHash);
             index = checked(index + 1);
         }
         foreach (var root in section.Positions)
@@ -103,10 +106,11 @@ internal static class SqlServerExcelPositionBatch
     }
 
     private static void AddPosition(DataTable table, int idx, int? parent, long sectionId, int order,
-        ExcelImportPosition position, ref long textChars, Action<DataTable> stage, CancellationToken token)
+        ExcelImportPosition position, ref long textChars, Action<DataTable> stage, CancellationToken token,string? sourceHash)
     {
-        var extra = ExcelSourceIdentity.InitialFromCells(position.Extra,
-            position.Name, position.Quantity);
+        var extra = sourceHash is null ? ExcelSourceIdentity.InitialFromCells(position.Extra,position.Name,position.Quantity) :
+            ExcelSourceIdentity.Initial(JsonSerializer.Serialize(new Dictionary<string,string>(position.Extra) { ["excel_source_sha256"]=sourceHash }),
+                position.Name,position.Quantity);
         var basis = position.Extra.TryGetValue("basis", out var b) ? b[..Math.Min(64,b.Length)] : "";
         var key = Catalog.Key(position.Name, position.Unit);
         var width = (long)key.Length + position.Number.Length + basis.Length + position.Name.Length +
@@ -163,8 +167,10 @@ internal static class SqlServerExcelPositionBatch
     // difference is whether the new sections carry source SMR amounts.
     internal static int AddSections(SqlConnection conn, SqlTransaction tx, DataTable data,
         long contractId, ExcelImportBlock block, ref int order, ref int nextIndex,
-        ref long bufferedTextChars, bool importSmr, CancellationToken token)
+        ref long bufferedTextChars, bool importSmr, CancellationToken token,RootTarget[]? targets=null,string? existingSourceHash=null)
     {
+        if(targets is not null && (targets.Length!=block.Sections.Count || existingSourceHash is null || importSmr))
+            throw new DBConcurrencyException("Не подтверждён состав смешанного добавления Excel.");
         var mapped = new Dictionary<string, long>(StringComparer.Ordinal);
         var roots = 0;
         void Stage(DataTable rows) => StageRows(conn, tx, rows);
@@ -182,9 +188,18 @@ internal static class SqlServerExcelPositionBatch
         var smr = insert.Parameters.Add("@smr", SqlDbType.Float);
         var heading = insert.Parameters.Add("@heading", SqlDbType.NVarChar, 255);
         var source = insert.Parameters.Add("@source", SqlDbType.NVarChar, 32);
+        int targetIndex=0;
         foreach (var section in block.Sections)
         {
             token.ThrowIfCancellationRequested();
+            var target=targets?[targetIndex++];
+            if(target is {Id:>0} existing)
+            {
+                if(section.Parent.Length!=0 || section.Positions.Any(p=>p.Children.Count!=0))throw new DBConcurrencyException("Не подтверждены новые корневые позиции Excel.");
+                roots=checked(roots+AddSectionRows(data,existing.Id,section,ref nextIndex,ref bufferedTextChars,Stage,token,existing.Order,existingSourceHash));
+                continue;
+            }
+            if(target is {Id:0} created && created.Order!=order)throw new DBConcurrencyException("Порядок новых разделов Excel изменился.");
             long? parentId = null;
             if (section.Parent.Length != 0)
             {
@@ -251,15 +266,16 @@ internal static class SqlServerExcelPositionBatch
     }
 
     internal static void Write(SqlConnection conn, SqlTransaction tx, DataTable data, int totalRows,
-        int expectedRoots, CancellationToken token, string? newCatalogSeek = null)
+        int expectedRoots, CancellationToken token, string? newCatalogSeek = null,bool mixedExisting=false)
     {
         if (!ReferenceEquals(tx.Connection, conn) || expectedRoots <= 0 ||
-            expectedRoots > totalRows || data.Rows.Count > totalRows)
+            expectedRoots > totalRows || data.Rows.Count > totalRows || mixedExisting && expectedRoots!=totalRows)
             throw new InvalidOperationException("Excel import requires an active caller transaction and exact row counts.");
         // Only transport is chunked. All catalog/root/child DML below still uses
         // the complete staging set in the original caller-owned transaction.
         FlushRows(data, rows => StageRows(conn, tx, rows), token);
-        WriteStagedCatalog(conn,tx,existingSection:false,newCatalogSeek);
+        if(mixedExisting)SqlServerExcelExistingUpdate.VerifyNewOrdinaryRoots(conn,tx,protectedCatalog:true,mixedStage:true);
+        if(!mixedExisting || newCatalogSeek is not null)WriteStagedCatalog(conn,tx,existingSection:false,newCatalogSeek);
 
         // MERGE is used ONLY for INSERT: unlike INSERT..OUTPUT it can reliably output the
         // source idx, allowing children to reference their actual parent identity.
@@ -282,6 +298,7 @@ internal static class SqlServerExcelPositionBatch
                 throw new DBConcurrencyException("Не все основные позиции записаны. Транзакция отменена.");
         }
         token.ThrowIfCancellationRequested();
+        if(mixedExisting)return; // proved ordinary roots only; no zero-row child DML
         // Use a separate OUTPUT map: the child source reads the root map.
         using (var insertChildren = new SqlCommand(
             @"MERGE dbo.positions AS target
@@ -310,9 +327,10 @@ internal static class SqlServerExcelPositionBatch
     // The catalog key must still resolve to the ID actually used by the insert;
     // a post-trigger lookup alone could bless a replacement catalog identity.
     internal static void Verify(SqlConnection conn, SqlTransaction tx, CancellationToken token,
-        bool completeContracts = false)
+        bool completeContracts = false,long[]? existingSections=null,long? owner=null)
     {
         token.ThrowIfCancellationRequested();
+        if(existingSections is not null && (completeContracts || owner is not >0))throw new DBConcurrencyException("Не подтверждены существующие разделы Excel.");
         using var command = new SqlCommand("""
             IF EXISTS (
                 SELECT 1 FROM #excel_sections e LEFT JOIN dbo.systems s ON s.id=e.id
@@ -381,13 +399,20 @@ internal static class SqlServerExcelPositionBatch
             IF EXISTS (
                 SELECT 1 FROM #excel_rows r
                 LEFT JOIN #excel_sections sy ON sy.id=r.system_id
+            """+"\n"+(existingSections is null ? "" : """
+                LEFT JOIN OPENJSON(@existingSections) WITH(id bigint '$') keep ON keep.id=r.system_id
+                LEFT JOIN dbo.systems existing ON existing.id=keep.id AND existing.contract_id=@owner
+                  AND existing.parent_id IS NULL AND existing.stage_sys_src IS NULL
+                """)+"\n"+"""
                 LEFT JOIN #excel_ids root ON root.idx=r.idx
                 LEFT JOIN #excel_child_ids child ON child.idx=r.idx
                 LEFT JOIN #excel_ids parent ON parent.idx=r.parent_idx
                 LEFT JOIN dbo.positions p ON p.id=COALESCE(root.id,child.id)
                 LEFT JOIN #excel_area_moves m ON m.id=p.id
                 LEFT JOIN dbo.catalog_items c ON c.[key]=r.catalog_key
-                WHERE sy.id IS NULL OR p.id IS NULL OR p.id<=0 OR c.id IS NULL
+            """+" WHERE "+(existingSections is null ? "sy.id IS NULL" :
+                    "(sy.id IS NULL AND (existing.id IS NULL OR r.parent_idx IS NOT NULL))")+" "+"""
+                 OR p.id IS NULL OR p.id<=0 OR c.id IS NULL
                    OR c.id<>COALESCE(root.catalog_id,child.catalog_id)
                    OR (r.parent_idx IS NULL AND (root.id IS NULL OR child.id IS NOT NULL))
                    OR (r.parent_idx IS NOT NULL AND (parent.id IS NULL OR child.id IS NULL OR root.id IS NOT NULL))
@@ -452,6 +477,11 @@ internal static class SqlServerExcelPositionBatch
             ) THROW 51007,'Unexpected external link to an imported Excel position',1;
             """, conn, tx) { CommandTimeout = 180 };
         command.Parameters.Add("@complete", SqlDbType.Bit).Value = completeContracts;
+        if(existingSections is not null)
+        {
+            command.Parameters.Add("@existingSections",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(existingSections);
+            command.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner!.Value;
+        }
         command.ExecuteNonQuery();
         token.ThrowIfCancellationRequested();
     }

@@ -15,6 +15,9 @@ internal sealed class SqlPositionOrderOriginal
     internal long? SystemParent { get; }
     internal long? SystemStageSource { get; }
     internal IReadOnlyList<SqlSectionOrderOriginal.Entry> Entries { get; }
+    // Transaction-local proof only. It is not a newer writer original and
+    // must not be used to overwrite a colleague's independent numeric edit.
+    internal string? ColorFormulaDigest { get; private init; }
     internal long ContractId=>Identity.ContractId;
     internal Guid ProtocolEpoch=>Identity.ProtocolEpoch;
 
@@ -63,27 +66,60 @@ internal sealed class SqlPositionOrderOriginal
     // must not change the meaning of a formula, area summary or linked record.
     // Reuse the same native plain root eligibility as the scalar writer; no
     // new business DML or alternative order mechanism.
-    internal static readonly string PlainColorOrderFilterSql = SqlPlainPositionRead.PlainComponentFamilyReceiptEligibility + " " + """
+    private static readonly string ColorOrderEligibilitySql = SqlPlainPositionRead.PlainComponentFamilyReceiptEligibility + " " + """
         AND p.out_of_kp=0 AND p.area_manual IS NULL
-        AND (p.formulas IS NULL OR DATALENGTH(p.formulas)=0 OR
-            CONVERT(varbinary(max),p.formulas)=CONVERT(varbinary(max),N'{}'))
         AND (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR
             CONVERT(varbinary(max),p.extra_json)=CONVERT(varbinary(max),N'{}'))
         """;
+    internal static readonly string PlainColorOrderFilterSql = ColorOrderEligibilitySql + " " + """
+        AND (p.formulas IS NULL OR DATALENGTH(p.formulas)=0 OR
+            CONVERT(varbinary(max),p.formulas)=CONVERT(varbinary(max),N'{}'))
+        """;
+
+    internal readonly record struct ColorFormulaNative(long Id,bool Component,string? Map,
+        double? Quantity,double? Sale,double? Plan,double? Work)
+    {
+        internal bool IsLocal =>
+            (Quantity is not double q || double.IsFinite(q)) && (Sale is not double sale || double.IsFinite(sale)) &&
+            (Plan is not double plan || double.IsFinite(plan)) && (Work is not double work || double.IsFinite(work)) &&
+            (!Component || (Sale is null or 0d) && Work is null) &&
+            // The common copy/editor parser admits only local arithmetic with
+            // exactly matching native FLOATs. A child can own qty/plan only.
+            SqlSystemCopyCommand.CopyFormulaValuesMatch(Map,true,Quantity,Component ? null : Sale,
+                Plan,Component ? null : Work);
+    }
+
+    internal static string ColorFormulaEvidence(IReadOnlyList<ColorFormulaNative> values) =>
+        SqlWriteFingerprint.ComputeEvidence(w=>
+        {
+            w.Write(values.Count);
+            foreach (var v in values)
+            {
+                if (!v.IsLocal) throw new SqlWriteDependencyException("Недоступна точная локальная арифметика позиции.");
+                w.Write(v.Id); w.Write(v.Component);
+                SqlWriteBinaryCodec.Scalar(w,SqlWriteValue.From(v.Map));
+                SqlWriteBinaryCodec.Scalar(w,SqlWriteValue.From(v.Quantity));
+                SqlWriteBinaryCodec.Scalar(w,SqlWriteValue.From(v.Sale));
+                SqlWriteBinaryCodec.Scalar(w,SqlWriteValue.From(v.Plan));
+                SqlWriteBinaryCodec.Scalar(w,SqlWriteValue.From(v.Work));
+            }
+        });
 
     internal static SqlPositionOrderOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long systemId,
-        CancellationToken token=default,bool plainColorOrder=false)
+        CancellationToken token=default,bool plainColorOrder=false,bool colorFormulaOrder=false)
     {
+        if (colorFormulaOrder && !plainColorOrder) throw new ArgumentException("Local arithmetic requires the saved color order.");
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(systemId<=0) throw new ArgumentOutOfRangeException(nameof(systemId));
         var join=plainColorOrder ?
             "JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id" : "";
-        var filter=plainColorOrder ? PlainColorOrderFilterSql : "";
+        var filter=plainColorOrder ? colorFormulaOrder ? ColorOrderEligibilitySql : PlainColorOrderFilterSql : "";
+        var formulaColumns=colorFormulaOrder ? ",p.formulas,p.qty,p.price,p.purchase_price,p.work_price" : "";
         using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql + "\n" + $"""
             SELECT sy.parent_id,sy.stage_sys_src FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@id
               AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems root
                   WHERE root.id=sy.parent_id AND root.contract_id=@id AND root.parent_id IS NULL));
-            SELECT TOP(@limit) p.id,p.parent_id,p.[order],p.stage_src,p.out_of_kp FROM dbo.positions p {join}
+            SELECT TOP(@limit) p.id,p.parent_id,p.[order],p.stage_src,p.out_of_kp{formulaColumns} FROM dbo.positions p {join}
             WHERE p.system_id=@system
               AND NOT EXISTS(SELECT 1 FROM dbo.positions parent JOIN dbo.positions child ON child.parent_id=parent.id
                   WHERE parent.system_id=@system AND child.system_id<>@system)
@@ -103,15 +139,19 @@ internal sealed class SqlPositionOrderOriginal
         var source=reader.IsDBNull(1)?(long?)null:SqlInteger.ReadInt64(reader,1);
         if(plainColorOrder && source.HasValue || reader.Read() || !reader.NextResult())
             throw new SqlWriteDependencyException("Ambiguous or linked section.");
-        var entries=ReadMembers(reader,token);
+        var formulas=colorFormulaOrder ? new List<ColorFormulaNative>() : null;
+        var entries=ReadMembers(reader,token,formulas);
         if(reader.NextResult()) throw new InvalidDataException("Unexpected position order result.");
         token.ThrowIfCancellationRequested();
-        return new(identity,systemId,parent,source,entries);
+        return new(identity,systemId,parent,source,entries)
+            { ColorFormulaDigest=formulas is null ? null : ColorFormulaEvidence(formulas) };
     }
 
-    internal static IReadOnlyList<SqlSectionOrderOriginal.Entry> ReadMembers(SqlDataReader reader, CancellationToken token)
+    internal static IReadOnlyList<SqlSectionOrderOriginal.Entry> ReadMembers(SqlDataReader reader, CancellationToken token,
+        List<ColorFormulaNative>? formulas=null)
     {
         var entries=new List<SqlSectionOrderOriginal.Entry>(Math.Min(256,MaxPositions));
+        var budget=formulas is null ? null : new SqlFeedProjectionBudget();
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
@@ -120,6 +160,13 @@ internal sealed class SqlPositionOrderOriginal
                 SqlInteger.ReadInt32(reader,2),reader.IsDBNull(3)?null:SqlInteger.ReadInt64(reader,3),
                 reader.IsDBNull(4)?null:SqlFlag.Read(reader,4)));
             if(entries.Count>MaxPositions) throw new SqlWriteDependencyException("Position order exceeds bounded scope.");
+            if (formulas is not null)
+            {
+                budget!.Charge(reader,5);
+                double? Native(int ordinal)=>reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal);
+                formulas.Add(new(entries[^1].Id,entries[^1].ParentId.HasValue,
+                    reader.IsDBNull(5)?null:reader.GetString(5),Native(6),Native(7),Native(8),Native(9)));
+            }
         }
         return entries;
     }
@@ -194,11 +241,13 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     private readonly SqlWriteScopePlan scope;
 
     internal bool IsPlainColorOrder { get; }
+    internal bool HasColorFormulaProof { get; }
 
-    private SqlPositionOrderCommand(string nonce,SqlPositionOrderOriginal original,SqlWriteIntent intent,bool plainColorOrder=false)
+    private SqlPositionOrderCommand(string nonce,SqlPositionOrderOriginal original,SqlWriteIntent intent,
+        bool plainColorOrder=false,bool colorFormulaOrder=false)
     {
         FixtureNonce=nonce; this.original=original; Intent=intent;
-        IsPlainColorOrder=plainColorOrder;
+        IsPlainColorOrder=plainColorOrder; HasColorFormulaProof=colorFormulaOrder;
         // The admitted plain row writers all take the system Structure fence
         // shared; contract/stage/act structural writers use the common parent
         // fence. Exact membership, parent and native order are proved again in
@@ -254,35 +303,45 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     // rule which could silently re-sort as colleagues change their color.
     internal static bool SupportsPlainColorDisplay(EstimateRow row) =>
         !row.IsSystem && row.IsSub==row.ParentPositionId.HasValue && !row.IsAreaSummary &&
-        !row.OutOfKp && !row.AreaManual.HasValue && row.Formulas is "" or "{}";
+        !row.OutOfKp && !row.AreaManual.HasValue && row.Formulas.Length<=SqlWriteBinaryCodec.MaxTextLength;
+
+    internal static bool NeedsColorFormulaProof(EstimateRow row) => row.Formulas is not ("" or "{}");
 
     internal static (SqlPositionOrderCommand Command, EstimateDocument Preview)? PlanColorOrder(
         string nonce,SqlSectionIdentity identity,EstimateDocument snapshot,int system,Guid session)
     {
+        var rows=snapshot.Rows.Where(r=>!r.IsSystem && r.SystemId==system)
+            .Take(SqlPositionOrderOriginal.MaxPositions+1).ToArray();
         if (!SqlPositionOrderOriginal.SupportsPlainColorOwner(identity) || snapshot.MoneyFromStages ||
-            snapshot.Rows.Where(r=>!r.IsSystem && r.SystemId==system).Any(r=>!SupportsPlainColorDisplay(r))) return null;
+            rows.Length is <2 or >SqlPositionOrderOriginal.MaxPositions ||
+            rows.Any(r=>!SupportsPlainColorDisplay(r))) return null;
+        var colorFormulaOrder=rows.Any(NeedsColorFormulaProof);
+        if (colorFormulaOrder && rows.Any(r=>!new SqlPositionOrderOriginal.ColorFormulaNative(r.Id,r.IsSub,
+            r.Formulas,(double)r.Qty,(double)r.Price,(double?)r.PurchasePrice,(double?)r.WorkPrice).IsLocal)) return null;
         var original=SqlPositionOrderOriginal.FromDisplayed(identity,snapshot,system);
         if (original.SystemStageSource.HasValue || original.Entries.Any(e=>e.StageSource.HasValue || e.Outside!=false)) return null;
         var sorted=EstimateViewProjection.Apply(snapshot.Rows,sort:EstimateViewProjection.ByColor)
             .Where(r=>!r.IsSystem && r.SystemId==system).Select(r=>(long)r.Id).ToArray();
         if (sorted.SequenceEqual(SqlSectionOrderOriginal.InDisplayOrder(original.Entries).Select(e=>e.Id))) return null;
         var preview=EstimateMovePreview.TryCreatePositionOrder(snapshot,system,sorted);
-        return preview is null ? null : (CreateCore(nonce,original,Guid.NewGuid(),session,Guid.NewGuid(),sorted,plainColorOrder:true),preview);
+        return preview is null ? null : (CreateCore(nonce,original,Guid.NewGuid(),session,Guid.NewGuid(),sorted,plainColorOrder:true,colorFormulaOrder:colorFormulaOrder),preview);
     }
 
-    // Only the family menu may use this early read. Unlike a scalar root's
-    // existing strict originals, the ordinary estimate opening does not prove
-    // every member of a component tree has no procurement/acts/derived cells.
+    // Formula and family menus need this early read. Unlike the scalar root
+    // opening proof, a displayed family's shape or a formatted expression
+    // does not prove every native dependency and every raw formula operand.
     // The command retains the displayed orders, never a later SQL rebase.
-    internal Task<bool> ProveDisplayedColorFamilyAsync(string connection,SqlWriteFeedCursor displayed) =>
+    internal Task<bool> ProveDisplayedColorOrderAsync(string connection,SqlWriteFeedCursor displayed) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,FixtureNonce,(conn,tx,ct)=>
         {
             if (!IsPlainColorOrder || displayed.IsPartial ||
-                displayed.ProtocolEpoch!=original.ProtocolEpoch || !original.Entries.Any(e=>e.ParentId.HasValue)) return false;
+                displayed.ProtocolEpoch!=original.ProtocolEpoch ||
+                !HasColorFormulaProof && !original.Entries.Any(e=>e.ParentId.HasValue)) return false;
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:displayed);
             return !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(displayed) &&
                 checkpoint.EnabledKinds.Contains(FixtureKind) &&
-                original.SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,ct,plainColorOrder:true));
+                original.SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,ct,plainColorOrder:true,
+                    colorFormulaOrder:HasColorFormulaProof));
         },CancellationToken.None);
 
     internal static SqlPositionOrderCommand CreateOwnedSchema32(string nonce,SqlPositionOrderOriginal original,
@@ -290,7 +349,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         CreateCore(nonce,original,operation,session,group,requested);
 
     private static SqlPositionOrderCommand CreateCore(string nonce,SqlPositionOrderOriginal original,
-        Guid operation,Guid session,Guid group,IEnumerable<long> requested,bool plainColorOrder=false)
+        Guid operation,Guid session,Guid group,IEnumerable<long> requested,bool plainColorOrder=false,bool colorFormulaOrder=false)
     {
         ArgumentNullException.ThrowIfNull(original);
         if(!Guid.TryParseExact(nonce,"N",out _) || group==Guid.Empty || !original.Identity.Schema32Fixture)
@@ -298,12 +357,15 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         var ids=SqlSectionOrderOriginal.RequirePermutation(original.Entries,requested,SqlPositionOrderOriginal.MaxPositions);
         // RequirePermutation already enforces that every direct child follows its own root.
         var orders=ids.Select((id,index)=>(id,index)).ToDictionary(x=>x.id,x=>x.index);
+        var dependencies=original.Dependencies();
+        if (plainColorOrder) dependencies=dependencies.Append(new(
+            new(SqlWriteEntity.System,original.SystemId,"plain_color_order"),SqlWriteValue.From(true)));
+        if (colorFormulaOrder) dependencies=dependencies.Append(new(
+            new(SqlWriteEntity.System,original.SystemId,"plain_color_order_formulas"),SqlWriteValue.From(true)));
         return new(nonce,original,new(operation,session,FixtureKind,
             original.Entries.Select(e=>new SqlWriteChange(new(SqlWriteEntity.Position,e.Id,"order"),
                 SqlWriteValue.From(e.Order),SqlWriteValue.From(orders[e.Id]))),
-            plainColorOrder ? original.Dependencies().Append(new(
-                new(SqlWriteEntity.System,original.SystemId,"plain_color_order"),SqlWriteValue.From(true))) : original.Dependencies(),
-            group,original.ProtocolEpoch),plainColorOrder);
+            dependencies,group,original.ProtocolEpoch),plainColorOrder,colorFormulaOrder);
     }
 
     // Outside rows use the same parent topology as included rows.
@@ -324,7 +386,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return new(FixtureNonce,original.Advance(receipt),
-            SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),IsPlainColorOrder);
+            SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),IsPlainColorOrder,HasColorFormulaProof);
     }
 
     // Display only. The owner and every native order/parent must match this
@@ -374,16 +436,23 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
-        if(!original.SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,plainColorOrder:IsPlainColorOrder)))
+        SqlPositionOrderOriginal ReadCurrent()=>SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,
+            plainColorOrder:IsPlainColorOrder,colorFormulaOrder:HasColorFormulaProof);
+        var before=ReadCurrent();
+        if(!original.SameScope(before))
             throw new SqlWriteDependencyException("Position membership, parent or order changed.");
         var receipt=SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.Position,original.SystemId,
             original.ContractId,original.Identity.ObjectId);
         // The extra proof belongs after the journal insert. Keep one native
         // before and one terminal read, not a third duplicate graph read.
         if (record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-        if((record || receipt.Changes.Any(c=>!c.Before.Equals(c.After))) &&
-            !original.Advance(receipt).SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,plainColorOrder:IsPlainColorOrder)))
-            throw new SqlWriteDependencyException("Exact position order readback failed.");
+        if(record || receipt.Changes.Any(c=>!c.Before.Equals(c.After)))
+        {
+            var terminal=ReadCurrent();
+            if (!original.Advance(receipt).SameScope(terminal) ||
+                HasColorFormulaProof && (before.ColorFormulaDigest is null || before.ColorFormulaDigest!=terminal.ColorFormulaDigest))
+                throw new SqlWriteDependencyException("Exact position order or unchanged formula readback failed.");
+        }
         return receipt;
     }
 

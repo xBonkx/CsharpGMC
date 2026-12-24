@@ -1,4 +1,5 @@
 using System.Data;
+using RootTarget = GmcSmeta.Core.Db.SqlKpCopyUndoSql.RootAppendTarget;
 using System.Globalization;
 using System.IO;
 using GmcSmeta.Core.Domain;
@@ -102,7 +103,7 @@ public static class SqlServerExcelAppend
     // Both the legacy revision wrapper and the scoped adapter verify the staged
     // graph once after their last write (revision or scoped journal), before COMMIT.
     internal static long ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken, long? retainedAuditId = null, bool captureAudit = false, string? newCatalogSeek = null)
+        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken, long? retainedAuditId = null, bool captureAudit = false, string? newCatalogSeek = null,RootTarget[]? targets=null,string? existingSourceHash=null)
     {
         if (!ReferenceEquals(tx.Connection, conn) || blocks.Count != keys.Count || blocks.Count == 0)
             throw new InvalidOperationException("Exact append payload and active caller transaction required.");
@@ -115,21 +116,25 @@ public static class SqlServerExcelAppend
         var addedRoots = 0;
         var nextIndex = 0;
         long bufferedTextChars = 0;
-        var order = 0;
-        using (var orderQuery = new SqlCommand(
-            "SELECT COALESCE(MAX([order]),-1)+1 FROM dbo.systems WITH (UPDLOCK,HOLDLOCK) WHERE contract_id=@id", conn, tx))
-        {
-            orderQuery.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            order = SqlInteger.RequireInt32(orderQuery.ExecuteScalar());
-        }
+        if(targets is not null && (blocks.Count!=1 || !captureAudit && !retainedAuditId.HasValue))
+            throw new InvalidOperationException("Expected one protected mixed append.");
+        var order=ReadNextSectionOrder(conn,tx,contractId,writing:true);
         // New Excel sections always have new ids; existing sections and
         // contract-level financial settings are never overwritten.
         foreach (var b in blocks)
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
-                conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken));
-        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken, newCatalogSeek);
+                conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken,targets,existingSourceHash));
+        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken, newCatalogSeek,mixedExisting:targets is not null);
         RecordAudit(conn,tx,contractId,objectId,keys,cancellationToken,retainedAuditId,captureAudit);
         return objectId;
+    }
+
+    internal static int ReadNextSectionOrder(SqlConnection conn,SqlTransaction tx,long contractId,bool writing)
+    {
+        using var cmd=new SqlCommand("SELECT COALESCE(MAX([order]),-1)+1 FROM dbo.systems "+(writing ? "WITH (UPDLOCK,HOLDLOCK) " : "")+
+            "WHERE contract_id=@id",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
+        return SqlInteger.RequireInt32(cmd.ExecuteScalar());
     }
 
     internal static void RecordAudit(SqlConnection conn,SqlTransaction tx,long contractId,long objectId,

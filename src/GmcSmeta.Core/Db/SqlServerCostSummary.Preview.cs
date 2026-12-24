@@ -223,7 +223,8 @@ public static partial class SqlServerCostSummary
         {
             // Only the admitted ordinary cost-tab root writer owns this rename and catalog
             // assignment. SQL fences children, stage/act references and the catalog receipt.
-            // Neither the four Summary columns nor contractual Totals depend on this label.
+            // Contractual Totals do not depend on this label; the Summary
+            // sale column can switch its existing rounding policy.
             if (EstimateStatistics.IsWorkName(row.Name) != row.Work || identity is not { IsCostTabRootText: true } ||
                 !ReferenceEquals(identity.Intent.Changes, changes) || row is not { ProcurementIdentityKnown: true,
                     NativeProcurementId: null, Fact: false, FactPrice: null, Supplier.Length: 0, Kids: false, ComponentCost: 0m } ||
@@ -232,7 +233,7 @@ public static partial class SqlServerCostSummary
             if (identity.RequiresCompanyCostTabLeaf)
                 return company is not null && totals.Id==company.Identity.ContractId && totals.Form==company.Identity.Form &&
                     identity.MatchesCompanyRenamePreview(company,row)
-                    ? new Dictionary<long,CostSummaryRow> { [row.Id]=row with { Name=value,Work=work } } : null;
+                    ? new Dictionary<long,CostSummaryRow> { [row.Id]=Reclassify() } : null;
             RenameLeaf? leaf = !work ? WorkRenameLeaf(workQuantity, target.Id, totals.Id, identity.Intent.ProtocolEpoch) :
                 vacant is { IsProcurementAbsent: true, NativeInvoiceFact: null, SupplierId: null,
                     SupplierName: null, Source.Length: 0, Form: "" or "kp" }
@@ -250,7 +251,16 @@ public static partial class SqlServerCostSummary
                 !Witness(SqlWriteEntity.Position, row.Id, "system_id", before.System) ||
                 !Witness(SqlWriteEntity.Position, row.Id, "catalog_item_id", before.Catalog)) return null;
         }
-        return new Dictionary<long, CostSummaryRow> { [row.Id] = name ? row with { Name = value, Work = work } : row with { Unit = value } };
+        return new Dictionary<long, CostSummaryRow> { [row.Id] = name ? Reclassify() : row with { Unit = value } };
+
+        CostSummaryRow Reclassify()
+        {
+            var renamed=row with { Name=value,Work=work };
+            // Only a switch between the two native rounding policies changes
+            // money. Keep an already prepared native amount in all other cases.
+            return work!=row.Work && data.RoundClientRows ?
+                renamed with { MSell=SummaryRowSale(renamed,data.RoundClientRows) } : renamed;
+        }
     }
 
     internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummarySupplierRows(CostSummaryData data,

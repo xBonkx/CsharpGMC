@@ -53,6 +53,40 @@ public sealed class SqlEstimateIdentityTests
         Assert.Null(SqlEstimateIdentityOriginal.ReadDisplayRow(linked,new()));
     }
 
+    [Theory]
+    [InlineData(null,null,true)]
+    [InlineData(71L,71L,true)]
+    [InlineData(71L,72L,false)]
+    [InlineData(71L,null,false)]
+    [InlineData(null,71L,false)]
+    [InlineData(0L,0L,false)]
+    [InlineData(-1L,-1L,false)]
+    public void CompleteCompanyDisplayCanReuseExactRowsOnlyForTheNativeCustomer(long? displayedCompany,long? sqlCompany,bool allowed)
+    {
+        var native=Owner() with { CompanyId=sqlCompany, Form="kp" };
+        var cursor=new SqlWriteFeedCursor(native.ProtocolEpoch,7,1,1);
+        var document=new EstimateDocument(12,"КП","КП","Объект","Заказчик","kp",0m,false,false,"",1,2500,[],[],
+            new ContractTotals(12,"kp","kp",0m,0m,0m,0m,0m,0m,2500));
+        var displayed=new DocRow(12,14,"kp","КП","КП","","","",false,0m,0m,0m,2500) {CompanyId=displayedCompany};
+        bool Match(SqlSectionIdentity identity,DocRow owner,EstimateDocument image,SqlWriteFeedCursor mark) =>
+            SqlEstimateIdentityOriginal.MatchesDisplayOwner(image,owner,identity,mark);
+        Assert.Equal(allowed,Match(native,displayed,document,cursor));
+        Assert.False(Match(native with {ObjectId=15},displayed,document,cursor));
+        Assert.False(Match(native with {Form="other"},displayed,document,cursor));
+        Assert.False(Match(native with {Locked=true},displayed,document,cursor));
+        Assert.False(Match(native with {AgreementId=4},displayed,document,cursor));
+        Assert.False(Match(native with {BaseContractId=4},displayed,document,cursor));
+        Assert.False(Match(native with {StageOf=4},displayed,document,cursor));
+        Assert.False(Match(native with {AnnexNumber="1"},displayed,document,cursor));
+        Assert.False(Match(native,displayed with {CompanyId=999},document,cursor));
+        Assert.False(Match(native,displayed with {Id=13},document,cursor));
+        Assert.False(Match(native,displayed with {Locked=true},document,cursor));
+        Assert.False(Match(native,displayed with {KpArchivedOn="2026-01-01"},document,cursor));
+        Assert.False(Match(native,displayed,document with {MoneyFromStages=true},cursor));
+        Assert.False(Match(native,displayed,document,new SqlWriteFeedCursor(Guid.NewGuid(),7,1,1)));
+        Assert.False(Match(native,displayed,document,new SqlWriteFeedCursor(native.ProtocolEpoch,7,1,1,8,8,Guid.NewGuid())));
+    }
+
     [Fact]
     public void OpeningConsumesTheNativeIdentityFromTheSameSnapshotWithoutWideningItsAdmission()
     {
@@ -72,7 +106,9 @@ public sealed class SqlEstimateIdentityTests
         Assert.Contains("ReferenceEquals(image,document)",capture);
         Assert.Contains("ReferenceEquals(tx,transaction)",capture);
         Assert.Contains("ReferenceEquals(cursor,current)",capture);
-        Assert.Contains("identity.ProtocolEpoch!=cursor.ProtocolEpoch",capture);
+        Assert.Contains("identity.ProtocolEpoch==cursor.ProtocolEpoch",capture);
+        Assert.Contains("identity.CompanyId==owner.CompanyId",capture);
+        Assert.Contains("!MatchesDisplayOwner(document,owner,identity,cursor)",capture);
         var load=Source("GmcSmeta.App","EstimateView.ScopedDiscount.cs");
         var gate=load.IndexOf("SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)",StringComparison.Ordinal);
         var read=load.IndexOf("identityRead?.Complete(conn,tx,document,metadata,cellOwner,cursor,ct)",StringComparison.Ordinal);
@@ -305,14 +341,22 @@ public sealed class SqlEstimateIdentityTests
         Assert.True(command.RequiresCompanyCostTabLeaf);
         Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="cost_tab_company_independent_leaf" && e.Expected.MatchesNative(true));
         Assert.Single(command.Intent.Changes);
-        var shown=new CostSummaryRow(1,11,beforeName,"шт",5m,"",10m,50m,0m,0m,
-            false,false,false,false,2m,10m,0m,0m,false,2m,false,EstimateStatistics.IsWorkName(beforeName))
+        var wasWork=EstimateStatistics.IsWorkName(beforeName);
+        var isWork=EstimateStatistics.IsWorkName(afterName);
+        var shown=new CostSummaryRow(1,11,beforeName,"шт",5m,"",10m,wasWork?1.00m:1.01m,0m,0m,
+            false,false,false,false,2m,0.201m,0m,0m,false,2m,false,wasWork)
             { ProcurementIdentityKnown=true };
         var data=new CostSummaryData([], [shown], [], [], 0m) {
             Origin=new((int)owner.ContractId,"qa","pilot","",true),
-            DocumentTotals=new((int)owner.ContractId,"kp",owner.Form,0m,50m,0m,50m,50m,0m,1) };
+            DocumentTotals=new((int)owner.ContractId,"kp",owner.Form,0m,1.01m,0m,1.01m,1.01m,0m,1),
+            RoundClientRows=true };
         var preview=SqlServerCostSummary.PreparedSummaryTextRows(data,command.Intent.Changes,command,company:graph);
-        Assert.Equal(shown with { Name=afterName,Work=EstimateStatistics.IsWorkName(afterName) },Assert.Single(preview!).Value);
+        Assert.Equal(shown with { Name=afterName,Work=isWork,MSell=isWork?1.00m:1.01m },Assert.Single(preview!).Value);
+        // Where both labels share a rounding rule, keep the already prepared native money.
+        var oldNative=shown with { MSell=1.02m };
+        var samePolicy=data with { Rows=[oldNative],RoundClientRows=false };
+        Assert.Equal(oldNative with { Name=afterName,Work=isWork },Assert.Single(
+            SqlServerCostSummary.PreparedSummaryTextRows(samePolicy,command.Intent.Changes,command,company:graph)!).Value);
         Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data,command.Intent.Changes,command));
         Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data with { Rows=[shown with { NativeProcurementId=25 }] },
             command.Intent.Changes,command,company:graph));

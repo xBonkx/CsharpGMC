@@ -204,17 +204,22 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
     }
 
     private static string ImportedDigest(SqlConnection conn, SqlTransaction tx, long id,
-        string sectionIds, CancellationToken token)
+        string sectionIds, CancellationToken token,string? existingRoots=null)
     {
         using var cmd = new SqlCommand("""
             SELECT s.* FROM dbo.systems s JOIN OPENJSON(@sections) WITH (id bigint '$') n ON n.id=s.id
             WHERE s.contract_id=@id ORDER BY s.id;
             SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+            """+" "+(existingRoots is null ? """
             JOIN OPENJSON(@sections) WITH (id bigint '$') n ON n.id=s.id
             WHERE s.contract_id=@id ORDER BY p.id;
-            """, conn, tx) { CommandTimeout = 180 };
+            """ : """
+            WHERE s.contract_id=@id AND (EXISTS(SELECT 1 FROM OPENJSON(@sections) WITH(id bigint '$') n WHERE n.id=s.id)
+              OR EXISTS(SELECT 1 FROM OPENJSON(@roots) WITH(id bigint '$') r WHERE r.id=p.id)) ORDER BY p.id;
+            """), conn, tx) { CommandTimeout = 180 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         cmd.Parameters.Add("@sections", SqlDbType.NVarChar, -1).Value = sectionIds;
+        if(existingRoots is not null)cmd.Parameters.Add("@roots",SqlDbType.NVarChar,-1).Value=existingRoots;
         return DigestRows(cmd, token);
     }
 
@@ -320,7 +325,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         return ids.ToArray();
     }
 
-    private string MarkerPrefix(Guid? operation = null) => (AddsExistingRoot ? "ExcelRootAppendV2|" : "ExcelAppendV2|") +
+    private string MarkerPrefix(Guid? operation = null) => (MixedAppend ? "ExcelMixedAppendV2|" : AddsExistingRoot ? "ExcelRootAppendV2|" : "ExcelAppendV2|") +
         (operation ?? Intent.OperationId).ToString("N") + "|" + payloadDigest + "|";
 
     private void WriteMarker(SqlConnection conn, SqlTransaction tx, string sectionIds, string digest)

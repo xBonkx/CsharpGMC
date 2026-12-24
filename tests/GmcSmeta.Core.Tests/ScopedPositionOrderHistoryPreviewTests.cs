@@ -116,6 +116,51 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.movements",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
     }
 
+    [Fact]
+    public void ColorOrderKeepsLocalFormulaFamilyAsOneOrderOnlyReceiptAndExactInverse()
+    {
+        const string rootFormula="""{ "qty": "=2-1", "price": "=1+1" }""";
+        const string childFormula="""{ "qty": "=0,5+0,5", "purchase_price": "=2-1" }""";
+        var before=Document(false);
+        var rows=before.Rows.Select(r=>r.IsSystem ? r :
+            r.Id==20 ? r with {Formulas=rootFormula,CostColor=RowColorPalette.Colors[0].Hex} :
+            r.Id==21 ? r with {Formulas=childFormula,Price=0m,Amount=0m} :
+            r with {Formulas=""}).ToArray();
+        before=before with {Rows=rows,PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray()};
+        var planned=SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before,7,Session)!.Value;
+        var cmd=planned.Command;
+        Assert.True(cmd.IsPlainColorOrder && cmd.HasColorFormulaProof);
+        Assert.Equal(new[]{20,21,10,30},planned.Preview.Rows.Where(r=>!r.IsSystem).Select(r=>r.Id));
+        Assert.Equal(rootFormula,planned.Preview.Rows.Single(r=>r.Id==20).Formulas);
+        Assert.Equal(childFormula,planned.Preview.Rows.Single(r=>r.Id==21).Formulas);
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal("order",c.Target.Field));
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.System,7,"plain_color_order_formulas"));
+        _=SqlWriteExecutor.Prepare(cmd.Intent,cmd);
+        var undo=cmd.CreateInverse(Session,Confirm(cmd),Guid.NewGuid());
+        Assert.True(undo.HasColorFormulaProof);
+        Assert.All(undo.Intent.Changes,c=>Assert.Equal(before.NativePositionOrders![(int)c.Target.Id].Order,c.Desired.Value));
+        Assert.True(undo.CreateInverse(Session,Confirm(undo),Guid.NewGuid()).HasColorFormulaProof);
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),Confirm(cmd),Guid.NewGuid()));
+
+        // Both actual reads use the same common parser plus bit-exact native
+        // fingerprint. The journal cannot alter raw JSON spacing, NULL,
+        // other literals, or a component's own native arithmetic values.
+        SqlPositionOrderOriginal.ColorFormulaNative a=new(20,false,rootFormula,1d,2d,1d,null);
+        SqlPositionOrderOriginal.ColorFormulaNative b=new(21,true,childFormula,1d,0d,1d,null);
+        SqlPositionOrderOriginal.ColorFormulaNative c=new(10,false,null,1d,2d,null,null);
+        var native=SqlPositionOrderOriginal.ColorFormulaEvidence([c,a,b]);
+        Assert.Equal(native,SqlPositionOrderOriginal.ColorFormulaEvidence([c,a,b]));
+        Assert.NotEqual(native,SqlPositionOrderOriginal.ColorFormulaEvidence([c,a with {Map=rootFormula+" "},b]));
+        Assert.NotEqual(native,SqlPositionOrderOriginal.ColorFormulaEvidence([c with {Map=""},a,b]));
+        Assert.NotEqual(native,SqlPositionOrderOriginal.ColorFormulaEvidence([c,a with {Plan=Math.BitIncrement(1d)},b]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlPositionOrderOriginal.ColorFormulaEvidence([c,a with {Quantity=Math.BitIncrement(1d)},b]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlPositionOrderOriginal.ColorFormulaEvidence([c,a,b with {Map="""{"price":"=1-1"}"""}]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlPositionOrderOriginal.ColorFormulaEvidence([c,a with {Map="""{"qty":"=A1+1"}"""},b]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlPositionOrderOriginal.ColorFormulaEvidence([c,a with {Map="""{"qty":"=2-1","qty":"=3-2"}"""},b]));
+        var bad=rows.Select(r=>r.Id==20 ? r with {Formulas="""{"qty":"=R1+1"}"""} : r).ToArray();
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before with {Rows=bad},7,Session));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

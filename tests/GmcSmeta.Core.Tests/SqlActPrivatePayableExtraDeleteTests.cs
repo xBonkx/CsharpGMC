@@ -96,6 +96,7 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         o=o with {Positions=[..o.Positions,added],Lines=[..o.Lines,extraLine],PayableAct=act,
             PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,added.SystemId}},
             PayableSystems=nested ? new HashSet<long>{4,5} : multi ? new HashSet<long>{5,6} : null,
+            PayablePositionSystems=nested ? new HashSet<long>{5} : null,
             // Child label is "Родитель › Без системы": its raw reserved name,
             // not that display label, must be used for automatic numbering.
             PayableHierarchy=nested ? [(4L,"Родитель",0L),(5L,"Без системы",4L)] : null};
@@ -165,6 +166,67 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {NativeOwner=(2,99)}));
         Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
             Positions=[sheet.Positions[0],sheet.Positions[1],sheet.Positions[2] with {NativeLineBits=(0,0,0)}]}));
+    }
+
+    [Theory]
+    [InlineData(7L,false,false)]
+    [InlineData(13L,true,false)]
+    [InlineData(7L,true,true)]
+    [InlineData(13L,false,true)]
+    public void DirectChildrenShareOneNativeWitnessAndOnlyTheChosenSectionSurvivesUnchanged(long selected,bool top,bool differentRoots)
+    {
+        var o=Basis(top);
+        var second=o.Positions[0] with {Id=13,SystemId=6,Order=2,Qty=1,Price=12};
+        // This ordinary root has no line in this act but remains in the displayed subsection.
+        var ordinary=second with {Id=21,Extra=false,Order=0,Qty=9};
+        IReadOnlyList<(long Id,string Name,long Parent)> tree=differentRoots
+            ? [(4L,"А",0L),(5L,"Без системы",4L),(8L,"Б",0L),(6L,"Подраздел",8L)]
+            : [(4L,"А",0L),(5L,"Без системы",4L),(6L,"Подраздел",4L)];
+        var total=KsFinancialPolicy.Calculate(93m,3,5,7,20,top,manualTotalCents:12345);
+        var act=o.PayableAct! with {Lines=3,Materials=total.Materials,Vat=total.Vat,Ks3Net=total.Ks3Net,Total=total.Gross};
+        o=o with {Positions=[..o.Positions,second,ordinary],Lines=[..o.Lines,new(14,13,1,"",12,0)],PayableAct=act,
+            PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,6}},PayableHierarchy=tree,
+            PayableSystems=tree.Select(s=>s.Id).ToHashSet(),PayablePositionSystems=new HashSet<long>{5,6}};
+        var admitted=SqlActExtraCommand.AdmitPrivatePayables(o,[7,13],default);
+        Assert.Equal(2,admitted.Count);
+        var cmd=SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),admitted[selected],selected,Guid.NewGuid(),Guid.NewGuid());
+        var left=selected==7 ? 13 : 7;
+        Assert.Equal(2,cmd.Intent.Changes.Count);
+        Assert.False(cmd.SupportsStructuralHistory);
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,selected,"extra_exists"));
+        Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,selected==7 ? 8L : 14L,"extra_exists"));
+        var after=KsFinancialPolicy.Calculate(selected==7 ? 62.99m : 81m,3,5,7,20,top,manualTotalCents:12345);
+        Assert.Equal(after,cmd.PayableAfter);
+        Assert.True(cmd.MatchesPayableAfter(act with {Lines=2,Materials=after.Materials,Vat=after.Vat,Ks3Net=after.Ks3Net}));
+        SqlServerActs.ActSheetRow Row(long id,string num)
+        {
+            var p=o.Positions.Single(p=>p.Id==id); var l=o.Lines.SingleOrDefault(l=>l.PositionId==id);
+            return new(id,p.SystemId,num,p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,p.Extra,"",l?.Id,
+                (decimal)(l?.Qty??0d),"",(decimal)(l?.Price??0d),0,0,0,false)
+                {NativeLineBits=l is null ? null : (BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),0L)};
+        }
+        var anchor=differentRoots ? "5" : "4";
+        var sheet=new SqlServerActs.ActSheetData(SqlServerActs.ProjectActSystems(tree),
+            [Row(11,"2"),Row(7,"2.1"),Row(21,anchor),Row(13,anchor+".1")],
+            new Dictionary<long,string>(),new Dictionary<long,string>(),false,top ? "dns" : "") {NativeOwner=(2,4)};
+        var projected=cmd.PrivatePayableSheetAfter(sheet);
+        Assert.Equal(tree.Select(s=>s.Id),KsActSheetProjection.Sections(projected,null,false,false).Select(s=>s.SystemId));
+        Assert.Equal(selected==7 ? anchor+".1" : "2.1",projected.Positions.Single(p=>p.PositionId==left).NumText);
+        Assert.DoesNotContain(projected.Positions,p=>p.PositionId==selected);
+        Assert.Equal(projected.Positions.Count,sheet.Positions.Count-1);
+        // The choice that would remove the last position of a child is unavailable;
+        // the other single-row action is independent and still available.
+        var lastChild=o with {Positions=o.Positions.Where(p=>p.Id!=21).ToArray()};
+        Assert.Equal(7L,Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(lastChild,[7,13],default)).Key);
+        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(lastChild.ForPrivatePayable(13)!,13));
+        if(selected==13)
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
+                Positions=sheet.Positions.Where(p=>p.PositionId!=21).ToArray()}));
+        foreach(var bad in new[]{o with {PayablePositionSystems=new HashSet<long>{5}},
+            o with {PayablePositionSystems=new HashSet<long>{4,5,6}},o with {PayableHierarchy=tree.Reverse().ToArray()},
+            o with {PeerLines=[new(77,2,false,o.Lines[0] with {Id=99})]},
+            o with {ProtectedDeletion=new(1,"procurement")}})
+            Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(bad,[7,13],default));
     }
 
     private static SqlActExtraCommand.Original Mixed(bool top=false,bool emptyFirst=true,bool unpriced=false)

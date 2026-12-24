@@ -53,6 +53,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         internal SqlServerActs.ActInfo? PayableAct {get;init;}
         internal IReadOnlyDictionary<long,long>? PrivatePayableOwners {get;init;}
         internal IReadOnlySet<long>? PayableSystems {get;init;}
+        internal IReadOnlySet<long>? PayablePositionSystems {get;init;}
         internal IReadOnlyList<(long Id,string Name,long Parent)>? PayableHierarchy {get;init;}
         internal bool MatchesPayableHierarchy(SqlServerActs.ActSheetData sheet) =>
             PayableHierarchy is null || SqlServerActs.ProjectActSystems(PayableHierarchy).SequenceEqual(sheet.Systems);
@@ -92,6 +93,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var rows=sheet.Positions.Where(p=>p.PositionId!=positionId).ToArray();
         if(!rows.Any(p=>p.OutOfKp && p.LineId.HasValue)) return sheet with {Positions=rows};
         if(!original.MatchesPayableHierarchy(sheet) ||
+            original.PayableHierarchy is not null && !rows.Any(p=>p.SystemId==original.SystemId) ||
             original.PayableHierarchy is null && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) ||
             sheet.Positions.Any(p=>p.OutOfKp && p.LineId.HasValue &&
                 (original.PrivatePayableOwners?.TryGetValue(p.PositionId,out var owner)!=true || owner!=p.SystemId)))
@@ -587,18 +589,18 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     // selected child rooted in the same legal document. Deeper, orphaned
     // or out-of-order hierarchies are not admitted by this private group.
     internal static bool ValidPayableHierarchy(IReadOnlyList<(long Id,string Name,long Parent)> hierarchy,
-        IReadOnlySet<long> expected,long system)
+        IReadOnlySet<long> expected,IReadOnlySet<long> selected)
     {
-        if(hierarchy.Count is <2 or >MaxOriginalRows || hierarchy.Count!=expected.Count) return false;
-        var roots=new HashSet<long>(); var ids=new HashSet<long>(); var selectedChild=false;
+        if(hierarchy.Count is <2 or >MaxOriginalRows || hierarchy.Count!=expected.Count || selected.Count==0) return false;
+        var roots=new HashSet<long>(); var ids=new HashSet<long>(); var children=new HashSet<long>();
         foreach(var row in hierarchy)
         {
             if(row.Id<=0 || !ids.Add(row.Id)) return false;
             if(row.Parent==0) roots.Add(row.Id);
             else if(!roots.Contains(row.Parent)) return false;
-            else if(row.Id==system) selectedChild=true;
+            else children.Add(row.Id);
         }
-        return selectedChild && expected.SetEquals(ids);
+        return selected.IsSubsetOf(children) && expected.SetEquals(ids);
     }
 
     private sealed class PayableIndex
@@ -608,6 +610,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         internal readonly bool HasFormula,CompletePrivateGroup;
         internal readonly ILookup<long,PeerLine> Peers;
         internal readonly HashSet<long> PaidOrdinarySystems;
+        internal readonly HashSet<long>? RetainedNestedSystems;
 
         internal PayableIndex(Original o)
         {
@@ -620,10 +623,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             // The very last monetary line can be removed only if this exact, privately
             // owned group retains another line. A displayed zero or a rounded aggregate is not proof.
             if(o.PrivatePayableOwners is not {Count:>1} owners || o.ProtectedDeletion is not {Count:0} || HasFormula) return;
-            // A nested group is a group within exactly one direct child. Its
-            // surviving rows keep the child and its ancestors in the display.
-            if(o.PayableHierarchy is { } tree && (o.PayableSystems is null ||
-                !ValidPayableHierarchy(tree,o.PayableSystems,o.SystemId) || owners.Values.Any(id=>id!=o.SystemId))) return;
+            // The complete hierarchy is independent of the selected position
+            // scope; every owner in the group must be one of its direct children.
+            if(o.PayableHierarchy is { } tree && (o.PayableSystems is null || o.PayablePositionSystems is not { } children ||
+                !children.Contains(o.SystemId) || !children.SetEquals(owners.Values) ||
+                !ValidPayableHierarchy(tree,o.PayableSystems,children))) return;
             foreach(var (id,system) in owners)
             {
                 if(!Positions.TryGetValue(id,out var p) || !Lines.TryGetValue(id,out var l) || p.SystemId!=system || Peers.Contains(id) ||
@@ -638,6 +642,15 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     try { RequireExactDeletionQuantity(p,l,[],linkedReferencesVerified:true); }
                     catch(SqlWriteDependencyException) { return; }
                 }
+            }
+            if(o.PayableHierarchy is not null)
+            {
+                // A section with another saved extra or an ordinary root stays
+                // visible when any selected extra is removed. Do not promise
+                // removal of the last row/ancestor via this existing preview.
+                RetainedNestedSystems=owners.Values.GroupBy(id=>id).Where(group=>group.Count()>1)
+                    .Select(group=>group.Key).ToHashSet();
+                RetainedNestedSystems.UnionWith(Positions.Values.Where(p=>p.Root && !p.Extra).Select(p=>p.SystemId));
             }
             CompletePrivateGroup=true;
         }
@@ -681,7 +694,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(payable && original.PrivatePayableOwners is not null)
             {
                 index??=new PayableIndex(original);
-                if(!index.CompletePrivateGroup || !original.PrivatePayableOwners.ContainsKey(positionId)) return false;
+                if(!index.CompletePrivateGroup || !original.PrivatePayableOwners.ContainsKey(positionId) ||
+                    original.PayableHierarchy is not null && index.RetainedNestedSystems?.Contains(original.SystemId)!=true) return false;
             }
             var position=RequirePosition(original,positionId,index:index);
             var own=index?.Lines[positionId] ?? original.Lines.Single(l=>l.PositionId==positionId);
@@ -1049,7 +1063,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null,
         bool allowDeletionFinancialMetadata=false,bool allowDeletionChildStage=false,bool captureSpecialEmptyHeader=false,
         bool capturePayableTag=false,IReadOnlyDictionary<long,long>? privatePayableOwners=null,IReadOnlySet<long>? payableSystems=null,
-        bool capturePayableHierarchy=false)
+        bool capturePayableHierarchy=false,IReadOnlySet<long>? payablePositionSystems=null)
     {
         // A displayed Snapshot can prove the absence of links for a bounded set once.
         // Each write retains the attested section layout and rechecks the selected target's detailed links before/after DML.
@@ -1057,15 +1071,17 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             if(!capturePayableTag || tx.IsolationLevel!=IsolationLevel.Snapshot || privatePayableOwners.Count is <2 or >MaxOriginalRows ||
                 linkedDeletionTarget is not long selected || privatePayableOwners.GetValueOrDefault(selected)!=systemId ||
-                privatePayableOwners.Any(p=>p.Key<=0 || p.Value<=0) || payableSystems is not null && !capturePayableHierarchy)
+                privatePayableOwners.Any(p=>p.Key<=0 || p.Value<=0) || payableSystems is not null && !capturePayableHierarchy ||
+                payablePositionSystems is not null)
                 throw new SqlWriteDependencyException("Недостоверный состав личных доппозиций КС-2.");
             var systems=privatePayableOwners.Values.ToHashSet();
-            if(capturePayableHierarchy && systems.Count!=1)
-                throw new SqlWriteDependencyException("Вложенный пакет должен принадлежать одному подразделу.");
-            if(!capturePayableHierarchy && systems.Count>1) payableSystems=systems;
+            if(capturePayableHierarchy) payablePositionSystems=systems;
+            else if(systems.Count>1) payableSystems=systems;
         }
-        if(capturePayableHierarchy && payableSystems is null)
-            throw new SqlWriteDependencyException("Нет полного исходного состава разделов КС-2.");
+        if(capturePayableHierarchy && (payableSystems is null || payablePositionSystems is null ||
+            !payablePositionSystems.Contains(systemId) || !payablePositionSystems.IsSubsetOf(payableSystems)) ||
+            !capturePayableHierarchy && payablePositionSystems is not null)
+            throw new SqlWriteDependencyException("Нет полного исходного состава разделов и подразделов КС-2.");
         if(payableSystems is not null && (!capturePayableTag || payableSystems.Count is <2 or >MaxOriginalRows ||
             !payableSystems.Contains(systemId) || payableSystems.Any(id=>id<=0)))
             throw new SqlWriteDependencyException("Недостоверный состав разделов КС-2.");
@@ -1130,13 +1146,14 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             AND NOT EXISTS(SELECT 1 FROM dbo.contracts child WHERE child.base_contract_id=@cid)
             AND NOT EXISTS(SELECT 1 FROM dbo.acts peer WHERE peer.contract_id=@cid AND (peer.signed=1 OR peer.signed IS NULL))
             """;
-        var systemSet=payableSystems is null || capturePayableHierarchy ? "" : """
+        var positionSystems=capturePayableHierarchy ? payablePositionSystems : payableSystems;
+        var systemSet=positionSystems is not {Count:>1} ? "" : """
             DECLARE @payableSystems TABLE(id bigint PRIMARY KEY);
             INSERT @payableSystems(id) SELECT k.value('(@id)[1]','bigint') FROM @systems.nodes('/ids/i') AS x(k);
             """;
         // Nested removal proves the whole ordered systems tree, but position
-        // and protected-link evidence stays scoped to the selected child.
-        var inSystems=payableSystems is null || capturePayableHierarchy ? "=@system" : "IN(SELECT id FROM @payableSystems)";
+        // and protected-link evidence stays scoped to the selected children.
+        var inSystems=positionSystems is not {Count:>1} ? "=@system" : "IN(SELECT id FROM @payableSystems)";
         var systemRead=capturePayableHierarchy
             ? "SELECT TOP(@maxOriginalRowsPlusOne) sy.* FROM dbo.systems sy WHERE sy.contract_id=@cid ORDER BY sy.[order],sy.id;"
             : $"SELECT sy.* FROM dbo.systems sy WHERE sy.id {inSystems} AND sy.contract_id=@cid ORDER BY sy.id;";
@@ -1169,8 +1186,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 ORDER BY p.id;
             ELSE SELECT CONVERT(bigint,NULL) AS id WHERE 1=0;
             """,conn,tx);
-        if(payableSystems is not null && !capturePayableHierarchy) cmd.Parameters.Add("@systems",SqlDbType.Xml).Value=new System.Xml.Linq.XElement("ids",
-            payableSystems.Select(id=>new System.Xml.Linq.XElement("i",new System.Xml.Linq.XAttribute("id",id))))
+        if(positionSystems is {Count:>1}) cmd.Parameters.Add("@systems",SqlDbType.Xml).Value=new System.Xml.Linq.XElement("ids",
+            positionSystems.Select(id=>new System.Xml.Linq.XElement("i",new System.Xml.Linq.XAttribute("id",id))))
             .ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
         if(capturePayableTag) cmd.Parameters.Add("@payableAgreement",SqlDbType.BigInt).Value=h.Identity.AgreementId;
         cmd.Parameters.Add("@cid",SqlDbType.BigInt).Value=contractId;
@@ -1246,7 +1263,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 digests.Add(DigestFields(r,columns));
             } while(r.Read());
             if(!payableSystems.SetEquals(members) || payableHierarchy is not null &&
-                !ValidPayableHierarchy(payableHierarchy,payableSystems,systemId))
+                !ValidPayableHierarchy(payableHierarchy,payableSystems,payablePositionSystems!))
                 throw new SqlWriteDependencyException("Изменились разделы КС.");
             systemDigest=SqlActSignatureCommand.Digest(digests);
         }
@@ -1350,7 +1367,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             {HasLinkedExtras=lines.Any(l=>l.Formula.Contains('@') && !sources.Contains(l.PositionId)),
                 SpecialRequisites=specialRequisites,AllowDeletionFinancialMetadata=allowDeletionFinancialMetadata,
                 AllowDeletionChildStage=allowDeletionChildStage,PayableTag=payableTag,PrivatePayableOwners=privatePayableOwners,
-                PayableSystems=payableSystems,PayableHierarchy=payableHierarchy?.AsReadOnly(),FlatPayableSystem=flatPayableSystem};
+                PayableSystems=payableSystems,PayablePositionSystems=payablePositionSystems,
+                PayableHierarchy=payableHierarchy?.AsReadOnly(),FlatPayableSystem=flatPayableSystem};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
@@ -1587,7 +1605,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget,
             allowDeletionFinancialMetadata:original.AllowDeletionFinancialMetadata,allowDeletionChildStage:original.AllowDeletionChildStage,
             captureSpecialEmptyHeader:specialEmpty,capturePayableTag:original.PayableAct is not null,payableSystems:original.PayableSystems,
-            capturePayableHierarchy:original.PayableHierarchy is not null);
+            capturePayableHierarchy:original.PayableHierarchy is not null,payablePositionSystems:original.PayablePositionSystems);
         if(current.PayableTag!=original.PayableTag || current.Digest!=original.Digest || !current.Header.Identity.SameNative(h.Identity) ||
             h.Identity.SpecialForm is not null && current.SpecialRequisites is null ||
             specialEmpty && (!SameSpecialEmptyHeader(h,current.Header) || current.SpecialRequisites!=original.SpecialRequisites) ||
@@ -1666,7 +1684,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget,
             allowDeletionFinancialMetadata:original.AllowDeletionFinancialMetadata,allowDeletionChildStage:original.AllowDeletionChildStage,
             captureSpecialEmptyHeader:specialEmpty,capturePayableTag:original.PayableAct is not null,payableSystems:original.PayableSystems,
-            capturePayableHierarchy:original.PayableHierarchy is not null);
+            capturePayableHierarchy:original.PayableHierarchy is not null,payablePositionSystems:original.PayablePositionSystems);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
         var samePositions=IsCloneUndo ? SameNativeSequence(after.Positions,cloneSource!.original.Positions,SameNative) :
             action==Action.Move || clone

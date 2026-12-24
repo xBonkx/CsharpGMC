@@ -691,3 +691,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1153 · №15.2 · Материалы: один narrow eligibility SELECT после первого экрана · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same Snapshot native root qty/price/plan/formulas/name/unit/catalog/notes/color уже прочитаны; shared WholeOwnerRootProof id+epoch, >256 independent remaining candidates (2500:10 keyed SELECT→1), budget/owner/tx/epoch/exact membership same, prior manifest/nonce and fallback. Opening positions SQL и пассивный offer прежние, proof только после displayReady. Нет live SQL timing.
 
 Общие проверки A1148–A1153: Windows-target Release App.Checks 150 предупреждений / 0 ошибок после устранения двух ошибок интеграции C# (header.Field, this.field). Core.Tests 480/482 PASS, 0 пропусков. Source assertions MaterialsSnapshotProjectionSourceTests и CostTabIdentityPreviewSourceTests уточнены с сохранением first-paint/owner/readback fence, проходят. Два старых source-сбоя SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback и VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch воспроизведены на src ad4a610. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
+
+<a id="s01-accept-a1154"></a>
+
+- [ ] **№A1154 · №03 · Смешанный повторный импорт в новые и старые разделы · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary packet новых целых root sections и новых ordinary roots existing sections: one common #excel_rows MERGE/staging, native pinned target order, immutable typed ExcelMixedAppendV2 marker/map with distinct namespaces, combined native digest and audit. Existing/new catalog proof unchanged. Два existing guarded inverse shapes выполняются в одной транзакции с одной receipt/Undo/Redo; не split COMMIT. Verify exact terminal/siblings/peer/signature, new-section families/qty+append remain.
+
+<a id="s01-accept-a1155"></a>
+
+- [ ] **№A1155 · №05 · Одиночная доппозиция среди разных подразделов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Private manual extra в direct child subtree, несколько direct subdivisions одного или разных корней; допускается одна выбранная строка, если её подраздел сохраняет native extra или ordinary root. Full ordered native tree, отдельный PayablePositionSystems ограничивает positions/peers/links; same financial/header/requisites and terminal. Legacy confirm irreversible, no Undo, пакет не разрешён. Last child и shared/linked/formulas/allocation отдельно.
+
+<a id="s01-accept-a1156"></a>
+
+- [ ] **№A1156 · №09/15.3 · Расход транспорта ↔ цена/количество КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary sum KP, transport_cost ↔ qty/price в двух направлениях. Клиентский итог не меняется от расхода; CostTotalsData.WithExpense и общий ExpenseLine/CostArticleProjection дают cost/margin. Existing generic strict ordered mixed receipt/FIFO/native readback and own inverse. Другие расходы/режимы/clear NULL и cold отдельно.
+
+<a id="s01-accept-a1157"></a>
+
+- [ ] **№A1157 · №10 · Переклассификация и точная предварительная сумма · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary Work↔Material при round_rows=true, 5×0.201: Work 1.00, Material 1.01 по текущей предметной политике. SummaryRowSale из FinalizeRow переиспользован в PreparedSummaryTextRows только при смене политики, иначе сохраняется уже вычисленное значение; contract Totals не изменяются. Проверить обе стороны и SQL readback.
+
+<a id="s01-accept-a1158"></a>
+
+- [ ] **№A1158 · №13 · Сохранение порядка по цветам с локальными формулами · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary roots и полные прямые component families с pure local арифметическими формулами: существующий CopyFormulaValuesMatch/NumberText grammar, exact local raw FLOAT binding, child qty/plan only. Frozen order, bounded raw map+native values before/after journal digest, no formula writes, existing order receipt/Undo. Refs, linked, area, procurement, nested denied; peer-safe local edit до tx не перезаписывается.
+
+<a id="s01-accept-a1159"></a>
+
+- [ ] **№A1159 · №15.2 · Полное КП с организацией: общий display/native identity · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Company-backed independent KP exact positive company ID совпадает native SqlSectionIdentity/DocRow same Snapshot owner/object/form/epoch. Existing DisplayRead decoder переиспользует already-read positions+catalog_id; 2 full SELECT→1, 2500–10000 rows repeated transport removed. Locked/linked/partial/stage/owner mismatch fallback. First screen SQL unchanged.
+
+Общие проверки A1154–A1159: Windows-target Release App.Checks 150 предупреждений / 0 ошибок; Core.Tests 424/426 PASS, 0 пропусков. Два старых source-сбоя SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback и VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch уже подтверждены на предыдущем 080aba2 (те же assertions). Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.

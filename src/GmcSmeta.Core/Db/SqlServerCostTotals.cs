@@ -306,15 +306,9 @@ public static class SqlServerCostTotals
             if (SqlTotalsArticlePolicy.Articles.Any(a => !fields.Contains(a) && !Before.Value(a).Equals(fresh.Value(a))))
                 return null;
 
-            string? Key(SqlTotalsArticle a) => a switch
-            {
-                SqlTotalsArticle.PnrCost => "pnr", SqlTotalsArticle.TransportCost => "trans",
-                SqlTotalsArticle.ConsumablesCost => "consumables", SqlTotalsArticle.OtherCost => "other",
-                SqlTotalsArticle.ReserveCost => "reserve", _ => null
-            };
             decimal? Native(SqlTotalsArticle a) => fresh.Value(a).Value is double n ? Money.FromDouble(n) : null;
             CostTotalsData? ApplyExpense(CostTotalsData published, SqlTotalsArticle a) =>
-                Key(a) is { } k && fresh.Value(a).Value is (null or double) && Data.MatchesShownArticle(k, "cost", Before.Value(a))
+                SqlTotalsArticlePolicy.ExpenseLine(a) is { } k && fresh.Value(a).Value is (null or double) && Data.MatchesShownArticle(k, "cost", Before.Value(a))
                     ? published.WithExpense(k, Native(a)) : null;
             // All costs use the published preimage; finish the client calculation
             // exactly once, after both of its native operands have been verified.

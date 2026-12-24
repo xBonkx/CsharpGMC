@@ -161,7 +161,7 @@ public static partial class SqlServerCostSummary
             MCost = decimal.Round((componentSubtotal ?? row.MCost) + (row.UCost is { } cu ? row.Qty * cu : 0m), 2, midpoint),
             ComponentCost = componentSubtotal ?? row.ComponentCost,
             Kids = componentSubtotal.HasValue || row.Kids,
-            MSell = roundClientRows && !row.Work ? Money.Amount(row.Qty, row.UPrice) : Money.Amount(row.Qty, row.UPrice, midpoint),
+            MSell = SummaryRowSale(row,roundClientRows),
             WCost = row.UWcost is { } wc ? Money.Amount(row.Qty, wc, midpoint) : 0m,
             WSell = row.UWsell is { } ws ? Money.Amount(row.Qty, ws, midpoint) : 0m,
             NoCost = row.UCost is null && row.Qty * row.UPrice != 0m,
@@ -170,6 +170,10 @@ public static partial class SqlServerCostSummary
             NowSell = row.UWsell is null,
         };
     }
+
+    private static decimal SummaryRowSale(CostSummaryRow row,bool roundClientRows) =>
+        roundClientRows && !row.Work ? Money.Amount(row.Qty,row.UPrice) :
+            Money.Amount(row.Qty,row.UPrice,MidpointRounding.ToEven);
 
     private static decimal? CostOf(SqlDataReader r, int factIndex, int planIndex)
     {

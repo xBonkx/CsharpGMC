@@ -57,7 +57,7 @@ public partial class EstimateView
             EstimateGrid.SelectedItems.Count != 1 ||
             EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem:false, IsSub:false } anchor ||
             CaptureScopedPositionOrderBasis(snapshot,[anchor]) is not { } basis ||
-            !CanSaveScopedColorOrder(snapshot,basis,anchor,cells,out var family))
+            !CanSaveScopedColorOrder(snapshot,basis,anchor,cells,out var nativeProof))
         {
             item.IsEnabled = false;
             return;
@@ -72,34 +72,33 @@ public partial class EstimateView
                 return ((SqlWritePreparedCommand Command,EstimateDocument Preview)?)null;
             return (SqlWriteExecutor.Prepare(plan.Command.Intent,plan.Command),plan.Preview);
         });
-        (SqlWritePreparedCommand Command,EstimateDocument Preview)? verifiedFamily=null;
-        if (family)
+        (SqlWritePreparedCommand Command,EstimateDocument Preview)? verifiedOrder=null;
+        if (nativeProof)
         {
             item.IsEnabled=false;
             // The common menu opens after composing its items; never reject a
             // fast task merely because Opened has not been raised yet.
-            menu.Opened += OnFamilyMenuOpened;
-            async void OnFamilyMenuOpened(object sender,System.Windows.RoutedEventArgs e)
+            menu.Opened += OnProofMenuOpened;
+            async void OnProofMenuOpened(object sender,System.Windows.RoutedEventArgs e)
             {
-                menu.Opened -= OnFamilyMenuOpened;
-                await OfferFamilyAsync();
+                menu.Opened -= OnProofMenuOpened;
+                await OfferProvenOrderAsync();
             }
         }
 
-        // Do not infer the family's native admission from the colors or a
-        // flattened screen. Check the same existing section reader once, off
-        // the UI thread, and reuse that prepared intent on click. Flat roots
-        // retain the zero-extra-read fast path.
-        async Task OfferFamilyAsync()
+        // Do not infer the native admission from the colors, formatted
+        // formulas, or a flattened screen. Reuse this proven intent on click.
+        // Formula-free flat roots retain the zero-extra-read fast path.
+        async Task OfferProvenOrderAsync()
         {
             try
             {
                 var candidate=await Prepare();
                 if (candidate is not { } plan || !Current() || !menu.IsOpen ||
                     plan.Command.Adapter is not SqlPositionOrderCommand command ||
-                    !await command.ProveDisplayedColorFamilyAsync(basis.Connection,basis.Cursor) ||
+                    !await command.ProveDisplayedColorOrderAsync(basis.Connection,basis.Cursor) ||
                     !Current() || !menu.IsOpen) return;
-                verifiedFamily=plan;
+                verifiedOrder=plan;
                 item.IsEnabled=true;
             }
             catch(Exception) { /* Native proof unavailable: leave the command disabled. */ }
@@ -110,7 +109,7 @@ public partial class EstimateView
             if (!Current()) return;
             try
             {
-                var planned=family ? verifiedFamily : await Prepare();
+                var planned=nativeProof ? verifiedOrder : await Prepare();
                 if (planned is not { } sort || !Current()) return;
                 var display=ScopedMoveDisplay(snapshot,sort.Preview);
                 await SubmitScopedEstimateAsync(sort.Command,"Сохранение порядка по цвету","order",anchor.Name,
@@ -121,16 +120,16 @@ public partial class EstimateView
     }
 
     private bool CanSaveScopedColorOrder(EstimateDocument snapshot,ScopedDragBasis basis,EditableEstimateRow anchor,
-        ScopedCells cells,out bool family)
+        ScopedCells cells,out bool nativeProof)
     {
-        family=false;
+        nativeProof=false;
         if (!ScopedPositionOrderBasisCurrent(basis) || _inlineStagesOn ||
             !SqlPositionOrderOriginal.SupportsPlainColorOwner(basis.Identity) || snapshot.MoneyFromStages ||
             snapshot.NativePositionOrders is not { } native) return false;
         var rows=snapshot.Rows.Where(r=>!r.IsSystem && r.SystemId==anchor.Source.SystemId)
             .Take(SqlPositionOrderOriginal.MaxPositions+1).ToArray();
         if (rows.Length is <2 or >SqlPositionOrderOriginal.MaxPositions) return false;
-        family=rows.Any(r=>r.IsSub);
+        nativeProof=rows.Any(r=>r.IsSub || SqlPositionOrderCommand.NeedsColorFormulaProof(r));
         int previous=-1; bool changed=false;
         foreach(var row in rows)
         {
@@ -138,7 +137,7 @@ public partial class EstimateView
                 !native.TryGetValue(row.Id,out var n) || n.SystemId!=row.SystemId ||
                 n.ParentId!=row.ParentPositionId || n.StageSource.HasValue || n.Outside!=false || !n.Order.HasValue)
                 return false;
-            if (!family && (!cells.Numbers.TryGetValue((row.Id,"qty"),out var qty) ||
+            if (!nativeProof && (!cells.Numbers.TryGetValue((row.Id,"qty"),out var qty) ||
                 qty.Identity is not { Schema32Fixture:true, ComponentNumeric:false, ParentId:null, StageSourceId:null } ||
                 qty.Identity.ProtocolEpoch!=basis.Cursor.ProtocolEpoch || qty.ContractId!=basis.Identity.ContractId ||
                 qty.Identity.SystemId!=row.SystemId)) return false;

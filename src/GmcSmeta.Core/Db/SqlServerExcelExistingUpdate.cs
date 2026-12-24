@@ -729,18 +729,7 @@ public static partial class SqlServerExcelExistingUpdate
         }
         BulkCopy(conn, tx, "#excel_new", table);
         cancellationToken.ThrowIfCancellationRequested();
-        using (var duplicates = new SqlCommand(
-            @"SELECT (SELECT COUNT_BIG(*) FROM #excel_new n
-              WHERE EXISTS(
-                SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
-                WHERE p.system_id=n.sy AND p.parent_id IS NULL
-                    AND p.name=n.name AND p.unit=n.unit))" + (protectedCatalog ? """
-                  + (SELECT COUNT_BIG(*) FROM (SELECT sy,name,unit FROM #excel_new GROUP BY sy,name,unit HAVING COUNT_BIG(*)>1) duplicates)
-                  """ : ""), conn, tx))
-        {
-            if (SqlInteger.RequireInt64(duplicates.ExecuteScalar()) != 0)
-                throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");
-        }
+        VerifyNewOrdinaryRoots(conn,tx,protectedCatalog);
         if (!protectedCatalog || newCatalogSeek is not null)
             SqlServerExcelPositionBatch.WriteStagedCatalog(conn,tx,existingSection:true,newCatalogSeek);
         using (var insert = new SqlCommand(
@@ -769,6 +758,25 @@ public static partial class SqlServerExcelExistingUpdate
             if (insert.ExecuteNonQuery() != adds.Count)
                 throw new DBConcurrencyException("Не все новые позиции записаны.");
         }
+    }
+
+    internal static void VerifyNewOrdinaryRoots(SqlConnection conn,SqlTransaction tx,bool protectedCatalog,bool mixedStage=false)
+    {
+        // The mixed stage includes genuinely new sections too; only existing-section
+        // roots need the collision check against the pre-existing names.
+        var table=mixedStage ? "#excel_rows" : "#excel_new";
+        var section=mixedStage ? "system_id" : "sy";
+        var existing=mixedStage ? "n.parent_idx IS NULL AND NOT EXISTS(SELECT 1 FROM #excel_sections sy WHERE sy.id=n.system_id) AND " : "";
+        using var duplicates=new SqlCommand($"""
+            SELECT (SELECT COUNT_BIG(*) FROM {table} n WHERE {existing}EXISTS(
+                SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
+                WHERE p.system_id=n.{section} AND p.parent_id IS NULL AND p.name=n.name AND p.unit=n.unit))
+            """+(protectedCatalog ? $"""
+              + (SELECT COUNT_BIG(*) FROM (SELECT n.{section},CONVERT(nvarchar(2000),n.name) name,n.unit FROM {table} n
+                 WHERE {existing}1=1 GROUP BY n.{section},CONVERT(nvarchar(2000),n.name),n.unit HAVING COUNT_BIG(*)>1) duplicates)
+              """ : ""),conn,tx);
+        if(SqlInteger.RequireInt64(duplicates.ExecuteScalar())!=0)
+            throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");
     }
 
     // Can also be appended to the scoped caller's temp-table setup without another round trip.
