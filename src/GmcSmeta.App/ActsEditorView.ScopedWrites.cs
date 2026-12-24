@@ -465,14 +465,17 @@ public partial class ActsEditorView
             {
                 var first=rows[0];
                 var act=acts.Single(a=>a.Id==actId);
-                var lastZero=rows.Length==1 && IsSavedEmptyExtra(first) &&
+                // Candidates already carry a saved native line; zero materials alone
+                // must not admit a rounded/nonzero price or an incomplete act.
+                var lastZeroValue=rows.Length==1 && first.NativeLineBits is { } bits &&
+                    SqlActExtraCommand.IsExactZeroMaterialValue(BitConverter.Int64BitsToDouble(bits.Qty),BitConverter.Int64BitsToDouble(bits.Price)) &&
                     act is {Signed:false,Lines:1,Materials:0m,ManualTotalCents:>0} &&
                     sheet.Systems.Any(s=>s.SystemId==first.SystemId && !s.IsSub && s.ParentId==0);
-                if(rows.Length==1 && !lastZero && !sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp &&
+                if(rows.Length==1 && !lastZeroValue && !sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp &&
                     p.LineId>0 && p.LineQty>0m && p.LinePrice>0m)) return null;
                 try
                 {
-                    var payable=lastZero || rows.Length>1 || !IsSavedEmptyExtra(first);
+                    var payable=lastZeroValue || rows.Length>1 || !IsSavedEmptyExtra(first);
                     if(payable && sheet.NativeOwner!=(contractId,actId))
                         throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
                     var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,first.SystemId,token,

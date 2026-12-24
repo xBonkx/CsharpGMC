@@ -639,3 +639,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1141 · №15.2 · Общая проверка и native чтение КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Полное ordinary unsigned КП использует typed OwnedRootProjection как Материалы/Сводная, точный same-Snapshot/nonce/manifest/owner, id/mask/width и text budget; eligibility+native проекции 2500 rows 10+50→10, 10000 40+197→40 по коду данного участка. Signed, partial, numeric-only, linked/stage/special readback strict fallback. Живая скорость отдельно.
 
 Общие проверки A1136–A1141: Windows-target Release App.Checks 142 предупреждения / 0 ошибок после устранения CS0136 (nativeKinds); Core.Tests 308/310 PASS, 0 пропусков. Source assertion ExcelImportSqlSafetyTests уточнён по размеру новой root/section-карты, проверяет лимит до GetString и точное число ID; проходит. Два старых source-сбоя SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback и VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch воспроизведены на src 7457526. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
+
+<a id="s01-accept-a1142"></a>
+
+- [ ] **№A1142 · №02 · Перенос native дробной цены как показано в прежнем маршруте · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Например =1/3 raw 0.3333333333333333, preview 0.333333. Штатный MakePreview/Money.FromDouble подтверждает показ; existing OwnedCommand записывает точно reviewed number, raw donor witness остаётся побитным для locked ReadCurrent/receipt/inverse. Проверить другое видимое число, скрытый native 1 ULP, формула и собственный Undo. Supplier creation/change остаётся blocked actual native postimage.
+
+<a id="s01-accept-a1143"></a>
+
+- [ ] **№A1143 · №03 · Новые обычные корни в нескольких старых разделах · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordered ExistingTargets IDs + next native rank, immutable hashed spec, existing packed boundaries, MERGE OUTPUT + audit/receipt, one set-only DELETE/Undo/Redo. Exact existing catalog keys и unchanged siblings. Single-root wire сохраняется; проверить независимые section orders, signed/peer/links/unknown, повторный импорт и actual SQL terminal. New catalog/mixed/nested отдельно.
+
+<a id="s01-accept-a1144"></a>
+
+- [ ] **№A1144 · №05 · Последняя нерасценённая доппозиция с объёмом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Единственная private строка flat KP/act, сохранённый положительный qty и exact native +0, ручной положительный итог и нулевые материалы, whole native Lines=1, selected ID, exact tag/metadata. RequireExactDeletionQuantity и IsExactZeroMaterialValue, terminal обе сущности отсутствуют, итоги не меняются. Legacy no Undo, подтверждение необратимости; signed/linked/shared/−0/tiny/aggregate mismatch отказ.
+
+<a id="s01-accept-a1145"></a>
+
+- [ ] **№A1145 · №09/15.3 · Цена КП → ПНР Итогов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact ordinary sale root в тёплом КП → независимая ПНР в Итогах до первого ACK, common WarmTotalsRoot/WithPnr/AcceptedMoneyImage/FIFO, ordered two own receipts and sparse readback. При возврате точный собственный pending section amount (также qty→ПНР), не форматированный текст или Source. Не расширять uncertain/foreign/cold; отдельный Undo.
+
+<a id="s01-accept-a1146"></a>
+
+- [ ] **№A1146 · №13 · Сохранить порядок по показанным цветам раздела · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Отдельная явная команда сохраняет заранее вычисленную перестановку по immutable отображённым цветам ordinary полного flat unsigned раздела; это не автоматическая сортировка будущих цветов коллеги. Existing EstimateViewProjection/EstimateMovePreview/SqlScopedOrderWrite, one receipt, scope proof after journal и own Undo/Redo. Сортировка «По цвету» временная; child/m²/formulas/links/procurement/другой owner отказ.
+
+<a id="s01-accept-a1147"></a>
+
+- [ ] **№A1147 · №15.2 · Полное КП: общие строки таблицы и native identity · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary full same Snapshot all stage_src NULL: EstimateReader добавляет только catalog_item_id к своему positions result, общий SqlEstimateIdentityOriginal.ReadRow mapping переносит exact native NULL/qty/area/formulas/extra/name/unit. Один полный SELECT N строк вместо двух, 2500–10000 rows repeated transport removed. Owner/fixture/epoch/budget exact, linked/sparse/nonordinary fallback. Живой замер отдельно.
+
+Общие проверки A1142–A1147: Windows-target Release App.Checks 150 предупреждений / 0 ошибок; Core.Tests 373/374 PASS, 0 пропусков. Исправлены only test fixture формульного native conversion, нумерация synthetic color section и native ScriptedReader; код совпадает с проверенной сборкой. Один прежний source-сбой SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback уже воспроизведён на предыдущем 89488a0 (тот же assertion); файл кода проверки не менялся. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.

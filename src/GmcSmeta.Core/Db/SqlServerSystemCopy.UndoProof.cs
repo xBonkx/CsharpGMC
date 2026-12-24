@@ -200,23 +200,37 @@ internal static partial class SqlKpCopyUndoSql
         if (remove) Run(BuildSystemRemovalSql(flatRoots:true),true);
     }
 
-    internal static Position[] AppendedRootsShape(long section,long[] positions,int order)
+    internal readonly record struct RootAppendTarget(long Id,int Order);
+
+    internal static Position[] AppendedRootsShape(long section,long[] positions,int order) =>
+        AppendedRootsShape([new(section,order)],positions,[positions.Length]);
+
+    internal static Position[] AppendedRootsShape(RootAppendTarget[] targets,long[] positions,int[] counts)
     {
-        if(section is <=0 or >int.MaxValue || positions.Length<1 || positions.Length>=SqlWriteGeneratedIds.MaxCount ||
-            order<0 || (long)order+positions.Length-1>int.MaxValue ||
-            positions.Any(id=>id is <=0 or >int.MaxValue) || positions.Distinct().Count()!=positions.Length)
-            throw SqlSystemCopyCommand.Changed();
-        return positions.Select((id,i)=>new Position(id,null,checked(order+i),section)).ToArray();
+        if(targets.Length<1 || targets.Length!=counts.Length || counts.Any(n=>n<1) ||
+            counts.Sum(n=>(long)n)!=positions.Length || (long)positions.Length+targets.Length>SqlWriteGeneratedIds.MaxCount ||
+            positions.Any(id=>id is <=0 or >int.MaxValue) || positions.Distinct().Count()!=positions.Length ||
+            targets.Select(t=>t.Id).Distinct().Count()!=targets.Length)throw SqlSystemCopyCommand.Changed();
+        var shape=new Position[positions.Length];
+        for(int section=0,index=0;section<targets.Length;section++)
+        {
+            var target=targets[section];
+            if(target.Id is <=0 or >int.MaxValue || target.Order<0 || (long)target.Order+counts[section]-1>int.MaxValue)
+                throw SqlSystemCopyCommand.Changed();
+            for(int row=0;row<counts[section];row++,index++)
+                shape[index]=new(positions[index],null,checked(target.Order+row),target.Id);
+        }
+        return shape;
     }
 
     // Existing section is not owned by an append. Prove and remove only the
     // generated roots in one statement, using the existing typed shape and edge checks.
     internal static void ProveAppendedRoots(SqlConnection conn,SqlTransaction tx,long contract,
-        long section,long[] positions,int order,bool absent,bool remove,CancellationToken token)
+        RootAppendTarget[] targets,long[] positions,int[] counts,bool absent,bool remove,CancellationToken token)
     {
         if (contract<=0 || !IsSystemSchemaEligible(conn,tx,token) ||
             remove && (absent || tx.IsolationLevel!=IsolationLevel.ReadCommitted))throw SqlSystemCopyCommand.Changed();
-        var shape=AppendedRootsShape(section,positions,order);
+        var shape=AppendedRootsShape(targets,positions,counts);
         const string exact="""
             p.id=e.id AND p.system_id=e.system_id AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.[order]=e.ord
             AND sy.contract_id=@doc AND sy.parent_id IS NULL AND sy.stage_sys_src IS NULL
@@ -227,7 +241,7 @@ internal static partial class SqlKpCopyUndoSql
                     " JOIN dbo.systems sy"+SystemCopyHint+" ON sy.id=p.system_id WHERE "+exact+")"));
         if(remove)sql+="DELETE p FROM @expectedPositions e JOIN dbo.positions p ON p.id=e.id JOIN dbo.systems sy ON sy.id=p.system_id WHERE "+exact+
             " OPTION(FORCE ORDER,LOOP JOIN);\nIF @@ROWCOUNT<>@rootCount THROW 51007,N'Не подтверждено удаление собственных позиций Excel',1;";
-        using var cmd=BindTargets(conn,tx,section,[],positions,sql);
+        using var cmd=BindTargets(conn,tx,targets[0].Id,[],positions,sql);
         SqlSystemCopyCommand.BindPositionShape(cmd,shape);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
         cmd.Parameters.Add("@rootCount",SqlDbType.Int).Value=shape.Length;

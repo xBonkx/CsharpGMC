@@ -38,6 +38,44 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent, command.Intent.Changes
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
 
+    [Fact]
+    public void ExplicitColorOrderUsesTheDisplayedSortAndKeepsItsOwnSectionReceiptAndInverse()
+    {
+        var before=Document(false);
+        // Turning the old child into a plain root also advances the reader's
+        // automatic numbering for that row and every following row/heading.
+        var rows=before.Rows.Select(r=>r.IsSystem ? r with {Num=(r.SortKey+1).ToString()} :
+            r with {IsSub=false,ParentPositionId=null,Level=1,Formulas="",Num=(r.SortKey+1).ToString(),
+                CostColor=r.Id is 20 or 21 ? RowColorPalette.Colors[0].Hex : ""}).ToArray();
+        before=before with {Rows=rows,PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray(),
+            NativePositionOrders=before.NativePositionOrders!.ToDictionary(p=>p.Key,p=>(p.Value.SystemId,
+                (int?)null,p.Value.Order,p.Value.StageSource,p.Value.Outside))};
+        var selected=SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before,7,Session)!.Value;
+        var cmd=selected.Command;
+        Assert.True(cmd.IsPlainColorOrder);
+        Assert.Equal(new[]{20,21,10,30},selected.Preview.Rows.Where(r=>!r.IsSystem).Select(r=>r.Id));
+        Assert.Same(before.Totals,selected.Preview.Totals);
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal("order",c.Target.Field));
+        Assert.DoesNotContain(cmd.Intent.Changes,c=>c.Target.Id==30);
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.System,7,"plain_color_order"));
+        _=SqlWriteExecutor.Prepare(cmd.Intent,cmd);
+        var inverse=cmd.CreateInverse(Session,Confirm(cmd),Guid.NewGuid());
+        Assert.True(inverse.IsPlainColorOrder);
+        Assert.All(inverse.Intent.Changes,c=>Assert.Equal(
+            before.NativePositionOrders![(int)c.Target.Id].Order,c.Desired.Value));
+        Assert.True(inverse.CreateInverse(Session,Confirm(inverse),Guid.NewGuid()).IsPlainColorOrder);
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),Confirm(cmd),Guid.NewGuid()));
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner with {CompanyId=30},before,7,Session));
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,Document(false),7,Session)); // formula/child
+        var formula=rows.Select(r=>r.Id==10 ? r with {Formulas="qty=1"} : r).ToArray();
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before with {Rows=formula},7,Session));
+        Assert.Contains("act_lines",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+        Assert.Contains("p.formulas",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+        Assert.Contains("p.extra_json",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+        Assert.Contains("dbo.movements",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+        Assert.Contains("dbo.procurement",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

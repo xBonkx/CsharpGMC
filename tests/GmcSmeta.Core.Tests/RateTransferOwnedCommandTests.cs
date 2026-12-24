@@ -282,6 +282,21 @@ public sealed class RateTransferOwnedCommandTests
     }
 
     [Fact]
+    public void WorkRatesAlsoUseTheExistingReviewedSixPlaceProjection()
+    {
+        var b=Example();
+        var donor=b.Rows[11] with { WorkCost=5.123456421d,WorkSell=6.123456789d };
+        var source=b.Data.Source with { Rows=[b.Data.Source.Rows.Single() with { Prices=[5.123456m,6.123457m,40m,100m] }] };
+        var original=new SqlServerRateTransfer.OwnedOriginal(b.Nonce,b.Epoch,new(source,b.Data.Target,[]),true,
+            [donor,b.Rows[22]],b.SourceObject,b.TargetObject,b.SourceCompany,b.TargetCompany);
+        var command=original.PrepareSingleWorkRates(11,22,[(RateFields.WorkCost,5.123456m),(RateFields.WorkSell,6.123457m)],
+            true,Guid.NewGuid(),Guid.NewGuid());
+        command.RequireCurrent(original);
+        Assert.Equal(5.123456d,Assert.Single(command.Intent.Changes,c=>c.Target.Field=="work_cost").Desired.Value);
+        Assert.Equal(6.123457d,Assert.Single(command.Intent.Changes,c=>c.Target.Field=="work_sell").Desired.Value);
+    }
+
+    [Fact]
     public void OneWorkRowCopiesBothReviewedRatesAndRestoresThemAsOneOwnOperation()
     {
         var baseline = Example();

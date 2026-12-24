@@ -395,7 +395,8 @@ public partial class EstimateView
             {
                 var system = pending.Intent.Expectations.Where(e => e.Target.Entity == SqlWriteEntity.Position &&
                     e.Target.Field == "system_id").Select(e => Convert.ToInt64(e.Expected.Value)).Distinct().Single();
-                var current = SqlPositionOrderOriginal.Read(conn, tx, contractId, system, ct);
+                var current = SqlPositionOrderOriginal.Read(conn, tx, contractId, system, ct,
+                    plainColorOrder:pending.Adapter is SqlPositionOrderCommand { IsPlainColorOrder:true });
                 if (pending.Adapter is SqlPositionOrderCommand order && !order.MatchesReadbackScope(current) ||
                     pending.Adapter is SqlPositionIndentCommand indent && !indent.MatchesReadbackScope(current))
                     return null;

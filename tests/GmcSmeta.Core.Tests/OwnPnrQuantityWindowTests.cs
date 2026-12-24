@@ -63,6 +63,7 @@ public sealed class OwnPnrQuantityWindowTests
     [InlineData(SqlPositionNumericField.Quantity,true)]
     [InlineData(SqlPositionNumericField.SalePrice,true)]
     [InlineData(SqlPositionNumericField.Quantity,false)]
+    [InlineData(SqlPositionNumericField.SalePrice,false)]
     public void OnlyTheTwoOrderedOwnLiteralReceiptsCanEstablishTheMixedCut(SqlPositionNumericField field,bool pnrFirst)
     {
         var a=Receipt(true); var b=Receipt(false,field:field);

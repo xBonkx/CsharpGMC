@@ -124,7 +124,7 @@ public sealed class SqlExcelNewSectionTests
         var added=new ExcelImportPosition {Name="Автомат",Unit="шт.",Number="2",Quantity=1,Price=200,SourceRow=5};
         block.Sections[0].Positions.Add(added);
         var selection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old));
-        Assert.Equal(14L,selection.ExistingSection);
+        Assert.Equal(new[]{14L},selection.ExistingSections);
         Assert.Equal(old,Assert.Single(selection.Kept).Existing);
         var chosen=Assert.Single(Assert.Single(selection.Added.Sections).Positions);
         Assert.Equal((added.Name,added.SourceRow),(chosen.Name,chosen.SourceRow));
@@ -157,7 +157,7 @@ public sealed class SqlExcelNewSectionTests
         block.Sections[0].Positions.Add(new(){Name="Автомат",Unit="шт.",Number="2",Quantity=1,SourceRow=4});
         block.Sections[0].Positions.Add(new(){Name="Рубильник",Unit="шт.",Number="3",Quantity=2,SourceRow=5});
         var result=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old));
-        Assert.Equal(14L,result.ExistingSection);
+        Assert.Equal(new[]{14L},result.ExistingSections);
         Assert.Equal(old,Assert.Single(result.Kept).Existing);
         Assert.Equal(new[]{("Автомат",4),("Рубильник",5)},Assert.Single(result.Added.Sections).Positions.Select(p=>(p.Name,p.SourceRow)));
         Assert.Equal(SqlServerExcelAppend.ValidateInput("файл.xlsx",[block],default).Single(),
@@ -175,15 +175,37 @@ public sealed class SqlExcelNewSectionTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsShape(14,[71,14],int.MaxValue));
         Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(stored,new(intent),nonce,2,[1]));
 
-        // Another existing root section is genuinely independent and therefore cannot
-        // accidentally join this one-section receipt or be left out of the selected packet.
+        // Existing root sections share one receipt, while each keeps its own native order.
+        // The second section must not be dropped or become a generated system.
         var other=new ExcelImportSection{Name="Другая система"};
         other.Positions.Add(new(){Name="Шина",Unit="шт.",Quantity=3,SourceRow=6});
         block.Sections.Add(other);
         var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],
             ExcelExistingUpdatePlan.Flatten([block]),["Оборудование","Другая система"]);
-        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,
+        var across=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,
             [new(14,null,"Оборудование",null),new(15,null,"Другая система",null)]));
+        Assert.Equal(new[]{14L,15L},across.ExistingSections);
+        Assert.Equal(new[]{2,1},SqlExcelAppendCommand.DescribeFamilies(across.Added).RowsPerSection);
+        Assert.Equal("Шина",Assert.Single(across.Added.Sections[1].Positions).Name);
+        Assert.Equal(old,Assert.Single(across.Kept).Existing);
+        var map=new SqlExcelAppendCommand.SectionProof([14,15,81,14,15],19,42,new string('A',64),new string('B',64));
+        var packet=SqlExcelAppendCommand.PackSection(intent,nonce,map,[2,1],independentOrders:true);
+        var restored=SqlExcelAppendCommand.UnpackSection(packet,new(intent),nonce,5,[2,1],independentOrders:true);
+        SqlKpCopyUndoSql.RootAppendTarget[] targets=[new(14,19),new(15,3)];
+        var acrossShape=SqlKpCopyUndoSql.AppendedRootsShape(targets,restored.Ids[2..],[2,1]);
+        Assert.Equal(new[]{(81L,14L,19),(14L,14L,20),(15L,15L,3)},acrossShape.Select(p=>(p.Id,p.SystemId,p.Order)));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,new(intent),nonce,5,[1,2],independentOrders:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsShape([new(14,19),new(14,3)],[81,14,15],[2,1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsShape(targets,[81,14,81],[2,1]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsShape(targets,[81,14,15],[3,0]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsShape([new(14,int.MaxValue),new(15,3)],[81,14,15],[2,1]));
+
+        // Each section has its own order domain; the first can end at Int32.MaxValue.
+        var last=map with { Ids=[14,15,81,15],Order=int.MaxValue };
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.PackSection(intent,nonce,last,[1,1]));
+        var edge=SqlExcelAppendCommand.PackSection(intent,nonce,last,[1,1],independentOrders:true);
+        Assert.Equal(int.MaxValue,SqlExcelAppendCommand.UnpackSection(edge,new(intent),nonce,4,[1,1],independentOrders:true).Order);
+        Assert.Equal(new[]{int.MaxValue,3},SqlKpCopyUndoSql.AppendedRootsShape([new(14,int.MaxValue),new(15,3)],[81,15],[1,1]).Select(p=>p.Order));
         block.Sections.Remove(other);
         block.Sections[0].Positions[2].Name="АВТОМАТ";
         Assert.Null(SelectMixed(block,old));

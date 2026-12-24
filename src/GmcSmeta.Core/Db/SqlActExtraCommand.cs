@@ -85,7 +85,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(original.Lines is [var only] && LeavesProvedEmptyAct(original,only) &&
             (!sheet.Systems.Any(s=>s.SystemId==original.SystemId && !s.IsSub && s.ParentId==0) ||
              !sheet.Positions.Any(p=>p.PositionId==positionId && p.SystemId==original.SystemId && p.OutOfKp)))
-            throw new SqlWriteDependencyException("Изменился исходный раздел последней пустой строки КС-2.");
+            throw new SqlWriteDependencyException("Изменился исходный раздел последней доппозиции КС-2.");
         var rows=sheet.Positions.Where(p=>p.PositionId!=positionId).ToArray();
         if(!rows.Any(p=>p.OutOfKp && p.LineId.HasValue)) return sheet with {Positions=rows};
         if(sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) || sheet.Positions.Any(p=>p.OutOfKp && p.LineId.HasValue &&
@@ -562,8 +562,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static KsFinancialPolicy.Amounts PayableAmounts(SqlServerActs.ActInfo act,decimal material) =>
         KsFinancialPolicy.Calculate(material,act.Smr,act.Transport,act.Pnr,act.VatRate,act.VatOnTop,manualTotalCents:act.ManualTotalCents);
 
+    internal static bool IsExactZeroMaterialValue(double qty,double price) =>
+        SameFloat(qty,0d) || ValidQuantity(qty) && qty>0.000001d && SameFloat(price,0d);
+
     private static bool MatchesRemovalDelta(Line own,decimal before,decimal after) =>
-        SameFloat(own.Qty,0d) || SameFloat(own.Price,0d) ? after==before : after<before;
+        IsExactZeroMaterialValue(own.Qty,own.Price) ? after==before : after<before;
 
     internal static KsFinancialPolicy.Amounts? PrivatePayableAfter(Original o,long id)
     {
@@ -633,7 +636,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static bool LeavesProvedEmptyAct(Original o,Line own) =>
         o.FlatPayableSystem && o.PrivatePayableOwners is null && o.PayableSystems is null &&
         o.PayableAct is {Signed:false,Lines:1,Materials:0m,ManualTotalCents:>0} &&
-        o.Lines is [var only] && SameNative(only,own) && o.LinkedDeletionTarget==own.PositionId && SameFloat(own.Qty,0d);
+        o.Lines is [var only] && SameNative(only,own) && o.LinkedDeletionTarget==own.PositionId &&
+        IsExactZeroMaterialValue(own.Qty,own.Price);
 
     private static bool CanDeleteSavedManualPrivate(Original original,long positionId,bool payable,PayableIndex? index=null)
     {
@@ -655,7 +659,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(payable)
             {
                 if(position.SystemId!=original.SystemId || original.HasLinkedExtras) return false;
-                if(index?.CompletePrivateGroup!=true && !LeavesProvedEmptyAct(original,own))
+                // Only a genuinely empty last line may skip the positive-quantity
+                // aggregate proof. A last unpriced line still has a native quantity.
+                if(index?.CompletePrivateGroup!=true &&
+                    !(SameFloat(own.Qty,0d) && LeavesProvedEmptyAct(original,own)))
                 {
                     if(!IsPrivateRemovalPrice(own.Price)) return false;
                     RequireExactDeletionQuantity(position,own,original.PeerLines,linkedReferencesVerified:true);

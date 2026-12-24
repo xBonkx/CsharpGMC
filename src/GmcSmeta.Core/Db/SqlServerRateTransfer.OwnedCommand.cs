@@ -171,13 +171,16 @@ public static partial class SqlServerRateTransfer
                     if (previous is double old &&
                             (!double.IsFinite(old) ||
                              (field == RateFields.Price && old == 0d ? zeroConfirmed?.Contains(donorId) != true : !replaceConfirmed)) ||
-                        donor.Value(column) is not double rate || !double.IsFinite(rate) || rate != (double)amount ||
+                        donor.Value(column) is not double rate || !double.IsFinite(rate) || Money.FromDouble(rate) != amount ||
                         field == RateFields.Price && rate <= 0d || field is (RateFields.WorkSell or RateFields.PurchasePrice) && rate < 0d ||
                         !EligibleFormulaPair(donor, recipient, column))
                         throw new SqlWriteDependencyException("В наборе есть неподтверждённое значение или формула. Ничего не перенесено.");
                     var clearFormula = CheckFormula(recipient,column)==FormulaRate.Evaluated;
                     fromFormula |= CheckFormula(donor,column)==FormulaRate.Evaluated || clearFormula;
-                    changes.Add(new(new(SqlWriteEntity.Position, recipientId, column), SqlWriteValue.From(previous), SqlWriteValue.From(rate)));
+                    // ReadDocument projects FLOAT prices with Money.FromDouble; the original
+                    // transfer writes that reviewed number. Still retain the exact raw donor
+                    // in the native witness, so a hidden-bit peer change refuses the whole set.
+                    changes.Add(new(new(SqlWriteEntity.Position, recipientId, column), SqlWriteValue.From(previous), SqlWriteValue.From((double)amount)));
                     if (clearFormula)
                         changes.Add(new(new(SqlWriteEntity.Position, recipientId, "formula_"+column),
                             SqlFormulaKeyEvidence.Read(SqlWriteValue.From(recipient.Formulas),column), SqlWriteValue.From(null)));

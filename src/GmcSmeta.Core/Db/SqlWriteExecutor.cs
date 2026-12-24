@@ -282,6 +282,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(shipmentDelete.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerShipments.OwnedShipmentHeader shipmentHeader)
                 return (SqlWriteJournalResult.Recorded(shipmentHeader.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlPositionOrderCommand { IsPlainColorOrder:true } colorOrder)
+                return (SqlWriteJournalResult.Recorded(colorOrder.ApplyAndRecordColorOrder(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlStageRenameCommand stageRename)

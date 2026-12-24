@@ -187,6 +187,8 @@ public partial class EstimateView
                 return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
                     cursor, EnabledKinds: enabled);
             var saleRead = new EstimateReader.OrdinarySalesRead(tx);
+            var identityRead = enabled.Contains(SqlSchema32NoteCommand.CommandKind) || enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
+                ? new SqlEstimateIdentityOriginal.DisplayRead(tx,_contractId,nonce,cursor) : null;
             EstimateDocument? document = null;
             ScopedCells? sparseCells = null;
             SqlPurchasePriceOriginal? literalNative = null;
@@ -289,7 +291,7 @@ public partial class EstimateView
             }
             if (document is null)
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
-                    includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead).GetAwaiter().GetResult();
+                    includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true, saleRead:saleRead, identityRead:identityRead).GetAwaiter().GetResult();
             else
                 metadata ??= Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
             if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
@@ -370,7 +372,8 @@ public partial class EstimateView
                     if (literalNative is not null && sparse?.Structure is { } held && structureIdentity is not null)
                         identityCells = held.Identity.AfterOwnLiteral(nonce, structureIdentity, literalNative, sparse.Writes[0].Receipt);
                     retainedLiteralStructure = identityCells is not null;
-                    identityCells ??= SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true);
+                    identityCells ??= identityRead?.Complete(conn,tx,document,metadata,cellOwner,cursor,ct) ??
+                        SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true);
                 }
                 catch (SqlWriteDependencyException) { /* incomplete native identity remains read-only */ }
             SqlSectionCreateCommand.Original? systemCreateOriginal = null;

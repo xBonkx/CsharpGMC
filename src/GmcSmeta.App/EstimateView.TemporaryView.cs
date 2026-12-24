@@ -690,7 +690,7 @@ public partial class EstimateView
         var contract = _contractId;
         GridSortMenu.Show(button, sorts, current, EstimateViewProjection.DocumentOrder,
             () => !_detached && _contractId == contract && _visibleEstimateMode == "estimate",
-            SetTemporarySort, frozenOrder: true);
+            SetTemporarySort, frozenOrder: true, additionalCommands:AddScopedColorOrderItem);
     }
 
     

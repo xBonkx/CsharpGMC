@@ -8,7 +8,8 @@ namespace GmcSmeta.App;
 internal static class GridSortMenu
 {
     internal static void Show(Button owner, IReadOnlyList<(string Key, string Title)> choices,
-        string current, string resetKey, Func<bool> isCurrent, Action<string> apply, bool frozenOrder = false)
+        string current, string resetKey, Func<bool> isCurrent, Action<string> apply, bool frozenOrder = false,
+        Action<ContextMenu>? additionalCommands = null)
     {
         if (!CanInvoke(owner, isCurrent)) return;
         var menu = new ContextMenu { PlacementTarget = owner, Placement = PlacementMode.Bottom };
@@ -22,6 +23,7 @@ internal static class GridSortMenu
         var reset = new MenuItem { Header = "Сбросить сортировку" };
         reset.Click += (_, _) => Select(resetKey);
         menu.Items.Add(reset);
+        additionalCommands?.Invoke(menu);
         // Only KP/materials freeze sorted ranks. The summary has different
         // ordering semantics and must not advertise frozen positions.
         if (frozenOrder)

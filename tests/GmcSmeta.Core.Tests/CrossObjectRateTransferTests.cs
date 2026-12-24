@@ -92,6 +92,69 @@ public sealed class CrossObjectRateTransferTests
     }
 
     [Theory]
+    [InlineData(true,true)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(false,false)]
+    public void ReviewedSixPlaceLegacyRateTransfersWithoutLosingExactNativeDonorProtection(bool purchase,bool formula)
+    {
+        // The native C# input writer converts the shared decimal evaluator to FLOAT.
+        // Its last bit need not equal a binary division of two double operands.
+        var native=formula ? (double)NumberText.Parse("=1/3")!.Value : 1d/3d;
+        const decimal amount=0.333333m;
+        int f=purchase?RateFields.PurchasePrice:RateFields.Price;
+        string field=purchase?"purchase_price":"price";
+        string? map=formula?"{\""+field+"\":\"=1/3\"}":null;
+        SqlServerRateTransfer.OwnedOriginal Observe(double donor,double? recipient=null,decimal? shown=null)
+        {
+            var b=Pair(reviewed:Owners,sourceRate:donor,targetRate:recipient,donorFormula:map,purchase:purchase);
+            var first=b.Data.Source.Rows[0];
+            var source=b.Data.Source with {
+                Rows=[first with { Prices=first.Prices.SetItem(f,shown??Money.FromDouble(donor)) },b.Data.Source.Rows[1]] };
+            return new(Nonce,_epoch,new(source,b.Data.Target,[]),true,b.Rows.Values,
+                b.SourceObject,b.TargetObject,b.SourceCompany,b.TargetCompany,Owners);
+        }
+        SqlServerRateTransfer.OwnedCommand Prepare(SqlServerRateTransfer.OwnedOriginal b,decimal reviewed=amount) => purchase
+            ? b.PreparePurchaseRates([new(11,21,[(f,reviewed)])],false,Guid.NewGuid(),_session)
+            : b.PrepareSingleCustomerPrice(11,21,false,Guid.NewGuid(),_session,reviewed:[(f,reviewed)]);
+
+        var before=Observe(native);
+        var legacy=Assert.Single(RateTransfer.MakePreview(before.Data,[f],overwrite:false).Where(r=>r.Source.Id==11));
+        Assert.Equal((f,amount),Assert.Single(legacy.Changes));
+        var command=Prepare(before);
+        command.RequireCurrent(before);
+        Assert.Equal((double)amount,Assert.Single(command.Intent.Changes).Desired.Value);
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(Observe(native,shown:0.333334m),0.333334m));
+        // A peer can change the raw value without changing a single displayed digit.
+        Assert.Throws<SqlWriteDependencyException>(()=>command.RequireCurrent(Observe(Math.BitIncrement(native))));
+        var after=Observe(native,(double)amount);
+        var receipt=new SqlWriteReceipt(command.Intent,command.RequireResult(before,after));
+        Assert.True(command.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,after.Rows[21]}}));
+        Assert.False(command.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,after.Rows[21] with
+            { Price=purchase?null:native,PurchasePrice=purchase?native:null }}}));
+        var undo=command.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        undo.RequireCurrent(after);
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before));
+        undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone)).RequireCurrent(before);
+    }
+
+    [Fact]
+    public void TinyPositiveNativeCustomerPriceProjectedToZeroIsStillNotTransferable()
+    {
+        const double tiny=0.0000001d;
+        var b=Pair(reviewed:Owners,sourceRate:tiny);
+        var first=b.Data.Source.Rows[0];
+        var source=b.Data.Source with {
+            Rows=[first with { Prices=first.Prices.SetItem(RateFields.Price,Money.FromDouble(tiny)) },b.Data.Source.Rows[1]] };
+        var basis=new SqlServerRateTransfer.OwnedOriginal(Nonce,_epoch,new(source,b.Data.Target,[]),true,b.Rows.Values,
+            b.SourceObject,b.TargetObject,b.SourceCompany,b.TargetCompany,Owners);
+        Assert.Equal(0m,basis.Data.Source.Rows[0].Rate(RateFields.Price));
+        Assert.DoesNotContain(RateTransfer.MakePreview(basis.Data,[RateFields.Price],overwrite:true),r=>r.Source.Id==11);
+        Assert.Throws<SqlWriteDependencyException>(()=>basis.PrepareSingleCustomerPrice(11,21,true,
+            Guid.NewGuid(),_session,replaceConfirmed:true,reviewed:[(RateFields.Price,0m)]));
+    }
+
+    [Theory]
     [InlineData(true,"purchase_price")]
     [InlineData(false,"price")]
     public void ConfirmedReplacementClearsOnlyTheEvaluatedTargetFormulaAndOwnUndoRestoresIt(bool purchase,string field)

@@ -214,21 +214,24 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         }
     }
 
-    private static SqlActExtraCommand.Original LastZero(bool top=false)
+    private static SqlActExtraCommand.Original LastZero(bool top=false,bool unpriced=false)
     {
-        var o=Basis(top); var p=o.Positions[0] with {Qty=0};
+        var o=Basis(top); var p=o.Positions[0] with {Qty=unpriced ? 3d : 0d,Price=unpriced ? 0d : o.Positions[0].Price};
         var a=KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345);
-        return o with {Positions=[p],Lines=[o.Lines[0] with {Qty=0}],FlatPayableSystem=true,
+        return o with {Positions=[p],Lines=[o.Lines[0] with {Qty=p.Qty,Price=p.Price}],FlatPayableSystem=true,
             PayableAct=o.PayableAct! with {Lines=1,Materials=0,Vat=a.Vat,Ks3Net=a.Ks3Net,Total=a.Gross}};
     }
 
     [Theory]
-    [InlineData(false,false)]
-    [InlineData(true,false)]
-    [InlineData(true,true)]
-    public void LastSavedPrivateZeroLeavesNoNativeActLinesButKeepsActualManualMoney(bool top,bool unselectedKp)
+    [InlineData(false,false,false)]
+    [InlineData(true,false,false)]
+    [InlineData(true,true,false)]
+    [InlineData(false,false,true)]
+    [InlineData(true,false,true)]
+    [InlineData(true,true,true)]
+    public void LastSavedPrivateZeroValueLeavesNoNativeActLinesButKeepsActualManualMoney(bool top,bool unselectedKp,bool unpriced)
     {
-        var o=LastZero(top); var p=o.Positions[0]; var l=Assert.Single(o.Lines);
+        var o=LastZero(top,unpriced); var p=o.Positions[0]; var l=Assert.Single(o.Lines);
         if(unselectedKp) o=o with {Positions=[p,p with {Id=11,Extra=false,Qty=9}]};
         Assert.False(SqlActExtraCommand.CanDeleteSavedManualEmpty(o,7)); // the older sibling-only grant is still closed
         var admitted=Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value;
@@ -244,10 +247,11 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,p.Id,"extra_exists"));
         Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,l.Id,"extra_exists"));
 
-        var row=new SqlServerActs.ActSheetRow(p.Id,p.SystemId,".1",p.Name,p.Unit,0,(decimal)p.Price,0,true,"",
-            l.Id,0,"",(decimal)l.Price,0,0,0,false) {NativeLineBits=(0,BitConverter.DoubleToInt64Bits(l.Price),0)};
+        var row=new SqlServerActs.ActSheetRow(p.Id,p.SystemId,".1",p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,true,"",
+            l.Id,(decimal)l.Qty,"",(decimal)l.Price,0,0,0,false)
+            {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),0)};
         var sheet=new SqlServerActs.ActSheetData([new(5,"Раздел",false,0)],
-            unselectedKp ? [row,row with {PositionId=11,OutOfKp=false,NumText="2",LineId=null,NativeLineBits=null}] : [row],
+            unselectedKp ? [row,row with {PositionId=11,OutOfKp=false,NumText="2",QtyByKp=9m,LineQty=0m,LinePrice=0m,LineId=null,NativeLineBits=null}] : [row],
             new Dictionary<long,string>(),new Dictionary<long,string>(),false,top ? "dns" : "") {NativeOwner=(2,4)};
         var after=cmd.PrivatePayableSheetAfter(sheet);
         Assert.DoesNotContain(after.Positions,r=>r.LineId.HasValue);
@@ -256,11 +260,14 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             Systems=[sheet.Systems[0] with {ParentId=3,IsSub=true}]}));
     }
 
-    [Fact]
-    public void LastPrivateZeroCannotBeInferredFromRoundedMoneyOrPartialMembership()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastPrivateZeroCannotBeInferredFromRoundedMoneyOrPartialMembership(bool unpriced)
     {
-        var o=LastZero(); var p=o.Positions[0]; var l=o.Lines[0]; var a=o.PayableAct!;
+        var o=LastZero(unpriced:unpriced); var p=o.Positions[0]; var l=o.Lines[0]; var a=o.PayableAct!;
         foreach(var changed in new[]{o with {FlatPayableSystem=false},o with {Positions=[p with {Qty=-.0000001}]},
+            o with {Positions=[p with {Qty=p.Qty+1d}]},
             o with {Lines=[l with {Qty=BitConverter.Int64BitsToDouble(long.MinValue)}]},o with {PayableAct=a with {Lines=0}},
             o with {PayableAct=a with {ManualTotalCents=0}},o with {PayableAct=a with {Signed=true}},
             o with {PayableAct=a with {Materials=.01m}},o with {Lines=[l,l with {Id=99,PositionId=11}]},
@@ -271,6 +278,14 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             Assert.Null(SqlActExtraCommand.PrivatePayableAfter(changed,7));
             Assert.Throws<SqlWriteDependencyException>(()=>Delete(changed));
         }
+        if(unpriced)
+            foreach(var price in new[]{.00001d,BitConverter.Int64BitsToDouble(long.MinValue),-1d})
+            {
+                var changed=o with {Positions=[p with {Price=price}],Lines=[l with {Price=price}]};
+                Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(changed,[7],default));
+                Assert.Null(SqlActExtraCommand.PrivatePayableAfter(changed,7));
+                Assert.Throws<SqlWriteDependencyException>(()=>Delete(changed));
+            }
     }
 
     [Fact]

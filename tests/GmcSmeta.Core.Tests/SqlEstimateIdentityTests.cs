@@ -23,6 +23,65 @@ public sealed class SqlEstimateIdentityTests
         new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FullDisplayNativeIdentityMatchesTheFormerIndependentReader(bool nullable)
+    {
+        // The normal display contains the same native fields in a different
+        // order. In particular neither NULL, empty text nor the raw FLOAT may
+        // be reconstructed from their rounded/normalized presentation.
+        var names=Enumerable.Range(0,20).Select(i=>i==18?"stage_src":i==19?"identity_catalog_item_id":"d"+i).ToArray();
+        object?[] values=[41L,5L,nullable?null:4L,"",nullable?null:"","шт",2.67500049d,2.675d,
+            null,nullable?null:false,"",0,null,nullable?null:0d,null,nullable?null:"{}",nullable?"":null,"",null,nullable?null:0L];
+        int[] columns=[0,1,2,18,9,4,5,19,6,13,15,16];
+        var oldNames=Enumerable.Range(0,13).Select(i=>"o"+i).ToArray();
+        var oldValues=columns.Select(i=>values[i]).Append(null).ToArray();
+        using var displayReader=ScriptedReader.Of((names,[values]));Assert.True(displayReader.Read());
+        using var oldReader=ScriptedReader.Of((oldNames,[oldValues]));Assert.True(oldReader.Read());
+        var displayBudget=new SqlFeedProjectionBudget();var oldBudget=new SqlFeedProjectionBudget();
+        var captured=Assert.IsType<Row>(SqlEstimateIdentityOriginal.ReadDisplayRow(displayReader,displayBudget));
+        Assert.Equal(SqlEstimateIdentityOriginal.ReadRow(oldReader,oldBudget),captured);
+        Assert.Equal(oldBudget.Bytes,displayBudget.Bytes);
+        Assert.True(captured.Quantity.MatchesNative(2.67500049d));
+        Assert.Null(captured.SourceOwner);
+
+        // A linked source cannot use the NULL-source shortcut, even when its
+        // visible values look like the ordinary row. Fall back to the old SQL.
+        var linkedValues=(object?[])values.Clone();
+        linkedValues[18]=7L;
+        using var linked=ScriptedReader.Of((names,[linkedValues]));Assert.True(linked.Read());
+        Assert.Null(SqlEstimateIdentityOriginal.ReadDisplayRow(linked,new()));
+    }
+
+    [Fact]
+    public void OpeningConsumesTheNativeIdentityFromTheSameSnapshotWithoutWideningItsAdmission()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx")))root=root.Parent;
+        Assert.NotNull(root);
+        string Source(string project,string path)=>File.ReadAllText(Path.Combine(root.FullName,"src",project,path));
+        var display=Source("GmcSmeta.Core","Domain/Estimate.cs");
+        Assert.Contains("identityRead?.Begin(conn,transaction,contractId)==true",display);
+        Assert.Contains("SqlEstimateIdentityOriginal.DisplayIdentitySuffix",display);
+        Assert.Contains("if (collectIdentity) identityRead!.Observe(r);",display);
+        Assert.Contains("if (collectIdentity) identityRead!.Seal(document,metadata);",display);
+        var capture=Source("GmcSmeta.Core","Db/SqlEstimateIdentityOriginal.cs");
+        Assert.Contains("reader.IsDBNull(18) ? ReadRow(reader,budget,DisplayOrdinals) : null",capture);
+        Assert.Contains("rows.Count==EstimateDragPlan.MaxPositions",capture);
+        Assert.Contains("rows.Count!=document.Positions",capture);
+        Assert.Contains("ReferenceEquals(image,document)",capture);
+        Assert.Contains("ReferenceEquals(tx,transaction)",capture);
+        Assert.Contains("ReferenceEquals(cursor,current)",capture);
+        Assert.Contains("identity.ProtocolEpoch!=cursor.ProtocolEpoch",capture);
+        var load=Source("GmcSmeta.App","EstimateView.ScopedDiscount.cs");
+        var gate=load.IndexOf("SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)",StringComparison.Ordinal);
+        var read=load.IndexOf("identityRead?.Complete(conn,tx,document,metadata,cellOwner,cursor,ct)",StringComparison.Ordinal);
+        var fallback=load.IndexOf("SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true)",StringComparison.Ordinal);
+        Assert.True(gate>=0 && read>gate && fallback>read);
+        Assert.Contains("identityRead:identityRead).GetAwaiter()",load);
+    }
+
+    [Theory]
     [InlineData("main", false)]
     [InlineData("dop", false)]
     [InlineData("kp", true)]

@@ -116,6 +116,34 @@ public sealed class PendingEstimatePriceTests
         Assert.Equal(8m, row.DisplayWorkAmount);
     }
 
+    [Theory]
+    [InlineData("qty")]
+    [InlineData("price")]
+    public void MixedTotalsReturnRequiresExactRetainedRootAndSectionPreview(string field)
+    {
+        var native=new EstimateRow(RowKind.Position,1,1,1,false,"1","x","шт",2m,3m,6m,null,false,"");
+        var root=new EditableEstimateRow(native);
+        var section=new EditableEstimateRow(new(RowKind.System,0,0,0,false,"","Раздел","",0,0,6m,null,false,""));
+        var edit=root.BeginNumericPreview(field,"4,00",4.000001m);
+        Assert.True(root.OwnsRootNumberPreview(field,4.000001m));
+        Assert.False(root.OwnsRootNumberPreview(field,4m)); // identical displayed text is not exact paint
+        edit(PendingCellOutcome.Confirmed);
+        Assert.True(root.OwnsRootNumberPreview(field,4.000001m));
+        edit(PendingCellOutcome.Uncertain);
+        Assert.False(root.OwnsRootNumberPreview(field,4.000001m));
+        root.ClearPricePreview();
+        Assert.False(root.OwnsRootNumberPreview(field,4.000001m));
+
+        section.SetEditAmountPreview(false,8.000001m);
+        Assert.Equal(6m,section.DisplayAmount); // acknowledged Source, not visible section postimage
+        Assert.True(section.OwnsSectionAmountPreview(8.000001m));
+        Assert.False(section.OwnsSectionAmountPreview(8m));
+        section.SetEditAmountPreview(true);
+        Assert.False(section.OwnsSectionAmountPreview(8.000001m));
+        section.SetEditAmountPreview(false);
+        Assert.False(section.OwnsSectionAmountPreview(8.000001m));
+    }
+
     [Fact]
     public void WpfPriceEditorCannotApplyAnUnconfirmedBindingToFinancialModel()
     {

@@ -55,19 +55,39 @@ internal sealed class SqlPositionOrderOriginal
         long systemId,CancellationToken token=default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,
             (conn,tx,ct)=>Read(conn,tx,contractId,systemId,ct),token);
 
+    internal static bool SupportsPlainColorOwner(SqlSectionIdentity owner) =>
+        owner is { Kind:"kp", Schema32Fixture:true, Locked:false, StageOf:null, CompanyId:null,
+            AgreementId:null, BaseContractId:null, Form:"" or "kp" };
+
+    // Saving a displayed sorted order is structural; unlike a temporary sort it
+    // must not change the meaning of a formula, area summary or linked record.
+    // Reuse the same native plain root eligibility as the scalar writer; no
+    // new business DML or alternative order mechanism.
+    internal static readonly string PlainColorOrderFilterSql = SqlPlainPositionRead.PlainOwnedRootReceiptEligibility + " " + """
+        AND p.out_of_kp=0 AND p.area_manual IS NULL
+        AND (p.formulas IS NULL OR DATALENGTH(p.formulas)=0 OR
+            CONVERT(varbinary(max),p.formulas)=CONVERT(varbinary(max),N'{}'))
+        AND (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR
+            CONVERT(varbinary(max),p.extra_json)=CONVERT(varbinary(max),N'{}'))
+        """;
+
     internal static SqlPositionOrderOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long systemId,
-        CancellationToken token=default)
+        CancellationToken token=default,bool plainColorOrder=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(systemId<=0) throw new ArgumentOutOfRangeException(nameof(systemId));
-        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql + "\n" + """
+        var join=plainColorOrder ?
+            "JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id" : "";
+        var filter=plainColorOrder ? PlainColorOrderFilterSql : "";
+        using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql + "\n" + $"""
             SELECT sy.parent_id,sy.stage_sys_src FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@id
               AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems root
                   WHERE root.id=sy.parent_id AND root.contract_id=@id AND root.parent_id IS NULL));
-            SELECT TOP(@limit) p.id,p.parent_id,p.[order],p.stage_src,p.out_of_kp FROM dbo.positions p
+            SELECT TOP(@limit) p.id,p.parent_id,p.[order],p.stage_src,p.out_of_kp FROM dbo.positions p {join}
             WHERE p.system_id=@system
               AND NOT EXISTS(SELECT 1 FROM dbo.positions parent JOIN dbo.positions child ON child.parent_id=parent.id
                   WHERE parent.system_id=@system AND child.system_id<>@system)
+              {filter}
             ORDER BY p.id;
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
@@ -76,11 +96,13 @@ internal sealed class SqlPositionOrderOriginal
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var identity=SqlSectionIdentity.ReadOwned(reader,contractId,token);
-        if(identity.Locked || !reader.NextResult() || !reader.Read())
+        if(identity.Locked || plainColorOrder && !SupportsPlainColorOwner(identity) ||
+            !reader.NextResult() || !reader.Read())
             throw new SqlWriteDependencyException("Signed or ineligible section for position order.");
         var parent=reader.IsDBNull(0)?(long?)null:SqlInteger.ReadInt64(reader,0);
         var source=reader.IsDBNull(1)?(long?)null:SqlInteger.ReadInt64(reader,1);
-        if(reader.Read() || !reader.NextResult()) throw new SqlWriteDependencyException("Ambiguous section.");
+        if(plainColorOrder && source.HasValue || reader.Read() || !reader.NextResult())
+            throw new SqlWriteDependencyException("Ambiguous or linked section.");
         var entries=ReadMembers(reader,token);
         if(reader.NextResult()) throw new InvalidDataException("Unexpected position order result.");
         token.ThrowIfCancellationRequested();
@@ -171,9 +193,12 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     private readonly SqlPositionOrderOriginal original;
     private readonly SqlWriteScopePlan scope;
 
-    private SqlPositionOrderCommand(string nonce,SqlPositionOrderOriginal original,SqlWriteIntent intent)
+    internal bool IsPlainColorOrder { get; }
+
+    private SqlPositionOrderCommand(string nonce,SqlPositionOrderOriginal original,SqlWriteIntent intent,bool plainColorOrder=false)
     {
         FixtureNonce=nonce; this.original=original; Intent=intent;
+        IsPlainColorOrder=plainColorOrder;
         // The admitted plain row writers all take the system Structure fence
         // shared; contract/stage/act structural writers use the common parent
         // fence. Exact membership, parent and native order are proved again in
@@ -224,8 +249,34 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         return CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,Guid.NewGuid(),requested);
     }
 
+    // Explicit, frozen section-local sort. A temporary view sort still never
+    // writes. The user saves the current displayed ordering, not a future live
+    // rule which could silently re-sort as colleagues change their color.
+    internal static bool SupportsPlainColorDisplay(EstimateRow row) =>
+        !row.IsSystem && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp && !row.AreaManual.HasValue &&
+        row.Formulas is "" or "{}";
+
+    internal static (SqlPositionOrderCommand Command, EstimateDocument Preview)? PlanColorOrder(
+        string nonce,SqlSectionIdentity identity,EstimateDocument snapshot,int system,Guid session)
+    {
+        if (!SqlPositionOrderOriginal.SupportsPlainColorOwner(identity) || snapshot.MoneyFromStages ||
+            snapshot.Rows.Where(r=>!r.IsSystem && r.SystemId==system).Any(r=>!SupportsPlainColorDisplay(r))) return null;
+        var original=SqlPositionOrderOriginal.FromDisplayed(identity,snapshot,system);
+        if (original.SystemStageSource.HasValue || original.Entries.Any(e=>e.ParentId.HasValue ||
+            e.StageSource.HasValue || e.Outside!=false)) return null;
+        var sorted=EstimateViewProjection.Apply(snapshot.Rows,sort:EstimateViewProjection.ByColor)
+            .Where(r=>!r.IsSystem && r.SystemId==system).Select(r=>(long)r.Id).ToArray();
+        if (sorted.SequenceEqual(original.Entries.OrderBy(e=>e.Order).Select(e=>e.Id))) return null;
+        var preview=EstimateMovePreview.TryCreatePositionOrder(snapshot,system,sorted);
+        return preview is null ? null : (CreateCore(nonce,original,Guid.NewGuid(),session,Guid.NewGuid(),sorted,plainColorOrder:true),preview);
+    }
+
     internal static SqlPositionOrderCommand CreateOwnedSchema32(string nonce,SqlPositionOrderOriginal original,
-        Guid operation,Guid session,Guid group,IEnumerable<long> requested)
+        Guid operation,Guid session,Guid group,IEnumerable<long> requested) =>
+        CreateCore(nonce,original,operation,session,group,requested);
+
+    private static SqlPositionOrderCommand CreateCore(string nonce,SqlPositionOrderOriginal original,
+        Guid operation,Guid session,Guid group,IEnumerable<long> requested,bool plainColorOrder=false)
     {
         ArgumentNullException.ThrowIfNull(original);
         if(!Guid.TryParseExact(nonce,"N",out _) || group==Guid.Empty || !original.Identity.Schema32Fixture)
@@ -235,7 +286,10 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         var orders=ids.Select((id,index)=>(id,index)).ToDictionary(x=>x.id,x=>x.index);
         return new(nonce,original,new(operation,session,FixtureKind,
             original.Entries.Select(e=>new SqlWriteChange(new(SqlWriteEntity.Position,e.Id,"order"),
-                SqlWriteValue.From(e.Order),SqlWriteValue.From(orders[e.Id]))),original.Dependencies(),group,original.ProtocolEpoch));
+                SqlWriteValue.From(e.Order),SqlWriteValue.From(orders[e.Id]))),
+            plainColorOrder ? original.Dependencies().Append(new(
+                new(SqlWriteEntity.System,original.SystemId,"plain_color_order"),SqlWriteValue.From(true))) : original.Dependencies(),
+            group,original.ProtocolEpoch),plainColorOrder);
     }
 
     // Outside rows use the same parent topology as included rows.
@@ -256,7 +310,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return new(FixtureNonce,original.Advance(receipt),
-            SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
+            SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),IsPlainColorOrder);
     }
 
     // Display only. The owner and every native order/parent must match this
@@ -293,14 +347,30 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
+        if (IsPlainColorOrder) throw new InvalidOperationException("Saved color order requires terminal journal proof.");
+        return ApplyCore(conn,tx,intent,record:false);
+    }
+
+    internal SqlWriteReceipt ApplyAndRecordColorOrder(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        if (!IsPlainColorOrder) throw new InvalidOperationException("Expected saved color order.");
+        return ApplyCore(conn,tx,intent,record:true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
+    {
         RequireIntent(intent);
-        if(!original.SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId)))
+        if(!original.SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,plainColorOrder:IsPlainColorOrder)))
             throw new SqlWriteDependencyException("Position membership, parent or order changed.");
         var receipt=SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.Position,original.SystemId,
             original.ContractId,original.Identity.ObjectId);
-        if(receipt.Changes.Any(c=>!c.Before.Equals(c.After)) &&
-            !original.Advance(receipt).SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId)))
+        // The extra proof belongs after the journal insert. Keep one native
+        // before and one terminal read, not a third duplicate graph read.
+        if (record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        if((record || receipt.Changes.Any(c=>!c.Before.Equals(c.After))) &&
+            !original.Advance(receipt).SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,plainColorOrder:IsPlainColorOrder)))
             throw new SqlWriteDependencyException("Exact position order readback failed.");
         return receipt;
     }
+
 }

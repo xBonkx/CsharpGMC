@@ -28,7 +28,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal AcceptedMoneyImage? WithPnr(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
     {
         if (HasArticles || Positions.Count!=1 || Document.SmrMode!="sum" ||
-            Changes is not [{Target.Field:"qty"}] ||
+            Changes is not [{Target.Field:"qty" or "price"}] ||
             input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
             !article.IsIndependentArticle("pnr_amount") ||
             input.Intent.Changes is not [{Target.Field:"pnr_amount",Desired.Value:double amount} change] ||

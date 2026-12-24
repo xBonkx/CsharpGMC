@@ -248,7 +248,8 @@ public static partial class EstimateReader
     internal static async Task<(EstimateDocument Document, DocRow? Metadata)> ReadSqlDocumentAsync(
         Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
         Microsoft.Data.SqlClient.SqlTransaction? transaction, bool? includeDiscount,
-        bool captureNativeSectionOrders, bool withMetadata, OrdinarySalesRead? saleRead = null)
+        bool captureNativeSectionOrders, bool withMetadata, OrdinarySalesRead? saleRead = null,
+        SqlEstimateIdentityOriginal.DisplayRead? identityRead = null)
     {
         token.ThrowIfCancellationRequested();
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
@@ -258,6 +259,10 @@ public static partial class EstimateReader
             cmd.CommandText = cmd.CommandText.Replace("smr_amount, source_num FROM systems",
                 "smr_amount, source_num, stage_sys_src FROM systems", StringComparison.Ordinal)
                 .Replace("p.cost_color FROM positions", "p.cost_color, p.stage_src FROM positions", StringComparison.Ordinal);
+        bool readIdentity = withMetadata && captureNativeSectionOrders && identityRead?.Begin(conn,transaction,contractId)==true;
+        if (readIdentity)
+            cmd.CommandText = cmd.CommandText.Replace("p.cost_color, p.stage_src FROM positions",
+                "p.cost_color, p.stage_src" + SqlEstimateIdentityOriginal.DisplayIdentitySuffix + " FROM positions", StringComparison.Ordinal);
         cmd.Transaction = transaction;
         if (withMetadata)
         {
@@ -284,8 +289,10 @@ public static partial class EstimateReader
             head.Locked || head.MoneyFromStages || head.VatRate != 0m || head.DiscountPercent != 0m ||
             rules.ExplicitRoundRows(head.Form) is not false) saleRead = null;
         var positions = new List<PositionRow>();
+        bool collectIdentity=readIdentity && head.Kind=="kp" && !head.Locked && !head.MoneyFromStages;
         while (await r.ReadAsync(token).ConfigureAwait(false))
         {
+            if (collectIdentity) identityRead!.Observe(r);
             var p=ReadPositionCurrent(r, saleRead is not null, withMetadata && captureNativeSectionOrders && head.Kind=="kp");
             positions.Add(p);
         }
@@ -303,7 +310,9 @@ public static partial class EstimateReader
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_worker_dto_projection");
         var scopedOpening = withMetadata && captureNativeSectionOrders && head.Kind == "kp" &&
             transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot;
-        return (BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders, scopedOpening,saleRead), metadata);
+        var document=BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders, scopedOpening,saleRead);
+        if (collectIdentity) identityRead!.Seal(document,metadata);
+        return (document, metadata);
     }
 
     private static DbCommand CreateLoadCommand(DbConnection conn, int contractId, bool? includeDiscount = null)

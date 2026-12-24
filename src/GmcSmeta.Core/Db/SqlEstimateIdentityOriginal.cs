@@ -64,6 +64,75 @@ internal sealed class SqlEstimateIdentityOriginal
         Rows = new ReadOnlyDictionary<long,Row>(new Dictionary<long,Row>(source.Rows) { [replaced.Id] = replaced });
     }
 
+    // The full displayed KP already transports the native identity fields in its
+    // positions result. Add just the missing catalog ID. A NULL stage_src also
+    // proves the old scalar subquery has no SourceOwner; linked rows fall back.
+    // No rounded EstimateRow is a source of write evidence.
+    internal const string DisplayIdentitySuffix = ",p.catalog_item_id AS identity_catalog_item_id";
+    private static readonly int[] DisplayOrdinals = [0,1,2,18,9,4,5,19,6,13,15,16,-1];
+
+    internal static Row? ReadDisplayRow(System.Data.Common.DbDataReader reader,SqlFeedProjectionBudget budget) =>
+        reader.FieldCount==20 && reader.GetName(18)=="stage_src" && reader.GetName(19)=="identity_catalog_item_id" &&
+        reader.IsDBNull(18) ? ReadRow(reader,budget,DisplayOrdinals) : null;
+
+    internal sealed class DisplayRead(SqlTransaction tx,long contract,string nonce,SqlWriteFeedCursor cursor)
+    {
+        private List<Row>? rows;
+        private bool started;
+        private EstimateDocument? image;
+        private DocRow? metadata;
+        private readonly SqlFeedProjectionBudget budget = new();
+
+        internal bool Begin(SqlConnection conn,SqlTransaction? transaction,int owner)
+        {
+            if (started || cursor.IsPartial || cursor.ProtocolEpoch==Guid.Empty || owner!=contract ||
+                !ReferenceEquals(tx,transaction) || !ReferenceEquals(tx.Connection,conn) ||
+                tx.IsolationLevel!=IsolationLevel.Snapshot) return false;
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            started=true;
+            rows=[];
+            return true;
+        }
+
+        internal void Observe(System.Data.Common.DbDataReader reader)
+        {
+            if (rows is null) return;
+            if (rows.Count==EstimateDragPlan.MaxPositions) { rows=null; return; }
+            try
+            {
+                if (ReadDisplayRow(reader,budget) is { } row) rows.Add(row);
+                else rows=null;
+            }
+            catch (SqlWriteDependencyException) { rows=null; } // optional proof must not prevent display
+        }
+
+        internal void Seal(EstimateDocument document,DocRow? owner)
+        {
+            if (rows is null || owner is not { Kind:"kp", Locked:false, IsStage:false, StageRest:false,
+                    IsKpArchived:false, CompanyId:null, BaseContractId:null } ||
+                owner.Id!=contract || document.ContractId!=contract || document.Locked ||
+                document.MoneyFromStages || rows.Count!=document.Positions)
+            { rows=null; return; }
+            image=document; metadata=owner;
+        }
+
+        internal SqlEstimateIdentityOriginal? Complete(SqlConnection conn,SqlTransaction transaction,EstimateDocument document,
+            DocRow owner,SqlSectionIdentity identity,SqlWriteFeedCursor current,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (rows is null || !ReferenceEquals(image,document) || !ReferenceEquals(metadata,owner) ||
+                !ReferenceEquals(tx,transaction) || !ReferenceEquals(tx.Connection,conn) ||
+                tx.IsolationLevel!=IsolationLevel.Snapshot || !ReferenceEquals(cursor,current) ||
+                identity is not { Schema32Fixture:true, Kind:"kp", Locked:false, StageOf:null, CompanyId:null,
+                    BaseContractId:null, AgreementId:null, AnnexNumber:"" } ||
+                identity.ContractId!=contract || identity.ObjectId!=owner.ObjectId ||
+                identity.ProtocolEpoch!=cursor.ProtocolEpoch || identity.Form!=document.Form)
+                return null;
+            // Keep the original Capture order (native id), including hidden rows.
+            return new(nonce,identity,rows.OrderBy(r=>r.Id)) { EstimateCells=true };
+        }
+    }
+
     internal static SqlEstimateIdentityOriginal Capture(SqlConnection conn, SqlTransaction tx,
         string nonce, SqlSectionIdentity owner, CancellationToken token, bool estimateCells = false)
     {
@@ -91,16 +160,19 @@ internal sealed class SqlEstimateIdentityOriginal
         return new(nonce, owner, rows) { EstimateCells = estimateCells };
     }
 
-    internal static Row ReadRow(System.Data.Common.DbDataReader reader, SqlFeedProjectionBudget budget)
+    internal static Row ReadRow(System.Data.Common.DbDataReader reader, SqlFeedProjectionBudget budget,
+        int[]? ordinals = null)
     {
-        long? Id(int i) => reader.IsDBNull(i) ? null : SqlInteger.ReadInt64(reader, i);
+        int At(int i) => ordinals is null ? i : ordinals[i];
+        long? Id(int i) => At(i)<0 || reader.IsDBNull(At(i)) ? null : SqlInteger.ReadInt64(reader, At(i));
         SqlWriteValue Value(int i)
         {
-            if (i is 5 or 6 or 10 or 11) budget.Charge(reader, i);
-            return SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i));
+            int ordinal=At(i);
+            if (i is 5 or 6 or 10 or 11) budget.Charge(reader, ordinal);
+            return SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
         }
-        return new(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1), Id(2), Id(3),
-            reader.IsDBNull(4) ? null : SqlFlag.Read(reader, 4), Value(5), Value(6),
+        return new(SqlInteger.ReadInt64(reader, At(0)), SqlInteger.ReadInt64(reader, At(1)), Id(2), Id(3),
+            reader.IsDBNull(At(4)) ? null : SqlFlag.Read(reader, At(4)), Value(5), Value(6),
             Value(7), Value(8), Value(9), Value(10), Value(11), Id(12));
     }
 

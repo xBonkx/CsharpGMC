@@ -405,6 +405,16 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     private decimal? PendingNumber(string field) => field == "price" ? _pricePreview?.Current?.Number :
         _numericPreviews?.GetValueOrDefault(field)?.Current?.Number;
 
+    // A cross-tab consumer can keep only the actual own pending/confirmed
+    // scalar, never an equal formatted label or an uncertain overlay.
+    internal bool OwnsRootNumberPreview(string field,decimal value)
+    {
+        if(field is not ("qty" or "price")) return false;
+        var slot=field=="price" ? _pricePreview : _numericPreviews?.GetValueOrDefault(field);
+        return slot?.Current is {} edit && edit.Number==value &&
+            (slot.OwnsPaint(edit,false) || slot.OwnsPaint(edit,true));
+    }
+
     internal Action<PendingCellOutcome> BeginNumericPreview(string field, string text, decimal? number = null)
     {
         if (field == "price") return BeginPricePreview(text, number);
@@ -484,6 +494,9 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     private bool _editAmountPending;
     private decimal? _editSectionAmount;
     private decimal? _editDraftWorkAmount;
+    internal bool OwnsSectionAmountPreview(decimal expected) =>
+        IsSystem && !_editAmountPending && _editSectionAmount==expected;
+
     internal void SetEditAmountPreview(bool pending, decimal? sectionAmount = null, decimal? draftWorkAmount = null)
     {
         if (_editAmountPending == pending && _editSectionAmount == sectionAmount &&
