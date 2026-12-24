@@ -51,6 +51,49 @@ public sealed class ScopedCrossKpSystemCopyTests
     }
 
     [Fact]
+    public void CopySubsectionToSameObjectKpAppendsIndependentRootAndOwnUndoUsesOnlyMappedRows()
+    {
+        var source=Source with {Order=[new(8,null,0),new(7,8,1)],
+            Positions=[new(10,null,0,7),new(11,10,1,7)]};
+        var c=Copy(source);
+        Assert.True(c.OwnsCopy(44,7,50,"Новая"));
+        Assert.Contains(c.Intent.Expectations,e=>e.Target.Id==7 && e.Target.Field=="copy_original_parent" &&
+            e.Expected.MatchesNative(8L));
+        var plan=SqlWriteExecutor.Prepare(c.Intent,c).ExecutionScope;
+        foreach(var id in new long[]{44,50})
+            Assert.Contains(plan.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Contract,id,SqlWriteScopeRole.Structure) &&
+                r.Mode==SqlWriteLockMode.Exclusive);
+        var map=new SqlKpCopyReceiptMap(7,84,[new(7,84)],[new(10,110),new(11,115)],new string('B',64));
+        var added=Assert.Single(c.MappedSections(map));
+        Assert.Equal(new Order(84,null,1),added);
+        Assert.Equal(new Order(84,8,2),Assert.Single(Copy(source with {Destination=null}).MappedSections(map)));
+        Assert.True(SqlSystemCopyCommand.MatchesDestinationTree(Target,Target with
+            {Sections=[..Target.Sections,Header(84,1,"Новая")]},[added]));
+        Assert.False(SqlSystemCopyCommand.MatchesDestinationTree(Target,Target with
+            {Sections=[..Target.Sections,Header(84,1,"Новая") with {ParentId=13}]},[added]));
+        Assert.Equal(new SqlSystemCopyCommand.Position[]{new(110,null,0,84),new(115,110,1,84)},
+            SqlSystemCopyCommand.RemapPositions(source.Positions,map));
+        var bytes=map.Encode(c.Intent,Nonce);
+        var confirmed=Confirm(c,bytes);
+        var undo=c.InvertStoredCopy(session,confirmed,Guid.NewGuid(),bytes);
+        Assert.True(undo.RemovesCopyWithId(84));
+        Assert.False(undo.RemovesCopyWithId(7)); Assert.False(undo.RemovesCopyWithId(8));
+        Assert.Equal(added,Assert.Single(undo.MappedSections(map)));
+        Assert.Equal(50L,undo.Intent.Changes.Single().Target.Id);
+        Assert.Throws<SqlWriteDependencyException>(()=>Copy(source with {Owner=source.Owner with {StageOf=40,ParentKind="kp"},
+            Allocations=new string('D',64)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Copy(source with {Destination=Target with {Identity=Owner(50) with {ObjectId=22}},
+            CrossObjects=new(44,21,50,22)}));
+
+        var route=AppResourceSource.ReadSource("EstimateView.ScopedSystemCopy.cs");
+        Assert.Contains("source.ParentSystemId is null || d.ObjectId==owner.ObjectId",route);
+        Assert.Contains("sourceIsSubsection:source.ParentSystemId.HasValue",route);
+        var physical=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerSystemCopy.cs");
+        Assert.Contains("var subsection = same && srcParent is not null;",physical);
+        Assert.Contains("var targetParent = subsection ? srcParent : null;",physical);
+    }
+
+    [Fact]
     public void DestinationPostimageOnlyAcceptsTheExactNewRootAtTheEndAndPreservesAllOldNativeFields()
     {
         var target = Target;
@@ -97,7 +140,7 @@ public sealed class ScopedCrossKpSystemCopyTests
         foreach (var row in new[]{Header(7,0,"Совпадение ID"),Header(13,1,"Пропуск порядка"),Header(13,0,"Подраздел") with {ParentId=14},
             Header(13,0,"Нет снимка") with {Native=null}})
             Assert.Throws<SqlWriteDependencyException>(() => Copy(Source with { Destination=target with {Sections=[row]} }));
-        Assert.Throws<SqlWriteDependencyException>(() => Copy(Source with { Order=[new Order(8,null,0),new Order(7,8,1)] }));
+        Assert.Throws<SqlWriteDependencyException>(() => Copy(Source with { Order=[new Order(8,null,0),new Order(7,8,1),new Order(9,7,2)] }));
         Assert.True(Copy(Source with {Destination=target with {Sections=[]}}).OwnsCopy(44,7,50,"Новая"));
     }
 }

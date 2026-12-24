@@ -201,18 +201,18 @@ public sealed class ScopedExcelReplaceTests
     }
 
     private static string RetainedPlanDigest(int id=42,int position=12,int clean=1,long touchTicks=0,
-        string? supplierName="Поставщик",string user="Коллега",bool missing=false,bool extra=false,int linkedSet=-1,bool rootOnly=false)
+        string? supplierName="Поставщик",string user="Коллега",bool missing=false,bool extra=false,int linkedSet=-1,bool rootOnly=false,string buyName="Прежнее закупочное имя")
     {
         var touch=new DateTime(2026,1,2).AddTicks(touchTicks);
         var plans=new List<object?[]>();
-        if(!missing) plans.Add([id,position,touch,user,7L,supplierName,clean]);
-        if(extra) plans.Add([43,11,touch,user,7L,"Поставщик",1]);
+        if(!missing) plans.Add([id,position,touch,user,7L,supplierName,buyName,clean]);
+        if(extra) plans.Add([43,11,touch,user,7L,"Поставщик",buyName,1]);
         // Unlike SqlDataReader, DataTableReader.GetChars expects char[], not
         // string. Reuse the scripted SQL reader for the native text contract.
         var sets=new List<(string[] Names,object?[][] Rows)>
         {
             (["id","system_id","parent_id"],rootOnly?[]:[[11,17,10],[12,17,11]]),
-            (["id","position_id","updated_at","updated_by","supplier_id","supplier_name","clean_plan"],plans.ToArray())
+            (["id","position_id","updated_at","updated_by","supplier_id","supplier_name","buy_name","clean_plan"],plans.ToArray())
         };
         for(var i=1;i<4;i++) sets.Add((["id","position_id","allowed"],i==linkedSet?[[80,12,1]]:[]));
         using var reader=ScriptedReader.Of(sets.ToArray());
@@ -235,7 +235,9 @@ public sealed class ScopedExcelReplaceTests
         Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(extra:true));
         for(var i=1;i<4;i++) Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(linkedSet:i));
         var proof=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
-        Assert.Contains("CASE WHEN {SqlServerRateTransfer.CanonicalRetainedBuyPlan} THEN 1 ELSE 0 END AS clean_plan",proof);
+        Assert.Contains("CASE WHEN {planEligibility} THEN 1 ELSE 0 END AS clean_plan",proof);
+        Assert.Contains("var planEligibility=SqlServerRateTransfer.CanonicalRetainedBuyPlan;",proof);
+        Assert.Contains("planEligibility=SqlServerRateTransfer.RetainedBuyPlanTuple+\" AND (p.id IN (\"+extra",proof);
         Assert.Contains("SELECT pr.*,sp.name AS supplier_name",proof);
         Assert.Contains("retainedPlans:family.RetainedPlans",proof);
     }
@@ -245,6 +247,8 @@ public sealed class ScopedExcelReplaceTests
     {
         var exact=RetainedPlanDigest(position:10,rootOnly:true);
         Assert.Equal(exact,RetainedPlanDigest(position:10,rootOnly:true));
+        Assert.NotEqual(exact,RetainedPlanDigest(position:10,rootOnly:true,buyName:"Новое имя"));
+        Assert.NotEqual(exact,RetainedPlanDigest(position:10,rootOnly:true,buyName:"Прежнее закупочное имя "));
         Assert.NotEqual(exact,RetainedPlanDigest(position:10,rootOnly:true,touchTicks:1));
         Assert.NotEqual(exact,RetainedPlanDigest(position:10,rootOnly:true,supplierName:"Другой"));
         Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(position:10,rootOnly:true,id:99));

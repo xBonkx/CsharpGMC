@@ -4,6 +4,102 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActAdjustmentAggregateProofTests
 {
+    private static SqlActChargeOriginal.Scope PlainScope(string mode)
+    {
+        var date=new DateTime(2026,12,22);
+        return new(Guid.NewGuid(),7,41,31,"0000000000000001","MAIN","","1",date,date,date,mode,"main",
+            null,"",null,false,ContractDiscount:2.5d,Discount:2.5d);
+    }
+
+    private static SqlActChargeOriginal[] Charges(SqlActChargeOriginal.Scope h,long act=51,
+        double smr=25.125d,double transport=12.25d,double pnr=0d)
+    {
+        var ctor=typeof(SqlActChargeOriginal).GetConstructors(System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic).Single();
+        SqlActChargeOriginal Field(SqlActChargeField field,double amount)=>(SqlActChargeOriginal)ctor.Invoke(
+            [h,act,field,SqlWriteValue.From(amount),true,Array.Empty<SqlWriteValue>(),null,null]);
+        return [Field(SqlActChargeField.Pnr,pnr),Field(SqlActChargeField.Smr,smr),Field(SqlActChargeField.Transport,transport)];
+    }
+
+    [Theory]
+    [InlineData("sum")]
+    [InlineData("percent")]
+    [InlineData("systems")]
+    public void ReusesOnlyCompleteExactIndependentOrdinaryChargeProjection(string mode)
+    {
+        var h=PlainScope(mode);
+        var pnr=BitConverter.Int64BitsToDouble(long.MinValue);
+        var exact=Charges(h,pnr:pnr);
+        var basis=SqlActAdjustmentCommand.PlainEditableBasis(41,51,exact);
+        Assert.NotNull(basis);
+        Assert.Equal(h,basis.Value.Identity);
+        Assert.Equal(25.125d,basis.Value.Values.Smr);
+        Assert.Equal(12.25d,basis.Value.Values.Transport);
+        Assert.Equal(long.MinValue,BitConverter.DoubleToInt64Bits(basis.Value.Values.Pnr));
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,exact.Take(2).ToArray()));
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,[exact[0],exact[0],exact[2]]));
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(42,51,exact));
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,52,exact));
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(h,pnr:-1d)));
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,[exact[0],Charges(h with {Epoch=Guid.NewGuid()})[1],exact[2]]));
+        foreach(var blocked in new[]{h with {Signed=true},h with {SmrMode="pos"},h with {Form="dns"},
+            h with {BaseContractId=40,DocumentKind="dop"},h with {SectionJson="{}"},h with {ExplicitGroup="group"},
+            h with {GroupFingerprint="digest"},h with {GrossAdjustmentCents=1},h with {LinkedInitialNet="1"}})
+            Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(blocked)));
+        var special=Charges(h);
+        typeof(SqlActChargeOriginal).GetProperty("SpecialFinancialCharge",System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic)!.SetValue(special[0],true);
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,special));
+    }
+
+    [Theory]
+    [InlineData("percent")]
+    [InlineData("total")]
+    [InlineData("flag")]
+    public void OwnAdjustmentUsesExactFreshNativeBasisAndFallsBackOnPeerOrMissingEvidence(string mode)
+    {
+        var h=PlainScope("sum");
+        var prior=SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(h))!.Value.Values;
+        var original=new SqlActAdjustmentCommand.Original(h,51,prior,"before",2,"lines","header",null);
+        var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        SqlActAdjustmentCommand Prepare()=>mode=="flag"
+            ? SqlActAdjustmentCommand.BySystem(nonce,original,true,Guid.NewGuid(),session)
+            : SqlActAdjustmentCommand.Discount(nonce,original,mode,12.25m,Guid.NewGuid(),session);
+        SqlWriteReceipt Receipt(SqlActAdjustmentCommand c)=>new(c.Intent,c.Intent.Changes.Select(change=>
+            new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired)));
+        var command=Prepare();var own=Receipt(command);
+        var afterScope=mode switch
+        {
+            "total"=>h with {DiscountOverride=true,ManualTotalCents=1225,Discount=0d},
+            "percent"=>h with {DiscountOverride=true,Discount=12.25d},
+            _=>h with {SmrBySystem=true}
+        };
+        var afterCharges=Charges(afterScope);
+        var after=original with {Identity=afterScope,Values=SqlActAdjustmentCommand.PlainEditableBasis(41,51,afterCharges)!.Value.Values,
+            Projection="after"};
+        Assert.True(command.ProvesPlainAdjustmentReadback(41,51,own,after,afterCharges));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,null));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,Charges(h)));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,Receipt(Prepare()),after,afterCharges));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,original,Charges(h)));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,Charges(afterScope,pnr:Math.BitIncrement(0d))));
+        foreach(var changed in new[]{after with {NativeLinesDigest="other"},after with {ProtectedHeaderDigest="peer"},
+            after with {Values=after.Values with {Pnr=BitConverter.Int64BitsToDouble(long.MinValue)}},after with {GrossAdjustmentCents=1},
+            after with {Identity=afterScope with {AgreementVersion="0000000000000002"}},after with {ActId=52}})
+            Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,changed,afterCharges));
+        if(mode=="flag") return; // the existing checkbox does not create an inverse
+        var witness=typeof(SqlActAdjustmentCommand).GetField("discountPostimage",System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic)!;
+        var budget=new SqlActAdjustmentCommand.ContractBudget(null,null,null);
+        witness.SetValue(command,(after with {Projection=""},budget));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
+        Assert.True(undo.ProvesPlainAdjustmentReadback(41,51,Receipt(undo),original,Charges(h)));
+        Assert.False(undo.ProvesPlainAdjustmentReadback(41,51,own,original,Charges(h)));
+        witness.SetValue(undo,(original with {Projection=""},budget));
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
+        Assert.True(redo.ProvesPlainAdjustmentReadback(41,51,Receipt(redo),after,afterCharges));
+    }
+
     [Theory]
     [InlineData("dns","{\"vat_top\":true}")]
     [InlineData("custom","{\"ks_dns\":true}")]

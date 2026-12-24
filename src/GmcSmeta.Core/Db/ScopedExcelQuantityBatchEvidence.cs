@@ -63,7 +63,8 @@ internal sealed class ScopedExcelQuantityBatchEvidence
 
     internal static ScopedExcelQuantityBatchEvidence Prepare(ExcelExistingUpdatePlan plan, string checkedFingerprint,
         SqlWriteFeedCursor cursor, SqlSectionIdentity expectedOwner, SqlEstimateIdentityOriginal native,
-        IEnumerable<int> selectedOrdinals, CancellationToken token = default)
+        IEnumerable<int> selectedOrdinals, CancellationToken token = default,
+        SqlExcelAppendCommand.SectionSelection? appendSelection=null)
     {
         token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(plan);
@@ -79,10 +80,29 @@ internal sealed class ScopedExcelQuantityBatchEvidence
             requested.Distinct().Count() != requested.Length)
             throw new SqlWriteDependencyException("Выберите от 1 до 32 различных строк с изменением объёма.");
         var selected = requested.ToHashSet();
+        // Only the exact selection already accepted by the shared append matcher
+        // can account for unmatched family/section rows. It is not a quantity-only
+        // exception and never authorizes selecting those rows as quantity targets.
+        Dictionary<int,ExcelExistingSourceRow>? appended=null;
+        if(appendSelection is not null)
+        {
+            if(appendSelection.ChildParent is not null || appendSelection.ChangedOrdinals is not {Length:>0} changed ||
+                !selected.SetEquals(changed) || appendSelection.Appended is not {Count:>0} additions ||
+                additions.Count!=appendSelection.Added.PositionCount || additions.Select(row=>row.Ordinal).Distinct().Count()!=additions.Count)
+                throw new SqlWriteDependencyException("Не подтверждён общий состав изменений и добавлений Excel.");
+            appended=additions.ToDictionary(row=>row.Ordinal);
+        }
         var edits = new List<Edit>(selected.Count);
         foreach (var difference in plan.Differences)
         {
             token.ThrowIfCancellationRequested();
+            if(difference.Source is { } added && appended is not null && appended.Remove(added.Ordinal,out var expectedAppend))
+            {
+                if(added!=expectedAppend || selected.Contains(added.Ordinal) || difference is not
+                    {Existing:null,Action:ExcelExistingAction.Skip,Source:{StableId:null},Kind:ExcelExistingChangeKind.Added or ExcelExistingChangeKind.Conflict})
+                    throw new SqlWriteDependencyException("Изменился исходный состав добавляемых строк Excel.");
+                continue;
+            }
             if (!SupportsDifference(difference))
                 throw new SqlWriteDependencyException("Запись недоступна: в Excel есть спорные или связанные строки.");
             if (difference.Source is not { } source || !selected.Remove(source.Ordinal)) continue;
@@ -105,7 +125,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                 SqlWriteValue.From(ExcelSourceIdentity.Applied(old.ExtraJson, source.Name, source.Quantity))));
         }
         token.ThrowIfCancellationRequested();
-        if (selected.Count != 0 || edits.Count != requested.Length ||
+        if (selected.Count != 0 || appended is {Count:>0} || edits.Count != requested.Length ||
             edits.Select(edit => edit.Existing.Id).Distinct().Count() != edits.Count)
             throw new SqlWriteDependencyException("Выбор не соответствует уникальным позициям текущего КП.");
         return new(native.Nonce, expectedOwner, cursor, plan.FileSha256, plan.PlanId,

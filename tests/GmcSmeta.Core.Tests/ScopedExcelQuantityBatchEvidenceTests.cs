@@ -42,6 +42,80 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         ScopedExcelQuantityBatchEvidence.Prepare(plan, hash ?? Hash, cursor ?? Cursor, Owner,
             new(Nonce, nativeOwner ?? Owner, rows), selected, token);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QuantityAndWholeNewSectionFamilyShareOneExactSelection(bool mixed)
+    {
+        var old=Existing();
+        var block=new ExcelImportBlock {Sheet="Лист 1",FirstRow=2,LastRow=8};
+        var existing=new ExcelImportSection{Name=old.SectionPath};
+        existing.Positions.Add(new(){Name="Труба",Number=old.Number,Unit=old.Unit,Quantity=3m,
+            Price=999m,PurchasePrice=200m,Note="Не заменять ручное примечание",SourceRow=3});
+        block.Sections.Add(existing);
+        var added=new ExcelImportSection{Name="Новый раздел"};
+        block.Sections.Add(added);
+        var root=new ExcelImportPosition{Name="Установка",Number="1",Unit="шт.",Quantity=1m,SourceRow=6};
+        root.Children.Add(new(){Name="Комплектующая",Unit="шт.",Quantity=2m,SourceRow=7});
+        added.Positions.Add(root);
+        if(mixed)
+        {
+            var other=new ExcelImportPosition{Name="Фильтр",Number="2",Unit="шт.",Quantity=2m,SourceRow=4};
+            other.Children.Add(new(){Name="Крепёж",Unit="шт.",Quantity=4m,SourceRow=5});
+            existing.Positions.Add(other);
+        }
+        var plan=Plan([old],ExcelExistingUpdatePlan.Flatten([block]).ToArray());
+        ExcelExistingSectionIdentity[] sections=[new(7,null,old.SectionPath,null)];
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,sections,includeQuantity:true));
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,sections));
+        Assert.Equal(new[]{1},selected.ChangedOrdinals);
+        Assert.Equal(mixed ? new[]{7L,0L} : Array.Empty<long>(),selected.ExistingSections);
+        Assert.Equal(Enumerable.Range(2,mixed ? 4 : 2),selected.Appended!.Select(source=>source.Ordinal));
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+        Assert.Equal(mixed ? new[]{2,2} : new[]{2},layout.RowsPerSection);
+        Assert.Equal(mixed ? new[]{0,1,0,3} : new[]{0,1},layout.ParentOrdinals);
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(plan,[Raw(old)],[1])); // cannot publish qty-only
+        var native=new SqlEstimateIdentityOriginal(Nonce,Owner,[Raw(old)]);
+        ScopedExcelQuantityBatchEvidence Combined(ExcelExistingUpdatePlan source,SqlExcelAppendCommand.SectionSelection selection,int[] ordinals) =>
+            ScopedExcelQuantityBatchEvidence.Prepare(source,Hash,Cursor,Owner,native,ordinals,appendSelection:selection);
+        var evidence=Combined(plan,selected,[1]);
+        var edit=Assert.Single(evidence.Edits);
+        Assert.Equal(old.Id,edit.Existing.Id);
+        Assert.Equal(3d,edit.NextQuantity.Value);
+        Assert.Equal(old.ExtraJson,edit.NativeOriginal.Extra.Value);
+        var forward=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),Guid.NewGuid());
+        var undo=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),Guid.NewGuid(),inverse:true);
+        Assert.Equal(forward.Intent.Changes.Select(c=>(c.Target,c.Expected,c.Desired)),undo.Intent.Changes.Select(c=>(c.Target,c.Desired,c.Expected)));
+        var operation=Guid.NewGuid();var session=Guid.NewGuid();
+        var marker=new SqlWriteChange(new(SqlWriteEntity.Contract,Owner.ContractId,"excel_append_operation"),
+            SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")));
+        var packetIntent=new SqlWriteIntent(operation,session,SqlExcelAppendCommand.FixtureKind,
+            new[]{marker}.Concat(forward.Intent.Changes),protocolEpoch:Epoch);
+        var map=mixed ? new[]{7L,20L,100L,101L,102L,103L} : new[]{20L,102L,103L};
+        var proof=new SqlExcelAppendCommand.SectionProof(map,mixed ? 10 : 4,21,new string('A',64),new string('B',64));
+        var packet=SqlExcelAppendCommand.PackSection(packetIntent,Nonce,proof,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:mixed);
+        var confirmed=SqlExcelAppendCommand.UnpackSection(packet,new(packetIntent),Nonce,map.Length,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:mixed);
+        if(mixed)
+        {
+            var shape=SqlExcelAppendCommand.DescribeMixed([new(7,10),new(0,4)],confirmed,layout.RowsPerSection,layout.ParentOrdinals);
+            Assert.Equal(new[]{20L,102L,103L},shape.NewIds);
+            Assert.Equal(new[]{100L,101L},shape.ExistingRows);
+            Assert.Equal(new[]{0,1},shape.ExistingParents);
+        }
+        else Assert.Equal(map,confirmed.Ids);
+        var appendOnly=new SqlWriteIntent(operation,session,SqlExcelAppendCommand.FixtureKind,[marker],protocolEpoch:Epoch);
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,new(appendOnly),Nonce,map.Length,
+            layout.RowsPerSection,layout.ParentOrdinals,independentOrders:mixed)); // receipt is bound to the qty pairs too
+        Assert.Throws<SqlWriteDependencyException>(()=>Combined(plan,selected,[1,2]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Combined(plan,selected with {Appended=selected.Appended!.Skip(1).ToArray()},[1]));
+        root.Children[0].Quantity=3m;
+        var changed=Plan([old],ExcelExistingUpdatePlan.Flatten([block]).ToArray());
+        Assert.Throws<SqlWriteDependencyException>(()=>Combined(changed,selected,[1])); // same ordinal is not same native input
+        root.Children[0].Extra["position_id"]=old.Id.ToString();
+        var ambiguous=Plan([old],ExcelExistingUpdatePlan.Flatten([block]).ToArray());
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,ambiguous.Differences,sections,includeQuantity:true));
+    }
+
     [Fact]
     public void CompanyKpPreparesQuantityTogetherWithExcelProvenanceAndPreservesCustomFields()
     {

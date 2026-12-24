@@ -156,6 +156,23 @@ public sealed class AcceptedWarmArticleTotalsTests
         Assert.Equal(rootOnly.Totals.Materials,firstRoot.Document.Totals.Materials);
         Assert.Equal(kind==SqlTotalsArticle.SmrPercent ? 27.12m : doc.SmrPercent,firstRoot.Document.SmrPercent);
         Assert.Equal(firstRoot.Document.SmrPercent,firstSmr.Document.SmrPercent);
+        if(kind!=SqlTotalsArticle.SmrPercent)
+        {
+            var other=kind==SqlTotalsArticle.PnrAmount ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount;
+            var nextHeader=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),f.Session,
+                new Dictionary<SqlTotalsArticle,decimal?>{{other,32m}});
+            var second=SqlWriteExecutor.Prepare(nextHeader.Intent,nextHeader);
+            var triple=Assert.IsType<AcceptedMoneyImage>(verified.WithMixedArticles(original,[preparedHeader,second]));
+            var expected=Totals.WithClientArticles(firstRoot.Document.Totals,doc.VatTop,
+                other==SqlTotalsArticle.TransportAmount ? 32m : firstRoot.Document.Totals.Transport,
+                other==SqlTotalsArticle.PnrAmount ? 32m : firstRoot.Document.Totals.Pnr);
+            Assert.Equal(expected,triple.Document.Totals);
+            Assert.Equal(firstRoot.Positions[a.Id],triple.Positions[a.Id]);
+            Assert.Same(doc,triple.Basis);
+            Assert.Null(verified.WithMixedArticles(original,[preparedHeader,preparedHeader])); // no replay/same field
+            Assert.Null(verified.WithMixedArticles(original,[preparedHeader,second,second]));
+        }
+
         Assert.Equal(kind==SqlTotalsArticle.PnrAmount ? 27.12m : rootOnly.Totals.Pnr,firstRoot.Document.Totals.Pnr);
         Assert.Equal(kind==SqlTotalsArticle.TransportAmount ? 27.12m : rootOnly.Totals.Transport,firstRoot.Document.Totals.Transport);
         Assert.Equal(firstRoot.Positions[a.Id],firstSmr.Positions[a.Id]);

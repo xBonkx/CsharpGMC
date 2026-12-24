@@ -211,10 +211,17 @@ internal sealed partial class SqlEstimateIdentityCommand
         var ids=childIds.Length==0?"NULL":BindExcelReplacementIds(cmd,childIds);
         var rootPlans=retainedPlans?.Keys.Except(childIds).ToArray()??[];
         var procurementIds=ids;
+        var planEligibility=SqlServerRateTransfer.CanonicalRetainedBuyPlan;
         if(rootPlans.Length!=0)
         {
             var extra=BindExcelReplacementIds(cmd,rootPlans,prefix:"retainedRoot");
             procurementIds=childIds.Length==0?extra:ids+","+extra;
+            // SaveCellCore changes only the root name/unit/catalog. buy_name
+            // is an independent retained purchase label, not a propagated
+            // position name; q.* proves its exact unchanged native bytes.
+            // Unchanged descendants and rate transfer keep name equality.
+            planEligibility=SqlServerRateTransfer.RetainedBuyPlanTuple+" AND (p.id IN ("+extra+") OR ("+
+                SqlServerRateTransfer.RetainedBuyPlanNameEquality+"))";
         }
         var hold=pin?" WITH(ROWLOCK,HOLDLOCK,FORCESEEK)":"";
         // A root-only unit edit still uses the shared result shapes. Empty
@@ -226,7 +233,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         // dirty/extra procurements out: the reader must reject any such row.
         var procurement=retainedPlans is null ? $"SELECT q.* FROM dbo.procurement q{hold} WHERE q.position_id IN ({ids}) ORDER BY q.id;" : $"""
             SELECT pr.*,sp.name AS supplier_name,
-                CASE WHEN {SqlServerRateTransfer.CanonicalRetainedBuyPlan} THEN 1 ELSE 0 END AS clean_plan
+                CASE WHEN {planEligibility} THEN 1 ELSE 0 END AS clean_plan
             FROM dbo.procurement pr{hold} JOIN dbo.positions p{hold} ON p.id=pr.position_id
             LEFT JOIN dbo.suppliers sp{hold} ON sp.id=pr.supplier_id
             WHERE pr.position_id IN ({procurementIds}) ORDER BY pr.id;

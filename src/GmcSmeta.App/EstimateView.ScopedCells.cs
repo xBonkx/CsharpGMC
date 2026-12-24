@@ -194,25 +194,29 @@ public partial class EstimateView
         var articleFirst=burst.FooterMixed?.ArticleFirst ?? (burst.ArticleAfterRoot is null);
         if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
             ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
-            burst.Accepted.Count==2 && burst.Accepted[articleFirst ? 0 : 1] is {} a &&
-            burst.Accepted[articleFirst ? 1 : 0] is {} b &&
+            (burst.Accepted.Count==2 || burst.Accepted.Count==3 && !articleFirst && burst.ArticleAfterRoot is not null && burst.FooterMixed is null) &&
+            burst.Accepted[articleFirst ? 0 : 1] is {} a && burst.Accepted[articleFirst ? 1 : 0] is {} b &&
             (burst.FooterMixed is {} footer
                 ? ReferenceEquals(footer.First,burst.Accepted[0]) && ReferenceEquals(footer.Original,_scopedArticleOriginal) &&
                     ReferenceEquals(footer.Read,read) && ReferenceEquals(footer.Cells,cells)
                 : articleFirst ? ReferenceEquals(burst.ArticlePrefix?.Input,a) : ReferenceEquals(burst.ArticleAfterRoot?.Input,b)) &&
-            a.Command.Adapter is SqlTotalsArticleCommand &&
-            a.ConfirmedReceipt is { Changes:[var article] } ra && SqlTotalsArticlePolicy.TryFindMixedRootArticle(article.Target.Field,out _) &&
             b.ConfirmedReceipt is {} rb &&
             b.Command.Adapter is SqlPurchasePriceKeyCommand bn && bn.ProjectLiteralEstimateNumber() is { } scalar &&
-            scalar.PositionId==b.Id && b.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==b.Field && latest.Length==2 &&
-            _scopedIdentityCursor is {} treeFloor && ReferenceEquals(treeFloor,cursor) &&
+            scalar.PositionId==b.Id && b.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==b.Field &&
+            latest.Length==burst.Accepted.Count && _scopedIdentityCursor is {} treeFloor && ReferenceEquals(treeFloor,cursor) &&
             _scopedEstimateIdentity is { EstimateCells:true } tree && tree.Owner==_scopedStructureIdentity && tree.Nonce==burst.Nonce &&
-            new[]{a,b}.All(item=>item.ConfirmedReceipt is {} own && own.ClientSessionId==_scopedSession &&
+            burst.Accepted.All(item=>item.ConfirmedReceipt is {} own && own.ClientSessionId==_scopedSession &&
                 own.OperationId==item.Command.Intent.OperationId && own.RequestFingerprint==item.Command.Intent.RequestFingerprint &&
                 _scopedCellReadbacks.TryGetValue(own.Changes[0].Target,out var held) &&
                 ReferenceEquals(held.Receipt,own) && ReferenceEquals(held.Adapter,item.Command.Adapter)))
-            return new(document,cells,[(a.Command.Adapter,ra),(b.Command.Adapter,rb)],MixedTotals:read,
-                Structure:new(cursor,tree,_scopedPositionInsertOriginals),HeaderOriginal:burst.FooterMixed?.Original,MixedArticleFirst:articleFirst);
+        {
+            var headers=burst.Accepted.Where(item=>!ReferenceEquals(item,b)).ToArray();
+            if (headers.All(h=>h.Command.Adapter is SqlTotalsArticleCommand &&
+                h.ConfirmedReceipt is {Changes:[var article]} && SqlTotalsArticlePolicy.TryFindMixedRootArticle(article.Target.Field,out var kind) &&
+                (headers.Length==1 || kind!=SqlTotalsArticle.SmrPercent)) && headers.Select(h=>h.Field).Distinct().Count()==headers.Length)
+                return new(document,cells,[..headers.Select(h=>(h.Command.Adapter,h.ConfirmedReceipt!)),(b.Command.Adapter,rb)],MixedTotals:read,
+                    Structure:new(cursor,tree,_scopedPositionInsertOriginals),HeaderOriginal:burst.FooterMixed?.Original,MixedArticleFirst:articleFirst);
+        }
         // The parent collector indexes terminal targets, not FIFO positions.
         // Match every accepted adapter/receipt by its target, then freeze them
         // in submission order alongside the unchanged displayed parent cells.
@@ -242,6 +246,15 @@ public partial class EstimateView
                 fifo.GroupBy(i => i.Receipt.Changes[0].Target).Select(g => g.Last()).ToHashSet().SetEquals(latest))
                 return new(document,cells,latest,ParentFifo:fifo,HeaderOriginal:original);
         }
+        // A single independent company quantity entered in КП uses the identity
+        // writer, including its generated catalog receipt. Preserve this exact
+        // owner for the sparse readback, not general identity/group commands.
+        if (latest is [(SqlEstimateIdentityCommand companyIdentity,var companyReceipt)] &&
+            burst.CompanyRows is { Count:1 } && burst.CostTabOwner is null && burst.Accepted is [var companyInput] &&
+            ReferenceEquals(companyInput.Command.Adapter,companyIdentity) && ReferenceEquals(companyInput.ConfirmedReceipt,companyReceipt) &&
+            OwnCellReceipt(burst,companyInput) && ReferenceEquals(_scopedIdentityCursor,cursor) && _scopedEstimateIdentity is { } heldIdentity &&
+            companyIdentity.OwnLiteralCompanyQuantity(companyReceipt,_scopedSession,heldIdentity) is not null)
+            return new(document,cells,latest);
         if (latest.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);
         // Final native values cannot prove the intermediate operations. Preserve the
@@ -252,6 +265,27 @@ public partial class EstimateView
         var journal = burst.Accepted.Select(a => a.ConfirmedReceipt!).ToArray();
         return SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(_scopedSession, journal, latest.Select(w => w.Receipt))
             ? new(document, cells, latest, journal) : null;
+    }
+
+    private sealed record MixedArticleReceipt(SqlTotalsArticle Kind,SqlTotalsArticleCommand Command,SqlWriteReceipt Receipt);
+
+    private static MixedArticleReceipt[]? CaptureMixedArticleReceipts(CellReadback sparse,SqlTotalsArticleOriginal original,
+        IReadOnlySet<string> enabled,string nonce,Guid epoch,Guid session)
+    {
+        if(sparse.Writes.Length is <2 or >3 || sparse.Writes.Length==3 && (sparse.MixedArticleFirst || sparse.HeaderOriginal is not null) ||
+            sparse.HeaderOriginal is {} header && !header.SameMixedHeader(original)) return null;
+        var result=new List<MixedArticleReceipt>(2);
+        foreach (var (adapter,receipt) in sparse.Writes.AsSpan(0,sparse.Writes.Length-1))
+        {
+            if(adapter is not SqlTotalsArticleCommand article || !enabled.Contains(article.Kind) || article.FixtureNonce!=nonce ||
+                article.RequiresParentSeriesProof || article.IsDirectOwnInverse ||
+                receipt.Changes is not [var change] || !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) ||
+                !article.CanPrecedeArticle(kind,sparse.HeaderOriginal ?? original,session,mixedRoot:true) ||
+                article.Intent.ProtocolEpoch!=epoch || article.Intent.OperationId!=receipt.OperationId ||
+                article.Intent.RequestFingerprint!=receipt.RequestFingerprint) return null;
+            result.Add(new(kind,article,receipt));
+        }
+        return result.ToArray();
     }
 
     private ScopedCells? ReadCellOriginals(SqlConnection conn, SqlTransaction tx, string nonce,

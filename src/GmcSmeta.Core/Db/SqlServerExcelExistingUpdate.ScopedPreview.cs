@@ -107,15 +107,17 @@ public static partial class SqlServerExcelExistingUpdate
                     _ => row.Kind.ToString()
                 }).Select(g => $"{g.Key}: {g.Count()}"));
             var capabilities=SpecificationCapabilities(conn,tx,ct);
-            var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan, capabilities, sameSnapshot, ct);
+            var selection=choices is null && plan.Differences.Any(row=>row is {Source:not null,Existing:null}) && capabilities.CanAppend
+                ? SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,origin.Projection.NativeSections,includeQuantity:true) : null;
+            bool combined=selection?.ChangedOrdinals is {Length:>0};
+            var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan, capabilities, sameSnapshot, ct,
+                combined ? selection : null);
             SqlExcelAppendCommand? section = null;
-            if (choices is null && capabilities.CanAppend &&
-                (apply is null || plan.Differences.Any(ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot)))
+            if (selection is not null && (!combined || apply is not null))
             {
                 try
                 {
-                    section=SqlExcelAppendCommand.SpecificationPreview(conn,tx,nonce,sameSnapshot,file,fingerprint,block,
-                        plan.Differences,origin.Projection.NativeSections,ct,apply);
+                    section=SqlExcelAppendCommand.SpecificationPreview(conn,tx,nonce,sameSnapshot,file,fingerprint,selection,ct,combined ? apply : null);
                     if (section is not null)
                     {
                         apply=null; // one combined packet, not a second quantity operation
@@ -130,6 +132,13 @@ public static partial class SqlServerExcelExistingUpdate
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or ArgumentException ||
                     ex is SqlException { Number:51007 or 8622 }) { reason=ex.Message; }
+            }
+            // A packet containing genuinely new sections or component rows
+            // never degrades into a partial quantity-only write on append failure.
+            if(combined && section is null && !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
+            {
+                apply=null;
+                if(reason.Length==0)reason="Не подтверждён атомарный пакет добавлений и изменений объёма Excel.";
             }
             if (apply is not null)
             {
@@ -162,11 +171,12 @@ public static partial class SqlServerExcelExistingUpdate
 
     private static (ScopedExcelQuantityBatchEvidence? Evidence, string Reason) PrepareSpecificationPreviewApply(
         SqlConnection conn, SqlTransaction tx, string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
-        ExcelExistingUpdatePlan plan, ScopedSpecificationCapabilities capabilities, ComparisonSnapshot sameSnapshot, CancellationToken token)
+        ExcelExistingUpdatePlan plan, ScopedSpecificationCapabilities capabilities, ComparisonSnapshot sameSnapshot, CancellationToken token,
+        SqlExcelAppendCommand.SectionSelection? appendSelection=null)
     {
-        if (!plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
+        if (appendSelection is null && !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
             return (null, "Запись недоступна: в Excel есть спорные или связанные строки. Подготовьте блок с точными соответствиями.");
-        var candidates = plan.Differences.Where(row => row is { Kind: ExcelExistingChangeKind.Changed, SafeForBulk: true, CanConfirmLegacySource: false, Source: not null })
+        var candidates = appendSelection?.ChangedOrdinals ?? plan.Differences.Where(row => row is { Kind: ExcelExistingChangeKind.Changed, SafeForBulk: true, CanConfirmLegacySource: false, Source: not null })
             .Select(row => row.Source!.Ordinal).Take(ScopedExcelQuantityBatchEvidence.MaxSelected + 1).ToArray();
         if (candidates.Length == 0)
             return (null, "Нет подтверждённых изменений объёма. Ручные объёмы и связанные строки не заменяются.");
@@ -177,7 +187,7 @@ public static partial class SqlServerExcelExistingUpdate
         try
         {
             var native = SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, owner, token);
-            var candidate = ScopedExcelQuantityBatchEvidence.Prepare(plan, plan.FileSha256, cursor, owner, native, candidates, token);
+            var candidate = ScopedExcelQuantityBatchEvidence.Prepare(plan, plan.FileSha256, cursor, owner, native, candidates, token,appendSelection);
             SqlEstimateIdentityCommand.CreateExcelQuantityBatch(candidate, Guid.NewGuid(), Guid.NewGuid())
                 .RequireExcelQuantitySnapshot(conn, tx, token, sameSnapshot);
             return (candidate, "");

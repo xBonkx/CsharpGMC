@@ -76,7 +76,7 @@ internal sealed partial class SqlExcelAppendCommand
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ChildOrderShift[]? Shifts=null);
     internal sealed record ChildOrderPlan(int Order,ChildOrderShift[] Shifts);
     internal sealed record SectionSelection(ExcelImportBlock Added,IReadOnlyList<KeptRow> Kept,long[] ExistingSections,
-        ChildAppendTarget? ChildParent=null,int[]? ChangedOrdinals=null);
+        ChildAppendTarget? ChildParent=null,int[]? ChangedOrdinals=null,IReadOnlyList<ExcelExistingSourceRow>? Appended=null);
 
     internal static bool IsNewOrdinarySection(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
         IReadOnlyList<ExcelExistingSectionIdentity> native) => SelectNewSections(block,differences,native) is not null;
@@ -153,6 +153,7 @@ internal sealed partial class SqlExcelAppendCommand
         var seenExistingSections=new HashSet<long>();
         ChildAppendTarget? childParent=null;
         var changed=new List<int>();
+        var appended=new List<ExcelExistingSourceRow>();
         int index=0;
         foreach(var section in block.Sections)
         {
@@ -213,12 +214,14 @@ internal sealed partial class SqlExcelAppendCommand
                             added.Sections.Add(selected);
                         }
                         selected.Positions.Add(p);
+                        appended.Add(source);
                     }
                     else if (!Keep(p,diff,source,null,family) ||
                         family && rootLabels!.GetValueOrDefault((path,Normal(diff.Existing!.Name)))!=1)return null;
                 }
                 else if (!PlainOrBasis(p) || source.StableId is not null || diff.Existing is not null ||
                     diff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
+                else appended.Add(source);
 
                 if (!family)continue;
                 // The native child count checked by Keep(root), globally unique physical IDs
@@ -234,6 +237,7 @@ internal sealed partial class SqlExcelAppendCommand
                     {
                         if(childDiff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
                         selected!.Positions.Add(child);
+                        appended.Add(member);
                     }
                     else if (exists && !adding)
                     {
@@ -242,6 +246,7 @@ internal sealed partial class SqlExcelAppendCommand
                     }
                     else if (childDiff.Existing is not null ||
                         childDiff.Kind is not (ExcelExistingChangeKind.Conflict or ExcelExistingChangeKind.Added))return null;
+                    else appended.Add(member);
                 }
                 if(addingChildren && (keptChildren!=childParent!.ExistingChildren || selected!.Positions.Count==0))return null;
             }
@@ -286,10 +291,10 @@ internal sealed partial class SqlExcelAppendCommand
         }
         if(added.Sections.Count==0)return null;
         bool existing=existingSections.Any(id=>id>0);
-        if(changed.Count!=0 && (!existing || existingSections.Contains(0) || childParent is not null ||
-            added.Sections.Any(s=>s.Positions.Any(p=>p.Children.Count!=0))))return null;
+        if(changed.Count!=0 && childParent is not null)return null;
+        if(appended.Count!=added.PositionCount)return null;
         return new(CopyBlock(added),keep.AsReadOnly(),existing ? existingSections.ToArray() : [],childParent,
-            changed.Count==0 ? null : changed.ToArray());
+            changed.Count==0 ? null : changed.ToArray(),appended.AsReadOnly());
     }
 
     // The matcher's decimal projection can hide a one-bit difference in SQL FLOAT.
@@ -353,15 +358,15 @@ internal sealed partial class SqlExcelAppendCommand
     }
 
     internal static SqlExcelAppendCommand? SpecificationPreview(SqlConnection conn,SqlTransaction tx,string nonce,
-        SqlServerExcelExistingUpdate.ComparisonSnapshot sameSnapshot,string file,string hash,ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
-        IReadOnlyList<ExcelExistingSectionIdentity> native,CancellationToken ct,ScopedExcelQuantityBatchEvidence? quantity=null)
+        SqlServerExcelExistingUpdate.ComparisonSnapshot sameSnapshot,string file,string hash,SectionSelection selection,
+        CancellationToken ct,ScopedExcelQuantityBatchEvidence? quantity=null)
     {
-        var selection=SelectNewSections(block,differences,native,includeQuantity:quantity is not null);
-        if (selection is null)return null;
+        int newSections=selection.ExistingSections.Length==0 ? selection.Added.Sections.Count : selection.ExistingSections.Count(id=>id==0);
+        if((quantity is not null)!=(selection.ChangedOrdinals is {Length:>0}))return null;
         if(quantity is not null && (selection.ChangedOrdinals is not {Length:>0} changed ||
             !changed.Order().SequenceEqual(quantity.Edits.Select(edit=>edit.SourceOrdinal).Order()) ||
             !sameSnapshot.WithinQuantityLimit || 1L+sameSnapshot.Origin.Projection.NativeSections.Count+
-                sameSnapshot.Origin.Projection.Rows.Count+selection.Added.PositionCount>SqlEstimateIdentityCommand.MaxExcelPreservedRows))
+                sameSnapshot.Origin.Projection.Rows.Count+selection.Added.PositionCount+newSections>SqlEstimateIdentityCommand.MaxExcelPreservedRows))
             return null;
         var owner=ReadIndependentIdentity(conn,tx,sameSnapshot.Identity.ContractId,ct,out var protectedGraph,comparison:sameSnapshot,nonce:nonce);
         if(quantity is not null && (quantity.Owner!=owner || quantity.Nonce!=nonce ||

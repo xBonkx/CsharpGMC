@@ -161,11 +161,16 @@ public sealed class ExcelLargeImportTerminalSourceTests
         var writer=spec[spec.IndexOf("private SqlWriteReceipt ApplySpecification",StringComparison.Ordinal)..];
         var mutation=writer.IndexOf("quantityCommand?.ApplyCombinedQuantity(conn,tx)",StringComparison.Ordinal);
         var add=writer.IndexOf("InsertExistingRoots(conn,tx",StringComparison.Ordinal);
+        var stage=writer.IndexOf("SqlServerExcelAppend.ApplyInTransaction(conn,tx,doc,blocks",StringComparison.Ordinal);
         var receipt=writer.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
         var terminal=writer.IndexOf("VerifySectionContents(conn,tx,intent.OperationId",StringComparison.Ordinal);
-        Assert.True(mutation>=0 && add>mutation && receipt>add && terminal>receipt);
+        Assert.True(mutation>=0 && add>mutation && stage>add && receipt>stage && terminal>receipt);
         Assert.Single(writer.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Skip(1));
         Assert.Contains("quantityCommand?.VerifyCombinedQuantity(conn,tx,marker",spec);
+        var preview=Source("SqlServerExcelExistingUpdate.ScopedPreview.cs");
+        Assert.Contains("combined ? apply : null",preview);
+        Assert.Contains("if(combined && section is null && !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))",preview);
+        Assert.Contains("sameSnapshot.Origin.Projection.Rows.Count+selection.Added.PositionCount+newSections",spec);
     }
 
     [Fact]

@@ -879,3 +879,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1195 · №15.4 · Количество Материалов/Сводной КП компании: одна строка вместо полной таблицы · 24.12.2026 · CODE READY, live acceptance NOT RUN.** A1189 own single literal quantity with unchanged raw formula; same ReadSparseSqlAsync/ReadDisplayRow captures one row incl stage_src/catalog native metadata, exact previous order/system/parent/owner/immutable fields and canonical totals. Existing A1189 graph/range/terms proof before sparse publish, preserves other rows and identity/cell state. Full parent display N-row SELECT removed in proven case; fallback all mismatches. Required totals/SQL remain.
 
 Общие проверки A1190–A1195: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 1274/1285 PASS, 0 skipped. Восемь прежних failures как в A1172–A1189; ещё три прежних source-сбоя проверены на 5c9ef3c: EstimateReloadSchedulingSourceTests.Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher, SparseAndNavigationSourceTests.PalettePreparationAndReadbackKeepExactColorAndActiveEditorOwnership, StructuralEstimateWritesInvalidateSparseReadback. Восстановлен точный hash production. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1196"></a>
+
+- [ ] **№A1196 · №03 · Изменения объёмов и новые разделы с комплектующими одним импортом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact ordinary imported qty+provenance and complete new sections/direct children, mixed fully new families existing sections. Shared SelectNewSections, exact source ordinals, quantity CAS/audit/receipt and staged MERGE/typed parent map, own child-first inverse. Combined packet must succeed atomically; qty-only refused when new additions unresolved, budgets include all actual created rows. Qty+child-only, disputed mapping, mixed child-only/nested/formulas separately.
+
+<a id="s01-accept-a1197"></a>
+
+- [ ] **№A1197 · №12 · КС-2: общий снимок начислений и корректировки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary unsigned main sum/percent/systems, complete same Snapshot 3 native charges reused in Adjustment.FromProjection (1 redundant header SELECT→0), native protected header/lines retained. After own adjustment percent/manual sum or flag SMR systems and own Undo/Redo, exact current adjustment/owner/receipt plus unchanged protected fields removes 2 extra SELECT. Complex allocations/linked/pos, mismatch use previous SQL.
+
+<a id="s01-accept-a1198"></a>
+
+- [ ] **№A1198 · №09/15.3 · Три смешанные правки до первого подтверждения · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary КП qty/sale → warm Итоги direct article A → distinct article B. Exact ordered three own receipts, shared AcceptedMoneyImage/WithMixedArticles/FromArticles composes both actual intents on one root image, same root + combined two article masks readback, own Undo and refusal recovery. Switch КП↔Итоги retains exact combined frame; no duplicate/silent peer/late rebase. Other order / 2 roots / 4+ / cold separately.
+
+<a id="s01-accept-a1199"></a>
+
+- [ ] **№A1199 · №10 · Смена имени и вида строки с собственной плановой закупкой · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Previously grey Work leaf, root+family, company material leaf actual kind change; existing material same-kind route unchanged. Legacy root name+catalog only, procurement historical buy_name unchanged; shared clean tuple with root-only bound exception, child/R38 name equality unchanged. Full q.* supplier/touch digest, common SummaryRowSale, own receipt/Undo/Redo; dirty/fact/linked separately.
+
+<a id="s01-accept-a1200"></a>
+
+- [ ] **№A1200 · №13 · Копирование подраздела в другое КП того же объекта · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing «Копировать систему» for ordinary nonstage same-object, targetParent=null/new standalone root append at end; common CopyGraphInTransaction + correct MappedSections expected parent; full source/target native graph & receipt/Undo. Source unchanged. Other objects/stages and linked KP multi-root envelope №06 remain.
+
+<a id="s01-accept-a1201"></a>
+
+- [ ] **№A1201 · №15.4 · Количество непосредственно в КП компании: точечная сверка · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Actual own typed SqlEstimateIdentityCommand qty+formula_qty, exact generated unchanged catalog artifact and persisted proof, one confirmed company root/own-only journal, unchanged raw formula. Reuse A1195 sparse parent and common graph Project once, current single point eligibility/terms; one row instead of full N-row parent, 9→3 financial SELECT; generated proof and totals retained, fallback all mismatches.
+
+Общие проверки A1196–A1201: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 1367/1379 PASS, 0 skipped. 11 прежних failures как в A1190–A1195, дополнительно KsActReadLifecycleSourceTests.NavigationCancelsOnlyOrdinaryReadsAndResumesRequestedAct воспроизведён на ac312f7. RetainedProcurementRateTests уточнён exact SQL alias (p.name ≠ sp.name), проверка R38 name equality усилена, production hash сохранён. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

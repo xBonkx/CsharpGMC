@@ -61,18 +61,31 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     // The opposite arrival: the already prepared root image remains the first
     // postimage. Project only the independent article on its exact header.
-    internal AcceptedMoneyImage? WithMixedArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
+    internal AcceptedMoneyImage? WithMixedArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input) =>
+        WithMixedArticles(native,[input]);
+
+    // Root first, then at most two distinct direct article edits. Fold the actual
+    // native intents into one immutable header; never seed B from A's formatted tile.
+    internal AcceptedMoneyImage? WithMixedArticles(SqlTotalsArticleOriginal native,IReadOnlyList<SqlWritePreparedCommand> inputs)
     {
-        if (HasArticles || Positions.Count!=1 ||
-            Changes is not [{Target.Field:"qty" or "price"}] ||
-            input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
-            input.Intent.Changes is not [var change] ||
-            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) || !article.IsIndependentArticle(change.Target.Field) ||
-            !MatchesMixedMode(Document,native,kind) || !HasMixedRootProof(native) ||
-            change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired)) return null;
-        var percentHeader=kind==SqlTotalsArticle.SmrPercent ? native.ProjectPercentHeader(Document,input.Intent.Changes) : null;
-        if (kind==SqlTotalsArticle.SmrPercent && percentHeader is null ||
-            FromArticles(Document,native,input.Intent.Changes,percentHeader) is not {} header) return null;
+        if (HasArticles || Positions.Count!=1 || Changes is not [{Target.Field:"qty" or "price"}] ||
+            inputs.Count is <1 or >2 || !HasMixedRootProof(native)) return null;
+        var kinds=new HashSet<SqlTotalsArticle>();
+        var changes=new List<SqlWriteChange>(inputs.Count);
+        foreach (var input in inputs)
+        {
+            if (input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
+                input.Intent.Changes is not [var change] ||
+                !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) ||
+                !article.CanPrecedeArticle(kind,native,input.Intent.ClientSessionId,mixedRoot:true) ||
+                !MatchesMixedMode(Document,native,kind) || !kinds.Add(kind) ||
+                inputs.Count>1 && kind==SqlTotalsArticle.SmrPercent ||
+                change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired)) return null;
+            changes.Add(change);
+        }
+        var changesPercent=kinds.Contains(SqlTotalsArticle.SmrPercent);
+        var percentHeader=changesPercent ? native.ProjectPercentHeader(Document,changes) : null;
+        if (changesPercent && percentHeader is null || FromArticles(Document,native,changes,percentHeader) is not {} header) return null;
         return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};
     }
 

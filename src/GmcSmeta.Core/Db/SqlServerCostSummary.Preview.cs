@@ -227,13 +227,13 @@ public static partial class SqlServerCostSummary
             // sale column can switch its existing rounding policy.
             if (EstimateStatistics.IsWorkName(row.Name) != row.Work || identity is not { IsCostTabRootText: true } ||
                 !ReferenceEquals(identity.Intent.Changes, changes) || row is not { ProcurementIdentityKnown: true,
-                    NativeProcurementId: null, Fact: false, FactPrice: null, Supplier.Length: 0 } ||
+                    Fact: false, FactPrice: null } ||
                 row.UCost != row.Plan || data.DocumentTotals is not { Kind: "kp" } totals ||
                 data.Origin?.ContractId != totals.Id || totals.Smr != data.SmrContract) return null;
             if(identity.IsCostTabFamilyText)
                 return identity.MatchesCostTabFamilyRenamePreview(data,row.Id)
                     ? new Dictionary<long,CostSummaryRow> { [row.Id]=Reclassify() } : null;
-            if(row.Kids || row.ComponentCost!=0m) return null;
+            if(row.NativeProcurementId is not null || row.Supplier.Length!=0 || row.Kids || row.ComponentCost!=0m) return null;
             if (identity.RequiresCompanyCostTabLeaf)
                 return company is not null && totals.Id==company.Identity.ContractId && totals.Form==company.Identity.Form &&
                     identity.MatchesCompanyRenamePreview(company,row)

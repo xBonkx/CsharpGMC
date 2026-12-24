@@ -316,7 +316,7 @@ public partial class ActsEditorView
                 own.Pending.ContractId==contractId && (own.CreatedActId<=0 || own.CreatedActId==id) &&
                 SqlActReceiptReadback.Matches(conn,tx,contractId,own.Pending.ActId,
                     own.Pending.Command,own.Receipt,own.CreatedActId,own.CreatedPositionId,ct,inputs?.Quantities,inputs?.Charges.Values,
-                    inputs?.FormulaGraph,inputs?.Properties);
+                    inputs?.FormulaGraph,inputs?.Properties,inputs?.Adjustment);
             bool? confirmedTargetsMatch=confirmedReadback is { } proof ? Matches(proof) && proof.Earlier.All(Matches) : null;
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,

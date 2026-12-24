@@ -95,18 +95,47 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         var header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
             requireUnstaged:false,captureUnselected:true,allowSpecialForms:true,allowExtras:true,
             expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true,allowSpecialFinancialCharges:true).Single();
-        var h=header.Identity;
         var fields=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
+        return NativeBasis(header.Identity,field=>field==SqlActChargeField.Pnr
+            ? header.Value : header.UnselectedAmounts[Array.IndexOf(fields,field)]);
+    }
+
+    private static bool ValidAmount(SqlWriteValue value) =>
+        value.Value is double amount && double.IsFinite(amount) && amount is >=0 and <=1e12;
+
+    private static (SqlActChargeOriginal.Scope Identity,Native Values) NativeBasis(SqlActChargeOriginal.Scope h,
+        Func<SqlActChargeField,SqlWriteValue> read)
+    {
         double Amount(SqlActChargeField field)
         {
-            var value=field==SqlActChargeField.Pnr ? header.Value : header.UnselectedAmounts[Array.IndexOf(fields,field)];
-            if(value.Value is not double amount || !double.IsFinite(amount) || amount is <0 or >1e12)
-                throw new SqlWriteDependencyException("Некорректные финансовые реквизиты КС.");
-            return amount;
+            var value=read(field);
+            if(!ValidAmount(value)) throw new SqlWriteDependencyException("Некорректные финансовые реквизиты КС.");
+            return (double)value.Value!;
         }
         return (h,new(h.DiscountOverride,h.ManualTotalCents,h.Discount,h.ContractDiscount,
             Amount(SqlActChargeField.Smr),Amount(SqlActChargeField.Transport),h.SmrBySystem,h.SectionJson,
             Amount(SqlActChargeField.Pnr)));
+    }
+
+    private static bool PlainIdentity(SqlActChargeOriginal.Scope h)=>h is
+        {Signed:false,Form:"",DocumentKind:"main",BaseContractId:null,SpecialForm:null,
+         ExplicitGroup:null,GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0,SectionJson:"",
+         SmrMode:"sum" or "percent" or "systems"};
+
+    // Only ReadEditable originals from the current publication Snapshot. Its
+    // native owner and independent charge checks cover ReadBasis for these
+    // three ordinary fields, including unchanged native FLOAT values.
+    internal static (SqlActChargeOriginal.Scope Identity,Native Values)? PlainEditableBasis(long contract,long act,
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges)
+    {
+        if(freshCharges is not {Count:3}) return null;
+        var h=freshCharges.First().Identity;
+        if(h.ContractId!=contract || !PlainIdentity(h) || freshCharges.Any(c=>
+            c is not {AllowExtras:true,FullRestOnly:false,SpecialFinancialCharge:false,DisplayedOpeningGraph:null,
+                ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} || c.ActId!=act ||
+            !c.Identity.SameNative(h) || !ValidAmount(c.Value) || !SqlActChargeOriginal.SupportsMode(c.Field,h.SmrMode)) ||
+            freshCharges.Select(c=>c.Field).Distinct().Count()!=3) return null;
+        return NativeBasis(h,field=>freshCharges.Single(c=>c.Field==field).Value);
     }
 
     // The form-specific charge reader binds the exact nonempty tag. Reuse
@@ -202,12 +231,13 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     }
 
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
-        SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token=default)=>
-        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token);
+        SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token=default,
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null)=>
+        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token,freshCharges);
 
     private static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
         SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
-        out ContractBudget budget,CancellationToken token)
+        out ContractBudget budget,CancellationToken token,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null)
     {
         if(info.Id!=act || info.ContractId!=contract || details.Id!=act || details.ContractId!=contract ||
             details.Signed || details.ContractLocked)
@@ -215,7 +245,10 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         var lines=sheet.Positions.Where(p=>p.LineId is not null).ToArray();
         if(lines.Length!=info.Lines || lines.Select(p=>p.LineId).Distinct().Count()!=lines.Length)
             throw new SqlWriteDependencyException("Отображён не весь состав строк КС-2.");
-        var basis=ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token);
+        if(freshCharges is not null) SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        var basis=(info.GrossAdjustmentCents==0 && freshCharges is not null
+            ? PlainEditableBasis(contract,act,freshCharges) : null) ??
+            ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token);
         if(basis.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Форма отображённого акта изменилась.");
         var protectedHeader=ReadProtectedHeader(conn,tx,basis.Identity,act,out var tagId,out budget,token,
@@ -380,12 +413,36 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         return receipt;
     }
 
+    // Current adjustment originals already contain these receipt fields.
+    // Reuse the terminal writer's native postimage and full owner proof; any
+    // difference, including a peer edit, uses the existing targeted SQL.
+    internal bool ProvesPlainAdjustmentReadback(long contract,long act,SqlWriteReceipt receipt,
+        Original fresh,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges)
+    {
+        var h=original.Identity;
+        var expected=ExpectedIdentity(h,desired);
+        if(!PlainIdentity(h) || !PlainIdentity(expected) || original.ActId!=act || h.ContractId!=contract ||
+            fresh.ActId!=act || !fresh.Identity.SameNative(expected) || !MatchesNative(desired,fresh.Values) ||
+            fresh.GrossAdjustmentCents!=original.GrossAdjustmentCents || fresh.LineCount!=original.LineCount ||
+            fresh.NativeLinesDigest!=original.NativeLinesDigest || fresh.ProtectedHeaderDigest!=original.ProtectedHeaderDigest ||
+            fresh.ProtectedTagId!=original.ProtectedTagId ||
+            PlainEditableBasis(contract,act,freshCharges) is not { } native ||
+            !native.Identity.SameNative(expected) || !MatchesNative(native.Values,fresh.Values) ||
+            receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count!=Intent.Changes.Count) return false;
+        // The receipt constructor already requires all exact intent targets
+        // and native before/after values. No second per-field receipt mapping.
+        return true;
+    }
+
+    private static SqlActChargeOriginal.Scope ExpectedIdentity(SqlActChargeOriginal.Scope original,Native desired)=>
+        original with { DiscountOverride=desired.Override,ManualTotalCents=desired.Cents,
+            Discount=desired.Percent,SmrBySystem=desired.BySystem,SectionJson=desired.Json };
+
     internal static void RequirePersistedIdentity(SqlActChargeOriginal.Scope original,Native desired,
         SqlActChargeOriginal.Scope actual)
     {
-        var expected=original with { DiscountOverride=desired.Override,ManualTotalCents=desired.Cents,
-            Discount=desired.Percent,SmrBySystem=desired.BySystem,SectionJson=desired.Json };
-        if(!actual.SameNative(expected))
+        if(!actual.SameNative(ExpectedIdentity(original,desired)))
             throw new InvalidDataException("При сохранении корректировки изменилась юридическая принадлежность или реквизиты КС.");
     }
 

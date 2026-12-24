@@ -79,16 +79,18 @@ public sealed class SqlFinancialArticleSnapshot
     }
 
     internal SqlFinancialArticleRefresh? ReadMixedRootWindow(SqlConnection conn, SqlTransaction tx,
-        string nonce, SqlWriteFeedPage page, long position, SqlPositionNumericField field,SqlTotalsArticle article,CancellationToken token)
+        string nonce, SqlWriteFeedPage page, long position, SqlPositionNumericField field,IReadOnlyList<SqlTotalsArticle> articles,CancellationToken token)
     {
         if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
-            !SqlTotalsArticlePolicy.AllowsMixedRootMode(article,Original.SmrMode.Value) ||
+            articles.Count is <1 or >2 || articles.Distinct().Count()!=articles.Count ||
+            articles.Any(a=>!SqlTotalsArticlePolicy.AllowsMixedRootMode(a,Original.SmrMode.Value) || articles.Count>1 && a==SqlTotalsArticle.SmrPercent) ||
             fixtureNonce != nonce || clientBasis is null || page.RequiresResync || page.MoreInWindow ||
             View.FinancialRows?.Contains(position) != true || View.FinancialProcurementsByRow is not { } purchased ||
             purchased.ContainsKey(position) || !page.HasValidContinuationFrom(Cursor)) return null;
         var rootField=SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(field));
+        var articleFields=articles.Aggregate((SqlPositionFeedFields)0,(mask,a)=>mask | SqlTotalsArticleFeed.GroupFor(a));
         var ticket = new SqlNoteFeedReadTicket(View,Cursor,FrozenSet<(long,SqlPositionFeedFields)>.Empty);
-        return ReadNextCore(conn,tx,ticket,token,SqlWriteNotificationFeed.MaxCompleteOperations,true,page,(position,rootField,SqlTotalsArticleFeed.GroupFor(article)));
+        return ReadNextCore(conn,tx,ticket,token,SqlWriteNotificationFeed.MaxCompleteOperations,true,page,(position,rootField,articleFields));
     }
 
     private SqlFinancialArticleSnapshot(SqlTotalsArticleOriginal original, SqlNoteFeedView view,

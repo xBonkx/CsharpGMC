@@ -14,7 +14,7 @@ internal static class SqlActReceiptReadback
         SqlWritePreparedCommand command, SqlWriteReceipt receipt, long createdActId, long createdPositionId,
         CancellationToken token,IReadOnlyDictionary<long,SqlActQuantityCommand.Original>? freshQuantities=null,
         IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null,
-        SqlActPropertiesCommand.Native? freshProperties=null)
+        SqlActPropertiesCommand.Native? freshProperties=null,SqlActAdjustmentCommand.Original? freshAdjustment=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if (receipt.OperationId != command.Intent.OperationId ||
@@ -35,6 +35,13 @@ internal static class SqlActReceiptReadback
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement,currentProperties.Identity.AgreementId,SqlWriteScopeRole.State),out _) &&
             properties.MatchPlainPropertiesReadback(contractId,actId,receipt,currentProperties,freshCharges) is bool propertyMatch)
             return propertyMatch;
+        if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActAdjustmentCommand adjustmentReadback &&
+            freshAdjustment is { } currentAdjustment &&
+            command.DomainScope.TryGetMode(new(SqlWriteEntity.Object,currentAdjustment.Identity.ObjectId,SqlWriteScopeRole.State),out _) &&
+            command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement,currentAdjustment.Identity.AgreementId,SqlWriteScopeRole.State),out _) &&
+            command.DomainScope.TryGetMode(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.State),out _) &&
+            adjustmentReadback.ProvesPlainAdjustmentReadback(contractId,actId,receipt,currentAdjustment,freshCharges))
+            return true;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;
         // A linked charge can still match its exact amount after the annex is

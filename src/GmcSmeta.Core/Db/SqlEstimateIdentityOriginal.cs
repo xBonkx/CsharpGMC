@@ -61,17 +61,17 @@ internal sealed class SqlEstimateIdentityOriginal
     // The complete own-only journal and the exact native sparse display row
     // leave the previous immutable identity map unchanged except for quantity.
     // The financial command separately confirms its range and current terms.
-    internal SqlEstimateIdentityOriginal? AfterOwnCompanyQuantity(string nonce,SqlSectionIdentity owner,Row native,SqlWriteAppliedChange quantity)
-    {
-        if (!EstimateCells || nonce!=Nonce || owner!=Owner || owner is not { Kind:"kp", Locked:false, StageOf:null,
-                BaseContractId:null, CompanyId:>0, AgreementId:null } ||
-            quantity.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") ||
-            quantity.Before.Equals(quantity.After) || quantity.Before.Value is not (null or double) || quantity.After.Value is not double ||
-            !Rows.TryGetValue(native.Id,out var prior) || HasChildren(native.Id) ||
-            native is not { Parent:null, StageSource:null, Outside:false } || !prior.Quantity.Equals(quantity.Before) ||
-            !native.Quantity.Equals(quantity.After) || !Equals(prior with { Quantity=quantity.After }, native)) return null;
-        return new(this,native);
-    }
+    internal SqlEstimateIdentityOriginal? AfterOwnCompanyQuantity(string nonce,SqlSectionIdentity owner,Row native,SqlWriteAppliedChange quantity) =>
+        MatchesOwnCompanyQuantity(nonce,owner,native,quantity) ? new(this,native) : null;
+
+    internal bool MatchesOwnCompanyQuantity(string nonce,SqlSectionIdentity owner,Row native,SqlWriteAppliedChange quantity) =>
+        EstimateCells && nonce==Nonce && owner==Owner && owner is { Kind:"kp", Locked:false, StageOf:null,
+            BaseContractId:null, CompanyId:>0, AgreementId:null } &&
+        quantity.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") &&
+        !quantity.Before.Equals(quantity.After) && quantity.Before.Value is (null or double) && quantity.After.Value is double &&
+        Rows.TryGetValue(native.Id,out var prior) && !HasChildren(native.Id) &&
+        native is { Parent:null, StageSource:null, Outside:false } && prior.Quantity.Equals(quantity.Before) &&
+        native.Quantity.Equals(quantity.After) && Equals(prior with { Quantity=quantity.After }, native);
 
     private SqlEstimateIdentityOriginal(SqlEstimateIdentityOriginal source, Row replaced)
     {

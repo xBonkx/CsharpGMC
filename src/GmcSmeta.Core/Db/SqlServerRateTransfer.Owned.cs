@@ -99,17 +99,21 @@ public static partial class SqlServerRateTransfer
     // A transfer writes only positions.purchase_price. Existing procurement is
     // eligible solely when its entire business tuple is the untouched buy/plan
     // shape. Names, SQL IDs and touch fields are retained and compared separately.
-    internal const string CanonicalRetainedBuyPlan = """
+    internal const string RetainedBuyPlanTuple = """
           pr.id>0 AND pr.source COLLATE Latin1_General_100_BIN2=N'buy' AND DATALENGTH(pr.source)=DATALENGTH(N'buy')
           AND pr.stage COLLATE Latin1_General_100_BIN2=N'plan' AND DATALENGTH(pr.stage)=DATALENGTH(N'plan')
           AND DATALENGTH(pr.order_ref)=0 AND DATALENGTH(pr.invoice_ref)=0 AND pr.paid_date IS NULL AND pr.due_date IS NULL
           AND pr.cost_price IS NULL AND DATALENGTH(pr.responsible)=0 AND DATALENGTH(pr.replacement)=0
           AND pr.direct_to_site=0 AND DATALENGTH(pr.note)=0 AND pr.updated_at IS NOT NULL AND DATALENGTH(pr.updated_by) BETWEEN 2 AND 128
-          AND DATALENGTH(pr.buy_name) BETWEEN 2 AND 512 AND DATALENGTH(pr.buy_name)=DATALENGTH(p.name)
-          AND pr.buy_name COLLATE Latin1_General_100_BIN2=p.name COLLATE Latin1_General_100_BIN2
+          AND DATALENGTH(pr.buy_name) BETWEEN 2 AND 512
           AND (pr.supplier_id IS NULL OR (sp.id=pr.supplier_id AND sp.id>0 AND DATALENGTH(sp.name) BETWEEN 2 AND 512))
           AND (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=4 AND p.extra_json=N'{}'))
         """;
+    // A transfer requires the purchase label itself to match the position.
+    // Identity-only edits do not rewrite that historical purchase label.
+    internal const string RetainedBuyPlanNameEquality = "DATALENGTH(pr.buy_name)=DATALENGTH(p.name)" +
+        " AND pr.buy_name COLLATE Latin1_General_100_BIN2=p.name COLLATE Latin1_General_100_BIN2";
+    internal const string CanonicalRetainedBuyPlan = RetainedBuyPlanTuple + " AND " + RetainedBuyPlanNameEquality;
     internal const string PlannedPurchaseEligibility = "(pr.id IS NULL OR (" + CanonicalRetainedBuyPlan + ")) " + """
         AND p.parent_id IS NULL AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
         AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)

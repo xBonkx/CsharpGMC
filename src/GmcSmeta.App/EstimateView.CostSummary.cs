@@ -2088,7 +2088,8 @@ public partial class EstimateView
                 if (edit.CostTabIdentity is { } identity)
                 {
                     _scopedSummaryInlineEdit = null;
-                    if (SummaryBurstScalarReady(row, column))
+                    if (SummaryBurstScalarReady(row, column) &&
+                        !SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(identity,_costSummaryData,row.PositionId,edit.Field,text))
                     {
                         var command = SqlEstimateIdentityCommand.CreateCostTabRootText(identity, row.PositionId, edit.Field, text, Guid.NewGuid(), _scopedSession);
                         if (!AcceptSummaryScalar(edit, SqlWriteExecutor.Prepare(command.Intent, command), text))

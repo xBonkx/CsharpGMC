@@ -12,12 +12,15 @@ internal sealed partial class SqlSystemCopyCommand
     private static Entry[] Subtree(IReadOnlyList<Entry> order, long source) =>
         order.Where(e => e.Id == source || e.ParentId == source).ToArray();
 
-    private Entry[] MappedSections(SqlKpCopyReceiptMap map)
+    internal Entry[] MappedSections(SqlKpCopyReceiptMap map)
     {
         var source = Subtree(original.Order, original.Source);
         var firstRank = original.Destination?.Sections.Count ?? (source[^1].Order + 1);
         var ids = map.Sections.ToDictionary(e => e.Source, e => e.Target);
-        return source.Select((e, index) => new Entry(ids[e.Id], e.Id == original.Source ? e.ParentId : map.TargetId,
+        // Legacy CopyGraphInTransaction keeps a subsection's parent only for a
+        // copy inside the same document. A different KP receives a new root.
+        return source.Select((e, index) => new Entry(ids[e.Id], e.Id == original.Source
+                ? original.Destination is null ? e.ParentId : null : map.TargetId,
             firstRank + index)).ToArray();
     }
 

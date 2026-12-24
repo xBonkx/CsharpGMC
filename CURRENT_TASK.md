@@ -2,7 +2,7 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [A1190–A1195](docs/S1_ACCEPT_A1000.md#s01-accept-a1190): qty+append atomic, КС properties 2→0, actual percent↔qty/price, unit clean own plan, move subsection menu, sparse company qty parent. Release 0 ошибок; Core.Tests 1274/1285, 11 прежних сбоев подтверждены. Открытая очередь №01–15; приёмка отдельно, без выпуска.
+24.12.2026 · [A1196–A1201](docs/S1_ACCEPT_A1000.md#s01-accept-a1196): qty+new families, КС adjustment opening/readback reuse, 3 mixed writes, name/kind with clean own plan, cross-KP subsection copy, direct company qty sparse. Release 0 ошибок; Core.Tests 1367/1379, 12 прежних сбоев. Открытая очередь №01–15; приёмка отдельно, без выпуска.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

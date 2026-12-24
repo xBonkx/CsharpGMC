@@ -513,7 +513,8 @@ internal sealed partial class SqlSystemCopyCommand : ISqlWriteAdapter
         if (!SqlSectionCreateCommand.Supports(target.Identity) || target.Identity.ContractId == source.Owner.ContractId ||
             !(source.CrossObjects?.Matches(source.Owner,target.Identity) ?? (target.Identity.ObjectId == source.Owner.ObjectId)) ||
             target.Identity.ProtocolEpoch != source.Owner.ProtocolEpoch ||
-            source.Order.Single(e => e.Id == source.Source).ParentId is not null ||
+            source.Order.Single(e => e.Id == source.Source).ParentId is not null &&
+                (source.Owner.StageOf is not null || source.CrossObjects is not null) ||
             target.Sections.Count + Subtree(source.Order, source.Source).Length > SqlKpCopySourceSnapshot.MaxSystems ||
             target.Sections.Any(e => e.Native is not { StageSource: null }) ||
             source.Order.Select(e => e.Id).Intersect(target.Sections.Select(e => e.Id)).Any()) throw Changed();

@@ -272,6 +272,60 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Equal(V(6d),parent.Graph.Cells[P("qty")]); // all retained and own Undo bases remain immutable
     }
 
+    [Theory]
+    [InlineData("ok",1,1)]
+    [InlineData("terms",1,0)]
+    [InlineData("range",1,1)]
+    [InlineData("missing-artifact",0,0)]
+    [InlineData("changed-artifact",0,0)]
+    [InlineData("persisted-artifact",0,0)]
+    [InlineData("missing-values",0,0)]
+    [InlineData("wrong-values",0,0)]
+    [InlineData("foreign",0,0)]
+    [InlineData("partial",0,0)]
+    [InlineData("catalog",0,0)]
+    [InlineData("map",0,0)]
+    [InlineData("formula",0,0)]
+    [InlineData("old-identity",0,0)]
+    public void CompanyKpIdentityLiteralQuantityKeepsItsOwnArtifactAndProjectsOneNativeGraphDelta(string mode,int termReads,int rootReads)
+    {
+        var displayed=CompanyRootQuantity();var cells=displayed.Graph.Cells.ToDictionary();
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        cells[P("formulas")]=V("{}");cells[P("name")]=V("Кран");cells[P("unit")]=V("шт");
+        cells[new(SqlWriteEntity.Object,displayed.Identity.ObjectId,"archived")]=V(false);
+        displayed=displayed with {Graph=new(1,cells),EstimateCells=true};
+        var row=new SqlEstimateIdentityOriginal.Row(3,2,null,null,false,V("Кран"),V("шт"),V(71L),V(6d),V(null),V("{}"),V("{}"));
+        var before=new SqlEstimateIdentityOriginal(displayed.FixtureNonce,displayed.Identity,[row]) {EstimateCells=true};
+        var session=Guid.NewGuid();var command=SqlEstimateIdentityCommand.Create(before,"qty",[3],mode=="formula" ? "3*4" : "12",Guid.NewGuid(),session);
+        var artifact=new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,mode=="changed-artifact" ? 72 : 71)};
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)))
+            { GeneratedIdentity=mode=="missing-artifact" ? null : command.EncodeProof(artifact) };
+        var persisted=new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,mode=="persisted-artifact" ? 72 : 71)};
+        var match=command.MatchesCompanyQuantityArtifact(receipt,persisted);
+        Assert.Equal(mode is not ("missing-artifact" or "changed-artifact" or "persisted-artifact"),match);
+        var retained=mode=="old-identity" ? new SqlEstimateIdentityOriginal(before.Nonce,before.Owner,before.Rows.Values){EstimateCells=true} : before;
+        var quantity=command.OwnLiteralCompanyQuantity(receipt,session,retained);
+        Assert.Equal(mode is not ("missing-artifact" or "changed-artifact" or "formula" or "old-identity"),quantity is not null);
+        if(mode=="ok") Assert.Equal(P("qty"),quantity!.Target);
+        var current=new SqlEstimateIdentityOriginal(before.Nonce,before.Owner,[row with { Quantity=V(12d),
+            Catalog=mode=="catalog" ? V(72L) : row.Catalog, Formulas=mode=="map" ? V("{} ") : row.Formulas }]){EstimateCells=true};
+        var verified=receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
+        if(mode is "missing-values" or "persisted-artifact") verified.Clear();
+        if(mode=="wrong-values") verified[P("qty")]=V(Math.BitIncrement(12d));
+        var epoch=displayed.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var page=new SqlWriteFeedPage(new(epoch,11,1,7),[new(mode=="foreign" ? Guid.NewGuid() : receipt.OperationId,receipt.ClientSessionId,
+            epoch,receipt.RequestFingerprint,11,receipt.Changes.Where(d=>!d.Before.Equals(d.After)).Select(d=>d.Target).ToArray())],more:mode=="partial");
+        int terms=0,roots=0;
+        var result=SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantity(command,retained,displayed,current,floor,page,receipt,session,verified,
+            id=>{Assert.Equal(3L,id);roots++;return mode!="range";},()=>{terms++;return mode!="terms";});
+        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);
+        if(mode!="ok"){Assert.Null(result);return;}
+        Assert.NotNull(result);Assert.Equal(V(12d),result.Graph.Cells[P("qty")]);
+        Assert.All(cells.Where(p=>p.Key!=P("qty")),p=>Assert.Equal(p.Value,result.Graph.Cells[p.Key]));
+        Assert.Same(displayed.IndependentCompanyQuantities,result.IndependentCompanyQuantities);
+        Assert.Equal(V(6d),displayed.Graph.Cells[P("qty")]);Assert.Equal(V(6d),before.Rows[3].Quantity);
+    }
+
     [Fact]
     public void CompanyQuantityRefusesMissingWitnessOrProtectedOrDependentRow()
     {
@@ -375,7 +429,9 @@ public sealed class SqlLinkedFinancialGraphTests
         var guard=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
         Assert.Contains("IsIndependentRootText => !IsCostTabFamilyText",guard);
         var app=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
-        Assert.Contains("RequiresCostTabFamilyProof(original,data,id,field)",app);
+        Assert.Contains("RequiresCostTabFamilyProof(original,data,id,field,input)",app);
+        var summary=AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("!SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(identity,_costSummaryData,row.PositionId,edit.Field,text)",summary);
         Assert.Contains("!SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,_costSummaryData,id,field)",app);
     }
 

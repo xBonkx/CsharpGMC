@@ -165,6 +165,12 @@ public sealed class RetainedProcurementRateTests
     {
         var sql=SqlServerRateTransfer.PlannedPurchaseEligibility;
         Assert.Contains(SqlServerRateTransfer.CanonicalRetainedBuyPlan,sql);
+        Assert.Contains(SqlServerRateTransfer.RetainedBuyPlanTuple,SqlServerRateTransfer.CanonicalRetainedBuyPlan);
+        Assert.Contains(SqlServerRateTransfer.RetainedBuyPlanNameEquality,SqlServerRateTransfer.CanonicalRetainedBuyPlan);
+        Assert.DoesNotMatch(@"\bp\.name\b",SqlServerRateTransfer.RetainedBuyPlanTuple);
+        Assert.Contains("sp.name",SqlServerRateTransfer.RetainedBuyPlanTuple);
+        Assert.Contains("DATALENGTH(pr.buy_name)=DATALENGTH(p.name)",SqlServerRateTransfer.RetainedBuyPlanNameEquality);
+        Assert.Contains("pr.buy_name COLLATE Latin1_General_100_BIN2=p.name COLLATE Latin1_General_100_BIN2",SqlServerRateTransfer.RetainedBuyPlanNameEquality);
         Assert.DoesNotContain("p.parent_id IS NULL",SqlServerRateTransfer.CanonicalRetainedBuyPlan);
         foreach (var field in new[]{"pr.source","pr.stage","pr.order_ref","pr.invoice_ref","pr.paid_date","pr.due_date","pr.cost_price",
             "pr.responsible","pr.replacement","pr.direct_to_site","pr.note","pr.buy_name","pr.updated_at","pr.updated_by","pr.supplier_id",

@@ -136,7 +136,7 @@ public partial class EstimateView
             preparing = true;
             preview = BeginCostTabIdentityPreview(row, field, trimmed);
             var prepared = row is SummaryRow && _costSummaryData is { } data && cursor is not null &&
-                SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,data,id,field)
+                SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,data,id,field,input)
                 ? await SqlEstimateIdentityCommand.PrepareCostTabFamilyTextAsync(connection,original,data,id,field,input,cursor,session)
                 : await Task.Run(() =>
             {

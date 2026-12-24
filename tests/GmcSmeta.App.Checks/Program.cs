@@ -123,6 +123,9 @@ internal static class Program
             return OwnedPnrQuantityChecks.Run(derivedManifest,derivedOutcome=="refuse",sale:derivedRoot=="price",
                 reverse:derivedOrder=="root",transport:derivedKind==SqlTotalsArticle.TransportAmount,
                 expenseKind:SqlTotalsArticlePolicy.ExpenseLine(derivedKind) is not null ? derivedKind : null,mode:smrMode);
+        if (args is ["--s01-owned-mixed-triple-check",var tripleManifest,var tripleOutcome,var tripleRoot] &&
+            tripleOutcome is ("confirm" or "refuse") && tripleRoot is ("qty" or "price"))
+            return OwnedPnrQuantityChecks.Run(tripleManifest,tripleOutcome=="refuse",sale:tripleRoot=="price",reverse:true,triple:true);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

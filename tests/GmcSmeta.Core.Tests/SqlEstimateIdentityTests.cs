@@ -59,7 +59,7 @@ public sealed class SqlEstimateIdentityTests
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,88,true)] }));
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,null,true)] }));
         var rootPurchase=data with { Rows=[row with { NativeProcurementId=25,Supplier="Поставщик" }] };
-        Assert.False(Allows(original,rootPurchase)); // root name would no longer match buy_name
+        Assert.True(Allows(original,rootPurchase)); // exact own buy_name retained as an independent purchase label
         Assert.True(Allows(original,rootPurchase,"unit"));
         Assert.False(Allows(original,rootPurchase with { Rows=[row with { NativeProcurementId=25,Fact=true }] },"unit"));
         Assert.False(Allows(original,rootPurchase with { PlanComponents=[new(2,1,11,25,false)] },"unit"));
@@ -68,7 +68,9 @@ public sealed class SqlEstimateIdentityTests
         Assert.False(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"unit")); // already admitted material route
         Assert.False(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"name"));
         Assert.False(Allows(single,singlePurchase,"unit"));
-        Assert.False(Allows(single,singlePurchase));
+        Assert.Equal(company.HasValue,Allows(single,singlePurchase));
+        Assert.Equal(company.HasValue,SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"name","Монтаж воздуховода"));
+        Assert.False(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"name","Другое изделие"));
         Assert.False(Allows(single,data with { PlanComponents=[] },"unit"));
         // A work row with its retained planned purchase uses the same unit
         // route, without synthesizing a name/kind change or recalculation.
@@ -76,6 +78,9 @@ public sealed class SqlEstimateIdentityTests
         var workPurchase=singlePurchase with { Rows=[singlePurchase.Rows[0] with { Name="Монтаж",Work=true }] };
         Assert.True(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(work,workPurchase,1,"unit"));
         Assert.True(Allows(work,workPurchase,"unit"));
+        Assert.True(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(work,workPurchase,1,"name"));
+        Assert.True(Allows(work,workPurchase));
+        Assert.False(Allows(work,workPurchase with { Rows=[workPurchase.Rows[0] with { FactPrice=0m }] },"name"));
         Assert.False(Allows(original,data with { Rows=[row with { Qty=6m }] }));
         var grandchild=R(3,parent:2);
         var greatGrandchild=R(4,parent:3);

@@ -48,8 +48,9 @@ public partial class EstimateView
             var suggested = SqlServerSystemCopy.SuggestName(source.Name, names);
             var main = window as MainWindow;
             if (owner.StageOf.HasValue && source.ParentSystemId is not null) return;
-            var destinations = main is not null && source.ParentSystemId is null
-                ? main.ScopedSystemCopyDestinations(_doc,this) : [];
+            var destinations = main is not null
+                ? main.ScopedSystemCopyDestinations(_doc,this)
+                    .Where(d=>source.ParentSystemId is null || d.ObjectId==owner.ObjectId).ToArray() : [];
             if (owner.StageOf.HasValue && destinations.Length == 0)
             {
                 SetStatus("Нет доступного обычного КП для копирования из этапа.", true);
@@ -61,7 +62,7 @@ public partial class EstimateView
                 bool DestinationCurrent(DocRow d) => OwnerCurrent() && main.ScopedSystemCopyDestinationCurrent(_doc,this,d);
                 var choose = new SystemCopyDialog(window,source.Name,suggested,[_doc,..destinations],_contractId,
                     (d,ct) => CaptureScopedCopyDestinationAsync(snapshot,sourceId,connection,nonce,owner,cursor,d,
-                        () => DestinationCurrent(d),ct));
+                        () => DestinationCurrent(d),ct),sourceIsSubsection:source.ParentSystemId.HasValue);
                 if (choose.ShowDialog() != true || !OwnerCurrent() || choose.Target is not { } target) return;
                 name = choose.NewName;
                 if (target.Id != _contractId)

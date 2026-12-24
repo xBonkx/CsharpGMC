@@ -15,13 +15,15 @@ internal sealed partial class SqlEstimateIdentityCommand
         return ReplacementFamily(original,[id]);
     }
 
-    // Ordinary material leaf text already has a working independent route.
-    // The newly admitted root-only scenario is a work row (which previously
-    // had no unit editor); preserve the pre-existing material route unchanged.
-    internal static bool RequiresCostTabFamilyProof(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,string? field) =>
-        original.HasChildren(id) || field=="unit" && data is not null &&
+    // Keep already working material leaf text on its independent route.
+    // A work row's name/unit and a company material's kind-changing name have
+    // a separate protected route when there is an existing planned purchase.
+    internal static bool RequiresCostTabFamilyProof(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,string? field,string? input=null) =>
+        original.HasChildren(id) || field is ("name" or "unit") && data is not null &&
         CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row) &&
-        row is { Work:true,ProcurementIdentityKnown:true,NativeProcurementId:not null };
+        row is { ProcurementIdentityKnown:true,NativeProcurementId:not null } &&
+        (row.Work || field=="name" && input is not null && original.Owner.CompanyId is >0 &&
+            EstimateStatistics.IsWorkName(input.Trim())!=row.Work);
 
     internal static bool SupportsCostTabFamilyText(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,string field) =>
         CostTabFamily(original,id,field) is { } children && MatchesCostTabFamily(original,data,id,field,children,out _);
@@ -36,7 +38,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             !CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row) ||
             row is not { ProcurementIdentityKnown:true,Fact:false,FactPrice:null } ||
             (row.NativeProcurementId is null ? children.Count==0 || row.Supplier.Length!=0 :
-                field!="unit" || row.NativeProcurementId<=0 || children.Count==0 && !row.Work) ||
+                field is not ("name" or "unit") || row.NativeProcurementId<=0 ||
+                    children.Count==0 && !row.Work && (field!="name" || original.Owner.CompanyId is not >0)) ||
             row.SystemId!=original.Rows[id].System || row.Name!=(string?)original.Rows[id].Name.Value ||
             row.Unit!=((string?)original.Rows[id].Unit.Value??"") || row.Qty!=(original.Rows[id].Quantity.Value is double q?Money.FromDouble(q):0m)) return false;
         // The Summary opening already captured every in-KP component. Compare
@@ -50,8 +53,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             pair.First.Parent==pair.Second.Parent && pair.First.System==pair.Second.System &&
             pair.First.Procurement is (null or >0) && !pair.First.Fact)) return false;
         var plans=shown.Where(c=>c.Procurement.HasValue).ToDictionary(c=>c.Id,c=>c.Procurement!.Value);
-        // Legacy unit editing only changes the position/catalog key. A root
-        // purchase's buy_name stays tied to its unchanged exact position name.
+        // Legacy identity editing only changes the position/catalog key.
+        // A root purchase retains its own native buy_name and all other fields.
         if(row.NativeProcurementId is long rootPlan) plans.Add(id,rootPlan);
         if(plans.Values.Distinct().Count()!=plans.Count) return false;
         retainedPlans=plans.Count==0?null:plans;
@@ -66,7 +69,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || checkpoint.Cursor.Version!=shown.Version ||
                 !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) || original.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
                 !CostSummaryOrigin.Matches(data,conn,checked((int)original.Owner.ContractId)) ||
-                CostTabFamily(original,id,field) is not { } children || !MatchesCostTabFamily(original,data,id,field,children,out var retainedPlans))
+                !RequiresCostTabFamilyProof(original,data,id,field,input) || CostTabFamily(original,id,field) is not { } children || !MatchesCostTabFamily(original,data,id,field,children,out var retainedPlans))
                 throw new SqlWriteDependencyException("Изменился исходный снимок комплектующих КП.");
             var family=new ExcelReplacementFamily(Array.AsReadOnly(children),
                 ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true,retainedPlans:retainedPlans),retainedPlans);

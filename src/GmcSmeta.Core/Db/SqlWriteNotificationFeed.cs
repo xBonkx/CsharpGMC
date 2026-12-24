@@ -121,30 +121,43 @@ public sealed record SqlWriteFeedPage
         return true;
     }
 
-    // This two-command route does not admit a third journal operation, even an
-    // invisible no-op/fence. Neither receipt substitutes for the native cell read.
+    // One root and either one article (both orders) or two distinct direct
+    // articles after the root. Reject every intervening peer/fence/no-op.
     internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
-        SqlWriteReceipt article,SqlWriteReceipt root,SqlPositionNumericField field,SqlTotalsArticle articleKind,bool articleFirst=true)
+        SqlWriteReceipt article,SqlWriteReceipt root,SqlPositionNumericField field,SqlTotalsArticle articleKind,bool articleFirst=true) =>
+        ProvesMixedRootWrites(basis,session,contractId,positionId,[(articleKind,article)],root,field,articleFirst);
+
+    internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
+        IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,SqlWriteReceipt root,SqlPositionNumericField field,bool articleFirst)
     {
         if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
-            !SqlTotalsArticlePolicy.IsMixedRootArticle(articleKind)) return false;
+            articles.Count is <1 or >2 || articles.Count==2 && articleFirst) return false;
         var column=SqlPositionNumericPolicy.Column(field); var formula=SqlPositionNumericPolicy.FormulaTarget(field);
         if (session==Guid.Empty || contractId<=0 || positionId<=0 || basis.IsPartial || MoreInWindow ||
-            HasSilentJournalEntries || !HasValidContinuationFrom(basis) || Notifications is not [var a,var b] ||
-            a.CommitVersion>=b.CommitVersion || article.OperationId==root.OperationId ||
-            article.GeneratedIdentity is not null || root.GeneratedIdentity is not null ||
-            article.ClientSessionId!=session || root.ClientSessionId!=session ||
-            article.Changes is not [{ Target:{ Entity:SqlWriteEntity.Contract } p,
-                Before.Value:null or double } amount] || p.Id!=contractId ||
-            p.Field!=SqlTotalsArticlePolicy.Column(articleKind) || amount.Before.Equals(amount.After) ||
-            !SqlTotalsArticlePolicy.IsMixedRootPostimage(articleKind,amount.After) ||
+            HasSilentJournalEntries || !HasValidContinuationFrom(basis) || Notifications.Count!=articles.Count+1 ||
+            root.GeneratedIdentity is not null || root.ClientSessionId!=session ||
             root.Changes is not [{ Target:{ Entity:SqlWriteEntity.Position } f,Before.Value:null,After.Value:null },
                 { Target:{ Entity:SqlWriteEntity.Position } q,Before.Value:null or double,After.Value:double } number] ||
             f.Field!=formula || q.Field!=column || f.Id!=positionId || q.Id!=positionId || number.Before.Equals(number.After)) return false;
         bool Exact(SqlWriteNotification n,SqlWriteReceipt r,SqlWriteTarget changed) =>
             ContainsNotificationAfter(basis,n) && n.OperationId==r.OperationId && n.ClientSessionId==session &&
             n.RequestFingerprint==r.RequestFingerprint && n.Targets is [var target] && target==changed;
-        return articleFirst ? Exact(a,article,p) && Exact(b,root,q) : Exact(a,root,q) && Exact(b,article,p);
+        for(var i=1;i<Notifications.Count;i++)
+            if(Notifications[i-1].CommitVersion>=Notifications[i].CommitVersion) return false;
+        if (!Exact(Notifications[articleFirst ? 1 : 0],root,q)) return false;
+        var ids=new HashSet<Guid>{root.OperationId};
+        var kinds=new HashSet<SqlTotalsArticle>();
+        for(var i=0;i<articles.Count;i++)
+        {
+            var (kind,article)=articles[i];
+            if (!kinds.Add(kind) || !ids.Add(article.OperationId) || !SqlTotalsArticlePolicy.IsMixedRootArticle(kind) ||
+                articles.Count>1 && kind==SqlTotalsArticle.SmrPercent ||
+                article.GeneratedIdentity is not null || article.ClientSessionId!=session ||
+                article.Changes is not [{Target:{Entity:SqlWriteEntity.Contract} p,Before.Value:null or double} amount] ||
+                p.Id!=contractId || p.Field!=SqlTotalsArticlePolicy.Column(kind) || amount.Before.Equals(amount.After) ||
+                !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,amount.After) || !Exact(Notifications[articleFirst ? i : i+1],article,p)) return false;
+        }
+        return true;
     }
 
     private bool HasSilentJournalEntries { get; }

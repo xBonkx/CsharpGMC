@@ -339,10 +339,11 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
-        long contract, CancellationToken token)
+        long contract, CancellationToken token, SqlWriteReceipt? companyLiteralReceipt = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (contract != original.Owner.ContractId) return null;
+        if (contract != original.Owner.ContractId || companyLiteralReceipt is not null &&
+            OwnLiteralCompanyQuantity(companyLiteralReceipt,companyLiteralReceipt.ClientSessionId,original) is null) return null;
         try
         {
             if (resize is not null)
@@ -351,6 +352,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
             }
             var proof = ReadProof(conn, tx, new(Intent), token);
+            if (companyLiteralReceipt is not null && !MatchesCompanyQuantityArtifact(companyLiteralReceipt,proof)) return null;
             RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
             if (IsExcelReplacement)
             {

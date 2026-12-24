@@ -172,7 +172,7 @@ internal sealed class SystemCopyDialog : Window
 
     internal SystemCopyDialog(Window owner, string sourceName, string suggested,
         IReadOnlyList<DocRow> destinations, int sourceContractId,
-        Func<DocRow,CancellationToken,Task<SqlSystemCopyCommand.Basis?>>? checkDestination = null)
+        Func<DocRow,CancellationToken,Task<SqlSystemCopyCommand.Basis?>>? checkDestination = null, bool sourceIsSubsection = false)
     {
         Owner = owner;
         Title = "Копировать систему";
@@ -217,6 +217,7 @@ internal sealed class SystemCopyDialog : Window
         var hint = WorkspaceWindowUi.Hint(checkDestination is null
             ? "Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."
             : "Копируются подразделы и комплектующие без распределения по этапам. Внешние ссылки м² останутся внутри копии.");
+        if(sourceIsSubsection) hint.Text = "В текущем КП копия останется подразделом. В другом КП этого объекта она станет отдельной системой.";
         panel.Children.Add(hint);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 3 };
@@ -239,7 +240,7 @@ internal sealed class SystemCopyDialog : Window
             Validate();
             if (checkDestination is null) return;
             if (Target is not { } target || target.Id == sourceContractId)
-            { hint.Text = "Копия останется в текущем КП."; return; }
+            { hint.Text = sourceIsSubsection ? "Копия останется подразделом текущей системы." : "Копия останется в текущем КП."; return; }
             using var request = new CancellationTokenSource();
             checking = request;
             hint.Text = "Проверка источника и назначения…";
@@ -249,7 +250,7 @@ internal sealed class SystemCopyDialog : Window
                 if (request.IsCancellationRequested || !ReferenceEquals(Target,target)) return;
                 CheckedDestination = proof;
                 hint.Text = proof is null ? "Назначение недоступно. Выберите другое КП." :
-                    $"В конец «{target.Title}» (№{target.Id}) будет добавлена система без распределения по этапам. Строки м² из других разделов развернутся в новой системе.";
+                    $"В конец «{target.Title}» (№{target.Id}) будет добавлена {(sourceIsSubsection ? "отдельная система из подраздела" : "система")} без распределения по этапам. Строки м² из других разделов развернутся в новой системе.";
             }
             catch (Exception ex)
             {

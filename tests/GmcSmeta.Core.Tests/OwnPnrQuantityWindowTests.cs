@@ -141,4 +141,36 @@ public sealed class OwnPnrQuantityWindowTests
         var foreign=Receipt(true,kind:kind,after:null,owner:Guid.NewGuid());
         Assert.False(Proof(Page(foreign),foreign));
     }
+    [Theory]
+    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount)]
+    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.PnrCost,SqlTotalsArticle.TransportCost)]
+    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.SmrAmount,SqlTotalsArticle.OtherCost)]
+    public void RootThenTwoDistinctArticlesRequiresCompleteOrderedNativeReceipts(SqlPositionNumericField field,SqlTotalsArticle left,SqlTotalsArticle right)
+    {
+        var root=Receipt(false,field:field); var a=Receipt(true,kind:left); var b=Receipt(true,kind:right,after:4);
+        var cursor=new SqlWriteFeedCursor(epoch,13,1,7);
+        var events=new[]{Event(root,11),Event(a,12),Event(b,13)};
+        (SqlTotalsArticle Kind,SqlWriteReceipt Receipt)[] articles=[(left,a),(right,b)];
+        bool Exact(SqlWriteFeedPage page)=>page.ProvesMixedRootWrites(Basis,session,5,42,articles,root,field,false);
+        var cut=new SqlWriteFeedPage(cursor,events);
+        Assert.True(Exact(cut));
+        Assert.False(cut.ProvesMixedRootWrites(Basis,session,5,42,articles,root,field,true));
+        Assert.False(cut.ProvesMixedRootWrites(Basis,session,5,42,[(right,b),(left,a)],root,field,false));
+        Assert.False(Exact(new(cursor,[events[0],events[2],events[1]])));
+        Assert.False(Exact(new(cursor,[events[0],events[1],Event(b,12)])));
+        Assert.False(Exact(new(cursor,events,silentJournalEntries:true)));
+        Assert.False(Exact(new(cursor,events,more:true)));
+        Assert.False(Exact(new(cursor,[events[0],events[1]])));
+        Assert.False(Exact(new(new SqlWriteFeedCursor(epoch,14,1,7),[..events,Event(Receipt(true,kind:SqlTotalsArticle.ReserveCost),14)])));
+        var repeat=Receipt(true,kind:left,after:7);
+        Assert.False(new SqlWriteFeedPage(cursor,[events[0],events[1],Event(repeat,13)]).ProvesMixedRootWrites(
+            Basis,session,5,42,[(left,a),(left,repeat)],root,field,false));
+        var peer=Receipt(true,kind:right,owner:Guid.NewGuid());
+        Assert.False(new SqlWriteFeedPage(cursor,[events[0],events[1],Event(peer,13)]).ProvesMixedRootWrites(
+            Basis,session,5,42,[(left,a),(right,peer)],root,field,false));
+        var replacement=Receipt(true,kind:right,operation:b.OperationId,after:5);
+        Assert.False(cut.ProvesMixedRootWrites(Basis,session,5,42,[(left,a),(right,replacement)],root,field,false));
+        Assert.False(cut.ProvesMixedRootWrites(Basis,session,5,42,[(left,a)],root,field,false));
+    }
+
 }
