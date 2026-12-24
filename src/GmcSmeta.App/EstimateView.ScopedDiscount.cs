@@ -106,7 +106,7 @@ public partial class EstimateView
         SqlTotalsArticleOriginal? VerifiedHeaderSeries = null, IReadOnlySet<Guid>? FirstSupplierBurstProof = null,
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
         SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
-        Guid? DirectArticleInverseOperation = null);
+        Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -117,6 +117,8 @@ public partial class EstimateView
         Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null)
     {
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
+        var capturedCost=CaptureAddressedCostRead(sparse,displayedFinancial,requiredDisplayed);
+        if(_scopedCellBurst is {AddressedPurchaseLane:true,CostTabOwner:not null})StartupTrace.Mark(capturedCost is not null?"addressed_cost_capture_exact":"addressed_cost_capture_refused");
         var displayedIdentity = requiredDisplayed is not null && ReferenceEquals(_scopedIdentityCursor,requiredDisplayed)
             ? _scopedEstimateIdentity : null;
         var literalSession = _scopedSession;
@@ -280,14 +282,18 @@ public partial class EstimateView
                 }
             }
             CompanyScalarSparse? companySparse=null;
+            AddressedCostReadback? addressedCost=null;
             bool addressedHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedPurchase:true} historyAdapter} priorHistory &&
                 sparse?.Writes is [(var historyWrite,var historyReceipt)] && ReferenceEquals(historyWrite,historyAdapter) && ReferenceEquals(historyReceipt,priorHistory.Receipt);
+            if(capturedCost is not null)StartupTrace.Mark($"addressed_cost_worker_{document is null}_{checkCells}_{pending is null}_{!checkpoint.HistoryLost}_{probeKinds is not null && enabled.SetEquals(probeKinds)}_{checkpoint.Window is not null}");
             if (document is null && checkCells && (pending is null || addressedHistory) && sparse is {} addressedRead && requiredDisplayed is {} floor &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is {} ap && TryReadOwnAddressedPurchaseSparse(conn,tx,nonce,_contractId,floor,ap,cursor,addressedRead,
                     displayedIdentity,displayedFinancial,literalSession,ct,history:addressedHistory) is {} addressed)
             {
                 companySparse=addressed.Sparse; document=companySparse.Document; metadata=companySparse.Metadata; sparseCells=addressed.Cells;
+                if(!addressedHistory)addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct);
+                if(capturedCost is not null)StartupTrace.Mark(addressedCost is not null?"addressed_cost_prepared_exact":"addressed_cost_prepared_refused");
                 StartupTrace.Mark(addressedHistory?"estimate_scoped_addressed_purchase_history_sparse":"estimate_scoped_addressed_purchase_sparse");
             }
             bool companySingle=pendingReadback is { HistoryOwnerCurrent:true } acceptedCompany &&
@@ -646,6 +652,7 @@ public partial class EstimateView
                         (purchasePair.Projection?.Prepared?.MatchesOwner(identityCells,purchasePair.Key) ?? true)) &&
                     (purchasePair.Projection is null || purchasePair.Projection.Matches(cells) && purchasePair.Projection.MatchesDisplay(document))
                     ? purchasePair.Operation : null,
+                AddressedCostReadback: addressedCost,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
                     pendingReadback, areaUndo, areaRedo, areaExpand, literalSession, ct));

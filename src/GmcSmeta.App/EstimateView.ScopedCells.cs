@@ -261,7 +261,7 @@ public partial class EstimateView
                 fifo.GroupBy(i => i.Receipt.Changes[0].Target).Select(g => g.Last()).ToHashSet().SetEquals(latest))
                 return new(document,cells,latest,ParentFifo:fifo,HeaderOriginal:original);
         }
-        if (burst.AddressedPurchaseLane && burst.CostTabOwner is null)
+        if (burst.AddressedPurchaseLane)
             // A mixed note + purchase FIFO must use the complete native reader.
             // Neither the purchase-only sparse graph nor the note-only sparse
             // projection may stand in for the other's postimage.

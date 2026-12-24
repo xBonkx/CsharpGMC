@@ -42,7 +42,8 @@ public partial class EstimateView
     // a refused, unresolved or displaced ticket can neither replace its read nor prove it.
     private bool ExactAddressedInputPrefix(ScopedCellBurst burst)
     {
-        if (!burst.AddressedPurchaseLane || burst.CostTabOwner is not null || burst.Arrival is not null ||
+        if (!burst.AddressedPurchaseLane || burst.CostTabOwner is not null &&
+            (!CostAddressedPurchaseOwnerCurrent(burst) || burst.Accepted.Any(a=>a.Field!="purchase_price")) || burst.Arrival is not null ||
             !burst.Preparation.IsCompletedSuccessfully || burst.CompanyRows is not {} ids || burst.Pending.Count!=0 ||
             ids.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || ids.Count!=burst.Accepted.Count ||
             ids.Count!=_scopedCellReadbacks.Count || burst.Next!=ids.Count || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
@@ -51,7 +52,9 @@ public partial class EstimateView
             basis.Original.FixtureNonce!=burst.Nonce || basis.Original.Identity.ContractId!=_contractId ||
             basis.Original.Identity.ObjectId!=_objectId) return false;
         var seen=new HashSet<long>();
-        return burst.Accepted.All(a=>ids.Contains(a.Id) && seen.Add(a.Id) && OwnAddressedInput(burst,basis,a));
+        bool exact=burst.Accepted.All(a=>ids.Contains(a.Id) && seen.Add(a.Id) && OwnAddressedInput(burst,basis,a));
+        if(burst.CostTabOwner is not null)StartupTrace.Mark(exact?"addressed_cost_prefix_receipts_exact":"addressed_cost_prefix_receipts_refused");
+        return exact;
     }
 
     // BeginningEdit still needs the mounted row's exact native candidate (AddressedPurchaseEditorReady).
@@ -90,17 +93,21 @@ public partial class EstimateView
             prior.Original.Identity.ContractId!=contract || identity is not {EstimateCells:true} ||
             identity.Nonce!=nonce || identity.Owner!=prior.Original.Identity ||
             sparse is not {Journal:null,Expense:null,HeaderOriginal:null,MixedTotals:null,Structure:null} ||
-            sparse.Document.ContractId!=contract || sparse.Document.Locked || sparse.Document.Form!=identity.Owner.Form) return null;
+            sparse.Document.ContractId!=contract || sparse.Document.Locked || sparse.Document.Form!=identity.Owner.Form)
+        { StartupTrace.Mark("addressed_purchase_sparse_owner_refused"); return null; }
         try
         {
-            if (SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries(conn,tx,prior.Original,floor,page,sparse.Writes,session,token,history:history) is not {} verified ||
-                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
-                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner) return null;
+            if (SqlFinancialGraphCommand.ReadOwnAddressedPurchaseSeries(conn,tx,prior.Original,floor,page,sparse.Writes,session,token,history:history) is not {} verified)
+            { StartupTrace.Mark("addressed_purchase_sparse_native_refused"); return null; }
+            if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
+                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner)
+            { StartupTrace.Mark("addressed_purchase_sparse_header_refused"); return null; }
             var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
             var document=sparse.Document;
             if (metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
                 metadata.Id!=contract || metadata.ObjectId!=identity.Owner.ObjectId || metadata.CompanyId!=identity.Owner.CompanyId ||
-                metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase) return null;
+                metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)
+            { StartupTrace.Mark("addressed_purchase_sparse_metadata_refused"); return null; }
             // Only literal internal purchase changed. Client sums, component topology and
             // stage projection did not: preserve them rather than running their calculations.
             var rows=document.Rows.ToArray();
@@ -111,31 +118,38 @@ public partial class EstimateView
             {
                 var old=rows[i];
                 if(old.IsSystem) continue;
-                if(p>=positions.Length || !ReferenceEquals(positions[p],old)) return null;
+                if(p>=positions.Length || !ReferenceEquals(positions[p],old))
+                { StartupTrace.Mark("addressed_purchase_sparse_order_refused"); return null; }
                 if(verified.Values.TryGetValue(old.Id,out var value))
                 {
                     token.ThrowIfCancellationRequested();
-                    if(old.IsSub || old.OutOfKp || old.IsAreaSummary || old.ParentPositionId is not null ||
-                        !identity.Rows.TryGetValue(old.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
-                        native.System!=old.SystemId || native.Purchase.Value is not null ||
-                        verified.Original.AddressedPurchases?.TryGetValue(old.Id,out var proof)!=true ||
-                        !proof.MatchesDisplay(verified.Original,old.Id,old.SystemId,old.Name,old.Unit) ||
-                        old.PurchasePrice!=(value.Before.Value is double prev ? Money.FromDouble(prev) : (decimal?)null) ||
-                        value.After.Value is not (null or double)) return null;
+                    if(old.IsSub || old.OutOfKp || old.IsAreaSummary || old.ParentPositionId is not null)
+                    { StartupTrace.Mark("addressed_purchase_sparse_row_shape_refused"); return null; }
+                    if(!identity.Rows.TryGetValue(old.Id,out var native) || native is not {Parent:null,StageSource:null,Outside:false} ||
+                        native.System!=old.SystemId || native.Purchase.Value is not null)
+                    { StartupTrace.Mark("addressed_purchase_sparse_row_identity_refused"); return null; }
+                    if(verified.Original.AddressedPurchases?.TryGetValue(old.Id,out var proof)!=true ||
+                        !proof.MatchesDisplay(verified.Original,old.Id,old.SystemId,old.Name,old.Unit))
+                    { StartupTrace.Mark("addressed_purchase_sparse_row_proof_refused"); return null; }
+                    if(old.PurchasePrice!=(value.Before.Value is double prev ? Money.FromDouble(prev) : (decimal?)null) ||
+                        value.After.Value is not (null or double))
+                    { StartupTrace.Mark("addressed_purchase_sparse_row_price_refused"); return null; }
                     rows[i]=positions[p]=old with {PurchasePrice=value.After.Value is double next ? Money.FromDouble(next) : null};
                     applied++;
                     if(sparse.Cells.Numbers.TryGetValue((old.Id,"purchase_price"),out var cell))
                     {
                         if(cell.Field!=SqlPositionNumericField.PurchasePrice || cell.ContractId!=contract ||
                             cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch || cell.PositionId!=old.Id ||
-                            cell.FormulaEvidence.Value is not null || !cell.Value.Equals(value.Before)) return null;
+                            cell.FormulaEvidence.Value is not null || !cell.Value.Equals(value.Before))
+                        { StartupTrace.Mark("addressed_purchase_sparse_number_refused"); return null; }
                         (numbers??=new(sparse.Cells.Numbers))[(old.Id,"purchase_price")]=
                             new(cell.Identity,cell.Field,value.After,cell.FormulaEvidence);
                     }
                 }
                 p++;
             }
-            if(applied!=verified.Values.Count || p!=positions.Length) return null;
+            if(applied!=verified.Values.Count || p!=positions.Length)
+            { StartupTrace.Mark("addressed_purchase_sparse_count_refused"); return null; }
             return (new(document with {Rows=rows,PositionsInOrder=positions},metadata,identity,new(cursor,verified.Original),verified.Operations),
                 numbers is null ? sparse.Cells : sparse.Cells with { Numbers=numbers });
         }

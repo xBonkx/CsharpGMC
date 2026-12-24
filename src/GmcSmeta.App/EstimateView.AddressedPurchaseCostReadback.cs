@@ -27,21 +27,25 @@ public partial class EstimateView
     {
         if (!burst.AddressedPurchaseLane || burst.CostTabOwner?.Invoke()!=true ||
             burst.Arrival is not null || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
-            _scopedEstimateFinancial is not {} parent || !ReferenceEquals(parent.Cursor,burst.Cursor)) return false;
+            _scopedEstimateFinancial is not {} parent || !ReferenceEquals(parent.Cursor,burst.Cursor))
+        { StartupTrace.Mark("addressed_cost_prefix_owner_refused"); return false; }
         bool summary=_visibleEstimateMode=="summary";
         if (!summary && _visibleEstimateMode!="materials") return false;
         var basis=summary?_scopedSummaryFinancial:_scopedMaterialsFinancial;
         var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
         var seen=summary?_summaryFeedObserved:_materialsFeedObserved;
         var kinds=summary?_summaryFeedKinds:_materialsFeedKinds;
-        return basis is not null && cursor is not null && seen is not null &&
-            ReferenceEquals(cursor,basis.Cursor) && cursor.IsCompletedContinuationOf(burst.Cursor) &&
-            cursor.Version==burst.Cursor.Version && seen.IsCompletedContinuationOf(cursor) && seen.Version==cursor.Version &&
-            ReferenceEquals(cursor,summary?_summaryFeedBasis:_materialsFeedBasis) &&
-            kinds is not null && _scopedFeedKinds?.SetEquals(kinds)==true &&
-            basis.Original.Identity==parent.Original.Identity &&
-            basis.Original.FixtureNonce==parent.Original.FixtureNonce &&
-            (!summary || ReferenceEquals(_scopedSummaryOwner,burst.Cursor));
+        if(basis is null || cursor is null || seen is null) { StartupTrace.Mark("addressed_cost_prefix_native_missing"); return false; }
+        if(!ReferenceEquals(cursor,basis.Cursor) || !cursor.IsCompletedContinuationOf(burst.Cursor) || cursor.Version!=burst.Cursor.Version)
+        { StartupTrace.Mark("addressed_cost_prefix_cursor_refused"); return false; }
+        if(!seen.IsCompletedContinuationOf(cursor) || seen.Version!=cursor.Version)
+        { StartupTrace.Mark("addressed_cost_prefix_observed_refused"); return false; }
+        if(!ReferenceEquals(cursor,summary?_summaryFeedBasis:_materialsFeedBasis) || kinds is null || _scopedFeedKinds?.SetEquals(kinds)!=true)
+        { StartupTrace.Mark("addressed_cost_prefix_feed_refused"); return false; }
+        if(basis.Original.Identity!=parent.Original.Identity || basis.Original.FixtureNonce!=parent.Original.FixtureNonce ||
+            summary && !ReferenceEquals(_scopedSummaryOwner,burst.Cursor))
+        { StartupTrace.Mark("addressed_cost_prefix_identity_refused"); return false; }
+        StartupTrace.Mark("addressed_cost_prefix_exact"); return true;
     }
 
     // Freeze ONLY the currently mounted cost table. The other tabs retain their

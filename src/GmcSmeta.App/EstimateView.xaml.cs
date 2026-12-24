@@ -317,7 +317,8 @@ public partial class EstimateView : UserControl
         _costTabDocumentReadbackPending = false;
         if (!ReferenceEquals(_estimateSearchIndex?.Rows, est.Rows)) _estimateSearchIndex = null;
         var verifiedMixedArticle = CaptureMixedArticleTerminal(scopedInsert);
-        InvalidateCostSummary();
+        bool retainedSummary=AddressedCostPublicationCurrent(scopedInsert,"summary");
+        if(!retainedSummary)InvalidateCostSummary();
         InvalidateCostTotals();
         _mixedArticleTerminal = verifiedMixedArticle;
         CancelMaterialsRead(); // a new authoritative estimate supersedes a clean in-flight read
@@ -429,10 +430,14 @@ public partial class EstimateView : UserControl
 
         // Undo snapshot was captured with the estimate on the background thread
         // and applied by ReloadDocumentAsync, after checking the SQL revision.
-        if (_visibleEstimateMode == "summary") _ = LoadCostSummaryAsync();
+        if (_visibleEstimateMode == "summary" && !TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent))
+        {
+            if(retainedSummary)InvalidateCostSummary();
+            _ = LoadCostSummaryAsync();
+        }
         if (_visibleEstimateMode == "totals" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&
             !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync();
-        if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
+        if (_visibleEstimateMode == "materials" && !TryPublishAddressedCostReadback(scopedInsert,FocusOwnerCurrent)) _ = LoadMaterialsAsync();
         if (_inlineStagesOn)
         {
             if (!_stageReadbackRequired) _ = RefreshInlineStagesAsync();
