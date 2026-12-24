@@ -2045,6 +2045,7 @@ public partial class EstimateView
     }
 
     private bool CanPasteScopedNumber(EditableEstimateRow row, string? field) =>
+        HistoricalSaleFor([row.Id],field) is null &&
         _scopedCellBurst is null && _scopedEstimateFinancial?.Original.IsNumberedMain != true &&
         !row.IsGroup && !(row.IsSub && field == "qty") &&
         (!row.IsSub || field != "purchase_price" || CanEditFinancialCell(row, field)) &&

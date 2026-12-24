@@ -15,6 +15,16 @@ public partial class EstimateView
         internal bool LegalAddendumSummaryPlanProven { get; init; }
     }
     private ScopedFinancialBasis? _scopedEstimateFinancial;
+    // Never install the historical single-price proof as a general financial snapshot.
+    private ScopedFinancialBasis? _historicalKpSale;
+
+    private ScopedFinancialBasis? HistoricalSaleFor(IReadOnlyList<long> ids,string? field) =>
+        field=="price" && ids.Count==1 && _scopedEstimateFinancial is null &&
+        _historicalKpSale is {} b && FinancialBasisCurrent(b,_scopedCursor) &&
+        b.Original.FixtureNonce==_scopedReadNonce && b.Original.HistoricalSale?.CanEdit(b.Original,ids[0])==true ? b : null;
+
+    private ScopedFinancialBasis? FinancialForEditor(IReadOnlyList<long> ids,string? field)=>
+        _scopedEstimateFinancial ?? HistoricalSaleFor(ids,field);
     private ScopedFinancialBasis? _scopedSummaryFinancial;
     private ScopedFinancialBasis? _scopedMaterialsFinancial;
 
@@ -77,14 +87,16 @@ public partial class EstimateView
         if(field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") || _estimate is not { } estimate ||
             field == "qty" && (row.IsGroup || row.Source.ParentPositionId is not null) ||
-            !FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) || !ScopedEstimateReady(estimate) ||
+            !FinancialBasisCurrent(FinancialForEditor([row.Id],field), _scopedCursor) || !ScopedEstimateReady(estimate) ||
             _scopedCellBurst is not null || _inlineStagesOn || _visibleEstimateMode != "estimate" ||
             row.IsSystem || row.IsSub && field != "purchase_price" || row.IsAreaSummary && field == "qty" || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos", estimate.BasisAllowed,
                 _serverConflict, Volatile.Read(ref _pendingWrites))) return false;
-        if (_scopedEstimateFinancial!.Original is { IsNumberedMain: true, EstimateCells: false } && (row.IsGroup || row.IsAreaSummary)) return false;
+        if(_scopedEstimateFinancial is null)
+            return !row.IsVirtual && !row.IsGroup && !row.IsSub && !row.IsAreaSummary && HistoricalSaleFor([row.Id],field) is not null;
+        if (_scopedEstimateFinancial.Original is { IsNumberedMain: true, EstimateCells: false } && (row.IsGroup || row.IsAreaSummary)) return false;
         var ids = row.IsGroup ? row.GroupMemberIds : new[] { (long)row.Id };
         return ids.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             ids.All(id => SqlFinancialGraphCommand.SupportsCell(_scopedEstimateFinancial!.Original, id, field));
@@ -98,7 +110,7 @@ public partial class EstimateView
 
     // Linked quantity is a single direct editor route, not a bulk/paste capability.
     private bool NeedsFinancialEditorGraph(IReadOnlyList<long> ids, string field) =>
-        NeedsFinancialGraph(ids,field) || field == "qty" && ids.Count == 1 &&
+        HistoricalSaleFor(ids,field) is not null || NeedsFinancialGraph(ids,field) || field == "qty" && ids.Count == 1 &&
         FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) &&
         _scopedCells?.Numbers.ContainsKey((ids[0], field)) != true &&
         SqlFinancialGraphCommand.SupportsCell(_scopedEstimateFinancial!.Original, ids[0], field);
@@ -107,7 +119,7 @@ public partial class EstimateView
     // pins the exact financial Snapshot used by the typed root reservation.
     // Do not widen NeedsFinancialEditorGraph: it gates old bulk/paste/fallback.
     private ScopedFinancialBasis? EstimateFormulaFinancialBasis(IReadOnlyList<long> ids,string field) =>
-        NeedsFinancialEditorGraph(ids,field) ? _scopedEstimateFinancial :
+        NeedsFinancialEditorGraph(ids,field) ? FinancialForEditor(ids,field) :
         field=="qty" && ids.Count==1 && NeedsIdentityQuantity(ids[0]) &&
         _scopedEstimateFinancial is {} basis && FinancialBasisCurrent(basis,_scopedCursor) &&
         basis.FinancialRoots?.CanReserve(basis.Original,ids[0],field)==true ? basis : null;
@@ -128,7 +140,7 @@ public partial class EstimateView
         var cells = _scopedCells;
         var key = row.GroupKey;
         var displayedMembers = row.GroupMemberIds;
-        var basis = _scopedEstimateFinancial;
+        var basis = ordinaryGroup?_scopedEstimateFinancial:FinancialForEditor(ids,field);
         var document = _estimate;
         var cursor = _scopedCursor;
         var session = _scopedSession;
@@ -148,7 +160,7 @@ public partial class EstimateView
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
-        bool OwnerCurrent() => ReferenceEquals(basis, _scopedEstimateFinancial) && ReferenceEquals(document, _estimate) &&
+        bool OwnerCurrent() => ReferenceEquals(basis, ordinaryGroup?_scopedEstimateFinancial:FinancialForEditor(ids,field)) && ReferenceEquals(document, _estimate) &&
             ReferenceEquals(cursor, _scopedCursor) && session == _scopedSession && nonce == _scopedReadNonce &&
             connection == _sqlConnectionString && !_detached && document is not null &&
             ReferenceEquals(metadata, _doc) && visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion;
@@ -195,7 +207,9 @@ public partial class EstimateView
                         groupAmount = EstimateGroups.PreviewPreparedPriceAmount(document, ids, groupDisplayedAmount, groupedCommand.Intent.Changes);
                     return groupedCommand;
                 }
-                var command = field == "qty"
+                var command = basis!.Original.HistoricalSale is {} historical
+                    ? historical.Prepare(basis.Original,ids.Single(),input,Guid.NewGuid(),session)
+                    : field == "qty"
                     ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis!.Original, ids.Single(), input, Guid.NewGuid(), session)
                     : SqlFinancialGraphCommand.CreateCells(basis!.Original, field, inputs, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);

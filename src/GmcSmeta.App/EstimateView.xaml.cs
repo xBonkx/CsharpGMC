@@ -2081,6 +2081,7 @@ public partial class EstimateView : UserControl
                         ? proof.Original.Identity.StageOf.HasValue && proof.Original.SummaryLink.ParentAnnex is { Length: > 0 }
                             ? null : proof with { Original = proof.Original with { SummaryLink = null } }
                         : loaded.Financial;
+                    _historicalKpSale = loaded.HistoricalKpSale;
                     _scopedEstimateIdentity = loaded.IdentityCells;
                     _scopedIdentityCursor = loaded.ScopedCursor;
                     ResetScopedQueue();

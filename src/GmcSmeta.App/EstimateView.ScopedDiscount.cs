@@ -107,7 +107,7 @@ public partial class EstimateView
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
         SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
         Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null,
-        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null);
+        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -791,13 +791,23 @@ public partial class EstimateView
                     }
                 }
             }
+            ScopedFinancialBasis? historicalSale=null;
+            if(financialBasis is null && document is {Locked:false} && !cursor.IsPartial &&
+                enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
+                try
+                {
+                    if(SqlFinancialGraphCommand.HistoricalKpSale.Capture(conn,tx,_contractId,nonce,cursor.ProtocolEpoch,ct) is {} historical)
+                        historicalSale=new(cursor,historical);
+                }
+                catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or OverflowException)
+                { /* optional single-cell capability only; never withhold the read-only estimate */ }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
                 PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
-                Financial: financialBasis,
+                Financial: financialBasis, HistoricalKpSale:historicalSale,
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
                 FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(
@@ -1818,7 +1828,7 @@ public partial class EstimateView
                     ? financial.IsAddressedFinancialRoot
                         ? loaded.FinancialRootHistoryOperation==pending.Receipt.OperationId
                         : financial.IsAddressedLinkedSale && loaded.LinkedSaleHistoryOperation==pending.Receipt.OperationId ||
-                            loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
+                            (loaded.Financial ?? loaded.HistoricalKpSale) is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
                 : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
                     ? number.IsPreparedBulkEstimate ? ReferenceEquals(loaded.VerifiedBulkGroup,pending.Receipt) :
                         number.IsOwnedSummarySupplierWorkCost
