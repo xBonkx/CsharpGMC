@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
@@ -245,6 +246,45 @@ internal sealed class ScopedEnterHarness : IDisposable
         Console.WriteLine($"PASS {grid.Name}: exact native {field}, unchanged Enter, retired owner, deliberate precision change and own inverse.");
     }
 
+    // A cached container alone does not mean that a person can click it. Test
+    // the actual mounted cell/content against the scroll viewport and its hit
+    // test, including horizontal clipping and frozen-column occlusion.
+    private static bool TargetVisible(DataGrid grid, object item, DataGridColumn column)
+    {
+        if (!grid.IsVisible || column.Visibility != Visibility.Visible ||
+            grid.ItemContainerGenerator.ContainerFromItem(item) is not DataGridRow row ||
+            !ReferenceEquals(row.Item, item) || !row.IsVisible ||
+            GridViewportOffsets.FindViewport(GridViewportOffsets.FindScrollViewer(grid)) is not { } viewport ||
+            GridViewportOffsets.RowY(row, viewport, requireIntersection: true) is null ||
+            column.GetCellContent(item) is not { IsVisible: true, ActualWidth: > 0, ActualHeight: > 0 } content ||
+            !viewport.IsAncestorOf(content) ||
+            OwningCell(content) is not { IsVisible: true } cell || !ReferenceEquals(cell.Column, column) ||
+            !ReferenceEquals(cell.DataContext, item) || !row.IsAncestorOf(cell)) return false;
+
+        var hitArea = content.TransformToAncestor(viewport).TransformBounds(new Rect(content.RenderSize));
+        if (!double.IsFinite(hitArea.X) || !double.IsFinite(hitArea.Y)) return false;
+        hitArea.Intersect(new Rect(viewport.RenderSize));
+        if (hitArea.IsEmpty || hitArea.Width <= 0 || hitArea.Height <= 0) return false;
+        var point = new Point(hitArea.X + hitArea.Width / 2, hitArea.Y + hitArea.Height / 2);
+        return ReferenceEquals(OwningCell(viewport.InputHitTest(point) as DependencyObject), cell);
+    }
+
+    private static DataGridCell? OwningCell(DependencyObject? node)
+    {
+        for (; node is not null; node = node switch
+        {
+            Visual visual => VisualTreeHelper.GetParent(visual),
+            FrameworkContentElement content => content.Parent,
+            ContentElement content => ContentOperations.GetParent(content),
+            _ => null
+        })
+        {
+            if (node is DataGridCell cell) return cell;
+            if (node is DataGridRow or DataGrid) return null;
+        }
+        return null;
+    }
+
     internal static TextBox? Begin(DataGrid grid,object row,DataGridColumn column,Action<string,double>? measure=null)
     {
         long mark=measure is null?0:System.Diagnostics.Stopwatch.GetTimestamp();
@@ -252,17 +292,50 @@ internal sealed class ScopedEnterHarness : IDisposable
         {
             if(measure is null)return;
             var end=System.Diagnostics.Stopwatch.GetTimestamp();
-            measure(name,System.Diagnostics.Stopwatch.GetElapsedTime(mark,end).TotalMilliseconds);mark=end;
+            measure(name,System.Diagnostics.Stopwatch.GetElapsedTime(mark,end).TotalMilliseconds);
+            mark=System.Diagnostics.Stopwatch.GetTimestamp();
         }
-        grid.ScrollIntoView(row,column); grid.UpdateLayout();Phase("scroll_layout");
+        // Keep the original route for existing callers. Only the diagnostic
+        // path distinguishes a real visible click target from a scroll target.
+        var source=grid.ItemsSource;
+        bool CurrentTarget() => ReferenceEquals(grid.ItemsSource,source) &&
+            ReferenceEquals(grid.CurrentCell.Item,row) && ReferenceEquals(grid.CurrentCell.Column,column);
+        var visible=measure is not null && TargetVisible(grid,row,column);
+        Phase(visible?"target_visible":"target_scroll");
+        if(!visible)
+        {
+            grid.ScrollIntoView(row,column);Phase("scroll_into_view");
+            grid.UpdateLayout();Phase("scroll_forced_layout");
+        }
         grid.CurrentCell=new(row,column);
         if(grid.SelectionUnit==DataGridSelectionUnit.Cell)
         {grid.SelectedCells.Clear();grid.SelectedCells.Add(grid.CurrentCell);}
         else grid.SelectedItem=row;
         grid.Focus();Phase("selection_focus");
+        if(measure is not null && !CurrentTarget())return null;
         var opened=grid.BeginEdit();Phase("begin_edit");if(!opened)return null;
+        if(!visible)
+        {
+            grid.UpdateLayout();Phase("editor_layout");
+            var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));Phase("find_editor");
+            return measure is null || CurrentTarget() ? editor : null;
+        }
+
+        // Like native typing, realize just the editor template first. Do not
+        // force the entire window through layout if a real editor is ready.
+        TextBox? FindCurrentEditor()
+        {
+            if(!CurrentTarget() || GridEditInteraction.EditingCellContent(grid) is not { } content) return null;
+            if(content is ContentPresenter presenter) presenter.ApplyTemplate();
+            return CurrentTarget() && ReferenceEquals(content,GridEditInteraction.EditingCellContent(grid))
+                ? GridEditInteraction.FindTextEditor(content) : null;
+        }
+        var current=FindCurrentEditor();Phase("find_editor");
+        if(current is { IsVisible:true, IsEnabled:true, IsReadOnly:false }) return current;
+        if(!CurrentTarget()) return null;
         grid.UpdateLayout();Phase("editor_layout");
-        var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));Phase("find_editor");return editor;
+        current=FindCurrentEditor();Phase("find_editor_after_layout");
+        return current is { IsVisible:true, IsEnabled:true, IsReadOnly:false } ? current : null;
     }
     internal static void Enter(DataGrid grid)
     {
