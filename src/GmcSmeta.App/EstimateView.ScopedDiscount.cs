@@ -120,6 +120,8 @@ public partial class EstimateView
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
         var capturedCost=CaptureAddressedCostRead(sparse,displayedFinancial,requiredDisplayed);
         if(_scopedCellBurst is {AddressedPurchaseLane:true,CostTabOwner:not null})StartupTrace.Mark(capturedCost is not null?"addressed_cost_capture_exact":"addressed_cost_capture_refused");
+        if(_scopedCellBurst is {FinancialRootBasis:not null,CostTabOwner:not null})
+            StartupTrace.Mark(capturedCost is not null?"financial_root_cost_capture_exact":"financial_root_cost_capture_refused");
         var displayedIdentity = requiredDisplayed is not null && ReferenceEquals(_scopedIdentityCursor,requiredDisplayed)
             ? _scopedEstimateIdentity : null;
         var literalSession = _scopedSession;
@@ -301,7 +303,9 @@ public partial class EstimateView
                     rootRead,displayedIdentity,rootBasis,verified,ct) is {} projected)
                 {
                     companySparse=projected.Sparse; document=companySparse.Document; metadata=companySparse.Metadata; sparseCells=projected.Cells;
-                    addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct);
+                    addressedCost=PrepareAddressedCostRead(capturedCost,companySparse,enabled,ct,financialRead:verified);
+                    if(capturedCost is not null)StartupTrace.Mark(addressedCost is not null?
+                        "financial_root_cost_prepared_exact":"financial_root_cost_prepared_refused");
                     StartupTrace.Mark("estimate_scoped_financial_root_series_sparse");
                 }
             }
