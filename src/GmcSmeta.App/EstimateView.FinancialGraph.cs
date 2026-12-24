@@ -234,6 +234,7 @@ public partial class EstimateView
         {
             NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
+            StartupTrace.Sample("rejected_numeric_financial_catch", preparing ? 1 : 0);
             if (preparing) RestoreRejectedPreparedNumericText(row, source, field, input, OwnerCurrent);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();

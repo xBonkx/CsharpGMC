@@ -54,6 +54,10 @@ internal static class RuntimeRecoveryNavigationChecks
             throw new Exception("Physical invalid symbol not entered.");
         ScopedEnterHarness.Enter(grid);
         Program.PumpUntil(() => editor.CanOfferDocumentSwitchRecovery, "definite rejected price settled");
+        // The next actual user gesture enters at Input priority. DataBinding
+        // work already queued by Enter must be complete before that boundary.
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Input);
+        if (!editor.CanOfferDocumentSwitchRecovery) throw new Exception("Recovery not settled at next Input.");
         var failure = ledger.Snapshot().Single();
         var settledRow = grid.Items.OfType<EditableEstimateRow>().Single(r => r.Id == position && !r.IsSystem);
         bool PriceRestored(EditableEstimateRow current) =>
