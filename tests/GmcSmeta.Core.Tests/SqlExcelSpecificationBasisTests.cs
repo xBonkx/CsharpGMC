@@ -83,8 +83,12 @@ public sealed class SqlExcelSpecificationBasisTests
         b.Sections[0].Positions[0].Extra["basis"]="изменено в Excel";
         var changedWorkbook=Assert.Single(Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(b,old)).Kept);
         Assert.False(SqlExcelAppendCommand.MatchesKeptBasis(changedWorkbook,manual));
-        Assert.Null(Select(b,old with {Note="ручное примечание"}));
-        Assert.Null(Select(b,old with {Price=51m}));
+        // An independently reference-only price/note difference cannot attest a different workbook basis.
+        foreach(var reference in new[]{old with {Note="ручное примечание"},old with {Price=51m}})
+        {
+            var keptReference=Assert.Single(Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(b,reference)).Kept);
+            Assert.False(SqlExcelAppendCommand.MatchesKeptBasis(keptReference,manual));
+        }
     }
 
     [Fact]

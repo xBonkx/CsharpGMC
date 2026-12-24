@@ -378,6 +378,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         IsDirectMaterialsPurchasePrice && IsIndependentLiteralPrice && originals.Length == 1 &&
         Intent.AtomicGroupId is null && IsEstimatePriceAfterMaterialPurchase(SqlPositionNumericPolicy.Column(next.Field)) && HasIndependentEstimateIntent(next);
 
+    // A is the ordinary cost-tab sale already painted in КП. B uses the displayed
+    // КП root's own native price and quantity, never A's projected display values.
+    internal bool AllowsWarmEstimateSale(SqlPurchasePriceKeyCommand next, long id,
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current) =>
+        IsDirectMaterialsSalePrice && IsOrdinaryInputLiteral && HasIndependentEstimateIntent(next) &&
+        next.ProjectLiteralEstimateNumber() is {Field:SqlPositionNumericField.SalePrice} post && post.PositionId==id &&
+        current.TryGetValue((id,"price"),out var sale) && sale.Field==post.Field &&
+        next.MatchesAmountDependency(0,sale,current,next.Changes(0).Price.Expected) &&
+        current.TryGetValue((id,"qty"),out var qty) && next.MatchesDirectSaleQuantity(qty,current);
+
     private bool HasIndependentEstimateIntent(SqlPurchasePriceKeyCommand next, bool bulk = false) =>
         IndependentEstimateOwners(next) &&
         (bulk ? NoBulkDependency(next.Intent) : !WritesDependency(Intent, next.Intent) && !WritesDependency(next.Intent, Intent));

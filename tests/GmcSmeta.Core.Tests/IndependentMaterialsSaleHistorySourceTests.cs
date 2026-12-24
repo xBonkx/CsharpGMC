@@ -287,6 +287,61 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WarmCostSaleThenEstimateSaleRequiresOwnDisjointNativeRoot(bool unknown)
+    {
+        var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
+        SqlScopedNumericCell Cell(long id,SqlPositionNumericField field=SqlPositionNumericField.SalePrice,double value=12,string? formula=null) =>
+            new(OrdinaryRoot(epoch,id),field,SqlWriteValue.From(value),SqlWriteValue.From(formula));
+        var cost=SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,Cell(10),Guid.NewGuid(),session,"15");
+        SqlPurchasePriceKeyCommand Kp(long id,string input="25", Guid? owner=null) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,Cell(id),Guid.NewGuid(),owner??session,input,
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var kp=Kp(11);
+        var basis=new Dictionary<(long,string),SqlScopedNumericCell>{[(11,"price")]=Cell(11),[(11,"qty")]=Cell(11,SqlPositionNumericField.Quantity)};
+        Assert.True(cost.AllowsWarmEstimateSale(kp,11,basis));
+        Assert.False(cost.AllowsWarmEstimateSale(Kp(10),10,basis));
+        Assert.False(cost.AllowsWarmEstimateSale(Kp(11,"2*9"),11,basis));
+        Assert.False(cost.AllowsWarmEstimateSale(Kp(11,owner:Guid.NewGuid()),11,basis));
+        basis[(11,"price")]=Cell(11,value:12.000000001); // same displayed price, different SQL FLOAT
+        Assert.False(cost.AllowsWarmEstimateSale(kp,11,basis));
+        basis[(11,"price")]=Cell(11); basis[(11,"qty")]=Cell(11,SqlPositionNumericField.Quantity,12,"=12");
+        Assert.False(cost.AllowsWarmEstimateSale(kp,11,basis));
+
+        var first=SqlWriteExecutor.Prepare(cost.Intent,cost); var second=SqlWriteExecutor.Prepare(kp.Intent,kp);
+        Assert.False(first.DomainScope.ConflictsWith(second.DomainScope));
+        var hold=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls=new List<Guid>(); var gate=new OrderedWriteGate();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,async command =>
+        {
+            await hold.Task;
+            calls.Add(command.Intent.OperationId);
+            return unknown ? new(SqlWriteExecutionState.Unconfirmed) :
+                new(SqlWriteExecutionState.ConfirmedApplied,new(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        }));
+        var a=queue.EnqueueScoped(first,gate.Reserve()); var b=queue.EnqueueScoped(second,gate.Reserve());
+        try { Assert.False(a.IsCompleted || b.IsCompleted); } finally { hold.SetResult(); }
+        var ack=await Task.WhenAll(a,b).WaitAsync(TimeSpan.FromSeconds(15));
+        if (unknown)
+        {
+            Assert.Equal(new[]{cost.Intent.OperationId},calls);
+            Assert.True(ack[0].UnknownCommit); Assert.False(ack[1].Saved || ack[1].UnknownCommit);
+            return;
+        }
+        Assert.Equal(new[]{cost.Intent.OperationId,kp.Intent.OperationId},calls);
+        Assert.All(ack,r=>Assert.True(r.Saved));
+        foreach (var (cmd,r) in new[]{cost,kp}.Zip(ack))
+        {
+            var result=r.ScopedResult!;
+            Assert.True(SqlWriteReceipt.IsConfirmed(session,cmd.Intent,result));
+            var inverse=cmd.CreateInverse(session,result,Guid.NewGuid());
+            Assert.All(result.Receipt!.Changes,c=>Assert.Contains(inverse.Intent.Changes,d=>
+                d.Target==c.Target && d.Expected.Equals(c.After) && d.Desired.Equals(c.Before)));
+        }
+    }
+
+    [Theory]
     [InlineData(SqlPositionNumericField.SalePrice)]
     [InlineData(SqlPositionNumericField.WorkPrice)]
     public void LiteralMaterialsPurchaseCanPrecedeIndependentEstimateSaleOnlyAcrossDifferentRoots(SqlPositionNumericField target)

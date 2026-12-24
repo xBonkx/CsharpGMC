@@ -20,24 +20,22 @@ public partial class EstimateView
         _scopedCellBurst is null && !_cellMoneyPreviewActive && !HasActiveEstimateEdit()
             ? row.ConfirmedSaleEvidence(doc,cursor,sales) : null;
 
-    // A six-decimal view is not the original text of a SQL FLOAT. Open only the admitted
-    // ordinary sale editor against its published scalar. Never change a row DTO or a writer.
-    private void OpenCostSaleLiteral(DataGridPreparingCellForEditEventArgs e, ScopedCells? cells,
-        SqlWriteFeedCursor floor, long id, long system, string? shown, Action<string> remember)
+    // A formatted row is not the original SQL FLOAT. Only open a native literal for an
+    // admitted scalar when this tab and КП own the same exact cell at the same checkpoint.
+    private void OpenCostLiteral(DataGridPreparingCellForEditEventArgs e, ScopedCells? cells,
+        SqlWriteFeedCursor floor, long id, long system, SqlPositionNumericField field, string? shown,
+        Func<decimal,string> display, Action<string> remember)
     {
+        var key=(id,SqlPositionNumericPolicy.Column(field));
         if (!OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || _serverConflict || _scopedWritePending ||
             _scopedCellBurst is not null || _saveAwaitingReadback || floor.IsPartial ||
             _scopedCursor is not {} owner || floor.Version!=owner.Version || !floor.IsCompletedContinuationOf(owner) ||
-            cells?.Numbers.GetValueOrDefault((id,"price")) is not {} cell ||
+            cells?.Numbers.GetValueOrDefault(key) is not {} cell ||
             cell.Identity is not {Schema32Fixture:true,ParentId:null,StageSourceId:null,ComponentNumeric:false} ||
             cell.ContractId!=_contractId || cell.Identity.ObjectId!=_objectId || cell.Identity.SystemId!=system ||
-            cell.PositionId!=id || cell.Identity.ProtocolEpoch!=floor.ProtocolEpoch || cell.Field!=SqlPositionNumericField.SalePrice ||
-            cell.FormulaEvidence.Value is not null || cell.Value.Value is not double raw || !(raw>0 && raw<=(double)NumberText.MaxNumber) ||
-            _scopedCells?.Numbers.GetValueOrDefault((id,"price")) is not {} parent || !cell.Value.Equals(parent.Value) ||
-            !SqlPlainPositionRead.SameIdentity(cell.Identity,parent.Identity) || parent.FormulaEvidence.Value is not null ||
-            Money.EditorText(Money.FromDouble(raw))!=shown || GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box) return;
-        var literal=cell.InputText;
-        if (NumberText.Parse(literal) is null || NumberText.SamePlainLiteral(literal,shown!)) return;
+            cell.PositionId!=id || cell.Identity.ProtocolEpoch!=floor.ProtocolEpoch || cell.Field!=field ||
+            cell.ExactEditorLiteral(_scopedCells?.Numbers.GetValueOrDefault(key),shown,display) is not {} literal ||
+            GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box) return;
         remember(literal); // pin the exact comparison BEFORE a TextChanged callback can commit.
         if (e.EditingEventArgs is not System.Windows.Input.TextCompositionEventArgs)
         {

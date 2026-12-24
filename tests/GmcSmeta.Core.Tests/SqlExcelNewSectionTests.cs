@@ -93,6 +93,30 @@ public sealed class SqlExcelNewSectionTests
     }
 
     [Fact]
+    public void AppendAfterExactImportedRowKeepsItsPricesAndNoteAndOnlyUndoesNewIds()
+    {
+        var (block,row)=MixedBlock();
+        var old=row with {IsImported=true,SourceRow=2,ExtraJson=ExcelSourceIdentity.Initial("{}",row.Name,row.Quantity),
+            Price=123.25m,PurchasePrice=null,WorkPrice=0m,Note="Ручная пометка коллеги"};
+        var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],
+            ExcelExistingUpdatePlan.Flatten([block]),["Оборудование"]);
+        var diff=Assert.Single(plan.Differences,d=>d.Existing is not null);
+        Assert.True(diff.ReferenceOnlyPriceNoteDifference);
+        Assert.False(diff.SafeToApply);
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old));
+        Assert.Equal(old,Assert.Single(selected.Kept).Existing);
+        Assert.Equal(1,selected.Added.Sections.Count);
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+        var inverse=SqlKpCopyUndoSql.AppendedShape([71,122,123],6,layout.RowsPerSection,layout.ParentOrdinals);
+        Assert.Equal(new[]{122L,123L},inverse.Rows.Select(x=>x.Id));
+        foreach(var blocked in new[]{ old with {Quantity=row.Quantity+1},old with {SourceRow=8},
+            old with {ExtraJson=ExcelSourceIdentity.Initial("{}",old.Name,99m)},old with {HasSignedAct=true},
+            old with {HasDependencies=true},old with {Formulas="{\"qty\":\"=2\"}"} })
+            Assert.Null(SelectMixed(block,blocked));
+        Assert.Null(SelectMixed(block,old,old with {Id=121}));
+    }
+
+    [Fact]
     public void ManualQuantityPriceNoteIdentityAndCompositionMustAllBeUnchanged()
     {
         var (b,old)=MixedBlock();

@@ -5,12 +5,15 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class KsLiteralFormulaReadbackTests
 {
-    [Fact]
-    public void OwnLiteralQuantityRequiresEntirePrivateGraphAndExactFormulaMoneyAndReceipt()
+    [Theory]
+    [InlineData("sum")]
+    [InlineData("percent")]
+    [InlineData("systems")]
+    public void OwnLiteralQuantityRequiresEntirePrivateGraphAndExactFormulaMoneyAndReceipt(string mode)
     {
         static SqlWriteValue V(double n)=>SqlWriteValue.From(n);
         var date=new DateTime(2026,1,1);
-        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",date,date,date,"sum","main",null,"7",null,false);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",date,date,date,mode,"main",null,"7",null,false);
         var ctor=typeof(SqlActChargeOriginal).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         SqlActChargeOriginal Header(SqlActChargeOriginal.Scope identity)=>
             (SqlActChargeOriginal)ctor.Invoke([identity,51L,SqlActChargeField.Pnr,V(0),true,Array.Empty<SqlWriteValue>(),null,null]);
@@ -28,6 +31,8 @@ public sealed class KsLiteralFormulaReadbackTests
         bool Matches(SqlActQuantityCommand.Original? graph)=>cmd.ProvesPlainQuantityReadback(41,51,receipt,narrow,graph);
         Assert.True(Matches(published));
         Assert.False(Matches(null));
+        Assert.False(Matches(published with {Header=Header(scope with {SmrMode=mode=="sum" ? "percent" : "sum"})}));
+        Assert.False(Matches(published with {PositionalSmr=V(0)}));
         foreach(var wrong in new[]{changed with {Formula="=3*2"},changed with {Quantity=V(Math.BitIncrement(6d))},
             changed with {HistoricalPrice=Math.BitIncrement(10.005)},changed with {WorkPrice=V(Math.BitIncrement(3d))},
             changed with {SystemId=72}})

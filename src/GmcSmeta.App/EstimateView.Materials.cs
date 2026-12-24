@@ -170,7 +170,7 @@ public partial class EstimateView
         int Visit, CostMaterialsData Snapshot, ScopedFinancialBasis? FinancialSale,
         (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)? FinancialPlan, SqlEstimateIdentityOriginal? CostTabIdentity = null)
     {
-        internal string? SaleLiteral { get; set; }
+        internal string? NativeLiteral { get; set; }
         internal DiscountNoteOffer? DiscountNote { get; init; }
         internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
@@ -764,7 +764,7 @@ public partial class EstimateView
         var originals = editor.Originals;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
-        if (CostEditorUnchanged(editor.SaleLiteral,editor.Input,input) || field == "cost_price" && input.Trim() == editor.Input ||
+        if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input) || field == "cost_price" && input.Trim() == editor.Input ||
             field == "supplier" && input.Trim().Length == 0 && editor.Input.Trim().Length == 0) return true;
         var validation = MaterialsEditPolicy.Validate(column.Header?.ToString() ?? "", input);
         if (!validation.Handled || !validation.Allowed)
@@ -2143,13 +2143,15 @@ public partial class EstimateView
             }
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
-        if (_scopedMaterialsEditor is { Field:"price", FinancialSale:null, Ids:[var id] } edit &&
+        if (_scopedMaterialsEditor is { Field:"price" or "qty", FinancialSale:null, CompanyQuantityBasis:null, Ids:[var id] } edit &&
             ReferenceEquals(edit.Row,e.Row.Item) && ReferenceEquals(edit.Column,e.Column) &&
             edit.Row is { IsGroup:false, IsSub:false, HasChildren:false,
                 Source:{ParentId:null, Work:false, IsAreaSummary:false, Fact:null, NativeProcurementId:null} source } &&
             id==source.Id && ReferenceEquals(edit.Snapshot,_materialsData) &&
             ReferenceEquals(edit.Cursor,_scopedMaterialsCursor) && ReferenceEquals(edit.Originals,_scopedMaterialsCells))
-            OpenCostSaleLiteral(e,edit.Originals,edit.Cursor,id,source.SystemId,edit.Input,text=>edit.SaleLiteral=text);
+            OpenCostLiteral(e,edit.Originals,edit.Cursor,id,source.SystemId,
+                edit.Field=="qty" ? SqlPositionNumericField.Quantity : SqlPositionNumericField.SalePrice,
+                edit.Input,Money.EditorText,text=>edit.NativeLiteral=text);
     }
 
     // Текстовые блоки плитки «Транспорт» живут внутри ControlTemplate кнопки.

@@ -326,9 +326,10 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         var positional=formula && original.Header.Identity.SmrMode=="pos";
         bool PrivateScope(Original g) => g is { OtherLines.Length:0,FixedExtras.Count:0,
             LinkedExtraEvidence:null,HasManualFinancialSettings:false,AllowExtraFinancialMetadata:false,
-            AllowChildStage:false, Header.Identity: {SmrMode:"sum" or "pos",BaseContractId:null,SpecialForm:null,ExplicitGroup:null,
+            AllowChildStage:false, Header.Identity: {BaseContractId:null,SpecialForm:null,ExplicitGroup:null,
                 GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0} } &&
-            (positional ? g.PositionalSmr?.Value is double : g.PositionalSmr is null);
+            (positional ? g.Header.Identity.SmrMode=="pos" && g.PositionalSmr?.Value is double :
+                g.PositionalSmr is null && SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,g.Header.Identity.SmrMode));
         if(formula && (freshGraph is not {FullFormulaScope:true} || !PrivateScope(original) || !PrivateScope(freshGraph) ||
             freshGraph.Rows.Length!=original.Rows.Length || freshGraph.Header.ActId!=actId ||
             !freshGraph.Header.Identity.SameNative(original.Header.Identity))) return false;

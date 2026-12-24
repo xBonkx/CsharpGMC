@@ -15,20 +15,21 @@ internal static class MaterialsScopedEnterChecks
 {
     internal static void Run()
     {
-        Scenario(null,precise:true); Scenario(null); Scenario(false); Scenario(true); Scenario(false,3);
+        Scenario(null,precise:"qty"); Scenario(null,precise:"price"); Scenario(null); Scenario(false); Scenario(true); Scenario(false,3);
         Scenario(false,9); Scenario(true,9); Scenario(true,9,rejectMiddle:true);
         Scenario(false,2,resume:true); Scenario(false,9,resume:true); Scenario(true,9,resume:true);
         Scenario(false,3,mixedAfter:1); Scenario(true,3,mixedAfter:1); Scenario(true,9,rejectMiddle:true,mixedAfter:2);
         Scenario(false,reverse:true); Scenario(true,reverse:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,bool precise=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
         var roots=Enumerable.Range(1,n).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),"Материал "+id,"шт",2,10,20,3,false,""){ SystemId=system }).ToArray();
-        if(precise) { roots[0]=roots[0] with {Price=2.675m, Amount=5.35m}; start-=14.65m; }
+        if(precise=="qty") { roots[0]=roots[0] with {Qty=2.675432m, Amount=26.75m}; start+=6.75m; }
+        if(precise=="price") { roots[0]=roots[0] with {Price=2.675m, Amount=5.35m}; start-=14.65m; }
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
             new(contract,"kp","",0,start,0,start,start,0,n)){RoundRows=true,SmrMode="sum",Statistics=new(start,0,0)};
         if(siblingUnknown.HasValue)
@@ -45,14 +46,14 @@ internal static class MaterialsScopedEnterChecks
         var tab=(Border)h.Page.FindName("MaterialsPanel"); Call("EnsureMaterialsView");
         h.Set("_estimate",null); h.Page.RetentionCostMode("materials"); h.Set("_estimate",doc);
         var panel=(EstimateMaterialsPanel)tab.Child; var grid=panel.MaterialsGrid;
-        var positions=roots.Select(e=>new CostMaterialsPosition(e.Id,system,null,e.Name,e.Unit,2,e.Price,3,null,"","","",false)).ToArray();
+        var positions=roots.Select(e=>new CostMaterialsPosition(e.Id,system,null,e.Name,e.Unit,e.Qty,e.Price,3,null,"","","",false)).ToArray();
         var data=new CostMaterialsData([(system,"Раздел",false,null)],positions,0,null,false);
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
         var notes=new Dictionary<(long,string),SqlNoteWriteBaseline>();
         foreach(var r in roots)
         {
             foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",3),("work_price",null),("area_manual",null)})
-                numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,precise && r.Id==1 && f=="price" ? 2.67500049d : v));
+                numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,r.Id==1 && f==precise ? (f=="qty" ? 2.67543249d : 2.67500049d) : v));
             using var table=new DataTable(); object[] keys=[h.Cursor.ProtocolEpoch,(long)system,(long)obj,
                 r.Name,r.Unit,(long)r.Id+100,"","КП","Раздел",""];
             foreach(var key in keys) table.Columns.Add("c"+table.Columns.Count,key.GetType());
@@ -75,10 +76,11 @@ internal static class MaterialsScopedEnterChecks
             box.Text=value; ScopedEnterHarness.Enter(grid);
         }
         var source=grid.ItemsSource;
-        if(precise)
+        if(precise is not null)
         {
             h.Window.Activate();
-            h.CheckCostSaleLiteral(grid, rows[0], Column("Цена клиенту"), "_scopedMaterialsCursor", rows[0].PriceRaw);
+            h.CheckCostLiteral(grid, rows[0], Column(precise=="qty" ? "Кол-во" : "Цена клиенту"), "_scopedMaterialsCursor",
+                precise, precise=="qty" ? rows[0].QtyRaw : rows[0].PriceRaw, precise=="qty" ? 2.675432d : 2.675d);
             return;
         }
         if(siblingUnknown is bool unknown)

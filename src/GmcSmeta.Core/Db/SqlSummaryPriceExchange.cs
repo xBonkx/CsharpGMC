@@ -10,7 +10,12 @@ internal static class SqlSummaryPriceExchange
 {
     internal const int MaxRows = 2048;
     internal const int MaxChanges = SqlNoteWriteBaseline.MaxRefreshPositions;
-    internal sealed record Row(long Id, long System, string Section, string Name, string Unit, decimal? Price);
+    internal sealed record Row(long Id, long System, string Section, string Name, string Unit, decimal? Price)
+    {
+        // Only plan workbooks carry this native Snapshot identity; never read it from Excel.
+        internal long? ProcurementId { get; init; }
+        internal SqlFinancialGraphCommand.SummaryPlanClearTarget PlanProof => new(new(Id,System,Name,Unit),ProcurementId);
+    }
     internal sealed record Source(long Contract, long Object, string Form, string Owner, string Graph, Row[] Rows)
     {
         internal SqlTotalsArticleOriginal? Transport { get; init; }
@@ -79,11 +84,11 @@ internal static class SqlSummaryPriceExchange
                         return true; // never reconstruct an original from a rounded display
                 }
                 if ((sale ? price ?? 0m : price) != displayed) return false;
-                target.Add(new(r.Id,r.SystemId,label,r.Name,r.Unit,price));
+                target.Add(new(r.Id,r.SystemId,label,r.Name,r.Unit,price) { ProcurementId=sale ? null : r.NativeProcurementId });
                 return true;
             }
             saleCurrent &= Add(rows,"price",r.UPrice,true);
-            if (r is { ProcurementIdentityKnown:true, NativeProcurementId:null, Fact:false, FactPrice:null, ComponentCost:0m } &&
+            if (r is { ProcurementIdentityKnown:true, NativeProcurementId:not <= 0, Fact:false, FactPrice:null, ComponentCost:0m } &&
                 planCurrent && !linked.Contains(r.Id) && r.Plan==r.UCost && P("unit",r.Unit) && owner.AnnexNumber.Length==0 &&
                 cells.TryGetValue(new(SqlWriteEntity.Position,r.Id,"qty"),out var qty) &&
                 (qty.Value is null ? r.Qty==0m : qty.Value is double q && double.IsFinite(q) && q>=0 &&
@@ -92,21 +97,27 @@ internal static class SqlSummaryPriceExchange
                 decimal.Round(r.Qty*(r.Plan??0m),2,MidpointRounding.ToEven)==r.MCost)
                 planCurrent &= Add(plans,"purchase_price",r.Plan,false);
         }
+        if (plans.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1)) planCurrent=false;
         if ((!saleCurrent || rows.Count==0) && (!planCurrent || plans.Count==0)) return default;
         var digest=SqlLinkedFinancialGraph.Digest(original.Graph);
         Source Make(List<Row> list, bool planned) => new(owner.ContractId,owner.ObjectId,owner.Form,
             OwnerStamp(planned ? "s01-summary-plan-1" : "s01-summary-price-1",server,database,original.FixtureNonce,cursor,
-                owner.Dependencies()),digest,list.OrderBy(r=>r.Id).ToArray()) { PlanBasis=planned ? original : null };
+                owner.Dependencies(), planned ? list : null),digest,list.OrderBy(r=>r.Id).ToArray()) { PlanBasis=planned ? original : null };
         return (saleCurrent && rows.Count!=0 ? Make(rows,false) : null, planCurrent && plans.Count!=0 ? Make(plans,true) : null);
     }
 
     private static string OwnerStamp(string family,string server,string database,string nonce,
-        SqlWriteFeedCursor cursor,IEnumerable<SqlWriteExpectation> dependencies) =>
+        SqlWriteFeedCursor cursor,IEnumerable<SqlWriteExpectation> dependencies, IEnumerable<Row>? plans = null) =>
         SqlWriteFingerprint.ComputeEvidence(w =>
         {
             w.Write(family); w.Write(server); w.Write(database); w.Write(nonce);
             w.Write(cursor.ProtocolEpoch.ToString("N")); w.Write(cursor.TrackingStartVersion); w.Write(cursor.JournalTableObjectId);
             foreach (var d in dependencies) { SqlWriteBinaryCodec.Target(w,d.Target); SqlWriteBinaryCodec.Scalar(w,d.Expected); }
+            // A re-created empty procurement must invalidate an old book, even if its price is unchanged.
+            // No extension bytes for absent-only plan-v1 workbooks (backwards compatible).
+            if (plans is not null)
+                foreach (var r in plans.Where(r=>r.ProcurementId.HasValue).OrderBy(r=>r.Id))
+                { w.Write(r.Id); w.Write(r.ProcurementId!.Value); }
         });
 
     private static readonly SqlTotalsArticle[] TransportFields = [SqlTotalsArticle.TransportCost, SqlTotalsArticle.TransportAmount];

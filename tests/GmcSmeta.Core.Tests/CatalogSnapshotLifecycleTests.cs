@@ -115,7 +115,15 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("ReadPriceHistory(conn,tx,displayed.Id,ct)",owned);
         Assert.DoesNotContain("Revision(",owned);
         Assert.Contains("var actual=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);",owned);
-        Assert.Contains("return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual,rename);",owned);
+        // A displayed count is only evidence after the page, point row, or same-snapshot rename witness was checked.
+        var historyReadAt=owned.IndexOf("displayed.Uses==0 ? Array.Empty<PriceHistoryEntry>() : ReadPriceHistory(",StringComparison.Ordinal);
+        foreach (var proof in new[]{"!page.Matches(current,displayed)", "ConfirmsUnusedSelection(nonce,actual,displayed)",
+                     "current.Count!=1 || current[0]!=displayed"})
+        {
+            var proofAt=owned.IndexOf(proof,StringComparison.Ordinal);
+            Assert.True(proofAt>=0 && proofAt<historyReadAt);
+        }
+        Assert.Contains("return (history,actual,rename);",owned);
         Assert.Contains("_writablePilot = ownedNonce is null",catalog);
         Assert.Contains("_catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));", catalog);
         Assert.Contains("CatalogOwnedPageAsync(",catalog);

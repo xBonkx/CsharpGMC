@@ -171,14 +171,18 @@ internal sealed partial class SqlExcelAppendCommand
                 }
             }
 
-            // Reference-only price/note differences and legacy mappings cannot silently
-            // disappear. The same scalar/identity checks apply to ordinary and family rows.
+            // Preserve a price/note-only difference only for the exact original ordinary row.
+            // The comparison remains visible; the append and its inverse never own this row.
             bool Keep(ExcelImportPosition p,ExcelExistingDifference diff,ExcelExistingSourceRow source,
                 ExcelExistingDbRow? parent,bool family)
             {
-                if (diff is not { Action:ExcelExistingAction.Skip, Kind:ExcelExistingChangeKind.Unchanged, SafeToApply:false,
-                    SafeForBulk:false, CanConfirmLegacySource:false, ReferenceOnlyPriceNoteDifference:false,
-                    Existing:{ HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old } ||
+                if (diff is not { Action:ExcelExistingAction.Skip, SafeToApply:false, SafeForBulk:false, CanConfirmLegacySource:false,
+                    Existing:{ HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old })return false;
+                var keepCommercial=!family && diff is { Kind:ExcelExistingChangeKind.Conflict, ReferenceOnlyPriceNoteDifference:true } &&
+                    source.StableId is null && old.IsImported && old.SourceRow==source.SourceRow && old.Name==source.Name &&
+                    ExcelSourceIdentity.FirstName(old.ExtraJson)==source.Name && ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old);
+                if (!keepCommercial && (diff.Kind!=ExcelExistingChangeKind.Unchanged || diff.ReferenceOnlyPriceNoteDifference ||
+                        old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice || old.WorkPrice!=source.WorkPrice || old.Note!=source.Note) ||
                     old.ParentId!=parent?.Id || old.ParentName!=(parent?.Name??"") || old.HasChildren!=(p.Children.Count!=0) ||
                     old.SystemId!=owner!.Value.Id || old.SectionPath!=section.Name || old.Number!=source.Number || old.Unit!=source.Unit ||
                     (family ? old.OrdinaryFamilyChildCount!=p.Children.Count || !old.HasDependencies || !old.IsImported || old.SourceRow!=source.SourceRow ||
@@ -188,8 +192,7 @@ internal sealed partial class SqlExcelAppendCommand
                     old.Name!=source.Name && (!old.IsImported || old.SourceRow is not >0 ||
                         ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name ||
                         duplicateKeys.Contains(Key(section.Name,old.Name,old.Unit))) ||
-                    old.Quantity!=source.Quantity || old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice ||
-                    old.WorkPrice!=source.WorkPrice || old.Note!=source.Note ||
+                    old.Quantity!=source.Quantity ||
                     (!PlainOrBasis(p) && (p.Extra.Count!=1 || !p.Extra.ContainsKey("position_id") && !p.Extra.ContainsKey("gmc_position_id") ||
                         source.StableId!=old.Id)) ||
                     source.StableId is long stable && stable!=old.Id ||
@@ -250,10 +253,10 @@ internal sealed partial class SqlExcelAppendCommand
         foreach(var match in sorted)
         {
             ct.ThrowIfCancellationRequested();
-            var source=match.Source;
+            var old=match.Existing;
             if(!rd.Read() || SqlInteger.ReadInt64(rd,0)!=match.Existing.Id || SqlInteger.ReadInt64(rd,1)!=match.Existing.SystemId ||
-                !ExactSpecNumber(Value(2),source.Quantity) || !ExactSpecNumber(Value(3),source.Price) ||
-                !ExactSpecNumber(Value(4),source.PurchasePrice) || !ExactSpecNumber(Value(5),source.WorkPrice) ||
+                !ExactSpecNumber(Value(2),match.Source.Quantity) || !ExactSpecNumber(Value(3),old.Price) ||
+                !ExactSpecNumber(Value(4),old.PurchasePrice) || !ExactSpecNumber(Value(5),old.WorkPrice) ||
                 !MatchesKeptBasis(match,rd.IsDBNull(6)?null:rd.GetString(6)))throw Stale();
         }
         if(rd.Read() || rd.NextResult())throw Stale();

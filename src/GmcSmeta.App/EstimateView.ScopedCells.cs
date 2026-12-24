@@ -624,7 +624,8 @@ public partial class EstimateView
     }
 
     private WarmEstimateArrival? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field) =>
-        field=="qty" && WarmEstimateInput(burst) is {} prefix && (prefix is WarmEstimatePnr || prefix.Input.Id!=row.Id) &&
+        WarmEstimateInput(burst) is {} prefix && (field=="qty" || field=="price" && prefix is WarmEstimateSale) &&
+        (prefix is WarmEstimatePnr || prefix.Input.Id!=row.Id) &&
         row is { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } &&
         ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&
         _scopedCells is {} kp && CanProjectIndependentLeaf(row.Source,field,kp) && !NeedsFinancialEditorGraph([row.Id],field) &&
@@ -664,6 +665,10 @@ public partial class EstimateView
             qty.ProjectLiteralEstimateNumber() is not {} actual || actual.PositionId!=row.Id ||
             prepared.Intent.Changes is not [_,{Target.Field:"qty",Expected.Value:double before,Desired.Value:double after}] ||
             !double.IsFinite(after) || after<0 || before==after || !ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row))) return false;
+        if (reverse is WarmEstimateSale prefix && field=="price" &&
+            (prefix.Input.Command.Adapter is not SqlPurchasePriceKeyCommand first ||
+             prepared.Adapter is not SqlPurchasePriceKeyCommand next || _scopedCells is not {} native ||
+             !first.AllowsWarmEstimateSale(next,row.Id,native.Numbers))) return false;
         if (afterPurchase && reverse is null && (PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not { } purchase ||
             prepared.Adapter is not SqlPurchasePriceKeyCommand sale || !purchase.AllowsEstimatePriceAfterMaterialPurchase(sale)))
             return false;

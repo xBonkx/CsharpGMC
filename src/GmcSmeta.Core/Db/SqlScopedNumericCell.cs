@@ -58,6 +58,20 @@ public sealed class SqlScopedNumericCell
         return cells.ToArray();
     }
 
+    // A formatted value can identify the visible representation, never the saved value.
+    // The counterpart must still prove the same typed original, including formula and owner.
+    internal string? ExactEditorLiteral(SqlScopedNumericCell? counterpart, string? shown, Func<decimal,string> display)
+    {
+        if (Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
+            counterpart is null || counterpart.Field!=Field || FormulaEvidence.Value is not null ||
+            counterpart.FormulaEvidence.Value is not null || !Value.Equals(counterpart.Value) ||
+            !SqlPlainPositionRead.SameIdentity(Identity,counterpart.Identity) ||
+            Value.Value is not double raw || !(raw>0 && raw<=(double)NumberText.MaxNumber) ||
+            shown is null || display(Money.FromDouble(raw))!=shown) return null;
+        var literal=InputText;
+        return NumberText.Parse(literal) is not null && !NumberText.SamePlainLiteral(literal,shown) ? literal : null;
+    }
+
     internal static string DisplayEvidence(SqlWriteValue value, SqlWriteValue? formula)
     {
         if (formula?.Value is string token && JsonSerializer.Deserialize<string>(token) is { } text)

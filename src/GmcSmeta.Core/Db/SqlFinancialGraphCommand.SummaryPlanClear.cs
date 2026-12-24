@@ -218,18 +218,19 @@ internal sealed partial class SqlFinancialGraphCommand
                 c.Value.Value is long linked && ids.Contains(linked))) throw Invalid();
 
         var targets=new List<SummaryPlanClearTarget>(changes.Count);
+        var procurements=new HashSet<long>();
         long previous=0;
         foreach (var row in source.Rows)
         {
             // The very same order is consumed by the HOLDLOCK/receipt range reader.
-            if (row.Id<=previous) throw Invalid();
+            if (row.Id<=previous || row.ProcurementId is long pr && (pr<=0 || !procurements.Add(pr))) throw Invalid();
             previous=row.Id;
             if (!changes.TryGetValue(row.Id,out var input)) continue;
             if (!decimal.TryParse(input,System.Globalization.NumberStyles.AllowDecimalPoint,
                     System.Globalization.CultureInfo.InvariantCulture,out var amount) || amount>NumberText.MaxNumber ||
                 decimal.Round(amount,6)!=amount || (decimal)(double)amount!=amount || SqlSummaryPriceExchange.PriceText(amount)!=input ||
                 row.Price==amount) throw Invalid();
-            var target=new SummaryPlanClearTarget(new(row.Id,row.System,row.Name,row.Unit),null);
+            var target=row.PlanProof;
             if (!TryGetSummaryMaterialClearEvidence(basis,target.Row,"purchase_price",out var prior,out var formula) ||
                 !prior.MatchesNative(row.Price is decimal before ? (object)(double)before : null) || formula.Value is not null)
                 throw Invalid();
@@ -237,7 +238,7 @@ internal sealed partial class SqlFinancialGraphCommand
         }
         if (targets.Count!=changes.Count) throw Invalid();
         return CreateCellsCore(basis,"purchase_price",changes,operation,session,nullActPriceIsZero:true,summaryPlan:targets.ToArray());
-        static SqlWriteDependencyException Invalid() => new("Не подтверждены все плановые цены обычных позиций без закупки. Ничего не изменено.");
+        static SqlWriteDependencyException Invalid() => new("Не подтверждены все плановые цены обычных позиций без факта по счёту. Ничего не изменено.");
     }
 
     internal static void RequireSummaryPlanExchangeSources(SqlConnection conn, SqlTransaction tx,
@@ -247,7 +248,7 @@ internal sealed partial class SqlFinancialGraphCommand
         if (!source.IsPlan || source.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows)
             throw new SqlWriteDependencyException("Недоступен исходный состав плановых цен.");
         foreach (var rows in source.Rows.Chunk(SqlPurchasePriceKeyCommand.MaxOwnedPositions))
-            if (!ReadSummaryPlanClearFacts(conn,tx,rows.Select(r=>new SummaryPlanClearTarget(new(r.Id,r.System,r.Name,r.Unit),null)).ToArray(),token,snapshot:true))
+            if (!ReadSummaryPlanClearFacts(conn,tx,rows.Select(r=>r.PlanProof).ToArray(),token,snapshot:true))
                 throw new SqlWriteDependencyException("Изменился состав закупок. Обновите Сводную.");
     }
 

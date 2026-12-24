@@ -324,7 +324,11 @@ public static class SqlServerWorkspaceNavigation
                     throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
             }
             if (inspectRename && !tryUnused) rename=ReadRename();
-            return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual,rename);
+            // All three branches above verified the physical position count in this snapshot.
+            // History starts from those same positions, not from dbo.price_history.
+            ct.ThrowIfCancellationRequested();
+            var history = displayed.Uses==0 ? Array.Empty<PriceHistoryEntry>() : ReadPriceHistory(conn,tx,displayed.Id,ct);
+            return (history,actual,rename);
         },token);
     }
 

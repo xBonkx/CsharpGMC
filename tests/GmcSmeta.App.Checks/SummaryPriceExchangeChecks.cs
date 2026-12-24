@@ -90,7 +90,7 @@ internal static class SummaryPriceExchangeChecks
             "Native readback / one own receipt / exact Undo");
         CheckPendingSale(summary,cmd);
         // A separate physical workbook, one atomic PLAN batch (including a native NULL -> 0),
-        // preserved neighboring formulas, exact procurement absence, one receipt and guarded Undo.
+        // preserved neighboring formulas, exact present/absent procurement, one receipt and guarded Undo.
         var planCells=new Dictionary<SqlWriteTarget,SqlWriteValue>(cells);
         void PlanCell(long id,string field,object? v)=>planCells[new(SqlWriteEntity.Position,id,field)]=SqlWriteValue.From(v);
         foreach (var row in summary.Rows)
@@ -101,11 +101,13 @@ internal static class SummaryPriceExchangeChecks
         var planOriginal=original with {Graph=new(1,planCells)};
         var planData=summary with {Origin=new(1,"server","db","fixture",false),
             Rows=summary.Rows.Select(r=>r with {Qty=2m,Plan=r.Id==10?1.25m:null,UCost=r.Id==10?1.25m:null,
-                MCost=r.Id==10?2.50m:0m,ProcurementIdentityKnown=true}).ToArray()};
+                MCost=r.Id==10?2.50m:0m,ProcurementIdentityKnown=true,NativeProcurementId=r.Id==10?91L:null}).ToArray()};
         SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
         var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
         Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&
-            Plan(planData with { Rows=[planData.Rows[0] with {NativeProcurementId=9}] }) is null &&
+            Plan(planData with { Rows=[planData.Rows[0] with {NativeProcurementId=0}] }) is null &&
+            Plan(planData with { Rows=[planData.Rows[0],planData.Rows[1] with {NativeProcurementId=91}] }) is null &&
+            Plan(planData with { Rows=[planData.Rows[0] with {FactPrice=0m}] }) is null &&
             Plan(planData with { Rows=[planData.Rows[0] with {Fact=true}] }) is null &&
             Plan(planData with { Rows=[planData.Rows[0] with {Qty=3m}] }) is null,"Unproved or stale plan basis");
         using var purchase=SummaryPriceExchangeWorkbook.Create(plan);
@@ -115,6 +117,12 @@ internal static class SummaryPriceExchangeChecks
             try {action();} catch (InvalidDataException) {return;} throw new Exception("Invalid plan book admitted.");
         }
         InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,source));
+        foreach (var id in new long?[]{null,92})
+        {
+            var replaced=Plan(planData with {Rows=[planData.Rows[0] with {NativeProcurementId=id},planData.Rows[1],planData.Rows[2]]});
+            if (replaced is null) throw new Exception("Missing alternate owned image.");
+            InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(purchase,replaced));
+        }
         InvalidPlan(()=>SummaryPriceExchangeWorkbook.Changes(opened,plan));
         planSheet.Cell("F3").Value="3.50";
         planSheet.Cell("F4").Value="0";
@@ -136,7 +144,8 @@ internal static class SummaryPriceExchangeChecks
         Require(packedImages.Count==2 && packedImages[10].MCost==7m && packedImages[11].Plan==0m &&
             packedImages[11].MCost==0m && packedImages[11].NoCost==false && planData.Rows[1].Plan is null &&
             packed.Intent.Expectations.Where(e=>e.Target.Field=="material_plan_procurement_id")
-                .All(e=>e.Expected.Value is null) &&
+                .All(e=>e.Expected.MatchesNative(e.Target.Id==10 ? 91L : null)) &&
+            packed.Intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,91,"cost_price") && e.Expected.Value is null) &&
             packed.Intent.Expectations.Where(e=>e.Target.Field=="material_plan_procurement_id")
                 .Select(e=>e.Target.Id).Order().SequenceEqual(new long[]{10,11}) &&
             packed.Intent.Changes.Where(c=>c.Target.Field=="purchase_price").Select(c=>c.Target.Id)
@@ -185,7 +194,7 @@ internal static class SummaryPriceExchangeChecks
             "Wrong plan workbook field or original");
         var planCmd=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,planned,Guid.NewGuid(),session);
         Require(planCmd.RequiresSummaryClearFactProof && planCmd.Intent.Expectations.Any(x=>x.Target.Id==10 &&
-            x.Target.Field=="material_plan_procurement_id" && x.Expected.Value is null),"Missing native procurement range");
+            x.Target.Field=="material_plan_procurement_id" && x.Expected.MatchesNative(91L)),"Missing native procurement range");
         var expected=SqlServerCostSummary.PreparedMoneyRows(planData,[10],planCmd.Intent.Changes);
         Require(expected[10].MCost==7m && expected[10].Plan==3.5m && planData.Rows[0].MCost==2.50m,"Wrong planned line amount");
         var planAck=new SqlWriteReceipt(planCmd.Intent,planCmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));

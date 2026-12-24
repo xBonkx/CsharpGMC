@@ -11,7 +11,7 @@ internal static class SummaryEnterChecks
 {
     internal static void Run()
     {
-        Scenario("kp",precise:true); Scenario("kp");
+        Scenario("kp",precise:"qty"); Scenario("kp",precise:"price"); Scenario("kp");
         Scenario("sup");
         Scenario("kp",false); Scenario("kp",true);
         Scenario("kp",false,true); Scenario("kp",true,true);
@@ -21,13 +21,14 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,bool precise=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
         var roots=Enumerable.Range(1,n).Select(id=>new EstimateRow(RowKind.Position,1,id,id,false,
             id.ToString(),"Узел "+id,"шт",2,10,20,5,false,""){ SystemId=system }).ToArray();
-        if(precise) { roots[0]=roots[0] with {Price=2.675m, Amount=5.35m}; start-=14.65m; }
+        if(precise=="qty") { roots[0]=roots[0] with {Qty=2.675432m, Amount=26.75m}; start+=6.75m; }
+        if(precise=="price") { roots[0]=roots[0] with {Price=2.675m, Amount=5.35m}; start-=14.65m; }
         var doc=new EstimateDocument(contract,"КП","КП","","","",0,false,false,"",1,n,roots,roots,
             new(contract,"kp","",0,start,0,start,start,0,n)){RoundRows=true,SmrMode="sum",Statistics=new(start,0,0)};
         if(reverseUnknown.HasValue)
@@ -45,13 +46,13 @@ internal static class SummaryEnterChecks
         else h.Page.RetentionCostMode("summary");
         h.Set("_estimate",doc);
         var grid=panel.SummaryGrid;
-        var records=roots.Select(row=>new CostSummaryRow(row.Id,system,row.Name,row.Unit,2,"",10,row.Amount,0,0,
+        var records=roots.Select(row=>new CostSummaryRow(row.Id,system,row.Name,row.Unit,row.Qty,"",row.Qty*5,row.Amount,0,0,
             false,false,true,true,5,row.Price,null,null,false,5,false,false){ProcurementIdentityKnown=true}).ToArray();
         var data=new CostSummaryData([(system,"Раздел",false)],records,[],[],0){RoundClientRows=true,DocumentTotals=reverseUnknown.HasValue ? doc.Totals : null};
         var numbers=new Dictionary<(long,string),SqlScopedNumericCell>();
         foreach(var r in roots)
             foreach(var (f,v) in new (string,double?)[]{("qty",2),("price",10),("purchase_price",5),("work_price",null),("area_manual",null)})
-                numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,precise && r.Id==1 && f=="price" ? 2.67500049d : v,noCatalog:true));
+                numbers.Add((r.Id,f),ScopedEnterHarness.Number(h.Cursor,contract,obj,r,f,r.Id==1 && f==precise ? (f=="qty" ? 2.67543249d : 2.67500049d) : v,noCatalog:true));
         var suppliers=roots.Take(n-1).ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
             0,null,"",null,system,obj,r.Name,r.Unit,"",null));
         var cells=typeof(EstimateView).GetNestedType("ScopedCells",BindingFlags.NonPublic)!
@@ -76,9 +77,10 @@ internal static class SummaryEnterChecks
             editor.Text=text; ScopedEnterHarness.Enter(grid);
         }
         void Check(bool ok,string detail) { if(!ok) throw new InvalidOperationException($"Summary {mode}: {detail}"); }
-        if(precise)
+        if(precise is not null)
         {
-            h.CheckCostSaleLiteral(grid, rows[0], grid.Columns.Single(c=>c.SortMemberPath=="m_uprice"), "_scopedSummaryCursor", rows[0].PriceUnitRaw);
+            h.CheckCostLiteral(grid, rows[0], grid.Columns.Single(c=>c.SortMemberPath==(precise=="qty" ? "qty" : "m_uprice")),
+                "_scopedSummaryCursor", precise, precise=="qty" ? rows[0].QtyRaw : rows[0].PriceUnitRaw, 2.675d);
             return;
         }
         if(reverseUnknown is bool unknown)

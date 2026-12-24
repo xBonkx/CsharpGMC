@@ -224,6 +224,29 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.True(a.DomainScope.ConflictsWith(overlap.DomainScope));
     }
 
+    [Theory]
+    [InlineData(true,"2,675")]
+    [InlineData(false,"2,675432")]
+    public void OrdinaryQuantityEditorUsesMatchingNativeValueNotItsDisplay(bool summary,string expectedDisplay)
+    {
+        var epoch=Guid.NewGuid();
+        const double raw=2.67543249d;
+        Func<decimal,string> display=summary ? NumberText.QtyText : Money.EditorText;
+        var shown=display(Money.FromDouble(raw));
+        Assert.Equal(expectedDisplay,shown);
+        SqlScopedNumericCell Cell(double qty,long id=4,string? formula=null) =>
+            new(Leaf(epoch,id),SqlPositionNumericField.Quantity,V(qty),V(formula));
+        var original=Cell(raw);
+        var literal=Assert.IsType<string>(original.ExactEditorLiteral(Cell(raw),shown,display));
+        Assert.True(NumberText.SamePlainLiteral(literal,"2,675432490"));
+        Assert.False(NumberText.SamePlainLiteral(literal,shown));
+        Assert.Null(original.ExactEditorLiteral(Cell(Math.BitIncrement(raw)),shown,display));
+        Assert.Null(original.ExactEditorLiteral(Cell(raw,5),shown,display));
+        Assert.Null(original.ExactEditorLiteral(Cell(raw,formula:"\"1+1\""),shown,display));
+        Assert.Null(original.ExactEditorLiteral(Cell(raw),"3",display));
+        Assert.Null(original.ExactEditorLiteral(null,shown,display));
+    }
+
     private static SqlNoteWriteBaseline Leaf(Guid epoch, long id = 4)
     {
         using var t = new DataTable();

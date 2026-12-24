@@ -5,10 +5,10 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class KsHistoricalQuantityReadbackTests
 {
-    private static SqlActChargeOriginal Header()
+    private static SqlActChargeOriginal Header(string mode="sum")
     {
         var date=new DateTime(2026,1,1);
-        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",date,date,date,"sum","main",null,"7",null,false);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",date,date,date,mode,"main",null,"7",null,false);
         var ctor=typeof(SqlActChargeOriginal).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         return (SqlActChargeOriginal)ctor.Invoke([scope,51L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),false,Array.Empty<SqlWriteValue>(),null,null]);
     }
@@ -47,11 +47,14 @@ public sealed class KsHistoricalQuantityReadbackTests
             Receipt(inverse).Changes.Single(c=>c.Target==row.HistoricalPriceTarget).After);
     }
 
-    [Fact]
-    public void MixedHistoryIsProvedForEveryLineIncludingDeletionAndOwnUndo()
+    [Theory]
+    [InlineData("sum")]
+    [InlineData("percent")]
+    [InlineData("systems")]
+    public void MixedHistoryIsProvedForEveryLineIncludingDeletionAndOwnUndo(string mode)
     {
         static SqlWriteValue V(double n)=>SqlWriteValue.From(n);
-        var header=Header();
+        var header=Header(mode);
         var remove=new SqlActQuantityCommand.Row(51,80,71,V(1),V(50),V(13),V(3),
             HistoricalPrice:11.5,HistoricalWorkPrice:2.5);
         var keep=remove with {PositionId=61,HistoricalWorkPrice=null};
