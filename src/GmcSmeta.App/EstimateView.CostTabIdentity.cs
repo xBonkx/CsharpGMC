@@ -223,7 +223,7 @@ public partial class EstimateView
             _=>null
         };
         return local is not null && SqlPlainPositionRead.SameIdentity(local.Identity,parent.Identity) &&
-            local.Value.Equals(parent.Value) && local.FormulaEvidence.Equals(parent.FormulaEvidence) && local.FormulaEvidence.Value is null
+            local.Value.Equals(parent.Value) && local.FormulaEvidence.Equals(parent.FormulaEvidence)
             ? local:null;
     }
 
@@ -273,8 +273,23 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Не подтверждены реквизиты строки для следующей числовой правки.");
         var adapter=CreateDirectScopedRootNumber(burst.Nonce,rebased,Guid.NewGuid(),_scopedSession,input,
             directCostPrice:mode!="estimate" && field is ("price" or "purchase_price"),
-            estimateFormula:mode=="estimate",protectCostQuantity:mode!="estimate");
+            estimateFormula:mode=="estimate" || field=="qty",protectCostQuantity:mode!="estimate");
         return SqlWriteExecutor.Prepare(adapter.Intent,adapter);
+    }
+
+    // The common calculator receives only the exact detached identity of this
+    // confirmed text + prepared number. Do not modify the published grid/DTO,
+    // nor treat the derived owner as a new SQL or navigation witness.
+    private SqlEstimateIdentityCommand.ConfirmedTextNumberProjection? CaptureMixedTextNumberProjection(string mode,SqlWritePreparedCommand? writer)
+    {
+        if(writer is null || _scopedCellBurst is not {SupersededOwnRead:{} lease,Accepted:[var text,var number]} burst ||
+            !ReferenceEquals(number.Command,writer) || text.Id!=number.Id || number.Field is not ("qty" or "price") ||
+            lease.Mode!=mode || !InputVisitCurrent(lease) || !ReferenceEquals(burst.Document,_estimate) ||
+            !ReferenceEquals(burst.Cursor,_scopedCursor) || !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) ||
+            !OwnCellReceipt(burst,text) || !PendingOrConfirmedPrice(number) || _scopedEstimateIdentity is not {} source ||
+            MixedRootNumber(mode,number.Id,number.Field) is not {} prior)return null;
+        return SqlEstimateIdentityCommand.ConfirmedTextNumberProjection.Capture(source,text.Command,text.Completion.Result.ScopedResult,
+            prior,writer,_scopedSession);
     }
 
     private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode,bool resumingRead=false)

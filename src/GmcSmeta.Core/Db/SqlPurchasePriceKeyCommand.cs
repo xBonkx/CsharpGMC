@@ -64,8 +64,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // creation must use its already protected terminal journal writer; generic
     // grouping and the older literal FIFO classification are unchanged.
     internal bool IsOrdinaryAfterTextNumber => OrdinaryRootNumber && SqlPositionNumericPolicy.HasFormula(Field) &&
-        Changes(0).Formula is {Expected.Value:null} formula &&
-        (formula.Desired.Value is null || RequiresOwnedFormulaCreationJournalProof || directMaterialsPrice && RequiresOwnedMaterialsJournalProof);
+        Changes(0).Formula is {} formula &&
+        (formula.Expected.Value is null && formula.Desired.Value is null || RequiresOwnedFormulaCreationJournalProof ||
+            directMaterialsPrice && RequiresOwnedMaterialsJournalProof);
 
     internal bool CanComposeLiteralPriceWith(SqlPurchasePriceKeyCommand other) =>
         IsIndependentLiteralPrice && other.IsIndependentLiteralPrice &&

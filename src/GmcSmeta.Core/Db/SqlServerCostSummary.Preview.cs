@@ -330,7 +330,7 @@ public static partial class SqlServerCostSummary
         {
             if (c.Expected.Equals(c.Desired)) continue;
             if (c.Target.Entity != SqlWriteEntity.Position || !images.ContainsKey(c.Target.Id)) return false;
-            if (c.Target.Field is "formulas" or "formula_qty" or "formula_price") continue;
+            if (c.Target.Field is "formulas" or "formula_qty" or "formula_price" or "formula_purchase_price") continue;
             if (c.Target.Field is not ("qty" or "price" or "purchase_price" or "work_cost" or "work_sell")) return false;
             if (c.Target.Field is "qty" or "price") documentUnchanged = false;
         }

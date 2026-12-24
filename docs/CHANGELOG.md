@@ -1,3 +1,5 @@
+25.12.2026 · S-01 №01.3/01.5 [A1421](S1_ACCEPT_A1000.md#s01-accept-a1421): cost-tab same-row text→changed formula, detached native receipt proof and shared canonical projection, existing protected formula writer. +98/−25 src, +93/−10 tests; App.Checks 0 errors, 119/122 Core (3 previous source assertions), live separately. №01 remains open.
+
 25.12.2026 · S-01 №01.3/01.5 [A1420](S1_ACCEPT_A1000.md#s01-accept-a1420): shared ordinary same-row reverse exact catalog receipt/identity/CAS; KPI formula creation via existing owned map writer, Summary canonical projection. +262/−82 src, +52/−2 tests; App.Checks 0 errors, 92/95 Core (3 previous source assertions), live separately. №01 remains open.
 
 25.12.2026 · S-01 №01.3/01.5 [A1419](S1_ACCEPT_A1000.md#s01-accept-a1419): common ordinary numeric→identity after ACK on same/distinct row, reverse distinct; Summary canonical preview. +186/−87 src, +129/−23 tests; App.Checks 0 errors, 92/95 Core (3 previous source assertions), live separately. №01 remains open.

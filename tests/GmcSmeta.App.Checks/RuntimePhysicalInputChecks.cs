@@ -971,8 +971,10 @@ internal static partial class RuntimePhysicalInputChecks
             ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col);
         if(!sample.Ready){Cancel();return false;}
         if(sample.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,sample.Input[1..]));
+        var formula=sample.Slot.Field is ("qty" or "price" or "purchase_price")?NumberText.FormulaText(sample.Input):null;
         if(!Current()||!ReferenceEquals(editor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)))||
-            !MatchesText(sample.Slot.Field,editor!.Text,sample.Input)){Cancel();return false;}
+            !(formula is null?MatchesText(sample.Slot.Field,editor!.Text,sample.Input):NumberText.FormulaText(editor!.Text)==formula))
+        {Cancel();return false;}
         bool canceled=false;
         void Observe(object? _,DataGridCellEditEndingEventArgs e)
         {
@@ -983,7 +985,8 @@ internal static partial class RuntimePhysicalInputChecks
         try{ScopedEnterHarness.Enter(grid);}
         finally{grid.CellEditEnding-=Observe;}
         sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
-            GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),sample.Input);
+            GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),
+                formula is null?sample.Input:NumberText.Parse(sample.Input)!.Value.ToString(CultureInfo.InvariantCulture));
         if(!sample.Committed)Cancel();
         return sample.Committed;
         void Cancel()

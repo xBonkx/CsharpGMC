@@ -548,7 +548,8 @@ public partial class EstimateView
             (WarmOtherRootSale(series,frozen,source.Id,field) && CostRowPriceInputReady(series,cell) ||
                 ReferenceEquals(frozen.Row,row) && WarmOpposingNumber(series,frozen,source.Id,cell));
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
-            held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
+            held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+            (cell.FormulaEvidence.Value is null || ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials")) &&
             (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && WarmMaterialNumber(held,adopted) &&
                 ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id) ||
                     ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials"));

@@ -13,7 +13,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     private static bool PlainNumberIdentity(SqlEstimateIdentityOriginal source,SqlScopedNumericCell basis,SqlEstimateIdentityOriginal.Row row)
     {
         var owner=source.Owner;
-        return PlainTextNumberOwner(source) && IsPlainTextNumberField(SqlPositionNumericPolicy.Column(basis.Field)) && basis.FormulaEvidence.Value is null &&
+        return PlainTextNumberOwner(source) && IsPlainTextNumberField(SqlPositionNumericPolicy.Column(basis.Field)) &&
             basis.Identity is {Schema32Fixture:true,ComponentNumeric:false,ParentId:null,StageSourceId:null} native &&
             native.ContractId==owner.ContractId && native.ObjectId==owner.ObjectId && native.ProtocolEpoch==owner.ProtocolEpoch &&
             native.PositionId==row.Id && !source.HasChildren(row.Id) && row is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} &&
@@ -127,11 +127,6 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(RebaseConfirmedTextNumber(source,earlier,confirmed,basis,next.Intent.ClientSessionId) is not {} rebased ||
             earlier.Intent.OperationId==next.Intent.OperationId)return false;
         var same=earlier.Intent.Changes[0].Target.Id==basis.PositionId;
-        // The cost tabs' formula contract calculation also verifies the shown
-        // name/unit; it has no rebased detached owner yet. Keep that particular
-        // same-row formula edit on the normal freshly published route.
-        if(same && earlier.Adapter is SqlEstimateIdentityCommand {IsCostTabRootText:true} &&
-            next.Intent.Changes.Any(c=>c.Target.Field.StartsWith("formula_",StringComparison.Ordinal) && !c.Expected.Equals(c.Desired)))return false;
         var row=same?ConfirmedPlainTextRow(source,earlier,confirmed,next.Intent.ClientSessionId):null;
         if(!PlainTextNumberBasis(source,next,rebased,row,afterText:true))return false;
         var id=basis.PositionId;var field=earlier.Intent.Changes[0].Target;
@@ -147,6 +142,45 @@ internal sealed partial class SqlEstimateIdentityCommand
                 r.Key==SqlPlainPositionRead.FieldScope(Target(id,"formulas"),m).Key);
         return !earlier.DomainScope.Requests.Any(r=>next.DomainScope.TryGetMode(r.Key,out var m) &&
             (r.Mode==SqlWriteLockMode.Exclusive || m==SqlWriteLockMode.Exclusive) && !Allowed(r,m));
+    }
+
+    // Display-only detached owner. Captured solely from the actual confirmed
+    // same-root text and the prepared numeric command. The old native row is
+    // still the display source; its label must match before the new owner can
+    // participate in the common formula/contract calculation.
+    internal sealed class ConfirmedTextNumberProjection
+    {
+        private readonly SqlEstimateIdentityOriginal.Row before,after;
+        private readonly SqlSectionIdentity owner;
+        private readonly int rowCount;
+        private readonly SqlWriteChange text;
+        internal SqlWritePreparedCommand Writer {get;}
+        internal long Position=>before.Id;
+        private ConfirmedTextNumberProjection(SqlSectionIdentity owner,int rowCount,SqlEstimateIdentityOriginal.Row before,
+            SqlEstimateIdentityOriginal.Row after,SqlWriteChange text,SqlWritePreparedCommand writer)
+            =>(this.owner,this.rowCount,this.before,this.after,this.text,Writer)=(owner,rowCount,before,after,text,writer);
+
+        internal static ConfirmedTextNumberProjection? Capture(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand earlier,
+            SqlWriteExecutionResult? result,SqlScopedNumericCell basis,SqlWritePreparedCommand next,Guid session)
+        {
+            if(ConfirmedPlainTextRow(source,earlier,result,session) is not {} row || row.Id!=basis.PositionId ||
+                !CanFollowConfirmedTextWithNumber(earlier,next,source,result,basis) ||
+                !next.Intent.Changes.Any(c=>c.Target.Field.StartsWith("formula_",StringComparison.Ordinal) && !c.Expected.Equals(c.Desired)))return null;
+            return new(source.Owner,source.Rows.Count,source.Rows[basis.PositionId],row,earlier.Intent.Changes[0],next);
+        }
+
+        internal EstimateRow? Rebase(EstimateDocument document,EstimateRow row)
+        {
+            if(document.ContractId!=owner.ContractId || document.Form!=owner.Form || document.Locked || document.MoneyFromStages ||
+                document.Positions!=rowCount || document.PositionsInOrder.Count!=rowCount ||
+                row.Id!=before.Id || row.SystemId!=before.System || row.IsSystem || row.IsSub || row.ParentPositionId is not null ||
+                row.OutOfKp || row.IsAreaSummary || row.Name!=(before.Name.Value as string??"") || row.Unit!=(before.Unit.Value as string??"") ||
+                row.Formulas!=(before.Formulas.Value as string??"") || !before.Manual.MatchesNative(row.AreaManual) ||
+                row.Qty!=(before.Quantity.Value is double qty?GmcSmeta.Core.Money.FromDouble(qty):0m))return null;
+            return row with {Name=after.Name.Value as string??"",Unit=after.Unit.Value as string??""};
+        }
+
+        internal EstimateEditPreview.Edit TextEdit => new((int)Position,text.Target.Field,text.Desired.Value as string??"");
     }
 
     // The reverse direction's terminal number now has the text receipt's

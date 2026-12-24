@@ -473,6 +473,7 @@ public partial class EstimateView
             // second (empty) numeric operation.
             var contractDrafts=financial.Where(d=>d.Inputs is not {Count:0}).ToArray();
             var writer = CurrentMoneyWriter(contractDrafts is [var one] ? one.RootWriter : null,summaryCursor);
+            var detachedTextOwner=CaptureMixedTextNumberProjection("summary",writer);
             if (arrival is null && projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
                 SqlServerCostSummary.LiteralRootPrice(writer) is { Target.Field: "price" } price && price.Target.Id == id)
                 drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id))?.Result;
@@ -507,7 +508,7 @@ public partial class EstimateView
                         else contract=SqlServerCostSummary.PreviewContract(projectDocument!,projectData,rootContract,token,share:Capture);
                     }
                     else contract=SqlServerCostSummary.PreviewContract(projectDocument!,projectData,contractDrafts.Select(d=>d.Inputs!),
-                        token,writer,fifo:series,share:Capture);
+                        token,writer,fifo:series,share:Capture,detachedTextOwner:detachedTextOwner);
                 }
                 if (contract is not null)
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };

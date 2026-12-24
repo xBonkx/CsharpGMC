@@ -9,12 +9,13 @@ public static partial class SqlServerCostSummary
     // checkpoint as the estimate. A display-only calculation, never receipt evidence.
     internal static ContractTotals? PreviewContract(EstimateDocument estimate, CostSummaryData source,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, SqlWritePreparedCommand? rootWriter = null,
-        IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null)
+        IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null,
+        SqlEstimateIdentityCommand.ConfirmedTextNumberProjection? detachedTextOwner=null)
     {
         token.ThrowIfCancellationRequested();
         if (source.DocumentTotals != estimate.Totals || source.SmrContract != estimate.Totals.Smr ||
             source.RowRounding is { } rounding && estimate.RowRounding!=rounding) return null;
-        return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source, fifo: fifo, share: share);
+        return PreviewContractInputs(estimate, operations, token, rootWriter: rootWriter, summary: source, fifo: fifo, share: share,detachedTextOwner:detachedTextOwner);
     }
 
     // Materials has no independent document-total field. Its caller has matched the
@@ -22,14 +23,15 @@ public static partial class SqlServerCostSummary
     internal static ContractTotals? PreviewMaterialsContract(EstimateDocument estimate, CostMaterialsData materials,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token,
         (int Child, int Parent)? directComponent = null, SqlWritePreparedCommand? rootWriter = null,
-        IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null)
+        IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null,
+        SqlEstimateIdentityCommand.ConfirmedTextNumberProjection? detachedTextOwner=null)
     {
         token.ThrowIfCancellationRequested();
-        if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport) return null;
+        if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport || detachedTextOwner is not null && directComponent is not null) return null;
         return directComponent is { } pair
             ? PreviewMaterialsComponentFamily(estimate, materials,
                 operations.Select(op => new MaterialsComponentInput(pair.Child, pair.Parent, op)), token, share: share)
-            : PreviewContractInputs(estimate, operations, token, materials, rootWriter, fifo: fifo, share: share);
+            : PreviewContractInputs(estimate, operations, token, materials, rootWriter, fifo: fifo, share: share,detachedTextOwner:detachedTextOwner);
     }
 
     internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes,
@@ -385,10 +387,12 @@ public static partial class SqlServerCostSummary
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null,
-        SqlWritePreparedCommand? rootWriter = null, CostSummaryData? summary = null, IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null)
+        SqlWritePreparedCommand? rootWriter = null, CostSummaryData? summary = null, IReadOnlyList<SqlWritePreparedCommand>? fifo = null, Action<EstimateDocument>? share = null,
+        SqlEstimateIdentityCommand.ConfirmedTextNumberProjection? detachedTextOwner=null)
     {
         if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId ||
             estimate.Locked || estimate.MoneyFromStages) return null;
+        if(detachedTextOwner is not null && (fifo is not null || !ReferenceEquals(rootWriter,detachedTextOwner.Writer)))return null;
         var edits = new List<EstimateEditPreview.Edit>();
         var originals = new Dictionary<(int Id, string Field), decimal>();
         // The FIFO is already admitted. Use its actual immutable commands, not WPF ordering or guessed inputs.
@@ -410,6 +414,7 @@ public static partial class SqlServerCostSummary
         foreach (var operation in operations)
         {
             operationCount++;
+            if(detachedTextOwner is not null && (operationCount!=1 || !ReferenceEquals(operation,rootWriter!.Intent.Changes)))return null;
             var writer = rootWriter;
             if (series is not null && !series.TryGetValue(operation,out writer)) return null;
             foreach (var c in operation)
@@ -451,7 +456,7 @@ public static partial class SqlServerCostSummary
                 edits.Add(edit);
             }
         }
-        if (edits.Count is 0 or > 10_000 || formulas.Count > 0 && (series is null ? operationCount != 1 :
+        if (edits.Count>10_000 || edits.Count==0 && detachedTextOwner is null || formulas.Count > 0 && (series is null ? operationCount != 1 :
             operationCount != series.Count || formulas.Count != series.Count || edits.Count + plans.Count != series.Count)) return null;
         // A company quantity writer already proved no children in its immutable native original;
         // check both view snapshots in their existing row walks instead of rescanning that graph.
@@ -459,6 +464,11 @@ public static partial class SqlServerCostSummary
         // Never reconstruct the document from filtered/merged Summary rows. Match each
         // edited native input in the complete estimate before reusing its calculator.
         var ids = originals.Keys.Select(key => (long)key.Id).Concat(plans.Keys).ToHashSet();
+        if(detachedTextOwner is not null)
+        {
+            if(formulas.Count!=1 || !formulas.ContainsKey(detachedTextOwner.Position))return null;
+            ids.Add(detachedTextOwner.Position);
+        }
         Dictionary<int, CostMaterialsPosition>? materialInputs = null;
         if (materials is not null)
         {
@@ -495,6 +505,7 @@ public static partial class SqlServerCostSummary
                 !TryDecode(qty.Value, out var nativeQty) || nativeQty != basis.Qty) return null;
             if (graphFamily && !MatchesGraphSaleChildren(graphMoney, id, estimate, materials, token)) return null;
         }
+        bool rebasedText=false;
         foreach (var row in estimate.Rows)
         {
             token.ThrowIfCancellationRequested();
@@ -514,15 +525,24 @@ public static partial class SqlServerCostSummary
             }
             if (formulas.TryGetValue(row.Id,out var formula))
             {
-                if (Basis(row.Id,formula.Field) != ((long)row.SystemId, row.Name, row.Unit, row.Qty, row.Price) ||
-                    graphMoney is null && !MatchesCostIdentity(formula.Writer, row.Id, null, row.SystemId, row.Name, row.Unit)) return null;
+                if(Basis(row.Id,formula.Field)!=((long)row.SystemId,row.Name,row.Unit,row.Qty,row.Price))return null;
+                var detached=row;
+                if(detachedTextOwner is not null && row.Id==detachedTextOwner.Position)
+                {
+                    if(rebasedText || detachedTextOwner.Rebase(estimate,row) is not {} nextOwner)return null;
+                    detached=nextOwner;rebasedText=true;
+                    // Preserve the single canonical calculation, now with the
+                    // exact confirmed text already reflected in that row.
+                    edits.Insert(0,detachedTextOwner.TextEdit);
+                }
+                if(graphMoney is null && !MatchesCostIdentity(formula.Writer,detached.Id,null,detached.SystemId,detached.Name,detached.Unit))return null;
                 try { if (!SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), formula.Field).Equals(formula.Key.Expected)) return null; }
                 catch (InvalidDataException) { return null; }
             }
             if (originals.Remove((row.Id, "qty"), out var qty) && (row.Qty != qty || !Ordinary(row)) ||
                 originals.Remove((row.Id, "price"), out var price) && (row.Price != price || !Ordinary(row))) return null;
         }
-        if (originals.Count != 0 || plans.Count != 0 || EstimateEditPreview.TryCreate(estimate, [], edits, token: token) is not {} image) return null;
+        if (detachedTextOwner is not null && !rebasedText || originals.Count != 0 || plans.Count != 0 || EstimateEditPreview.TryCreate(estimate, [], edits, token: token) is not {} image) return null;
         share?.Invoke(image); // this validated calculation can also paint the warm КП; never a publication/receipt
         return image.Totals;
 

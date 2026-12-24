@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -74,6 +75,37 @@ public sealed class MixedCostQuantityTextTests
         Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedNumberWithText(q,Text(2,"name",Guid.NewGuid()),source,ack,cell));
         Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedNumberWithText(q,Text(2,"name",session),
             new(nonce,owner,source.Rows.Values){EstimateCells=true},ack,cell));
+        // An existing raw key (including other keys/styles) is not erased or
+        // regenerated. Same-row text + protected numeric formula replacement
+        // or removal each carries the original native token and a terminal map.
+        if(costTab)
+        {
+            var column=SqlPositionNumericPolicy.Column(field);
+            var raw=SqlFormulaKeyEvidence.Patch(V("{ \"note\": \"x\" }"),column,V(null),SqlFormulaKeyEvidence.FromInput(column,"=4+4"));
+            var mapped=new SqlEstimateIdentityOriginal(nonce,owner,[Row(1) with{Formulas=raw},Row(2)]){EstimateCells=true};
+            var mappedCell=new SqlScopedNumericCell(cell.Identity,field,V(8d),SqlFormulaKeyEvidence.Read(raw,column));
+            var label=SqlEstimateIdentityCommand.CreateCostTabRootText(mapped,1,"unit","kg",Guid.NewGuid(),session);
+            var preparedLabel=SqlWriteExecutor.Prepare(label.Intent,label);
+            var labelReceipt=new SqlWriteReceipt(label.Intent,label.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+                {GeneratedIdentity=label.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{1,new(null,72L)}})};
+            var labelAck=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,labelReceipt);
+            var advanced=Assert.IsType<SqlScopedNumericCell>(SqlEstimateIdentityCommand.RebaseConfirmedTextNumber(mapped,preparedLabel,labelAck,mappedCell,session));
+            foreach(var input in new[]{"=4+5","9"})
+            {
+                var adapter=field==SqlPositionNumericField.Quantity?SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,advanced,Guid.NewGuid(),session,input,
+                    requireInEstimate:true,formulaCreationFromEstimateEditor:true):SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,advanced,Guid.NewGuid(),session,input);
+                var write=SqlWriteExecutor.Prepare(adapter.Intent,adapter);
+                Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(preparedLabel,write,mapped,labelAck,mappedCell));
+                var ownNumber=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(adapter.Intent,
+                    adapter.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+                var key=adapter.Intent.Changes[0];var map=SqlFormulaKeyEvidence.Patch(raw,column,key.Expected,key.Desired);
+                var final=new SqlScopedNumericCell(advanced.Identity,field,V(9d),key.Desired);
+                var proof=new SqlEstimateIdentityCommand.MixedTextNumberReadback(preparedLabel,labelAck,mappedCell,write,ownNumber,mapped,final,session);
+                var terminal=Row(1) with{Unit=V("kg"),Catalog=V(72L),Quantity=V(field==SqlPositionNumericField.Quantity?9d:8d),Formulas=map};
+                Assert.Equal(map,proof.TerminalMap(new(nonce,owner,[terminal,Row(2)]){EstimateCells=true}));
+                Assert.Null(proof.TerminalMap(new(nonce,owner,[terminal with{Formulas=V("{}")},Row(2)]){EstimateCells=true}));
+            }
+        }
         // The same old numeric command stays forbidden on the renamed row;
         // only its replacement with that receipt's exact identity may follow.
         foreach(long id in new[]{1L,2L})
@@ -107,15 +139,22 @@ public sealed class MixedCostQuantityTextTests
                     text,result,cell,number,known,source,new(nonce,owner,[row,Row(2)]){EstimateCells=true},current,session);
                 Assert.True(Matches(nativeAfter,numberAck));Assert.False(Matches(nativeAfter with{Catalog=V(73L)},numberAck));
                 Assert.False(Matches(nativeAfter with{Formulas=V("{ }")},numberAck));Assert.False(Matches(nativeAfter,new(SqlWriteExecutionState.Unconfirmed)));
-                // The ordinary estimate formula writer has a terminal journal
-                // proof. The cost tabs' same-row formula preview is not widened.
+                // All ordinary numeric roots use their protected formula writer.
+                // The same old owner is insufficient: use the exact detached text receipt.
                 var formulaCommand=field==SqlPositionNumericField.PurchasePrice || costTab&&field==SqlPositionNumericField.SalePrice
                     ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,rebased,Guid.NewGuid(),session,"=4+5")
                     : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,rebased,Guid.NewGuid(),session,"=4+5",requireInEstimate:true,
-                        formulaCreationFromEstimateEditor:!costTab);
+                        formulaCreationFromEstimateEditor:true);
                 var formulaWrite=SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand);
-                Assert.Equal(!costTab,SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(text,formulaWrite,source,result,cell));
-                if(!costTab)
+                Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(text,formulaWrite,source,result,cell));
+                if(costTab && field==SqlPositionNumericField.PurchasePrice)
+                {
+                    var row=new CostSummaryRow(1,14,"A","m",8,"",64,64,0,0,false,false,true,true,8,8,null,null,false,8,false,false){ProcurementIdentityKnown=true};
+                    var summary=new CostSummaryData([], [row],[],[],0);
+                    var rows=SqlServerCostSummary.PreparedMoneyRows(summary,[1],formulaWrite.Intent.Changes);
+                    Assert.True(SqlServerCostSummary.CompleteSummaryMoneyScope(formulaWrite.Intent.Changes,rows,out var fixedDocument));
+                    Assert.True(fixedDocument);Assert.Equal(9m,rows[1].Plan);
+                }
                 {
                     var formulaResult=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(formulaCommand.Intent,
                         formulaCommand.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
@@ -124,6 +163,36 @@ public sealed class MixedCostQuantityTextTests
                     var mixed=new SqlEstimateIdentityCommand.MixedTextNumberReadback(text,result,cell,formulaWrite,formulaResult,source,final,session);
                     Assert.Equal(map,mixed.TerminalMap(new(nonce,owner,[nativeAfter with{Formulas=map},Row(2)]){EstimateCells=true}));
                     Assert.Null(mixed.TerminalMap(new(nonce,owner,[nativeAfter,Row(2)]){EstimateCells=true}));
+                    if(costTab && field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice))
+                    {
+                        var detached=Assert.IsType<SqlEstimateIdentityCommand.ConfirmedTextNumberProjection>(
+                            SqlEstimateIdentityCommand.ConfirmedTextNumberProjection.Capture(source,text,result,cell,formulaWrite,session));
+                        Assert.Null(SqlEstimateIdentityCommand.ConfirmedTextNumberProjection.Capture(source,text,new(SqlWriteExecutionState.Unconfirmed),cell,formulaWrite,session));
+                        var header=new EstimateRow(RowKind.System,0,0,0,false,"","Section","",0,0,0,null,false,""){SystemId=14};
+                        EstimateRow Root(int position)=>new(RowKind.Position,1,position,position,false,"","A","m",8,8,64,2,false,""){SystemId=14,Formulas="{}"};
+                        var r1=Root(1);var r2=Root(2);
+                        var totals=new ContractTotals(12,"kp","",0,128,0,128,128,0,2);
+                        var estimate=new EstimateDocument(12,"","","","","",0,false,false,"",1,2,[header,r1,r2],[r1,r2],totals){SmrMode="sum",RoundRows=true,Statistics=new(128,0,0)};
+                        var m=new CostMaterialsPosition(1,14,null,"A","m",8,8,2,null,"","","",false);
+                        var materials=new CostMaterialsData([], [m,m with{Id=2}],0,null,false);
+                        var sr=new CostSummaryRow(1,14,"A","m",8,"",16,64,0,0,false,false,true,true,2,8,null,null,false,2,false,false);
+                        var summary=new CostSummaryData([], [sr,sr with{Id=2}],[],[],0){DocumentTotals=totals};
+                        var expected=EstimateEditPreview.TryCreate(estimate,[new(1,"name","B"),new(1,SqlPositionNumericPolicy.Column(field),"9")])!;
+                        Assert.NotNull(expected);
+                        IReadOnlyList<SqlWriteChange>[] operations=[formulaWrite.Intent.Changes];
+                        EstimateDocument? fromMaterials=null,fromSummary=null;
+                        Assert.Null(SqlServerCostSummary.PreviewMaterialsContract(estimate,materials,operations,default,rootWriter:formulaWrite));
+                        Assert.Null(SqlServerCostSummary.PreviewContract(estimate,summary,operations,default,rootWriter:formulaWrite));
+                        Assert.Equal(expected.Totals,SqlServerCostSummary.PreviewMaterialsContract(estimate,materials,operations,default,
+                            rootWriter:formulaWrite,share:doc=>fromMaterials=doc,detachedTextOwner:detached));
+                        Assert.Equal(expected.Totals,SqlServerCostSummary.PreviewContract(estimate,summary,operations,default,
+                            rootWriter:formulaWrite,share:doc=>fromSummary=doc,detachedTextOwner:detached));
+                        Assert.Equal(expected.Rows,fromMaterials!.Rows);Assert.Equal(expected.Rows,fromSummary!.Rows);
+                        Assert.Equal("A",estimate.PositionsInOrder[0].Name);Assert.Equal("A",materials.Positions[0].Name);Assert.Equal("A",summary.Rows[0].Name);
+                        Assert.Null(SqlServerCostSummary.PreviewContract(estimate,summary with{Rows=[sr with{Name="peer"},sr with{Id=2}]},operations,default,rootWriter:formulaWrite,detachedTextOwner:detached));
+                        Assert.Null(SqlServerCostSummary.PreviewMaterialsContract(estimate with{Rows=[header,r1 with{Formulas="{ }"},r2]},materials,operations,default,rootWriter:formulaWrite,detachedTextOwner:detached));
+                        Assert.Null(SqlServerCostSummary.PreviewContract(estimate,summary,[formulaWrite.Intent.Changes.ToArray()],default,rootWriter:formulaWrite,detachedTextOwner:detached));
+                    }
                 }
                 if(field==SqlPositionNumericField.PurchasePrice)
                 {

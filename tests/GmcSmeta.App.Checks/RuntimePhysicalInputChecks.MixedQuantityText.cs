@@ -26,6 +26,8 @@ internal static partial class RuntimePhysicalInputChecks
         string text=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_TEXT")??"name";
         bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
         bool same=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_SAME_ROW")=="1";
+        bool formula=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_FORMULA")=="1";
+        if(formula&&(!same||!reverse))throw new InvalidOperationException("Formula mode requires same physical root after confirmed text.");
         if(number is not ("qty" or "price" or "purchase_price") || text is not ("name" or "unit") || !reverse&&tab=="Estimate"&&number=="purchase_price")
             throw new InvalidOperationException("Only native literal roots in the proven mixed directions.");
         long a=71124,b=same?a:71125;long control=71126;
@@ -42,9 +44,10 @@ internal static partial class RuntimePhysicalInputChecks
         var before=ReadNative(connection,nonce,document,ids);
         if(before.Count!=ids.Length*NativeFields.Length || state("_scopedSession") is not Guid session)return Fail("native owner");
         var scalar=new Sample(new(1,number,a,true)){Input=InputFor(new(1,number,a,true),before[(a,number)],"mixed")};
+        if(formula)scalar.Input="="+scalar.Input+"+0";
         var label=new Sample(new(2,text,b,true)){Input=InputFor(new(2,text,b,true),before[(b,text)],Guid.NewGuid().ToString("N")[..8])};
         var first=reverse?label:scalar;var second=reverse?scalar:label;
-        var nativeNumber=double.Parse(scalar.Input,CultureInfo.InvariantCulture);
+        var nativeNumber=(double)NumberText.Parse(scalar.Input)!.Value;
         var rowA=Row(a);var rowB=Row(b);
         string[] wanted=rowA switch
         {
@@ -83,9 +86,17 @@ internal static partial class RuntimePhysicalInputChecks
         Program.PumpUntil(()=>reload.IsCompleted,"obsolete mixed identity read");reload.GetAwaiter().GetResult();
         Program.PumpUntil(()=>idle()||unsafeState(),"mixed identity terminal");
         var after=ReadNative(connection,nonce,document,ids);
+        var rawMap=SqlWriteValue.From(before[(a,"formulas")]);
+        var beforeKey=SqlFormulaKeyEvidence.Read(rawMap,number);var afterKey=SqlFormulaKeyEvidence.FromInput(number,scalar.Input);
+        var expectedMap=SqlFormulaKeyEvidence.Patch(rawMap,number,beforeKey,afterKey);
+        // The existing logical-key inverse intentionally preserves unrelated
+        // current tokens, not the formatting of the original JSON container.
+        var undoMap=SqlFormulaKeyEvidence.Patch(expectedMap,number,afterKey,beforeKey);
         bool Native(IReadOnlyCollection<Sample> changes,Dictionary<(long Id,string Field),object?> observed)=>
             observed.Count==before.Count && before.All(p=>observed.TryGetValue(p.Key,out var value) &&
-                (changes.SingleOrDefault(sample=>p.Key==(sample.Slot.Id,sample.Slot.Field)) is {} changed?MatchesNative(changed.Slot.Field,value,changed.Input):Equals(value,p.Value)));
+                (p.Key==(a,"formulas")?(changes.Contains(scalar)?expectedMap:undoMap).MatchesNative(value):
+                    changes.SingleOrDefault(sample=>p.Key==(sample.Slot.Id,sample.Slot.Field)) is {} changed?
+                        MatchesNative(changed.Slot.Field,value,ReferenceEquals(changed,scalar)?nativeNumber.ToString("R",CultureInfo.InvariantCulture):changed.Input):Equals(value,p.Value)));
         bool receipts=!unsafeState()&&History().Length==count+2&&History().Skip(count).Zip(new[]{first,second}).All(pair=>
             SqlWriteReceipt.IsConfirmed(session,pair.First.Command.Intent,pair.First.Result)&&pair.First.Command.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,pair.Second.Slot.Id,pair.Second.Slot.Field)));
         if(!receipts || !Native([first,second],after) || !money)return Fail("money/receipts/native");
@@ -96,7 +107,7 @@ internal static partial class RuntimePhysicalInputChecks
             Program.PumpUntil(()=>idle()||unsafeState(),"mixed identity history");
             if(unsafeState()||!Native(expected,ReadNative(connection,nonce,document,ids)))return Fail("history native");
         }
-        Console.WriteLine($"PASS MIXED_IDENTITY {tab} {number}/{text} reverse={reverse} same={same} two exact receipts+four history; immediate row money and control exact");
+        Console.WriteLine($"PASS MIXED_IDENTITY {tab} {number}/{text} reverse={reverse} same={same} formula={formula} two exact receipts+four history; immediate row money and control exact");
         return 0;
     }
 

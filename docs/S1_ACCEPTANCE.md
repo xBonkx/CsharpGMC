@@ -1094,3 +1094,5 @@
 - 01.3/01.5 Common ordinary numeric↔identity sequence · [№A1419](S1_ACCEPT_A1000.md#s01-accept-a1419)
 
 - 01.3/01.5 Ordinary same-row reverse and КП owned formula creation · [№A1420](S1_ACCEPT_A1000.md#s01-accept-a1420)
+
+- 01.3/01.5 Ordinary same-row text→changed formula Materials/Summary · [№A1421](S1_ACCEPT_A1000.md#s01-accept-a1421)

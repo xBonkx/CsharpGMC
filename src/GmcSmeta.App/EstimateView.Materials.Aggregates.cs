@@ -357,6 +357,8 @@ public partial class EstimateView
             var projectContract = (warm || AllPending()) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
                 exactRootOrder && (!repeatedRoot || rootContract is not null);
             var series = PendingRootMoneySeries("materials",batches.Length,out var seriesCurrent);
+            var contractWriter=CurrentMoneyWriter(batches is [var contractBatch]?contractBatch.NativeWriter:null,cursor);
+            var detachedTextOwner=CaptureMixedTextNumberProjection("materials",contractWriter);
             var sale = !repeatedRoot && pending is [{ Batch: { Before.Count: 1, After.Count: 1, Scalar: MaterialDisplayCell.Sale, NativeWriter: {} writerForSale } } onePrice] &&
                 SqlServerCostSummary.LiteralRootPrice(writerForSale) is { Target.Field: "price" } ? onePrice : null;
             if (sale is not null && projectContract)
@@ -404,8 +406,7 @@ public partial class EstimateView
                         else total=SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,rootContract,request.Token,share:Capture);
                     }
                     else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token,
-                        rootWriter: CurrentMoneyWriter(batches is [var one] ? one.NativeWriter : null, cursor), fifo: series,
-                        share: Capture);
+                        rootWriter:contractWriter,fifo:series,share:Capture,detachedTextOwner:detachedTextOwner);
                 }
                 return (aggregate, total);
             }, request.Token);
