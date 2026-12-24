@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -23,11 +24,20 @@ public partial class EstimateView
 
     private void InitializeEstimateColumnLayout()
     {
-        GridViewportOffsets.ObserveVisibleRows(EstimateGrid, () =>
+        // Keep the first measured frame through ordinary scrolling/recycling.
+        // Width changes here would make WPF remeasure the rows it just realized.
+        EstimateGrid.LoadingRow += (_, _) => { if (_estimateMeasuredMinimums is null) RequestEstimateColumnFit(); };
+        CollectionChangedEventManager.AddHandler(EstimateGrid.Items, (_, e) =>
         {
-            _estimateMeasuredMinimums = null;
-            RequestEstimateColumnFit();
+            // Opening viewport hydration only appends more rows to the same source.
+            if (e.Action == NotifyCollectionChangedAction.Add && e.NewStartingIndex > 0 &&
+                e.NewItems is { } added && e.NewStartingIndex + added.Count == EstimateGrid.Items.Count) return;
+            InvalidateEstimateMeasurements();
         });
+        EstimateGrid.CellEditEnding += (_, e) =>
+        {
+            if (e.EditAction == DataGridEditAction.Commit && !e.Cancel) InvalidateEstimateMeasurements();
+        };
         EstimateGrid.SizeChanged += (_, e) => { if (e.WidthChanged) RequestEstimateColumnFit(); };
         EstimateGrid.IsVisibleChanged += (_, _) => RequestEstimateColumnFit();
         EstimateGrid.AddHandler(ScrollViewer.ScrollChangedEvent,
@@ -81,6 +91,12 @@ public partial class EstimateView
 
     private ScrollViewer? EstimateScrollViewer() => GridViewportOffsets.FindScrollViewer(EstimateGrid);
 
+    private void InvalidateEstimateMeasurements()
+    {
+        _estimateMeasuredMinimums = null;
+        RequestEstimateColumnFit();
+    }
+
     private void RequestEstimateColumnFit()
     {
         if (!_uiSettingsReady || EstimateGrid is null || !EstimateGrid.IsVisible ||
@@ -124,18 +140,21 @@ public partial class EstimateView
         return index == _estimateMeasuredColumns.Length;
     }
 
-    private IReadOnlyDictionary<DataGridColumn, double> EstimateMeasuredMinimums()
+    private IReadOnlyDictionary<DataGridColumn, double>? EstimateMeasuredMinimums()
     {
         if (EstimateMeasurementsCurrent()) return _estimateMeasuredMinimums!;
         var visible = _defaultEstimateColumns.Concat(_inlineStageColumns)
             .Where(c => c.Visibility == Visibility.Visible).ToArray();
+        var rows = GridViewportOffsets.VisibleItems(EstimateGrid).OfType<EditableEstimateRow>().ToArray();
+        // Loaded may precede the first realized frame. Never cache just the
+        // headers for a nonempty document, now that recycling no longer refits.
+        if (rows.Length == 0 && EstimateGrid.Items.Count != 0) return null;
         _estimateMeasuredSource = EstimateGrid.ItemsSource is { } source ? new WeakReference<object>(source) : null;
         _estimateMeasuredRows = new WeakReference<object>(_rows);
         _estimateMeasuredFont = EstimateMeasurementFont();
         _estimateMeasuredStageVersion = _inlineStagesVersion;
         _estimateMeasuredColumns = visible.Select(c => (c, c.Header?.ToString() ?? "")).ToArray();
-        return _estimateMeasuredMinimums = MeasureEstimateColumns(visible,
-            GridViewportOffsets.VisibleItems(EstimateGrid).OfType<EditableEstimateRow>());
+        return _estimateMeasuredMinimums = MeasureEstimateColumns(visible, rows);
     }
 
     private Dictionary<DataGridColumn, double> MeasureEstimateColumns(DataGridColumn[] visible,
@@ -201,6 +220,7 @@ public partial class EstimateView
         // next layout pass will request a fit after it has closed.
         if (HasActiveEstimateEdit()) return;
         var measured = manual ? null : EstimateMeasuredMinimums();
+        if (!manual && measured is null) return;
         if (!manual)
             foreach (var column in _inlineStageColumns.Where(c => c.Visibility == Visibility.Visible &&
                 !_inlineStageManualWidths.Contains(c)))
