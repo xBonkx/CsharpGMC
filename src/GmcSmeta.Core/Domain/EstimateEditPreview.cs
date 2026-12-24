@@ -6,7 +6,13 @@ namespace GmcSmeta.Core.Domain;
 /// local insertion drafts. Confirmed rows/revision and SQL guards remain authoritative.</summary>
 public static class EstimateEditPreview
 {
-    public sealed record Edit(int PositionId, string Field, string Input);
+    public sealed record Edit(int PositionId, string Field, string Input)
+    {
+        // Display-only witness attached by the actual financial FIFO reservation.
+        // The conventional full preview can still use Input; no write/Undo
+        // original is ever inferred from this projected document.
+        internal SqlFinancialGraphCommand.FinancialRootSeries.Reservation? FinancialReservation { get; init; }
+    }
 
     public static bool AffectsMoney(string field) =>
         field is not ("note" or "basis" or "purchase_price");
@@ -46,20 +52,52 @@ public static class EstimateEditPreview
          source.SmrMode=="percent" && source.RoundRows==true && fixedSmr is null && edits.All(e=>e.Field=="price")) ?
             TryCreateCore(source,[],edits,null,default,null,fixedSmr:fixedSmr,smrDiscount:true) : null;
 
-    // Existing ordinary literals and the incremental root sale use precisely
+    // Existing ordinary literals and incremental root money use precisely
     // the same native FLOAT-to-reader-decimal normalization.
     private static decimal ReaderNumber(double native)=>Money.FromDouble(native);
 
-    internal static EstimateRow? LiteralRootSale(EstimateRow row,Edit edit)
+    private static bool ReaderNumber(SqlWriteValue? raw,out decimal value)
     {
-        if(edit.PositionId!=row.Id||edit.Field!="price"||row.Id<=0||row.IsSystem||row.IsSub||
-            row.ParentPositionId is not null||row.OutOfKp||row.IsAreaSummary||
-            string.IsNullOrWhiteSpace(edit.Input)||edit.Input.TrimStart().StartsWith('=')||
+        value=0m;
+        if(raw is null)return false; // an uncaptured operand is NOT a native NULL
+        if(raw.Value is null)return true;
+        if(raw.Value is not double number || !double.IsFinite(number) || number<0d ||
+            number>(double)NumberText.MaxNumber)return false;
+        value=ReaderNumber(number);return true;
+    }
+
+    internal static EstimateRow? LiteralRootMoney(EstimateRow row,Edit edit)
+    {
+        if(edit.PositionId!=row.Id||edit.Field is not ("qty" or "price")||row.Id<=0||row.IsSystem||row.IsSub||
+            row.ParentPositionId is not null||row.OutOfKp||row.IsAreaSummary)return null;
+        if(edit.FinancialReservation is {} reservation)
+        {
+            // The caller pins the sealed reservation from the existing FIFO.
+            // Compare against this projection's preceding row, never the
+            // original after a previous edit of the same physical position.
+            // Purchase-only predecessors leave these two native operands intact.
+            var before=reservation.Before;var after=reservation.After;
+            if(reservation.Position!=row.Id||reservation.Field!=edit.Field||reservation.Input!=edit.Input||
+                before.PositionId!=row.Id||after.PositionId!=row.Id||
+                reservation.Change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,edit.Field)||
+                !ReaderNumber(before.Quantity,out var oldQty)||!ReaderNumber(before.Sale.Price,out var oldPrice)||
+                !ReaderNumber(after.Quantity,out var qty)||!ReaderNumber(after.Sale.Price,out var price)||
+                row.Qty!=oldQty||row.Price!=oldPrice)return null;
+            var oldAmount=edit.Field=="qty"?before.Quantity:before.Sale.Price;
+            var newAmount=edit.Field=="qty"?after.Quantity:after.Sale.Price;
+            if(!reservation.Change.Expected.Equals(oldAmount)||!reservation.Change.Desired.Equals(newAmount)||
+                (edit.Field=="qty"?!before.Sale.Price.Equals(after.Sale.Price):!before.Quantity!.Equals(after.Quantity)))return null;
+            return row with {Qty=qty,Price=price,Amount=Money.Amount(qty,price)};
+        }
+        // The pure literal route uses the existing checked reader normalization.
+        // App financial-root projections supply the actual reservation instead.
+        if(string.IsNullOrWhiteSpace(edit.Input)||edit.Input.TrimStart().StartsWith('=')||
             NumberText.FormulaText(edit.Input) is not null||
             SqlServerDatabase.ValidateCellInput(edit.Field,edit.Input,out _,out _,out var value) is not null||
             value is not decimal parsed||parsed<0m)return null;
-        var price=ReaderNumber((double)parsed);
-        return row with {Price=price,Amount=Money.Amount(row.Qty,price)};
+        var number=ReaderNumber((double)parsed);
+        var result=edit.Field=="qty"?row with {Qty=number}:row with {Price=number};
+        return result with {Amount=Money.Amount(result.Qty,result.Price)};
     }
 
     private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,

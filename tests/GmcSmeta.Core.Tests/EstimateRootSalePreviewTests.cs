@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
@@ -78,11 +79,117 @@ public sealed class EstimateRootSalePreviewTests
         Assert.Equal(2,second.Applied);
         Assert.Equal(2.005m,source.PositionsInOrder[1].Price);
         Assert.Equal(7.255m,first.Document.PositionsInOrder[1].Price);
-        Assert.Null(second.Append(e1)); // same physical root is not this independent lane
         Assert.Null(second.Append(new(4,"price","=1+2")));
         Assert.Null(second.Append(new(3,"price","3")));
         Assert.Null(second.Append(new(5,"price","3")));
-        Assert.Null(second.Append(new(4,"qty","3")));
+        Assert.Null(second.Append(new(4,"qty","-3")));
+        Assert.Null(second.Append(new(4,"work_price","3")));
+        Assert.Null(second.Append(new(4,"purchase_price","3")));
+    }
+
+    [Theory]
+    [InlineData(true,"sum")]
+    [InlineData(false,"sum")]
+    [InlineData(true,"percent")]
+    [InlineData(false,"percent")]
+    [InlineData(true,"pos")]
+    [InlineData(false,"pos")]
+    [InlineData(true,"systems")]
+    [InlineData(false,"systems")]
+    public void MixedAndRepeatedRootMoneyMatchesEveryFullCanonicalPrefix(bool roundRows,string mode)
+    {
+        var source=Source(roundRows,mode);
+        var projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(
+            EstimateDeletePreview.RootSaleProjection.Capture(source,default));
+        EstimateEditPreview.Edit[] edits=[new(2,"qty","4.125"),new(2,"price","7.255"),
+            new(2,"purchase_price","9.25"),new(2,"qty","3"),new(2,"price","2.005"),
+            new(1,"qty","5.005"),new(1,"price","0"),new(1,"qty","0"),new(1,"price","1.005"),new(1,"qty","3")];
+        var prefix=new List<EstimateEditPreview.Edit>();
+        foreach(var edit in edits)
+        {
+            prefix.Add(edit);
+            var prior=projection;
+            if(EstimateEditPreview.AffectsMoney(edit.Field))
+            {
+                projection=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(prior.Append(edit));
+                Assert.Equal(prior.Applied+1,projection.Applied);
+                Assert.Equal(edit.PositionId==2?new[]{8,7}:new[]{7},projection.AffectedSections(prior.Applied));
+            }
+            var expected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,prefix));
+            Assert.Equal(expected.Totals,projection.Document.Totals);
+            Assert.Equal(expected.Statistics,projection.Document.Statistics);
+            Assert.Equal(expected.Rows.ToArray(),projection.Document.Rows.ToArray());
+            Assert.Equal(expected.PositionsInOrder.ToArray(),projection.Document.PositionsInOrder.ToArray());
+            Assert.Same(source.Rows[4],projection.Document.Rows[4]); // no dependent-row recreation
+            Assert.Same(source.Rows[5],projection.Document.Rows[5]); // unrelated section
+            Assert.Same(source.Rows[6],projection.Document.Rows[6]);
+        }
+        // Both repeated roots return exactly to their original numerics and sums.
+        Assert.Equal(source.Totals,projection.Document.Totals);
+        Assert.Equal(source.Statistics,projection.Document.Statistics);
+        Assert.Equal(source.Rows.ToArray(),projection.Document.Rows.ToArray());
+        Assert.Equal(source.PositionsInOrder.ToArray(),projection.Document.PositionsInOrder.ToArray());
+        Assert.Null(projection.Append(new(4,"qty","=1+2")));
+        Assert.Null(projection.Append(new(3,"qty","3")));
+        Assert.Null(projection.Append(new(5,"qty","3")));
+        Assert.Null(projection.Append(new(4,"qty","0.000001"))); // exact-sum certificate refuses scale >8
+    }
+
+    [Fact]
+    public void NativeReservationPostimageIsRequiredForRepeatedRootMoney()
+    {
+        var source=Source(false,"pos");
+        var row=source.PositionsInOrder[0];
+        var epoch=Guid.NewGuid();var owner=new SqlSectionIdentity(13,19,epoch,"","kp",2,null,null,"",null,null,null,false,true);
+        const string formula="{\"qty\":\"=1+2\",\"work_price\":\"=5*2\"}";
+        using var table=new DataTable();
+        Type[] types=[typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
+            typeof(string),typeof(string),typeof(string),typeof(string)];
+        for(int i=0;i<types.Length;i++)table.Columns.Add("c"+i,types[i]);
+        table.Rows.Add(epoch,(long)row.SystemId,19L,row.Name,row.Unit,DBNull.Value,"","KP","system","");
+        using var reader=table.CreateDataReader();Assert.True(reader.Read());
+        var identity=new SqlNoteWriteBaseline(reader,13,row.Id,schema32Fixture:true);
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        var native=new SqlMaterialMarkupOriginal(
+            new SqlPurchasePriceOriginal(identity,V((double)row.Price),V(formula),SqlPositionNumericField.SalePrice),
+            new SqlPurchasePriceOriginal(identity,V(4d),V(formula),SqlPositionNumericField.PurchasePrice),
+            501,V(null)){Quantity=V((double)row.Qty)};
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        void C(SqlWriteEntity entity,long id,string field,object? value)=>cells[new(entity,id,field)]=V(value);
+        C(SqlWriteEntity.Object,19,"archived",false);C(SqlWriteEntity.Contract,13,"name","KP");
+        C(SqlWriteEntity.Contract,13,"kind","kp");C(SqlWriteEntity.Contract,13,"stage_of",null);
+        C(SqlWriteEntity.System,row.SystemId,"contract_id",13L);C(SqlWriteEntity.System,row.SystemId,"stage_sys_src",null);
+        C(SqlWriteEntity.System,row.SystemId,"name","system");
+        void P(string field,object? value)=>C(SqlWriteEntity.Position,row.Id,field,value);
+        P("system_id",(long)row.SystemId);P("parent_id",null);P("stage_src",null);P("out_of_kp",false);
+        P("name",row.Name);P("unit",row.Unit);P("qty",(double)row.Qty);P("price",(double)row.Price);
+        P("purchase_price",4d);P("formulas",formula);
+        var graph=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),owner,new(13,cells)){EstimateCells=true};
+        var series=Assert.IsType<SqlFinancialGraphCommand.FinancialRootSeries>(
+            SqlFinancialGraphCommand.FinancialRootSeries.Capture(graph,new Dictionary<long,SqlMaterialMarkupOriginal>{[row.Id]=native}));
+        var initial=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(EstimateDeletePreview.RootSaleProjection.Capture(source,default));
+        Assert.True(series.TryProject(graph,row.Id,"qty","3",null,out var formulaOnly));
+        var unchanged=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(initial.Append(new(row.Id,"qty","3"){FinancialReservation=formulaOnly}));
+        Assert.Equal(source.Totals,unchanged.Document.Totals); // literal removal with unchanged native amount
+        Assert.True(series.TryProject(graph,row.Id,"qty","4.125",formulaOnly,out var qty));
+        var q=new EstimateEditPreview.Edit(row.Id,"qty","4.125"){FinancialReservation=qty};
+        var first=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(unchanged.Append(q));
+        Assert.True(series.TryProject(graph,row.Id,"price","7.255",null,out var stale));
+        Assert.Null(first.Append(new(row.Id,"price","7.255"){FinancialReservation=stale}));
+        Assert.True(series.TryProject(graph,row.Id,"price","7.255",qty,out var sale));
+        var sell=new EstimateEditPreview.Edit(row.Id,"price","7.255"){FinancialReservation=sale};
+        var second=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(first.Append(sell));
+        Assert.True(series.TryProject(graph,row.Id,"purchase_price","5",sale,out var purchase));
+        Assert.True(series.TryProject(graph,row.Id,"qty","3",purchase,out var repeat));
+        var repeated=new EstimateEditPreview.Edit(row.Id,"qty","3"){FinancialReservation=repeat};
+        var final=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(second.Append(repeated));
+        var expected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(source,[q,sell,new(row.Id,"purchase_price","5"),repeated]));
+        Assert.Equal(expected.Totals,final.Document.Totals);
+        Assert.Equal(expected.Statistics,final.Document.Statistics);
+        Assert.Equal(expected.Rows.ToArray(),final.Document.Rows.ToArray());
+        Assert.Equal(source.Rows[1].Formulas,final.Document.Rows[1].Formulas); // not a native formula original
+        Assert.Null(final.Append(q)); // stale native Before even when input is otherwise valid
+        Assert.Null(final.Append(new(row.Id,"qty","7"){FinancialReservation=repeat}));
     }
 
     [Fact]

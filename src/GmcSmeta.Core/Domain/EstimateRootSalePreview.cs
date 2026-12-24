@@ -5,6 +5,7 @@ namespace GmcSmeta.Core.Domain;
 public static partial class EstimateDeletePreview
 {
     // One exact immutable display accumulator for a standalone document.
+    // The historical root-sale projection now covers qty and sale in FIFO order.
     // No SQL receipt, revision or editable original may be derived from it.
     // Only the specific root and its immediate section/parent change per edit.
     internal sealed class RootSaleProjection
@@ -12,7 +13,6 @@ public static partial class EstimateDeletePreview
         private readonly IReadOnlyDictionary<int,(int Row,int Position)> positions;
         private readonly IReadOnlyDictionary<int,int> sections;
         private readonly ImmutableList<EstimateRow> rows,positionRows;
-        private readonly ImmutableHashSet<int> edited;
         private readonly ImmutableList<(int Section,int? Parent)> affected;
         private readonly decimal material,work,workRows;
 
@@ -22,11 +22,11 @@ public static partial class EstimateDeletePreview
 
         private RootSaleProjection(EstimateDocument source,EstimateDocument document,
             IReadOnlyDictionary<int,(int Row,int Position)> positions,IReadOnlyDictionary<int,int> sections,
-            ImmutableList<EstimateRow> rows,ImmutableList<EstimateRow> positionRows,ImmutableHashSet<int> edited,
+            ImmutableList<EstimateRow> rows,ImmutableList<EstimateRow> positionRows,
             ImmutableList<(int Section,int? Parent)> affected,decimal material,decimal work,decimal workRows)
         {
             Source=source;Document=document;this.positions=positions;this.sections=sections;
-            this.rows=rows;this.positionRows=positionRows;this.edited=edited;this.affected=affected;
+            this.rows=rows;this.positionRows=positionRows;this.affected=affected;
             this.material=material;this.work=work;this.workRows=workRows;
         }
 
@@ -74,22 +74,22 @@ public static partial class EstimateDeletePreview
                     if(section.Amount!=SectionAmount(section.SystemId,fold.Sections,children))return null;
                 }
                 return new(source,source,slots,sections,source.Rows.ToImmutableList(),positions.ToImmutableList(),
-                    ImmutableHashSet<int>.Empty,ImmutableList<(int,int?)>.Empty,fold.MaterialRaw,fold.WorkRaw,fold.WorkRowsRaw);
+                    ImmutableList<(int,int?)>.Empty,fold.MaterialRaw,fold.WorkRaw,fold.WorkRowsRaw);
             }
             catch(OverflowException){return null;}
         }
 
         internal RootSaleProjection? Append(EstimateEditPreview.Edit edit)
         {
-            if(Applied>=10_000||edited.Contains(edit.PositionId)||!positions.TryGetValue(edit.PositionId,out var slot)||
+            if(Applied>=10_000||!positions.TryGetValue(edit.PositionId,out var slot)||
                 Source.RoundRows is not bool roundRows)return null;
             var before=rows[slot.Row];
             try
             {
-                if(EstimateEditPreview.LiteralRootSale(before,edit) is not {} next)return null;
+                if(EstimateEditPreview.LiteralRootMoney(before,edit) is not {} next)return null;
                 var oldValue=Contribution(before,roundRows);
                 var newValue=Contribution(next,roundRows);
-                if(!oldValue.CanSumExactly||!newValue.CanSumExactly||oldValue.Work!=newValue.Work)return null;
+                if(!oldValue.CanSumExactly||!newValue.CanSumExactly)return null;
                 // Both the direct section amount and its parent's immediate-child
                 // amount contain this one contribution. A grandparent does not:
                 // the canonical ChildSums adds the direct child sums only.
@@ -107,10 +107,11 @@ public static partial class EstimateDeletePreview
                 var nextPositions=positionRows.SetItem(slot.Position,next);
                 decimal m=material-oldValue.Material+newValue.Material;
                 decimal w=workRows-oldValue.WorkRows+newValue.WorkRows;
-                var totals=Totals.FinishEstimateDeletePreview(Source,m,work,Source.Positions);
+                decimal currentWork=work-oldValue.Work+newValue.Work;
+                var totals=Totals.FinishEstimateDeletePreview(Source,m,currentWork,Source.Positions);
                 var document=Source with {Rows=nextRows,PositionsInOrder=nextPositions,Totals=totals,Statistics=Statistics(totals,w)};
-                return new(Source,document,positions,sections,nextRows,nextPositions,edited.Add(edit.PositionId),
-                    affected.Add((section.SystemId,section.ParentSystemId)),m,work,w);
+                return new(Source,document,positions,sections,nextRows,nextPositions,
+                    affected.Add((section.SystemId,section.ParentSystemId)),m,currentWork,w);
             }
             catch(OverflowException){return null;}
         }

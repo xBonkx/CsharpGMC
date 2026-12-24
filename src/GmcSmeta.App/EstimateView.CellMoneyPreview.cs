@@ -17,16 +17,18 @@ public partial class EstimateView
     private bool _cellMoneyPreviewActive, _cellMoneyUnknown, _cellMoneyWorkerRunning;
     private bool _cellMoneyWaiting;
     // A display-only accumulator for this exact ordinary financial-root owner.
-    // The full canonical proof runs once, never once per reserved price.
+    // The full canonical proof runs once, never once per reserved qty/price.
     private bool _rootSaleMode;
+    private ScopedCellBurst? _rootSaleBurst;
     private EstimateDeletePreview.RootSaleProjection? _rootSaleMoney;
     private int _rootSalePublished;
 
     private bool RootSaleOwner(EstimateDocument snapshot) =>
         ReferenceEquals(snapshot,_estimate) && OrdinaryEstimateMoneyOwner && OrdinaryCellMoneyView &&
         _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && !_detached &&
-        !_serverConflict && _saveError is null &&
-        _scopedCellBurst is {FinancialRootBasis:not null,CostTabOwner:null} burst &&
+        !_serverConflict && _saveError is null && _scopedUnresolved is null &&
+        _scopedCellBurst is {FinancialRootBasis.FinancialRoots:not null,CostTabOwner:null} burst &&
+        (!_rootSaleMode||ReferenceEquals(_rootSaleBurst,burst)) &&
         ReferenceEquals(burst.Document,snapshot) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         ReferenceEquals(burst.FinancialRootBasis,_scopedEstimateFinancial) &&
         _bulkMoneyBasis is null && _pendingEstimateInserts.Count==0 && _bulkInsertPreview is null &&
@@ -35,7 +37,7 @@ public partial class EstimateView
     private void AbandonRootSaleMoney()
     {
         if(!_rootSaleMode)return;
-        _rootSaleMode=false;_rootSaleMoney=null;_rootSalePublished=0;
+        _rootSaleMode=false;_rootSaleBurst=null;_rootSaleMoney=null;_rootSalePublished=0;
         // A sparse waiting frame must not mask a newly uncertain full one.
         _cellMoneyWaiting=false;
     }
@@ -103,16 +105,34 @@ public partial class EstimateView
         return true;
     }
 
+    private EstimateEditPreview.Edit? CaptureRootMoneyEdit(EstimateDocument snapshot,int rowId,string field,string input)
+    {
+        if(field is not ("qty" or "price")||!RootSaleOwner(snapshot)||
+            _scopedCellBurst is not {FinancialRootBasis: {FinancialRoots: {} series} basis,
+                FinancialReservations: {Count: >0} reservations,LastFinancialReservation: {} latest} ||
+            reservations[^1] is not {} reserved || reserved.Position!=rowId || reserved.Field!=field || reserved.Input!=input ||
+            !ReferenceEquals(latest.GetValueOrDefault(rowId),reserved)||
+            !series.OwnsReservation(basis.Original,reserved,reserved.Previous)||
+            _cellMoneyEdits.Count!=0&&ReferenceEquals(_cellMoneyEdits[^1].FinancialReservation,reserved))return null;
+        // The writer already reserved this input. Capture that same exact
+        // Before/After native operand for paint, never parse a second original.
+        return new(rowId,field,input){FinancialReservation=reserved};
+    }
+
     private void TrackCellMoneyEdit(int rowId, string field, string input)
     {
         if (_estimate is not {} snapshot || !EstimateEditPreview.AffectsMoney(field)) return;
         try
         {
-            bool rootSale=field=="price"&&RootSaleOwner(snapshot)&&(_cellMoneyEdits.Count==0||_rootSaleMode);
-            if(!rootSale)AbandonRootSaleMoney();
-            else _rootSaleMode=true;
+            var rootEdit=(_cellMoneyEdits.Count==0||_rootSaleMode)?CaptureRootMoneyEdit(snapshot,rowId,field,input):null;
+            if(rootEdit is null)AbandonRootSaleMoney();
+            else
+            {
+                _rootSaleMode=true;
+                _rootSaleBurst=_scopedCellBurst;
+            }
             if (_cellMoneyEdits.Count < 10_000)
-                _cellMoneyEdits.Add(new(rowId, field, input));
+                _cellMoneyEdits.Add(rootEdit??new(rowId, field, input));
             else
                 _cellMoneyUnknown = true;
 
