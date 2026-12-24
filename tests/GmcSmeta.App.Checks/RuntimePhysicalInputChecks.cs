@@ -41,6 +41,14 @@ internal static class RuntimePhysicalInputChecks
         // Allocated only for the explicit diagnostic run, not the normal budget run.
         internal long[]? WaitTicks;
         internal double WaitCpuMs=double.NaN,EnterCpuMs=double.NaN;
+        internal ulong? WaitCpuCycles,EnterCpuCycles;
+        internal Dictionary<string,(double Ms,int Count)>? EditorPhases;
+        internal void ColdEditorPhase(string name,double milliseconds)
+        {
+            EditorPhases??=new(StringComparer.Ordinal);
+            var prior=EditorPhases.GetValueOrDefault(name);
+            EditorPhases[name]=(prior.Ms+milliseconds,prior.Count+1);
+        }
         internal int EnterCurrentCellChanges,EnterSelectionChanges,EnterLayoutUpdates,EnterScrollChanges;
         internal double EnterScrollDistance;
         internal int[]? WaitOperations;
@@ -71,6 +79,13 @@ internal static class RuntimePhysicalInputChecks
     [DllImport("kernel32.dll",SetLastError=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetThreadTimes(IntPtr thread,out long created,out long exited,out long kernel,out long user);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryThreadCycleTime(IntPtr thread,out ulong cycles);
+    private static ulong? ThreadCycles()=>QueryThreadCycleTime(GetCurrentThread(),out var cycles)?cycles:null;
+    // Raw cycle counter only. Frequency and scheduling vary; never convert to ms.
+    private static ulong? CycleDelta(ulong? before)=>
+        before is ulong start&&ThreadCycles() is ulong end&&end>=start?end-start:null;
     private static long ThreadCpuTicks()=>GetThreadTimes(GetCurrentThread(),out _,out _,out long kernel,out long user)?kernel+user:-1;
     private static double ThreadCpuElapsed(long before)
     {
@@ -85,6 +100,7 @@ internal static class RuntimePhysicalInputChecks
         private readonly ScrollChangedEventHandler scroll;
         private readonly ScrollViewer? viewport;
         private readonly long started;
+        private readonly ulong? startedCycles;
         internal NativeEnterObservation(DataGrid grid,Sample sample)
         {
             this.grid=grid;this.sample=sample;
@@ -93,7 +109,7 @@ internal static class RuntimePhysicalInputChecks
             grid.SelectionChanged+=Selection;
             grid.LayoutUpdated+=Layout;
             grid.AddHandler(ScrollViewer.ScrollChangedEvent,scroll,true);
-            started=ThreadCpuTicks();
+            started=ThreadCpuTicks();startedCycles=ThreadCycles();
         }
         private void Cell(object? sender,EventArgs e)=>sample.EnterCurrentCellChanges++;
         private void Selection(object sender,SelectionChangedEventArgs e)=>sample.EnterSelectionChanges++;
@@ -106,7 +122,7 @@ internal static class RuntimePhysicalInputChecks
         }
         public void Dispose()
         {
-            sample.EnterCpuMs=ThreadCpuElapsed(started);
+            sample.EnterCpuMs=ThreadCpuElapsed(started);sample.EnterCpuCycles=CycleDelta(startedCycles);
             grid.CurrentCellChanged-=Cell;
             grid.SelectionChanged-=Selection;
             grid.LayoutUpdated-=Layout;
@@ -124,6 +140,7 @@ internal static class RuntimePhysicalInputChecks
         private bool _disposed;
         private readonly bool _cpu;
         private long _cpuStart;
+        private ulong? _cycleStart;
         internal DispatcherWaitPhases(Dispatcher dispatcher,bool cpu)
         {
             _hooks=dispatcher.Hooks;
@@ -139,7 +156,7 @@ internal static class RuntimePhysicalInputChecks
         internal void Begin(Sample sample,long requested)
         {
             _stack.Clear();_sample=sample;_last=requested;
-            if(_cpu)_cpuStart=ThreadCpuTicks();
+            if(_cpu){_cpuStart=ThreadCpuTicks();_cycleStart=ThreadCycles();}
         }
         private void Charge(long now)
         {
@@ -167,7 +184,7 @@ internal static class RuntimePhysicalInputChecks
         {
             if(_sample is null)return;
             Charge(Stopwatch.GetTimestamp());
-            if(_cpu)_sample.WaitCpuMs=ThreadCpuElapsed(_cpuStart);
+            if(_cpu){_sample.WaitCpuMs=ThreadCpuElapsed(_cpuStart);_sample.WaitCpuCycles=CycleDelta(_cycleStart);}
             _sample=null;_stack.Clear();
         }
         internal static void Log(string tab,Sample sample)
@@ -177,11 +194,14 @@ internal static class RuntimePhysicalInputChecks
             string phases=string.Join(' ',Enumerable.Range(0,ticks.Length).Where(i=>ticks[i]>0||count[i]>0)
                 .Select(i=>$"{Bucket(i)}_ms={1000d*ticks[i]/Stopwatch.Frequency:F2} {Bucket(i)}_ops={count[i]}"));
             Console.WriteLine($"PHYSICAL_DISPATCHER {tab} index={sample.Slot.Index} initially_visible={sample.InitiallyVisible} queue_ms={sample.QueueMs:F2} "+
-                $"accounted_ms={1000d*ticks.Sum()/Stopwatch.Frequency:F2} wait_ui_cpu_ms={sample.WaitCpuMs:F2} {phases}");
+                $"accounted_ms={1000d*ticks.Sum()/Stopwatch.Frequency:F2} wait_ui_cpu_ms={sample.WaitCpuMs:F2} wait_ui_raw_cycles={sample.WaitCpuCycles?.ToString()??"unavailable"} {phases}");
             Console.WriteLine($"PHYSICAL_ENTER_PHASE {tab} index={sample.Slot.Index} enter_ms={sample.EnterMs:F2} "+
                 $"locate_editor_ms={sample.LocateEditorMs:F2} preview_key_ms={sample.PreviewKeyMs:F2} bubble_key_ms={sample.BubbleKeyMs:F2} "+
-                $"enter_ui_cpu_ms={sample.EnterCpuMs:F2} current_cell_changes={sample.EnterCurrentCellChanges} selection_changes={sample.EnterSelectionChanges} "+
+                $"enter_ui_cpu_ms={sample.EnterCpuMs:F2} enter_ui_raw_cycles={sample.EnterCpuCycles?.ToString()??"unavailable"} current_cell_changes={sample.EnterCurrentCellChanges} selection_changes={sample.EnterSelectionChanges} "+
                 $"layout_updates={sample.EnterLayoutUpdates} scroll_changes={sample.EnterScrollChanges} scroll_distance={sample.EnterScrollDistance:F2}");
+            if(sample.EditorPhases is {} editor)
+                Console.WriteLine($"PHYSICAL_EDITOR_PHASE {tab} index={sample.Slot.Index} first_symbol_ms={sample.FirstSymbolMs:F2} inclusive_spans=true "+
+                    string.Join(' ',editor.Select(p=>$"{p.Key}_ms={p.Value.Ms:F2} {p.Key}_count={p.Value.Count}")));
         }
         public void Dispose()
         {
@@ -380,8 +400,11 @@ internal static class RuntimePhysicalInputChecks
                     // passive cell. No direct BeginEdit and no assignment to Text.
                     string first=sample.Input[..1];
                     sample.Attempted=true;sample.AttemptUtc=DateTime.UtcNow;
+                    var observation=nativeDiagnostic?GridEditInteraction.ObserveInputPhases(grid,sample.ColdEditorPhase):null;
                     var symbol=Stopwatch.StartNew();
-                    var firstEvent=GridEditingChecks.TypeAtCell(cell,first);
+                    TextCompositionEventArgs firstEvent;
+                    try{firstEvent=GridEditingChecks.TypeAtCell(cell,first);}
+                    finally{observation?.Dispose();}
                     var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
                     sample.FirstSymbolMs=symbol.Elapsed.TotalMilliseconds;
                     sample.InputMs=input.Elapsed.TotalMilliseconds;
