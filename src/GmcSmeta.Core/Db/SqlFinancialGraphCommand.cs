@@ -484,7 +484,12 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
         var refresh=!summaryMainSaleClear && linkedIds.Count!=0;
-        var expected=SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
+        // The addressed proof admits exactly one literal purchase and an unchanged
+        // raw formula witness. Reuse the frozen graph through its structural overlay;
+        // all other graph operations retain the old complete projection.
+        var expected=addressedPurchase is not null
+            ? o.Graph.ProjectCell(direct.Single(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==addressedPurchase.Position && c.Target.Field=="purchase_price"))
+            : SqlLinkedFinancialGraph.ProjectPlanned(o.Graph,direct,nullActPriceIsZero,refresh,linkedIds);
         // The worker verifies this whole graph after taking the owner's membership scope,
         // and verifies the whole postimage after its journal write. With no stage there is
         // nothing to sync: RefreshLinkedPrices would return an empty @stages result only.

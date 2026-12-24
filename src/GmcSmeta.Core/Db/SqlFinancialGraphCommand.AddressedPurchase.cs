@@ -104,14 +104,17 @@ internal sealed partial class SqlFinancialGraphCommand
                 [new(SqlWriteEntity.System,system,"contract_id")]=Id(11),[new(SqlWriteEntity.Contract,owner.ContractId,"name")]=Text(12)
             };
         }
-        internal bool AllowsLiteral(SqlFinancialGraphOriginal original,string input)
+        internal bool AllowsLiteral(SqlFinancialGraphOriginal original,string input)=>TryLiteral(original,input,out _);
+        internal bool TryLiteral(SqlFinancialGraphOriginal original,string input,out SqlWriteChange? price)
         {
+            price=null;
             if(!Matches(original) || NumberText.FormulaText(input) is not null) return false;
             try
             {
                 var raw=native[Target("formulas")];var old=native[Target("purchase_price")];
                 var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input);
-                return !old.Equals(next.Price) && raw.Equals(next.Formulas) && SqlFormulaKeyEvidence.Read(raw,"purchase_price").Value is null;
+                if(old.Equals(next.Price) || !raw.Equals(next.Formulas) || SqlFormulaKeyEvidence.Read(raw,"purchase_price").Value is not null)return false;
+                price=new(Target("purchase_price"),old,next.Price);return true;
             }
             catch(ArgumentException){return false;}
             catch(InvalidDataException){return false;}
@@ -126,8 +129,7 @@ internal sealed partial class SqlFinancialGraphCommand
             var map=changes.Single(c=>c.Target==Target("formulas"));
             if(amount.Expected.Equals(amount.Desired) || amount.Expected.Value is not (null or double) || amount.Desired.Value is not (null or double) ||
                 !map.Expected.Equals(map.Desired) || SqlFormulaKeyEvidence.Read(map.Expected,"purchase_price").Value is not null) return false;
-            return SqlLinkedFinancialGraph.Changes(original.Graph,expected).All(c=>c.Target==amount.Target) &&
-                expected.Cells[amount.Target].Equals(amount.Desired);
+            return SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,amount);
         }
         internal IEnumerable<SqlWriteExpectation> Dependencies(IReadOnlySet<SqlWriteTarget> writes)=>
             native.Where(p=>!writes.Contains(p.Key)).Select(p=>new SqlWriteExpectation(p.Key,p.Value))
