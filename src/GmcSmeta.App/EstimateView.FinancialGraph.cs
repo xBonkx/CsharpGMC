@@ -9,6 +9,7 @@ public partial class EstimateView
     private sealed record ScopedFinancialBasis(SqlWriteFeedCursor Cursor, SqlFinancialGraphOriginal Original)
     {
         internal OrdinarySalePublication<EstimateRow>? EstimateSales { get; init; }
+        internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries { get; init; }
         internal bool LegalMainSummaryPriceProven { get; init; }
         internal bool LegalAddendumSummaryPlanProven { get; init; }
     }
@@ -39,6 +40,22 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { return null; }
     }
 
+    // Called by the existing estimate Snapshot worker after both the native
+    // graph and display DTO are available at the same completed checkpoint.
+    // An unsupported proof never withholds the established financial editor.
+    private static ScopedFinancialBasis? WithLinkedLiteralPriceSeries(ScopedFinancialBasis? basis,
+        EstimateDocument document,CancellationToken token)
+    {
+        if(basis is null) return null;
+        try
+        {
+            var proof=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis.Original,document,token);
+            return ReferenceEquals(proof,basis.LinkedPriceSeries) ? basis : basis with {LinkedPriceSeries=proof};
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException or KeyNotFoundException)
+        { return basis with {LinkedPriceSeries=null}; }
+    }
+
     private SqlFinancialGraphOriginal.UnchangedSummarySource? CaptureWarmSummarySource(EstimateDocument? document,SqlWriteFeedCursor? owner) =>
         document is not null && owner is not null && ScopedEstimateReady(document) &&
         !HasUnsettledCacheWrites && !HasActiveCostGridEdit() && _scopedFeedKinds is { } kinds &&
@@ -54,6 +71,7 @@ public partial class EstimateView
 
     private bool CanEditFinancialCell(EditableEstimateRow row, string? field)
     {
+        if(field=="price" && LinkedPriceSeriesEditorReady(row,out _,out _)) return true;
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") || _estimate is not { } estimate ||
             field == "qty" && (row.IsGroup || row.Source.ParentPositionId is not null) ||
             !FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) || !ScopedEstimateReady(estimate) ||
