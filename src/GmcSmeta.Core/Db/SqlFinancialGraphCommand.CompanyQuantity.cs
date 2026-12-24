@@ -282,7 +282,7 @@ internal sealed partial class SqlFinancialGraphCommand
         directCompanySale && receipt.Changes is [_,var sale]
             ? OwnLiteralCompanyScalar(receipt,session,sale.Target.Id,"price") : null;
 
-    private SqlWriteAppliedChange? OwnLiteralCompanyScalar(SqlWriteReceipt receipt,Guid session,long id,string field)
+    private SqlWriteAppliedChange? OwnLiteralCompanyScalar(SqlWriteReceipt receipt,Guid session,long id,string field,bool allowForwardNull=false)
     {
         if (session == Guid.Empty || Intent.ClientSessionId != session || receipt.ClientSessionId != session ||
             receipt.OperationId != Intent.OperationId || receipt.RequestFingerprint != Intent.RequestFingerprint ||
@@ -291,7 +291,7 @@ internal sealed partial class SqlFinancialGraphCommand
             formula.Target != new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") || !formula.Before.Equals(formula.After) ||
             !NoFormula(formula.After,field) || value.Target != new SqlWriteTarget(SqlWriteEntity.Position,id,field) ||
             value.Before.Equals(value.After) || value.Before.Value is not (null or double) ||
-            value.After.Value is not double && !(inverse && value.After.Value is null)) return null;
+            value.After.Value is not double && !((inverse || allowForwardNull) && value.After.Value is null)) return null;
         return value;
 
         static bool NoFormula(SqlWriteValue map,string field)

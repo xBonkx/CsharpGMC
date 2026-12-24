@@ -7,6 +7,7 @@ public sealed class SqlAddressedPurchaseReadbackTests
 {
     [Theory]
     [InlineData("exact",1)]
+    [InlineData("clear",1)]
     [InlineData("postimage",1)]
     [InlineData("reverse",0)]
     [InlineData("silent",0)]
@@ -39,7 +40,7 @@ public sealed class SqlAddressedPurchaseReadbackTests
         }
         cells[new(SqlWriteEntity.Contract,4,"stage_of")]=V(1L);
         var basis=new SqlFinancialGraphOriginal(nonce,owner,new(1,cells)){EstimateCells=true,AddressedPurchases=proofs};
-        var a=SqlFinancialGraphCommand.CreateAddressedPurchase(basis,proofs[10],"8",Guid.NewGuid(),session);
+        var a=SqlFinancialGraphCommand.CreateAddressedPurchase(basis,proofs[10],mode=="clear"?"":"8",Guid.NewGuid(),session);
         var b=SqlFinancialGraphCommand.CreateAddressedPurchase(basis,proofs[mode=="duplicate-root"?10:20],"9",Guid.NewGuid(),session);
         var cmds=new[]{a,b};
         var writes=cmds.Select(c=>(Adapter:(ISqlWriteAdapter)c,Receipt:new SqlWriteReceipt(c.Intent,
@@ -60,10 +61,10 @@ public sealed class SqlAddressedPurchaseReadbackTests
                     expected[20].SameNative(proofs[20].Advance(b.ExpectedGraph));
             });
         Assert.Equal(expectedReads,reads);
-        if(mode!="exact"){Assert.Null(result);return;}
+        if(mode is not ("exact" or "clear")){Assert.Null(result);return;}
         Assert.NotNull(result);
         var posted=result!.Original;
-        Assert.Equal(V(8d),posted.Graph.Cells[new(SqlWriteEntity.Position,10,"purchase_price")]);
+        Assert.Equal(V(mode=="clear"?null:8d),posted.Graph.Cells[new(SqlWriteEntity.Position,10,"purchase_price")]);
         Assert.Equal(V(9d),posted.Graph.Cells[new(SqlWriteEntity.Position,20,"purchase_price")]);
         Assert.Same(proofs[30],posted.AddressedPurchases![30]);
         Assert.Equal(V(7d),basis.Graph.Cells[new(SqlWriteEntity.Position,10,"purchase_price")]);

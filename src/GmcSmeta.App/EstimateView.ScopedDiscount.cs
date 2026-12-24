@@ -280,6 +280,14 @@ public partial class EstimateView
                 }
             }
             CompanyScalarSparse? companySparse=null;
+            if (document is null && checkCells && pending is null && sparse is {} addressedRead && requiredDisplayed is {} floor &&
+                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                checkpoint.Window is {} ap && TryReadOwnAddressedPurchaseSparse(conn,tx,nonce,_contractId,floor,ap,cursor,addressedRead,
+                    displayedIdentity,displayedFinancial,literalSession,ct) is {} addressed)
+            {
+                companySparse=addressed.Sparse; document=companySparse.Document; metadata=companySparse.Metadata; sparseCells=addressed.Cells;
+                StartupTrace.Mark("estimate_scoped_addressed_purchase_sparse");
+            }
             bool companySingle=pendingReadback is { HistoryOwnerCurrent:true } acceptedCompany &&
                 sparse?.Writes is [(var companyAdapter,var companyReceipt)] && ReferenceEquals(companyAdapter,acceptedCompany.Command.Adapter) &&
                 ReferenceEquals(acceptedCompany.Receipt,companyReceipt) && (companyAdapter switch

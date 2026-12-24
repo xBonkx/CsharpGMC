@@ -145,6 +145,9 @@ public partial class EstimateView
             return;
         }
         var field=Field(e.Column);
+        if (_refreshing && field=="purchase_price" && _scopedCellBurst is {AddressedPurchaseLane:true} &&
+            AddressedPurchaseEditorReady(row,out _,out _))
+            TryContinueScopedInputReadback("estimate");
         // Only a new real editor may interrupt its own read-only ACK snapshot. Never
         // do this in CanExecute or formula/text getters (they also run during layout).
         if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null } burst &&

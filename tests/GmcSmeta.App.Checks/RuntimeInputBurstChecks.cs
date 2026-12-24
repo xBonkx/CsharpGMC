@@ -65,6 +65,7 @@ internal static class RuntimeInputBurstChecks
             }
             bool failed=false;
             bool addressedOnly=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_PURCHASE_ONLY")=="1";
+            bool waitOwnReadback=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_OWN_READBACK")=="1";
             foreach(var tab in addressedOnly?new[]{"Estimate"}:new[]{"Estimate","Materials","Summary"})
             {
                 var t0=DateTime.UtcNow; var timer=Stopwatch.StartNew(); ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
@@ -117,6 +118,7 @@ internal static class RuntimeInputBurstChecks
                 var buffered=new List<string>();var phases=new List<(string Name,double Ms)>();
                 void Emit(string line){if(addressedOnly&&!traceEnabled)buffered.Add(line);else Console.WriteLine(line);}
                 Stopwatch? previousEnter=null;
+                object? heldLease=null;
                 for(int i=0;i<30;i++)
                 {
                     var col=allowed[i%allowed.Length]; var id=ids[addressedOnly?i:i+10]; var key=Key(col);
@@ -150,6 +152,23 @@ internal static class RuntimeInputBurstChecks
                             Program.PumpUntil(Idle,"refused addressed lane cleanup");
                             throw new InvalidOperationException("Addressed input fell through to another writer; no replay");
                         }
+                    }
+                    if(waitOwnReadback && i==0)
+                    {
+                        Program.PumpUntil(()=>Field("_inputReadback") is not null || Idle(),"actual first SQL ACK and own readback");
+                        heldLease=Field("_inputReadback")??throw new InvalidOperationException("Actual SQL ACK did not arm its own readback lease: "+State(tab));
+                        var ready=typeof(EstimateView).GetMethod("AddressedPurchaseEditorReady",Private)!;
+                        if(ready.Invoke(page,[Row(id),null,null]) is true) throw new InvalidOperationException("Same row admitted over its own readback");
+                        Console.WriteLine("OWN_READBACK actual lease active; same-row denied");
+                        previousEnter=null; // intentionally waited for SQL ACK, not a latency sample
+                    }
+                    if(waitOwnReadback && i==1)
+                    {
+                        var active=Field("_scopedCellBurst");
+                        var superseded=active?.GetType().GetProperty("SupersededOwnRead",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(active) ??
+                            active?.GetType().GetField("SupersededOwnRead",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(active);
+                        if(attempts!=1 || !ReferenceEquals(heldLease,superseded))throw new InvalidOperationException("Independent editor did not consume owned readback lease");
+                        Console.WriteLine("OWN_READBACK independent next editor consumed actual lease");
                     }
                     if(nextMs>Budget||enterMs>Budget) failed=true;
                 }

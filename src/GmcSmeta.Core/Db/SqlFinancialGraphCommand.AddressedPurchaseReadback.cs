@@ -7,10 +7,15 @@ internal sealed partial class SqlFinancialGraphCommand
 {
     // Prove the exact forward ticket and its unchanged native graph owner; neither a
     // matching cell label nor an ACK for an inverse/foreign owner is a continuation.
+    internal long? AddressedPurchaseTarget(SqlFinancialGraphOriginal basis) =>
+        !inverse && ReferenceEquals(basis,original) && addressedPurchase is {} proof &&
+        basis.AddressedPurchases?.TryGetValue(proof.Position,out var admitted)==true && ReferenceEquals(admitted,proof) ? proof.Position : null;
+
     internal SqlWriteAppliedChange? OwnAddressedPurchase(SqlFinancialGraphOriginal basis,SqlWriteReceipt own,Guid session) =>
         !inverse && ReferenceEquals(basis,original) && addressedPurchase is {} proof &&
         basis.AddressedPurchases?.TryGetValue(proof.Position,out var admitted)==true && ReferenceEquals(admitted,proof) &&
-        OwnLiteralCompanyScalar(own,session,proof.Position,"purchase_price") is {} delta &&
+        OwnLiteralCompanyScalar(own,session,proof.Position,"purchase_price",allowForwardNull:true) is {} delta &&
+        own.Changes.SequenceEqual(Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))) &&
         SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,new(delta.Target,delta.Before,delta.After)) ? delta : null;
 
     internal sealed record AddressedPurchaseSeries(SqlFinancialGraphOriginal Original,

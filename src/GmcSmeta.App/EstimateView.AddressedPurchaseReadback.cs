@@ -33,6 +33,20 @@ public partial class EstimateView
         lease.Count==ids.Count && InputVisitCurrent(lease) && _scopedEstimateFinancial?.Original.AddressedPurchases?.ContainsKey(id)==true &&
         CanContinueInputReadback(lease.Request,lease.Read,burst);
 
+    // A canceled own read still owns its frozen FIFO. Only another exact disjoint native
+    // purchase reserved on that basis may extend it; never loosen the generic input gate.
+    private bool CanFollowAddressedPurchaseReadback(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
+        burst is {AddressedPurchaseLane:true,CostTabOwner:null,Arrival:null,CompanyRows:{} ids,SupersededOwnRead:{} lease} &&
+        InputVisitCurrent(lease) && lease.Count>0 && burst.Accepted.Count>=lease.Count &&
+        _scopedEstimateFinancial is {} basis && ReferenceEquals(basis.Cursor,burst.Cursor) &&
+        next.Adapter is SqlFinancialGraphCommand graph && graph.AddressedPurchaseTarget(basis.Original) is long id &&
+        ids.Contains(id) && burst.Accepted.All(a=>a.Id!=id && a.Field=="purchase_price" &&
+            a.Command.FixtureNonce==burst.Nonce && ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+            a.Command.Adapter is SqlFinancialGraphCommand prior && prior.AddressedPurchaseTarget(basis.Original)==a.Id &&
+            !a.Command.DomainScope.ConflictsWith(next.DomainScope)) &&
+        burst.Accepted.Take(lease.Count).All(a=>a.ConfirmedReceipt is {} own && OwnCellReceipt(burst,a) &&
+            ((SqlFinancialGraphCommand)a.Command.Adapter).OwnAddressedPurchase(basis.Original,own,_scopedSession)?.Target.Id==a.Id);
+
     private static (CompanyScalarSparse Sparse,ScopedCells Cells)? TryReadOwnAddressedPurchaseSparse(
         SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
         SqlWriteFeedCursor cursor,CellReadback sparse,SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis? prior,
@@ -75,8 +89,8 @@ public partial class EstimateView
                         verified.Original.AddressedPurchases?.TryGetValue(old.Id,out var proof)!=true ||
                         !proof.MatchesDisplay(verified.Original,old.Id,old.SystemId,old.Name,old.Unit) ||
                         old.PurchasePrice!=(value.Before.Value is double prev ? Money.FromDouble(prev) : (decimal?)null) ||
-                        value.After.Value is not double next) return null;
-                    rows[i]=positions[p]=old with {PurchasePrice=Money.FromDouble(next)};
+                        value.After.Value is not (null or double)) return null;
+                    rows[i]=positions[p]=old with {PurchasePrice=value.After.Value is double next ? Money.FromDouble(next) : null};
                     applied++;
                     if(sparse.Cells.Numbers.TryGetValue((old.Id,"purchase_price"),out var cell))
                     {

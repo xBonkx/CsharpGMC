@@ -13,7 +13,8 @@ public partial class EstimateView
             (burst.Running || _saveAwaitingReadback && burst.Next == burst.Accepted.Count &&
                 burst.Preparation.IsCompletedSuccessfully && burst.Accepted.All(a => OwnCellReceipt(burst,a))) &&
             rows.Count < SqlWriteQueueMode.MaxPendingCommands && !rows.Contains(id) &&
-            ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode));
+            (ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) ||
+                addressed && mode=="estimate" && CanBeginAddressedPurchaseReadback(burst,id)));
 
     private bool CompanyEstimateQuantity(EditableEstimateRow row) =>
         !row.IsGroup && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp &&
