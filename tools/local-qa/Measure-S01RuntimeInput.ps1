@@ -9,6 +9,7 @@ param(
     [Parameter(Mandatory)][switch]$DisposableCopy,
     [switch]$PhysicalMixed,
     [switch]$PhysicalFinancialRoots,
+    [switch]$PhysicalFinancialMixed,
     [switch]$PhysicalFinancialHistory,
     [ValidateRange(30,1800)][int]$TimeoutSeconds=900
 )
@@ -34,6 +35,7 @@ $variables=@{GMC_SMETA_SQL_CONNECTION=$config.ConnectionString;GMC_INPUT_DISPOSA
 if($PhysicalMixed -and $PhysicalFinancialRoots){throw 'Use one physical mode per run'}
 if($PhysicalMixed){$variables['GMC_INPUT_PHYSICAL_MIXED']='1'}
 if($PhysicalFinancialRoots){$variables['GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS']='1'}
+if($PhysicalFinancialMixed){$variables['GMC_INPUT_PHYSICAL_FINANCIAL_MIXED']='1'}
 if($PhysicalFinancialHistory){
     if(!$PhysicalFinancialRoots -and $env:GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS -ne '1'){throw 'History requires the focused financial roots mode'}
     $variables['GMC_INPUT_PHYSICAL_FINANCIAL_HISTORY']='1'

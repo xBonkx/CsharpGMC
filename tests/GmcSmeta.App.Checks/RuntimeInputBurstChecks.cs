@@ -47,7 +47,8 @@ internal static class RuntimeInputBurstChecks
                     lease.Documents.Single(d=>d.Id==document),lease.Documents.Single(d=>d.Id==destination));
             }
             bool physicalMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1" ||
-                Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1";
+                Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1" ||
+                Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
             Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly || physicalMixed ? 1 : 2500),"real large KP");
             var page=(EstimateView)host.Content;
