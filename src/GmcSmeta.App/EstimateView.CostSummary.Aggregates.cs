@@ -466,12 +466,12 @@ public partial class EstimateView
                 ? FinancialRootLiteralContractInputs(exactRoot) : null;
             var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null) &&
                 (!repeatedRoot || rootContract is not null);
-            var series = PendingRootMoneySeries("summary",drafts.Length,out var seriesCurrent);
             // The existing same-kind text draft owns no contractual operand.
             // Its confirmed receipt remains in the FIFO, while the formula
             // calculator sees only the actual numeric command, not a fake
             // second (empty) numeric operation.
             var contractDrafts=financial.Where(d=>d.Inputs is not {Count:0}).ToArray();
+            var series=PendingRootMoneySeries("summary",contractDrafts.Select(d=>d.Inputs!).ToArray(),out var seriesCurrent,out _);
             var writer = CurrentMoneyWriter(contractDrafts is [var one] ? one.RootWriter : null,summaryCursor);
             var detachedTextOwner=CaptureMixedTextNumberProjection("summary",writer);
             if (arrival is null && projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&

@@ -65,19 +65,30 @@ public partial class EstimateView
         cursor is not null && single is not null && single.Intent.ClientSessionId == _scopedSession &&
         single.Intent.ProtocolEpoch == cursor.ProtocolEpoch ? single : null;
 
-    // Capture dispatcher-owned tickets before starting the worker. A newly admitted edit,
-    // a receipt (including unknown/rejected), another visit or another burst retires the projection.
-    private SqlWritePreparedCommand[]? PendingRootMoneySeries(string mode, int count, out Func<bool> current)
+    // Bind the exact numeric operations to the existing FIFO. Label and note
+    // slots do not own a contractual operand; pending and confirmed numeric
+    // slots retain their actual writer and native display basis until readback.
+    private SqlWritePreparedCommand[]? PendingRootMoneySeries(string mode,IReadOnlyList<IReadOnlyList<SqlWriteChange>> operations,
+        out Func<bool> current,out bool exactMixed)
     {
-        current = static () => true;
-        if (count < 2 || _scopedCellBurst is not { } burst || burst.Accepted.Count != count ||
-            !burst.Accepted.Any(a => a.Command.Intent.Changes.Any(c => c.Target.Field is ("formula_price" or "formula_qty") &&
-                !c.Expected.Equals(c.Desired)))) return null;
-        bool StillPending() => ScopedCellBurstCurrent(burst,mode) && burst.Accepted.Count == count &&
-            burst.Accepted.All(a => !a.Completion.IsCompleted && a.Command.Intent.ClientSessionId == _scopedSession);
-        if (!StillPending()) return null;
-        current = StillPending;
-        return burst.Accepted.Select(a => a.Command).ToArray();
+        current=static()=>true;exactMixed=false;
+        if(_scopedCellBurst is not {} burst || operations.Count==0)return null;
+        var accepted=burst.Accepted.ToArray();
+        var writers=accepted.Where(a=>operations.Any(op=>ReferenceEquals(op,a.Command.Intent.Changes))).Select(a=>a.Command).ToArray();
+        if(writers.Length!=operations.Count || writers.Any(w=>w.Adapter is not SqlPurchasePriceKeyCommand) ||
+            operations.Any(op=>writers.Count(w=>ReferenceEquals(op,w.Intent.Changes))!=1))return null;
+        bool SameTickets()=>ScopedCellBurstCurrent(burst,mode) && burst.Accepted.Count==accepted.Length &&
+            accepted.Select((a,i)=>ReferenceEquals(a,burst.Accepted[i])).All(own=>own);
+        bool OwnMixed()=>SameTickets() && IndependentRootPrefix(burst,mode) is not null &&
+            accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)==writers.Length;
+        bool StillPending()=>SameTickets() && accepted.Length==writers.Length &&
+            accepted.All(a=>!a.Completion.IsCompleted && a.Command.Intent.ClientSessionId==_scopedSession);
+        exactMixed=OwnMixed();
+        bool formulas=writers.Length>=2 && writers.Any(w=>w.Intent.Changes.Any(c=>c.Target.Field is ("formula_price" or "formula_qty" or "formula_purchase_price") &&
+            !c.Expected.Equals(c.Desired)));
+        if(!exactMixed && (!formulas || !StillPending()))return null;
+        current=exactMixed?OwnMixed:StillPending;
+        return formulas?writers:null;
     }
 
     public sealed partial class MaterialsRow
@@ -331,7 +342,9 @@ public partial class EstimateView
             // to КП, never start a new source edit or paint a hidden grid.
             bool Carried() => prepared is {} && ReferenceEquals(tab?.WarmPairReturn?.First,tab?.Burst.AdoptedPrefix?.InitialImage) &&
                 CarriedWarmPair(tab,tab?.Burst.AdoptedPrefix);
-            bool Publishable() => (warm ? OwnWarm() || Carried() : AllPending() || tab?.MaterialsOriginReturn?.Invoke()==true) &&
+            var series = PendingRootMoneySeries("materials",batches.Select(b=>b.Inputs!).ToArray(),out var seriesCurrent,out var exactMixedMoney);
+            bool OwnMixedMoney()=>exactMixedMoney && seriesCurrent();
+            bool Publishable() => (warm ? OwnWarm() || Carried() : AllPending() || OwnMixedMoney() || tab?.MaterialsOriginReturn?.Invoke()==true) &&
                 (suffix is null || prepared is {} basis && (basis.Owns() || Carried()));
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
@@ -354,9 +367,8 @@ public partial class EstimateView
                 repeatedRoot=tickets.Count!=batches.Length;
                 if(exactRootOrder && repeatedRoot)rootContract=FinancialRootLiteralContractInputs(root);
             }
-            var projectContract = (warm || AllPending()) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
+            var projectContract = (warm || AllPending() || OwnMixedMoney()) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
                 exactRootOrder && (!repeatedRoot || rootContract is not null);
-            var series = PendingRootMoneySeries("materials",batches.Length,out var seriesCurrent);
             var contractWriter=CurrentMoneyWriter(batches is [var contractBatch]?contractBatch.NativeWriter:null,cursor);
             var detachedTextOwner=CaptureMixedTextNumberProjection("materials",contractWriter);
             var sale = !repeatedRoot && pending is [{ Batch: { Before.Count: 1, After.Count: 1, Scalar: MaterialDisplayCell.Sale, NativeWriter: {} writerForSale } } onePrice] &&

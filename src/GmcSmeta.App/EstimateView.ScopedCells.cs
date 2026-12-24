@@ -851,7 +851,7 @@ public partial class EstimateView
                 ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
                 SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next)) ||
         requiredPrefix is null && predecessor is null && (CanAppendConfirmedMixedNote(burst,next,_visibleEstimateMode) ||
-            CanAppendConfirmedIndependentNumbers(burst,next,_visibleEstimateMode)) ||
+            CanAppendIndependentRootInput(burst,next,_visibleEstimateMode)) ||
         DirectInput(next) && burst.Accepted.All(a => a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
             PendingOrConfirmedPrice(a) && DirectInput(a.Command) && a.Command.Intent.OperationId!=next.Intent.OperationId &&
@@ -902,7 +902,7 @@ public partial class EstimateView
         (burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
-            burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ConfirmedProtectedRootPrefix(burst,_visibleEstimateMode) ||
+            burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || IndependentRootPrefix(burst,_visibleEstimateMode,confirmed:true) is not null ||
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))) :
             NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
             WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
@@ -1273,6 +1273,8 @@ public partial class EstimateView
         SqlScopedNumericCell? otherFieldOriginal=null)
     {
         var required=(IWarmInput?)reverse ?? (IWarmInput?)handoff?.Prefix ?? totalsHandoff?.Prefix;
+        if (burst.Accepted.Count!=0 && required is null && predecessor is null &&
+            IndependentRootCandidate(burst,id,field,_visibleEstimateMode) && !CanAppendIndependentRootInput(burst,prepared,_visibleEstimateMode))return false;
         if (handoff is {} transfer && !transfer.Owner() || totalsHandoff is {} totalsTransfer && !totalsTransfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
             (required is not null || burst.SupersededOwnRead is not null || footerHandoff is not null) &&
                 !ScopedInputLaneAllows(burst,prepared,required,predecessor,otherFieldOriginal) ||
@@ -2067,7 +2069,8 @@ public partial class EstimateView
                 !pair.AllowsNext(row.Id, field) && !HasIndependentPairNumberSource(groupBurst, pair, row, field))) return false;
         if (field is "name" or "unit") return CanEditIdentityCell(row, field);
         if (_scopedCellBurst is {SupersededOwnRead:not null} textBurst && OrdinaryIdentityTextPrefix(textBurst) &&
-            !ConfirmedRootTextsBeforeNumber(textBurst,row.Id,field,"estimate")) return false;
+            !ConfirmedRootTextsBeforeNumber(textBurst,row.Id,field,"estimate") &&
+            !ConfirmedMixedNoteEditor(textBurst,row.Id,field,"estimate") && !IndependentRootCandidate(textBurst,row.Id,field,"estimate")) return false;
         if (CanEditIdentityCell(row, field) || CanEditFinancialCell(row, field)) return true;
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||

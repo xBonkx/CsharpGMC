@@ -55,8 +55,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     private static SqlEstimateIdentityOriginal.Row? ConfirmedPlainNumberRow(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand earlier,
         SqlWriteExecutionResult? result,SqlScopedNumericCell basis,Guid session,bool allowProtectedFormula)
     {
-        var changedFormula=allowProtectedFormula && earlier.Intent.Changes is [var key,_] && !key.Expected.Equals(key.Desired);
-        if(!PlainTextNumberBasis(source,earlier,basis,allowProtectedFormula:changedFormula) ||
+        if(!PlainTextNumberBasis(source,earlier,basis,allowProtectedFormula:allowProtectedFormula) ||
             !SqlWriteReceipt.IsConfirmed(session,earlier.Intent,result) || earlier.Adapter is not SqlPurchasePriceKeyCommand q)return null;
         try
         {
@@ -86,9 +85,9 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     internal static bool CanFollowConfirmedIndependentNumbers(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand first,
         SqlWriteExecutionResult? result,SqlScopedNumericCell prior,SqlWritePreparedCommand next,SqlScopedNumericCell target) =>
-        prior.PositionId!=target.PositionId && first.Intent.OperationId!=next.Intent.OperationId &&
-        IsConfirmedPlainRootNumber(source,first,result,prior,next.Intent.ClientSessionId,true) &&
-        PlainTextNumberBasis(source,next,target,allowProtectedFormula:true) && !first.DomainScope.ConflictsWith(next.DomainScope);
+        IndependentRootInput.Capture(source,first,prior.PositionId,prior) is {} head &&
+        IndependentRootInput.Capture(source,next,target.PositionId,target) is {} tail &&
+        head.Confirmed(result,next.Intent.ClientSessionId) && head.CanPrecede(tail);
 
     private bool IsPlainMixedText(SqlEstimateIdentityOriginal source) => selected is [var id] &&
         MatchesOrdinaryTextQueueOriginal(source,id,field) && !IsCostTabKindChange &&

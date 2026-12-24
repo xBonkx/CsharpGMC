@@ -1,3 +1,5 @@
+25.12.2026 · S-01 №01.3/01.5 [A1425](S1_ACCEPT_A1000.md#s01-accept-a1425): ordinary independent heterogeneous multi-row pre-ACK admission, common canonical cost numeric subset and actual FIFO reject/unknown tail stops. +181/−49 src, +200/−9 tests; App.Checks 0 errors, 127/130 Core (3 previous source assertions), live separately. №01 remains open.
+
 25.12.2026 · S-01 №01.3/01.5 [A1423–A1424](S1_ACCEPT_A1000.md#s01-accept-a1423): ordinary note↔number/text exact note/catalog proof, protected formula ACK independent next root. +220/−28 src, +85/−14 tests; App.Checks 0 errors, 123/126 Core (3 previous source assertions), live separately. №01 remains open.
 
 25.12.2026 · S-01 №01.3/01.5 [A1422](S1_ACCEPT_A1000.md#s01-accept-a1422): ordinary same-row changed formula→name/unit exact raw-map advance, dual receipt, common text writer/preview. +88/−23 src, +45/−1 tests; App.Checks 0 errors, 119/122 Core (3 previous source assertions), live separately. №01 remains open.

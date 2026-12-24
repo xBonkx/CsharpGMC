@@ -1377,7 +1377,8 @@ public partial class EstimateView
             _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
         if (_scopedCellBurst is {} textBurst && (resumingRead || textBurst.SupersededOwnRead is not null) &&
             OrdinaryIdentityTextPrefix(textBurst) && column is not ("name" or "unit") &&
-            !ConfirmedRootTextsBeforeNumber(textBurst,row.PositionId,ScopedSummaryNumericField(column),"summary")) return false;
+            !ConfirmedRootTextsBeforeNumber(textBurst,row.PositionId,ScopedSummaryNumericField(column),"summary") &&
+            !IndependentRootCandidate(textBurst,row.PositionId,ScopedSummaryNumericField(column),"summary",confirmed:resumingRead)) return false;
         if (column is "name" or "unit")
             return SummaryPanel.IsVisible && displayCurrent && !_summarySupplierDialogOpen &&
                 !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&

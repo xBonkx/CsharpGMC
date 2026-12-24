@@ -195,12 +195,13 @@ public sealed class MaterialsSaleThenComponentTests
     }
 
     [Theory]
-    [InlineData(2, false, false)]
-    [InlineData(2, false, true)]
-    [InlineData(3, true, false)]
-    [InlineData(4, true, true)]
-    [InlineData(SqlWriteQueueMode.MaxPendingCommands, true, false)]
-    public void IndependentRootFormulasUseOneDocumentCalculationAndKeepEachNativeOwner(int count, bool allFormulas, bool withPlan)
+    [InlineData(2, false, false,false)]
+    [InlineData(2, false, true,false)]
+    [InlineData(3, true, false,false)]
+    [InlineData(4, true, true,false)]
+    [InlineData(4, true, true,true)]
+    [InlineData(SqlWriteQueueMode.MaxPendingCommands, true, false,false)]
+    public void IndependentRootFormulasUseOneDocumentCalculationAndKeepEachNativeOwner(int count, bool allFormulas, bool withPlan,bool formulaPlan)
     {
         bool Plan(int id) => withPlan && id == 2;
         decimal? OriginalPlan(int id) => Plan(id) && count == 2 ? null : 0m;
@@ -217,11 +218,11 @@ public sealed class MaterialsSaleThenComponentTests
         var summary = new CostSummaryData([],records,[],[],estimate.Totals.Smr) { DocumentTotals=estimate.Totals };
         bool IsQty(int id) => id % 2 == 1;
         var writers = rows.Select(r => Plan(r.Id) ?
-            Prepare(r.Id,null,SqlPositionNumericField.PurchasePrice,(double?)OriginalPlan(r.Id),"4.125") :
-            IsQty(r.Id) ? Prepare(r.Id,null,SqlPositionNumericField.Quantity,2,"=1/8") :
+            Prepare(r.Id,null,SqlPositionNumericField.PurchasePrice,(double?)OriginalPlan(r.Id),formulaPlan?"=4+0.125":"4.125") :
+            IsQty(r.Id) ? Prepare(r.Id,null,SqlPositionNumericField.Quantity,2,formulaPlan&&r.Id==1?"=1+1":"=1/8") :
             Prepare(r.Id,null,SqlPositionNumericField.SalePrice,3,allFormulas ? "=2/3" : "4.125")).ToArray();
         var inputs = writers.Select(w => w.Intent.Changes).Reverse().ToArray(); // independent of visible/draft enumeration
-        var next = rows.Select(r => Plan(r.Id) ? r with {PurchasePrice=4.125m} : IsQty(r.Id) ? r with {Qty=.125m} :
+        var next = rows.Select(r => Plan(r.Id) ? r with {PurchasePrice=4.125m} : IsQty(r.Id) ? r with {Qty=formulaPlan&&r.Id==1?2m:.125m} :
             r with {Price=allFormulas ? Money.FromDouble((double)writers[r.Id-1].Intent.Changes.Single(c=>c.Target.Field=="price").Desired.Value!) : 4.125m});
         var expected = EstimateDeletePreview.Calculate(estimate,[section,..next],true).Totals;
         Assert.NotEqual(estimate.Totals,expected);

@@ -490,7 +490,8 @@ public partial class EstimateView
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
         var noteProbe=field=="cost_note";
-        bool MixedNote(ScopedCellBurst burst)=>ConfirmedMixedNoteEditor(burst,row.PositionId,noteProbe?"cost_note":field,"materials");
+        bool MixedNote(ScopedCellBurst burst)=>ConfirmedMixedNoteEditor(burst,row.PositionId,noteProbe?"cost_note":field,"materials") ||
+            IndependentRootCandidate(burst,row.PositionId,noteProbe?"cost_note":field,"materials",confirmed:probeReadback);
         if (_scopedCellBurst is {} textBurst && (probeReadback || textBurst.SupersededOwnRead is not null) &&
             OrdinaryIdentityTextPrefix(textBurst) && field is not ("name" or "unit") &&
             !ConfirmedRootTextsBeforeNumber(textBurst,row.PositionId,field,"materials") && !MixedNote(textBurst)) return false;
@@ -647,7 +648,7 @@ public partial class EstimateView
             !ScopedInputLaneAllows(burst,prepared)) return false;
         Func<Action<PendingCellOutcome>?>? pairPaint = null;
         if (!(burst.SupersededOwnRead is not null && (editor.CostTabIdentity is not null ||
-                ConfirmedRootTextsBeforeNumber(burst,id,editor.Field,"materials")) && ScopedInputLaneAllows(burst,prepared)) &&
+                (ConfirmedRootTextsBeforeNumber(burst,id,editor.Field,"materials") || ConfirmedMixedNoteEditor(burst,id,editor.Field,"materials"))) && ScopedInputLaneAllows(burst,prepared)) &&
             !CostRowPriceIntentReady(burst, id, prepared, () => (pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)) is not null)) return false;
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
             () => editor.Field is ("name" or "unit") ? BeginCostTabIdentityPreview(row, editor.Field, (string?)prepared.Intent.Changes[0].Desired.Value ?? "") :

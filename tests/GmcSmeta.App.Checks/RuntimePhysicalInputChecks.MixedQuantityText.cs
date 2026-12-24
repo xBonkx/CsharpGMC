@@ -15,6 +15,96 @@ namespace GmcSmeta.App.Checks;
 
 internal static partial class RuntimePhysicalInputChecks
 {
+    // Hold the first physical SQL row lock while every distinct real editor
+    // is opened and committed. No test-generated writer or synthetic ACK.
+    private static int RunMixedIndependentSeries(EstimateView page,string connection,string nonce,int document,
+        Func<string,object?> state,Func<bool> idle,Func<bool> unsafeState,string tab)
+    {
+        if(document!=30072 || Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" || tab is not ("Estimate" or "Materials" or "Summary"))
+            throw new InvalidOperationException("Only the reviewed disposable document 30072 is supported.");
+        int Fail(string reason){Console.WriteLine("MIXED_INDEPENDENT_BLOCKED "+tab+" "+reason);return 1;}
+        ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
+        Program.PumpUntil(()=>idle()&&(tab=="Estimate" || (tab=="Materials"?state("_materialsData"):state("_costSummaryData")) is not null),"independent mixed open");
+        if(tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)purchase.IsChecked=true;
+        var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):
+            (DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
+        DataGridColumn? Col(string f)=>grid.Columns.FirstOrDefault(c=>!c.IsReadOnly&&c.Visibility==Visibility.Visible&&
+            (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==f||RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==f));
+        var fields=new List<string>{"qty","name","price","unit","purchase_price"};
+        if(tab!="Summary")fields.Insert(2,tab=="Estimate"?"note":"cost_note");
+        if(fields.Any(f=>Col(f) is null) || state("_scopedEstimateIdentity") is not SqlEstimateIdentityOriginal identity ||
+            state("_scopedSession") is not Guid session)return Fail("native owner/columns");
+        bool Leaf(object row)
+        {
+            var id=PhysicalId(row);
+            return id>0 && identity.Rows.TryGetValue(id,out var native) &&
+                !identity.HasChildren(id) && native is {Parent:null,StageSource:null,SourceOwner:null,Outside:not true} &&
+                !EstimateStatistics.IsWorkName(native.Name.Value as string??"") && (row switch
+                {
+                    EstimateView.MaterialsRow {HasFact:false,HasChildren:false,Source:{NativeProcurementId:null,Fact:null}}=>true,
+                    EstimateView.SummaryRow=>state("_costSummaryData") is CostSummaryData data && data.Rows.Any(r=>r.Id==id && !r.Kids && !r.Fact && r.FactPrice is null && r.NativeProcurementId is null),
+                    EditableEstimateRow=>true,_=>false
+                });
+        }
+        var roots=grid.Items.Cast<object>().Where(Leaf).Take(fields.Count+1).ToArray();
+        if(roots.Length!=fields.Count+1)return Fail("ordinary roots");
+        var ids=roots.Select(PhysicalId).ToArray();var before=ReadNative(connection,nonce,document,ids,includeNotes:true);
+        var samples=fields.Select((f,i)=>new Sample(new(i+1,f,ids[i],true)){Input=InputFor(new(i+1,f,ids[i],true),before[(ids[i],f)],"independent")}).ToArray();
+        samples[0].Input="="+samples[0].Input+"+0";
+        (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result)[] History()=>((IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)>)state("_scopedUndo")!).ToArray();
+        int count=History().Length;object? burst=null,queue=null;
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
+        using(var tx=conn.BeginTransaction(System.Data.IsolationLevel.Serializable))
+        {
+            using var cmd=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL",conn,tx);
+            cmd.CommandTimeout=5;cmd.Parameters.AddWithValue("@id",ids[0]);cmd.Parameters.AddWithValue("@doc",document);
+            if(Convert.ToInt64(cmd.ExecuteScalar())!=ids[0])return Fail("held native root");
+            try
+            {
+                for(int i=0;i<samples.Length;i++)
+                {
+                    if(!Gesture(grid,roots[i],Col(fields[i])!,samples[i]))return Fail("pre-ACK editor "+fields[i]);
+                    burst??=state("_scopedCellBurst");queue??=state("_scopedQueue");
+                    if(burst is null || queue is null || !ReferenceEquals(burst,state("_scopedCellBurst")) || !ReferenceEquals(queue,state("_scopedQueue")) ||
+                        Member(burst,"Accepted") is not IList entries || entries.Count!=i+1 || History().Length!=count ||
+                        entries.Cast<object>().Any(e=>Member(e,"Completion") is not Task {IsCompleted:false}))return Fail("pre-ACK FIFO "+fields[i]);
+                }
+            }
+            finally {tx.Rollback();}
+        }
+        Program.PumpUntil(()=>idle()||unsafeState(),"independent mixed terminal");
+        bool Native(IReadOnlyCollection<Sample> changes)
+        {
+            var after=ReadNative(connection,nonce,document,ids,includeNotes:true);
+            bool Map(KeyValuePair<(long Id,string Field),object?> p,object? value,Sample numeric)
+            {
+                var map=SqlWriteValue.From(p.Value);var field=numeric.Slot.Field;
+                var key=SqlFormulaKeyEvidence.Read(map,field);var desired=SqlFormulaKeyEvidence.FromInput(field,numeric.Input);
+                var next=SqlFormulaKeyEvidence.Patch(map,field,key,desired);
+                return (changes.Contains(numeric)?next:SqlFormulaKeyEvidence.Patch(next,field,desired,key)).MatchesNative(value);
+            }
+            return after.Count==before.Count && before.All(p=>after.TryGetValue(p.Key,out var value) &&
+                (p.Key.Field=="formulas" && samples.SingleOrDefault(sample=>sample.Slot.Id==p.Key.Id && sample.Slot.Field is ("qty" or "price" or "purchase_price")) is {} numeric?
+                    Map(p,value,numeric): changes.SingleOrDefault(sample=>p.Key==(sample.Slot.Id,sample.Slot.Field)) is {} changed?
+                        MatchesNative(changed.Slot.Field,value,ReferenceEquals(changed,samples[0])?NumberText.Parse(changed.Input)!.Value.ToString(CultureInfo.InvariantCulture):changed.Input):Equals(value,p.Value)));
+        }
+        if(unsafeState() || History().Length!=count+samples.Length || !Native(samples) || !History().Skip(count).Zip(samples).All(pair=>
+            SqlWriteReceipt.IsConfirmed(session,pair.First.Command.Intent,pair.First.Result) && pair.First.Command.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,pair.Second.Slot.Id,pair.Second.Slot.Field))))return Fail("terminal receipts/native");
+        for(int i=samples.Length-1;i>=0;i--)
+        {
+            if(page.FindName("UndoButton") is not Button {IsEnabled:true} button)return Fail("own undo");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Program.PumpUntil(()=>idle()||unsafeState(),"independent undo");
+            if(unsafeState() || !Native(samples.Take(i).ToArray()))return Fail("undo native");
+        }
+        for(int i=1;i<=samples.Length;i++)
+        {
+            if(page.FindName("RedoButton") is not Button {IsEnabled:true} button)return Fail("own redo");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Program.PumpUntil(()=>idle()||unsafeState(),"independent redo");
+            if(unsafeState() || !Native(samples.Take(i).ToArray()))return Fail("redo native");
+        }
+        Console.WriteLine($"PASS MIXED_INDEPENDENT {tab} {samples.Length} distinct real editors before first ACK, one FIFO, native control/receipt/Undo/Redo exact");return 0;
+    }
+
     // Real held acknowledged reader, real routed edits, independent native
     // fields and two own inverse/redo tickets. Only reviewed disposable KP.
     private static int RunMixedIdentityMatrix(EstimateView page,string connection,string nonce,int document,

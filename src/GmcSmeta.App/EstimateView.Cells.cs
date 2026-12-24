@@ -166,7 +166,7 @@ public partial class EstimateView
             // Ordinary names/units can supersede only their own exact text
             // receipt prefix, never a financial or grouped readback.
             (field is ("name" or "unit") ? IdentityBurstReady(_scopedEstimateIdentity,row.Id,field,"estimate",resumingRead:true) :
-                ConfirmedMixedNoteEditor(burst,row.Id,field,"estimate") || OrdinaryEstimateMoneyOwner &&
+                ConfirmedMixedNoteEditor(burst,row.Id,field,"estimate") || IndependentRootCandidate(burst,row.Id,field,"estimate",confirmed:true) || OrdinaryEstimateMoneyOwner &&
                 (ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") || !OrdinaryIdentityTextPrefix(burst) && field is ("qty" or "price" or "work_price")) &&
                 _scopedCells is { } cells && (CanProjectIndependentLeaf(row.Source,field!,cells) || field=="purchase_price" &&
                     ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&

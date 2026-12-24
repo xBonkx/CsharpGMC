@@ -1101,3 +1101,5 @@
 
 - 01.3/01.5 Ordinary note↔number/identity · [№A1423](S1_ACCEPT_A1000.md#s01-accept-a1423)
 - 01.3/01.5 Protected formula ACK independent next root · [№A1424](S1_ACCEPT_A1000.md#s01-accept-a1424)
+
+- 01.3/01.5 Ordinary independent mixed multi-root pre-ACK FIFO · [№A1425](S1_ACCEPT_A1000.md#s01-accept-a1425)

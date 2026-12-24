@@ -402,8 +402,8 @@ public static partial class SqlServerCostSummary
         var series = fifo is { Count: >= 2 and <= SqlWriteQueueMode.MaxPendingCommands } && fifo.All(w =>
             w.Adapter is SqlPurchasePriceKeyCommand n && ReferenceEquals(w.Intent,n.Intent) && n.ComponentPositionIds.Length == 0 &&
             !n.HasMaterialFactMarkupDependency && (n.Field == SqlPositionNumericField.Quantity || n.IsDirectMaterialsSalePrice ||
-                n.IsDirectMaterialsPurchasePrice && LiteralRootPrice(n) is not null)) &&
-            fifo.Any(w => w.Intent.Changes.Any(c => c.Target.Field is ("formula_price" or "formula_qty") && !c.Expected.Equals(c.Desired))) &&
+                n.IsDirectMaterialsPurchasePrice && (LiteralRootPrice(n) is not null || n.IsOrdinaryProtectedNumber))) &&
+            fifo.Any(w => w.Intent.Changes.Any(c => c.Target.Field is ("formula_price" or "formula_qty" or "formula_purchase_price") && !c.Expected.Equals(c.Desired))) &&
             DisjointMaterialScopes(fifo, new(new(SqlWriteEntity.Contract,estimate.ContractId,"kind"),SqlWriteValue.From("kp")))
             ? fifo.ToDictionary<SqlWritePreparedCommand, IReadOnlyList<SqlWriteChange>, SqlWritePreparedCommand>(
                 w => w.Intent.Changes, w => w, ReferenceEqualityComparer.Instance) : null;
@@ -420,7 +420,9 @@ public static partial class SqlServerCostSummary
             foreach (var c in operation)
             {
                 token.ThrowIfCancellationRequested();
-                if (c.Expected.Equals(c.Desired) && (series is null || c.Target.Field is not ("formula_qty" or "formula_price" or "formula_purchase_price"))) continue;
+                // Every exact series member must prove its native scalar and key, even
+                // when a changed formula evaluates to the old numeric value.
+                if (c.Expected.Equals(c.Desired) && series is null) continue;
                 if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Id is <= 0 or > int.MaxValue) return null;
                 if (c.Target.Field == "formulas")
                 {
@@ -447,7 +449,8 @@ public static partial class SqlServerCostSummary
                 if (series is not null && c.Target.Field == "purchase_price")
                 {
                     // A plain plan changes purchase/margin, never the estimate's billable price.
-                    if (writer is null || !ReferenceEquals(c,LiteralRootPrice(writer)) || !TryDecode(c.Expected.Value,out var plan) ||
+                    if (writer?.Adapter is not SqlPurchasePriceKeyCommand { IsDirectMaterialsPurchasePrice:true,IsOrdinaryProtectedNumber:true } ||
+                        !TryDecode(c.Expected.Value,out var plan) || !TryDecode(c.Desired.Value,out _) ||
                         !plans.TryAdd(c.Target.Id,c.Expected.Value is null ? null : plan)) return null;
                 }
                 if (c.Target.Field is "work_cost" or "work_sell" or "purchase_price") continue; // not contract work_price
