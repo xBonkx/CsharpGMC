@@ -30,7 +30,9 @@ public partial class EstimateView
     private bool? TryQueueMaterialsFinancialPlan(ScopedMaterialsEditor editor,string input)
     {
         var row=editor.Row;var field=editor.Field;
-        if(editor.FinancialPlan is not {} plan || MaterialsFinancialRootPlan(row,field,editor.Cursor) is not {} current ||
+        // The common financial FIFO currently reserves non-empty literal inputs.
+        // Clear/formula keep their original idle route; never force a new writer.
+        if(string.IsNullOrWhiteSpace(input) || editor.FinancialPlan is not {} plan || MaterialsFinancialRootPlan(row,field,editor.Cursor) is not {} current ||
             !ReferenceEquals(plan.Financial,current.Financial) || !ReferenceEquals(plan.Snapshot,current.Snapshot) ||
             !ReferenceEquals(plan.Original,current.Original) ||
             !TryFinancialRootLiteral(plan.Financial,row.PositionId,field,input,out var price) || price is null)
@@ -66,7 +68,7 @@ public partial class EstimateView
             source.NativeProcurementId==plan.Original.ProcurementId && source.Fact is null && !row.HasFact &&
             !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
-        return QueueFinancialRoot(row,source.Id,"materials",field,input,row.Name,plan.Financial,Owns,
+        return QueueFinancialRoot(row,source.Id,"materials",field,input,"Материалы: "+row.Name,plan.Financial,Owns,
             ()=>Owns()?BeginMaterialsCellDisplay(editor,painted.CostText,MaterialDisplayCell.Cost,painted):null);
     }
 }
