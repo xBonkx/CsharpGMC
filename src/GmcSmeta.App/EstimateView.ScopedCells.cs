@@ -831,6 +831,10 @@ public partial class EstimateView
              ? requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
                 CanAppendAddressedInputs(burst,next)
             : requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
+            _scopedEstimateIdentity is {} mixedIdentity && next.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"} textTarget}] &&
+            ConfirmedMaterialQuantitiesBeforeText(burst,mixedIdentity,textTarget.Id) &&
+            burst.Accepted.All(a=>SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(a.Command,next,mixedIdentity)) ||
+            requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>a.Command.FixtureNonce==burst.Nonce &&
                 ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
                 SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next)) ||

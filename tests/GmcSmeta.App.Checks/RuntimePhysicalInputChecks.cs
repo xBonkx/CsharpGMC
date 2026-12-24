@@ -17,7 +17,7 @@ namespace GmcSmeta.App.Checks;
 
 // A real test-copy document, with native routed mouse/text/Enter events rather
 // than BeginEdit or assignments to editor.Text. No private admission probes.
-internal static class RuntimePhysicalInputChecks
+internal static partial class RuntimePhysicalInputChecks
 {
     private const int NumericQuota=30, TextQuota=6;
     private const double Budget=50;
@@ -254,6 +254,8 @@ internal static class RuntimePhysicalInputChecks
         // Only this off-screen fixture window is activated. All input events
         // below are routed to its own WPF cell, never the OS/global input queue.
         Window.GetWindow(page)?.Activate();
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_MATERIAL_QTY_TEXT")=="1")
+            return RunMaterialQuantityText(page,connection,nonce,document,State,Idle,Unsafe);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_ACTIVE_CROSS_NAVIGATION")=="1")
             return RunActiveCrossNavigation(page,connection,nonce,document,State,Idle,Unsafe);
         if(Environment.GetEnvironmentVariable("GMC_INPUT_FINANCIAL_PASSIVE_NAVIGATION")=="1")
@@ -732,44 +734,6 @@ internal static class RuntimePhysicalInputChecks
             var rows=grid.Items.Cast<object>().Where(r=>PhysicalId(r)==id).Take(2).ToArray();
             return rows is [var row]?row:null;
         }
-        bool Gesture(DataGrid grid,object row,DataGridColumn col,Sample sample)
-        {
-            grid.ScrollIntoView(row,col);grid.UpdateLayout();
-            var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
-            if(cell is null)return false;
-            var source=grid.ItemsSource;
-            bool Current()=>ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(grid.CurrentCell.Item,row)&&
-                ReferenceEquals(grid.CurrentCell.Column,col)&&ReferenceEquals(cell.DataContext,row);
-            GridEditingChecks.Click(cell,1);
-            if(!Current()||!cell.IsKeyboardFocusWithin||cell.IsEditing||GridEditInteraction.EditingCellContent(grid) is not null)
-            {Cancel();return false;}
-            var first=GridEditingChecks.TypeAtCell(cell,sample.Input[..1]);
-            var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
-            sample.Ready=first.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==sample.Input[..1]&&
-                ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col);
-            if(!sample.Ready){Cancel();return false;}
-            if(sample.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,sample.Input[1..]));
-            if(!Current()||!ReferenceEquals(editor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)))||
-                !MatchesText(sample.Slot.Field,editor!.Text,sample.Input)){Cancel();return false;}
-            bool canceled=false;
-            void Observe(object? _,DataGridCellEditEndingEventArgs e)
-            {
-                if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col)&&e.EditAction==DataGridEditAction.Commit)
-                {sample.CommitEvents++;canceled|=e.Cancel;}
-            }
-            grid.CellEditEnding+=Observe;
-            try{ScopedEnterHarness.Enter(grid);}
-            finally{grid.CellEditEnding-=Observe;}
-            sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
-                GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),sample.Input);
-            if(!sample.Committed)Cancel();
-            return sample.Committed;
-            void Cancel()
-            {
-                if(GridEditInteraction.EditingCellContent(grid) is not null||GridEditInteraction.HasPendingEdit(grid))
-                {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
-            }
-        }
         string[] PaintMoney(object? row)=>row switch
         {
             EstimateView.MaterialsRow material=>MaterialPaint(material),
@@ -986,6 +950,45 @@ internal static class RuntimePhysicalInputChecks
             failed|=!pass;
         }
         return failed?1:0;
+    }
+
+    private static bool Gesture(DataGrid grid,object row,DataGridColumn col,Sample sample)
+    {
+        grid.ScrollIntoView(row,col);grid.UpdateLayout();
+        var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
+        if(cell is null)return false;
+        var source=grid.ItemsSource;
+        bool Current()=>ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(grid.CurrentCell.Item,row)&&
+            ReferenceEquals(grid.CurrentCell.Column,col)&&ReferenceEquals(cell.DataContext,row);
+        GridEditingChecks.Click(cell,1);
+        if(!Current()||!cell.IsKeyboardFocusWithin||cell.IsEditing||GridEditInteraction.EditingCellContent(grid) is not null)
+        {Cancel();return false;}
+        var first=GridEditingChecks.TypeAtCell(cell,sample.Input[..1]);
+        var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+        sample.Ready=first.Handled&&editor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&editor.Text==sample.Input[..1]&&
+            ReferenceEquals(grid.CurrentCell.Item,row)&&ReferenceEquals(grid.CurrentCell.Column,col);
+        if(!sample.Ready){Cancel();return false;}
+        if(sample.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,sample.Input[1..]));
+        if(!Current()||!ReferenceEquals(editor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)))||
+            !MatchesText(sample.Slot.Field,editor!.Text,sample.Input)){Cancel();return false;}
+        bool canceled=false;
+        void Observe(object? _,DataGridCellEditEndingEventArgs e)
+        {
+            if(ReferenceEquals(e.Row.Item,row)&&ReferenceEquals(e.Column,col)&&e.EditAction==DataGridEditAction.Commit)
+            {sample.CommitEvents++;canceled|=e.Cancel;}
+        }
+        grid.CellEditEnding+=Observe;
+        try{ScopedEnterHarness.Enter(grid);}
+        finally{grid.CellEditEnding-=Observe;}
+        sample.Committed=sample.CommitEvents==1&&!canceled&&!cell.IsEditing&&
+            GridEditInteraction.EditingCellContent(grid) is null&&MatchesText(sample.Slot.Field,Displayed(row,sample.Slot.Field),sample.Input);
+        if(!sample.Committed)Cancel();
+        return sample.Committed;
+        void Cancel()
+        {
+            if(GridEditInteraction.EditingCellContent(grid) is not null||GridEditInteraction.HasPendingEdit(grid))
+            {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
+        }
     }
 
     private static object? Member(object value,string name)=>

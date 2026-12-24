@@ -209,6 +209,26 @@ public partial class EstimateView
             native.Name.Equals(name) && native.Unit.Equals(unit);
     }
 
+    // A real editor may displace only this visit's unpublished, fully acknowledged
+    // quantity-only read. The identity editor and its SQL/catalog proof stay native.
+    private bool ConfirmedMaterialQuantitiesBeforeText(ScopedCellBurst burst, SqlEstimateIdentityOriginal source, long nextId)
+    {
+        if (_visibleEstimateMode!="materials" || _materialsMode!="kp" || !OrdinaryEstimateMoneyOwner ||
+            _doc.CompanyId is not null || source.Owner.CompanyId is not null || !ReferenceEquals(source,_scopedEstimateIdentity) ||
+            !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) || burst.Arrival is not null || burst.AdoptedPrefix is not null ||
+            burst.CostTabOwner is null || burst.Running || burst.CompanyRows is not null || burst.PurchasePair is not null ||
+            burst.AddressedPurchaseLane || burst.FinancialRootBasis is not null || burst.LinkedPriceSeries is not null ||
+            burst.Accepted.Count is 0 or >= SqlWriteQueueMode.MaxPendingCommands ||
+            _scopedMaterialsCells is not {} materials || _scopedCells is not {} parent) return false;
+        var seen=new HashSet<long>();
+        return burst.Accepted.All(a=>a.Id!=nextId && seen.Add(a.Id) && a.Field=="qty" &&
+            OwnCellReceipt(burst,a) &&
+            materials.Numbers.TryGetValue((a.Id,"qty"),out var cell) && parent.Numbers.TryGetValue((a.Id,"qty"),out var basis) &&
+            SqlPlainPositionRead.SameIdentity(cell.Identity,basis.Identity) && cell.Value.Equals(basis.Value) &&
+            cell.FormulaEvidence.Equals(basis.FormulaEvidence) &&
+            SqlEstimateIdentityCommand.IsConfirmedPlainCostQuantity(source,a.Command,a.Completion.Result.ScopedResult,cell,_scopedSession));
+    }
+
     private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode,bool resumingRead=false)
     {
         if (field is not ("name" or "unit") || original is null || !ReferenceEquals(original, _scopedEstimateIdentity) ||
@@ -232,6 +252,8 @@ public partial class EstimateView
                 ? burst.CompanyRows is null && burst.PurchasePair is null && burst.CostTabOwner is null &&
                     (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id)
                 : !resumingRead && burst.SupersededOwnRead is null ||
+                    mode=="materials" && (resumingRead || burst.SupersededOwnRead is not null) &&
+                    ConfirmedMaterialQuantitiesBeforeText(burst,original,id) ||
                     (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id) &&
                     SqlEstimateIdentityCommand.SupportsCostTabRootText(original,id,field) && !original.HasChildren(id))
             : !resumingRead && ScopedEstimateReady(document);
