@@ -40,7 +40,9 @@ public partial class EstimateView
         // Prefer the existing strict proof. A guarded complete mixed window
         // is allowed only for acknowledgement on the FULL native read. Check
         // actual own receipt order, fingerprints, targets and disjointness.
-        if(!page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true))
+        var qtyMaps=values.Values.Where(v=>v.Target.Field=="qty")
+            .Select(v=>new SqlWriteTarget(SqlWriteEntity.Position,v.Target.Id,"formulas")).ToHashSet();
+        if(!page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true,ownedQtyMaps:qtyMaps))
         {
             if(page.Notifications.Count<=writes.Count)return null;
             int own=0;long previous=floor.Version;
@@ -74,7 +76,7 @@ public partial class EstimateView
             var operands=current.FinancialRoots?.Operands;
             if(operands is null || values.Keys.Any(id=>!operands.ContainsKey(id)))
                 operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,current.Original.Identity.ContractId,values.Keys.ToArray(),
-                    snapshotRead:true,token:token).ToDictionary(o=>o.PositionId);
+                    snapshotRead:true,token:token,includeQuantity:true).ToDictionary(o=>o.PositionId);
             foreach(var (command,receipt) in writes)
             {
                 token.ThrowIfCancellationRequested();
@@ -114,16 +116,17 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             if(command.OwnFinancialRootValue(receipt,session) is not {} delta ||
-                delta.Target.Field is not ("price" or "purchase_price") || !values.TryAdd(delta.Target.Id,delta))return null;
+                delta.Target.Field is not ("price" or "purchase_price" or "qty") || !values.TryAdd(delta.Target.Id,delta))return null;
         }
         try
         {
             // Complete native plan/fact operands for ALL changed roots, never
             // merely the visible plan text. The core verifier shares one
             // current root range/terms proof with the entire ordered receipt window.
-            if(!page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true))return null;
-            var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,values.Keys.ToArray(),snapshotRead:true,token:token)
-                .ToDictionary(o=>o.PositionId);
+            // The shared core proof owns the complete typed window, including
+            // the guarded qty raw-formula target (not the older scalar mask).
+            var operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,values.Keys.ToArray(),
+                snapshotRead:true,token:token,includeQuantity:true).ToDictionary(o=>o.PositionId);
             var financial=SqlFinancialGraphCommand.ReadOwnFinancialRootSeries(conn,tx,displayed,writes,operands,
                 session,floor,page,cursor,token);
             if(financial is null)return null;
@@ -159,6 +162,7 @@ public partial class EstimateView
                     operand.Sale.Identity.SystemId!=native.System || operand.Sale.Identity.PositionId!=native.Id ||
                     !operand.Sale.Identity.Name.Equals(native.Name) || !operand.Sale.Identity.Unit.Equals(native.Unit) ||
                     !operand.Sale.Identity.CatalogId.Equals(native.Catalog) || !operand.Sale.Formulas.Equals(native.Formulas) ||
+                    operand.Quantity is not {} nativeQuantity || !nativeQuantity.Equals(native.Quantity) ||
                     row.Name!=(native.Name.Value as string??"") || row.Unit!=(native.Unit.Value as string??"") ||
                     row.Formulas!=(native.Formulas.Value as string??"") ||
                     row.Qty!=(native.Quantity.Value is double quantity?Money.FromDouble(quantity):0m) ||
@@ -172,7 +176,7 @@ public partial class EstimateView
                 return ProjectOwnPurchaseReadback(sparse,identity,prior,metadata,cursor,verified.Financial.Original,
                     verified.Values,verified.Operations,null,MatchesRow,token);
 
-            // Sale prices do affect client sums and system headers. Use the
+            // Sale prices and quantity affect client sums and system headers. Use the
             // existing canonical sparse row/totals reader once for the WHOLE
             // affected set; do not calculate percentages or rounding here.
             var nativeRows=new Dictionary<long,(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Sale)>(verified.Values.Count);
@@ -180,18 +184,36 @@ public partial class EstimateView
                 identityReady:(row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
             if(projected is null || !EstimateReader.SameFinancialReuseTerms(document,projected) ||
                 nativeRows.Count!=verified.Values.Count) return null;
+            // The native row reader also decoded the exact quantity and raw
+            // formula map. Advance the complete identity original only after
+            // all changed roots agree with their typed receipt and the same
+            // material operand batch; no inferred JSON or per-row clone.
+            var formulaMaps=verified.Writes.SelectMany(w=>w.Receipt.Changes)
+                .Where(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Field=="formulas")
+                .ToDictionary(c=>c.Target.Id);
+            var quantities=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteAppliedChange Quantity,SqlWriteAppliedChange Formulas)>();
             foreach(var value in verified.Values.Values)
             {
                 token.ThrowIfCancellationRequested();
                 if(!nativeRows.TryGetValue(value.Target.Id,out var native) ||
-                    !identity.Rows.TryGetValue(native.Row.Id,out var old) || old!=native.Row ||
+                    !identity.Rows.TryGetValue(native.Row.Id,out var old) ||
                     !verified.Operands.TryGetValue(native.Row.Id,out var operand) ||
+                    operand.Quantity is not {} nativeQuantity || !nativeQuantity.Equals(native.Row.Quantity) ||
                     !native.Sale.Equals(operand.Sale.Price) ||
+                    !operand.Plan.Formulas.Equals(native.Row.Formulas))return null;
+                if(value.Target.Field=="qty")
+                {
+                    if(!formulaMaps.TryGetValue(native.Row.Id,out var rawMap))return null;
+                    quantities.Add((native.Row,value,rawMap));
+                }
+                else if(old!=native.Row ||
                     (value.Target.Field=="price"
                         ? identity.AfterOwnCompanySale(nonce,identity.Owner,native.Row,value,native.Sale)
                         : identity.AfterOwnCompanyPurchase(nonce,identity.Owner,native.Row,value,operand.Plan.Price)) is null)
                     return null;
             }
+            var advancedIdentity=quantities.Count==0?identity:identity.AfterOwnFinancialRootQuantities(nonce,identity.Owner,quantities);
+            if(advancedIdentity is null)return null;
             // The projected rows are still based on the exact retained layout.
             // Compare the visible postimage to the same native price operands.
             var count=0;
@@ -214,12 +236,21 @@ public partial class EstimateView
             foreach(var (id,value) in verified.Values)
             {
                 if(!sparse.Cells.Numbers.TryGetValue((id,value.Target.Field),out var cell))continue;
+                var field=value.Target.Field switch {
+                    "price"=>SqlPositionNumericField.SalePrice,"qty"=>SqlPositionNumericField.Quantity,_=>SqlPositionNumericField.PurchasePrice};
+                var priorToken=SqlWriteValue.From(null);var nextToken=priorToken;
+                if(field==SqlPositionNumericField.Quantity)
+                {
+                    if(!formulaMaps.TryGetValue(id,out var rawMap))return null;
+                    priorToken=SqlFormulaKeyEvidence.Read(rawMap.Before,"qty");
+                    nextToken=SqlFormulaKeyEvidence.Read(rawMap.After,"qty");
+                    if(nextToken.Value is not null)return null;
+                }
                 if(cell.ContractId!=contract || cell.PositionId!=id || cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
-                    cell.Field!=(value.Target.Field=="price"?SqlPositionNumericField.SalePrice:SqlPositionNumericField.PurchasePrice) ||
-                    cell.FormulaEvidence.Value is not null || !cell.Value.Equals(value.Before))return null;
-                (numbers??=new(sparse.Cells.Numbers))[(id,value.Target.Field)]=new(cell.Identity,cell.Field,value.After,cell.FormulaEvidence);
+                    cell.Field!=field || !cell.FormulaEvidence.Equals(priorToken) || !cell.Value.Equals(value.Before))return null;
+                (numbers??=new(sparse.Cells.Numbers))[(id,value.Target.Field)]=new(cell.Identity,cell.Field,value.After,nextToken);
             }
-            return (new(projected,metadata,identity,verified.Financial,verified.Operations),
+            return (new(projected,metadata,advancedIdentity,verified.Financial,verified.Operations),
                 numbers is null?sparse.Cells:sparse.Cells with {Numbers=numbers});
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)

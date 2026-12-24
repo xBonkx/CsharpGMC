@@ -76,6 +76,38 @@ internal sealed class SqlEstimateIdentityOriginal
         Rows.TryGetValue(native.Id,out var prior) && prior.Quantity.Equals(quantity.Before) &&
         native.Quantity.Equals(quantity.After) && Equals(prior with { Quantity=quantity.After }, native);
 
+    // The common procurement-bearing financial root route may remove the
+    // literal qty formula key. Only the exact native raw-map receipt proves
+    // that change, not the rounded value visible in the grid. This does not
+    // widen the earlier company quantity identity route.
+    internal SqlEstimateIdentityOriginal? AfterOwnFinancialRootQuantities(string nonce,SqlSectionIdentity owner,
+        IReadOnlyList<(Row Native,SqlWriteAppliedChange Quantity,SqlWriteAppliedChange Formulas)> changes)
+    {
+        if(changes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            changes.Select(c=>c.Native.Id).Distinct().Count()!=changes.Count)return null;
+        foreach(var (native,quantity,formulas) in changes)
+        {
+            if(!OwnCompanyLeaf(nonce,owner,native) || native.Manual.Value is not null || Summary(native) ||
+                quantity.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") ||
+                formulas.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"formulas") ||
+                quantity.Before.Value is not (null or double) ||
+                quantity.After.Value is not double desired || !double.IsFinite(desired) ||
+                quantity.Before.Equals(quantity.After) && formulas.Before.Equals(formulas.After) ||
+                !Rows.TryGetValue(native.Id,out var prior) || !prior.Quantity.Equals(quantity.Before) ||
+                !prior.Formulas.Equals(formulas.Before) || !native.Quantity.Equals(quantity.After) ||
+                !native.Formulas.Equals(formulas.After) ||
+                !Equals(prior with {Quantity=quantity.After,Formulas=formulas.After},native)) return null;
+            try
+            {
+                if(!SqlFormulaKeyEvidence.Patch(prior.Formulas,"qty",SqlFormulaKeyEvidence.Read(prior.Formulas,"qty"),
+                    SqlWriteValue.From(null)).Equals(native.Formulas))return null;
+            }
+            catch(Exception ex) when(ex is System.IO.InvalidDataException or InvalidOperationException or ArgumentException)
+            {return null;}
+        }
+        return new(this,changes.Select(c=>c.Native));
+    }
+
     // Price is not part of this identity map. The same sparse SQL supplies
     // its actual raw value separately; all identity fields must be unchanged.
     internal SqlEstimateIdentityOriginal? AfterOwnCompanySale(string nonce,SqlSectionIdentity owner,Row native,
