@@ -82,7 +82,7 @@ internal static class RuntimeHistoricalKpSaleChecks
             expected=expected.ProjectCell(logged.Changes.Single(x=>x.Target==Price(id)));posts.Add(expected);CheckNative("forward "+id);
             Console.WriteLine($"HISTORICAL_WPF id={id} native_editor=true native_graph=true receipt=true dependent_dop_unchanged=true");
         }
-        void Button(bool undo,SqlLinkedFinancialGraph.Snapshot next)
+        void HistoryButton(bool undo,SqlLinkedFinancialGraph.Snapshot next)
         {
             var name=undo?"UndoButton":"RedoButton";int count=History().Length;
             Require(page.FindName(name) is Button {IsEnabled:true},"Missing history button "+name);
@@ -90,7 +90,7 @@ internal static class RuntimeHistoricalKpSaleChecks
             Program.PumpUntil(()=>Idle()&&History().Length==count+(undo?-1:1),name);
             expected=next;CheckNative(name);
         }
-        Button(true,posts[0]);Button(false,posts[1]);Button(true,posts[0]);Button(true,original.Graph);
+        HistoryButton(true,posts[0]);HistoryButton(false,posts[1]);HistoryButton(true,posts[0]);HistoryButton(true,original.Graph);
         Require(History().Length==start,"History did not return to native baseline");
         Console.WriteLine("HISTORICAL_HISTORY 2 native editors, 4 own history operations; baseline restored");
 
