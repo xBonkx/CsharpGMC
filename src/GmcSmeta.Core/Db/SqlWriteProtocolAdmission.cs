@@ -297,16 +297,23 @@ internal static class SqlWriteProtocolAdmission
             command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = kinds[index];
             values[index] = "(" + parameter + ")";
         }
-        var exactCount = "@manifestKindCount";
+        var countPredicate = "(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=@manifestKindCount";
         if (allowLinkedNoteExtension)
         {
-            // Prior binary coverage and total cardinality reject surplus and
-            // aliases. The second extension only counts when the first exists.
+            // Read native cardinality and every optional exact binary kind
+            // flag in one aggregate of the CURRENT registry. MAX over a
+            // matching row is the same EXISTS; NULL on an empty registry
+            // is false in CASE WHEN, just like missing rows. Keep every
+            // dependency and the base binary set/physical shape checks.
+            var flags = new List<string>();
             string BindExtension(string parameter, string kind)
             {
                 command.Parameters.Add(parameter, SqlDbType.NVarChar, 64).Value = kind;
-                return "EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" +
-                    parameter + ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter + "))";
+                var alias = "k" + flags.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                flags.Add("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" +
+                    parameter + ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter +
+                    ") THEN 1 ELSE 0 END) AS " + alias);
+                return "flags." + alias + "=1";
             }
             var linkedNote = BindExtension("@manifestLinkedNoteKind", SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind);
             var contractHeader = BindExtension("@manifestContractHeaderKind", SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
@@ -346,7 +353,7 @@ internal static class SqlWriteProtocolAdmission
             var shipmentDelete = BindExtension("@manifestShipmentDeleteKind", SqlServerShipments.OwnedShipmentDelete.FixtureKind);
             var shipmentHeader = BindExtension("@manifestShipmentHeaderKind", SqlServerShipments.OwnedShipmentHeader.FixtureKind);
             var orderIssue = BindExtension("@manifestOrderIssueKind", SqlOrderIssueCommand.FixtureKind);
-            exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
+            var exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + legalCompany + " THEN 1 ELSE 0 END" +
@@ -372,8 +379,10 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + shipmentDelete + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + shipmentHeader + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + orderIssue + " THEN 1 ELSE 0 END)";
+            countPredicate = "EXISTS(SELECT 1 FROM (SELECT COUNT(*) AS total," + string.Join(",",flags) +
+                " FROM dbo.gmc_write_adapters) flags WHERE flags.total=" + exactCount + ")";
         }
-        return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=" + exactCount + " AND " +
+        return NativeAdapterRegistryPredicate + " AND " + countPredicate + " AND " +
             "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +
             string.Join(",", values) + ") expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind) " +
             "FROM dbo.gmc_write_adapters WHERE protocol_version=2" + (requireDisabled ? " AND enabled=0" : "") + ")";
@@ -477,14 +486,20 @@ internal static class SqlWriteProtocolAdmission
         "AND tr.parent_class=1 AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),t.object_id) " +
         // A manifest hash proves definition identity, not that the installed
         // guard was registered for every event in the reviewed protocol shape.
+        // The unchanged exact total and INSERT count below allow at most
+        // two non-INSERT events. Thus two DISTINCT UPDATE/DELETE types iff
+        // both extrema are non-NULL and different. Avoid the per-trigger
+        // DISTINCT worktable without accepting missing/duplicate/extra events.
         "OUTER APPLY (SELECT COUNT_BIG(*) AS total, " +
-        "COUNT_BIG(DISTINCT CASE WHEN e.type_desc IN(N'UPDATE',N'DELETE') THEN e.type END) AS changes, " +
+        "MIN(CASE WHEN e.type_desc IN(N'UPDATE',N'DELETE') THEN e.type END) AS first_change, " +
+        "MAX(CASE WHEN e.type_desc IN(N'UPDATE',N'DELETE') THEN e.type END) AS last_change, " +
         "COUNT_BIG(CASE WHEN e.type_desc=N'INSERT' THEN 1 END) AS inserts " +
         "FROM sys.events e WHERE e.object_id=tr.object_id AND e.is_trigger_event=1) ev " +
         "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
         " AND (tr.object_id IS NULL OR tr.type<>N'TR' OR tr.is_disabled=1 " +
         "OR tr.is_instead_of_trigger=1 OR tr.is_not_for_replication=1 " +
-        "OR ev.changes<>2 OR ev.total<>CASE WHEN t.name=N'gmc_write_operations' THEN 2 ELSE 3 END " +
+        "OR ev.first_change IS NULL OR ev.last_change IS NULL OR ev.first_change=ev.last_change " +
+        "OR ev.total<>CASE WHEN t.name=N'gmc_write_operations' THEN 2 ELSE 3 END " +
         "OR ev.inserts<>CASE WHEN t.name=N'gmc_write_operations' THEN 0 ELSE 1 END OR " +
         "ISNULL(HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id))),0x)<>m.definition_hash OR " +
         "(t.name<>N'gmc_write_operations' AND ISNULL(CHARINDEX(N'" + SqlWriteProtocolSchema.BusinessGuardGeneration +

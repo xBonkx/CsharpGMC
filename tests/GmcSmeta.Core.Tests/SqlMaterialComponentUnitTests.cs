@@ -113,7 +113,8 @@ public sealed class SqlMaterialComponentUnitTests
         var manifest = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(bind);
         Assert.DoesNotContain(SqlMaterialComponentUnitCommand.FixtureKind, SqlWriteProtocolAdmission.Fixture32Kinds);
         Assert.Contains("@manifestMaterialUnitKind", manifest);
-        Assert.Contains("AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestMaterialUnitKind)", manifest);
+        Assert.Contains("MAX(CASE WHEN protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestMaterialUnitKind)", manifest);
+        Assert.Contains("CASE WHEN flags.k2=1 AND flags.k15=1 THEN 1 ELSE 0 END",manifest);
         var step = SqlMaterialComponentUnitCommand.Create(Nonce, Original("шт",71), Guid.NewGuid(), Guid.NewGuid(), "м");
         Assert.Equal(Nonce, SqlWriteProtocolAdmission.RequireFixtureNonce(step.Kind, step));
         Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(SqlSchema32NoteCommand.CommandKind,step));

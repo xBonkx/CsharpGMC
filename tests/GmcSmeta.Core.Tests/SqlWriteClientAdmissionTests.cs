@@ -364,8 +364,9 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.Contains("tr.is_instead_of_trigger=1", coverage);
         Assert.Contains("tr.is_not_for_replication=1", coverage);
         Assert.Contains("FROM sys.events e WHERE e.object_id=tr.object_id AND e.is_trigger_event=1", coverage);
-        Assert.Contains("COUNT_BIG(DISTINCT CASE WHEN e.type_desc IN(N'UPDATE',N'DELETE') THEN e.type END)", coverage);
-        Assert.Contains("ev.changes<>2", coverage);
+        Assert.Contains("MIN(CASE WHEN e.type_desc IN(N'UPDATE',N'DELETE') THEN e.type END) AS first_change", coverage);
+        Assert.Contains("MAX(CASE WHEN e.type_desc IN(N'UPDATE',N'DELETE') THEN e.type END) AS last_change", coverage);
+        Assert.Contains("ev.first_change IS NULL OR ev.last_change IS NULL OR ev.first_change=ev.last_change",coverage);
         Assert.Contains($"ev.total<>CASE WHEN t.name=N'{journal}' THEN 2 ELSE 3 END", coverage);
         Assert.Contains($"ev.inserts<>CASE WHEN t.name=N'{journal}' THEN 0 ELSE 1 END", coverage);
 
@@ -375,7 +376,7 @@ public sealed class SqlWriteClientAdmissionTests
         using var entry = new SqlCommand();
         SqlWriteProtocolAdmission.AppendEnter(entry, intent);
         Assert.True(entry.CommandText.IndexOf(coverage, StringComparison.Ordinal) >= 0);
-        Assert.True(entry.CommandText.IndexOf("ev.changes<>2", StringComparison.Ordinal) <
+        Assert.True(entry.CommandText.IndexOf("ev.first_change=ev.last_change", StringComparison.Ordinal) <
             entry.CommandText.IndexOf("sp_set_session_context", StringComparison.Ordinal));
         using var recovery = new SqlCommand();
         SqlWriteProtocolAdmission.AppendRequireEpoch(recovery, intent);
