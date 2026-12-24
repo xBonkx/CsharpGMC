@@ -12,7 +12,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlEstimateIdentityCommand
 {
     private const string ExcelReplaceKind = "excel_replace";
-    private const int MaxExcelReplacementComponents = 128;
+    internal const int MaxProvenFamilyComponents = 128;
     private sealed record ExcelReplacementFamily(IReadOnlyList<Row> Children, string Digest);
     private static readonly string[] ExcelReplaceFields = ["name","unit","qty","price","purchase_price","formulas","catalog_item_id"];
     internal sealed record ExcelReplacement(SqlServerDatabase.ReplaceUpdate Input, int Order);
@@ -22,19 +22,26 @@ internal sealed partial class SqlEstimateIdentityCommand
         if (ids.Count is < 1 or > PastedPositions.MaxRows || ids.Distinct().Count()!=ids.Count ||
             original.Owner is not { Kind:"kp",Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,Form:"" })
             return false;
+        return ReplacementFamily(original,ids) is not null;
+    }
+
+    // Shared native membership gate. The callers retain their own document,
+    // financial and operation admission; this only proves the family shape.
+    private static Row[]? ReplacementFamily(SqlEstimateIdentityOriginal original,IReadOnlyList<long> ids)
+    {
         var chosen=ids.ToHashSet();
         foreach(var id in ids)
         {
             if (!original.Rows.TryGetValue(id,out var row) ||
                 row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} ||
-                SqlEstimateIdentityOriginal.Summary(row) || row.System<=0) return false;
+                SqlEstimateIdentityOriginal.Summary(row) || row.System<=0) return null;
         }
         var children=ExcelReplacementChildren(original,chosen);
-        if(children.Length>MaxExcelReplacementComponents || children.Any(r=>r.Id<=0 || r.System!=original.Rows[r.Parent!.Value].System ||
+        if(children.Length>MaxProvenFamilyComponents || children.Any(r=>r.Id<=0 || r.System!=original.Rows[r.Parent!.Value].System ||
             r.StageSource is not null || r.SourceOwner is not null || r.Outside!=false || SqlEstimateIdentityOriginal.Summary(r)))
-            return false;
+            return null;
         chosen.UnionWith(children.Select(r=>r.Id));
-        return !original.Rows.Values.Any(r=>r.StageSource is long stage && chosen.Contains(stage));
+        return original.Rows.Values.Any(r=>r.StageSource is long stage && chosen.Contains(stage)) ? null : children;
     }
 
     private static Row[] ExcelReplacementChildren(SqlEstimateIdentityOriginal original,IReadOnlySet<long> chosen)
@@ -47,7 +54,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             foreach(var child in byParent[parent])
             {
                 result.Add(child);
-                if(result.Count>MaxExcelReplacementComponents) return result.ToArray();
+                if(result.Count>MaxProvenFamilyComponents) return result.ToArray();
                 pending.Enqueue(child.Id);
             }
         return result.OrderBy(r=>r.Id).ToArray();

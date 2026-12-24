@@ -128,11 +128,27 @@ internal static class SqlSummaryPriceExchange
 
     private static readonly SqlTotalsArticle[] TransportFields = [SqlTotalsArticle.TransportCost, SqlTotalsArticle.TransportAmount];
 
+    private static bool SupportsTransportExchangeOwner(SqlTotalsArticleOriginal original)
+    {
+        if (!original.Schema32Fixture || original.StageGroup || original.Locked.Value is not false) return false;
+        if (original.LegalOwner is not { } owner) return true;
+        // The existing direct company article and transport calculator share
+        // this exact independent native owner. Never introduce a position
+        // writer or the aggregate/stage route through a contract-only workbook.
+        return SqlTotalsArticleCommand.CompanyArticle(original,SqlTotalsArticle.TransportAmount) &&
+            !original.LegalHasActs && !original.StageGroupAllocated && !original.StageHasTarget &&
+            owner is { AnnexNumber:"", Schema32Fixture:true } &&
+            owner.ContractId==original.ContractId && owner.ObjectId==original.ObjectId &&
+            owner.ProtocolEpoch==original.ProtocolEpoch && original.Form.MatchesNative(owner.Form);
+    }
+
+    internal static bool MatchesTransportSource(SqlTotalsArticleOriginal original,SqlTotalsArticleOriginal fresh) =>
+        SupportsTransportExchangeOwner(original) && SupportsTransportExchangeOwner(fresh) && original.SameTransportEvidence(fresh);
+
     internal static Source? CaptureTransport(SqlTotalsArticleOriginal original,CostSummaryData data,
         SqlWriteFeedCursor cursor,string server,string database,string nonce)
     {
-        if (!original.Schema32Fixture || original.StageGroup || original.LegalOwner is not null ||
-            original.Locked.Value is not false || original.TransportNote is not { } note ||
+        if (!SupportsTransportExchangeOwner(original) || original.TransportNote is not { } note ||
             note.Value is not (null or string) || note.Value is string text && text.Length > 8000 ||
             original.ProtocolEpoch != cursor.ProtocolEpoch || cursor.IsPartial || original.Form.Value is not ("" or "kp") ||
             !Guid.TryParseExact(nonce,"N",out _) || server.Length == 0 || database.Length == 0) return null;
@@ -165,11 +181,13 @@ internal static class SqlSummaryPriceExchange
     internal static SqlTotalsArticleCommand TransportCommand(Source s,IReadOnlyDictionary<long,string> changes,
         string nonce,Guid session)
     {
-        if (s.Transport is not { } original || changes.Count is <1 or >2 ||
-            changes.Keys.Any(key => !TransportFields.Any(field => (long)field==key)))
+        if (s.Transport is not { } original || !SupportsTransportExchangeOwner(original) ||
+            original.ContractId!=s.Contract || original.ObjectId!=s.Object || !original.Form.MatchesNative(s.Form) ||
+            changes.Count is <1 or >2 || changes.Keys.Any(key => !TransportFields.Any(field => (long)field==key)))
             throw new InvalidDataException("Состав изменённых транспортных сумм не подтверждён.");
         decimal? Desired(SqlTotalsArticle field) => changes.TryGetValue((long)field,out var input)
-            ? decimal.Parse(input,CultureInfo.InvariantCulture) : s.Rows.Single(r=>r.Id==(long)field).Price;
+            ? field==SqlTotalsArticle.TransportCost && input.Length==0 ? null : decimal.Parse(input,CultureInfo.InvariantCulture)
+            : s.Rows.Single(r=>r.Id==(long)field).Price;
         var cost=Desired(SqlTotalsArticle.TransportCost);
         var sale=Desired(SqlTotalsArticle.TransportAmount);
         var cmd=SqlTotalsArticleCommand.CreateOwnedTransport(nonce,original,Guid.NewGuid(),session,cost,sale??0m,"",[],Guid.NewGuid(),

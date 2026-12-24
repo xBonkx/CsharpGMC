@@ -195,7 +195,7 @@ internal static class SqlServerExcelPositionBatch
             var target=targets?[targetIndex++];
             if(target is {Id:>0} existing)
             {
-                if(section.Parent.Length!=0 || section.Positions.Any(p=>p.Children.Count!=0))throw new DBConcurrencyException("Не подтверждены новые корневые позиции Excel.");
+                if(section.Parent.Length!=0)throw new DBConcurrencyException("Не подтверждены новые корневые позиции Excel.");
                 roots=checked(roots+AddSectionRows(data,existing.Id,section,ref nextIndex,ref bufferedTextChars,Stage,token,existing.Order,existingSourceHash));
                 continue;
             }
@@ -411,7 +411,7 @@ internal static class SqlServerExcelPositionBatch
                 LEFT JOIN #excel_area_moves m ON m.id=p.id
                 LEFT JOIN dbo.catalog_items c ON c.[key]=r.catalog_key
             """+" WHERE "+(existingSections is null ? "sy.id IS NULL" :
-                    "(sy.id IS NULL AND (existing.id IS NULL OR r.parent_idx IS NOT NULL))")+" "+"""
+                    "(sy.id IS NULL AND existing.id IS NULL)")+" "+"""
                  OR p.id IS NULL OR p.id<=0 OR c.id IS NULL
                    OR c.id<>COALESCE(root.catalog_id,child.catalog_id)
                    OR (r.parent_idx IS NULL AND (root.id IS NULL OR child.id IS NOT NULL))

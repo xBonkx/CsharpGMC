@@ -33,6 +33,7 @@ public partial class EstimateView
     {
         // Only the optional tile forecast reads this; conversion can overflow for an extreme SQL FLOAT.
         internal decimal? NativeDisplay => Input is decimal n ? GmcSmeta.Core.Money.FromDouble((double)n) : null;
+        internal string InputDisplay => Input is decimal n ? GmcSmeta.Core.Money.Format(n) : "—";
         internal PendingCellOutcome? Outcome { get; set; }
     }
 
@@ -68,12 +69,14 @@ public partial class EstimateView
         read.Original is {Locked.Value:false,StageGroup:false,LegalOwner:null} original && original.ObjectId==_objectId &&
         burst.Accepted.Count>(burst.ArticleAfterRoot is null ? 0 : 1) &&
         burst.Accepted[burst.ArticleAfterRoot is null ? 0 : 1].Command is {Adapter:SqlTotalsArticleCommand article} cmd &&
-        ReferenceEquals(article.Intent,cmd.Intent) && cmd.Intent.Changes is [{Desired.Value:double amount} c] &&
+        ReferenceEquals(article.Intent,cmd.Intent) && cmd.Intent.Changes is [var c] &&
         SqlTotalsArticlePolicy.TryFindMixedRootArticle(c.Target.Field,out var kind) && article.IsIndependentArticle(c.Target.Field) &&
+        SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,c.Desired) && !c.Expected.Equals(c.Desired) &&
         TotalsField(cell.Row.Key,cell.Column)==c.Target.Field &&
         original.Target(kind)==c.Target && original.Value(kind).Equals(c.Expected) &&
-        cell.NativeDisplay==GmcSmeta.Core.Money.FromDouble(amount) &&
-        (cell.Column=="cost" ? cell.Row.CostDisplay : cell.Row.SellDisplay)==GmcSmeta.Core.Money.Format(cell.NativeDisplay!.Value);
+        // Compare the actual native input (including NULL), not the indistinguishable display of zero.
+        SqlTotalsArticlePolicy.Prepare(cell.Input).Equals(c.Desired) &&
+        (cell.Column=="cost" ? cell.Row.CostDisplay : cell.Row.SellDisplay)==cell.InputDisplay;
 
     private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
     {
@@ -225,7 +228,7 @@ public partial class EstimateView
         batch.Add(item);
         pending.Outcome = null;
         bool Owned() => ReferenceEquals(pending, _totalsPendingDisplay);
-        var display = amount is decimal n ? GmcSmeta.Core.Money.Format(n) : "—";
+        var display = item.InputDisplay;
         transport.Row.SetPendingDisplay(column, display);
         if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,root?.Paint);
         if (root is not null && combined is not null && _acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,burst) &&

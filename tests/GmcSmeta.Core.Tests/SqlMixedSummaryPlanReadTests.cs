@@ -28,7 +28,8 @@ public sealed class SqlMixedSummaryPlanReadTests
         // Transport-free test of the command/result-set codec. Production only
         // enters it after Matches(actualSnapshotTransaction, owner) succeeds.
         var selection = new SqlMaterialMarkupOriginal.SummarySelection(null!, 1, shown, purchases);
-        using var cmd = new SqlCommand(SqlFinancialGraphCommand.DirectCompanyQuantitySql(false, true));
+        Assert.True(selection.IncludesIndependent);
+        using var cmd = new SqlCommand(SqlFinancialGraphCommand.DirectCompanyQuantitySql(false, selection.IncludesIndependent));
         var quantityStatement = cmd.CommandText;
         selection.AppendPurchased(cmd);
         Assert.Equal(quantityStatement + "\n" + SqlMaterialMarkupOriginal.MaterialOperandSql(true), cmd.CommandText);
@@ -65,10 +66,59 @@ public sealed class SqlMixedSummaryPlanReadTests
         Assert.Equal(new long?[] { null, 71, null, 79 }, selection.Complete.Select(r => r.ProcurementId));
     }
 
+    [Theory]
+    [InlineData("ok")]
+    [InlineData("wrong-procurement")]
+    [InlineData("fact-even-zero")]
+    [InlineData("wrong-epoch")]
+    [InlineData("missing-purchased")]
+    public void AllPurchasedKeepsQuantityReadNarrowAndJoinsTheExactPlanSet(string mode)
+    {
+        var epoch = Guid.NewGuid();
+        long[] shown = [20,10];
+        var selection = new SqlMaterialMarkupOriginal.SummarySelection(null!, 1, shown,
+            new Dictionary<long,long> { [20] = 71, [10] = 79 });
+        Assert.False(selection.IncludesIndependent);
+        var quantity = SqlFinancialGraphCommand.DirectCompanyQuantitySql(false, selection.IncludesIndependent);
+        Assert.Equal(SqlFinancialGraphCommand.DirectCompanyQuantitySql(false), quantity);
+        Assert.Contains("SELECT p.id,p.extra_json FROM dbo.positions", quantity);
+        Assert.DoesNotContain("@epoch", quantity);
+        using var cmd = new SqlCommand(quantity);
+        selection.AppendPurchased(cmd);
+        Assert.Equal(quantity + "\n" + SqlMaterialMarkupOriginal.MaterialOperandSql(true), cmd.CommandText);
+        var selected = XElement.Parse((string)cmd.Parameters["@targets"].Value)
+            .Elements("t").Select(x => ((long)x.Attribute("id")!, (int)x.Attribute("n")!)).ToArray();
+        Assert.Equal(new[] { (20L, 0), (10L, 1) }, selected);
+        var first = Row(epoch, 20, mode == "wrong-procurement" ? 70L : 71L, mode == "fact-even-zero" ? 0d : null);
+        var second = Row(mode == "wrong-epoch" ? Guid.NewGuid() : epoch, 10, 79);
+        object?[][] purchased = mode == "missing-purchased" ? [first] : [first, second];
+        using var reader = ScriptedReader.Of((["id","extra_json"], [[30L,"{}"]]), (Names, purchased));
+        Assert.True(reader.Read());
+        Assert.Equal(30L, reader.GetInt64(0)); // independent quantity outside the plan selection survives
+        Assert.False(reader.Read());
+        var found = new Dictionary<long,SqlMaterialMarkupOriginal>();
+        var operands = new SqlMaterialMarkupOriginal.OperandReader(1);
+        if (mode == "missing-purchased")
+        {
+            Assert.Throws<SqlWriteDependencyException>(() => selection.ReadPurchased(reader, found, operands, default));
+            Assert.Null(selection.Complete);
+            return;
+        }
+        Assert.True(selection.ReadPurchased(reader, found, operands, default));
+        Assert.False(reader.NextResult());
+        selection.Finish(found, epoch);
+        if (mode != "ok") { Assert.Null(selection.Complete); return; }
+        Assert.Equal(shown, selection.Complete!.Select(r => r.PositionId));
+        Assert.Equal(2, reader.MaterialOperandEpochReads);
+        Assert.All(selection.Complete, r => Assert.Equal(Math.BitIncrement(1d), r.Plan.Price.Value));
+        Assert.Equal(new long?[] {71,79}, selection.Complete.Select(r => r.ProcurementId));
+    }
+
     [Fact]
     public void AllIndependentDoesNotAppendAnEmptyPlanQuery()
     {
         var selection = new SqlMaterialMarkupOriginal.SummarySelection(null!, 1, [1L], null);
+        Assert.True(selection.IncludesIndependent);
         using var cmd = new SqlCommand("quantity");
         selection.AppendPurchased(cmd);
         Assert.Equal("quantity", cmd.CommandText);

@@ -150,7 +150,6 @@ public partial class EstimateView
                 .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray() : [];
         var sharedPlans = !checkpoint.HistoryLost && planCandidates.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             planCandidates.All(row => row.ProcurementIdentityKnown && row.NativeProcurementId is null or > 0) &&
-            planCandidates.Any(row => row.NativeProcurementId is null) &&
             planCandidates.Select(row => row.Id).Distinct().Count() == planCandidates.Length
             ? new SqlMaterialMarkupOriginal.SummarySelection(tx, contract, planCandidates.Select(row => row.Id).ToArray(),
                 planCandidates.Where(row => row.NativeProcurementId.HasValue)

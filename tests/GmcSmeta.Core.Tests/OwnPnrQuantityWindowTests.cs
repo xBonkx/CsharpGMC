@@ -23,12 +23,13 @@ public sealed class OwnPnrQuantityWindowTests
     private readonly Guid session=Guid.NewGuid(),epoch=Guid.NewGuid();
     private SqlWriteFeedCursor Basis => new(epoch,10,1,7);
 
-    private SqlWriteReceipt Receipt(bool header,Guid? owner=null,long? id=null,string? formula=null,double after=3,SqlPositionNumericField field=SqlPositionNumericField.Quantity,SqlTotalsArticle kind=SqlTotalsArticle.PnrAmount)
+    private SqlWriteReceipt Receipt(bool header,Guid? owner=null,long? id=null,string? formula=null,double? after=3,SqlPositionNumericField field=SqlPositionNumericField.Quantity,SqlTotalsArticle kind=SqlTotalsArticle.PnrAmount,
+        Guid? operation=null,double? before=1)
     {
         SqlWriteTarget Target(string name)=>new(header?SqlWriteEntity.Contract:SqlWriteEntity.Position,id??(header?5:42),name);
-        var changes=new List<SqlWriteChange>{new(Target(header?SqlTotalsArticlePolicy.Column(kind):SqlPositionNumericPolicy.Column(field)),SqlWriteValue.From(1d),SqlWriteValue.From(after))};
+        var changes=new List<SqlWriteChange>{new(Target(header?SqlTotalsArticlePolicy.Column(kind):SqlPositionNumericPolicy.Column(field)),SqlWriteValue.From(before),SqlWriteValue.From(after))};
         if(!header) changes.Add(new(Target(SqlPositionNumericPolicy.FormulaTarget(field)),SqlWriteValue.From(null),SqlWriteValue.From(formula)));
-        var intent=new SqlWriteIntent(Guid.NewGuid(),owner??session,header?SqlTotalsArticleCommand.FixtureKind:SqlPurchasePriceKeyCommand.FixtureKind,changes,protocolEpoch:epoch);
+        var intent=new SqlWriteIntent(operation??Guid.NewGuid(),owner??session,header?SqlTotalsArticleCommand.FixtureKind:SqlPurchasePriceKeyCommand.FixtureKind,changes,protocolEpoch:epoch);
         return new(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
     }
 
@@ -106,5 +107,31 @@ public sealed class OwnPnrQuantityWindowTests
         foreach(var invalid in new[]{Receipt(false,owner:Guid.NewGuid(),field:field),Receipt(false,formula:"=2+1",field:field),Receipt(false,id:43,field:field),Receipt(false,after:1,field:field)})
             Assert.False(new SqlWriteFeedPage(cursor,[first,Event(invalid,12)]).ProvesMixedRootWrites(Basis,session,5,42,a,invalid,field,kind,articleFirst));
         Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,Receipt(false,field:field),field,kind,articleFirst));
+    }
+    [Theory]
+    [MemberData(nameof(MixedArticleCases))]
+    public void NullExpenseAndZeroNeverShareAnOrderedReceipt(SqlPositionNumericField field,SqlTotalsArticle kind,bool articleFirst)
+    {
+        var clear=Receipt(true,kind:kind,after:null);
+        var zero=Receipt(true,kind:kind,after:0,operation:clear.OperationId);
+        var root=Receipt(false,field:field);
+        var cursor=new SqlWriteFeedCursor(epoch,12,1,7);
+        SqlWriteFeedPage Page(SqlWriteReceipt header)=>new(cursor,
+            [Event(articleFirst ? header : root,11),Event(articleFirst ? root : header,12)]);
+        bool Proof(SqlWriteFeedPage p,SqlWriteReceipt header)=>p.ProvesMixedRootWrites(Basis,session,5,42,header,root,field,kind,articleFirst);
+        var expense=SqlTotalsArticlePolicy.ExpenseLine(kind) is not null;
+        Assert.Equal(expense,Proof(Page(clear),clear));
+        Assert.True(Proof(Page(zero),zero));
+        Assert.NotEqual(clear.RequestFingerprint,zero.RequestFingerprint); // same operation, different native postimage
+        Assert.False(Proof(Page(clear),zero));
+        Assert.False(Proof(Page(zero),clear));
+        var clearZero=Receipt(true,kind:kind,before:0,after:null);
+        Assert.Equal(expense,Proof(Page(clearZero),clearZero)); // display-identical zero → SQL NULL is still a real write
+        var negative=Receipt(true,kind:kind,after:-1);
+        Assert.False(Proof(Page(negative),negative));
+        var noOp=Receipt(true,kind:kind,before:null,after:null);
+        Assert.False(Proof(Page(noOp),noOp));
+        var foreign=Receipt(true,kind:kind,after:null,owner:Guid.NewGuid());
+        Assert.False(Proof(Page(foreign),foreign));
     }
 }

@@ -1,3 +1,4 @@
+using Microsoft.Data.SqlClient;
 using GmcSmeta.Core.Domain;
 using Row = GmcSmeta.Core.Db.SqlEstimateIdentityOriginal.Row;
 
@@ -9,10 +10,10 @@ internal sealed partial class SqlEstimateIdentityCommand
     // incoming ranges. Reuse it for a root-only name edit, not a bulk rewrite.
     private static Row[]? CostTabFamily(SqlEstimateIdentityOriginal original,long id,string field)
     {
-        if(field!="name" || original.Owner.CompanyId is not null ||
-            !SupportsCostTabRootText(original,id,field) || !SupportsExcelReplacement(original,[id])) return null;
-        var children=ExcelReplacementChildren(original,new HashSet<long>{id});
-        return children.Length>0 && children.All(child=>child.Parent==id) ? children : null;
+        if(field!="name" || original.Owner is not ({ CompanyId:null, Form:"" } or { CompanyId:>0, Form:"" or "kp" }) ||
+            !SupportsCostTabRootText(original,id,field)) return null;
+        return ReplacementFamily(original,[id]) is { Length:>0 } children && children.All(child=>child.Parent==id)
+            ? children : null;
     }
 
     internal static bool SupportsCostTabFamilyText(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,string field) =>
@@ -45,9 +46,18 @@ internal sealed partial class SqlEstimateIdentityCommand
             var family=new ExcelReplacementFamily(Array.AsReadOnly(children),
                 ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true));
             var command=CreateCore(original,field,[id],input,Guid.NewGuid(),session,null,costTabRootText:true,family:family);
-            _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false);
+            command.RequireCostTabFamilyRoot(conn,tx,ct,pin:false);
             return SqlWriteExecutor.Prepare(command.Intent,command);
         },CancellationToken.None);
+
+    private void RequireCostTabFamilyRoot(SqlConnection conn,SqlTransaction tx,
+        CancellationToken token,bool pin)
+    {
+        if(original.Owner.CompanyId is >0)
+            SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,selected.Single(),token,
+                knownChildren:excelReplacementFamily!.Children.Select(child=>child.Id).ToArray());
+        else _=ReadExcelReplacementLeafEvidence(conn,tx,token,pin);
+    }
 
     internal bool MatchesCostTabFamilyRenamePreview(CostSummaryData data,long id) =>
         IsCostTabFamilyText && selected[0]==id && SupportsCostTabFamilyText(original,data,id,field);

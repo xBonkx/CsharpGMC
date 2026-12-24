@@ -41,6 +41,13 @@ internal static class SqlTotalsArticlePolicy
     internal static bool TryFindMixedRootArticle(string field,out SqlTotalsArticle article) =>
         TryFind(field,out article) && IsMixedRootArticle(article);
 
+    // Clearing an expense is a real SQL NULL write, distinct from zero.
+    // Client amounts retain their normal decimal-zero normalization.
+    internal static bool IsMixedRootPostimage(SqlTotalsArticle article,SqlWriteValue native) =>
+        IsMixedRootArticle(article) &&
+        (native.Value is double amount ? double.IsFinite(amount) && amount>=0 :
+         native.Value is null && ExpenseLine(article) is not null);
+
     internal static string? ExpenseLine(SqlTotalsArticle article) => article switch
     {
         SqlTotalsArticle.PnrCost => "pnr", SqlTotalsArticle.TransportCost => "trans",

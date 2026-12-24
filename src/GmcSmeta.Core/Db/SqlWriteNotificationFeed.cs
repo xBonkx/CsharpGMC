@@ -135,8 +135,9 @@ public sealed record SqlWriteFeedPage
             article.GeneratedIdentity is not null || root.GeneratedIdentity is not null ||
             article.ClientSessionId!=session || root.ClientSessionId!=session ||
             article.Changes is not [{ Target:{ Entity:SqlWriteEntity.Contract } p,
-                Before.Value:null or double,After.Value:double } amount] || p.Id!=contractId ||
+                Before.Value:null or double } amount] || p.Id!=contractId ||
             p.Field!=SqlTotalsArticlePolicy.Column(articleKind) || amount.Before.Equals(amount.After) ||
+            !SqlTotalsArticlePolicy.IsMixedRootPostimage(articleKind,amount.After) ||
             root.Changes is not [{ Target:{ Entity:SqlWriteEntity.Position } f,Before.Value:null,After.Value:null },
                 { Target:{ Entity:SqlWriteEntity.Position } q,Before.Value:null or double,After.Value:double } number] ||
             f.Field!=formula || q.Field!=column || f.Id!=positionId || q.Id!=positionId || number.Before.Equals(number.After)) return false;

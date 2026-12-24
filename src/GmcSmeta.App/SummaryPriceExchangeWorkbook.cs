@@ -96,9 +96,12 @@ internal static class SummaryPriceExchangeWorkbook
             if (input.Length == 0)
             {
                 if (r.Price is null) continue;
-                // The old Summary workbook treated an empty planned purchase
-                // as native NULL. Keep zero a distinct, explicitly entered value.
-                if (source.IsPlan) { changes.Add(r.Id, string.Empty); continue; }
+                // As in the original Summary exchange, procurement and
+                // transport cost can be cleared to native NULL. The client
+                // transport amount instead defaults to zero.
+                if (source.IsPlan || source.Transport is not null && r.Id==(long)SqlTotalsArticle.TransportCost)
+                { changes.Add(r.Id,string.Empty); continue; }
+                if (source.Transport is not null) input="0";
             }
             if (input.Length is 0 or > 22 || !decimal.TryParse(input.Replace(',','.'),NumberStyles.AllowDecimalPoint,
                     CultureInfo.InvariantCulture,out var amount) || amount > NumberText.MaxNumber ||
@@ -116,7 +119,7 @@ internal static class SummaryPriceExchangeWorkbook
         var transport = s.Transport is not null;
         var rows=s.Rows.Where(r => prices.ContainsKey(r.Id)).Select(r => new SummaryRoundTripPlan.Change(
             new(transport ? null : r.Id,transport ? null : r.System,r.Name,r.Unit,
-                transport ? SqlTotalsArticlePolicy.Column((SqlTotalsArticle)r.Id) : s.IsPlan ? "purchase_price" : "price",r.Price,s.IsPlan && prices[r.Id].Length == 0 ? null : prices[r.Id]),
+                transport ? SqlTotalsArticlePolicy.Column((SqlTotalsArticle)r.Id) : s.IsPlan ? "purchase_price" : "price",r.Price,prices[r.Id].Length == 0 ? null : prices[r.Id]),
             r.Section + ": " + r.Name,r.Price,SummaryRoundTripPlan.Status.Apply)).ToList();
         if (s.Transport is { } original && prices.ContainsKey((long)SqlTotalsArticle.TransportCost) &&
             !original.TransportNote!.MatchesNative(""))

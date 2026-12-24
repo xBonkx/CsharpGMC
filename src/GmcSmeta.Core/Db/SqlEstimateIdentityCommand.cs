@@ -22,7 +22,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly string? groupKey;
     internal bool IsCostTabRootText { get; }
     internal bool IsCostTabFamilyText => IsCostTabRootText && excelReplacementFamily is not null;
-    internal bool RequiresCompanyCostTabLeaf => IsCostTabRootText && original.Owner.CompanyId is >0 && original.Owner.Form is ("" or "kp") && this.field=="name" &&
+    internal bool RequiresCompanyCostTabLeaf => IsCostTabRootText && !IsCostTabFamilyText && original.Owner.CompanyId is >0 && original.Owner.Form is ("" or "kp") && this.field=="name" &&
         EstimateStatistics.IsWorkName(before[selected[0]].Name.Value as string ?? "") !=
         EstimateStatistics.IsWorkName(after[selected[0]].Name.Value as string ?? "");
     // Forward DML reuses the already validated editor literal/formula; native FLOAT

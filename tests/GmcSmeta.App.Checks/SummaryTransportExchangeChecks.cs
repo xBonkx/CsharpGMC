@@ -13,14 +13,15 @@ internal static class SummaryTransportExchangeChecks
         var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
         var cursor=new SqlWriteFeedCursor(epoch,12,2,9);
         const string note="Поставщик: 2 рейса по 5,50 ₽";
-        SqlTotalsArticleOriginal Original(string? calculation=note,double? sale=14,bool locked=false,bool stage=false)
+        SqlTotalsArticleOriginal Original(string? calculation=note,double? sale=14,bool locked=false,bool stage=false,long? company=null)
         {
             var values=SqlTotalsArticlePolicy.Articles.Select(_=>SqlWriteValue.From(null)).ToArray();
             values[(int)SqlTotalsArticle.TransportCost]=SqlWriteValue.From(11d);
             values[(int)SqlTotalsArticle.TransportAmount]=SqlWriteValue.From(sale);
+            var owner=company is null ? null : new SqlSectionIdentity(7,92,epoch,"kp","kp",company,null,null,"",null,null,null,locked,true);
             return (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic)
                 .Single().Invoke([7L,92L,epoch,SqlWriteValue.From("kp"),values,SqlWriteValue.From(locked),
-                    SqlWriteValue.From("sum"),true,SqlWriteValue.From(calculation),null,false,stage,false,false]);
+                    SqlWriteValue.From("sum"),true,SqlWriteValue.From(calculation),owner,false,stage,false,false]);
         }
         var data=new CostSummaryData([],[],[("Транспорт",11m,14m,"trans")],[],0m);
         SqlSummaryPriceExchange.Source? Capture(SqlTotalsArticleOriginal o,CostSummaryData d) =>
@@ -67,6 +68,31 @@ internal static class SummaryTransportExchangeChecks
         var empty=Capture(Original(sale:null),data with { Extra=[("Транспорт",11m,0m,"trans")] })!;
         Refuse<SqlWriteDependencyException>(()=>SqlSummaryPriceExchange.TransportCommand(empty,
             new Dictionary<long,string> { [(long)SqlTotalsArticle.TransportAmount]="0",[(long)SqlTotalsArticle.TransportCost]="1" },nonce,session));
+        // Existing physical transport workbook and confirmation for a genuinely
+        // standalone company KP. Neither company nor editable blank is inferred
+        // from the untrusted file.
+        var company=Capture(Original(company:30),data)??throw new Exception("Missing company transport source.");
+        using var companyBook=SummaryPriceExchangeWorkbook.Create(company);
+        var companySheet=companyBook.Worksheet(1);
+        Check(SummaryPriceExchangeWorkbook.Changes(companyBook,company).Count==0,"Untouched company book changed.");
+        companySheet.Cell("F3").Clear(); companySheet.Cell("F4").Clear();
+        IReadOnlyDictionary<long,string> cleared;
+        try { companyBook.SaveAs(path); cleared=SummaryPriceExchangeWorkbook.Read(path,company); }
+        finally { File.Delete(path); }
+        var clearPreview=SummaryPriceExchangeWorkbook.Preview(company,cleared);
+        Check(cleared.Count==2 && cleared[(long)SqlTotalsArticle.TransportCost]=="" &&
+            cleared[(long)SqlTotalsArticle.TransportAmount]=="0" &&
+            clearPreview.Changes.Any(c=>c.Edit.Field=="transport_cost" && c.Edit.New is null) &&
+            clearPreview.Changes.Any(c=>c.Edit.Field=="transport_amount" && Equals(c.Edit.New,"0")) &&
+            clearPreview.Changes.Any(c=>c.Edit.Field=="transport_note"),"Blank cost/sale not shown as native NULL/zero.");
+        var clear=SqlSummaryPriceExchange.TransportCommand(company,cleared,nonce,session);
+        Check(clear.Intent.Changes.Single(c=>c.Target.Field=="transport_cost").Desired.Value is null &&
+            clear.Intent.Changes.Single(c=>c.Target.Field=="transport_amount").Desired.MatchesNative(0d) &&
+            clear.Intent.Expectations.Any(e=>e.Target.Field=="company_id" && e.Expected.MatchesNative(30L)),
+            "Company transport not retained in the typed change.");
+        Refuse<InvalidDataException>(()=>SummaryPriceExchangeWorkbook.Changes(companyBook,source));
+        Refuse<InvalidDataException>(()=>SummaryPriceExchangeWorkbook.Changes(companyBook,Capture(Original(company:31),data)!));
+
     }
     private static void Check(bool test,string message) { if (!test) throw new Exception(message); }
     private static void Refuse<T>(Action action) where T:Exception

@@ -101,11 +101,12 @@ internal static class Program
                 reverse:mixed.StartsWith("--s01-owned-quantity-",StringComparison.Ordinal) || mixed.StartsWith("--s01-owned-sale-",StringComparison.Ordinal),
                 transport:mixed.Contains("transport",StringComparison.Ordinal),
                 expenseKind:mixed.Contains("expense",StringComparison.Ordinal) ? SqlTotalsArticle.TransportCost : null);
-        if (args is ["--s01-owned-mixed-expense-check",var expenseManifest,var expenseOutcome,var expenseField,var rootField,var order] &&
+        if (args is [var expenseCheck,var expenseManifest,var expenseOutcome,var expenseField,var rootField,var order] &&
+            expenseCheck is ("--s01-owned-mixed-expense-check" or "--s01-owned-mixed-expense-clear-check") &&
             expenseOutcome is ("confirm" or "refuse") && rootField is ("qty" or "price") && order is ("expense" or "root") &&
             SqlTotalsArticlePolicy.TryFind(expenseField,out var expenseKind) && SqlTotalsArticlePolicy.ExpenseLine(expenseKind) is not null)
             return OwnedPnrQuantityChecks.Run(expenseManifest,expenseOutcome=="refuse",sale:rootField=="price",
-                reverse:order=="root",expenseKind:expenseKind);
+                reverse:order=="root",expenseKind:expenseKind,clearExpense:expenseCheck=="--s01-owned-mixed-expense-clear-check");
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

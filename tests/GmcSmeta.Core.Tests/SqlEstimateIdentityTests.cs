@@ -22,10 +22,13 @@ public sealed class SqlEstimateIdentityTests
     private static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand step) => new(SqlWriteExecutionState.ConfirmedApplied,
         new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
-    [Fact]
-    public void SummaryFamilyRenameRequiresExactOrdinaryDisplayedChildren()
+    [Theory]
+    [InlineData("",null)]
+    [InlineData("",55L)]
+    [InlineData("kp",55L)]
+    public void SummaryFamilyRenameRequiresExactOrdinaryDisplayedChildren(string form,long? company)
     {
-        var owner=Owner() with { Form="" };
+        var owner=Owner() with { Form=form,CompanyId=company };
         var root=R(1,name:"Материал",unit:"шт");
         var child=R(2,parent:1);
         var original=new SqlEstimateIdentityOriginal(Nonce,owner,[root,child]);
@@ -47,7 +50,13 @@ public sealed class SqlEstimateIdentityTests
         Assert.False(Allows(original,data with { Rows=[row with { Qty=6m }] }));
         Assert.False(Allows(new(Nonce,owner,[root,child,R(3,parent:2)]),data));
         Assert.False(Allows(new(Nonce,owner,[root,child with { Outside=true }]),data));
-        Assert.False(Allows(new(Nonce,owner with { CompanyId=55 },[root,child]),data));
+        Assert.False(Allows(new(Nonce,owner with { CompanyId=0 },[root,child]),data));
+        Assert.False(Allows(new(Nonce,owner with { Form="other" },[root,child]),data));
+        Assert.False(Allows(new(Nonce,owner with { AgreementId=55 },[root,child]),data));
+        Assert.False(Allows(new(Nonce,owner with { StageOf=55 },[root,child]),data));
+        Assert.False(Allows(new(Nonce,owner with { BaseContractId=55 },[root,child]),data));
+        Assert.False(Allows(new(Nonce,owner with { Locked=true },[root,child]),data));
+        Assert.False(Allows(new(Nonce,owner,[root,child with { StageSource=4 }]),data));
         // The ordinary synchronous and sparse readback path must not silently
         // accept a linked family; only the full protected proof may do so.
         Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateCostTabRootText(

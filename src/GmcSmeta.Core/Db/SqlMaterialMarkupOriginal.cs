@@ -152,16 +152,19 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
     {
         private readonly long[] purchased = ids.Where(id => procurements?.ContainsKey(id) == true).ToArray();
         internal HashSet<long> Wanted { get; } = ids.ToHashSet();
+        internal bool IncludesIndependent => purchased.Length < ids.Length;
         internal IReadOnlyList<SqlMaterialMarkupOriginal>? Complete { get; private set; }
         internal bool Matches(SqlTransaction current, long owner) =>
             owner == contract && ReferenceEquals(current, tx) && current.Connection is not null &&
             current.IsolationLevel == IsolationLevel.Snapshot && ids.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             Wanted.Count == ids.Length && ids.All(id => id > 0) && (procurements is null || purchased.Length == procurements.Count &&
-                purchased.Length < ids.Length && procurements.Values.All(id => id > 0));
+                procurements.Values.All(id => id > 0));
 
         // The independent quantity statement already decodes every eligible row
-        // without procurement. Only its disjoint, displayed procurement IDs need
-        // the canonical plan SELECT, as a second result set of the same command.
+        // without procurement when the selection includes any. Only its disjoint,
+        // displayed procurement IDs need the canonical plan SELECT, as a second
+        // result set of the same command. All-purchased selections keep the first
+        // statement narrow: no ordinary plan operands to decode there.
         internal void AppendPurchased(SqlCommand command)
         {
             if (purchased.Length == 0) return;

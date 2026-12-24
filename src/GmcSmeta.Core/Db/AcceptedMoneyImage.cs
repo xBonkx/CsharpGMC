@@ -13,7 +13,9 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token)
     {
         if (Changes is not [{ Target:{Entity:SqlWriteEntity.Contract} header }] ||
-            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(header.Field,out _) || !HasArticles ||
+            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(header.Field,out var kind) ||
+            !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,Changes[0].Desired) ||
+            Changes[0].Expected.Equals(Changes[0].Desired) || !HasArticles ||
             Positions.Count!=0 || Document.SmrMode!="sum" || !ReferenceEquals(Basis.Rows,Document.Rows) ||
             input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
             number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
@@ -31,9 +33,9 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         if (HasArticles || Positions.Count!=1 || Document.SmrMode!="sum" ||
             Changes is not [{Target.Field:"qty" or "price"}] ||
             input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
-            input.Intent.Changes is not [{Desired.Value:double amount} change] ||
-            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out _) || !article.IsIndependentArticle(change.Target.Field) ||
-            change.Expected.Equals(change.Desired) || !double.IsFinite(amount) || amount<0 ||
+            input.Intent.Changes is not [var change] ||
+            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) || !article.IsIndependentArticle(change.Target.Field) ||
+            change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired) ||
             FromArticles(Document,native,input.Intent.Changes) is not {} header) return null;
         return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};
     }

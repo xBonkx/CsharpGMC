@@ -83,7 +83,7 @@ public partial class EstimateView
                     {
                         verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
                             (conn,tx,ct) => SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,source.Contract,"kp",ct,includeTransportNote:true),
-                            fresh => transport.SameTransportEvidence(fresh),token);
+                            fresh => SqlSummaryPriceExchange.MatchesTransportSource(transport,fresh),token);
                         return;
                     }
                     verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,

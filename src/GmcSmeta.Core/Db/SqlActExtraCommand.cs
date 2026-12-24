@@ -58,17 +58,17 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         internal bool MatchesPayableHierarchy(SqlServerActs.ActSheetData sheet)
         {
             if(PayableHierarchy is not { } tree) return true;
-            if(PayablePositionSystems is not { } children || !SqlServerActs.ProjectActSystems(tree).SequenceEqual(sheet.Systems) ||
-                Positions.Any(p=>!children.Contains(p.SystemId))) return false;
-            // The selected native subsection may become empty. Verify its
-            // entire displayed root membership and the same SQL order,
+            if(PayablePositionSystems is not { } scopedSystems || !SqlServerActs.ProjectActSystems(tree).SequenceEqual(sheet.Systems) ||
+                Positions.Any(p=>!scopedSystems.Contains(p.SystemId))) return false;
+            // A selected native section or subsection may become empty.
+            // Verify its displayed root membership and the same SQL order,
             // including ordinary KP rows without an act line.
             var ranks=tree.Select((s,i)=>(s.Id,i)).ToDictionary(s=>s.Id,s=>s.i);
             var expected=Positions.Where(p=>p.Root).ToDictionary(p=>p.Id);
             var previousRank=-1; var previousOrder=0; long previousId=0;
             foreach(var row in sheet.Positions)
             {
-                if(!children.Contains(row.SystemId)) continue;
+                if(!scopedSystems.Contains(row.SystemId)) continue;
                 if(!expected.Remove(row.PositionId,out var p) || p.SystemId!=row.SystemId || p.Extra!=row.OutOfKp ||
                     !ranks.TryGetValue(row.SystemId,out var rank) || rank<previousRank ||
                     rank==previousRank && (p.Order<previousOrder || p.Order==previousOrder && p.Id<=previousId)) return false;
@@ -604,8 +604,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return PayableAmounts(act,next);
     }
 
-    // The complete native order is deterministic (order,id), with every
-    // selected child rooted in the same legal document. Deeper, orphaned
+    // The complete native order is deterministic (order,id), with selected
+    // roots and direct children in the same legal document. Deeper, orphaned
     // or out-of-order hierarchies are not admitted by this private group.
     internal static bool ValidPayableHierarchy(IReadOnlyList<(long Id,string Name,long Parent)> hierarchy,
         IReadOnlySet<long> expected,IReadOnlySet<long> selected)
@@ -619,7 +619,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             else if(!roots.Contains(row.Parent)) return false;
             else children.Add(row.Id);
         }
-        return selected.IsSubsetOf(children) && expected.SetEquals(ids);
+        return selected.IsSubsetOf(ids) && selected.Overlaps(children) && expected.SetEquals(ids);
     }
 
     private sealed class PayableIndex
@@ -642,10 +642,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             // owned group retains another line. A displayed zero or a rounded aggregate is not proof.
             if(o.PrivatePayableOwners is not {Count:>1} owners || o.ProtectedDeletion is not {Count:0} || HasFormula) return;
             // The complete hierarchy is independent of the selected position
-            // scope; every owner in the group must be one of its direct children.
-            if(o.PayableHierarchy is { } tree && (o.PayableSystems is null || o.PayablePositionSystems is not { } children ||
-                !children.Contains(o.SystemId) || !children.SetEquals(owners.Values) ||
-                !ValidPayableHierarchy(tree,o.PayableSystems,children))) return;
+            // scope; the owners are exact roots/direct children in that tree.
+            if(o.PayableHierarchy is { } tree && (o.PayableSystems is null || o.PayablePositionSystems is not { } scopedSystems ||
+                !scopedSystems.Contains(o.SystemId) || !scopedSystems.SetEquals(owners.Values) ||
+                !ValidPayableHierarchy(tree,o.PayableSystems,scopedSystems))) return;
             foreach(var (id,system) in owners)
             {
                 if(!Positions.TryGetValue(id,out var p) || !Lines.TryGetValue(id,out var l) || p.SystemId!=system || Peers.Contains(id) ||
@@ -1164,7 +1164,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             INSERT @payableSystems(id) SELECT k.value('(@id)[1]','bigint') FROM @systems.nodes('/ids/i') AS x(k);
             """;
         // Nested removal proves the whole ordered systems tree, but position
-        // and protected-link evidence stays scoped to the selected children.
+        // and protected-link evidence stays scoped to the selected sections.
         var inSystems=positionSystems is not {Count:>1} ? "=@system" : "IN(SELECT id FROM @payableSystems)";
         var systemRead=capturePayableHierarchy
             ? "SELECT TOP(@maxOriginalRowsPlusOne) sy.* FROM dbo.systems sy WHERE sy.contract_id=@cid ORDER BY sy.[order],sy.id;"

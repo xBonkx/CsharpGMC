@@ -118,7 +118,7 @@ public static class SqlServerExcelAppend
         long bufferedTextChars = 0;
         if(targets is not null && (blocks.Count!=1 || !captureAudit && !retainedAuditId.HasValue))
             throw new InvalidOperationException("Expected one protected mixed append.");
-        var order=ReadNextSectionOrder(conn,tx,contractId,writing:true);
+        var order=targets is not null && targets.All(t=>t.Id>0) ? 0 : ReadNextSectionOrder(conn,tx,contractId,writing:true);
         // New Excel sections always have new ids; existing sections and
         // contract-level financial settings are never overwritten.
         foreach (var b in blocks)

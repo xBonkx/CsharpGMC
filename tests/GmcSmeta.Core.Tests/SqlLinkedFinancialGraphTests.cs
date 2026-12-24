@@ -279,6 +279,30 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.DoesNotContain("N'rev'",writer);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompanyFamilyRootReusesAllNativeGuardsExceptTheExactProvenChildRange(bool writing)
+    {
+        var leaf=SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true);
+        var family=SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,knownChildrenCount:2);
+        const string known="(child.parent_id=p.id AND child.id NOT IN (@child0,@child1))";
+        Assert.Contains(known,family);
+        // Every other predicate, including stage incoming links, ownership,
+        // legal/group and archival fences, procurement/act/movement/issue absence,
+        // and the lock policy, is identical to the already admitted leaf writer.
+        Assert.Equal(leaf,family.Replace(known,"child.parent_id=p.id",StringComparison.Ordinal));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,knownChildrenCount:2));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,summaryOperands:true,exactPosition:true,knownChildrenCount:2));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,knownChildrenCount:SqlEstimateIdentityCommand.MaxProvenFamilyComponents+1));
+        var familyRoute=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.CostTabFamily.cs");
+        Assert.Contains("knownChildren:excelReplacementFamily!.Children.Select(child=>child.Id).ToArray()",familyRoute);
+        Assert.Contains("ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true)",familyRoute);
+        var guard=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
+        Assert.Contains("RequireCostTabFamilyRoot(conn,tx,token,pin:writing);",guard);
+        Assert.Contains("RequireExcelReplacementFamily(conn,tx,token,pin:writing);",guard);
+    }
+
     private static SqlFinancialGraphOriginal CompanyRootQuantity(double? native=6d)
     {
         var baseline=LinkedRootQuantity(native);

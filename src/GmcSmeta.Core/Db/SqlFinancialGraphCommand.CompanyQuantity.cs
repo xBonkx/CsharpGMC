@@ -14,16 +14,22 @@ internal sealed partial class SqlFinancialGraphCommand
     // Review only independent KP material rows with a company in their exact
     // native owner. The same absence predicates run under locks before the
     // write and after the journal (including inverse and no-op).
-    internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false)
+    internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
+        int knownChildrenCount = 0)
     {
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         var position = lockAbsence || exactPosition ? "AND p.id=@position" : "";
+        if(knownChildrenCount is <0 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildrenCount!=0 && (!exactPosition || summaryOperands))
+            throw new ArgumentException("Known children require one exact root and its protected family proof.");
+        var excludeKnown = knownChildrenCount==0 ? "" : " AND child.id NOT IN ("+
+            string.Join(",",Enumerable.Range(0,knownChildrenCount).Select(i=>"@child"+i))+")";
+        var parentMatch = knownChildrenCount==0 ? "child.parent_id=p.id" : "(child.parent_id=p.id"+excludeKnown+")";
         // The snapshot can seek each link separately. Keep the existing
         // write-time predicate and its absence locks exactly as reviewed.
         var childAbsence = lockAbsence
-            ? $"NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.parent_id=p.id OR child.stage_src=p.id)"
-            : "NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)" +
+            ? $"NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE {parentMatch} OR child.stage_src=p.id)"
+            : $"NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE {parentMatch})" +
               " AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.stage_src=p.id)";
         if (lockAbsence && summaryOperands) throw new ArgumentException("Summary operands are read-only.");
         // The native predicate below proves there is NO procurement row. All
@@ -52,15 +58,21 @@ internal sealed partial class SqlFinancialGraphCommand
             """;
     }
 
-    private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false)
+    private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false,
+        IReadOnlyList<long>? knownChildren = null)
     {
+        if(knownChildren is not null && (knownChildren.Count is <1 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Any(child=>child<=0 || child==position) ||
+            knownChildren.Distinct().Count()!=knownChildren.Count))
+            throw new SqlWriteDependencyException("Не подтверждены ID комплектующих КП.");
         var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null && tx.IsolationLevel!=IsolationLevel.Snapshot,
-            summaryOperands:summaryOperands,exactPosition:position is not null),conn,tx);
+            summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
         if (summaryOperands) cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = identity.ProtocolEpoch;
         if(position is long id) cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
+        if(knownChildren is not null)
+            for(var i=0;i<knownChildren.Count;i++) cmd.Parameters.Add("@child"+i,SqlDbType.BigInt).Value=knownChildren[i];
         return cmd;
     }
 
@@ -84,9 +96,10 @@ internal sealed partial class SqlFinancialGraphCommand
         var ids=new HashSet<long>();
         var budget=new SqlFeedProjectionBudget();
         bool joined = plans?.Matches(tx, identity.ContractId) == true;
+        bool independentOperands = joined && plans!.IncludesIndependent;
         var found = joined ? new Dictionary<long, SqlMaterialMarkupOriginal>() : null;
         var operands = joined ? new SqlMaterialMarkupOriginal.OperandReader(identity.ContractId) : null;
-        using var cmd=CompanyQuantityCommand(conn,tx,identity,null,joined);
+        using var cmd=CompanyQuantityCommand(conn,tx,identity,null,independentOperands);
         if (joined) plans!.AppendPurchased(cmd);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
@@ -95,15 +108,15 @@ internal sealed partial class SqlFinancialGraphCommand
             while(reader.Read())
             {
                 token.ThrowIfCancellationRequested();
-                var id = SqlInteger.ReadInt64(reader, joined ? 14 : 0);
-                if (found is not null && plans!.Wanted.Contains(id))
+                var id = SqlInteger.ReadInt64(reader, independentOperands ? 14 : 0);
+                if (independentOperands && found is not null && plans!.Wanted.Contains(id))
                     try
                     {
                         if (!found.TryAdd(id, operands!.Read(reader, id))) found = null;
                     }
                     catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException or InvalidDataException)
                     { found = null; } // optional plan rejection must not revoke independent quantities
-                if(!IsOrdinaryQuantityRow(reader,budget,joined ? SqlMaterialMarkupOriginal.OperandColumns : 1)) continue;
+                if(!IsOrdinaryQuantityRow(reader,budget,independentOperands ? SqlMaterialMarkupOriginal.OperandColumns : 1)) continue;
                 if(!ids.Add(id) || ids.Count>SqlPurchasePriceKeyCommand.MaxOwnedPositions)
                     return null;
             }
@@ -167,12 +180,15 @@ internal sealed partial class SqlFinancialGraphCommand
 
     // The existing company quantity range also proves an independent root for
     // kind-changing name edits. Repeat under the writer's locks and on readback.
+    // The knownChildren exception is only for a caller proving the entire
+    // native family (including incoming ranges) in this same transaction;
+    // quantity and every other root-only caller retain the old empty range.
     internal static void RequireIndependentCompanyRow(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        long position,CancellationToken token=default)
+        long position,CancellationToken token=default,IReadOnlyList<long>? knownChildren=null)
     {
         if(!IsIndependentCompanyQuantityOwner(owner) || position<=0)
             throw new SqlWriteDependencyException("Недоступна самостоятельная строка КП.");
-        using var cmd=CompanyQuantityCommand(conn,tx,owner,position);
+        using var cmd=CompanyQuantityCommand(conn,tx,owner,position,knownChildren:knownChildren);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=cmd.ExecuteReader();
         if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=position ||

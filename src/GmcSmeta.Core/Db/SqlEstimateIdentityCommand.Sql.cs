@@ -128,7 +128,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,selected.Single(),token);
         else if (IsCostTabFamilyText)
         {
-            _=ReadExcelReplacementLeafEvidence(conn,tx,token,pin:writing);
+            RequireCostTabFamilyRoot(conn,tx,token,pin:writing);
             RequireExcelReplacementFamily(conn,tx,token,pin:writing);
         }
         else if (IsCostTabRootText)
