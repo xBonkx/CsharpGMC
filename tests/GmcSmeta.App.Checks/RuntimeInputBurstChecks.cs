@@ -45,6 +45,24 @@ internal static class RuntimeInputBurstChecks
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
             object? Field(string n)=>typeof(EstimateView).GetField(n,Private)!.GetValue(page);
             bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
+            // Collect only transitions in actual admission/publication state. No re-invocation
+            // of a writer or admission method, no values, no changes to any guard.
+            var traceEnabled=Environment.GetEnvironmentVariable("GMC_INPUT_GATE_TRACE")=="1";
+            var fields=typeof(EstimateView).GetFields(Private).ToDictionary(f=>f.Name);
+            object? F(string name)=>fields.TryGetValue(name,out var info)?info.GetValue(page):null;
+            string B(string name)=>F(name) is true?"1":"0";
+            string H(string name)=>F(name) is null?"0":"1";
+            string Count(string name)=>F(name) is System.Collections.ICollection c?c.Count.ToString(CultureInfo.InvariantCulture):"?";
+            string QueueCount()=>F("_scopedQueue") is ContractCellSaveQueue q?q.PendingCount.ToString(CultureInfo.InvariantCulture):"0";
+            string Burst(){var burst=F("_scopedCellBurst");if(burst is null)return "none";var t=burst.GetType();object? Get(string name)=>t.GetField(name,Private|BindingFlags.Public)?.GetValue(burst)??t.GetProperty(name,Private|BindingFlags.Public)?.GetValue(burst);return $"running={Get("Running")};accepted={(Get("Accepted") as System.Collections.ICollection)?.Count};company={Get("CompanyRows") is not null};cost={Get("CostTabOwner") is not null}";}
+            string State(string tab)=>$"pending={F("_pendingWrites")};scoped_write={B("_scopedWritePending")};queue={QueueCount()};burst={Burst()};await_read={B("_saveAwaitingReadback")};read={H("_reloadCancellation")};refresh={B("_refreshing")};publication={B("_estimateReadbackPublicationPending")};projection={B("_estimateProjectionPublishing")};receipt={H("_scopedConfirmedReadback")};receipt_count={Count("_scopedCellReadbacks")};unresolved={H("_scopedUnresolved")};conflict={B("_serverConflict")};error={H("_saveError")};estimate_rev_match={Equals(F("_serverRevision"),F("_publishedEstimateRevision"))};mode={F("_visibleEstimateMode")};mat_mode={F("_materialsMode")};summary_mode={F("_summaryMode")};mat_busy={B("_materialsBusy")};mat_load={B("_materialsLoading")};mat_cells={H("_scopedMaterialsCells")};mat_rev_match={Equals(F("_materialsRevision"),F("_serverRevision"))};sum_busy={B("_summaryBusy")};sum_load={B("_summaryLoading")};sum_cells={H("_scopedSummaryNumbers")};sum_rev_match={Equals(F("_summaryRevision"),F("_serverRevision"))};sum_owner_match={ReferenceEquals(F("_scopedSummaryOwner"),F("_scopedCursor"))};idle={Idle()}";
+            string? lastTrace=null;
+            void Trace(string tab,string key,long id,string phase,bool force=false)
+            {
+                if(!traceEnabled)return;var state=State(tab);var identity=$"{tab}|{key}|{id}|{state}";
+                if(!force && identity==lastTrace)return;lastTrace=identity;
+                Console.WriteLine($"GATE utc={DateTime.UtcNow:O} tab={tab} field={key} row={id} phase={phase} {state}");
+            }
             bool failed=false;
             foreach(var tab in new[]{"Estimate","Materials","Summary"})
             {
@@ -70,9 +88,10 @@ internal static class RuntimeInputBurstChecks
                     var begin=Stopwatch.StartNew(); int attempts=0; TextBox? editor=null;
                     do
                     {
-                        attempts++; editor=ScopedEnterHarness.Begin(grid,Row(id),col);
+                        Trace(tab,key,id,"before_begin"); attempts++; editor=ScopedEnterHarness.Begin(grid,Row(id),col);
+                        Trace(tab,key,id,editor is null?"after_denied":"after_admitted",editor is not null);
                         if(editor!=null) break;
-                        grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+                        if(GridEditInteraction.EditingCellContent(grid) is not null){grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);Trace(tab,key,id,"cancel_non_text_editor",true);}
                         // Real message-pump turn allows outstanding SQL and readback to progress;
                         // no fixed sleep is inserted into the measured successful path.
                         var frame=new DispatcherFrame(); var retry=new DispatcherTimer(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(10)}; retry.Tick+=(_,_)=>{retry.Stop();frame.Continue=false;};retry.Start();Dispatcher.PushFrame(frame);
@@ -82,13 +101,13 @@ internal static class RuntimeInputBurstChecks
                     var old=editor.Text; var field=NativeField(tab,key); var text=TextFor(tab,key,field,old,i);
                     editor.Text=text;
                     var enter=Stopwatch.StartNew(); previousEnter=enter; var utc=DateTime.UtcNow;
-                    ScopedEnterHarness.Enter(grid); double enterMs=enter.Elapsed.TotalMilliseconds;
+                    Trace(tab,key,id,"before_enter",true); ScopedEnterHarness.Enter(grid); double enterMs=enter.Elapsed.TotalMilliseconds; Trace(tab,key,id,"after_enter",true);
                     edits.Add(new(id,key,field,text,enterMs,nextMs,attempts,old,"submitted"));
                     var visible=Row(id) switch {EditableEstimateRow r=>Convert.ToString(r.DisplayAmount,CultureInfo.InvariantCulture),EstimateView.MaterialsRow r=>r.PendingAmountText,EstimateView.SummaryRow r=>r.ShownMoney.Value.MSellText,_=>"?"};
                     Console.WriteLine($"EDIT {tab} row={id} field={key} utc={utc:O} enter_ms={enterMs:F1} next_ms={nextMs:F1} attempts={attempts} visible_sale={visible}");
                     if(nextMs>Budget||enterMs>Budget) failed=true;
                 }
-                var settle=Stopwatch.StartNew(); Program.PumpUntil(Idle,tab+" SQL/readback settle");
+                var settle=Stopwatch.StartNew(); Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle();},tab+" SQL/readback settle");
                 Console.WriteLine($"SETTLE {tab} utc={DateTime.UtcNow:O} ms={settle.Elapsed.TotalMilliseconds:F1} submitted={edits.Count}");
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
                 foreach(var e in edits)
