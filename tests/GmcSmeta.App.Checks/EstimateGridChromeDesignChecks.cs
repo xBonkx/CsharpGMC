@@ -184,15 +184,26 @@ internal static class EstimateGridChromeDesignChecks
     {
         var publish = typeof(EstimateView).GetMethod("SetDocument", Private)!;
         var metadata = (DocRow)typeof(EstimateView).GetField("_doc", Private)!.GetValue(view)!;
+        var gate = (EstimateReloadGate)typeof(EstimateView).GetField("_reloadGate", Private)!.GetValue(view)!;
+        Require(!metadata.IsStage && metadata.Id == document.ContractId, "Lock geometry requires the current ordinary demo estimate");
+        void Publish(EstimateDocument snapshot)
+        {
+            // Publish a fixture snapshot for this view's current visit/request,
+            // as a complete refresh (not an initial/sparse/receipt projection).
+            var request = gate.NextRequest();
+            var visit = (long)typeof(EstimateView).GetField("_scopedEstimateVisit", Private)!.GetValue(view)!;
+            Require(publish.Invoke(view, [snapshot, metadata, null, request, visit, CancellationToken.None,
+                null, null, null]) is true, "Current demo snapshot rejected publication");
+        }
         try
         {
-            publish.Invoke(view, [document with { Locked = true }, metadata, null]);
+            Publish(document with { Locked = true });
             view.UpdateLayout();
             Require(!Named<Button>(view, "BottomAddRowButton").IsEnabled, "Bottom add-row must respect document lock");
         }
         finally
         {
-            publish.Invoke(view, [document, metadata, null]);
+            Publish(document);
         }
     }
 
