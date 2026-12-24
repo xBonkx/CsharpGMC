@@ -131,7 +131,9 @@ internal static class RuntimePhysicalInputChecks
     {
         bool financialSingle=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1";
         bool financialMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
+        bool sameRoot=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_SAME_ROOT")=="1";
         bool financialRoots=financialSingle||financialMixed;
+        if(sameRoot&&!financialMixed)throw new InvalidOperationException("Same-root check requires mixed financial mode");
         bool mixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1";
         bool ownHistory=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_HISTORY")=="1";
         bool dispatcherDiagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1";
@@ -203,17 +205,40 @@ internal static class RuntimePhysicalInputChecks
                 if(id>0&&!used.Add(id))throw new InvalidOperationException("Repeated physical input root");
                 slots.Add(new(slots.Count+1,field,id,exact));
             }
-            for(int i=0;i<NumericQuota;i++)
+            if(sameRoot)
+            {
+                // Three successive real editors on each of ten independent roots.
+                // Keep the first known reproduced root visible when possible; no
+                // admission bypass or preflight into private methods.
+                for(int i=0;i<NumericQuota/NumericFields.Length;i++)
+                {
+                    Plan("qty");
+                    long id=slots[^1].Id;
+                    slots.Add(new(slots.Count+1,"price",id,false));
+                    slots.Add(new(slots.Count+1,"purchase_price",id,false));
+                }
+            }
+            else for(int i=0;i<NumericQuota;i++)
             {
                 Plan(financialSingle?(tab=="Estimate"?"price":"purchase_price"):NumericFields[i%NumericFields.Length]);
                 if(!financialRoots&&(i+1)%5==0)Plan((i/5)%2==0?"name":"unit");
             }
-            Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(financialRoots?0:TextQuota)} financial_roots={financialRoots} unique_roots={used.Count} "+
+            Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(financialRoots?0:TextQuota)} financial_roots={financialRoots} same_root={sameRoot} unique_roots={used.Count} "+
                 $"actual_candidates={roots.Length} existing_null_fact_preferred={used.Count(preferred.Contains)} columns={string.Join('|',columns.Keys)}");
             // Native baseline/verification SQL is explicitly outside the timed UI
             // loop; existing NULL-fact procurement and formulas do not filter rows.
             var before=ReadNative(connection,nonce,document,used);
             var samples=new List<Sample>(slots.Count);
+            var priorChanges=new Dictionary<long,List<SqlWriteChange>>();
+            var previousReservations=new Dictionary<long,object>();
+            var summaryBaseline=State("_costSummaryData") as CostSummaryData;
+            decimal Post(long id,string field,object? fallback)
+            {
+                var value=priorChanges.TryGetValue(id,out var changes)?
+                    changes.LastOrDefault(c=>c.Target.Field==field)?.Desired.Value:null;
+                return value is double d?Money.FromDouble(d): fallback is decimal m?m:
+                    fallback is double n?Money.FromDouble(n):0m;
+            }
             var financialBursts=new HashSet<object>(ReferenceEqualityComparer.Instance);
             var financialQueues=new HashSet<object>(ReferenceEqualityComparer.Instance);
             long previousEnter=0;
@@ -299,8 +324,8 @@ internal static class RuntimePhysicalInputChecks
                         if(tab=="Estimate" && row is EditableEstimateRow estimateRow)
                         {
                             capturedBasis=State("_scopedEstimateFinancial");
-                            var qty=slot.Field=="qty"?price:estimateRow.Source.Qty;
-                            var sell=slot.Field=="price"?price:estimateRow.Source.Price;
+                            var qty=slot.Field=="qty"?price:Post(slot.Id,"qty",estimateRow.Source.Qty);
+                            var sell=slot.Field=="price"?price:Post(slot.Id,"price",estimateRow.Source.Price);
                             expectedMoney=[EstimateVisualPolicy.AmountText(Money.Amount(qty,sell))];
                         }
                         else if(tab=="Materials" && State("_scopedMaterialsEditor") is {} scope &&
@@ -312,21 +337,31 @@ internal static class RuntimePhysicalInputChecks
                         // Canonical source-row oracle, never use a pending draft as original.
                         if(tab=="Materials"&&row is EstimateView.MaterialsRow {Source:{} cost})
                         {
-                            var post=slot.Field switch {"qty"=>cost with{Qty=price},
-                                "price"=>cost with{Price=price},_=>cost with{Plan=price}};
+                            var priorCost=cost;
+                            if(sameRoot&&priorChanges.TryGetValue(slot.Id,out var priorFields))
+                                foreach(var c in priorFields)
+                                {
+                                    var amount=Money.FromDouble((double)c.Desired.Value!);
+                                    priorCost=c.Target.Field switch {"qty"=>priorCost with{Qty=amount},
+                                        "price"=>priorCost with{Price=amount},_=>priorCost with{Plan=amount}};
+                                }
+                            var post=slot.Field switch {"qty"=>priorCost with{Qty=price},
+                                "price"=>priorCost with{Price=price},_=>priorCost with{Plan=price}};
                             var rendered=(EstimateView.MaterialsRow)typeof(EstimateView)
                                 .GetMethod("MaterialsPositionRow",BindingFlags.Static|BindingFlags.NonPublic)!
                                 .Invoke(null,[post,"",null,null])!;
                             expectedMoney=MaterialPaint(rendered);
                         }
-                        else if(tab=="Summary" && State("_costSummaryData") is CostSummaryData data)
+                        else if(tab=="Summary" && (sameRoot?summaryBaseline:State("_costSummaryData")) is CostSummaryData data)
                         {
                             var native=data.Rows.SingleOrDefault(r=>r.Id==slot.Id);
                             if(native is not null)
                             {
                                 var change=new SqlWriteChange(new(SqlWriteEntity.Position,slot.Id,slot.Field),
                                     SqlWriteValue.From(prior),SqlWriteValue.From(raw));
-                                var post=SqlServerCostSummary.PreparedMoneyRows(data with{Rows=[native]},[slot.Id],[change]).GetValueOrDefault(slot.Id);
+                                var prefix=sameRoot&&priorChanges.TryGetValue(slot.Id,out var previous)?
+                                    previous.Append(change).ToArray():[change];
+                                var post=SqlServerCostSummary.PreparedMoneyRows(data with{Rows=[native]},[slot.Id],prefix).GetValueOrDefault(slot.Id);
                                 if(post is not null)
                                     expectedMoney=[SumText(post.MCost),SumText(post.MSell),
                                         SumText(post.MCost+post.WCost),SumText(post.MSell+post.WSell),SummaryMoneyDisplay.Margin(post.MCost,post.MSell).Text];
@@ -363,6 +398,16 @@ internal static class RuntimePhysicalInputChecks
                             Member(burst,"AddressedPurchaseLane") is false &&
                             Member(burst,"CompanyRows") is HashSet<long> ids && ids.Contains(slot.Id) &&
                             queue is ContractCellSaveQueue {Blocked:false};
+                        if(sameRoot)
+                        {
+                            var reservations=burst is null?null:Member(burst,"FinancialReservations") as System.Collections.IEnumerable;
+                            var token=reservations?.Cast<object>().LastOrDefault();
+                            previousReservations.TryGetValue(slot.Id,out var previous);
+                            sample.FinancialLane &= token is not null &&
+                                Equals(Member(token,"Position"),slot.Id) && Equals(Member(token,"Field"),slot.Field) &&
+                                Member(token,"Input") is string tokenInput && MatchesText(slot.Field,tokenInput,sample.Input) && ReferenceEquals(Member(token,"Previous"),previous);
+                            if(token is not null)previousReservations[slot.Id]=token;
+                        }
                         if(burst is not null)financialBursts.Add(burst);
                         if(queue is not null)financialQueues.Add(queue);
                         sample.FinancialMoney=expectedMoney is not null && (row switch
@@ -375,6 +420,12 @@ internal static class RuntimePhysicalInputChecks
                         Console.WriteLine($"FINANCIAL_ROOT {tab} row={slot.Id} exact_captured_basis_and_reserved_fifo={sample.FinancialLane} "+
                             $"money_exact={sample.FinancialMoney} queue_count={financialQueues.Count}");
                         if(!sample.FinancialLane)sample.Reason="financial_root_fallback_never_replay";
+                        else if(sameRoot)
+                        {
+                            if(!priorChanges.TryGetValue(slot.Id,out var changes))priorChanges.Add(slot.Id,changes=[]);
+                            changes.Add(new(new(SqlWriteEntity.Position,slot.Id,slot.Field),
+                                SqlWriteValue.From(prior),SqlWriteValue.From(double.Parse(sample.Input,CultureInfo.InvariantCulture))));
+                        }
                     }
                 }));
                 if(slot.Index==1)
@@ -401,7 +452,7 @@ internal static class RuntimePhysicalInputChecks
                 Console.WriteLine($"PHYSICAL_SQL {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} verified={sample.Verified}");
             }
             if(financialRoots)
-                VerifyFinancialReceipts(tab,samples,financialBursts,financialQueues.Count,connection,nonce,after,
+                VerifyFinancialReceipts(tab,samples,financialBursts,financialQueues.Count,connection,nonce,before,after,
                     (Guid)(State("_scopedSession")??throw new InvalidOperationException("Missing scoped session")));
             if(!Result(tab,samples,!Unsafe(),financialRoots,financialQueues.Count))failed=true;
             if(ownHistory && !VerifyHistory(tab,page,connection,nonce,document,samples,before,after,State,Idle,Unsafe))failed=true;
@@ -421,16 +472,20 @@ internal static class RuntimePhysicalInputChecks
          row.PreviewTotalCostText,row.PreviewTotalSellText,row.ShownMoney.Value.MatMarginText];
 
     private static void VerifyFinancialReceipts(string tab,List<Sample> samples,HashSet<object> bursts,int queues,
-        string connection,string nonce,Dictionary<(long Id,string Field),object?> after,Guid session)
+        string connection,string nonce,Dictionary<(long Id,string Field),object?> before,
+        Dictionary<(long Id,string Field),object?> after,Guid session)
     {
         var entries=bursts.SelectMany(b=>((System.Collections.IEnumerable)
             (Member(b,"Accepted")??throw new InvalidOperationException("Lost financial FIFO entries")))
             .Cast<object>().Select(e=>(Burst:b,Entry:e))).ToArray();
-        var byId=entries.ToLookup(e=>Member(e.Entry,"Id") is long id?id:0);
+        var byId=entries.ToLookup(e=>(Member(e.Entry,"Id") is long id?id:0,Member(e.Entry,"Field") as string??""));
+        // Follow every raw formula-map receipt in input order. For a quantity
+        // change followed by sale/purchase, the final map is not the initial map.
+        var maps=before.Where(p=>p.Key.Field=="formulas").ToDictionary(p=>p.Key.Id,p=>p.Value);
         var expected=new Dictionary<Guid,(Sample Sample,SqlWritePreparedCommand Command,SqlWriteReceipt Own)>();
         foreach(var sample in samples.Where(s=>s.Committed))
         {
-            var entriesForRow=byId[sample.Slot.Id].Take(2).ToArray();
+            var entriesForRow=byId[(sample.Slot.Id,sample.Slot.Field)].Take(2).ToArray();
             bool exact=false;
             if(entriesForRow is [var pair] && Equals(Member(pair.Entry,"Field"),sample.Slot.Field) &&
                 Member(pair.Burst,"FinancialRootBasis") is {} basis &&
@@ -447,7 +502,10 @@ internal static class RuntimePhysicalInputChecks
                     value.Target.Id==sample.Slot.Id && value.Target.Field==sample.Slot.Field &&
                     MatchesNative(sample.Slot.Field,value.After.Value,sample.Input) &&
                     own.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Field=="formulas").All(c=>
-                        after.TryGetValue((sample.Slot.Id,"formulas"),out var map)&&Equals(map,c.After.Value));
+                        c.Target.Id==sample.Slot.Id&&maps.TryGetValue(c.Target.Id,out var map)&&Equals(map,c.Before.Value));
+                if(exact)
+                    foreach(var c in own.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Field=="formulas"))
+                        maps[c.Target.Id]=c.After.Value;
                 if(exact)
                 {
                     sample.OperationId=cmd.Intent.OperationId;
@@ -483,7 +541,10 @@ internal static class RuntimePhysicalInputChecks
             Console.WriteLine($"FINANCIAL_JOURNAL {tab} row={item.Value.Sample.Slot.Id} exact={exact}");
         }
         // Extra or missing retained commands are not independent successful inputs.
-        if(entries.Length!=samples.Count(s=>s.Committed)||queues!=1)
+        if(entries.Length!=samples.Count(s=>s.Committed)||queues!=1||
+            !entries.Select(e=>(Member(e.Entry,"Id"),Member(e.Entry,"Field"))).SequenceEqual(
+                samples.Where(s=>s.Committed).Select(s=>((object?)s.Slot.Id,(object?)s.Slot.Field)))||
+            after.Where(p=>p.Key.Field=="formulas").Any(p=>!maps.TryGetValue(p.Key.Id,out var map)||!Equals(map,p.Value)))
             foreach(var sample in samples)sample.FinancialReceipt=false;
         Console.WriteLine($"FINANCIAL_FIFO {tab} entries={entries.Length} committed={samples.Count(s=>s.Committed)} queues={queues}");
     }
@@ -515,8 +576,12 @@ internal static class RuntimePhysicalInputChecks
             catch(TimeoutException ex)
             {Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase={name} failure={ex.Message}");return false;}
             var actual=ReadNative(connection,nonce,document,samples.Select(s=>s.Slot.Id));
-            bool exact=actual.Count==after.Count && after.All(p=>actual.TryGetValue(p.Key,out var value) &&
-                Equals(value,inverse&&(p.Key==target||p.Key==(last.Slot.Id,"formulas"))?before[p.Key]:p.Value));
+            var own=undo[^1].Result.Receipt;
+            var expected=after.ToDictionary(p=>p.Key,p=>p.Value);
+            if(inverse&&own is not null)
+                foreach(var c in own.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position))
+                    if(expected.ContainsKey((c.Target.Id,c.Target.Field)))expected[(c.Target.Id,c.Target.Field)]=c.Before.Value;
+            bool exact=own is not null&&actual.Count==expected.Count&&expected.All(p=>actual.TryGetValue(p.Key,out var value)&&Equals(value,p.Value));
             Console.WriteLine($"FINANCIAL_HISTORY {tab} route={name} row={last.Slot.Id} exact_native_and_other_29_unchanged={exact} excluded_from_latency=true");
             if(!exact||unsafeState())return false;
         }
