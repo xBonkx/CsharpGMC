@@ -24,7 +24,9 @@ DEMO-08.01 / OFFICE-UPDATE-01.01 остаются PARTIAL: [launcher recovery, d
 
 [Команды и карточки S‑01](S1_START.md) · [Приёмка](S1_ACCEPTANCE.md) · [Архив](S1_COMPLETED.md) · [Отчёты 14.12](https://github.com/xBonkx/CsharpGMC/blob/bb1c26242c41668881e3b9ebcbb0f29128177ce4/docs/MASTER_TODO.md#L23-L43)
 
-S-01 · 24.12.2026 · №11 PARTIAL. Для [№A1120](S1_ACCEPT_A1000.md#s01-accept-a1120) закреплена [проверка Enter в КП с организацией](S1_IMPLEMENTATION.md#s01-enter-company). Остальные поля и переходы между вкладками открыты.
+S-01 · 24.12.2026 · R27, весь прежний №04 — [A1123](S1_ACCEPT_A1000.md#s01-accept-a1123). Открытая очередь №01–15.
+
+S-01 · 24.12.2026 · №09 (ранее №11) PARTIAL. Для [№A1120](S1_ACCEPT_A1000.md#s01-accept-a1120) закреплена [проверка Enter в КП с организацией](S1_IMPLEMENTATION.md#s01-enter-company). Остальные поля и переходы между вкладками открыты.
 
 S‑01 · КП из остатка этапов — [№964](S1_ACCEPT_662.md#s01-accept-964). Другие задачи R18 и R38 остаются открыты.
 
