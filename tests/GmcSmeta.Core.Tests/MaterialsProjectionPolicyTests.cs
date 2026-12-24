@@ -25,6 +25,24 @@ public sealed class MaterialsProjectionPolicyTests
     }
 
     [Fact]
+    public void NativeMissingFlagsMatchPositionAndTileForFactZeroWorkAndComponents()
+    {
+        var rows = new[] { P(1, plan: null), P(2, price: 0m), P(3, plan: null, work: true),
+            P(4, plan: null, fact: 0m), P(5, plan: 0m), P(6, parent: 1, price: 0m, plan: null), P(7, parent: 1, plan: null) };
+        var flags = rows.Select(row => MaterialsProjection.MissingFlags(row, row.UnitCost)).ToArray();
+        Assert.Equal(new[] { (true, false), (false, true), (false, false), (false, false),
+            (false, false), (false, false), (false, false) }, flags);
+        Assert.Equal(flags, rows.Select(row =>
+        {
+            var projected = MaterialsProjection.Position(row);
+            return (projected.NoCost, projected.NoPrice);
+        }));
+        var counts = MaterialsTileTotals.Count(rows);
+        Assert.Equal(flags.Count(f => f.NoCost), counts.Missing);
+        Assert.Equal(flags.Count(f => f.NoPrice), counts.NoPrice);
+    }
+
+    [Fact]
     public void OpeningKpBandsKeepNativeOrderAndOwnerInOnePassIncludingInterleavedChildren()
     {
         // Child owner 2 collides with section 2. A child may precede its parent or name

@@ -37,9 +37,9 @@ internal sealed partial class SqlRootPositionInsertCommand
     // Only the external table builder can supply an absent (zero) catalog ID.
     // The intent retains exact keys/values for these ordinals under the target
     // section; existing catalog entries still take their own shared scopes.
-    private bool AddsExcelCatalogKeys => batch!.Any(row => row.CatalogId == 0);
-    private int ClipboardBatchPayloadBytes => SqlWriteGeneratedIds.PayloadBytes(batch!.Length) +
-        (AddsExcelCatalogKeys ? batch!.Length * sizeof(long) : 0);
+    private bool AddsExcelCatalogKeys => batch?.Any(row => row.CatalogId == 0)==true;
+    private int ExcelCatalogPayloadBytes => AddsExcelCatalogKeys ? batch!.Length * sizeof(long) : 0;
+    private int ClipboardBatchPayloadBytes => SqlWriteGeneratedIds.PayloadBytes(batch!.Length)+ExcelCatalogPayloadBytes;
 
     // Keep historical envelopes unchanged. In the new mode, the same protected
     // request envelope names the position IDs first, followed by one separate
@@ -48,11 +48,15 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal byte[] EncodeClipboardBatchIdentity(SqlWriteIntent intent, long[] ids, long[]? catalog)
     {
         if (ids.Length != batch!.Length) throw new InvalidDataException("Состав записанного пакета изменился.");
-        var payload = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids);
+        return EncodeClipboardCatalogSuffix(SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids),catalog);
+    }
+
+    private byte[] EncodeClipboardCatalogSuffix(byte[] payload,long[]? catalog)
+    {
         if (!AddsExcelCatalogKeys) return payload;
         RequireExcelCatalogPayload(catalog);
         var offset = payload.Length;
-        Array.Resize(ref payload, ClipboardBatchPayloadBytes);
+        Array.Resize(ref payload, checked(offset+ExcelCatalogPayloadBytes));
         foreach (var id in catalog!)
         {
             BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(offset), id);
@@ -69,12 +73,18 @@ internal sealed partial class SqlRootPositionInsertCommand
         var length = SqlWriteGeneratedIds.PayloadBytes(batch!.Length);
         var ids = SqlWriteGeneratedIds.Decode(payload.Length == length ? payload : payload[..length], source, FixtureNonce, batch.Length);
         if (ids.Any(id => id > int.MaxValue)) throw new InvalidDataException("Некорректный ID позиции.");
-        if (!AddsExcelCatalogKeys) return (ids, null);
-        var catalog = new long[ids.Length];
+        return (ids,DecodeClipboardCatalogSuffix(payload,length));
+    }
+
+    private long[]? DecodeClipboardCatalogSuffix(byte[] payload,int length)
+    {
+        if(payload.Length!=checked(length+ExcelCatalogPayloadBytes))throw new InvalidDataException("Неверный размер квитанции вставки.");
+        if (!AddsExcelCatalogKeys) return null;
+        var catalog = new long[batch!.Length];
         for (var i = 0; i < catalog.Length; i++)
             catalog[i] = BinaryPrimitives.ReadInt64LittleEndian(payload.AsSpan(length + i * sizeof(long)));
         RequireExcelCatalogPayload(catalog);
-        return (ids, catalog);
+        return catalog;
     }
 
     private void RequireExcelCatalogPayload(long[]? catalog)
@@ -83,6 +93,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             throw new InvalidDataException("Не подтверждён состав справочника в квитанции.");
         var existing = batch.Select(row => row.CatalogId).Where(id => id > 0).ToHashSet();
         var newKeys = new Dictionary<string, long>(StringComparer.Ordinal);
+        var newIds = new HashSet<long>();
         for (var i = 0; i < catalog.Length; i++)
         {
             var expected = batch[i].CatalogId;
@@ -91,8 +102,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             if (expected == 0)
             {
                 var key = Catalog.Key(batch[i].Row.Name, batch[i].Row.Unit);
-                if (!newKeys.TryAdd(key, catalog[i]) && newKeys[key] != catalog[i])
-                    throw new SqlWriteDependencyException("Одному новому ключу соответствуют разные позиции справочника.");
+                if (newKeys.TryAdd(key,catalog[i]) ? !newIds.Add(catalog[i]) : newKeys[key]!=catalog[i])
+                    throw new SqlWriteDependencyException("Не подтверждено однозначное соответствие новых ключей и позиций справочника.");
             }
         }
     }

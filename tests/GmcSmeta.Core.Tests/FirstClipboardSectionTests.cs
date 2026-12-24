@@ -93,6 +93,65 @@ public sealed class FirstClipboardSectionTests
     }
 
     [Fact]
+    public void FirstExternalTableOwnsSectionPositionsAndRetainedCatalogIdsInSeparateNamespaces()
+    {
+        var rows=new[]{Input[0],Input[1] with {Name="Новая труба"}};
+        var cmd=Command.CreateOwnedFirstExcelClipboardTable(Nonce,Empty,rows,[81,0],Guid.NewGuid(),Session);
+        Assert.True(cmd.CreatesFirstSection);
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Entity==SqlWriteEntity.Contract &&
+            e.Target.Id==Owner.ContractId && e.Target.Field=="clipboard_key_1" && e.Expected.MatchesNative(Catalog.Key(rows[1].Name,rows[1].Unit)));
+        Assert.DoesNotContain(cmd.Intent.Expectations,e=>e.Target.Id==0);
+        // IDs may coincide in separate tables. A retained new key must not
+        // borrow another existing catalog entry's identity.
+        var ids=new Command.FirstSectionIds(97,[97,18],[81,97]);
+        SqlWriteExecutionResult ConfirmNew(Command command,Command.FirstSectionIds actual) =>
+            new(SqlWriteExecutionState.ConfirmedApplied,
+                new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+                {GeneratedIdentity=command.EncodeFirstSectionIdentity(command.Intent,actual)});
+        var receipt=ConfirmNew(cmd,ids);
+        var decoded=cmd.DecodeFirstSectionIds(new(cmd.Intent),receipt.Receipt!.GeneratedIdentity!);
+        Assert.Equal(ids.SectionId,decoded.SectionId);
+        Assert.Equal(ids.PositionIds,decoded.PositionIds);
+        Assert.Equal(ids.CatalogIds,decoded.CatalogIds);
+        Assert.Equal(SqlWriteGeneratedIds.PayloadBytes(3)+2*sizeof(long),receipt.Receipt.GeneratedIdentity!.Length);
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.EncodeFirstSectionIdentity(cmd.Intent,ids with {CatalogIds=[81,81]}));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.EncodeFirstSectionIdentity(cmd.Intent,ids with {CatalogIds=[82,97]}));
+        Assert.Throws<InvalidDataException>(()=>cmd.DecodeFirstSectionIds(new(cmd.Intent),
+            SqlWriteGeneratedIds.Encode(cmd.Intent,Nonce,[97,97,18],independentParent:true)));
+        Assert.Throws<InvalidDataException>(()=>cmd.CreateUndo(Session,receipt,Guid.NewGuid(),ids with {CatalogIds=[81,99]}));
+        var undo=cmd.CreateUndo(Session,receipt,Guid.NewGuid(),ids);
+        var undone=ConfirmNew(undo,ids);
+        var restored=undo.DecodeFirstSectionIds(new(undo.Intent),undone.Receipt!.GeneratedIdentity!);
+        Assert.Equal(ids.CatalogIds,restored.CatalogIds);
+        var redo=undo.CreateRedo(Session,undone,Guid.NewGuid());
+        var next=new Command.FirstSectionIds(105,[106,107],ids.CatalogIds);
+        var redone=redo.DecodeFirstSectionIds(new(redo.Intent),ConfirmNew(redo,next).Receipt!.GeneratedIdentity!);
+        Assert.Equal(next.PositionIds,redone.PositionIds);
+        Assert.Equal(ids.CatalogIds,redone.CatalogIds);
+
+        var repeated=Command.CreateOwnedFirstExcelClipboardTable(Nonce,Empty,Input,[0,0],Guid.NewGuid(),Session);
+        Assert.Throws<SqlWriteDependencyException>(()=>repeated.EncodeFirstSectionIdentity(repeated.Intent,ids with {CatalogIds=[90,91]}));
+        var same=ids with {CatalogIds=[90,90]};
+        Assert.Equal(same.CatalogIds,repeated.DecodeFirstSectionIds(new(repeated.Intent),
+            repeated.EncodeFirstSectionIdentity(repeated.Intent,same)).CatalogIds);
+        var distinct=Command.CreateOwnedFirstExcelClipboardTable(Nonce,Empty,rows,[0,0],Guid.NewGuid(),Session);
+        Assert.Throws<SqlWriteDependencyException>(()=>distinct.EncodeFirstSectionIdentity(distinct.Intent,same));
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.CatalogFirstSection.cs");
+        int seek=sql.IndexOf("var seek=AddsExcelCatalogKeys ? ExcelCatalogKeySeek",StringComparison.Ordinal);
+        int apply=sql.IndexOf("SqlServerDatabase.ApplyAddCatalogFirstSection(",StringComparison.Ordinal);
+        int journal=sql.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        int terminal=sql.IndexOf("var verified=ReadCreatedFirstSection(",StringComparison.Ordinal);
+        int proof=sql.IndexOf("VerifyNewExcelCatalogRows(conn,tx,catalogIds!)",StringComparison.Ordinal);
+        Assert.True(seek>=0 && apply>seek && journal>apply && terminal>journal && proof>terminal);
+        Assert.Contains("RequireRetainedExcelCatalog(conn,tx,catalogIds",sql);
+        var oldWriter=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerPositions.Insert.CatalogFirstSection.cs");
+        Assert.Contains("InsertCopiedRootsInScopedTransaction(conn,tx,contractId,section.Id,0,copies,actualCatalog,witnessNewCatalog,catalogKeySeek)",oldWriter);
+        Assert.Throws<SqlWriteDependencyException>(()=>Command.CreateOwnedFirstClipboard(Nonce,Empty,rows,[81,0],Guid.NewGuid(),Session));
+        Assert.Throws<SqlWriteDependencyException>(()=>Command.CreateOwnedFirstExcelClipboardTable(Nonce,Empty,
+            [rows[0] with {Formulas="{\"qty\":\"=1+1\"}"},rows[1]],[81,0],Guid.NewGuid(),Session));
+    }
+
+    [Fact]
     public void DraftMoneyNeedsVerifiedOrdinaryValuesAndUsesTheSameCanonicalTotalsAsSqlReadback()
     {
         var before=Document(false);
@@ -118,7 +177,9 @@ public sealed class FirstClipboardSectionTests
         Assert.Contains("family is null ? ClipboardFamilyAtCopy is null : family.Token==token && IsCurrentClipboardFamily(family)",source);
         Assert.Contains("ReferenceEquals(empty,_scopedFirstSectionOriginal)",source);
         var branch=source[source.IndexOf("private async Task PasteScopedFirstClipboardAsync",StringComparison.Ordinal)..];
-        Assert.Contains("CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor)",branch);
+        Assert.Contains("CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor,allowMissing:table is not null)",branch);
+        Assert.Contains("CreateOwnedFirstExcelClipboardTable(nonce,empty,rows,ids",branch);
+        Assert.Contains("останутся там при отмене вставки",branch);
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission,cellOutcome:result=>outcome=result",branch);
         var ask=branch.IndexOf("!ConfirmExcelPaste(",StringComparison.Ordinal);
         var paint=branch.IndexOf("display.Begin();",StringComparison.Ordinal);

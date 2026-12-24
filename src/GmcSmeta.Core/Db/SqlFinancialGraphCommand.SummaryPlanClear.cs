@@ -222,8 +222,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" } owner ||
             owner.ContractId!=source.Contract || owner.ObjectId!=source.Object || owner.Form!=source.Form ||
             basis.Graph.OwnerId!=owner.ContractId ||
-            owner.CompanyId.HasValue && (!includeAll || !SqlSummaryPriceExchange.OnlyIndependentCompanyOwner(basis) ||
-                source.Rows.Any(r=>r.ProcurementId.HasValue))) throw Invalid();
+            owner.CompanyId.HasValue && (!includeAll || !SqlSummaryPriceExchange.OnlyIndependentCompanyOwner(basis))) throw Invalid();
         var ids=(includeAll ? source.Rows.Select(r=>r.Id) : changes.Keys).ToHashSet();
         if (basis.Graph.Cells.Any(c=>c.Key.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
                 c.Key.Entity==SqlWriteEntity.Contract && c.Key.Id!=owner.ContractId ||

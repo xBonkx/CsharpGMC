@@ -23,9 +23,10 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,sameRoot:true); Scenario(true,sameRoot:true);
         Scenario(false,reverse:true,sameRoot:true); Scenario(true,reverse:true,sameRoot:true);
         Scenario(false,reverse:true,quantityFirst:true); Scenario(true,reverse:true,quantityFirst:true);
+        Scenario(false,saleFirst:true); Scenario(true,saleFirst:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -157,6 +158,36 @@ internal static class MaterialsScopedEnterChecks
                     h.Submitted[1].Intent.ClientSessionId==h.Session,"Reverse transfer lost native target or owner");
                 h.FinishCrossTab(2,unknown,false);
                 Console.WriteLine($"PASS warm Materials price → КП qty, real A+B amounts, receipt and own Undo; sameRoot={sameRoot}; unknown={unknown}");
+                return;
+            }
+            if(saleFirst)
+            {
+                var saleColumn=kp.Columns.Single(c=>c.SortMemberPath=="price");
+                var saleEditor=ScopedEnterHarness.Begin(kp,a,saleColumn)??throw new Exception("КП sale A unavailable");
+                saleEditor.Text="12"; ScopedEnterHarness.Enter(kp);
+                ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==24 &&
+                    ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+4),"held КП price row and contract");
+                ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+                ScopedEnterHarness.Wait(()=>rows[0].LinkedSaleSource?.Price==12 &&
+                    panel.MatTileRevValue.Text==Money.Format(start+4),"warm Materials price before ACK");
+                Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Кол-во")) is null,"price prefix cannot authorize another root");
+                var currentFeed=h.Get("_materialsFeedObserved"); h.Set("_materialsFeedObserved",null);
+                Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Кол-во")) is null,"foreign feed acquired the price prefix");
+                h.Set("_materialsFeedObserved",currentFeed);
+                Edit(0,"Кол-во","3");
+                Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource) &&
+                    rows[0].PendingSaleText==Money.Format(12) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
+                    rows[0].PendingAmountText==Money.Format(36) && rows[0].PendingPurchaseAmount==Money.Format(9),
+                    "both actual native operands and joint cost must paint before price ACK");
+                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible &&
+                    panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"Materials tile and contract before price ACK");
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered Materials qty after КП sale");
+                Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                    d.Target.Id==rows[0].PositionId && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),
+                    "same root quantity must use untouched native original");
+                h.FinishCrossTab(2,unknown,false);
+                Console.WriteLine($"PASS warm КП sale → Materials same-root qty, own receipts and joint amount before SQL; unknown={unknown}");
                 return;
             }
             var box=ScopedEnterHarness.Begin(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="qty"))??throw new Exception("КП qty A unavailable");

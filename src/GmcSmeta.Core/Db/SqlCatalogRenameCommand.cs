@@ -13,10 +13,11 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     {
         internal bool UnusedWithoutHistory=>Uses==0 && Links==EmptyLinksDigest;
     }
-    private static string DigestLinks(IReadOnlyList<object?[]> positions,IReadOnlyList<object?[]> prices)=>
+    internal static string DigestLinks(IReadOnlyList<object?[]> positions,IReadOnlyList<object?[]> prices)=>
         SqlActSignatureCommand.Digest(new {positions,prices});
     internal static readonly string EmptyLinksDigest=DigestLinks([],[]);
-    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item,bool MergeReady=false)
+    internal const string HistoryColumns="id,contract_id,CONVERT(binary(8),price),CONVERT(binary(8),purchase_price),[date],created_at";
+    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item,bool MergeReady=false,bool HistoryMergeReady=false)
     {
         // ForSelection counted the complete physical position set, not just priced rows.
         // Without any positions the management page's latest-price OUTER APPLY has no donor.
@@ -29,7 +30,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     internal string FixtureNonce => Original.Nonce;
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
-    private const int MaxLinks = 256;
+    internal const int MaxLinks = 256;
 
     internal static bool Reversible(Row row) => row.Id>0 && row.Uses is >=0 and <=MaxLinks && row.Links.Length==64 &&
         row.Name.Length is >0 and <=2000 && !string.IsNullOrWhiteSpace(row.Name) && row.Name.Trim(' ')==row.Name.Trim() &&
@@ -147,13 +148,22 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
             if(row is null || !Reversible(row) || row.Name!=entry.Name || row.Unit!=entry.Unit || row.Uses!=entry.Uses)
                 return null;
             var mergeReady=false;
-            if(kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind) && row.UnusedWithoutHistory)
+            var historyReady=false;
+            if(row.Uses==0 && (kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind)||kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind)))
             {
                 // Optional merge evidence must not hide an ordinary rename.
-                try { mergeReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx); }
+                try
+                {
+                    if(SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx))
+                    {
+                        mergeReady=kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind) && row.UnusedWithoutHistory;
+                        historyReady=kinds.Contains(SqlCatalogUnusedMergeCommand.HistoryKind) &&
+                            SqlCatalogUnusedMergeCommand.ReviewedHistoryShape(conn,tx);
+                    }
+                }
                 catch(SqlException) when(!ct.IsCancellationRequested) { }
             }
-            return new(nonce,cursor,row,mergeReady);
+            return new(nonce,cursor,row,mergeReady,historyReady);
         }
         // The extra proof is optional: missing metadata rights, a changed index or an unavailable
         // witness table must not turn a successfully readable history into an editable one.
@@ -253,7 +263,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
                 CONVERT(binary(8),purchase_price),CONVERT(binary(8),work_price),
                 HASHBYTES('SHA2_256',CONVERT(varbinary(max),name)),unit
                 FROM dbo.positions {positionsSeek} WHERE catalog_item_id=@id ORDER BY id;
-            SELECT TOP(257) id,contract_id,CONVERT(binary(8),price),CONVERT(binary(8),purchase_price),[date],created_at
+            SELECT TOP(257) {HistoryColumns}
                 FROM dbo.price_history {pricesSeek} WHERE item_id=@id ORDER BY id;
             """,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
@@ -269,7 +279,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
         return new(id,key,name,unit,positions.Count,DigestLinks(positions,prices));
     }
 
-    private static List<object?[]>? Rows(DbDataReader r,CancellationToken ct)
+    internal static List<object?[]>? Rows(DbDataReader r,CancellationToken ct)
     {
         var result=new List<object?[]>();
         while (r.Read())

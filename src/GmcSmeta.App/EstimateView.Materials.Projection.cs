@@ -46,12 +46,16 @@ public partial class EstimateView
             initialFilter = captured with { SystemId = null };
         var plain = initialFilter is { NoCost: false, NoPrice: false, SystemId: null } unfiltered &&
             string.IsNullOrWhiteSpace(unfiltered.Query);
-        // Only a flat ordered view can match each leaf independently.
-        // Hierarchical filters need exact descendant eligibility first.
+        // Flat ordered views match leaves independently. A supplier group
+        // has exact native membership and can prove its qualifying descendants.
+        // Other hierarchical filters still require their full eligibility index.
         var flat = bands is null && options.Mode == "kp";
-        var stream = gridOpening is not null && initialFilter is not null && (plain || flat);
-        var leafFilter = stream && !plain && initialFilter is { } active
+        var stream = gridOpening is not null && initialFilter is not null && (plain || flat || options.Mode == "sup");
+        var leafFilter = stream && !plain && flat && initialFilter is { } active
             ? MaterialsVisibleRows.OpeningLeafFilter(active.Query, active.NoCost, active.NoPrice, active.SystemId) : null;
+        var nativeFilter = stream && !plain && options.Mode == "sup" && initialFilter is { } selectedFilter
+            ? MaterialsVisibleRows.OpeningNativeFilter(labels, selectedFilter.Query, selectedFilter.NoCost,
+                selectedFilter.NoPrice, selectedFilter.SystemId) : null;
         MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows)
         {
             if (initialFilter is not { } filter) return null;
@@ -76,7 +80,8 @@ public partial class EstimateView
         var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors, token);
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token,
             regroupPublished: regroupPublished && initialFilter is null && gridOpening is null,
-            openingRows: openingRows, gridOpening: stream ? gridOpening : null, openingLeafFilter: leafFilter);
+            openingRows: openingRows, gridOpening: stream ? gridOpening : null, openingLeafFilter: leafFilter,
+            openingNativeFilter: nativeFilter);
         token.ThrowIfCancellationRequested();
         return new(data, top, byId, topIndices, labels, counts.Total, built, options, OrderedCounts: counts,
             InitialVisibility: PrepareVisibility(built));

@@ -1,6 +1,7 @@
 using Row = GmcSmeta.App.EstimateView.MaterialsRow;
 
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -25,10 +26,28 @@ internal sealed class MaterialsVisibleRows
     private static Entry CaptureEntry(Row row, int parent) => new(row, row.Name, row.SystemLabel, row.Supplier,
         parent, row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag);
 
+    private static bool PositionMatches(string[] words, bool missing, bool noPrice, long? system,
+        long id, string name, string label, string supplier, bool costMissing, bool priceMissing) =>
+        (!missing || costMissing) && (!noPrice || priceMissing) && (system is null || id == system) &&
+        GridSearchQuery.MatchesAll(words, name, label, supplier);
+
     private static bool PositionMatches(Entry entry, string[] words, bool missing, bool noPrice, long? system) =>
-        (!missing || entry.NoCost) && (!noPrice || entry.NoPrice) &&
-        (system is null || entry.SystemId == system) &&
-        GridSearchQuery.MatchesAll(words, entry.Name, entry.SystemLabel, entry.Supplier);
+        PositionMatches(words, missing, noPrice, system, entry.SystemId, entry.Name, entry.SystemLabel, entry.Supplier,
+            entry.NoCost, entry.NoPrice);
+
+    // Supplier members are the exact ordered native roots which the formatter
+    // will use; the filter need not calculate money or allocate their row VMs.
+    internal static Predicate<CostMaterialsPosition> OpeningNativeFilter(IReadOnlyDictionary<long, string> labels,
+        string? query, bool missing, bool noPrice, long? system)
+    {
+        var words = GridSearchQuery.Words(query);
+        return row =>
+        {
+            var flags = MaterialsProjection.MissingFlags(row, row.UnitCost);
+            return PositionMatches(words, missing, noPrice, system, row.SystemId, row.Name,
+                labels.GetValueOrDefault(row.SystemId, ""), row.Supplier, flags.NoCost, flags.NoPrice);
+        };
+    }
 
     // Flat ordered views have no descendants. Use exactly the indexed leaf
     // predicate, without formatting the remaining ordered rows before first paint.

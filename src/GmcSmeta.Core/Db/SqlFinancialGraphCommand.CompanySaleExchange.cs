@@ -9,6 +9,7 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyDictionary<long,string> changes,Guid operation,Guid session)
     {
         if (source.CompanySaleBasis is not { } basis || source.IsPlan || source.Transport is not null ||
+            source.Owner.StartsWith("mixed-sale:",StringComparison.Ordinal) ||
             basis.Identity.ContractId!=source.Contract || basis.Identity.ObjectId!=source.Object ||
             basis.Identity.Form!=source.Form || source.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows ||
             changes.Count is <1 or >SqlSummaryPriceExchange.MaxChanges ||

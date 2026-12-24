@@ -92,7 +92,9 @@ public sealed class SqlCatalogUnusedMergeCommandTests
         var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
         var source=File.ReadAllText(Path.Combine(db,"SqlCatalogUnusedMergeCommand.cs"));
         var apply=source.Split("internal SqlWriteReceipt ApplyAndRecord(")[1].Split("internal Task<")[0];
-        var before=apply.IndexOf("MatchesBefore(ReadPair(",StringComparison.Ordinal);
+        var read=apply.IndexOf("var pair=ReadPair(",StringComparison.Ordinal);
+        var before=apply.IndexOf("MatchesBefore(pair)",StringComparison.Ordinal);
+        Assert.True(read>=0 && read<before);
         var merge=apply.IndexOf("SqlServerCatalog.MergeRoot(conn,tx,a.Id,a.Name,b.Name)",StringComparison.Ordinal);
         var journal=apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
         var after=apply.IndexOf("MatchesAfter(ReadPair(",StringComparison.Ordinal);

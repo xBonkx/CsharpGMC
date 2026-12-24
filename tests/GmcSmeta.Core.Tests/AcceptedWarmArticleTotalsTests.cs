@@ -102,15 +102,16 @@ public sealed class AcceptedWarmArticleTotalsTests
         var doc=new EstimateDocument(before.Id,"КП","КП","","",before.Form,before.VatRate,true,false,"",1,2,[section,a,b],[a,b],before)
             {SmrMode=mode,SmrPercent=4.015m,RoundRows=true,Statistics=EstimateReader.Statistics(before)};
         Assert.True(AcceptedMoneyImage.MatchesMixedMode(doc,original,kind));
-        SqlFinancialArticleSnapshot? financial=null;
-        if (derived)
+        SqlFinancialArticleSnapshot? financial;
         {
-            // The same exact client basis as a real warm Totals opening. No database.
+            // The same exact native client basis as a real warm Totals opening,
+            // including sum and percent modes. No database.
             decimal V(SqlTotalsArticle article)=>Money.FromDouble((double)values[(int)article].Value!);
             var terms=new TotalsContract(doc.ContractId,"kp",doc.Form,doc.VatRate,mode,V(SqlTotalsArticle.SmrAmount),doc.SmrPercent,
                 V(SqlTotalsArticle.TransportAmount),V(SqlTotalsArticle.PnrAmount),before.DiscountPercent);
             var basis=Assert.IsType<Totals.ClientBasis>(Totals.ClientBasis.TryCreate(terms,true,true,23.385m,2,
-                doc.PositionsInOrder.Select(r=>new Totals.ClientRow(r.Id,r.SystemId,r.Qty,r.Price,r.WorkPrice ?? 0m)),before));
+                doc.PositionsInOrder.Select(r=>new Totals.ClientRow(r.Id,r.SystemId,r.Qty,r.Price,r.WorkPrice ?? 0m)
+                { Native=Totals.NativeClientValues.Read((double)r.Qty,(double)r.Price,r.WorkPrice is decimal work ? (double)work : null) }),before));
             var source=new CostSummaryData([(5L,"П1",false)],doc.PositionsInOrder.Select(r=>
                 new CostSummaryRow(r.Id,r.SystemId,r.Name,r.Unit,r.Qty,"",0m,r.Amount,0m,0m,true,false,false,true,
                     null,r.Price,null,null,false,null,false,false){ProcurementIdentityKnown=true}).ToArray(),[],[],before.Smr)
@@ -142,6 +143,10 @@ public sealed class AcceptedWarmArticleTotalsTests
         var rootOnly=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,[edit]));
         var both=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(articleImage.Document,[edit]));
         var rootImage=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(doc,rootOnly,[number.Intent.Changes],default));
+        Assert.Single(rootImage.Changes);
+        var scalarChange=rootImage.Changes[0];
+        var wrongExpected=SqlWriteValue.From(Math.BitIncrement((double)scalarChange.Expected.Value!));
+        Assert.Null((rootImage with { Changes=[scalarChange with { Expected=wrongExpected }] }).WithVerifiedMixedRoot(financial,default));
         var verified=Assert.IsType<AcceptedMoneyImage>(rootImage.WithVerifiedMixedRoot(financial,default));
         var firstSmr=Assert.IsType<AcceptedMoneyImage>(articleImage.WithRootLiteral(both,root,default,financial));
         var firstRoot=Assert.IsType<AcceptedMoneyImage>(verified.WithMixedArticle(original,preparedHeader));

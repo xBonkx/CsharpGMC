@@ -30,13 +30,17 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     private (SqlFinancialArticleSnapshot Source,EstimateDocument Basis,EstimateDocument Document,
         IReadOnlyDictionary<long,(EstimateRow Before,EstimateRow After)> Positions,SqlWriteChange[] Changes)? MixedRootProof { get; init; }
     private bool RequiresDerivedRootProof => Document.SmrMode is ("pos" or "systems");
+    // A real warm native source is authoritative in ALL SMR modes. The
+    // former sum/percent shortcut skipped exact expected FLOAT evidence.
     internal AcceptedMoneyImage? WithVerifiedMixedRoot(SqlFinancialArticleSnapshot? source,CancellationToken token) =>
-        !RequiresDerivedRootProof ? this : source is {} financial && financial.MatchesRootImage(this,Prefix?.Document.Totals ?? Basis.Totals,token)
-            ? this with {MixedRootProof=(financial,Basis,Document,Positions,Changes)} : null;
-    private bool HasMixedRootProof(SqlTotalsArticleOriginal original) => !RequiresDerivedRootProof ||
-        MixedRootProof is {} proof && ReferenceEquals(proof.Source.Original,original) &&
-        ReferenceEquals(proof.Basis,Basis) && ReferenceEquals(proof.Document,Document) &&
-        ReferenceEquals(proof.Positions,Positions) && ReferenceEquals(proof.Changes,Changes);
+        source is {} financial ? financial.MatchesRootImage(this,Prefix?.Document ?? Basis,token)
+            ? this with {MixedRootProof=(financial,Basis,Document,Positions,Changes)} : null
+            : RequiresDerivedRootProof ? null : this;
+    private bool HasMixedRootProof(SqlTotalsArticleOriginal original) =>
+        MixedRootProof is {} proof ? ReferenceEquals(proof.Source.Original,original) &&
+            ReferenceEquals(proof.Basis,Basis) && ReferenceEquals(proof.Document,Document) &&
+            ReferenceEquals(proof.Positions,Positions) && ReferenceEquals(proof.Changes,Changes)
+            : !RequiresDerivedRootProof;
 
     internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token,
         SqlFinancialArticleSnapshot? financial=null) => WithRootLiterals(result,[input],token,financial);
@@ -69,7 +73,8 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         if (Create(Document,result,inputs.Select(i=>i.Intent.Changes).ToArray(),token) is not {} rows ||
             !ids.SetEquals(rows.Positions.Keys)) return null;
         var composed=rows with {Prefix=this,Basis=this.Basis};
-        return composed.WithVerifiedMixedRoot(ReferenceEquals(financial?.Original,native) ? financial : null,token);
+        if (financial is not null && !ReferenceEquals(financial.Original,native)) return null;
+        return composed.WithVerifiedMixedRoot(financial,token);
     }
 
     // The opposite arrival: the already prepared root image remains the first

@@ -33,12 +33,34 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("gridOpening(visible.PreparedVisibleRows.Take(openingRows).ToArray())", preparation);
         var order = preparation.IndexOf("options.Order.Order(", StringComparison.Ordinal);
         Assert.True(order >= 0 && preparation.IndexOf("MaterialsBuildOrderedRows(ordered", order, StringComparison.Ordinal) > order);
-        Assert.Contains("if (gridOpening is not null) header.HasChildren = members.Count != 0", route);
+        Assert.Contains("if (gridOpening is not null) header.HasChildren = group.Members.Count != 0", route);
         Assert.Contains("if (prelink) group.HasChildren = true", route);
         var visible = AppResourceSource.ReadSource("MaterialsVisibleRows.cs");
         Assert.Contains("PositionMatches(CaptureEntry(row, -1), words", visible);
         Assert.Contains("eligible[i] |= PositionMatches(e, words", visible);
         Assert.Contains("EffectiveExpanded(parent, false, null)", visible);
+    }
+
+    [Fact]
+    public void SupplierFilterProvesNativeDescendantsBeforeFormattingItsVisiblePrefix()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var builder = route.Split("internal static List<MaterialsRow> MaterialsBuildOrderedRows")[1]
+            .Split("private static IEnumerable<MaterialsRow> MaterialsMergedRows")[0];
+        Assert.Contains("!members.Any(MatchesNative)", builder);
+        Assert.Contains("openingNativeFilter is not null && !MatchesNative(p)", builder);
+        Assert.Contains("rows[start + i + 1] ??= SupplierPosition(group.Members[i], header)", builder);
+        Assert.Contains("MaterialsSupplierHeader(group.Supplier, group.Members, group.Cost)", builder);
+        Assert.Contains("List<(int Start, MaterialsProjection.SupplierGroup Group)>? deferred", builder);
+        var finish = builder.IndexOf("List<MaterialsRow> Finish()", StringComparison.Ordinal);
+        Assert.True(builder.IndexOf("gridOpening!(first.ToArray())", finish, StringComparison.Ordinal) <
+            builder.IndexOf("foreach (var (start, group) in deferred)", finish, StringComparison.Ordinal));
+        var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");
+        Assert.Contains("MaterialsVisibleRows.OpeningNativeFilter(labels, selectedFilter.Query", preparation);
+        Assert.Contains("openingNativeFilter: nativeFilter", preparation);
+        var filter = AppResourceSource.ReadSource("MaterialsVisibleRows.cs");
+        Assert.Contains("MaterialsProjection.MissingFlags(row, row.UnitCost)", filter);
+        Assert.Contains("PositionMatches(words, missing, noPrice, system, row.SystemId, row.Name", filter);
     }
 
     [Fact]

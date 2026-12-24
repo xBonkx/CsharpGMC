@@ -632,15 +632,26 @@ public partial class EstimateView
         internal override bool ExactCount(EstimateView view,ScopedCellBurst burst) => view._materialsSalePreviews.Count==Paints.Count;
         internal void Retain(EstimateView view,MaterialsRow row,MaterialDisplayCell? cell)
         {
-            if(view._materialsSalePreviews.TryGetValue((row,cell),out var paint))
-                Paints.TryAdd((row.PositionId,cell is null or MaterialDisplayCell.Quantity?"qty":"price"),(row,(entry,settled)=>
-                    cell==(ReferenceEquals(entry,First) ? (First.NumericSuccessor?.OtherFieldOriginal is null ?
-                        (MaterialDisplayCell?)null : MaterialDisplayCell.Quantity) : MaterialDisplayCell.Sale) &&
-                    ReferenceEquals(paint,view._materialsSalePreviews.GetValueOrDefault((row,cell))) &&
-                    paint.Visit==view._materialsFeedVisit && ReferenceEquals(paint.Snapshot,view._materialsData) &&
-                    paint is {Uncertain:false,SupersededFinancial:false,Batch:{} batch} && (paint.SettledAfter!=long.MaxValue)==settled &&
-                    ReferenceEquals(batch.NativeWriter,entry.Command) && ReferenceEquals(batch.Inputs,entry.Command.Intent.Changes) &&
-                    ReferenceEquals(batch.Before.GetValueOrDefault(entry.Id),row.Source)));
+            if(!view._materialsSalePreviews.TryGetValue((row,cell),out var paint)) return;
+            var quantity=cell is null or MaterialDisplayCell.Quantity;
+            CostTabIdentityPreview? qty=null;
+            if(quantity)
+            {
+                if(!QuantityPreviews.TryGetValue(row,out var slot) || view._costTabPreviews.GetValueOrDefault(slot) is not {} token ||
+                    !ReferenceEquals(token.Row,row)) return;
+                qty=token;
+            }
+            Paints.TryAdd((row.PositionId,quantity?"qty":"price"),(row,(entry,settled)=>
+                cell==(entry.Field=="price" ? MaterialDisplayCell.Sale :
+                    ReferenceEquals(entry,First) && First.NumericSuccessor?.OtherFieldOriginal is null ?
+                    (MaterialDisplayCell?)null : MaterialDisplayCell.Quantity) &&
+                ReferenceEquals(paint,view._materialsSalePreviews.GetValueOrDefault((row,cell))) &&
+                paint.Visit==view._materialsFeedVisit && ReferenceEquals(paint.Snapshot,view._materialsData) &&
+                paint is {Uncertain:false,SupersededFinancial:false,Batch:{} batch} && (paint.SettledAfter!=long.MaxValue)==settled &&
+                ReferenceEquals(batch.NativeWriter,entry.Command) && ReferenceEquals(batch.Inputs,entry.Command.Intent.Changes) &&
+                ReferenceEquals(batch.Before.GetValueOrDefault(entry.Id),row.Source) &&
+                (!quantity || qty is not null && ReferenceEquals(qty,view._costTabPreviews.GetValueOrDefault(qty.Display)) &&
+                    ReferenceEquals(qty.Display.Current,qty.Edit) && qty.Settled==settled && row.PreviewQtyText==qty.Edit.Text)));
         }
     }
     private WarmRootArrival? WarmSiblingInput(ScopedCellBurst burst,string mode,bool probeReadback=false)

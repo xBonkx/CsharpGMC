@@ -103,14 +103,7 @@ public static class SqlServerCatalog
             CaptureCatalogLinks(conn, tx, itemId, mergeInto);
             // Preserve the source item's historic prices when merging duplicate keys.
             // FK cascading deletion would otherwise silently erase its price history.
-            using (var prices = new SqlCommand(
-                "UPDATE dbo.price_history SET item_id=@other WHERE item_id=@id", conn, tx))
-            {
-                prices.Parameters.Add("@other", SqlDbType.BigInt).Value = mergeInto;
-                prices.Parameters.Add("@id", SqlDbType.BigInt).Value = itemId;
-                SqlDmlCount.Execute(prices,
-                    "IF EXISTS (SELECT 1 FROM dbo.price_history WHERE item_id=@id) THROW 51007,'Catalog price history was not redirected.',1;");
-            }
+            RedirectCatalogHistory(conn,tx,itemId,mergeInto);
             using (var redirect = new SqlCommand(
                 "UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id", conn, tx))
             {
@@ -475,6 +468,31 @@ public static class SqlServerCatalog
             row.GetString(0) != key || row.GetString(1) != name || row.GetString(2) != unit ||
             row.Read() || row.NextResult())
             throw new DBConcurrencyException("Сохранённые реквизиты каталога не совпадают с изменением.");
+    }
+
+    // Same native item_id redirect in legacy merge and bounded scoped
+    // history-only merge. Scoped callers already hold actual source/target
+    // history ranges and pass the exact captured physical IDs.
+    internal static void RedirectCatalogHistory(SqlConnection conn,SqlTransaction tx,long itemId,long mergeInto,
+        IReadOnlyList<long>? exactIds=null,string? historyIndex=null)
+    {
+        if(itemId<=0 || mergeInto<=0 || itemId==mergeInto ||
+            exactIds is not null && (string.IsNullOrEmpty(historyIndex) ||
+                exactIds.Count>SqlCatalogRenameCommand.MaxLinks || exactIds.Any(id=>id<=0) ||
+                exactIds.Distinct().Count()!=exactIds.Count))
+            throw new SqlWriteDependencyException("Недоступен точный состав истории цен.");
+        if(exactIds?.Count==0) return;
+        var scope=exactIds is null?"":" AND id IN (SELECT id FROM (VALUES "+
+            SqlCatalogFillWorkRanges.Values(exactIds.Count)+") wanted(id))";
+        using var prices=new SqlCommand("UPDATE dbo.price_history SET item_id=@other WHERE item_id=@id"+scope,conn,tx);
+        prices.Parameters.Add("@other",SqlDbType.BigInt).Value=mergeInto;
+        prices.Parameters.Add("@id",SqlDbType.BigInt).Value=itemId;
+        if(exactIds is not null) SqlCatalogFillWorkRanges.BindKeys(prices,exactIds);
+        var hint=historyIndex is null?"":SqlCatalogFillWorkRanges.Seek(historyIndex,"item_id",true);
+        var affected=SqlDmlCount.Execute(prices,
+            "IF EXISTS (SELECT 1 FROM dbo.price_history "+hint+" WHERE item_id=@id) THROW 51007,'Catalog price history was not redirected.',1;");
+        if(exactIds is not null && affected!=exactIds.Count)
+            throw new DBConcurrencyException("Состав истории цен изменился при объединении.");
     }
 
     // Existing merge lifecycle. Scoped empty-card merge holds exact absent

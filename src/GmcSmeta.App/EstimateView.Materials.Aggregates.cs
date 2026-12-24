@@ -30,13 +30,32 @@ public partial class EstimateView
                 sale != (source with { Price = sale.Price })) return null;
             if (b.Scalar==MaterialDisplayCell.Cost)
                 return other == (source with { Plan=other.Plan }) ? sale with { Plan=other.Plan } : null;
-            return a.OtherFieldOriginal is {} native && a.NativeWriter is {} sell && b.NativeWriter is {} qty &&
+            return a.NativeWriter is {} sell && b.NativeWriter is {} qty &&
                 ReferenceEquals(a.Inputs,sell.Intent.Changes) && ReferenceEquals(b.Inputs,qty.Intent.Changes) &&
                 sell.Adapter is SqlPurchasePriceKeyCommand price && qty.Adapter is SqlPurchasePriceKeyCommand quantity &&
-                price.FollowsLiteralEstimateField(quantity,native) && SqlServerCostSummary.MatchesRootSaleSnapshot(sell,source,sale) &&
-                qty.Intent.Changes is [_,{Target.Field:"qty",Expected.Value:double before,Desired.Value:double after}] &&
-                source.Qty==GmcSmeta.Core.Money.FromDouble(before) && other.Qty==GmcSmeta.Core.Money.FromDouble(after) &&
-                other == (source with { Qty=other.Qty }) ? sale with { Qty=other.Qty } : null;
+                (a.OtherFieldOriginal is {} saleOriginal && b.OtherFieldOriginal is null &&
+                    price.FollowsLiteralEstimateField(quantity,saleOriginal) && SqlServerCostSummary.MatchesRootSaleSnapshot(sell,source,sale) ||
+                 b.OtherFieldOriginal is {} qtyOriginal && a.OtherFieldOriginal is null &&
+                    quantity.FollowsLiteralEstimateField(price,qtyOriginal) && MatchesLiteralRootNumber(sell,source,sale,"price")) &&
+                MatchesLiteralRootNumber(qty,source,other,"qty") ? sale with { Qty=other.Qty } : null;
+        }
+
+        // A terminal literal quantity or КП sale advertises its exact scalar,
+        // never a recalculated value. Match both native operands on the same
+        // source before combining; the existing renderer supplies the amounts.
+        internal static bool MatchesLiteralRootNumber(SqlWritePreparedCommand writer,CostMaterialsPosition source,
+            CostMaterialsPosition painted,string field)
+        {
+            if (source is not { ParentId:null, Fact:null, NativeProcurementId:null, Work:false, IsAreaSummary:false } ||
+                writer.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(writer.Intent,number.Intent) ||
+                number.ProjectLiteralEstimateNumber() is not {} native || native.PositionId!=source.Id ||
+                SqlPositionNumericPolicy.Column(native.Field)!=field ||
+                writer.Intent.Changes is not [_,{Target.Id:var id,Target.Field:var targetField,Expected.Value:double before,Desired.Value:double after}] ||
+                id!=source.Id || targetField!=field) return false;
+            var old=GmcSmeta.Core.Money.FromDouble(before);
+            var next=GmcSmeta.Core.Money.FromDouble(after);
+            return field=="qty" ? source.Qty==old && painted==(source with {Qty=next}) :
+                field=="price" && source.Price==old && painted==(source with {Price=next});
         }
     }
     private SqlWritePreparedCommand? CurrentMoneyWriter(SqlWritePreparedCommand? single, SqlWriteFeedCursor? cursor) =>

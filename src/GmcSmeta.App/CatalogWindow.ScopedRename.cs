@@ -65,7 +65,7 @@ public sealed partial class CatalogWindow
                 if (values is not { } pair ||
                     SqlCatalogRenameCommand.FromEditor(basis,pair.Name,pair.Unit,Guid.NewGuid(),_renameSession) is not { } edit) return;
                 command = edit;
-                if(basis.MergeReady && edit.Desired.Key!=basis.Item.Key)
+                if((basis.MergeReady||basis.HistoryMergeReady) && edit.Desired.Key!=basis.Item.Key)
                 {
                     SqlCatalogUnusedMergeCommand.Review? review;
                     _previewing=true;
@@ -76,8 +76,11 @@ public sealed partial class CatalogWindow
                     {
                         if(!review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
                         var target=review.Target;
+                        var detail=review.History is { } history
+                            ? $"Обе карточки без привязанных позиций. Записей истории: {history.SourceCount} и {history.TargetCount}; исходная история будет перенесена без изменения цен."
+                            : "Обе карточки не используются, история цен пуста.";
                         if(MessageBox.Show(this,$"Объединить «{entry.Name}» ({entry.Unit}) с «{target.Name}» ({target.Unit})? "+
-                            "Обе карточки не используются, история цен пуста. Исходная карточка будет удалена; отмены нет.",
+                            detail+" Исходная карточка будет удалена; отмены нет.",
                             "Справочник",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
                         if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor) ||
                             !review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;

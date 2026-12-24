@@ -199,13 +199,14 @@ public static class MaterialsTileTotals
         var revenue = !sub && !p.Work;
         var covered = !sub && cu is not null && p.Price != 0m;
         var sell = revenue || covered ? p.Qty * p.Price : 0m;
+        var flags = MaterialsProjection.MissingFlags(p, cu);
         return new Accumulator
         {
             Rev = revenue ? sell : 0m,
             Cost = cu is decimal unit ? unit * p.Qty : 0m,
             Cov = covered ? sell : 0m,
-            Missing = !sub && cu is null && p.Price != 0m && !p.Work ? 1 : 0,
-            NoPrice = !sub && p.Price == 0m ? 1 : 0,
+            Missing = flags.NoCost ? 1 : 0,
+            NoPrice = flags.NoPrice ? 1 : 0,
         };
     }
 

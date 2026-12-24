@@ -176,8 +176,15 @@ internal static class SummaryPriceExchangeChecks
             mixedNumbers,purchasedProof).Mixed??throw new Exception("Missing existing clean procurement mixed source.");
         Require(purchasedMixed.Plan.Rows.Single(r=>r.Id==10).ProcurementId==91 &&
             purchasedMixed.Plan.Owner!=mixedSource.Plan.Owner,"Existing procurement is not bound to the mixed workbook.");
+        var purchasedCompanyOriginal=companyMixedOriginal with {IndependentCompanyQuantities=new HashSet<long>{11,12}};
+        var purchasedCompanyOffers=SqlSummaryPriceExchange.CapturePriceOffers(purchasedCompanyOriginal,purchasedMixedData,cursor,"server","db",
+            null,purchasedProof);
+        var purchasedCompanyMixed=purchasedCompanyOffers.Mixed??throw new Exception("Missing existing company clean procurement mixed source.");
+        Require(purchasedCompanyOffers.Plan is null && purchasedCompanyOffers.Sale!.Rows.All(r=>r.Id!=10) &&
+            purchasedCompanyMixed.Plan.Rows.Single(r=>r.Id==10).ProcurementId==91 &&
+            purchasedCompanyMixed.Sale.Owner!=purchasedMixed.Sale.Owner,"Company purchase leaked to separate sale/plan offer.");
         foreach(var (mixedBasis,currentSource) in new[]{(mixedOriginal,mixedSource),(companyMixedOriginal,companyMixed),
-            (mixedOriginal,purchasedMixed)})
+            (mixedOriginal,purchasedMixed),(purchasedCompanyOriginal,purchasedCompanyMixed)})
         using(var mixedBook=SummaryPriceExchangeWorkbook.CreateMixed(currentSource))
         {
             var untouched=SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,currentSource);

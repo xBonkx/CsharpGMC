@@ -109,8 +109,8 @@ public static class SqlWriteExecutor
             (adapter is not SqlCatalogRenameCommand catalog || catalog.FixtureNonce != prepared.FixtureNonce ||
              catalog.Intent.RequestFingerprint != intent.RequestFingerprint))
             throw new InvalidOperationException("Переименование требует своей команды и допуска справочника.");
-        if(intent.Kind==SqlCatalogUnusedMergeCommand.FixtureKind &&
-            (adapter is not SqlCatalogUnusedMergeCommand catalogMerge || catalogMerge.FixtureNonce!=prepared.FixtureNonce ||
+        if((intent.Kind is SqlCatalogUnusedMergeCommand.FixtureKind or SqlCatalogUnusedMergeCommand.HistoryKind) &&
+            (adapter is not SqlCatalogUnusedMergeCommand catalogMerge || catalogMerge.Kind!=intent.Kind || catalogMerge.FixtureNonce!=prepared.FixtureNonce ||
              !ReferenceEquals(catalogMerge.Intent,intent)))
             throw new InvalidOperationException("Объединение требует своей точной команды справочника.");
         if(intent.Kind==SqlCompanyContactCommand.FixtureKind &&

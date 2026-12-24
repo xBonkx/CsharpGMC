@@ -220,16 +220,18 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var cells=Read("EstimateView.ScopedCells.cs");
         Assert.Contains("ReferenceEquals(native?.Numbers.GetValueOrDefault((id,field)),other)",cells);
         Assert.Contains("kp.Value.Equals(cost.Value)",cells);
-        Assert.Contains("cell is null or MaterialDisplayCell.Quantity?\"qty\":\"price\"",cells);
+        Assert.Contains("var quantity=cell is null or MaterialDisplayCell.Quantity",cells);
+        Assert.Contains("Paints.TryAdd((row.PositionId,quantity?\"qty\":\"price\")",cells);
         var material=Read("EstimateView.Materials.cs");
         Assert.Contains("ReferenceEquals(frozen.Row,row) && WarmOpposingNumber(series,frozen,source.Id,cell)",material);
-        Assert.Contains("!nextSale.FollowsLiteralEstimateField(firstQty,nativePrice)",material);
-        Assert.Contains("quantityBatch=prefix.Batch with { Scalar=MaterialDisplayCell.Quantity }",material);
-        Assert.Contains("combined=row.ComposeScalarPrice(quantityBatch,incoming)",material);
+        Assert.Contains("!nextScalar.FollowsLiteralEstimateField(firstScalar,dependentNative)",material);
+        Assert.Contains("firstBatch=prefix.Batch with { Scalar=prefix.First.Field==\"qty\"?MaterialDisplayCell.Quantity:MaterialDisplayCell.Sale }",material);
+        Assert.Contains("combined=row.ComposeScalarPrice(firstBatch,incoming)",material);
         Assert.Contains("predecessor:dependent?prefix.First:null,otherFieldOriginal:sameField",material);
         var aggregate=Read("EstimateView.Materials.Aggregates.cs");
-        Assert.Contains("price.FollowsLiteralEstimateField(quantity,native)",aggregate);
-        Assert.Contains("other == (source with { Qty=other.Qty }) ? sale with { Qty=other.Qty }",aggregate);
+        Assert.Contains("price.FollowsLiteralEstimateField(quantity,saleOriginal)",aggregate);
+        Assert.Contains("quantity.FollowsLiteralEstimateField(price,qtyOriginal)",aggregate);
+        Assert.Contains("MatchesLiteralRootNumber(qty,source,other,\"qty\") ? sale with { Qty=other.Qty }",aggregate);
         Assert.Contains("tab!.Burst.AdoptedPrefix!.NativeImage : data",aggregate);
         Assert.Contains("PreviewMaterialsContract(basis.Image,suffixMaterials,suffix",aggregate);
         var warm=Read("EstimateView.AcceptedMoney.cs");
@@ -273,6 +275,26 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("warm.RetainFirstSale()",summary);
         Assert.Contains("warm.RetainQuantity(this,burst.Accepted[^1])",summary);
         Assert.Contains("WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,\"qty\",joint.QtyText,new(()=>joint))",summary);
+    }
+
+    [Fact]
+    public void WarmEstimateSaleThenMaterialsQuantityRetainsTwoRealTokensAndOneNativeRowImage()
+    {
+        var material=Read("EstimateView.Materials.cs");
+        Assert.Contains("field is (\"qty\" or \"price\")",material);
+        Assert.Contains("field==\"price\" && frozen.First.Field==\"qty\" && !frozen.Contains(source.Id)",material);
+        Assert.Contains("MaterialMoneyBatch.MatchesLiteralRootNumber(prepared,targetNative,after,\"qty\")",material);
+        Assert.Contains("sameField=incoming.OtherFieldOriginal=dependentNative",material);
+        Assert.Contains("if(field==\"qty\") settle+=BeginCostTabIdentityPreview(row,\"qty\",money.QtyText)",material);
+        var cells=Read("EstimateView.ScopedCells.cs");
+        Assert.Contains("ReferenceEquals(qty,view._costTabPreviews.GetValueOrDefault(qty.Display))",cells);
+        Assert.Contains("ReferenceEquals(qty.Display.Current,qty.Edit) && qty.Settled==settled",cells);
+        var aggregate=Read("EstimateView.Materials.Aggregates.cs");
+        Assert.Contains("b.OtherFieldOriginal is {} qtyOriginal && a.OtherFieldOriginal is null",aggregate);
+        Assert.Contains("quantity.FollowsLiteralEstimateField(price,qtyOriginal) && MatchesLiteralRootNumber(sell,source,sale,\"price\")",aggregate);
+        Assert.Contains("field==\"qty\" ? source.Qty==old && painted==(source with {Qty=next})",aggregate);
+        var accepted=Read("EstimateView.AcceptedMoney.cs");
+        Assert.Contains("grouping==\"kp\" && RootSource(allowSale:true)",accepted);
     }
 
     [Fact]

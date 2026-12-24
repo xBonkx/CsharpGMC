@@ -21,7 +21,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private readonly long? afterId,parentPositionId;
     private readonly int insertionOrder;
     private readonly IReadOnlyList<SqlCatalogRootInsert>? firstSectionCatalog;
-    internal sealed record FirstSectionIds(long SectionId,IReadOnlyList<long> PositionIds);
+    internal sealed record FirstSectionIds(long SectionId,IReadOnlyList<long> PositionIds,long[]? CatalogIds=null);
     private sealed record Reverse(SqlWriteGeneratedIds.RequestIdentity ConfirmedIdentity,long PositionId,bool Delete,
         long? SectionId=null,IReadOnlyList<long>? PositionIds=null)
     {

@@ -8,6 +8,10 @@ public static class MaterialsProjection
     public sealed record PositionValues(decimal? UnitCost, decimal Amount, decimal? CostSum,
         decimal? Markup, decimal? Margin, bool MarkupWarn, bool NoCost, bool NoPrice);
 
+    internal static (bool NoCost, bool NoPrice) MissingFlags(CostMaterialsPosition p, decimal? cost) =>
+        (p.ParentId is null && cost is null && p.Price != 0m && !p.Work,
+         p.ParentId is null && p.Price == 0m);
+
     public static PositionValues Position(CostMaterialsPosition p)
     {
         var sub = p.ParentId is not null;
@@ -17,9 +21,9 @@ public static class MaterialsProjection
         decimal? markup = !sub && p.Price != 0m && cost is decimal c && c != 0m
             ? (p.Price / c - 1m) * 100m : null;
         decimal? margin = markup is not null ? Money.Round2(amount - cost!.Value * p.Qty) : null;
+        var flags = MissingFlags(p, cost);
         return new(cost, amount, costSum, markup, margin,
-            markup is decimal value && (value > 300m || value < 0m),
-            !sub && cost is null && p.Price != 0m && !p.Work, !sub && p.Price == 0m);
+            markup is decimal value && (value > 300m || value < 0m), flags.NoCost, flags.NoPrice);
     }
 
     /// <summary>Keep immutable display collections only after a complete SQL

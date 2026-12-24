@@ -643,7 +643,7 @@ public partial class EstimateView
                 undo.Push(() => { if (ReferenceEquals(materials, _materialsData)) MaterialsFillTiles(baseline.Value); });
                 MaterialsFillTiles(patch.Tiles);
                 painted = Owns();
-                if (painted && grouping=="kp" && RootSource() is {} warm && discountBatch is {} firstBatch && nativeImage is {} firstImage &&
+                if (painted && grouping=="kp" && RootSource(allowSale:true) is {} warm && discountBatch is {} firstBatch && nativeImage is {} firstImage &&
                     patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==warm.Input.Id)
                         is {Key: {IsSub:false,HasChildren:false,HasFact:false,Source:{NativeProcurementId:null}} original, Value:{} money})
                 {

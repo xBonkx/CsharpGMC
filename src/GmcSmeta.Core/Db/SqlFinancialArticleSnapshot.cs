@@ -34,13 +34,15 @@ public sealed class SqlFinancialArticleSnapshot
     // Prove the existing one-root display against the exact, unrounded client basis.
     // Position work contributions cannot be inferred by adding to rounded displayed SMR.
     // System SMR also comes from this same frozen snapshot; no repeated database scan.
-    internal bool MatchesRootImage(AcceptedMoneyImage image,ContractTotals header,CancellationToken token)
+    internal bool MatchesRootImage(AcceptedMoneyImage image,EstimateDocument header,CancellationToken token)
     {
         if (clientBasis is not {} basis || Summary.DocumentTotals!=image.Basis.Totals || basis.Document!=image.Basis.Totals ||
             image.Basis.VatTop!=Totals.VatTop || image.Document.VatTop!=image.Basis.VatTop ||
             !Original.SmrMode.MatchesNative(image.Basis.SmrMode) || image.Document.SmrMode!=image.Basis.SmrMode ||
             image.Changes.Length is <1 or >2 || image.Positions.Count!=image.Changes.Length ||
-            image.Document.Totals.Transport!=header.Transport || image.Document.Totals.Pnr!=header.Pnr) return false;
+            header.ContractId!=image.Basis.ContractId || header.SmrMode!=image.Document.SmrMode ||
+            header.SmrPercent!=image.Document.SmrPercent || header.VatTop!=image.Document.VatTop ||
+            image.Document.Totals.Transport!=header.Totals.Transport || image.Document.Totals.Pnr!=header.Totals.Pnr) return false;
         var masks=new Dictionary<long,SqlPositionFeedFields>();
         var observed=new Dictionary<long,DomainTotals.ClientRow>();
         foreach(var c in image.Changes)
@@ -53,8 +55,13 @@ public sealed class SqlFinancialArticleSnapshot
             observed.Add(target.Id,projected);
         }
         var next=basis.TryAdvance(masks,observed,token);
-        return next is not null && DomainTotals.WithClientArticles(next.Document,image.Basis.VatTop,
-            header.Transport,header.Pnr)==image.Document.Totals;
+        // Position/section, fixed and percentage SMR all use the same exact
+        // client accumulator. Reprice the accepted header over that result;
+        // never infer raw sale operands from the formatted row or total.
+        var repriced=next?.TryReprice(header.SmrMode,header.Totals.Pnr,header.Totals.Transport,
+            header.SmrMode=="sum" ? header.Totals.Smr : Amount(Original,SqlTotalsArticle.SmrAmount),
+            header.SmrMode=="percent" ? header.SmrPercent : Amount(Original,SqlTotalsArticle.SmrPercent));
+        return repriced?.Document==image.Document.Totals;
     }
 
     // The full native header/rows/terms were already read for this one cold Totals

@@ -102,8 +102,7 @@ public partial class EstimateView
                         fresh => fresh.Identity == basis!.Original.Identity &&
                             SqlLinkedFinancialGraph.Digest(fresh.Graph) == source.Graph &&
                             (source.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesCompanySaleSource(source,fresh)) &&
-                            (mixed?.Sale is not {CompanySaleBasis:not null} companySale ||
-                                SqlSummaryPriceExchange.MatchesCompanySaleSource(companySale,fresh)),token,
+                            (mixed?.Sale.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesMixedCompanySource(mixed,fresh)),token,
                         alwaysRead:mixed is not null);
                 }
                 try

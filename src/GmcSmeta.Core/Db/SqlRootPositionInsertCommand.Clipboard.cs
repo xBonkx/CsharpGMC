@@ -31,6 +31,18 @@ internal sealed partial class SqlRootPositionInsertCommand
             batch:rows.Select((r,i)=>new ClipboardRoot(r with {Children=null},catalog[i])).ToArray());
     }
 
+    // External table paste may register exact absent catalog keys just like
+    // an ordinary existing-section paste; internal copied/formula families may not.
+    internal static SqlRootPositionInsertCommand CreateOwnedFirstExcelClipboardTable(string nonce,Original empty,IReadOnlyList<CopiedRow> rows,
+        IReadOnlyList<long> catalog,Guid operation,Guid owner)
+    {
+        if(!SupportsFirstClipboard(empty,rows) || rows.Count!=catalog.Count || catalog.Any(id=>id<0) ||
+            rows.Any(row=>row.GetType()!=typeof(CopiedRow) || !PlainDisplayRoot(row)))
+            throw new SqlWriteDependencyException("Для первой вставки Excel не подтверждены обычные позиции и ключи справочника.");
+        return new(nonce,empty with {Members=null},operation,owner,
+            batch:rows.Select((r,i)=>new ClipboardRoot(r with {Children=null},catalog[i])).ToArray());
+    }
+
     internal static bool SupportsFirstClipboardFamilies(Original empty,IReadOnlyList<CopiedRow> roots) =>
         roots.Any(r=>r.Children is {Count:>0}) && SupportsFirstClipboardShape(empty,roots);
 
@@ -44,7 +56,9 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     private bool ValidFirstClipboardBatch()
     {
-        if (batch is null || batch.Any(r=>r.CatalogId<=0 || r.Row is FirstFormulaCopy f && f.Nonce!=FixtureNonce)) return false;
+        if (batch is null || batch.Any(r=>r.CatalogId<0 || r.Row is FirstFormulaCopy f && f.Nonce!=FixtureNonce) ||
+            AddsExcelCatalogKeys && batch.Any(r=>r.ParentOrdinal is not null || r.Row.GetType()!=typeof(CopiedRow) ||
+                r.Row.Children is {Count:>0} || !PlainDisplayRoot(r.Row))) return false;
         var roots=batch.Where(r=>r.ParentOrdinal is null).Select(r=>r.Row).ToArray();
         return SupportsFirstClipboardShape(original,roots) &&
             FlattenClipboardFamilies(roots).SequenceEqual(batch.Select(e=>(e.Row,e.ParentOrdinal)));
@@ -127,7 +141,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             var suffix=batch is null ? "" : "_" + (ordinal++).ToString(System.Globalization.CultureInfo.InvariantCulture);
             SqlWriteExpectation Value(string field,object? value) =>
-                new(new(id==0?SqlWriteEntity.System:SqlWriteEntity.CatalogItem,id==0?original.SystemId:id,field+suffix),SqlWriteValue.From(value));
+                new(new(id==0 ? (original.SystemId==0 ? SqlWriteEntity.Contract : SqlWriteEntity.System) : SqlWriteEntity.CatalogItem,
+                    id==0 ? (original.SystemId==0 ? original.Identity.ContractId : original.SystemId) : id,field+suffix),SqlWriteValue.From(value));
             if(parentOrdinal is int parent) yield return Value("clipboard_parent_ordinal",parent);
             if(origins)
             {

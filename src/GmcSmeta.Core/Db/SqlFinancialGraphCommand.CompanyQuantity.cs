@@ -32,8 +32,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 companyFreeFamily || retainedRootPlan || rootIdentity))
             throw new ArgumentException("Only a reviewed independent write batch may pin multiple roots.");
         var selectedCount = snapshotPositionsCount + lockedPositionsCount;
-        if (standaloneWorkbook && selectedCount==0 || workbookPlanFacts && !standaloneWorkbook)
-            throw new ArgumentException("Standalone workbook requires exact selected roots.");
+        if ((standaloneWorkbook || workbookPlanFacts) && selectedCount==0)
+            throw new ArgumentException("Workbook requires exact selected roots.");
         var position = selectedCount!=0
             ? "AND p.id IN ("+string.Join(",",Enumerable.Range(0,selectedCount).Select(i=>"@root"+i))+")"
             : lockAbsence || exactPosition ? "AND p.id=@position" : "";
@@ -55,7 +55,7 @@ internal sealed partial class SqlFinancialGraphCommand
         if (rootIdentity && (!exactPosition || summaryOperands || knownChildrenCount!=0 || companyFreeFamily))
             throw new ArgumentException("Root identity requires an exact independent company position.");
         // The existing paths still prove no procurement row. Only the exact
-        // standalone mixed workbook may decode the same indexed plan-v1
+        // mixed workbook may decode the same indexed plan-v1
         // range in this root statement (including missing and duplicate rows).
         var planApply=workbookPlanFacts ? SummaryPlanFactApply("p.id",!lockAbsence,includeSupplier:true) : "";
         var procurementAbsence=workbookPlanFacts ? "" :
@@ -185,8 +185,7 @@ internal sealed partial class SqlFinancialGraphCommand
             !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=(snapshot ? IsolationLevel.Snapshot : IsolationLevel.ReadCommitted))
             throw new SqlWriteDependencyException("Не подтверждён состав цен КП.");
         var proof=planFacts?.ToDictionary(t=>t.Row.Position);
-        if (proof is not null && (!standalone || proof.Count!=positions.Count ||
-            !positions.All(proof.ContainsKey))) throw new SqlWriteDependencyException("Изменился состав закупок книги КП.");
+        if (proof is not null && (proof.Count!=positions.Count || !positions.All(proof.ContainsKey))) throw new SqlWriteDependencyException("Изменился состав закупок книги КП.");
         var budget=new SqlFeedProjectionBudget();
         foreach (var batch in positions.Chunk(SqlWriteQueueMode.MaxPendingCommands))
         {
@@ -426,8 +425,18 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static bool SupportsDirectCompanyQuantities(SqlFinancialGraphOriginal o,IEnumerable<long> positions)
     {
         var ids=positions.ToHashSet();
-        if(ids.Count==0 || !IsIndependentCompanyQuantityOwner(o.Identity) || o.Graph.OwnerId!=o.Identity.ContractId ||
-            o.IndependentCompanyQuantities is null || !ids.IsSubsetOf(o.IndependentCompanyQuantities)) return false;
+        return o.IndependentCompanyQuantities is not null && ids.IsSubsetOf(o.IndependentCompanyQuantities) &&
+            SupportsCompanyGraphRoots(o,ids);
+    }
+
+    internal static bool SupportsMixedCompanyRows(SqlFinancialGraphOriginal o,IReadOnlyList<SqlSummaryPriceExchange.Row> rows) =>
+        o.IndependentCompanyQuantities is { } proven &&
+        rows.All(r=>SqlSummaryPriceExchange.MixedPlanFactMatches(o,r) && (r.ProcurementId is null)==proven.Contains(r.Id)) &&
+        SupportsCompanyGraphRoots(o,rows.Select(r=>r.Id).ToHashSet());
+
+    private static bool SupportsCompanyGraphRoots(SqlFinancialGraphOriginal o,IReadOnlySet<long> ids)
+    {
+        if(ids.Count==0 || !IsIndependentCompanyQuantityOwner(o.Identity) || o.Graph.OwnerId!=o.Identity.ContractId) return false;
         foreach(long position in ids)
         {
             bool Is(string field,object? value)=>o.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,field),out var cell) &&

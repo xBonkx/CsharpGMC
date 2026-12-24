@@ -532,19 +532,19 @@ public partial class EstimateView
             !cell.Value.Equals(reference.Value) || !cell.FormulaEvidence.Equals(reference.FormulaEvidence)) return false;
         // A real BeginningEdit can retire an unpublished read only after the
         // typed original and its plain source have passed the ordinary checks.
-        bool WarmMaterialSale(ScopedCellBurst series,WarmInputPrefix frozen) => field=="price" &&
+        bool WarmMaterialNumber(ScopedCellBurst series,WarmInputPrefix frozen) => field is ("qty" or "price") &&
             WarmSalePeer(series,source.Id,cell) is {} other &&
             other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId &&
-            (!frozen.Contains(source.Id) && CostRowPriceInputReady(series,cell) ||
+            (field=="price" && frozen.First.Field=="qty" && !frozen.Contains(source.Id) && CostRowPriceInputReady(series,cell) ||
                 ReferenceEquals(frozen.Row,row) && WarmOpposingNumber(series,frozen,source.Id,cell));
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
-            (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && WarmMaterialSale(held,adopted) &&
+            (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && WarmMaterialNumber(held,adopted) &&
                 ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id));
         return _scopedCellBurst is { } burst
             ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 (ScopedCellBurstCurrent(burst, "materials") && CostRowPriceInputReady(burst,cell) ||
-                 WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && WarmMaterialSale(burst,prefix))
+                 WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && WarmMaterialNumber(burst,prefix))
             : ScopedEstimateReady(document);
     }
 
@@ -577,27 +577,30 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         if ((burst.CostTabOwner is null || burst.AdoptedPrefix is not null) && burst.Accepted.Count!=0)
         {
-            if (editor.Field!="price" || WarmSiblingInput(burst,"materials") is not WarmInputPrefix prefix ||
+            var field=editor.Field;
+            if (field is not ("price" or "qty") || WarmSiblingInput(burst,"materials") is not WarmInputPrefix prefix ||
                 source is null || row.Source is not {} targetNative ||
-                PreparedMaterialMoneyRow(row,editor.Ids,prepared,"price") is not {PreparedMoneyBatch:{} incoming} price ||
-                !incoming.After.TryGetValue(id,out var after) || !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after))
-                return false;
+                PreparedMaterialMoneyRow(row,editor.Ids,prepared,field) is not {PreparedMoneyBatch:{} incoming} money ||
+                !incoming.After.TryGetValue(id,out var after) ||
+                (field=="price" ? !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,targetNative,after) :
+                    !MaterialMoneyBatch.MatchesLiteralRootNumber(prepared,targetNative,after,"qty"))) return false;
             var dependent=prefix.First.Id==id;
             SqlScopedNumericCell? sameField=null;
             MaterialsRow? combined=null;
-            var quantityBatch=prefix.Batch;
-            incoming.Scalar=MaterialDisplayCell.Sale; incoming.NativeWriter=prepared;
+            var firstBatch=prefix.Batch;
+            var incomingCell=field=="price"?MaterialDisplayCell.Sale:MaterialDisplayCell.Quantity;
+            incoming.Scalar=incomingCell; incoming.NativeWriter=prepared;
             if (dependent)
             {
-                if (!ReferenceEquals(prefix.Row,row) || editor.Originals?.Numbers.GetValueOrDefault((id,"price")) is not {} nativePrice ||
-                    !WarmOpposingNumber(burst,prefix,id,nativePrice) || prefix.First.Command.Adapter is not SqlPurchasePriceKeyCommand firstQty ||
-                    prepared.Adapter is not SqlPurchasePriceKeyCommand nextSale || !nextSale.FollowsLiteralEstimateField(firstQty,nativePrice)) return false;
-                sameField=incoming.OtherFieldOriginal=nativePrice;
-                quantityBatch=prefix.Batch with { Scalar=MaterialDisplayCell.Quantity };
-                combined=row.ComposeScalarPrice(quantityBatch,incoming);
+                if (!ReferenceEquals(prefix.Row,row) || editor.Originals?.Numbers.GetValueOrDefault((id,field)) is not {} dependentNative ||
+                    !WarmOpposingNumber(burst,prefix,id,dependentNative) || prefix.First.Command.Adapter is not SqlPurchasePriceKeyCommand firstScalar ||
+                    prepared.Adapter is not SqlPurchasePriceKeyCommand nextScalar || !nextScalar.FollowsLiteralEstimateField(firstScalar,dependentNative)) return false;
+                sameField=incoming.OtherFieldOriginal=dependentNative;
+                firstBatch=prefix.Batch with { Scalar=prefix.First.Field=="qty"?MaterialDisplayCell.Quantity:MaterialDisplayCell.Sale };
+                combined=row.ComposeScalarPrice(firstBatch,incoming);
                 if (combined is null) return false;
             }
-            else if (prefix.Contains(id)) return false;
+            else if (field!="price" || prefix.First.Field!="qty" || prefix.Contains(id)) return false;
             var adopt=burst.AdoptedPrefix is null;
             return EnqueueScopedBurstInput(burst,id,editor.Field,input,"Материалы: "+row.Name,prepared,()=>
             {
@@ -607,16 +610,19 @@ public partial class EstimateView
                 if (adopt)
                 {
                     var paintOwner=new MaterialPaintOwner(editor.Visit,_contractId,editor.Nonce,editor.Snapshot);
-                    prefix.Money.PreparedMoneyBatch=quantityBatch;
-                    var first=PaintMaterialsCell(prefix.Row,prefix.Money.MarkupText,
-                        dependent?MaterialDisplayCell.Quantity:MaterialDisplayCell.Markup,paintOwner,prefix.Money);
+                    prefix.Money.PreparedMoneyBatch=firstBatch;
+                    var firstSale=prefix.First.Field=="price";
+                    var first=PaintMaterialsCell(prefix.Row,firstSale?prefix.Money.PriceText:prefix.Money.MarkupText,
+                        firstBatch.Scalar ?? MaterialDisplayCell.Markup,paintOwner,prefix.Money);
                     if(first is null) { InvalidateScopedBurstMoney(burst); return null; }
-                    prefix.Retain(this,prefix.Row,quantityBatch.Scalar);
                     prefix.First.PricePreview+=first;
-                    prefix.First.PricePreview+=BeginCostTabIdentityPreview(prefix.Row,"qty",prefix.Money.QtyText);
+                    if(!firstSale) prefix.First.PricePreview+=BeginCostTabIdentityPreview(prefix.Row,"qty",prefix.Money.QtyText);
+                    prefix.Retain(this,prefix.Row,firstBatch.Scalar);
                 }
-                var settle=BeginMaterialsCellDisplay(editor,price.PriceText,MaterialDisplayCell.Sale,price,combined);
-                if(settle is not null) prefix.Retain(this,row,MaterialDisplayCell.Sale);
+                var settle=BeginMaterialsCellDisplay(editor,field=="price"?money.PriceText:money.MarkupText,incomingCell,money,combined);
+                if(settle is null) return null;
+                if(field=="qty") settle+=BeginCostTabIdentityPreview(row,"qty",money.QtyText);
+                prefix.Retain(this,row,incomingCell);
                 return settle;
             },CaptureCostGridIdleRow(grid,row,Owns),handoff:(prefix,Owns),
                 predecessor:dependent?prefix.First:null,otherFieldOriginal:sameField);
@@ -1742,11 +1748,28 @@ public partial class EstimateView
 
     internal static List<MaterialsRow> MaterialsBuildOrderedRows(List<CostMaterialsPosition> top,
         Dictionary<long, string> labels, string mode, CancellationToken token, bool regroupPublished = false,
-        int openingRows = 0, Action<MaterialsRow[]>? gridOpening = null, Predicate<MaterialsRow>? openingLeafFilter = null)
+        int openingRows = 0, Action<MaterialsRow[]>? gridOpening = null, Predicate<MaterialsRow>? openingLeafFilter = null,
+        Predicate<CostMaterialsPosition>? openingNativeFilter = null)
     {
         token.ThrowIfCancellationRequested();
         var rows = new List<MaterialsRow>();
         List<MaterialsRow>? first = gridOpening is not null && openingRows > 0 ? new(openingRows) : null;
+        // Only supplier headers and members which the native filter proves
+        // can enter the first frame. Hidden slots stay private until Finish.
+        List<(int Start, MaterialsProjection.SupplierGroup Group)>? deferred = null;
+        MaterialsRow SupplierHeader(MaterialsProjection.SupplierGroup group)
+        {
+            var header = MaterialsSupplierHeader(group.Supplier, group.Members, group.Cost);
+            if (gridOpening is not null) header.HasChildren = group.Members.Count != 0;
+            return header;
+        }
+        MaterialsRow SupplierPosition(CostMaterialsPosition p, MaterialsRow header) =>
+            MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), header);
+        bool MatchesNative(CostMaterialsPosition p)
+        {
+            token.ThrowIfCancellationRequested();
+            return openingNativeFilter!(p);
+        }
         void Add(MaterialsRow row)
         {
             rows.Add(row);
@@ -1764,6 +1787,17 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             if (first is { Count: > 0 }) gridOpening!(first.ToArray());
+            if (deferred is not null)
+                foreach (var (start, group) in deferred)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var header = rows[start] ??= SupplierHeader(group);
+                    for (var i = 0; i < group.Members.Count; i++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        rows[start + i + 1] ??= SupplierPosition(group.Members[i], header);
+                    }
+                }
             return rows;
         }
         if (mode == "kp")
@@ -1782,16 +1816,29 @@ public partial class EstimateView
             {
                 token.ThrowIfCancellationRequested();
                 var members = g.Members;
-                var header = MaterialsSupplierHeader(g.Supplier, members, g.Cost);
-                if (gridOpening is not null) header.HasChildren = members.Count != 0;
+                var start = rows.Count;
+                if (mode == "sup" && first is not null && openingNativeFilter is not null && !members.Any(MatchesNative))
+                {
+                    (deferred ??= []).Add((start, g));
+                    rows.AddRange(Enumerable.Repeat<MaterialsRow>(null!, members.Count + 1));
+                    continue;
+                }
+                var header = SupplierHeader(g);
                 Add(header);
                 if (mode == "sup")
                 {
+                    var skipped = false;
                     foreach (var p in members)
                     {
                         token.ThrowIfCancellationRequested();
-                        Add(MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), header));
+                        if (first is not null && openingNativeFilter is not null && !MatchesNative(p))
+                        {
+                            rows.Add(null!); // nonmatching member, not an ItemsSource row
+                            skipped = true;
+                        }
+                        else Add(SupplierPosition(p, header));
                     }
+                    if (skipped) (deferred ??= []).Add((start, g));
                 }
                 else
                 {

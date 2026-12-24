@@ -17,7 +17,7 @@ internal sealed partial class SqlFinancialGraphCommand
             sale.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows || sale.Rows.Length!=plan.Rows.Length ||
             !sale.Rows.Zip(plan.Rows).All(pair=>SqlSummaryPriceExchange.SameMixedRow(pair.First,pair.Second) &&
                 SqlSummaryPriceExchange.MixedPlanFactMatches(basis,pair.Second)) ||
-            basis.Identity.CompanyId is >0 && !SupportsDirectCompanyQuantities(basis,sale.Rows.Select(r=>r.Id)))
+            basis.Identity.CompanyId is >0 && !SupportsMixedCompanyRows(basis,plan.Rows))
             throw InvalidMixed();
         return basis;
     }

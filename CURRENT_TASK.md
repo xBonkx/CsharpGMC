@@ -2,11 +2,11 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 93 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
+24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 99 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
 
 24.12.2026 · [S‑01 · прогресс по сценариям](docs/S1_START.md#как-читать-прогресс). Отмечать законченные подпункты в том же коммите, родительские вопросы остаются открыты.
 
-24.12.2026 · [A1274–A1279](docs/S1_ACCEPT_A1000.md#s01-accept-a1274): legacy XLS error-cache, KP sale→Summary qty, mixed XLSX existing clean procurement, Materials grouping/filter viewport, unused catalog merge, shared native mixed readback. Release App/Pilot/RuntimeSetup build 0 ошибок; Core.Tests 534/547, 13 прежних сбоев адресного фильтра. Открытая очередь №01–15, 93 переданных и 123 открытых шага; приёмка отдельно, без выпуска. По поручению владельца: закончить только проход 26 и ПАУЗА, новые агенты/автопроходы не запускать без новой команды.
+24.12.2026 · [A1280–A1285](docs/S1_ACCEPT_A1000.md#s01-accept-a1280): KP price→Materials qty, mixed company existing procurement XLSX, filtered supplier groups viewport, catalog history-only merge, first external clipboard new keys, shared raw basis all SMR modes. Release App/Pilot/RuntimeSetup build 0 ошибок; Core.Tests 616/623, 7 прежних сбоев адресного фильтра. Открытая очередь №01–15, 99 переданных и 123 открытых шага; приёмка отдельно, без выпуска. По поручению владельца: закончить только проход 27 и ПАУЗА, новые агенты/автопроходы не запускать без новой команды.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

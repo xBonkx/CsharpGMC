@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerDatabase
 {
-    internal sealed record CatalogFirstSectionApplied(long SectionId, IReadOnlyList<long> PositionIds);
+    internal sealed record CatalogFirstSectionApplied(long SectionId, IReadOnlyList<long> PositionIds,long[]? CatalogIds=null);
 
     // One caller-owned transaction: the first section, its selected catalog rows
     // and both history records are created together. The adapter owns admission,
@@ -14,11 +14,14 @@ public static partial class SqlServerDatabase
     internal static (CatalogFirstSectionApplied? Applied, string? Error) ApplyAddCatalogFirstSection(
         SqlConnection conn, SqlTransaction tx, long contractId, long objectId, string contractName,
         IReadOnlyList<SqlCatalogRootInsert>? picks, Guid operation,
-        IReadOnlyList<CopiedRow>? copies = null, long[]? copyCatalog = null)
+        IReadOnlyList<CopiedRow>? copies = null, long[]? copyCatalog = null,
+        bool witnessNewCatalog=false,string? catalogKeySeek=null)
     {
         var count = picks?.Count ?? copies?.Sum(r=>1+(r.Children?.Count??0)) ?? 0;
         if (contractId is <= 0 or > int.MaxValue || objectId <= 0 || count is 0 or >= SqlPositionOrderOriginal.MaxPositions ||
-            (copies is null) != (copyCatalog is null) || copies is not null && (picks is not null || copyCatalog!.Length!=count))
+            (copies is null) != (copyCatalog is null) || copies is not null && (picks is not null || copyCatalog!.Length!=count) ||
+            witnessNewCatalog && (copyCatalog is null || !copyCatalog.Contains(0) || catalogKeySeek is null) ||
+            copyCatalog is not null && copyCatalog.Any(id=>id<0 || id==0 && !witnessNewCatalog))
             return (null, "Не подтверждены первый раздел или выбранные позиции справочника.");
         if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
             return (null, "КП в архиве. Сначала верните его в работу.");
@@ -67,12 +70,13 @@ public static partial class SqlServerDatabase
         if (copies is not null)
         {
             var actualCatalog = new long[count];
-            var copied = InsertCopiedRootsInScopedTransaction(conn,tx,contractId,section.Id,0,copies,actualCatalog);
-            if (!actualCatalog.SequenceEqual(copyCatalog!) || copied.Count!=count || copied.Any(id=>id is <=0 or >int.MaxValue))
+            var copied = InsertCopiedRootsInScopedTransaction(conn,tx,contractId,section.Id,0,copies,actualCatalog,witnessNewCatalog,catalogKeySeek);
+            if (actualCatalog.Any(id=>id<=0) || copyCatalog!.Where((id,index)=>id!=0 && id!=actualCatalog[index]).Any() ||
+                copied.Count!=count || copied.Any(id=>id is <=0 or >int.MaxValue))
                 throw new DBConcurrencyException("Состав первой вставки или записи справочника изменились.");
             LogPositionChanges(conn,tx,contractId,objectId,"create",
                 copied.Select(id=>(id,$"{documentName}: добавлена позиция{marker}")));
-            return (new CatalogFirstSectionApplied(section.Id,copied),null);
+            return (new CatalogFirstSectionApplied(section.Id,copied,actualCatalog),null);
         }
         var ids = new List<long>(count);
         foreach (var data in picks!)

@@ -4,35 +4,56 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-// The real legacy duplicate-key merge, bounded to two cards whose native
-// positions AND historical price rows are absent. No reconstruction/Undo.
+// The real legacy duplicate-key merge, bounded to cards without positions.
+// History-only mode redirects the exact native price rows, never their values
+// or contract links. No reconstruction/Undo of a deleted physical card.
 internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind="fixture32_catalog_merge_unused";
-    internal sealed record Review(SqlCatalogRenameCommand.Row Target,SqlWriteFeedCursor Cursor);
-    internal sealed record Pair(SqlCatalogRenameCommand.Row? Source,SqlCatalogRenameCommand.Row? Target,bool EmptyLinks);
+    internal const string HistoryKind="fixture32_catalog_merge_history";
+    internal sealed record HistoryReview(int SourceCount,int TargetCount,string SourceDigest,string TargetDigest,
+        string MergedDigest,string MergedLinks);
+    internal sealed record Review(SqlCatalogRenameCommand.Row Target,SqlWriteFeedCursor Cursor,HistoryReview? History=null);
+    internal sealed record NativeHistory(IReadOnlyList<object?[]> Source,IReadOnlyList<object?[]> Target);
+    internal sealed record Pair(SqlCatalogRenameCommand.Row? Source,SqlCatalogRenameCommand.Row? Target,bool EmptyLinks,
+        NativeHistory? History=null);
     internal SqlCatalogRenameCommand.Basis Original { get; }
     internal Review Confirmed { get; }
     internal string FixtureNonce=>Original.Nonce;
     internal SqlWriteIntent Intent { get; }
-    public string Kind=>FixtureKind;
+    public string Kind=>Confirmed.History is null?FixtureKind:HistoryKind;
 
     internal SqlCatalogUnusedMergeCommand(SqlCatalogRenameCommand.Basis source,Review confirmed,string destinationKey,
         Guid operation,Guid session)
     {
         var a=source.Item;
         var b=confirmed.Target;
-        if(!source.MergeReady || !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(source.Nonce) ||
+        var history=confirmed.History;
+        if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(source.Nonce) ||
             !confirmed.Cursor.IsCompletedContinuationOf(source.Cursor) ||
             !SqlCatalogRenameCommand.Reversible(a) || !SqlCatalogRenameCommand.Reversible(b) ||
-            !a.UnusedWithoutHistory || !b.UnusedWithoutHistory || a.Id==b.Id ||
-            b.Key!=destinationKey || a.Key==b.Key)
+            a.Uses!=0 || b.Uses!=0 || a.Id==b.Id || b.Key!=destinationKey || a.Key==b.Key ||
+            (history is null
+                ? !source.MergeReady || !a.UnusedWithoutHistory || !b.UnusedWithoutHistory
+                : !source.HistoryMergeReady || history.SourceCount<0 || history.TargetCount<0 ||
+                    (long)history.SourceCount+history.TargetCount is <1 or >SqlCatalogRenameCommand.MaxLinks ||
+                    new[]{history.SourceDigest,history.TargetDigest,history.MergedDigest,history.MergedLinks}.Any(d=>d.Length!=64)))
             throw Changed();
         Original=source;
         Confirmed=confirmed;
-        Intent=new(operation,session,Kind,[new(new(SqlWriteEntity.CatalogItem,a.Id,"merge_unused"),
-            SqlWriteValue.From(SqlActSignatureCommand.Digest(a)),SqlWriteValue.From(null))],
-            [new(new(SqlWriteEntity.CatalogItem,b.Id,"merge_destination"),SqlWriteValue.From(SqlActSignatureCommand.Digest(b)))],
+        string SourceDigest()=>history is null?SqlActSignatureCommand.Digest(a):
+            SqlActSignatureCommand.Digest(new { Item=a,history.SourceDigest,history.SourceCount });
+        string TargetDigest()=>history is null?SqlActSignatureCommand.Digest(b):
+            SqlActSignatureCommand.Digest(new { Item=b,history.TargetDigest,history.TargetCount });
+        var changes=new List<SqlWriteChange> {
+            new(new(SqlWriteEntity.CatalogItem,a.Id,"merge_unused"),SqlWriteValue.From(SourceDigest()),SqlWriteValue.From(null))
+        };
+        // One exact target digest change only if actual source history moves.
+        if(history is { SourceCount:>0 })
+            changes.Add(new(new(SqlWriteEntity.CatalogItem,b.Id,"merged_history"),SqlWriteValue.From(history.TargetDigest),
+                SqlWriteValue.From(history.MergedDigest)));
+        Intent=new(operation,session,Kind,changes,
+            [new(new(SqlWriteEntity.CatalogItem,b.Id,"merge_destination"),SqlWriteValue.From(TargetDigest()))],
             protocolEpoch:source.Cursor.ProtocolEpoch);
     }
     private static SqlWriteDependencyException Changed()=>new("Состав, история цен или реквизиты элементов изменились. Объединение отменено.");
@@ -60,6 +81,22 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
     }
     internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx)=>
         SqlCatalogRenameCommand.ReviewedShape(conn,tx) && ReviewedMasterShape(conn,tx);
+    // item_id is the only changed history field. Refuse extra unreviewed
+    // columns, hidden inbound relationships or unexpected native date scale.
+    internal const string HistoryShapeSql="""
+        SELECT CASE WHEN (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.price_history',N'U'))=7
+            AND EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.price_history',N'U')
+                AND name=N'created_at' AND scale=7)
+            AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID(N'dbo.price_history',N'U'))
+        THEN 1 ELSE 0 END;
+        """;
+    internal static bool ReviewedHistoryShape(SqlConnection conn,SqlTransaction tx)
+    {
+        using var cmd=new SqlCommand(HistoryShapeSql,conn,tx);
+        return Equals(cmd.ExecuteScalar(),1);
+    }
+    internal static bool ReviewedHistoryMode(SqlConnection conn,SqlTransaction tx)=>
+        ReviewedShape(conn,tx)&&ReviewedHistoryShape(conn,tx);
 
     private static long? TargetId(SqlConnection conn,SqlTransaction tx,string key,string hint)
     {
@@ -71,33 +108,40 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
         if(id<=0 || r.Read() || r.NextResult()) throw Changed();
         return id;
     }
-    private static Dictionary<int,string> Ranges(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    private static Dictionary<int,string> Ranges(SqlConnection conn,SqlTransaction tx,CancellationToken token,bool history=false)
     {
-        if(!ReviewedMasterShape(conn,tx)) throw Changed();
+        if(!ReviewedMasterShape(conn,tx) || history&&!ReviewedHistoryShape(conn,tx)) throw Changed();
         var indexes=SqlCatalogFillWorkRanges.IndexNames(conn,tx,SqlCatalogRenameCommand.RangeIndexesSql,token);
         if(indexes.Count!=2 || !indexes.ContainsKey(1) || !indexes.ContainsKey(2)) throw Changed();
         return indexes;
     }
-    internal static string PairSql(string positionsIndex,string historyIndex,bool pin)
+    internal static string PairSql(string positionsIndex,string historyIndex,bool pin,bool history=false)
     {
         var root=pin?"WITH(UPDLOCK,HOLDLOCK,ROWLOCK,FORCESEEK)":"WITH(FORCESEEK)";
         var p=SqlCatalogFillWorkRanges.Seek(positionsIndex,"catalog_item_id",pin);
         var h=SqlCatalogFillWorkRanges.Seek(historyIndex,"item_id",pin);
-        return $"""
+        var sql=$"""
             SELECT id,[key],CASE WHEN DATALENGTH(name)<=4000 THEN name END,unit
                 FROM dbo.catalog_items {root} WHERE id IN(@source,@target) ORDER BY id;
             SELECT CASE WHEN
                 EXISTS(SELECT 1 FROM dbo.positions {p} WHERE catalog_item_id=@source) OR
-                EXISTS(SELECT 1 FROM dbo.positions {p} WHERE catalog_item_id=@target) OR
-                EXISTS(SELECT 1 FROM dbo.price_history {h} WHERE item_id=@source) OR
+                EXISTS(SELECT 1 FROM dbo.positions {p} WHERE catalog_item_id=@target)
+            """;
+        if(!history) return sql+$"""
+             OR EXISTS(SELECT 1 FROM dbo.price_history {h} WHERE item_id=@source) OR
                 EXISTS(SELECT 1 FROM dbo.price_history {h} WHERE item_id=@target)
                 THEN 0 ELSE 1 END;
             """;
+        return sql+$"""
+             THEN 0 ELSE 1 END;
+            SELECT TOP(257) {SqlCatalogRenameCommand.HistoryColumns} FROM dbo.price_history {h} WHERE item_id=@source ORDER BY id;
+            SELECT TOP(257) {SqlCatalogRenameCommand.HistoryColumns} FROM dbo.price_history {h} WHERE item_id=@target ORDER BY id;
+            """;
     }
     private static Pair ReadPair(SqlConnection conn,SqlTransaction tx,long source,long target,
-        IReadOnlyDictionary<int,string> indexes,bool pin,CancellationToken token)
+        IReadOnlyDictionary<int,string> indexes,bool pin,CancellationToken token,bool history=false)
     {
-        using var cmd=new SqlCommand(PairSql(indexes[1],indexes[2],pin),conn,tx);
+        using var cmd=new SqlCommand(PairSql(indexes[1],indexes[2],pin,history),conn,tx);
         cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=source;
         cmd.Parameters.Add("@target",SqlDbType.BigInt).Value=target;
         using var cancel=SqlReadCancellation.Register(cmd,token);
@@ -115,22 +159,75 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
         }
         if(!r.NextResult() || !r.Read() || r.IsDBNull(0)) throw Changed();
         var empty=SqlInteger.ReadInt64(r,0)==1;
-        if(r.Read() || r.NextResult()) throw Changed();
-        return new(a,b,empty);
+        if(r.Read()) throw Changed();
+        if(!history)
+        {
+            if(r.NextResult()) throw Changed();
+            return new(a,b,empty);
+        }
+        if(!empty || !r.NextResult()) throw Changed(); // actual positions must be absent
+        var ah=SqlCatalogRenameCommand.Rows(r,token);
+        if(ah is null || !r.NextResult()) throw Changed();
+        var bh=SqlCatalogRenameCommand.Rows(r,token);
+        if(bh is null || r.NextResult() || ah.Count+bh.Count>SqlCatalogRenameCommand.MaxLinks) throw Changed();
+        if(a is not null) a=a with { Links=SqlCatalogRenameCommand.DigestLinks([],ah) };
+        if(b is not null) b=b with { Links=SqlCatalogRenameCommand.DigestLinks([],bh) };
+        return new(a,b,ah.Count==0&&bh.Count==0,new(ah,bh));
+    }
+
+    // Existing rename digest binds the shown card. For actual history DML add
+    // exact native typed values (FLOAT binary bits, nullable cells, raw UTF-16
+    // date, native datetime2, physical row/contract IDs) and their union.
+    internal static string ExactHistoryDigest(IReadOnlyList<object?[]> rows)=>
+        SqlWriteFingerprint.ComputeEvidence(writer=>
+        {
+            writer.Write(rows.Count);
+            foreach(var row in rows)
+            {
+                if(row.Length!=6) throw Changed();
+                foreach(var value in row)
+                {
+                    if(value is byte[] bytes)
+                    {
+                        if(bytes.Length!=8) throw Changed();
+                        writer.Write(true);
+                        writer.Write(bytes);
+                    }
+                    else
+                    {
+                        writer.Write(false);
+                        SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(value));
+                    }
+                }
+            }
+        });
+    private static long HistoryId(object?[] row)=>SqlInteger.RequireInt64(row[0]);
+    internal static HistoryReview ReviewHistory(NativeHistory history)
+    {
+        var rows=history.Source.Concat(history.Target).ToArray();
+        if(rows.Length is <1 or >SqlCatalogRenameCommand.MaxLinks || rows.Any(row=>row.Length!=6)) throw Changed();
+        var combined=rows.OrderBy(HistoryId).ToArray();
+        if(combined.Any(row=>HistoryId(row)<=0) || combined.Select(HistoryId).Distinct().Count()!=combined.Length)
+            throw Changed();
+        return new(history.Source.Count,history.Target.Count,ExactHistoryDigest(history.Source),ExactHistoryDigest(history.Target),
+            ExactHistoryDigest(combined),SqlCatalogRenameCommand.DigestLinks([],combined));
     }
 
     internal static Task<Review?> PreviewAsync(string connection,SqlCatalogRenameCommand.Basis source,string destinationKey)=>
         SqlFeedSnapshot.RunOwnedSchema32Async<Review?>(connection,source.Nonce,(conn,tx,ct)=>
         {
-            if(!source.MergeReady || !source.Item.UnusedWithoutHistory) throw Changed();
+            if(source.Item.Uses!=0 || !(source.MergeReady||source.HistoryMergeReady)) throw Changed();
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,source.Cursor);
             if(!cursor.IsCompletedContinuationOf(source.Cursor)) throw Changed();
             var target=TargetId(conn,tx,destinationKey,SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx,pin:false));
             if(target is null || target==source.Item.Id) return null;
-            var pair=ReadPair(conn,tx,source.Item.Id,target.Value,Ranges(conn,tx,ct),false,ct);
-            if(!pair.EmptyLinks || pair.Source!=source.Item || pair.Target is not { } found ||
+            var history=source.HistoryMergeReady;
+            var pair=ReadPair(conn,tx,source.Item.Id,target.Value,Ranges(conn,tx,ct,history),false,ct,history);
+            if(pair.Source!=source.Item || pair.Target is not { } found ||
                 !SqlCatalogRenameCommand.Reversible(found) || found.Key!=destinationKey) throw Changed();
-            return new(found,cursor);
+            if(pair.EmptyLinks && source.MergeReady) return new(found,cursor);
+            if(pair.History is not { } rows || pair.EmptyLinks) throw Changed();
+            return new(found,cursor,ReviewHistory(rows));
         },default);
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -147,30 +244,41 @@ internal sealed class SqlCatalogUnusedMergeCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         throw new InvalidOperationException("Объединение требует терминальной квитанции.");
-    internal bool MatchesBefore(Pair pair)=>pair.EmptyLinks && pair.Source==Original.Item && pair.Target==Confirmed.Target;
-    internal bool MatchesAfter(Pair pair)=>pair.EmptyLinks && pair.Source is null && pair.Target==Confirmed.Target;
+    internal bool MatchesBefore(Pair pair)=>pair.Source==Original.Item && pair.Target==Confirmed.Target &&
+        (Confirmed.History is { } history?pair.History is { } rows && ReviewHistory(rows)==history:pair.EmptyLinks);
+    internal bool MatchesAfter(Pair pair)=>pair.Source is null &&
+        (Confirmed.History is { } history
+            ? pair.History is { } rows && rows.Source.Count==0 &&
+                rows.Target.Count==history.SourceCount+history.TargetCount &&
+                pair.Target==(Confirmed.Target with { Links=history.MergedLinks }) &&
+                ExactHistoryDigest(rows.Target)==history.MergedDigest
+            : pair.EmptyLinks && pair.Target==Confirmed.Target);
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireIntent(intent);
         var a=Original.Item;
         var b=Confirmed.Target;
-        var ranges=Ranges(conn,tx,default);
+        var history=Confirmed.History is not null;
+        var ranges=Ranges(conn,tx,default,history);
         var keySeek=SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx);
-        if(TargetId(conn,tx,b.Key,keySeek)!=b.Id || !MatchesBefore(ReadPair(conn,tx,a.Id,b.Id,ranges,true,default)))
-            throw Changed();
-        // Both actual inbound ranges for both cards are locked empty. No
-        // position or price-history redirect is necessary/allowed.
+        if(TargetId(conn,tx,b.Key,keySeek)!=b.Id) throw Changed();
+        var pair=ReadPair(conn,tx,a.Id,b.Id,ranges,true,default,history);
+        if(!MatchesBefore(pair)) throw Changed();
+        // Both position ranges are locked empty. Move only native reviewed
+        // source history IDs (if any), preserving contract/value/date bits.
+        if(history)
+            SqlServerCatalog.RedirectCatalogHistory(conn,tx,a.Id,b.Id,pair.History!.Source.Select(HistoryId).ToArray(),ranges[2]);
         SqlServerCatalog.MergeRoot(conn,tx,a.Id,a.Name,b.Name);
-        var change=intent.Changes.Single();
-        var receipt=new SqlWriteReceipt(intent,[new(change.Target,change.Expected,change.Desired)]);
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-        if(!MatchesAfter(ReadPair(conn,tx,a.Id,b.Id,ranges,true,default))) throw Changed();
+        if(!MatchesAfter(ReadPair(conn,tx,a.Id,b.Id,ranges,true,default,history))) throw Changed();
         return receipt;
     }
     internal Task<(bool Matches,SqlWriteFeedCursor Cursor)> ReadbackAsync(string cs,SqlWriteFeedCursor floor)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,floor);
-            return (MatchesAfter(ReadPair(conn,tx,Original.Item.Id,Confirmed.Target.Id,Ranges(conn,tx,ct),false,ct)),cursor);
+            var history=Confirmed.History is not null;
+            return (MatchesAfter(ReadPair(conn,tx,Original.Item.Id,Confirmed.Target.Id,Ranges(conn,tx,ct,history),false,ct,history)),cursor);
         },default);
 }

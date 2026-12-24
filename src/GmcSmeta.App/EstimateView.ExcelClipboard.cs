@@ -175,18 +175,20 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Для первого раздела скопируйте строки со всеми комплектующими. Формулы должны быть локальными и совпадать с исходными значениями.");
             });
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
-            if (table is not null && !ConfirmExcelPaste(table,SqlServerDatabase.FirstSectionName,"Будет создан первый раздел КП")) return;
+            if (table is not null && !ConfirmExcelPaste(table,SqlServerDatabase.FirstSectionName,
+                "Будет создан первый раздел КП. Отсутствующие наименования добавятся в общий справочник и останутся там при отмене вставки.")) return;
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
             await Task.Run(()=>display.Prepare(rows,null));
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
             display.Begin();
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
-            var ids=await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor);
+            var ids=await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor,allowMissing:table is not null);
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
             var prepared=await Task.Run(() =>
             {
                 var command=hasChildren
                     ? SqlRootPositionInsertCommand.CreateOwnedFirstClipboardFamilies(nonce,empty,rows,ids,Guid.NewGuid(),owner)
+                    : table is not null ? SqlRootPositionInsertCommand.CreateOwnedFirstExcelClipboardTable(nonce,empty,rows,ids,Guid.NewGuid(),owner)
                     : SqlRootPositionInsertCommand.CreateOwnedFirstClipboard(nonce,empty,rows,ids,Guid.NewGuid(),owner);
                 return SqlWriteExecutor.Prepare(command.Intent,command);
             });
