@@ -264,7 +264,7 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         try
         {
-            var rows = (shared?.Matches(tx, owner.ContractId) == true ? shared.Complete : null) ??
+            var rows = shared?.ReadComplete(conn,tx,owner.ContractId,owner.ProtocolEpoch,token) ??
                 SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId,
                 candidates.Select(row => row.Id).ToArray(), snapshotRead: true);
             token.ThrowIfCancellationRequested();

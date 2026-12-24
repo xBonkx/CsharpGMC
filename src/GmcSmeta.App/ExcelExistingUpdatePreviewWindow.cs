@@ -35,9 +35,10 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             " (" + Block.PositionCount + " поз.)";
     }
 
-    private sealed record MappingChoice(ExcelExistingDbRow Row)
+    private sealed record MappingChoice(ExcelExistingDbRow? Row)
     {
-        public override string ToString() =>
+        public override string ToString() => Row is null ?
+            "Пропустить строку Excel — ни одна из возможных позиций КП не будет изменена" :
             "SQL ID " + Row.Id + " | " + Row.SectionPath +
             " | родитель: " + (Row.ParentName.Length == 0 ? "—" : Row.ParentName) +
             " | КП: " + Row.Name + " / " + Row.Unit +
@@ -501,7 +502,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     private void ShowMappingDialog(ExcelExistingUpdatePlan? plan, ExcelExistingSourceRow source,
         IReadOnlyList<ExcelExistingDbRow> candidates,SqlServerExcelExistingUpdate.ScopedSpecificationPreview? shown=null)
     {
-        if (candidates.Count == 0)
+        if (candidates.Count == 0 && shown is null)
         {
             MessageBox.Show(this,
                 "Нет свободных кандидатов в том же разделе с той же единицей измерения. " +
@@ -526,7 +527,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                 " | " + source.SectionPath + " | родитель: " + source.ParentName +
                 " | " + source.Name + " / " + source.Unit +
                 " | количество " + source.Quantity + " | цена " + source.Price +
-                "\nВыбери ровно одну SQL-позицию. Ручная маркировка, цены, формулы и связанные документы не изменятся. " +
+                (shown is null ? "\nВыбери ровно одну SQL-позицию." : "\nВыбери ровно одну SQL-позицию или явно пропусти эту строку Excel.") +
+                " Ручная маркировка, цены, формулы и связанные документы не изменятся. " +
                 "После сопоставления все галочки сбрасываются.",
             TextWrapping = TextWrapping.Wrap, Margin = LayoutSpacing.Get("LayoutDialogIntroGap")
         };
@@ -539,15 +541,17 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         };
         DockPanel.SetDock(buttons, Dock.Bottom);
         panel.Children.Add(buttons);
-        var accept = new Button { Content = "Подтвердить 1:1", MinWidth = 150, TabIndex = 1, IsEnabled = false };
-        var cancel = new Button { Content = "Оставить SKIP", IsCancel = true, TabIndex = 2, MinWidth = 130, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
+        var accept = new Button { Content = shown is null ? "Подтвердить 1:1" : "Подтвердить выбор", MinWidth = 150, TabIndex = 1, IsEnabled = false };
+        var cancel = new Button { Content = shown is null ? "Оставить SKIP" : "Отмена", IsCancel = true, TabIndex = 2, MinWidth = 130, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         WorkspaceWindowUi.StyleButton(accept, primary: true, icon: "IconLabelCheck");
         WorkspaceWindowUi.StyleButton(cancel);
         buttons.Children.Add(accept);
         buttons.Children.Add(cancel);
         cancel.Click += (_, _) => dialog.DialogResult = false;
 
-        var choices = new ListBox { TabIndex = 0, ItemsSource = candidates.Select(row => new MappingChoice(row)).ToArray() };
+        var options=candidates.Select(row=>new MappingChoice(row));
+        if(shown is not null)options=options.Append(new MappingChoice(null));
+        var choices = new ListBox { TabIndex = 0, ItemsSource = options.ToArray() };
         ScrollViewer.SetHorizontalScrollBarVisibility(choices, ScrollBarVisibility.Disabled);
         var itemStyle = new Style(typeof(ListBoxItem));
         itemStyle.Setters.Add(new Setter(Control.PaddingProperty, LayoutSpacing.Get("LayoutListItemPadding")));
@@ -575,12 +579,14 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         {
             if (mapping || dialogClosed || _closed || choices.SelectedItem is not MappingChoice chosen) return;
             var old = chosen.Row;
+            if(old is null && shown is null)return;
             if (MessageBox.Show(dialog,
                     "Excel: " + source.Name + " / " + source.Unit + " / " + source.Quantity +
+                    (old is null ? "\n\nПропустить эту входящую строку? Все возможные строки КП останутся без изменений. Остальной подтверждённый пакет можно применить отдельно." :
                     "\nSQL ID " + old.Id + ": " + old.Name + " / " + old.Unit + " / " + old.Quantity +
                     "\n\nЗафиксировать исключительно это соответствие 1:1? " +
                     (shown is null ? "После применения отмеченной строки новое имя источника запомнится. До применения изменений в БД нет." :
-                     "Будет отмечено соответствие только для этого сравнения. Объём запишется лишь после отдельного выбора и подтверждения."),
+                     "Будет отмечено соответствие только для этого сравнения. Объём запишется лишь после отдельного выбора и подтверждения.")),
                     "Ручное соответствие", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
                 MessageBoxResult.Yes) return;
             mapping = true;
@@ -593,12 +599,12 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                 if(shown?.Mapping is { } offer && _scopedComparison is { } scope && _blocks.SelectedItem is BlockChoice block)
                 {
                     if(!ReferenceEquals(_scopedResult,shown) || !scope.Current(shown.Cursor))return;
-                    var pairs=offer.Choose(_mappingChoices,source.Ordinal,old.Id);
+                    var pairs=offer.Choose(_mappingChoices,source.Ordinal,old?.Id??0);
                     if(pairs.Length!=offer.Rows.Count)
                     {
                         _mappingChoices=pairs;
-                        _summary.Text=$"Сопоставлено {pairs.Length} из {offer.Rows.Count}: "+
-                            string.Join("; ",pairs.Select(c=>$"Excel {offer.Rows.First(r=>r.Source.Ordinal==c.Ordinal).Source.SourceRow} → SQL {c.ExistingId}"))+
+                        _summary.Text=$"Рассмотрено {pairs.Length} из {offer.Rows.Count}: "+
+                            string.Join("; ",pairs.Select(c=>$"Excel {offer.Rows.First(r=>r.Source.Ordinal==c.Ordinal).Source.SourceRow} → "+(c.Skipped ? "пропуск" : $"SQL {c.ExistingId}")))+
                             ". Выберите следующую строку. «Сравнить» сбросит выбор. КП не изменено.";
                         dialog.DialogResult=true;
                         return;
@@ -610,13 +616,13 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                     _scopedResult=reviewed;
                     _grid.ItemsSource=reviewed.Differences;
                     _summary.Text=reviewed.NewSection is not null ?
-                        $"Сопоставлено пар: {pairs.Length}. {reviewed.Summary}\nSQL ID указаны в таблице. Подтвердите пакет целиком. КП не изменено." :
+                        $"Сопоставлено: {pairs.Count(c=>!c.Skipped)}, пропущено: {pairs.Count(c=>c.Skipped)}. {reviewed.Summary}\nSQL ID указаны в таблице. Подтвердите пакет целиком. КП не изменено." :
                         reviewed.ApplyEvidence is null ? reviewed.ApplyUnavailableReason :
-                        $"Сопоставлено пар: {pairs.Length}. {reviewed.Summary}\nSQL ID указаны в таблице. Отметьте нужные объёмы и подтвердите применение. КП не изменено.";
+                        $"Сопоставлено: {pairs.Count(c=>!c.Skipped)}, пропущено: {pairs.Count(c=>c.Skipped)}. {reviewed.Summary}\nSQL ID указаны в таблице. Отметьте нужные объёмы и подтвердите применение. КП не изменено.";
                     dialog.DialogResult=true;
                     return;
                 }
-                if(plan is null)return;
+                if(plan is null || old is null)return;
                 var result = await Task.Run(() =>
                 {
                     var mapped = plan.WithExplicitMapping(source.Ordinal, old.Id, token);

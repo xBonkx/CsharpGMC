@@ -71,8 +71,8 @@ public static partial class SqlServerTrash
     }
 
     // Empty rows alone do not prove zero contribution to the ordinary
-    // legal/KS overview. When the retained DS already have acts, admit only
-    // a neutral ordinary header at its original native VAT, not a second
+    // legal/KS overview. When retained DS have acts or a signed estimate,
+    // admit only a neutral ordinary header at its original native VAT, not a second
     // financial algorithm or a normalized/rounded total. Apply the same
     // witness to the stored envelope before restoration.
     internal static void RequireNeutralEmptyDop(JsonElement envelope, long vatRateBits)
@@ -94,7 +94,7 @@ public static partial class SqlServerTrash
                 row.GetValueOrDefault(key).ValueKind != JsonValueKind.Null) ||
             new[] { "smr_percent", "smr_amount", "transport_amount", "pnr_amount", "discount_percent",
                 "transport_cost", "pnr_cost", "consumables_cost", "other_cost", "reserve_cost" }.Any(key => !Zero(key)))
-            throw new SqlWriteDependencyException("ДС с суммами или особой формой нельзя переносить отдельно от существующих КС.");
+            throw new SqlWriteDependencyException("ДС с суммами или особой формой нельзя переносить отдельно от существующих КС или подписанной сметы.");
     }
 
     private static Dictionary<string, JsonElement> ExactDopFields(JsonElement value)

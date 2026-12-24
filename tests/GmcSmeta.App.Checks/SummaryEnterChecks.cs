@@ -14,6 +14,7 @@ internal static class SummaryEnterChecks
         Scenario("kp",precise:"qty"); Scenario("kp",precise:"price"); Scenario("kp");
         Scenario("sup");
         Scenario("kp",false); Scenario("kp",true);
+        Scenario("kp",false,sameRoot:true); Scenario("kp",true,sameRoot:true);
         Scenario("kp",false,true); Scenario("kp",true,true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
@@ -21,7 +22,7 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -228,23 +229,24 @@ internal static class SummaryEnterChecks
             ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
             var footer=(TextBlock)h.Page.FindName("MaterialsText");
             ScopedEnterHarness.Wait(()=>a.DisplayAmount==24 && footer.Text==EstimateVisualPolicy.AmountText(84),"Summary price visible on warm КП");
-            Check(ScopedEnterHarness.Begin(kp,a,qty) is null && ScopedEnterHarness.Begin(kp,index.MountedPosition(roots[3].Id)!,qty) is null,
-                "same root or missing Summary peer admitted");
+            Check(ScopedEnterHarness.Begin(kp,index.MountedPosition(roots[3].Id)!,qty) is null,"missing Summary peer admitted");
+            var target=sameRoot?a:b;
             h.Set("_serverConflict",true);
-            Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"conflict acquired borrowed price");
+            Check(ScopedEnterHarness.Begin(kp,target,qty) is null,"conflict acquired borrowed price");
             h.Set("_serverConflict",false); h.Set("_summaryFeedObserved",null);
-            Check(ScopedEnterHarness.Begin(kp,b,qty) is null,"foreign feed acquired borrowed price");
+            Check(ScopedEnterHarness.Begin(kp,target,qty) is null,"foreign feed acquired borrowed price");
             h.Set("_summaryFeedObserved",h.Cursor);
-            var editor=ScopedEnterHarness.Begin(kp,b,qty)??throw new InvalidOperationException("Warm КП qty waits for Summary price");
+            var editor=ScopedEnterHarness.Begin(kp,target,qty)??throw new InvalidOperationException("Warm КП qty waits for Summary price");
             editor.Text="3"; ScopedEnterHarness.Enter(kp);
-            Check(h.Submitted.Length==1 && a.PreviewPriceText==EstimateVisualPolicy.Money(12) && a.DisplayAmount==24 && b.DisplayAmount==30,
-                "both independent scalars and line amounts must be visible while A is held");
-            ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(94),"A+B contract before Summary ACK");
+            Check(h.Submitted.Length==1 && a.PreviewPriceText==EstimateVisualPolicy.Money(12) &&
+                a.DisplayAmount==(sameRoot?36m:24m) && b.DisplayAmount==(sameRoot?20m:30m),
+                "both native scalars and joint line amount must be visible while A is held");
+            ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(sameRoot?96m:94m),"A+B contract before Summary ACK");
             h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП B after Summary A");
             Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
-                d.Target.Id==b.Id && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),"wrong native owner/original");
+                d.Target.Id==target.Id && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),"wrong native owner/original");
             h.FinishCrossTab(2,unknown,false);
-            Console.WriteLine($"PASS warm Summary sale price → КП quantity, exact A+B row/contract money and own receipts/Undo; unknown={unknown}");
+            Console.WriteLine($"PASS warm Summary sale price → КП quantity, exact A+B row/contract money and own receipts/Undo; sameRoot={sameRoot}; unknown={unknown}");
             return;
         }
         Edit(0,"qty","3"); ScopedEnterHarness.Wait(()=>h.Submitted.Length==1,$"first held Summary {mode} command");

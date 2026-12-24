@@ -101,6 +101,7 @@ public static partial class SqlServerExcelExistingUpdate
             if(choices is not null)plan=plan.ResolveScopedQuantityMapping(actual,choices,ct);
             var summary = string.Join("  |  ", plan.Differences.GroupBy(row => row switch
                 {
+                    { ExplicitlySkipped:true } => "Пропущено по вашему выбору",
                     { ReferenceOnlyPriceNoteDifference: true } => "Цены и примечания останутся из КП",
                     { Kind: ExcelExistingChangeKind.DeletedInSource } => "Нет в Excel, останутся в КП",
                     _ when ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(row) => "Новые строки Excel, не добавятся в КП",
@@ -126,6 +127,8 @@ public static partial class SqlServerExcelExistingUpdate
                             $"Новые объёмы для {section.ChangedQuantities} строк. Остальные поля КП сохранятся");
                         if (section.ComponentRows>0)summary+=$". В том числе прямых комплектующих: {section.ComponentRows}";
                         if (section.UnchangedRows>0)summary+=$". Проверено существующих строк без записи: {section.UnchangedRows}";
+                        int skipped=plan.Differences.Count(row=>row.ExplicitlySkipped);
+                        if(skipped!=0)summary+=$". Пропущено по вашему выбору: {skipped}";
                         summary+=section.NewCatalogNotice;
                         reason="";
                     }
@@ -146,7 +149,7 @@ public static partial class SqlServerExcelExistingUpdate
                 foreach (var difference in plan.Differences)
                     difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
             }
-            var published = plan.Differences.Select(row => section is not null && row is { Source:not null, Existing:null } ?
+            var published = plan.Differences.Select(row => row.ExplicitlySkipped ? row : section is not null && row is { Source:not null, Existing:null } ?
                 new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
                     Explanation=row.Source.ParentOrdinal is not null ? $"Комплектующая будет добавлена к позиции «{row.Source.ParentName}»." :
                         section.AddsToExistingSection(row.Source.SectionPath) ? "Будет добавлена в существующий раздел. Остальные позиции не изменятся." :
@@ -168,7 +171,7 @@ public static partial class SqlServerExcelExistingUpdate
                 sameSnapshot.WithinQuantityLimit
                 ? plan.ScopedQuantityMapping(actual,ct) : null;
             if(mapping is not null && !capabilities.CanApplyRows)mapping=null;
-            if(mapping is not null)reason=$"Выберите строку и нажмите «Сопоставить 1:1…». Неоднозначных строк: {mapping.Rows.Count}. До подтверждения всех пар запись недоступна.";
+            if(mapping is not null)reason=$"Выберите строку и нажмите «Сопоставить 1:1…». Неоднозначных строк: {mapping.Rows.Count}. Сопоставьте или явно пропустите каждую; иначе запись недоступна.";
             return new ScopedSpecificationPreview(published, summary, cursor, apply, reason, section,mapping);
         }, token);
     }

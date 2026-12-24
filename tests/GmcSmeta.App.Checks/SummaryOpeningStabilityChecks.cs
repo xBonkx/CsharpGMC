@@ -95,6 +95,27 @@ internal static class SummaryOpeningStabilityChecks
             if (Minimum() >= wide || fit.Suspended)
                 throw new Exception("The previous Summary geometry leaked into a different source.");
             Console.WriteLine($"Summary opening: {source.Count} rows, {invalidations} tail invalidations, bounded fitting and stable selection (no SQL).");
+
+            // The cold accepted projection already owns its complete row list,
+            // so it uses Bind without a completion callback. It must still
+            // trim the same actual adaptive viewport before background append.
+            var cold=new DataGrid {AutoGenerateColumns=false,CanUserAddRows=false,EnableRowVirtualization=true};
+            VirtualizingPanel.SetScrollUnit(cold,ScrollUnit.Pixel);
+            cold.Columns.Add(new DataGridTextColumn{Header="Имя",Width=140,Binding=new Binding("Name"),ElementStyle=wrap});
+            AdaptiveGridRowHeight.SetEnabled(cold,true);
+            AdaptiveGridRowHeight.SetAutoForWrappedValues(cold,true);
+            host.Layout(cold);
+            var coldUndo=new Stack<Action>();bool coldRetain=false;
+            var accepted=OpeningGridRows.Bind(cold,rows,()=>true,coldUndo,retained:()=>coldRetain);
+            var coldSource=(ObservableCollection<Row>)cold.ItemsSource;
+            int coldShown=GridViewportOffsets.VisibleItems(cold).Count();
+            if(!double.IsNaN(cold.RowHeight) || coldShown<=0 || coldSource.Count<coldShown || coldSource.Count>coldShown+4 ||
+                !ReferenceEquals(coldSource[0],rows[0])) throw new Exception("Already prepared adaptive first viewport lost its measured rows.");
+            Program.PumpUntil(()=>accepted.IsCompleted,"Prepared adaptive viewport without SQL");
+            coldRetain=accepted.GetAwaiter().GetResult();
+            while(coldUndo.TryPop(out var releaseCold)) releaseCold();
+            if(!coldRetain || coldSource.Count!=rows.Count || !ReferenceEquals(cold.ItemsSource,coldSource))
+                throw new Exception("Already prepared adaptive tail replaced its original source.");
         }
         finally { SynchronizationContext.SetSynchronizationContext(old); }
     }

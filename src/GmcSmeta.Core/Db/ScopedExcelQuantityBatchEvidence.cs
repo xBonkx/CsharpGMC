@@ -27,6 +27,8 @@ internal sealed class ScopedExcelQuantityBatchEvidence
     // conflicts still block the write; only exact quantity changes may be selected.
     internal static bool SupportsDifference(ExcelExistingDifference difference) =>
         IsReferenceOnlyNewRoot(difference) ||
+        difference is {ExplicitlySkipped:true,Kind:ExcelExistingChangeKind.Ambiguous,Source:not null,Existing:null,
+            Action:ExcelExistingAction.Skip,SafeToApply:false,SafeForBulk:false} ||
         difference.Kind is ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged ||
         difference is { Existing: not null, SafeToApply: false, SafeForBulk: false,
             CanConfirmLegacySource: false, Action: ExcelExistingAction.Skip } &&
@@ -83,11 +85,12 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         // Only the exact selection already accepted by the shared append matcher
         // can account for unmatched family/section rows. It is not a quantity-only
         // exception and never authorizes selecting those rows as quantity targets.
+        var reviewProof=plan.ReviewedSkipProof(expectedOwner);
         Dictionary<int,ExcelExistingSourceRow>? appended=null;
         Dictionary<int,SqlExcelAppendCommand.KeptRow>? preservedParents=null;
         if(appendSelection is not null)
         {
-            if(appendSelection.ChangedOrdinals is not {Length:>0} changed ||
+            if(appendSelection.ReviewProof!=reviewProof || appendSelection.ChangedOrdinals is not {Length:>0} changed ||
                 !selected.SetEquals(changed) || appendSelection.Appended is not {Count:>0} additions ||
                 additions.Count!=appendSelection.Added.PositionCount || additions.Select(row=>row.Ordinal).Distinct().Count()!=additions.Count)
                 throw new SqlWriteDependencyException("Не подтверждён общий состав изменений и добавлений Excel.");
@@ -114,7 +117,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                     throw new SqlWriteDependencyException("Изменился исходный объём сохраняемого родителя Excel.");
                 continue;
             }
-            if (!SupportsDifference(difference))
+            if (!SupportsDifference(difference) || difference.ExplicitlySkipped && reviewProof is null)
                 throw new SqlWriteDependencyException("Запись недоступна: в Excel есть спорные или связанные строки.");
             if (difference.Source is not { } source || !selected.Remove(source.Ordinal)) continue;
             // A shifted sibling may own qty + extra_json and a separate typed order

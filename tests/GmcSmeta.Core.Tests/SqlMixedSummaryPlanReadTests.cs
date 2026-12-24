@@ -114,6 +114,118 @@ public sealed class SqlMixedSummaryPlanReadTests
         Assert.Equal(new long?[] {71,79}, selection.Complete.Select(r => r.ProcurementId));
     }
 
+    [Theory]
+    [InlineData("ok")]
+    [InlineData("wrong-procurement")]
+    [InlineData("fact-even-zero")]
+    [InlineData("wrong-epoch")]
+    [InlineData("missing-row")]
+    [InlineData("duplicate-row")]
+    [InlineData("extra-result")]
+    public void ExactMixedCaptureCompletesOnlyTheMissingIndependentNativeRoot(string mode)
+    {
+        Guid epoch=Guid.NewGuid();
+        long[] shown=[30,10,20,40];
+        var selection=new SqlMaterialMarkupOriginal.SummarySelection(null!,1,shown,new Dictionary<long,long>{[10]=71,[40]=79});
+        var operands=new SqlMaterialMarkupOriginal.OperandReader(1);
+        using var prior=ScriptedReader.Of((Names,[Row(epoch,20,null)]),(Names,[Row(epoch,10,71),Row(epoch,40,79)]));
+        var found=new Dictionary<long,SqlMaterialMarkupOriginal>();
+        Assert.True(prior.Read());found.Add(20,operands.Read(prior,20));
+        Assert.False(prior.Read());Assert.True(selection.ReadPurchased(prior,found,operands,default));
+        Assert.False(prior.NextResult());
+        selection.Finish(found,epoch,operands);
+        Assert.Null(selection.Complete);
+        Assert.Equal(new[]{30L},selection.MissingPositions(epoch));
+        Assert.Null(selection.MissingPositions(Guid.NewGuid()));
+        var missingRow=Row(mode=="wrong-epoch"?Guid.NewGuid():epoch,30,mode=="wrong-procurement"?81L:null,mode=="fact-even-zero"?0d:null);
+        object?[][] missing=mode switch {"missing-row"=>[], "duplicate-row"=>[missingRow,missingRow], _=>[missingRow]};
+        using var tail=mode=="extra-result"?ScriptedReader.Of((Names,missing),(Names,[])):ScriptedReader.Of((Names,missing));
+        if(mode is "missing-row" or "duplicate-row")
+            Assert.Throws<SqlWriteDependencyException>(()=>selection.DecodeMissing(tail,[30],epoch,default));
+        else
+        {
+            var completed=selection.DecodeMissing(tail,[30],epoch,default);
+            if(mode=="ok")
+            {
+                Assert.NotNull(completed);
+                Assert.Equal(shown,completed.Select(r=>r.PositionId));
+                Assert.Equal(new long?[]{null,71,null,79},completed.Select(r=>r.ProcurementId));
+                Assert.Same(found[20],completed[2]);Assert.Same(found[10],completed[1]);Assert.Same(found[40],completed[3]);
+                Assert.All(completed,r=>Assert.True(r.Plan.Price.MatchesNative(Math.BitIncrement(1d))));
+                Assert.Equal(3,prior.MaterialOperandEpochReads);Assert.Equal(1,tail.MaterialOperandEpochReads);
+                Assert.Same(completed,selection.Complete);
+            }
+            else Assert.Null(completed);
+        }
+        Assert.Null(selection.MissingPositions(epoch)); // native budget already consumed
+        if(mode!="ok") Assert.Null(selection.Complete);
+    }
+
+    [Theory]
+    [InlineData("wrong-procurement")]
+    [InlineData("fact-zero")]
+    [InlineData("epoch")]
+    [InlineData("missing-purchased")]
+    [InlineData("foreign")]
+    public void IncompleteContradictoryOrMissingPurchasedProofNeverLendsItsSubset(string mode)
+    {
+        var epoch=Guid.NewGuid();var selection=new SqlMaterialMarkupOriginal.SummarySelection(null!,1,[10,20,30],
+            new Dictionary<long,long>{[10]=71});
+        var operands=new SqlMaterialMarkupOriginal.OperandReader(1);
+        var independent=Row(mode=="epoch"?Guid.NewGuid():epoch,mode=="foreign"?50:20,null,mode=="fact-zero"?0d:null);
+        object?[][] rows=mode=="missing-purchased"?[independent]:[independent,Row(epoch,10,mode=="wrong-procurement"?72:71)];
+        using var reader=ScriptedReader.Of((Names,rows));
+        var found=new Dictionary<long,SqlMaterialMarkupOriginal>();
+        while(reader.Read())
+        {
+            var id=reader.GetInt64(14);found.Add(id,operands.Read(reader,id));
+        }
+        selection.Finish(found,epoch,operands);
+        Assert.Null(selection.Complete);Assert.Null(selection.MissingPositions(epoch));
+    }
+
+    [Fact]
+    public void MissingPlanOperandsShareTheOriginalCumulativeTextBudget()
+    {
+        var epoch=Guid.NewGuid();var ids=Enumerable.Range(1,10).Select(i=>(long)i).ToArray();
+        var selection=new SqlMaterialMarkupOriginal.SummarySelection(null!,1,ids);
+        var operands=new SqlMaterialMarkupOriginal.OperandReader(1);
+        var large=new string(' ',900000)+"{}";
+        object?[] Big(long id) { var row=Row(epoch,id,null);row[11]=large;return row; }
+        using var prior=ScriptedReader.Of((Names,ids.Take(9).Select(Big).ToArray()));
+        var found=new Dictionary<long,SqlMaterialMarkupOriginal>();
+        while(prior.Read())
+        {
+            var id=prior.GetInt64(14);found.Add(id,operands.Read(prior,id));
+        }
+        selection.Finish(found,epoch,operands);
+        Assert.Equal(new[]{10L},selection.MissingPositions(epoch));
+        using var tail=ScriptedReader.Of((Names,[Big(10)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>selection.DecodeMissing(tail,[10],epoch,default));
+        Assert.Null(selection.Complete);Assert.Null(selection.MissingPositions(epoch));
+    }
+
+    [Fact]
+    public void MixedNativePartialCompletionRunsInSameSnapshotBeforeCompleteFallback()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App"))) root=root.Parent;
+        Assert.NotNull(root);
+        var summary=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedSummaryFeed.cs"));
+        int paint=summary.IndexOf("displayReady?.Invoke(summary)",StringComparison.Ordinal);
+        int shared=summary.IndexOf("shared?.ReadComplete(conn,tx,owner.ContractId,owner.ProtocolEpoch,token)",StringComparison.Ordinal);
+        int fallback=summary.IndexOf("SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId",shared,StringComparison.Ordinal);
+        Assert.True(paint>=0 && shared>paint && fallback>shared);
+        var core=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlMaterialMarkupOriginal.cs"));
+        Assert.Contains("!ReferenceEquals(current.Connection,connection) || captureEpoch!=epoch",core);
+        Assert.Contains("CreateOperandCommand(connection,current,owner,missing,snapshotRead:true)",core);
+        Assert.Contains("ReadOperands(reader,missing,operands,token)",core);
+        Assert.Contains("return Complete=OrderComplete(ids,found,procurements)",core);
+        var admission=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlFinancialGraphCommand.CompanyQuantity.cs"));
+        Assert.Contains("plans?.Finish(found, identity.ProtocolEpoch, operands)",admission);
+        Assert.Contains("if(joined) plans!.Reset()",admission);
+    }
+
     [Fact]
     public void AllIndependentDoesNotAppendAnEmptyPlanQuery()
     {

@@ -347,13 +347,10 @@ public partial class EstimateView
             // Summary uses automatic row height even with single-line names
             // (wrapped numeric cells). Start from its minimum height as an
             // upper bound, then measure the real containers before rendering.
-            double OpeningRowHeight() => grid.RowHeight > 0 ? grid.RowHeight : TableRowHeightPolicy.Minimum(grid.FontSize);
-            int MeasuredBudget() => grid.IsArrangeValid && grid.IsVisible &&
-                GridViewportOffsets.FindViewport(GridViewportOffsets.FindScrollViewer(grid)) is { ActualHeight: > 0 } viewport
-                ? EstimateRowViewIndex.OpeningViewportRowBudget(viewport.ActualHeight, 0, OpeningRowHeight()) : 0;
+            int MeasuredBudget() => OpeningGridRows.MeasuredViewportBudget(grid);
             var firstPaintRows = previewView is null ? 0 : MeasuredBudget();
             if (firstPaintRows == 0 && previewView is not null)
-                firstPaintRows = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, OpeningRowHeight());
+                firstPaintRows = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, OpeningGridRows.RowHeightBound(grid));
             var offer = new TaskCompletionSource<(CostSummaryData Data, SqlWriteFeedCursor Cursor, SummaryRow[] Rows)>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             var formatted = new TaskCompletionSource<IReadOnlyList<SummaryRow>>(TaskCreationOptions.RunContinuationsAsynchronously);

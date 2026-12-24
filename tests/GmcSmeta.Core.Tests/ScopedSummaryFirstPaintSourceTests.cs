@@ -61,12 +61,15 @@ public sealed class ScopedSummaryFirstPaintSourceTests
     public void RealViewportUsesMeasuredHeightAndNeverResetsTheConfirmedCollection()
     {
         var source = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
-        Assert.Contains("grid.RowHeight > 0 ? grid.RowHeight : TableRowHeightPolicy.Minimum(grid.FontSize)", source);
-        Assert.Contains("OpeningViewportRowBudget(viewport.ActualHeight, 0, OpeningRowHeight())", source);
+        Assert.Contains("OpeningGridRows.MeasuredViewportBudget(grid)", source);
+        Assert.Contains("OpeningGridRows.RowHeightBound(grid)", source);
         Assert.Contains("var firstPaintRows = previewView is null ? 0 : MeasuredBudget()", source);
         Assert.Contains("OpeningGridRows.TryTrimToViewport(grid, mounted, Live)", source);
         Assert.Contains("if (!(grid.RowHeight > 0) && Live()", source); // fixed-height path remains measured directly
         var common = AppResourceSource.ReadSource("OpeningGridRows.cs");
+        Assert.Contains("TableRowHeightPolicy.Minimum(grid.FontSize)", common);
+        Assert.Contains("OpeningViewportRowBudget(viewport.ActualHeight, 0, RowHeightBound(grid))", common);
+        Assert.Contains("adaptive && !(grid.RowHeight > 0) && grid.IsVisible && !TryTrimToViewport(grid, visible, Owns)", common);
         Assert.Contains("GridViewportOffsets.VisibleItems(grid).Count()", common);
         Assert.Contains("source.Count > shown + 4", common);
         Assert.Contains("GridViewportOffsets.FindScrollViewer(grid)?.VerticalOffset != 0", common);

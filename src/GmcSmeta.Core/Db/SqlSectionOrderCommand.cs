@@ -204,6 +204,28 @@ internal sealed class SqlSectionOrderOriginal
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
         """ + "\n" + OwnedStructureGraphSql;
 
+    // Read-only witness for a retained signed ordinary DS. No writer
+    // consumes this identity, and local signed acts remain allowed. The
+    // normal graph's exact legal owner and foreign-stage/act guards stay.
+    internal static readonly string RetainedSignedDopIdentitySql =
+        "SELECT " + OwnedIdentityColumns + " " + OwnedIdentityFrom + """
+          AND c.kind=N'dop' AND c.locked=1 AND c.stage_of IS NULL
+          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
+              LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
+              WHERE sy.contract_id=c.id AND sy.parent_id IS NOT NULL AND
+                (parent.id IS NULL OR parent.contract_id<>c.id))
+          AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+              LEFT JOIN dbo.positions parent ON parent.id=p.parent_id
+              LEFT JOIN dbo.systems parentSy ON parentSy.id=parent.system_id
+              WHERE sy.contract_id=c.id AND p.parent_id IS NOT NULL AND
+                (parentSy.id IS NULL OR parentSy.contract_id<>c.id))
+          AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+              JOIN dbo.positions child ON child.parent_id=p.id
+              JOIN dbo.systems childSy ON childSy.id=child.system_id
+              WHERE sy.contract_id=c.id AND childSy.contract_id<>c.id)
+        """ + "\n" + OwnedStructureGraphBeforeAct + OwnedStructureGraphAfterAct;
+
     // R39 only: section labels/order in an unlocked estimate remain editable
     // with signed KS. Their next print intentionally uses the live sections,
     // exactly as legacy (owner decision 18.12.2026). Other structural writers

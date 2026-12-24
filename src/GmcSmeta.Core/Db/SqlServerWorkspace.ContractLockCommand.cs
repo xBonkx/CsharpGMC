@@ -121,14 +121,65 @@ public static partial class SqlServerWorkspace
                 d.AnnexDisplayTitle, d.SupportsFinalDiscount, d.DeclaredMaterial, d.DeclaredTotal
             });
 
+        // A separate empty DS may be removed from its card without changing
+        // a retained signed estimate. Reuse the same native signature reader
+        // used by sign/unlock, with exact current legal owner and graph proof.
+        internal static string ReadRetainedDopSignature(SqlConnection conn, SqlTransaction tx,
+            long id, long objectId, long agreementId, long companyId, long mainId, Guid epoch,
+            CancellationToken token)
+        {
+            using (var identity = new SqlCommand(SqlSectionOrderOriginal.RetainedSignedDopIdentitySql, conn, tx))
+            {
+                identity.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+                using var cancellation = SqlReadCancellation.Register(identity, token);
+                using var reader = SqlReadCancellation.ExecuteReader(identity, token);
+                var actual = SqlSectionIdentity.ReadOwned(reader, id, token);
+                if (actual.ProtocolEpoch != epoch || actual.ObjectId != objectId ||
+                    actual.AgreementId != agreementId || actual.CompanyId != companyId ||
+                    actual.BaseContractId != mainId || actual.StageOf.HasValue ||
+                    !actual.Locked || actual.Kind != "dop" || reader.NextResult())
+                    throw new SqlWriteDependencyException("Изменилось исходное подписанное ДС.");
+            }
+            return RetainedDopSignatureDigest(Read(conn, tx, id, epoch, token, includeContent: true,
+                retainReadLocks: true), id, objectId, agreementId, companyId, mainId);
+        }
+
+        internal static string RetainedDopSignatureDigest(Original state, long id, long objectId,
+            long agreementId, long companyId, long mainId)
+        {
+            var owner = state.Identity;
+            if (state.Epoch == Guid.Empty || id <= 0 || objectId <= 0 || agreementId <= 0 || companyId <= 0 || mainId <= 0 ||
+                state.ContractId != id || owner.ObjectId != objectId || owner.AgreementId != agreementId ||
+                owner.CompanyId != companyId || owner.BaseId != mainId || owner.StageOf.HasValue ||
+                owner.Kind != "dop" || !state.Locked || state.LockedAt is null ||
+                string.IsNullOrEmpty(state.LockedBy) || state.Content.Length != 64)
+                throw new SqlWriteDependencyException("Не подтверждена подпись сохраняемого ДС.");
+            // The common Content already hashes all native signed client
+            // fields/rows. Include its exact identity and signature fields too,
+            // using the same scalar codec (NULL, UTF-16, datetime precision).
+            return SqlWriteFingerprint.ComputeEvidence(writer =>
+            {
+                writer.Write((byte)1);
+                writer.Write(state.Epoch.ToByteArray());
+                foreach (var value in new object?[] { state.ContractId, owner.ObjectId, owner.Kind,
+                    owner.AgreementId, owner.BaseId, owner.StageOf, owner.CompanyId, owner.Form, owner.TagId,
+                    state.Locked, state.LockedBy, state.LockedAt, state.Content })
+                    SqlWriteBinaryCodec.Scalar(writer, SqlWriteValue.From(value));
+            });
+        }
+
         private static Original Read(SqlConnection conn, SqlTransaction tx, long id, Guid epoch,
-            CancellationToken token, bool includeContent)
+            CancellationToken token, bool includeContent, bool retainReadLocks = false)
         {
             // Scoped writes hold the canonical document lifecycle fences.
             // A PK update lock pins the selected header; never acquire a
             // database-wide or legacy revision lock to protect this graph.
-            var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(UPDLOCK,HOLDLOCK)";
             var shared = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(HOLDLOCK)";
+            var hint = retainReadLocks ? shared : tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH(UPDLOCK,HOLDLOCK)";
+            // A retained signed peer is read-only. Keep its exact content
+            // ranges shared until commit rather than granting an update lock.
+            var contentHold = retainReadLocks && tx.IsolationLevel != IsolationLevel.Snapshot
+                ? " WITH(HOLDLOCK,FORCESEEK)" : "";
             using var cmd = new SqlCommand(
                 "SELECT c.object_id,c.kind,c.agreement_id,c.base_contract_id,c.stage_of,c.company_id,c.form,t.id," +
                 "c.locked,c.locked_by,c.locked_at" +
@@ -153,14 +204,14 @@ public static partial class SqlServerWorkspace
                 " WHERE m.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND m.[value] IS NOT NULL)" +
                 " AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml" + shared + " WHERE ml.document_id=c.id AND" +
                 " (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id));" +
-                (includeContent ? """
+                (includeContent ? $"""
                     SELECT sy.id,sy.parent_id,sy.name,sy.[order],sy.smr_amount,sy.source_num,sy.stage_sys_src
-                    FROM dbo.systems sy WHERE sy.contract_id=@id ORDER BY sy.id;
+                    FROM dbo.systems sy{contentHold} WHERE sy.contract_id=@id ORDER BY sy.id;
                     SELECT p.id,p.system_id,p.parent_id,p.catalog_item_id,p.num,p.name,p.unit,p.qty,p.price,
                            p.note,p.[order],p.work_price,p.area_manual,p.basis,p.extra_json,p.formulas,p.out_of_kp,p.stage_src
-                    FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                    FROM dbo.positions p{contentHold} JOIN dbo.systems sy{contentHold} ON sy.id=p.system_id
                     WHERE sy.contract_id=@id ORDER BY p.id;
-                    SELECT id,object_id,stage_rest,stage_sum FROM dbo.contracts WHERE stage_of=@id ORDER BY id;
+                    SELECT id,object_id,stage_rest,stage_sum FROM dbo.contracts{contentHold} WHERE stage_of=@id ORDER BY id;
                     """ : ""), conn, tx);
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             using var cancellation = SqlReadCancellation.Register(cmd, token);

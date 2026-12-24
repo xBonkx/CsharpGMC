@@ -31,6 +31,10 @@ public sealed class MaterialsOpeningViewportSourceTests
         var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
         Assert.Contains("ReferenceEquals(visit, _checkedMaterialsOpening) && Visible() && Eligible()", handoff);
         Assert.Contains("BindOpeningRows(grid, prefix, Live", handoff);
+        Assert.Contains("OpeningGridRows.MeasuredViewportBudget(grid)", handoff);
+        Assert.Contains("OpeningGridRows.RowHeightBound(grid)", handoff);
+        Assert.Contains("OpeningGridRows.TryTrimToViewport(grid, mounted, Live)", handoff);
+        Assert.DoesNotContain("OpeningViewportRowBudget(grid.ActualHeight, 64)", handoff);
         // The shared binder checks its owner on each tail Add. Both scoped producers use
         // ScopedLoadInvalid's editor check; the legacy producer must supply the same fence.
         Assert.Contains("bool Eligible() => ownerAndEditorIdle()", handoff);

@@ -1142,10 +1142,8 @@ public partial class EstimateView : UserControl
                 if (double.IsNaN(EstimateGrid.RowHeight) && EstimateGrid.IsLoaded &&
                     opening.Source is System.Collections.ObjectModel.ObservableCollection<EditableEstimateRow> source)
                 {
-                    EstimateGrid.UpdateLayout();
-                    int shown = GridViewportOffsets.VisibleItems(EstimateGrid).Count();
-                    if (shown == 0 || !Owns()) ClearInitialEstimateViewport(request);
-                    else while (source.Count > shown + 4 && Active()) source.RemoveAt(source.Count - 1);
+                    if (!OpeningGridRows.TryTrimToViewport(EstimateGrid, source, Owns) && Active())
+                        ClearInitialEstimateViewport(request);
                 }
                 return opening.Visible = await complete();
             }
@@ -1603,7 +1601,7 @@ public partial class EstimateView : UserControl
                         componentsCollapsed == _ordinaryComponentsCollapsed;
                     int RowBudget() => EstimateRowViewIndex.OpeningViewportRowBudget(
                         GridViewportOffsets.FindViewport(EstimateScrollViewer())?.ActualHeight ?? 0, chrome: 0,
-                        rowHeight: double.IsNaN(EstimateGrid.RowHeight) ? TableRowHeightPolicy.Minimum(EstimateGrid.FontSize) : EstimateGrid.RowHeight);
+                        rowHeight: OpeningGridRows.RowHeightBound(EstimateGrid));
                     var rowBudget = RowBudget();
                     var viewportReady = rowBudget > 0 && initial.Rows.Count > 0 &&
                         ViewportOwnerCurrent()

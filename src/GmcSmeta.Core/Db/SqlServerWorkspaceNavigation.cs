@@ -466,14 +466,22 @@ public static class SqlServerWorkspaceNavigation
     public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn) =>
         ReadCompanies(conn, CancellationToken.None);
 
-    internal static Task<(IReadOnlyList<CompanyEntry> Rows, SqlWriteFeedCursor Cursor,bool ContactEditable)> ReadOwnedCompaniesAsync(
-        string connectionString, string nonce, SqlWriteFeedCursor floor, CancellationToken token,bool verifyContactReceipt=false) =>
+    internal sealed record OwnedCompanySnapshot(IReadOnlyList<CompanyEntry> Rows,SqlWriteFeedCursor Cursor,
+        bool ContactEditable,bool CreateEditable,long? CreatedId);
+    internal static Task<OwnedCompanySnapshot> ReadOwnedCompaniesAsync(
+        string connectionString, string nonce, SqlWriteFeedCursor floor, CancellationToken token,bool verifyContactReceipt=false,
+        SqlCompanyCreateCommand? creation=null,SqlWriteReceipt? creationReceipt=null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
-            var enabled=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlCompanyContactCommand.FixtureKind);
-            var native=(enabled||verifyContactReceipt) && SqlCompanyContactCommand.ReviewedShape(conn,tx);
-            return (ReadCompanies(conn, ct, tx,captureContacts:native), cursor,enabled&&native);
+            var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct);
+            var enabled=kinds.Contains(SqlCompanyContactCommand.FixtureKind);
+            var create=kinds.Contains(SqlCompanyCreateCommand.FixtureKind);
+            var native=(enabled||create||verifyContactReceipt) && SqlCompanyContactCommand.ReviewedShape(conn,tx);
+            var createReady=create && native && SqlCompanyCreateCommand.ReviewedShape(conn,tx,contactShapeProven:true);
+            long? created=creation is not null && creationReceipt is not null
+                ? creation.ReadConfirmedId(conn,tx,creationReceipt,ct):null;
+            return new OwnedCompanySnapshot(ReadCompanies(conn, ct, tx,captureContacts:native),cursor,enabled&&native,createReady,created);
         }, token);
 
     public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token) =>

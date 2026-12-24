@@ -60,7 +60,8 @@ public static partial class SqlServerTrash
             throw new SqlWriteDependencyException("Изменилось исходное юридическое основание ДС.");
         var retained = members.Where(id => id != evidence.ParentMainId).ToArray();
         var native = SqlExcelCreateCommand.ReadDsBases(conn, tx, evidence.ObjectId, evidence.ParentMainId, expectedChildId,
-            token, lockExactParent: forWrite, requireUnlocked: true, retainedDops: retained);
+            token, lockExactParent: forWrite, requireUnlocked: true, retainedDops: retained,
+            retainedSignatureEpoch: cursor.ProtocolEpoch, hasLockedRetained: out var hasLockedRetained);
         var nativeFamily = EmptyDopFamilyNativeDigest(evidence.ParentMainId, members, native);
 
         // Restoring this pair preserves the saved document form, not the folder default.
@@ -70,7 +71,7 @@ public static partial class SqlServerTrash
             folder.Members.Any(e => e.Id != expectedChildId && e.Order == evidence.Order))
             throw new SqlWriteDependencyException("Исходное место ДС в объекте изменилось или уже занято.");
         var acts = retained.Length == 0 ? null :
-            ReadRetainedDopActs(conn, tx, evidence, members, expectedChildId, token);
+            ReadRetainedDopActs(conn, tx, evidence, members, expectedChildId, token, hasLockedRetained);
         return new(nativeFamily, card.Native, EmptyDopFolderNativeDigest(folder, expectedChildId), folder.Name, acts);
     }
 
@@ -79,7 +80,8 @@ public static partial class SqlServerTrash
     // native headers/lines and KS-3 storage must remain identical through the
     // paired lifecycle. Use the same native peer read as act deletion/creation.
     private static EmptyDopActWitness? ReadRetainedDopActs(SqlConnection conn, SqlTransaction tx,
-        EmptyDopEvidence evidence, IReadOnlyList<long> members, long? selected, CancellationToken token)
+        EmptyDopEvidence evidence, IReadOnlyList<long> members, long? selected, CancellationToken token,
+        bool hasLockedRetained)
     {
         using var count = new SqlCommand($"""
             SELECT (SELECT COUNT(*) FROM (SELECT TOP({SqlActChargeOriginal.MaxNativePeerActs + 1}) a.id
@@ -112,7 +114,10 @@ public static partial class SqlServerTrash
             if (!reader.Read()) throw InvalidEmptyDop();
             acts = reader.GetInt32(0);
             lines = reader.GetInt32(1);
-            if (acts == 0 && lines == 0)
+            // A signed estimate, like a signed KS, must never acquire a
+            // different legal overview merely because the removed DS was empty.
+            // Reuse the ordinary native VAT/zero-contribution requirement.
+            if (acts == 0 && lines == 0 && !hasLockedRetained)
             {
                 if (reader.Read() || reader.NextResult()) throw InvalidEmptyDop();
                 return null;

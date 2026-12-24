@@ -75,13 +75,12 @@ public sealed partial class CompanyWindow : Window
 
         var left = new DockPanel { Margin = LayoutSpacing.Get("LayoutFormPairGap") };
         Grid.SetColumn(left, 0); layout.Children.Add(left);
-        if (!readOnly)
-        {
-            var leftButtons = WorkspaceWindowUi.Buttons(
-                WorkspaceWindowUi.Button("Добавить", (_, _) => New()),
-                WorkspaceWindowUi.Button("Удалить", async (_, _) => await DeleteAsync()));
-            DockPanel.SetDock(leftButtons, Dock.Bottom); left.Children.Add(leftButtons);
-        }
+        var add=WorkspaceWindowUi.Button("Добавить",(_,_)=>New());
+        _newCompanyButton=readOnly?add:null;
+        if(readOnly) add.IsEnabled=false;
+        var leftButtons=readOnly?WorkspaceWindowUi.Buttons(add):WorkspaceWindowUi.Buttons(
+            add,WorkspaceWindowUi.Button("Удалить",async (_,_)=>await DeleteAsync()));
+        DockPanel.SetDock(leftButtons,Dock.Bottom); left.Children.Add(leftButtons);
         left.Children.Add(_list);
 
         // The left pane already owns the 12-DIP inter-pane gap.
@@ -108,19 +107,22 @@ public sealed partial class CompanyWindow : Window
         form.Children.Add(logoCaption);
         var logoControls = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewNoticeInset") };
         logoControls.Children.Add(ReferenceWindowUi.LogoPreview(_logoView));
-        if (!readOnly)
+        var chooseLogo=WorkspaceWindowUi.Button("Выбрать…",async (_,_)=>await PickLogoAsync());
+        WorkspaceWindowUi.StyleButton(chooseLogo,icon:"IconLabelUpload");
+        var clearLogo=WorkspaceWindowUi.Button("Убрать",(_,_) =>
         {
-            var chooseLogo=WorkspaceWindowUi.Button("Выбрать…", async (_,_)=>await PickLogoAsync());
-            WorkspaceWindowUi.StyleButton(chooseLogo,icon:"IconLabelUpload");
-            var clearLogo=WorkspaceWindowUi.Button("Убрать", (_,_)=>
-            {
-                _logo = null; _logoView.Source = null; _dirty = true;
-            });
-            WorkspaceWindowUi.StyleButton(clearLogo,icon:"IconLabelX");
-            var logoButtons=WorkspaceWindowUi.Buttons(chooseLogo,clearLogo);
-            logoButtons.HorizontalAlignment=HorizontalAlignment.Left;logoButtons.Margin=LayoutSpacing.Get("LayoutCompactTopGap");
-            logoControls.Children.Add(logoButtons);
+            if(_ownedCompanies is not null && !CanEditNewCompany()) return;
+            _logo=null; _logoView.Source=null; _dirty=true; UpdateContactActions();
+        });
+        WorkspaceWindowUi.StyleButton(clearLogo,icon:"IconLabelX");
+        var logoButtons=WorkspaceWindowUi.Buttons(chooseLogo,clearLogo);
+        if(readOnly)
+        {
+            _chooseCompanyLogo=chooseLogo; _clearCompanyLogo=clearLogo;
+            chooseLogo.IsEnabled=clearLogo.IsEnabled=false;
         }
+        logoButtons.HorizontalAlignment=HorizontalAlignment.Left;logoButtons.Margin=LayoutSpacing.Get("LayoutCompactTopGap");
+        logoControls.Children.Add(logoButtons);
         Grid.SetColumn(logoControls, 1); Grid.SetRow(logoControls, Columns.Length);
         form.Children.Add(logoControls);
         var scroll = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -203,11 +205,12 @@ public sealed partial class CompanyWindow : Window
         return SqlFeedSnapshot.RequireRecoveryBasis(retained, live)!;
     }
 
-    private async Task<(IReadOnlyList<SqlServerWorkspaceNavigation.CompanyEntry> Rows,SqlWriteFeedCursor Cursor,bool ContactEditable)>
-        ReadOwnedCompaniesCurrentAsync(OwnedCompanyRead owned,CancellationToken token,bool verifyReceipt=false)
+    private async Task<SqlServerWorkspaceNavigation.OwnedCompanySnapshot>
+        ReadOwnedCompaniesCurrentAsync(OwnedCompanyRead owned,CancellationToken token,bool verifyReceipt=false,
+            SqlCompanyCreateCommand? creation=null,SqlWriteReceipt? creationReceipt=null)
     {
         var floor=RequireOwnedCompaniesFloor(owned,_companiesCursor);
-        var result=await SqlServerWorkspaceNavigation.ReadOwnedCompaniesAsync(_connectionString,owned.Nonce,floor,token,verifyReceipt);
+        var result=await SqlServerWorkspaceNavigation.ReadOwnedCompaniesAsync(_connectionString,owned.Nonce,floor,token,verifyReceipt,creation,creationReceipt);
         token.ThrowIfCancellationRequested();
         if(_closed || !result.Cursor.IsCompletedContinuationOf(RequireOwnedCompaniesFloor(owned,floor)))
             throw new System.Data.DBConcurrencyException("Список обновился. Нажмите «Обновить».");
@@ -226,11 +229,13 @@ public sealed partial class CompanyWindow : Window
     }
 
     private void PublishOwnedCompanies(OwnedCompanyRead owned,
-        (IReadOnlyList<SqlServerWorkspaceNavigation.CompanyEntry> Rows,SqlWriteFeedCursor Cursor,bool ContactEditable) result)
+        SqlServerWorkspaceNavigation.OwnedCompanySnapshot result)
     {
         var selection=_editingId;
         _companiesCursor=result.Cursor;
         _contactCapability=result.ContactEditable;
+        _createCapability=result.CreateEditable;
+        _creatingCompany=false;
         _loading=true;
         _dirty=false;
         _companies=result.Rows;
@@ -238,9 +243,20 @@ public sealed partial class CompanyWindow : Window
         if(!OwnedCompanyOwnerCurrent(owned)) { ClearOwnedCompanyDisplay(); return; }
         _list.SelectedItem=_companies.FirstOrDefault(c=>c.Id==selection)??_companies.FirstOrDefault();
         _loading=false;
-        if(!OwnedCompanyOwnerCurrent(owned) || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry item)
-            ClearOwnedCompanyDisplay();
-        else Show(item);
+        if(!OwnedCompanyOwnerCurrent(owned)) ClearOwnedCompanyDisplay();
+        else if(_list.SelectedItem is SqlServerWorkspaceNavigation.CompanyEntry item) Show(item);
+        else if(_createCapability && _pendingContact is null) New();
+        else
+        {
+            // Empty directory is still an authoritative snapshot, not an
+            // unavailable owner. Retain the proven creation capability.
+            _loading=true;
+            _editingId=0;
+            foreach(var field in _fields.Values) field.Clear();
+            _logo=null; _logoView.Source=null;
+            _loading=false;
+            UpdateContactActions();
+        }
     }
 
     private void ClearOwnedCompanyDisplay()
@@ -248,6 +264,8 @@ public sealed partial class CompanyWindow : Window
         _loading = true;
         _companies = [];
         _contactCapability=false;
+        _createCapability=false;
+        _creatingCompany=false;
         _dirty=false;
         _editingId = 0;
         _list.ItemsSource = null;
@@ -316,6 +334,7 @@ public sealed partial class CompanyWindow : Window
     {
         _loading = true;
         _editingId = entry.Id;
+        _creatingCompany=false;
         _fields["Name"].Text = entry.Name; _fields["Address"].Text = entry.Address;
         _fields["InnKpp"].Text = entry.InnKpp; _fields["Phone"].Text = entry.Phone;
         _fields["Email"].Text = entry.Email; _fields["Vat"].Text = entry.VatRate.ToString("0.############################", CultureInfo.GetCultureInfo("ru-RU"));
@@ -330,6 +349,7 @@ public sealed partial class CompanyWindow : Window
 
     private void New()
     {
+        if(_ownedCompanies is not null && !CanStartCompanyCreation()) return;
         if (_dirty)
         {
             MessageBox.Show(this, "Сначала сохраните изменения или нажмите «Обновить».",
@@ -338,10 +358,12 @@ public sealed partial class CompanyWindow : Window
         }
         _loading = true; _list.SelectedIndex = -1;
         _editingId = 0;
+        _creatingCompany=_ownedCompanies is not null;
         foreach (var field in _fields.Values) field.Clear();
         _fields["Vat"].Text = "22";
         _logo = null; _logoView.Source = null;
         _dirty = false; _loading = false;
+        UpdateContactActions();
         _fields["Name"].Focus();
     }
 
@@ -378,7 +400,7 @@ public sealed partial class CompanyWindow : Window
 
     private async Task PickLogoAsync()
     {
-        if (_ownedCompanies is not null) return;
+        if(_ownedCompanies is not null && !CanEditNewCompany()) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null) return;
         var dialog = new OpenFileDialog
@@ -404,11 +426,29 @@ public sealed partial class CompanyWindow : Window
                 bitmap.Freeze();
                 return (Bytes: bytes, Bitmap: bitmap);
             });
+            if(_ownedCompanies is not null && !CanEditNewCompany()) return;
             _logo = imported.Bytes;
             _logoView.Source = imported.Bitmap;
             _dirty = true;
+            UpdateContactActions();
         }
         catch (Exception ex) { WorkspaceWindowUi.Error(this, ex, "Логотип"); }
+    }
+
+    private SqlServerWorkspaceNavigation.CompanyEntry? CaptureCompanyEditor(SqlServerWorkspaceNavigation.CompanyEntry? previous)
+    {
+        var rawVat = _fields["Vat"].Text.Trim().Replace('.', ',');
+        if (!decimal.TryParse(rawVat, NumberStyles.Number, CultureInfo.GetCultureInfo("ru-RU"), out var vat))
+        {
+            MessageBox.Show(this, "Укажите корректный НДС, %.", Title);
+            return null;
+        }
+        return new SqlServerWorkspaceNavigation.CompanyEntry(
+            _editingId, _fields["Name"].Text.Trim(), _fields["Address"].Text,
+            _fields["InnKpp"].Text, _fields["Phone"].Text, _fields["Email"].Text, vat,
+            _fields["LegalFull"].Text, _fields["SignerPost"].Text, _fields["SignerName"].Text,
+            previous?.Order ?? _companies.Count, previous?.Uses ?? 0)
+        { Logo = _logo?.ToArray() };
     }
 
     private async Task SaveAsync()
@@ -417,19 +457,9 @@ public sealed partial class CompanyWindow : Window
         using var operation = _operation.TryEnter(this);
         if (operation is null || !RequireRevision()) return;
         var revision = _revision;
-        var rawVat = _fields["Vat"].Text.Trim().Replace('.', ',');
-        if (!decimal.TryParse(rawVat, NumberStyles.Number, CultureInfo.GetCultureInfo("ru-RU"), out var vat))
-        {
-            MessageBox.Show(this, "Укажите корректный НДС, %.", Title);
-            return;
-        }
         var previous = _companies.FirstOrDefault(c => c.Id == _editingId);
-        var company = new SqlServerWorkspaceNavigation.CompanyEntry(
-            _editingId, _fields["Name"].Text.Trim(), _fields["Address"].Text,
-            _fields["InnKpp"].Text, _fields["Phone"].Text, _fields["Email"].Text, vat,
-            _fields["LegalFull"].Text, _fields["SignerPost"].Text, _fields["SignerName"].Text,
-            previous?.Order ?? _companies.Count, previous?.Uses ?? 0)
-        { Logo = _logo?.ToArray() };
+        if(CaptureCompanyEditor(previous) is not { } company) return;
+        var vat=company.VatRate;
         // Preserve the actual SQL FLOAT (or NULL), not the decimal display projection.
         var originalVat = previous is not null && vat == previous.VatRate ? previous.NativeVatRate : null;
         if (!LegacyAdmissionCurrent) return;

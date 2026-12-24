@@ -62,6 +62,7 @@ public partial class EstimateView
         internal SqlWriteReceipt? ConfirmedReceipt { get; set; }
         internal SqlScopedNumericCell? ProjectedNumber { get; set; }
         internal ScopedCellInput? NumericSuccessor { get; set; }
+        internal SqlScopedNumericCell? OtherFieldOriginal { get; init; }
     }
 
     private sealed record GroupPriceProjection(decimal Price, decimal Amount, SqlPurchasePriceKeyCommand Command,
@@ -272,7 +273,15 @@ public partial class EstimateView
         if (latest.Length == burst.Accepted.Count && !burst.Accepted.Any(a=>a.NumericSuccessor is not null)) return new(document, cells, latest);
         // Final native values cannot prove the intermediate operations. Preserve the
         // complete confirmed FIFO for the feed fence and read only its terminal cells.
-        if (burst.CostTabOwner is not null || !OrdinaryEstimateMoneyOwner ||
+        // The adopted warm sale and the КП quantity occupy two different
+        // physical keys on the same row. The original captured at admission
+        // and exact owner ACK are still required; no unordered readback.
+        var crossField=burst.HasCrossTabSale && burst.Accepted is [var warmSaleEntry,var warmQtyEntry] &&
+            warmSaleEntry.Field=="price" && warmQtyEntry.Field=="qty" && warmSaleEntry.Id==warmQtyEntry.Id &&
+            ReferenceEquals(warmSaleEntry.NumericSuccessor,warmQtyEntry) && warmQtyEntry.OtherFieldOriginal is {} originalField &&
+            warmSaleEntry.Command.Adapter is SqlPurchasePriceKeyCommand firstNumber && warmQtyEntry.Command.Adapter is SqlPurchasePriceKeyCommand secondNumber &&
+            secondNumber.FollowsLiteralEstimateField(firstNumber,originalField) && burst.Accepted.All(a=>OwnCellReceipt(burst,a));
+        if (burst.CostTabOwner is not null && !crossField || !OrdinaryEstimateMoneyOwner ||
             burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
                 a.ConfirmedReceipt is null || a.Command.Intent.AtomicGroupId is not null)) return null;
         var journal = burst.Accepted.Select(a => a.ConfirmedReceipt!).ToArray();
@@ -457,7 +466,8 @@ public partial class EstimateView
     private abstract record WarmEstimateArrival(ScopedCellInput Input, EstimateDocument Image, Func<bool> Basis,
         Func<bool> Owner, Func<EstimateRow,bool> SamePeer):IWarmInput;
     private sealed record WarmEstimateSale(ScopedCellInput Input,EditableEstimateRow Source,decimal Price,EstimateDocument Image,
-        Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):WarmEstimateArrival(Input,Image,Basis,Owner,SamePeer);
+        EstimateRow After,Func<bool> SameRootNative,Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer)
+        :WarmEstimateArrival(Input,Image,Basis,Owner,SamePeer);
     private sealed record WarmEstimateArticle(ScopedCellInput Input,AcceptedMoneyImage Articles,SqlServerCostTotals.OwnedTotals Read,
         Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer,bool Footer=false,int Count=1,int HeaderIndex=0,ScopedCellInput? PriorRoot=null):WarmEstimateArrival(Input,Articles.Document,Basis,Owner,SamePeer);
     private sealed record FooterMixedPercent(ScopedCellInput First,SqlTotalsArticleOriginal Original,SqlServerCostTotals.OwnedTotals Read,
@@ -634,13 +644,20 @@ public partial class EstimateView
             _ => false
         };
 
-    private bool ScopedInputLaneAllows(ScopedCellBurst burst,SqlWritePreparedCommand next,IWarmInput? requiredPrefix=null) =>
+    private bool ScopedInputLaneAllows(ScopedCellBurst burst,SqlWritePreparedCommand next,IWarmInput? requiredPrefix=null,
+        ScopedCellInput? predecessor=null,SqlScopedNumericCell? otherFieldOriginal=null) =>
         ScopedInputLaneReady(burst.Document,_visibleEstimateMode,requiredPrefix) && ReferenceEquals(burst,_scopedCellBurst) &&
         next.FixtureNonce==burst.Nonce && ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
         DirectInput(next) && burst.Accepted.All(a => a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
             PendingOrConfirmedPrice(a) && DirectInput(a.Command) && a.Command.Intent.OperationId!=next.Intent.OperationId &&
-            !a.Command.DomainScope.ConflictsWith(next.DomainScope));
+            (!a.Command.DomainScope.ConflictsWith(next.DomainScope) ||
+                // Same-row logical keys serialize their shared physical formulas
+                // lock in the existing FIFO. Only the exact dependent pair may
+                // reserve before its predecessor's ACK; SQL locks stay intact.
+                requiredPrefix is WarmEstimateSale sale && ReferenceEquals(sale.Input,a) && ReferenceEquals(a,predecessor) &&
+                otherFieldOriginal is not null && a.Command.Adapter is SqlPurchasePriceKeyCommand first &&
+                next.Adapter is SqlPurchasePriceKeyCommand second && second.FollowsLiteralEstimateField(first,otherFieldOriginal)));
 
     private sealed record InputReadback(long Request,CancellationTokenSource Read,ScopedCellBurst Burst,
         ScopedCells Cells,ContractCellSaveQueue Queue,SqlWriteFeedCursor? Observed,long Visit,string Mode)
@@ -780,15 +797,22 @@ public partial class EstimateView
         return prior;
     }
 
-    private WarmEstimateArrival? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field) =>
-        WarmEstimateInput(burst) is {} prefix && (field=="qty" || field=="price" && prefix is (WarmEstimateSale or WarmEstimateArticle)) &&
-        (prefix is WarmEstimateArticle article ? article.PriorRoot is null ||
+    private WarmEstimateArrival? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field)
+    {
+        if (WarmEstimateInput(burst) is not {} prefix || !(field=="qty" || field=="price" && prefix is (WarmEstimateSale or WarmEstimateArticle)) ||
+            row is not { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } ||
+            !ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) || !HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) ||
+            _scopedCells is not {} kp || !CanProjectIndependentLeaf(row.Source,field,kp) || NeedsFinancialEditorGraph([row.Id],field) ||
+            row.Source.SortKey < 0 || row.Source.SortKey >= prefix.Image.Rows.Count || !prefix.SamePeer(row.Source)) return null;
+        if (prefix is WarmEstimateSale sale && prefix.Input.Id==row.Id)
+            return field=="qty" && _doc.CompanyId is null && ReferenceEquals(sale.Source,row) &&
+                prefix.Image.Rows[row.Source.SortKey]==sale.After && sale.SameRootNative() &&
+                kp.Numbers.TryGetValue((row.Id,"qty"),out var other) && sale.Input.Command.Adapter is SqlPurchasePriceKeyCommand first &&
+                first.CanFollowLiteralEstimateField(other) ? sale : null;
+        return (prefix is WarmEstimateArticle article ? article.PriorRoot is null ||
             article.PriorRoot.Id!=row.Id : prefix.Input.Id!=row.Id) &&
-        row is { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } &&
-        ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&
-        _scopedCells is {} kp && CanProjectIndependentLeaf(row.Source,field,kp) && !NeedsFinancialEditorGraph([row.Id],field) &&
-        row.Source.SortKey >= 0 && row.Source.SortKey < prefix.Image.Rows.Count && prefix.Image.Rows[row.Source.SortKey]==row.Source &&
-        prefix.SamePeer(row.Source) ? prefix : null;
+            prefix.Image.Rows[row.Source.SortKey]==row.Source ? prefix : null;
+    }
 
     private bool ScopedCellInputReady(EstimateDocument estimate, EditableEstimateRow row, string? field) =>
         _scopedCellBurst?.CompanyRows is null &&
@@ -836,7 +860,8 @@ public partial class EstimateView
         if (afterPurchase && reverse is null && (PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not { } purchase ||
             prepared.Adapter is not SqlPurchasePriceKeyCommand sale || !purchase.AllowsEstimatePriceAfterMaterialPurchase(sale)))
             return false;
-        var precedingField=FollowingEstimateNumber(burst,row,field);
+        var precedingField=reverse is WarmEstimateSale same && same.Input.Id==row.Id
+            ? same.Input : FollowingEstimateNumber(burst,row,field);
         var otherFieldOriginal=precedingField is null ? null : _scopedCells!.Numbers[(row.Id,field)];
         if (precedingField is not null && (precedingField.Command.Adapter is not SqlPurchasePriceKeyCommand firstField ||
             prepared.Adapter is not SqlPurchasePriceKeyCommand nextField || !nextField.FollowsLiteralEstimateField(firstField,otherFieldOriginal!)))
@@ -1003,7 +1028,8 @@ public partial class EstimateView
     {
         var required=(IWarmInput?)reverse ?? (IWarmInput?)handoff?.Prefix ?? totalsHandoff?.Prefix;
         if (handoff is {} transfer && !transfer.Owner() || totalsHandoff is {} totalsTransfer && !totalsTransfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
-            (required is not null || burst.SupersededOwnRead is not null || footerHandoff is not null) && !ScopedInputLaneAllows(burst,prepared,required) ||
+            (required is not null || burst.SupersededOwnRead is not null || footerHandoff is not null) &&
+                !ScopedInputLaneAllows(burst,prepared,required,predecessor,otherFieldOriginal) ||
             footerHandoff is {} footer && (!footer.Owner() || burst.Accepted is not [var only] || !ReferenceEquals(footer.First,only))) return false;
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
@@ -1070,7 +1096,7 @@ public partial class EstimateView
         // Replace the immutable readback witness only after the independent FIFO slot is owned.
         if (composed is not null) burst.PurchasePair = composed;
         _scopedCellBurst = burst;
-        var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
+        var accepted = new ScopedCellInput(id, field, prepared, recovery, completion) { OtherFieldOriginal=otherFieldOriginal };
         if (predecessor is not null) predecessor.NumericSuccessor = accepted;
         if (reverse is WarmEstimateArticle joined)
         {

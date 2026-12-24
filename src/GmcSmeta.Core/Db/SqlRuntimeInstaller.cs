@@ -94,6 +94,7 @@ internal static class SqlRuntimeInstaller
         SqlCatalogPurchaseIndexes.Ensure(conn, tx);
         var catalogRenameReady=SqlCatalogRenameCommand.EnsureRequiredRanges(conn,tx);
         var companyContactReady=SqlCompanyContactCommand.ReviewedShape(conn,tx);
+        var companyCreateReady=companyContactReady && SqlCompanyCreateCommand.ReviewedNativeShape(conn,tx,contactShapeProven:true);
         SqlEmptyKpFolderIndex.Ensure(conn, tx);
         Execute(LegalIndexDdl, conn, tx);
 
@@ -111,7 +112,8 @@ internal static class SqlRuntimeInstaller
         }
         var kinds = SqlWriteProtocolAdmission.RuntimeInstallKinds
             .Where(kind=>kind!=SqlCatalogRenameCommand.FixtureKind || catalogRenameReady)
-            .Where(kind=>kind!=SqlCompanyContactCommand.FixtureKind || companyContactReady).ToArray();
+            .Where(kind=>kind!=SqlCompanyContactCommand.FixtureKind || companyContactReady)
+            .Where(kind=>kind!=SqlCompanyCreateCommand.FixtureKind || companyCreateReady).ToArray();
         foreach (var kind in kinds)
         {
             using var command = new SqlCommand("INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1);", conn, tx);

@@ -136,6 +136,7 @@ public partial class EstimateView
         PendingCellDisplay.Edit token;
         Func<bool> sourceCurrent;
         Func<EstimateRow,bool> samePeer;
+        Func<bool> sameRootNative;
         SqlWriteFeedCursor? sourceCursor;
         Task<SharedSaleFrame?>? calculation = null;
         decimal? summaryAmount = null;
@@ -149,6 +150,8 @@ public partial class EstimateView
             samePeer = row => _materialsById.TryGetValue(row.Id,out var cost) &&
                 cost is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} &&
                 cost.SystemId==row.SystemId && cost.Qty==row.Qty && cost.Price==row.Price && cost.Name==row.Name && cost.Unit==row.Unit;
+            var originals = _scopedMaterialsCells;
+            sameRootNative = () => ReferenceEquals(originals,_scopedMaterialsCells) && SameNativeRoot(originals);
             token = material.Token;
             sourceCursor = _scopedMaterialsCursor;
             sourceCurrent = () => !material.Uncertain && (!sale || ReferenceEquals(calculation, material.EstimateSale)) && ReferenceEquals(material.Snapshot, _materialsData) &&
@@ -173,12 +176,24 @@ public partial class EstimateView
             var suppliers = _scopedSummarySuppliers;
             samePeer = row => ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
                 SameSummarySalePeer(row,burst,numbers,cells);
+            sameRootNative = () => ReferenceEquals(numbers,_scopedSummaryNumbers) && SameNativeRoot(numbers);
             sourceCurrent = () => ReferenceEquals(sourceCursor, _scopedSummaryCursor) && SameFloor(_summaryFeedObserved) &&
                 ReferenceEquals(data, _costSummaryData) && (!sale || ReferenceEquals(calculation, draft.EstimateSale)) &&
                 ReferenceEquals(token, s.DisplayedPrice(sale)) &&
                 ReferenceEquals(draft, _summaryMoneyDrafts.GetValueOrDefault(item.Command.Intent.OperationId));
         }
         else return;
+
+        // Both editors must retain the exact two native scalars, not just
+        // equal formatted quantity/price labels on the same position.
+        bool SameNativeRoot(ScopedCells? native)
+        {
+            return Same("qty") && Same("price");
+            bool Same(string field) => cells.Numbers.GetValueOrDefault((item.Id,field)) is {} kp &&
+                native?.Numbers.GetValueOrDefault((item.Id,field)) is {} cost &&
+                SqlPlainPositionRead.SameIdentity(kp.Identity,cost.Identity) && kp.FormulaEvidence.Value is null &&
+                cost.FormulaEvidence.Value is null && kp.Value.Equals(cost.Value) && kp.Identity.ProtocolEpoch==burst.Cursor.ProtocolEpoch;
+        }
 
         bool SameFloor(SqlWriteFeedCursor? cursor) => cursor is not null && cursor.Version == burst.Cursor.Version &&
             cursor.IsCompletedContinuationOf(burst.Cursor);
@@ -233,7 +248,7 @@ public partial class EstimateView
                 {
                     bool Basis() => SourceBasis() && SharedSaleLayout && tab.EstimateArrival==CostToEstimateVisit(tab.Mode) &&
                         ReferenceEquals(tab.Image,full) && tab.ImageCurrent?.Invoke()==true && ReferenceEquals(target.Source,frame.Before);
-                    tab.InputPrefix=new WarmEstimateSale(item,target,value,full,Basis,()=>Current() && ReferenceEquals(tab.SharedPrice,release) &&
+                    tab.InputPrefix=new WarmEstimateSale(item,target,value,full,frame.After,sameRootNative,Basis,()=>Current() && ReferenceEquals(tab.SharedPrice,release) &&
                         target.PreviewPriceText==token.Text && target.DisplayAmount==frame.After.Amount,samePeer);
                 }
             }

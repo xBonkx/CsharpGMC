@@ -20,7 +20,8 @@ internal sealed partial class SqlExcelAppendCommand
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] RootTarget[]? ExistingTargets=null,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ChildAppendTarget? ChildParent=null,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? QuantityProof=null,
-        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ChildAppendTarget[]? ChildParents=null);
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ChildAppendTarget[]? ChildParents=null,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ReviewProof=null);
     internal sealed record SectionProof(long[] Ids, int Order, long Audit, string Graph, string AuditDigest);
     private readonly SpecStep? spec;
     private readonly string sourceFile;
@@ -110,7 +111,7 @@ internal sealed partial class SqlExcelAppendCommand
     internal sealed record ChildOrderPlan(int Order,ChildOrderShift[] Shifts);
     internal sealed record SectionSelection(ExcelImportBlock Added,IReadOnlyList<KeptRow> Kept,long[] ExistingSections,
         ChildAppendTarget? ChildParent=null,int[]? ChangedOrdinals=null,IReadOnlyList<ExcelExistingSourceRow>? Appended=null,
-        ChildAppendTarget[]? ChildParents=null)
+        ChildAppendTarget[]? ChildParents=null,string? ReviewProof=null)
     {
         internal ChildAppendTarget[] ParentTargets => ChildParents ?? (ChildParent is { } parent ? [parent] : []);
     }
@@ -120,14 +121,14 @@ internal sealed partial class SqlExcelAppendCommand
 
     internal static SectionSelection? SelectNewSections(ExcelImportBlock block,ExcelExistingUpdatePlan plan,
         IReadOnlyList<ExcelExistingSectionIdentity> native,SqlSectionIdentity owner,bool includeQuantity) =>
-        SelectNewSections(block,plan.Differences,native,includeQuantity,diff=>plan.IsReviewedQuantityMapping(owner,diff));
+        SelectNewSections(block,plan.Differences,native,includeQuantity,diff=>plan.IsReviewedQuantityMapping(owner,diff),plan.ReviewedSkipProof(owner));
 
     internal static SectionSelection? SelectNewSections(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
         IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity=false) =>
-        SelectNewSections(block,differences,native,includeQuantity,null);
+        SelectNewSections(block,differences,native,includeQuantity,null,null);
 
     private static SectionSelection? SelectNewSections(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
-        IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity,Func<ExcelExistingDifference,bool>? reviewedMapping)
+        IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity,Func<ExcelExistingDifference,bool>? reviewedMapping,string? reviewProof)
     {
         static string Normal(string? value)=>ExcelExistingUpdatePlan.Normalize(value);
         // The parser keeps the dedicated native "Обоснование" column in Extra too.
@@ -220,6 +221,11 @@ internal sealed partial class SqlExcelAppendCommand
                 if (p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
                     at[index++] is not { Source:{ ParentOrdinal:null, ParentName:"" } source, Action:ExcelExistingAction.Skip } diff) return null;
                 var family=p.Children.Count!=0;
+                if(diff.ExplicitlySkipped)
+                {
+                    if(!exists || family || reviewProof is null || !ScopedExcelQuantityBatchEvidence.SupportsDifference(diff))return null;
+                    continue; // neither stage nor reserve a native ID for this Excel row
+                }
                 var key=Key(section.Name,p.Name,p.Unit);
                 bool reviewed=includeQuantity && exists && !family && reviewedMapping?.Invoke(diff)==true;
                 if(!keys.TryAdd(key,reviewed) && (!reviewed || !keys[key]))return null;
@@ -362,7 +368,7 @@ internal sealed partial class SqlExcelAppendCommand
             childParents.Select(p=>p.Span!.SectionId).Distinct().Count()==existingSections.Count)
             for(int i=0;i<childParents.Count;i++)childParents[i]=childParents[i] with {Span=null};
         return new(CopyBlock(added),keep.AsReadOnly(),existing ? existingSections.ToArray() : [],childParents.Count==1 ? childParents[0] : null,
-            changed.Count==0 ? null : changed.ToArray(),appended.AsReadOnly(),childParents.Count>1 ? childParents.ToArray() : null);
+            changed.Count==0 ? null : changed.ToArray(),appended.AsReadOnly(),childParents.Count>1 ? childParents.ToArray() : null,reviewProof);
     }
 
     // The matcher's decimal projection can hide a one-bit difference in SQL FLOAT.
@@ -432,6 +438,7 @@ internal sealed partial class SqlExcelAppendCommand
         int newSections=selection.ExistingSections.Length==0 ? selection.Added.Sections.Count : selection.ExistingSections.Count(id=>id==0);
         if((quantity is not null)!=(selection.ChangedOrdinals is {Length:>0}))return null;
         if(quantity is not null && (selection.ChangedOrdinals is not {Length:>0} changed ||
+            selection.ReviewProof is { } reviewed && reviewed!=quantity.PlanId ||
             !changed.Order().SequenceEqual(quantity.Edits.Select(edit=>edit.SourceOrdinal).Order()) ||
             quantity.Edits.Any(edit=>selection.ParentTargets.Any(parent=>parent.Id==edit.Existing.Id)) ||
             !sameSnapshot.WithinQuantityLimit || 1L+sameSnapshot.Origin.Projection.NativeSections.Count+
@@ -467,7 +474,8 @@ internal sealed partial class SqlExcelAppendCommand
         var command=new SqlExcelAppendCommand(nonce,original,file,[selection.Added],Guid.NewGuid(),Guid.NewGuid(),new(hash,catalog,false,null,Kept:kept,Created:created,
             ExistingSection:targets.Length==1 ? targets[0].Id : null,ExistingOrder:targets.Length==1 ? targets[0].Order : null,
             ExistingTargets:targets.Length>1 ? targets : null,ChildParent:children.Length==1 ? children[0] : null,
-            QuantityProof:quantity is null ? null : QuantityProof(quantity),ChildParents:children.Length>1 ? children : null),quantity);
+            QuantityProof:quantity is null ? null : QuantityProof(quantity),ChildParents:children.Length>1 ? children : null,
+            ReviewProof:selection.ReviewProof),quantity);
         SqlServerExcelAppend.RequireAudit(conn,tx,owner.ContractId,owner.ObjectId,command.keys,null,ct);
         return command;
     }
@@ -484,7 +492,7 @@ internal sealed partial class SqlExcelAppendCommand
         var acknowledgement=SqlWriteReceipt.RequireConfirmed(session,Intent,previous); // stored artifact remains mandatory under the writer fence
         return new(FixtureNonce,original,sourceFile,blocks,Guid.NewGuid(),session,
             new(spec.FileHash,spec.Catalog,!spec.Removing,new SqlWriteGeneratedIds.RequestIdentity(Intent),
-                acknowledgement.GeneratedIdentity is { } bytes ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) : null,spec.Kept,spec.Created,spec.ExistingSection,spec.ExistingOrder,spec.ExistingTargets,spec.ChildParent,spec.QuantityProof,spec.ChildParents),quantityEvidence);
+                acknowledgement.GeneratedIdentity is { } bytes ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) : null,spec.Kept,spec.Created,spec.ExistingSection,spec.ExistingOrder,spec.ExistingTargets,spec.ChildParent,spec.QuantityProof,spec.ChildParents,spec.ReviewProof),quantityEvidence);
     }
 
     internal sealed record CatalogInput(string Key,string Name,string Unit);

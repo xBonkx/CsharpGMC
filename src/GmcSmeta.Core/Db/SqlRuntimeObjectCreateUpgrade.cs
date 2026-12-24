@@ -29,6 +29,10 @@ internal static class SqlRuntimeObjectCreateUpgrade
     private static bool ReviewedSystemShape(SqlConnection c, SqlTransaction t) =>
         HasExactGeneratedIdentitySlot(c, t) && SqlKpCopyUndoSql.IsSystemSchemaEligible(c, t, default);
 
+    internal static bool EnableCompanyCreate(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch) =>
+        EnableKind(conn,tx,target,deployment,epoch,SqlCompanyCreateCommand.FixtureKind,SqlCompanyCreateCommand.ReviewedShape);
+
     internal static bool EnableCompanyContact(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyContactCommand.FixtureKind,SqlCompanyContactCommand.ReviewedShape);

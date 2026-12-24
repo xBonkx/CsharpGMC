@@ -604,7 +604,7 @@ public partial class ActsEditorView
                     !ActGrid.Columns.Any(column => column.SortDirection.HasValue) &&
                     !_actViewports.ContainsKey(new ViewportKey(connectionString, contractId, loaded.ActId));
                 var limit = MayShowPrefix() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight, chrome: 0,
-                    rowHeight: TableRowHeightPolicy.Minimum(ActGrid.FontSize)) : 0;
+                    rowHeight: OpeningGridRows.RowHeightBound(ActGrid)) : 0;
                 var prefix = limit > 0 && (long)sheet.Positions.Count + sheet.Systems.Count > limit
                     ? new TaskCompletionSource<KsRowVm[]>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
                 var roundRows = rules.Has(sheet.Form, "round_rows");

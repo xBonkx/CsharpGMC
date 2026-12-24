@@ -713,6 +713,77 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Null(Select(mapped));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExplicitSkipPreservesEveryUnchosenPhysicalTwinAndAllowsIndependentQuantityAndAppend(bool chooseOne)
+    {
+        var a=Existing(45) with {Quantity=chooseOne?2m:9m,Note="Ручная первая марка"};
+        var b=Existing(73) with {Quantity=8m,Note="Ручная вторая марка",Price=775m};
+        var other=Existing(91,"Хомут") with {Name="Хомут",Number="3"};
+        var rows=new[]{a,b,other};
+        var block=new ExcelImportBlock {Sheet="Лист 1",FirstRow=1,LastRow=8};
+        var section=new ExcelImportSection{Name="Раздел"};block.Sections.Add(section);
+        section.Positions.Add(new(){Name="Труба",Number="1",Unit="м",Quantity=5m,SourceRow=3});
+        section.Positions.Add(new(){Name="Труба",Number="2",Unit="м",Quantity=7m,SourceRow=4});
+        section.Positions.Add(new(){Name="Хомут",Number="3",Unit="м",Quantity=3m,SourceRow=5});
+        section.Positions.Add(new(){Name="Отвод",Number="20",Unit="м",Quantity=3m,SourceRow=6});
+        var sources=ExcelExistingUpdatePlan.Flatten([block]).ToArray();
+        ExcelExistingSectionIdentity[] sections=[new(7,null,"Раздел",null)];
+        SqlExcelAppendCommand.SectionSelection? Select(ExcelExistingUpdatePlan plan,SqlSectionIdentity? owner=null) =>
+            SqlExcelAppendCommand.SelectNewSections(block,plan,sections,owner??Owner,includeQuantity:true);
+        var plan=Plan(rows,sources);
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+        Assert.False(offer.CanComplete([])); // not enough safe targets for automatic pairing
+        Assert.Null(Select(plan));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(plan,rows.Select(Raw).ToArray(),[3]));
+        var first=offer.Choose([],1,0);
+        Assert.True(Assert.Single(first).Skipped);
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,first));
+        Assert.Equal(chooseOne?new[]{a.Id}:Array.Empty<long>(),offer.Available(offer.For(sources[1])!,first).Select(c=>c.Id));
+        var decisions=offer.Choose(first,2,chooseOne?a.Id:0);
+        var reviewed=plan.ResolveScopedQuantityMapping(Owner,decisions);
+        Assert.NotEqual(plan.PlanId,reviewed.PlanId);
+        Assert.Equal(reviewed.PlanId,reviewed.ReviewedSkipProof(Owner));
+        Assert.Null(reviewed.ReviewedSkipProof(Owner with {CompanyId=999}));
+        Assert.Null(reviewed.ScopedQuantityMapping(Owner));
+        foreach(var skip in decisions.Where(choice=>choice.Skipped))
+        {
+            var diff=Assert.Single(reviewed.Differences,d=>d.Source?.Ordinal==skip.Ordinal);
+            Assert.True(diff.ExplicitlySkipped);
+            Assert.False(diff.CanMap);
+            Assert.Equal(ExcelExistingChangeKind.Ambiguous,diff.Kind);
+            Assert.Null(diff.Existing);
+            diff.Apply=true;
+            Assert.False(diff.Apply);
+            Assert.Contains("пропущена",diff.Explanation);
+        }
+        Assert.Equal(ExcelExistingChangeKind.DeletedInSource,Assert.Single(reviewed.Differences,d=>d.Existing?.Id==b.Id).Kind);
+        var selection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(reviewed));
+        Assert.Equal(reviewed.PlanId,selection.ReviewProof);
+        Assert.Equal(new[]{7L},selection.ExistingSections);
+        Assert.Equal(sources[3],Assert.Single(selection.Appended!));
+        Assert.Equal(chooseOne?new[]{2,3}:new[]{3},selection.ChangedOrdinals);
+        Assert.Null(Select(reviewed,Owner with {CompanyId=999}));
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,reviewed.Differences,sections,includeQuantity:true));
+        var native=new SqlEstimateIdentityOriginal(Nonce,Owner,rows.Select(Raw).ToArray());
+        var evidence=ScopedExcelQuantityBatchEvidence.Prepare(reviewed,Hash,Cursor,Owner,native,selection.ChangedOrdinals!,appendSelection:selection);
+        Assert.Equal(chooseOne?new[]{a.Id,other.Id}:new[]{other.Id},evidence.Edits.Select(edit=>edit.Existing.Id));
+        Assert.DoesNotContain(evidence.Edits,edit=>edit.Existing.Id==b.Id);
+        Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(reviewed,Hash,Cursor,Owner,native,
+            selection.ChangedOrdinals!,appendSelection:selection with {ReviewProof=null}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(reviewed,rows.Select(Raw).ToArray(),[1]));
+        var session=Guid.NewGuid();
+        var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),session);
+        Assert.All(writer.Intent.Changes,c=>Assert.True((c.Target.Id==other.Id || chooseOne && c.Target.Id==a.Id) &&
+            (c.Target.Field is "qty" or "extra_json")));
+        var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
+        Assert.Equal(writer.Intent.Changes.Select(x=>new SqlWriteChange(x.Target,x.Desired,x.Expected)),undo.Intent.Changes);
+        Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
+        Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,[decisions[0] with {Ordinal=3},decisions[1]]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan([a,b with {Note="Коллега изменил"},other],sources).ResolveScopedQuantityMapping(Owner,decisions));
+    }
+
     [Fact]
     public void TwoExplicitTwinsAndAnOrdinaryMatchAreOneTypedUndoablePackageInUserChosenPhysicalOrder()
     {

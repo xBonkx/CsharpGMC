@@ -91,10 +91,17 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             throw new InvalidOperationException("Снимок исходных закупок требует активный SNAPSHOT.");
         if (contractId <= 0 || ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count)
             throw new ArgumentException("Exact bounded material selection required.");
-        using var command = new SqlCommand(MaterialOperandSql(snapshotRead), connection, transaction);
-        BindOperands(command, contractId, ids);
+        using var command = CreateOperandCommand(connection,transaction,contractId,ids,snapshotRead);
         using var reader = command.ExecuteReader();
         return ReadOperands(reader, ids, new OperandReader(contractId), default);
+    }
+
+    private static SqlCommand CreateOperandCommand(SqlConnection connection,SqlTransaction transaction,long contractId,
+        IReadOnlyList<long> ids,bool snapshotRead)
+    {
+        var command=new SqlCommand(MaterialOperandSql(snapshotRead),connection,transaction);
+        try { BindOperands(command,contractId,ids); return command; }
+        catch { command.Dispose(); throw; }
     }
 
     private static void BindOperands(SqlCommand command, long contractId, IReadOnlyList<long> ids)
@@ -151,6 +158,9 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
     internal sealed class SummarySelection(SqlTransaction tx, long contract, long[] ids, IReadOnlyDictionary<long, long>? procurements = null)
     {
         private readonly long[] purchased = ids.Where(id => procurements?.ContainsKey(id) == true).ToArray();
+        private IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? partial;
+        private OperandReader? partialOperands;
+        private Guid captureEpoch;
         internal HashSet<long> Wanted { get; } = ids.ToHashSet();
         internal bool IncludesIndependent => purchased.Length < ids.Length;
         internal IReadOnlyList<SqlMaterialMarkupOriginal>? Complete { get; private set; }
@@ -182,12 +192,73 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             return true;
         }
 
-        internal void Finish(IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? found, Guid epoch)
+        internal void Reset()
         {
-            Complete = found is not null && found.Values.All(r => r.Sale.ContractId == contract && r.Plan.ContractId == contract &&
-                r.Sale.ProtocolEpoch == epoch && r.Plan.ProtocolEpoch == epoch) ? OrderComplete(ids, found, procurements) : null;
+            Complete=null; partial=null; partialOperands=null; captureEpoch=Guid.Empty;
+        }
+
+        // A successful yet incomplete quantity result may omit roots eligible
+        // for the plan editor. Retain only native, exact displayed coordinates;
+        // the purchased suffix must already have been decoded completely.
+        internal void Finish(IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? found,Guid epoch,OperandReader? operands=null)
+        {
+            Reset();
+            if(found is null || epoch==Guid.Empty || found.Count==0 || found.Count>ids.Length ||
+                !found.All(p=>Wanted.Contains(p.Key) && MatchesRow(p.Key,p.Value,procurements) &&
+                    p.Value.Sale.ContractId==contract && p.Value.Plan.ContractId==contract &&
+                    p.Value.Sale.ProtocolEpoch==epoch && p.Value.Plan.ProtocolEpoch==epoch)) return;
+            captureEpoch=epoch;
+            Complete=OrderComplete(ids,found,procurements);
+            if(Complete is null && operands is not null && found.Count<ids.Length && purchased.All(found.ContainsKey))
+            {
+                partial=found;
+                partialOperands=operands; // retain the SAME cumulative raw byte budget
+            }
+        }
+
+        internal long[]? MissingPositions(Guid epoch) =>
+            epoch==captureEpoch && partial is { } rows && partialOperands is not null
+                ? ids.Where(id=>!rows.ContainsKey(id)).ToArray() : null;
+
+        internal IReadOnlyList<SqlMaterialMarkupOriginal>? ReadComplete(SqlConnection connection,SqlTransaction current,
+            long owner,Guid epoch,CancellationToken token)
+        {
+            if(!Matches(current,owner) || !ReferenceEquals(current.Connection,connection) || captureEpoch!=epoch) return null;
+            if(Complete is not null) return Complete;
+            if(MissingPositions(epoch) is not {Length:>0} missing) return null;
+            // Do not read the successful original rows again. The exact same
+            // canonical operands query reads just the missing positions.
+            try
+            {
+                using var cmd=CreateOperandCommand(connection,current,owner,missing,snapshotRead:true);
+                using var cancellation=SqlReadCancellation.Register(cmd,token);
+                using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+                return DecodeMissing(reader,missing,epoch,token);
+            }
+            catch(Exception ex) when(ex is SqlWriteDependencyException or OverflowException or FormatException or InvalidDataException)
+            { Reset(); return null; } // the caller retains the old complete fallback
+        }
+
+        internal IReadOnlyList<SqlMaterialMarkupOriginal>? DecodeMissing(System.Data.Common.DbDataReader reader,long[] missing,Guid epoch,CancellationToken token)
+        {
+            if(MissingPositions(epoch) is not { } expected || !expected.SequenceEqual(missing)) return null;
+            var found=new Dictionary<long,SqlMaterialMarkupOriginal>(partial!);
+            var operands=partialOperands!;
+            // One-use handoff: a rejected suffix must not lend its budget again.
+            partial=null; partialOperands=null;
+            foreach(var row in ReadOperands(reader,missing,operands,token))
+            {
+                if(!MatchesRow(row.PositionId,row,procurements) || row.Sale.ContractId!=contract || row.Plan.ContractId!=contract ||
+                    row.Sale.ProtocolEpoch!=epoch || row.Plan.ProtocolEpoch!=epoch || !found.TryAdd(row.PositionId,row)) return null;
+            }
+            if(reader.NextResult()) return null;
+            return Complete=OrderComplete(ids,found,procurements);
         }
     }
+
+    private static bool MatchesRow(long id,SqlMaterialMarkupOriginal row,IReadOnlyDictionary<long,long>? procurements) =>
+        row.PositionId==id && row.ProcurementId==(procurements is not null && procurements.TryGetValue(id,out var expected) ? (long?)expected : null) &&
+        row.Fact.Value is null;
 
     internal static IReadOnlyList<SqlMaterialMarkupOriginal>? OrderComplete(long[] ids,
         IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? rows, IReadOnlyDictionary<long, long>? procurements = null)
@@ -196,9 +267,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         var ordered = new SqlMaterialMarkupOriginal[ids.Length];
         for (var i = 0; i < ids.Length; i++)
         {
-            if (!rows.TryGetValue(ids[i], out var row) || row.PositionId != ids[i] ||
-                row.ProcurementId != (procurements is not null && procurements.TryGetValue(ids[i], out var expected) ? (long?)expected : null) ||
-                row.Fact.Value is not null) return null;
+            if (!rows.TryGetValue(ids[i], out var row) || !MatchesRow(ids[i],row,procurements)) return null;
             ordered[i] = row;
         }
         return ordered;

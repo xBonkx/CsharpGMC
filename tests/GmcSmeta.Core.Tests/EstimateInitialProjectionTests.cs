@@ -33,8 +33,9 @@ public sealed class EstimateInitialProjectionTests
         var code = AppResourceSource.ReadSource("EstimateView.xaml.cs");
         Assert.Contains("BindOpeningRows(EstimateGrid, rows, Owns", code);
         Assert.Contains("EstimateGridRowUpdates.CreateSource", code);
-        Assert.Contains("GridViewportOffsets.VisibleItems(EstimateGrid).Count()", code);
-        Assert.Contains("source.Count > shown + 4", code);
+        Assert.Contains("OpeningGridRows.TryTrimToViewport(EstimateGrid, source, Owns)", code);
+        Assert.Contains("rowHeight: OpeningGridRows.RowHeightBound(EstimateGrid)", code);
+        Assert.Contains("source.Count > shown + 4", AppResourceSource.ReadSource("OpeningGridRows.cs"));
         Assert.Contains("ReferenceEquals(offered.Cursor, loaded.ScopedCursor)", code);
         Assert.Contains("ReferenceEquals(offered.Visible, initialProjection.Visible)", code);
         Assert.Contains("ReferenceEquals(opening.Document, document)", code);

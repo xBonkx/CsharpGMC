@@ -1119,3 +1119,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1249 · №08 · Контакты организации в штатном справочнике · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing CompanyWindow phone/email only, exact native selected company ID, raw untouched digest incl VAT/logo, independent contact CAS, shared company identity plus field scope; preserve other contact peer change, no contract scope/reference writes. Shared old contact binding/audit; narrow UPDATE, journal/terminal native postimage and own inverse, unknown COMMIT reconciliation same request. Standard runtime kind requires exact native shape; existing explicit idle upgrade/status, no actual DDL/DB. Other company legal/financial/signature fields, address/name/logo, add/delete remain read-only.
 
 Общие проверки A1244–A1249: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2253/2274 PASS, 0 skipped; 21 прежний сбой (12 ранее подтверждённых и 9 source-check из расширенного фильтра воспроизведены с исходным src/tools 4b85bd5; CompanyWindow старый negative также воспроизвёлся, новый проходит). Три устаревшие source/manifest assertions уточнены без изменения production. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
+
+<a id="s01-accept-a1250"></a>
+
+- [ ] **№A1250 · №03 · Явно исключить спорную входящую строку Excel · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing review dialog offers explicit skip, cancel not skip; require each ambiguous ordinal decision, exact owner/PlanId/candidate IDs. Skip is not SQL ID, no stage/delete/qty/Added, native twins/manual data preserved. Optional ReviewProof in same SpecStep/receipt/Undo, prior wire unchanged. Fuzzy rename/nonexact candidate, mapping-only without qty, nested/formulas remain.
+
+<a id="s01-accept-a1251"></a>
+
+- [ ] **№A1251 · №09 · Продажа в Материалах/Сводной и количество той же строки КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Warm ordinary exact native sale→KP qty same position before ACK, frozen raw maps both tabs, same accepted row/section preview and actual owner. Shared WarmEstimateSale/AcceptedMoneyImage/BeginScopedPricePreview, exact ACK gate/own Undo; no changed SQL/physical locks. Refusal/unknown first prohibits dependent SQL. Reverse/other modes/longer series/linked/cold remain.
+
+<a id="s01-accept-a1252"></a>
+
+- [ ] **№A1252 · №11 · Проверка авто-высоты всех основных вкладок · 24.12.2026 · CODE READY, live acceptance NOT RUN.** КП already used NaN→min+trim, now shared RowHeightBound/TryTrimToViewport with source/scroll recheck. Материалы hardcoded27/chrome64 and no trim → actual viewport and shared height bound+trim; fixed-height unchanged. Сводная/КС previous common helper kept; already-prepared Materials/Summary generic OpeningGridRows.Bind adaptive path uses common trim. Итоги only 8–10 rows vertical scroll disabled, no analogous first-viewport gate. Actual visible+4, tail background; owner/version/edit/filter/scroll/identity preserved. P2 BuyGrid full list separate. Live WPF speed not measured.
+
+<a id="s01-accept-a1253"></a>
+
+- [ ] **№A1253 · №15.2 · Сводная: дочитать только недостающие плановые операнды · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Mixed company Summary previously discarded proved raw subset if one eligibility root absent. Same Snapshot accumulate exact native operands, canonical ReadCurrent only missing IDs, same bounded OperandReader/OrderComplete, native fact/procurement/owner, supports unchanged. On 2500 candidates with one missing, repeat row reads 2500→1, roundtrip same. Conflict/missing purchased/budget/changed snapshot full fallback.
+
+<a id="s01-accept-a1254"></a>
+
+- [ ] **№A1254 · №06 · Пустое ДС при подписанном соседнем ДС · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Selected empty ordinary unlocked, retained exact direct signed DS same MAIN unlocked. Existing SqlContractLockCommand.Read(includeContent:true) exact native signed content/signature author/date, shared HOLDLOCK+FORCESEEK range, no peer mutation, membership/foreign parent/act guards. Same before/postjournal family receipt for trash/restore/Forget, selected neutral native VAT requirement even when no acts. MAIN signed, special/nonneutral, group copy remain. Legacy CopyContract only copies one document; group copy needs defined semantics.
+
+<a id="s01-accept-a1255"></a>
+
+- [ ] **№A1255 · №08 · Создание организации со штатной формой при проверенной схеме · 24.12.2026 · CODE READY, live acceptance NOT RUN.** CompanyWindow Add uses old full editor incl logo/VAT/signatory and ApplyCompanySave(Id=0) native INSERT/post-audit, one Queue permit and actual generated ID owner/op/epoch receipt terminal select, existing duplicate-name/order count semantics. Standard/admin kind conditional exact IDENTITY/native shape/protected slot and trusted company foreign keys from contracts AND agreements (no dangling doc can attach to generated ID). Missing trusted FK remains concrete blocker; no DDL run and no live admission claimed. Existing legal edit/delete remain separate; old creation did not have Undo, guarded Delete not enabled.
+
+Общие проверки A1250–A1255: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2307/2329 PASS, 0 skipped; 21 прежний сбой; один устаревший source-assert нового Add guard исправлен, адресный повтор ScopedCompanyReadSourceTests 2/2 PASS. Production hash неизменен после test-only. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.

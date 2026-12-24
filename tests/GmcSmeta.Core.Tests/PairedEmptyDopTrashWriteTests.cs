@@ -134,6 +134,73 @@ public sealed class PairedEmptyDopTrashWriteTests
     }
 
     [Fact]
+    public void Locked_retained_sibling_is_read_only_and_ordinary_create_keeps_its_lock_guard()
+    {
+        using var ordinary = SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, true, true, [19, 33]);
+        using var paired = SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, true, true, [19, 33], allowLockedRetained: true);
+        Assert.Contains("c.locked=0 AND DATALENGTH(c.annex_number)=0", ordinary.CommandText);
+        var siblingAt = paired.CommandText.IndexOf("JOIN dbo.contracts p ON p.id=c.base_contract_id", StringComparison.Ordinal);
+        Assert.True(siblingAt > 0);
+        Assert.Contains("AND c.locked=0", paired.CommandText[..siblingAt]); // MAIN stays unlocked
+        Assert.Contains("c.locked IN (0,1) AND DATALENGTH(c.annex_number)=0", paired.CommandText[siblingAt..]);
+        Assert.Contains("WHERE stage_of=c.id", paired.CommandText[siblingAt..]);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, true, true, [], allowLockedRetained: true));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, true, false, [19], allowLockedRetained: true));
+
+        var graph = SqlSectionOrderOriginal.RetainedSignedDopIdentitySql;
+        Assert.Contains("c.kind=N'dop' AND c.locked=1 AND c.stage_of IS NULL", graph);
+        Assert.Contains("parent.contract_id<>c.id", graph);
+        Assert.Contains("parentSy.contract_id<>c.id", graph);
+        Assert.Contains("childSy.contract_id<>c.id", graph);
+        Assert.Contains("a.contract_id<>d.id", graph);
+        Assert.DoesNotContain("OR a.signed<>0", graph); // local signed KS remains admitted
+        Assert.Contains("AND c.locked=0", SqlSectionOrderOriginal.OwnedIdentitySql);
+        Assert.Contains("AND c.locked=0", SqlSectionOrderOriginal.RenameOrderIdentitySql);
+        var db = Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db");
+        var bases = File.ReadAllText(Path.Combine(db, "SqlExcelCreateCommand.Legal.cs"));
+        Assert.Contains("retainedSignatureEpoch: null, out _", bases);
+        Assert.Contains("ReadRetainedDopSignature(conn, tx,", bases);
+        Assert.Contains("Header = rows[signed.Id], Signature = signature", bases);
+        var write = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopWrite.cs"));
+        Assert.Contains("retainedSignatureEpoch: cursor.ProtocolEpoch, hasLockedRetained: out var hasLockedRetained", write);
+        Assert.Contains("if (acts == 0 && lines == 0 && !hasLockedRetained)", write);
+        Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
+        var sign = File.ReadAllText(Path.Combine(db, "SqlServerWorkspace.ContractLockCommand.cs"));
+        Assert.Contains("RetainedDopSignatureDigest(Read(conn, tx, id, epoch, token, includeContent: true,", sign);
+        Assert.Contains("retainReadLocks: true", sign);
+        Assert.Contains("WITH(HOLDLOCK,FORCESEEK)", sign);
+    }
+
+    [Fact]
+    public void Retained_signed_DS_digest_preserves_exact_owner_signature_and_native_content()
+    {
+        var owner = new SqlServerWorkspace.SqlContractLockCommand.Owner(7, "dop", 42, 11, null, 8, "", null);
+        var native = new SqlServerWorkspace.SqlContractLockCommand.Original(Guid.NewGuid(), 19, owner,
+            true, "Подписант\uD800", new DateTime(2026, 12, 24, 10, 0, 0).AddTicks(123), new string('A', 64));
+        string Witness(SqlServerWorkspace.SqlContractLockCommand.Original original) =>
+            SqlServerWorkspace.SqlContractLockCommand.RetainedDopSignatureDigest(original, 19, 7, 42, 8, 11);
+        var original = Witness(native);
+        foreach (var changed in new[]
+        {
+            native with { LockedBy = "Подписант\uD801" }, native with { LockedAt = native.LockedAt!.Value.AddTicks(1) },
+            native with { Content = new string('B', 64) }, native with { Epoch = Guid.NewGuid() },
+            native with { Identity = owner with { Form = "r4" } }, native with { Identity = owner with { TagId = 24 } }
+        })
+            Assert.NotEqual(original, Witness(changed));
+        foreach (var rejected in new[]
+        {
+            native with { Locked = false }, native with { LockedAt = null }, native with { LockedBy = null },
+            native with { Identity = owner with { ObjectId = 99 } }, native with { Identity = owner with { AgreementId = 43 } },
+            native with { Identity = owner with { CompanyId = 9 } }, native with { Identity = owner with { BaseId = 12 } },
+            native with { Identity = owner with { StageOf = 11 } }, native with { Identity = owner with { Kind = "main" } },
+            native with { ContractId = 20 }, native with { Content = "" }
+        })
+            Assert.Throws<SqlWriteDependencyException>(() => Witness(rejected));
+    }
+
+    [Fact]
     public void CommittedTrashIdIsBoundToExactPayloadAndOriginalOperation()
     {
         const string nonce = "e8f820f8daec4d42b7a605da87ff624f";

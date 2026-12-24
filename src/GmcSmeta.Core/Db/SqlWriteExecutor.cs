@@ -276,6 +276,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(standaloneRestore.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlCatalogRenameCommand catalogRename)
                 return (SqlWriteJournalResult.Recorded(catalogRename.ApplyAndRecord(conn, tx, intent)), false);
+            if(adapter is SqlCompanyCreateCommand companyCreate)
+                return (SqlWriteJournalResult.Recorded(companyCreate.ApplyAndRecord(conn,tx,intent)),false);
             if(adapter is SqlCompanyContactCommand companyContacts)
                 return (SqlWriteJournalResult.Recorded(companyContacts.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlTagUpdateCommand tag)

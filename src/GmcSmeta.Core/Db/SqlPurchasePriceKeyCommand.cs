@@ -458,8 +458,17 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // The other editor still owns its unchanged native key. A quantity and
     // selling price share a displayed amount, not a stored scalar: preserve
     // each CAS/Undo, but dispatch the second gesture only after the actual ACK.
+    // The ordinary Materials/Summary customer-price adapter has its own
+    // terminal journal contract. This is only the first half of a dependent
+    // cross-field pair, never a synthetic estimate-formula receipt.
+    private SqlWriteValue? LiteralOpposingPostimage() => LiteralEstimatePostimage() ??
+        (IsDirectMaterialsSalePrice && IsOrdinaryInputLiteral && IsIndependentLiteralPrice &&
+            RequiresOwnedMaterialsJournalProof && Changes(0) is
+                { Formula: { Expected.Value:null, Desired.Value:null }, Price: { Desired.Value:double } price } &&
+            !price.Expected.Equals(price.Desired) ? price.Desired : null);
+
     internal bool CanFollowLiteralEstimateField(SqlScopedNumericCell other) =>
-        LiteralEstimatePostimage() is not null &&
+        LiteralOpposingPostimage() is not null &&
         other.Field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) && other.Field != Field &&
         other.FormulaEvidence.Value is null && SqlPlainPositionRead.SameIdentity(originals[0].Identity,other.Identity);
 
@@ -479,14 +488,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             (otherFieldOriginal is null ? prior.Field != Field : !FollowsLiteralEstimateField(prior,otherFieldOriginal)) ||
             prior.FixtureNonce != FixtureNonce ||
             prior.Intent.ProtocolEpoch != Intent.ProtocolEpoch || prior.Intent.OperationId == Intent.OperationId ||
-            prior.LiteralEstimatePostimage() is null || LiteralEstimatePostimage() is null) return false;
+            (otherFieldOriginal is null ? prior.LiteralEstimatePostimage() : prior.LiteralOpposingPostimage()) is null ||
+            LiteralEstimatePostimage() is null) return false;
         try
         {
             var confirmed = prior.AdvanceOwnedLogical(Intent.ClientSessionId, result);
             return SqlPlainPositionRead.SameIdentity(confirmed.Identity, originals[0].Identity) &&
                 (otherFieldOriginal is null
                     ? confirmed.Value.Equals(originals[0].Price) && confirmed.FormulaEvidence.Equals(originals[0].Formula)
-                    : confirmed.Value.Equals(prior.LiteralEstimatePostimage()) && confirmed.FormulaEvidence.Value is null);
+                    : confirmed.Value.Equals(prior.LiteralOpposingPostimage()) && confirmed.FormulaEvidence.Value is null);
         }
         catch (InvalidOperationException) { return false; }
     }

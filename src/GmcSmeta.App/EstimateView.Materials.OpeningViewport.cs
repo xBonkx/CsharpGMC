@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Collections.ObjectModel;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 
@@ -34,13 +35,13 @@ public partial class EstimateView
         bool prewarm = false, Task? nativeRead = null)
     {
         var grid = MaterialsGrid;
-        int VisibleBudget() => grid is { IsVisible: true, IsArrangeValid: true }
-            ? EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, 64) : 0;
+        if (grid is null) return await Task.Run(() => PrepareMaterialsProjection(data, options, token, filter), token);
+        int VisibleBudget() => OpeningGridRows.MeasuredViewportBudget(grid);
         var budget = VisibleBudget();
         // A hidden prewarm has no grid viewport yet. Prepare an upper bound;
         // the first actual bind uses the measured height on the visible visit.
-        if (budget == 0 && nativeRead is not null)
-            budget = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0);
+        if (budget == 0 && (nativeRead is not null || grid.IsVisible))
+            budget = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, OpeningGridRows.RowHeightBound(grid));
         // All three producers include the active-editor guard in their owner check. Do not
         // walk the same realized WPF cell again on every tail CollectionChanged.
         bool Eligible() => ownerAndEditorIdle() && !token.IsCancellationRequested && _materialsLoading && !_detached &&
@@ -52,7 +53,7 @@ public partial class EstimateView
             MaterialsSystemFilter.SelectedItem is not MatSystemOption { Id: not null };
         bool Visible() => _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible && grid is { IsVisible: true };
         bool HiddenPrewarm() => prewarm && _visibleEstimateMode == "estimate";
-        if (grid is null || grid.ItemsSource is not null || budget <= 0 || options is not { Mode: "kp", Sort: "kp" } ||
+        if (grid.ItemsSource is not null || budget <= 0 || options is not { Mode: "kp", Sort: "kp" } ||
             filter is not { NoCost: false, NoPrice: false, SystemId: null } || !string.IsNullOrWhiteSpace(filter.Query) ||
             !(Visible() || HiddenPrewarm()) || !Eligible())
             return await Task.Run(() => PrepareMaterialsProjection(data, options, token, filter), token);
@@ -77,9 +78,16 @@ public partial class EstimateView
             // A resized window may exceed the original worker budget.
             if (prefix.Count == budget && measured > budget) prefix = await Full();
             if (!Live() || grid.ItemsSource is not null) return;
-            var paint = BindOpeningRows(grid, prefix, Live, visit.Undo, Full, () => visit.Retain, measuredPrefix: measured);
-            visit.Source = grid.ItemsSource;
-            StartupTrace.Mark("embedded_materials_opening_viewport_bound");
+            async Task<IReadOnlyList<MaterialsRow>> Complete()
+            {
+                visit.Source = grid.ItemsSource;
+                if (!(grid.RowHeight > 0) && Live() && visit.Source is ObservableCollection<MaterialsRow> mounted &&
+                    !OpeningGridRows.TryTrimToViewport(grid, mounted, Live) && Live())
+                    HideMaterialsOpeningViewport(version);
+                return await Full();
+            }
+            var paint = BindOpeningRows(grid, prefix, Live, visit.Undo, Complete, () => visit.Retain, measuredPrefix: measured);
+            if (Live() && ReferenceEquals(grid.ItemsSource, visit.Source)) StartupTrace.Mark("embedded_materials_opening_viewport_bound");
             visit.Complete = await paint;
         }
         Task painting = Task.CompletedTask;

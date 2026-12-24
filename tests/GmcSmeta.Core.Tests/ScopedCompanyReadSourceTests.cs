@@ -21,16 +21,25 @@ public sealed class ScopedCompanyReadSourceTests
         var company = windows[windows.IndexOf("public sealed partial class CompanyWindow", StringComparison.Ordinal)..
             windows.IndexOf("public sealed class TagsWindow", StringComparison.Ordinal)];
         Assert.Contains("IsReadOnly = readOnly", company);
-        Assert.Contains("!readOnly", company);
+        Assert.Contains("if(readOnly) add.IsEnabled=false;",company);
+        Assert.Contains("readOnly?WorkspaceWindowUi.Buttons(add):WorkspaceWindowUi.Buttons(",company);
         Assert.Contains("_ownedCompanies is null && !_closed", company);
         Assert.Contains("await LoadOwnedCompaniesAsync(owned", company);
         Assert.Contains("!result.Cursor.IsCompletedContinuationOf(RequireOwnedCompaniesFloor(owned,floor))", company);
-        Assert.Contains("if (_ownedCompanies is not null) return;", company); // logo/delete remain legacy-only
+        var delete=company[company.IndexOf("private async Task DeleteAsync()",StringComparison.Ordinal)..];
+        Assert.Contains("if (_ownedCompanies is not null) return;",delete); // Existing organization deletion stays legacy-only.
         Assert.Contains("if(_ownedCompanies is not null) { await SaveOwnedContactsAsync(false); return; }",company);
         var contacts=File.ReadAllText(Path.Combine(app,"CompanyWindow.ScopedContacts.cs"));
         Assert.Contains("NativeContacts: { } native",contacts);
-        Assert.Contains("phone.IsReadOnly=email.IsReadOnly=!editable",contacts);
+        Assert.Contains("phone.IsReadOnly=email.IsReadOnly=!(editable||creating)",contacts);
         Assert.Contains("!_contactCapability",contacts);
+        Assert.Contains("_createCapability && _pendingContact is null",contacts);
+        Assert.Contains("_ownedCompanies is { } owned && OwnedCompanyOwnerCurrent(owned)",contacts);
+        Assert.Contains("_newCompanyButton.IsEnabled=CanStartCompanyCreation()&&!_dirty",contacts);
+        Assert.Contains("if(_ownedCompanies is not null && !CanStartCompanyCreation()) return;",company);
+        Assert.Contains("_editingId==0 && _list.SelectedItem is null",contacts);
+        Assert.Contains("if(_ownedCompanies is not null && !CanEditNewCompany()) return;",company);
+        Assert.Contains("foreach(var field in _fields.Values) field.IsReadOnly=!creating",contacts);
         Assert.Contains("SqlCompanyContactCommand.FromEditor",contacts);
         Assert.DoesNotContain("SaveCompany(",contacts);
         Assert.DoesNotContain("CheckRevision",contacts);
@@ -52,6 +61,8 @@ public sealed class ScopedCompanyReadSourceTests
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, floor)", owned);
         Assert.Contains("ReadCompanies(conn, ct, tx,captureContacts:native)", owned);
         Assert.Contains("SqlCompanyContactCommand.ReviewedShape(conn,tx)",owned);
+        Assert.Contains("kinds.Contains(SqlCompanyCreateCommand.FixtureKind)",owned);
+        Assert.Contains("create && native && SqlCompanyCreateCommand.ReviewedShape(conn,tx,contactShapeProven:true)",owned);
         Assert.DoesNotContain("Revision", owned);
         Assert.DoesNotContain("ExecuteNonQuery", owned);
         var reader = source[next..source.IndexOf("internal static CompanyEntry ReadCompany", next, StringComparison.Ordinal)];

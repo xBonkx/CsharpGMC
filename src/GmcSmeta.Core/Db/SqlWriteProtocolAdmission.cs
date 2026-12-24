@@ -235,7 +235,7 @@ internal static class SqlWriteProtocolAdmission
     private const string StandardRateTransferKind = SqlServerRateTransfer.OwnedCommand.FixtureKind;
 
     internal static bool IsStandardGeneratedIdentityKind(string kind) =>
-        kind is SqlKpCopyCommand.FixtureKind or SqlSystemCopyCommand.FixtureKind or SqlAreaBySystemCommand.FixtureKind or
+        kind is SqlCompanyCreateCommand.FixtureKind or SqlKpCopyCommand.FixtureKind or SqlSystemCopyCommand.FixtureKind or SqlAreaBySystemCommand.FixtureKind or
             SqlPositionToSectionCommand.FixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
@@ -249,7 +249,7 @@ internal static class SqlWriteProtocolAdmission
         .Append(SqlPositionToSectionCommand.FixtureKind).Append(SqlOrderIssueCommand.FixtureKind)
         .Append(SqlAgreementCompanyCommand.FixtureKind)
         .Append(SqlCatalogRenameCommand.FixtureKind)
-        .Append(SqlCompanyContactCommand.FixtureKind)
+        .Append(SqlCompanyContactCommand.FixtureKind).Append(SqlCompanyCreateCommand.FixtureKind)
         .Order(StringComparer.Ordinal).ToArray();
 
     // Row equality alone accepts converted protocol values or a nullable /
@@ -326,6 +326,7 @@ internal static class SqlWriteProtocolAdmission
             var unit = BindExtension("@manifestMaterialUnitKind", SqlMaterialComponentUnitCommand.FixtureKind);
             var catalogRename = BindExtension("@manifestCatalogRenameKind", SqlCatalogRenameCommand.FixtureKind);
             var companyContact = BindExtension("@manifestCompanyContactKind",SqlCompanyContactCommand.FixtureKind);
+            var companyCreate = BindExtension("@manifestCompanyCreateKind",SqlCompanyCreateCommand.FixtureKind);
             var standardRateTransfer = BindExtension("@manifestStandardRateTransferKind", StandardRateTransferKind);
             var kpCopy = BindExtension("@manifestKpCopyKind", SqlKpCopyCommand.FixtureKind);
             var systemCopy = BindExtension("@manifestSystemCopyKind", SqlSystemCopyCommand.FixtureKind);
@@ -347,6 +348,7 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + customerAddress + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + catalogRename + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + companyContact + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + companyCreate + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + kpCopy + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + systemCopy + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + positionToSection + " THEN 1 ELSE 0 END" +
@@ -381,6 +383,7 @@ internal static class SqlWriteProtocolAdmission
         else if (IsStandardGeneratedIdentityKind(kind))
             nonce = kind switch
             {
+                SqlCompanyCreateCommand.FixtureKind => (adapter as SqlCompanyCreateCommand)?.FixtureNonce,
                 SqlKpCopyCommand.FixtureKind => (adapter as SqlKpCopyCommand)?.FixtureNonce,
                 SqlSystemCopyCommand.FixtureKind => (adapter as SqlSystemCopyCommand)?.FixtureNonce,
                 SqlPositionToSectionCommand.FixtureKind => (adapter as SqlPositionToSectionCommand)?.FixtureNonce,

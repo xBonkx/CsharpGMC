@@ -179,6 +179,25 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void SameRootWarmCostSalePassesOnlyItsOwnTwoNativeScalarsAndPreparedRow()
+    {
+        var cells=Read("EstimateView.ScopedCells.cs");
+        var gate=cells.Split("private WarmEstimateArrival? WarmEstimateTarget(")[1].Split("private bool ScopedCellInputReady(")[0];
+        foreach(var part in new[]{"prefix is WarmEstimateSale sale && prefix.Input.Id==row.Id", "field==\"qty\"",
+            "ReferenceEquals(sale.Source,row)", "prefix.Image.Rows[row.Source.SortKey]==sale.After", "sale.SameRootNative()",
+            "first.CanFollowLiteralEstimateField(other)"}) Assert.Contains(part,gate);
+        Assert.Contains("requiredPrefix is WarmEstimateSale sale && ReferenceEquals(sale.Input,a) && ReferenceEquals(a,predecessor)",cells);
+        Assert.Contains("second.FollowsLiteralEstimateField(first,otherFieldOriginal)",cells);
+        Assert.Contains("ReferenceEquals(warmSaleEntry.NumericSuccessor,warmQtyEntry)",cells);
+        Assert.Contains("burst.Accepted.All(a=>OwnCellReceipt(burst,a))",cells);
+        var paint=Read("EstimateView.PricePreview.cs");
+        Assert.Contains("ReferenceEquals(originals,_scopedMaterialsCells) && SameNativeRoot(originals)",paint);
+        Assert.Contains("ReferenceEquals(numbers,_scopedSummaryNumbers) && SameNativeRoot(numbers)",paint);
+        Assert.Contains("Same(\"qty\") && Same(\"price\")",paint);
+        Assert.Contains("kp.Value.Equals(cost.Value)",paint);
+    }
+
+    [Fact]
     public void StandaloneMaterialGroupCanBorrowTheWarmEstimateOnlyBetweenItsRealAdmissionAndReceipt()
     {
         var dispatch=Read("EstimateView.ScopedDiscount.cs").Split("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(")[1];

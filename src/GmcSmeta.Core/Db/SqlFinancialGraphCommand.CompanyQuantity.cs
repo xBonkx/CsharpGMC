@@ -142,6 +142,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var ids=new HashSet<long>();
         var budget=new SqlFeedProjectionBudget();
         bool joined = plans?.Matches(tx, identity.ContractId) == true;
+        if(joined) plans!.Reset();
         bool independentOperands = joined && plans!.IncludesIndependent;
         var found = joined ? new Dictionary<long, SqlMaterialMarkupOriginal>() : null;
         var operands = joined ? new SqlMaterialMarkupOriginal.OperandReader(identity.ContractId) : null;
@@ -175,7 +176,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 { found = null; } // do not revoke exact independent quantities for an optional plan
             if (reader.NextResult()) return null;
             token.ThrowIfCancellationRequested();
-            plans?.Finish(found, identity.ProtocolEpoch);
+            plans?.Finish(found, identity.ProtocolEpoch, operands);
             return ids;
         }
         catch(SqlWriteDependencyException) { return null; } // optional admission does not revoke unrelated prices

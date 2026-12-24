@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Reflection;
 using System.Windows;
@@ -52,6 +53,8 @@ internal static class MaterialsEarlyNativeOpeningChecks
             var expected = GmcSmeta.Core.Money.Format(raw.Length * 10m);
             foreach (var fail in new[] { false, true })
             {
+                // Synthetic fixed/auto-height views; do not change the saved wrap preference.
+                grid.SetCurrentValue(DataGrid.RowHeightProperty,fail ? double.NaN : Math.Max(30d,grid.MinRowHeight));
                 mode.SetValue(page, "estimate");
                 panel.Visibility = Visibility.Collapsed;
                 loading.SetValue(page, true);
@@ -59,11 +62,19 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 using var stop = new CancellationTokenSource();
                 var descriptor = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))!;
                 ObservableCollection<Row>? source = null;
-                int firstCount = 0;
+                int firstCount = 0, firstTailCount = -1, firstTailShown = -1;
+                void ObserveRows(object? sender, NotifyCollectionChangedEventArgs e)
+                {
+                    if(e.Action==NotifyCollectionChangedAction.Add && firstTailCount<0)
+                    {
+                        firstTailCount=source!.Count-1;
+                        firstTailShown=GridViewportOffsets.VisibleItems(grid).Count();
+                    }
+                }
                 void Observe(object? sender, EventArgs e)
                 {
                     if (source is null && grid.ItemsSource is ObservableCollection<Row> rows)
-                    { source = rows; firstCount = rows.Count; }
+                    { source = rows; firstCount = rows.Count; rows.CollectionChanged += ObserveRows; }
                 }
                 descriptor.AddValueChanged(grid, Observe);
                 try
@@ -77,12 +88,19 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     mode.SetValue(page, "materials");
                     panel.Visibility = Visibility.Visible;
                     page.UpdateLayout();
-                    var budget = EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, 64);
+                    var budget = OpeningGridRows.MeasuredViewportBudget(grid);
                     Call("ShowPrewarmedMaterialsOpening");
                     Until(() => source is not null);
                     if (source is null || firstCount != budget || firstCount <= 4 || source[0].AmountText != expected ||
                         projection.IsCompleted || type.GetField("_materialsData", flags)!.GetValue(page) is not null)
                         throw new Exception("Wrong first-frame height, money or premature writable publication");
+                    if(fail)
+                    {
+                        var shown=firstTailShown>=0?firstTailShown:GridViewportOffsets.VisibleItems(grid).Count();
+                        var mounted=firstTailCount>=0?firstTailCount:source.Count;
+                        if(shown<=0 || mounted<shown || mounted>shown+4)
+                            throw new Exception($"Automatic-height Materials must use real visible rows + 4: {mounted}/{shown}.");
+                    }
                     var first = source[1];
                     if (fail) native.SetException(new InvalidOperationException("Synthetic read failure"));
                     else native.SetResult(true);
@@ -103,6 +121,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 {
                     stop.Cancel(); native.TrySetCanceled();
                     descriptor.RemoveValueChanged(grid, Observe);
+                    if(source is not null) source.CollectionChanged -= ObserveRows;
                     Call("HideMaterialsOpeningViewport", generation);
                 }
             }

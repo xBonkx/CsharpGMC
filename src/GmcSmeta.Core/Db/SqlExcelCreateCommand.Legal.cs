@@ -114,8 +114,10 @@ internal sealed partial class SqlExcelCreateCommand
         """;
 
     internal static SqlCommand BindDsBaseRead(long objectId, long? parent, long? generated,
-        bool lockExactParent, bool requireUnlocked, long[] retained)
+        bool lockExactParent, bool requireUnlocked, long[] retained, bool allowLockedRetained = false)
     {
+        if (allowLockedRetained && retained.Length == 0)
+            throw new SqlWriteDependencyException("Не подтверждены сохраняемые ДС.");
         if (retained.Length != 0 && (!parent.HasValue || !requireUnlocked ||
             retained.Length >= SqlEmptyKpCreateCommand.MaxMembers ||
             retained.Any(id => id <= 0 || id == parent || id == generated) ||
@@ -150,9 +152,9 @@ internal sealed partial class SqlExcelCreateCommand
         if (retained.Length != 0)
         {
             // Complete native positive proof of every allowed sibling in the
-            // same base range. A foreign, nested or locked member cannot be
-            // hidden behind its legal ID. The trash adapter separately binds
-            // every retained act and its exact native lines.
+            // same base range. A foreign/nested member cannot be hidden by
+            // its legal ID. Only the paired trash reader explicitly opts into
+            // reading a locked peer, then proves its full native signature.
             var archive = locked ? SqlServerWorkspace.KpArchiveExistsForContractSql :
                 SqlServerWorkspace.KpArchiveExistsInSnapshotSql;
             cmd.CommandText += $$"""
@@ -163,7 +165,7 @@ internal sealed partial class SqlExcelCreateCommand
                 WHERE c.base_contract_id=@parent AND c.object_id=@owner AND c.id IN ({{inRetained}})
                   AND CONVERT(varbinary(32),c.kind)=0x64006F007000 AND DATALENGTH(c.kind)=6
                   AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_sum IS NULL AND c.stage_rest=0
-                  AND c.locked=0 AND DATALENGTH(c.annex_number)=0 AND NOT {{archive}}
+                  AND {{(allowLockedRetained ? "c.locked IN (0,1)" : "c.locked=0")}} AND DATALENGTH(c.annex_number)=0 AND NOT {{archive}}
                   AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links WITH(FORCESEEK{{hold}})
                         WHERE document_id=c.id AND agreement_id<>c.agreement_id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
@@ -180,15 +182,27 @@ internal sealed partial class SqlExcelCreateCommand
 
     internal static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
         long objectId, long? parent, long? generated, CancellationToken token,
-        bool lockExactParent = true, bool requireUnlocked = false, IReadOnlyList<long>? retainedDops = null)
+        bool lockExactParent = true, bool requireUnlocked = false, IReadOnlyList<long>? retainedDops = null) =>
+        ReadDsBases(conn, tx, objectId, parent, generated, token, lockExactParent, requireUnlocked, retainedDops,
+            retainedSignatureEpoch: null, out _);
+
+    // All ordinary Excel/create callers retain their old lock guard. Only the
+    // paired empty DS lifecycle may additionally pin an existing signature.
+    internal static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
+        long objectId, long? parent, long? generated, CancellationToken token,
+        bool lockExactParent, bool requireUnlocked, IReadOnlyList<long>? retainedDops,
+        Guid? retainedSignatureEpoch, out bool hasLockedRetained)
     {
+        hasLockedRetained = false;
         var retained = retainedDops?.ToArray() ?? [];
-        using var cmd = BindDsBaseRead(objectId, parent, generated, lockExactParent, requireUnlocked, retained);
+        using var cmd = BindDsBaseRead(objectId, parent, generated, lockExactParent, requireUnlocked, retained,
+            allowLockedRetained: retainedSignatureEpoch.HasValue && retained.Length != 0);
         cmd.Connection = conn;
         cmd.Transaction = tx;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new Dictionary<long, string>();
+        var signatures = new List<(long Id, long Agreement, long Company)>();
         bool ReadRows(int limit)
         {
             var count = 0;
@@ -204,7 +218,10 @@ internal sealed partial class SqlExcelCreateCommand
                         throw new SqlWriteDependencyException("Реквизиты основания превышают проверенный предел импорта Excel.");
                     values[i] = reader.GetValue(i);
                 }
-                rows.Add(SqlInteger.ReadInt64(reader, 0), LegalNativeDigest(values));
+                var id = SqlInteger.ReadInt64(reader, 0);
+                rows.Add(id, LegalNativeDigest(values));
+                if (retainedSignatureEpoch.HasValue && id != parent && SqlFlag.Read(reader, 8))
+                    signatures.Add((id, SqlInteger.ReadInt64(reader, 2), SqlInteger.ReadInt64(reader, 3)));
             }
             return true;
         }
@@ -213,6 +230,14 @@ internal sealed partial class SqlExcelCreateCommand
             rows.Count != retained.Length + 1 || !rows.ContainsKey(parent!.Value) || retained.Any(id => !rows.ContainsKey(id))))
             throw new SqlWriteDependencyException("Не подтверждён полный состав прямых ДС основания.");
         if (reader.NextResult()) throw new DBConcurrencyException("Неоднозначное основание ДС Excel.");
+        reader.Close();
+        foreach (var signed in signatures)
+        {
+            var signature = SqlServerWorkspace.SqlContractLockCommand.ReadRetainedDopSignature(conn, tx,
+                signed.Id, objectId, signed.Agreement, signed.Company, parent!.Value, retainedSignatureEpoch!.Value, token);
+            rows[signed.Id] = SqlActSignatureCommand.Digest(new { Header = rows[signed.Id], Signature = signature });
+        }
+        hasLockedRetained = signatures.Count != 0;
         return rows;
     }
 

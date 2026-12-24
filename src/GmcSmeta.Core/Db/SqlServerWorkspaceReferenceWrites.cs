@@ -118,6 +118,9 @@ public static class SqlServerWorkspaceReferenceWrites
         Log(conn,tx,"company",id,"update",name);
     }
 
+    internal static void RecordCompanyCreation(SqlConnection conn,SqlTransaction tx,long id,string name)=>
+        Log(conn,tx,"company",id,"create",name);
+
     private static long ReadConfirmedCompanyId(SqlCommand cmd, long expectedId)
     {
         using var reader = cmd.ExecuteReader();
