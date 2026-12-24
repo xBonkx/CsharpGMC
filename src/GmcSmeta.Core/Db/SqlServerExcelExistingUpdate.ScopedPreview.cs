@@ -107,8 +107,8 @@ public static partial class SqlServerExcelExistingUpdate
                     _ => row.Kind.ToString()
                 }).Select(g => $"{g.Key}: {g.Count()}"));
             var capabilities=SpecificationCapabilities(conn,tx,ct);
-            var selection=choices is null && plan.Differences.Any(row=>row is {Source:not null,Existing:null}) && capabilities.CanAppend
-                ? SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,origin.Projection.NativeSections,includeQuantity:true) : null;
+            var selection=plan.Differences.Any(row=>row is {Source:not null,Existing:null}) && capabilities.CanAppend
+                ? SqlExcelAppendCommand.SelectNewSections(block,plan,origin.Projection.NativeSections,actual,includeQuantity:true) : null;
             bool combined=selection?.ChangedOrdinals is {Length:>0};
             var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan, capabilities, sameSnapshot, ct,
                 combined ? selection : null);
@@ -135,7 +135,7 @@ public static partial class SqlServerExcelExistingUpdate
             }
             // A packet containing genuinely new sections or component rows
             // never degrades into a partial quantity-only write on append failure.
-            if(combined && section is null && !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
+            if(combined && section is null && (choices is not null || !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference)))
             {
                 apply=null;
                 if(reason.Length==0)reason="Не подтверждён атомарный пакет добавлений и изменений объёма Excel.";

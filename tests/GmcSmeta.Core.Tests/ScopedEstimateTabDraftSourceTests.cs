@@ -164,6 +164,21 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void OpposingRootNumbersRetainExactOriginalAndAwaitTheirPredecessorsAck()
+    {
+        var cells=Read("EstimateView.ScopedCells.cs");
+        var gate=cells.Split("private ScopedCellInput? FollowingEstimateNumber(")[1].Split("private WarmEstimateArrival? WarmEstimateTarget(")[0];
+        foreach(var part in new[]{"!ScopedCellBurstCurrent(burst)", "burst.Accepted is not [var prior]", "prior.Id != row.Id",
+            "!PendingOrConfirmedPrice(prior)", "HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce)",
+            "CanProjectIndependentLeaf(row.Source,\"qty\",cells)", "number.CanFollowLiteralEstimateField(other)"})
+            Assert.Contains(part,gate);
+        Assert.Contains("!nextField.FollowsLiteralEstimateField(firstField,otherFieldOriginal!)",cells);
+        Assert.Contains("predecessor: precedingField ?? RepeatEstimateNumber(burst,row.Id,field)",cells);
+        Assert.Contains("queue.EnqueueAfterOwnEstimateNumber(prepared, reservation, prior, predecessor.Completion,otherFieldOriginal)",cells);
+        Assert.Contains("exactFifo:sparse.Journal is not null",Read("EstimateView.ScopedDiscount.cs"));
+    }
+
+    [Fact]
     public void StandaloneMaterialGroupCanBorrowTheWarmEstimateOnlyBetweenItsRealAdmissionAndReceipt()
     {
         var dispatch=Read("EstimateView.ScopedDiscount.cs").Split("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(")[1];

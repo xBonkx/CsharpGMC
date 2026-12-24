@@ -3,15 +3,19 @@ namespace GmcSmeta.Core.Tests;
 public sealed class PairedEmptyDopRestoreUiTests
 {
     [Fact]
-    public void Paired_snapshot_never_falls_through_to_standalone_restore_or_forget()
+    public void Paired_snapshot_has_distinct_verified_restore_and_forget_without_standalone_fallback()
     {
         var dialog = App("TrashWindow.xaml.cs");
         Assert.Contains("if (row.Entry.IsPairedEmptyDop)", dialog);
-        Assert.Contains("return !forget && row.Entry.PairedEmptyDopRestoreAvailable", dialog);
+        Assert.Contains("return row.Entry.PairedEmptyDopRestoreAvailable && row.Entry.StageOf is null && (forget || row.Entry.DaysLeft > 0);", dialog);
         var select = Between(dialog, "private async Task SelectScopedStageAsync", "private async Task ForgetAsync");
         var capture = select.IndexOf("SqlEmptyDopTrashRestoreCommand.CaptureOwnedEntryAsync", StringComparison.Ordinal);
         var legacy = select.IndexOf("SqlStandaloneTrashRestoreCommand.CaptureOwnedEntryAsync", StringComparison.Ordinal);
-        Assert.True(capture >= 0 && capture < legacy);
+        var forget = select.IndexOf("SqlTrashForgetCommand.CaptureOwnedEntryAsync", StringComparison.Ordinal);
+        Assert.True(forget >= 0 && forget < capture && capture < legacy);
+        Assert.Contains("if (forget)", select[..forget]);
+        Assert.Contains("else if (row.Entry.IsPairedEmptyDop)", select[forget..capture]);
+        Assert.Contains("ScopedForgetSelection = discard;", select[select.IndexOf("if (accepted && SameSelection())", StringComparison.Ordinal)..]);
         Assert.Contains("row.Entry, shown, token", select[capture..legacy]);
         Assert.Contains("ScopedEmptyDopSelection = paired;", select[select.IndexOf("if (accepted && SameSelection())", StringComparison.Ordinal)..]);
         Assert.Contains("!CanSelectScoped(row, forget)", select);

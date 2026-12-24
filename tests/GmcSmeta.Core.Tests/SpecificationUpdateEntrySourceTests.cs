@@ -128,6 +128,13 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.True(partial>=0 && noWrite>partial && verify>noWrite);
         Assert.Contains("!ReferenceEquals(_scopedResult,shown)",scoped);
         Assert.Contains("!scope.Current(reviewed.Cursor)",scoped);
+        Assert.Contains("reviewed.NewSection is not null",scoped);
+        Assert.Contains("Подтвердите пакет целиком",scoped);
+        var compare=Source("GmcSmeta.Core", Path.Combine("Db","SqlServerExcelExistingUpdate.ScopedPreview.cs"));
+        var resolve=compare.IndexOf("plan=plan.ResolveScopedQuantityMapping(actual,choices,ct)",StringComparison.Ordinal);
+        var append=compare.IndexOf("SelectNewSections(block,plan,origin.Projection.NativeSections,actual,includeQuantity:true)",StringComparison.Ordinal);
+        Assert.True(resolve>=0 && append>resolve);
+        Assert.Contains("if(combined && section is null && (choices is not null",compare);
         Assert.DoesNotContain("PublishPlan(",scoped);
         Assert.DoesNotContain("ApprovedScopedRows",scoped);
     }

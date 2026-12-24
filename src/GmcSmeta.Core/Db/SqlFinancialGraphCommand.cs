@@ -69,8 +69,10 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     }
     // The same identity statement and complete native graph travel together. Do not
     // fetch a graph for a missing/ambiguous identity, even on the server side.
-    private static string WithSnapshotGraph(string identitySql) => identitySql +
-        "\nIF @@ROWCOUNT <> 1 RETURN;\nDECLARE @owner bigint=@id;\n" + SqlLinkedFinancialGraph.Sql;
+    private static string WithSnapshotStatements(string identitySql,string statements) => identitySql +
+        "\nIF @@ROWCOUNT <> 1 RETURN;\nDECLARE @owner bigint=@id;\n" + statements;
+    private static string WithSnapshotGraph(string identitySql) => WithSnapshotStatements(identitySql,SqlLinkedFinancialGraph.Sql);
+    internal static readonly string UnchangedCompanySummaryTermsSql=WithSnapshotStatements(IdentitySql,SqlLinkedFinancialGraph.LiteralTermsSql);
     internal static readonly string SnapshotBasisSql = WithSnapshotGraph(IdentitySql);
     internal static readonly string EstimateCellSnapshotBasisSql = WithSnapshotGraph(SqlSectionOrderOriginal.EstimateCellIdentitySql);
     // Match the existing epoch check on the server as well: a stale cursor must not
@@ -96,6 +98,50 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         token.ThrowIfCancellationRequested();
         return graph;
     }
+
+    // A one-opening handoff of the already authoritative parent graph, not
+    // a cache or a new transaction provenance. The native Summary authority,
+    // terms and independent company/plan operands are still read here.
+    internal sealed record UnchangedCompanySummarySource(SqlFinancialGraphOriginal Original,SqlWriteFeedCursor Cursor,
+        IReadOnlySet<string> EnabledKinds)
+    {
+        internal bool Matches(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+            !current.HistoryLost && current.Cursor.IsCompletedContinuationOf(Cursor) && current.Cursor.Version==Cursor.Version &&
+            EnabledKinds.SetEquals(current.EnabledKinds) && current.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            Original.EstimateCells && Original.SummaryLink is null && Original.FixtureNonce==nonce &&
+            SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) &&
+            Original.Identity.ContractId==contract && Original.Identity.ProtocolEpoch==Cursor.ProtocolEpoch &&
+            SqlFinancialGraphCommand.MaterialsPlanOwner(Original.Identity) && Original.Identity.Form is "" or "kp" &&
+            Original.Graph.OwnerId==contract && Original.IndependentCompanyQuantities is not null &&
+            SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(Original.Graph,Original.Identity) &&
+            !Original.Graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
+                (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null);
+    }
+
+    internal static SqlFinancialGraphOriginal? TryCaptureUnchangedCompanySummary(SqlConnection conn,SqlTransaction tx,string nonce,
+        long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current,UnchangedCompanySummarySource source,
+        SqlMaterialMarkupOriginal.SummarySelection? summaryPlans,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(!source.Matches(nonce,contract,current)) return null;
+        var retained=source.Original;
+        using(var cmd=new SqlCommand(UnchangedCompanySummaryTermsSql,conn,tx))
+        {
+            cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=contract;
+            using var cancel=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            if(!MatchesUnchangedCompanySummaryNative(reader,retained,token)) return null;
+        }
+        var quantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,retained.Identity,summaryPlans,token);
+        if(quantities is null || retained.IndependentCompanyQuantities?.SetEquals(quantities)!=true) return null;
+        // Never set EstimateCells or change the graph's transaction provenance.
+        return new(nonce,retained.Identity,retained.Graph) {IndependentCompanyQuantities=quantities};
+    }
+
+    internal static bool MatchesUnchangedCompanySummaryNative(System.Data.Common.DbDataReader reader,SqlFinancialGraphOriginal retained,
+        CancellationToken token) =>
+        SqlSectionIdentity.ReadOwned(reader,retained.Identity.ContractId,token)==retained.Identity &&
+        reader.NextResult() && SqlLinkedFinancialGraph.DecodeLiteralTermsCurrent(reader,retained.Graph,token);
 
     // `graph` was already captured in the caller's Snapshot batch (SqlMaterialsSnapshotRead);
     // only the exact identity and the independent quantities are read here.

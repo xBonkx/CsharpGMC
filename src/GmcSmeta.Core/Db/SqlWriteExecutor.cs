@@ -109,6 +109,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlCatalogRenameCommand catalog || catalog.FixtureNonce != prepared.FixtureNonce ||
              catalog.Intent.RequestFingerprint != intent.RequestFingerprint))
             throw new InvalidOperationException("Переименование требует своей команды и допуска справочника.");
+        if(intent.Kind==SqlCompanyContactCommand.FixtureKind &&
+            (adapter is not SqlCompanyContactCommand contacts || contacts.FixtureNonce!=prepared.FixtureNonce ||
+             !ReferenceEquals(contacts.Intent,intent)))
+            throw new InvalidOperationException("Контакты требуют своей точной команды организации.");
         if (adapter is SqlServerRateTransfer.OwnedCommand rateTransfer &&
             (!SqlWriteProtocolAdmission.IsFixture32Kind(rateTransfer.Kind) || prepared.FixtureNonce is null ||
              !string.Equals(prepared.FixtureNonce, rateTransfer.FixtureNonce, StringComparison.Ordinal)))
@@ -272,6 +276,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(standaloneRestore.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlCatalogRenameCommand catalogRename)
                 return (SqlWriteJournalResult.Recorded(catalogRename.ApplyAndRecord(conn, tx, intent)), false);
+            if(adapter is SqlCompanyContactCommand companyContacts)
+                return (SqlWriteJournalResult.Recorded(companyContacts.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlTagUpdateCommand tag)
                 return (SqlWriteJournalResult.Recorded(tag.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlCarActiveCommand car)
@@ -293,7 +299,7 @@ public static class SqlWriteExecutor
             if (adapter is SqlAttachmentMetadataCommand attachmentMetadata)
                 attachmentMetadata.RequireActiveOwnerAfterWrite(conn, tx);
             if (adapter is SqlTrashForgetCommand trashForget)
-                trashForget.VerifyTerminalForget(conn, tx, default);
+                trashForget.VerifyTerminalForget(conn, tx, default, forWrite: true);
             if (adapter is SqlServerProcurement.OwnedExtraEdit edit)
                 edit.VerifyTerminalEdit(conn, tx);
             if (adapter is SqlProcurementFieldCommand procurement)

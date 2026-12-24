@@ -312,6 +312,7 @@ public partial class EstimateView
         var cachedSummary = !force && TotalsSnapshotReady ? _totalsSourceSummary : null;
         var cachedRevision = cachedSummary is null ? "" : _totalsRevision;
         var retainedTotals = !force && summaryBasis is null && observed is null ? CaptureTotalsForFirstSummary(document, displayed) : null;
+        var retainedFinancial = !force ? CaptureCompanySummarySource(document, displayed) : null;
         CancelSummarySearchProjection();
         _summaryLoading = true;
         _summaryRevision = "";
@@ -343,14 +344,16 @@ public partial class EstimateView
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
             var grid = SummaryGrid;
-            // A wrapped (variable-height) table cannot prove a visible row count before layout.
-            // Use the existing full publication in that case, not an estimated partial grid.
-            int MeasuredBudget() => grid.IsArrangeValid && grid.IsVisible && grid.RowHeight > 0 &&
+            // Summary uses automatic row height even with single-line names
+            // (wrapped numeric cells). Start from its minimum height as an
+            // upper bound, then measure the real containers before rendering.
+            double OpeningRowHeight() => grid.RowHeight > 0 ? grid.RowHeight : TableRowHeightPolicy.Minimum(grid.FontSize);
+            int MeasuredBudget() => grid.IsArrangeValid && grid.IsVisible &&
                 GridViewportOffsets.FindViewport(GridViewportOffsets.FindScrollViewer(grid)) is { ActualHeight: > 0 } viewport
-                ? EstimateRowViewIndex.OpeningViewportRowBudget(viewport.ActualHeight, 0, grid.RowHeight) : 0;
-            var firstPaintRows = previewView is null || !(grid.RowHeight > 0) ? 0 : MeasuredBudget();
-            if (firstPaintRows == 0 && previewView is not null && grid.RowHeight > 0)
-                firstPaintRows = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, grid.RowHeight);
+                ? EstimateRowViewIndex.OpeningViewportRowBudget(viewport.ActualHeight, 0, OpeningRowHeight()) : 0;
+            var firstPaintRows = previewView is null ? 0 : MeasuredBudget();
+            if (firstPaintRows == 0 && previewView is not null)
+                firstPaintRows = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, 0, OpeningRowHeight());
             var offer = new TaskCompletionSource<(CostSummaryData Data, SqlWriteFeedCursor Cursor, SummaryRow[] Rows)>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             var formatted = new TaskCompletionSource<IReadOnlyList<SummaryRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -385,7 +388,7 @@ public partial class EstimateView
                                 }, previewToken);
                             }
                             var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,
-                                canPreview ? StartProjection : null, retainedTotals);
+                                canPreview ? StartProjection : null, retainedTotals, retainedFinancial);
                             return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                         }, token);
                     }
@@ -458,10 +461,18 @@ public partial class EstimateView
                             var visibility = previewView.SummaryOpeningTiles.Visibility;
                             previewView.SummaryOpeningTiles.Visibility = Visibility.Hidden;
                             lease.Undo.Push(() => previewView.SummaryOpeningTiles.Visibility = visibility);
-                            var binding = BindOpeningRows(grid, prefix, Live, lease.Undo, Full, () => lease.Retain,
+                            async Task<IReadOnlyList<SummaryRow>> Complete()
+                            {
+                                lease.Source = grid.ItemsSource;
+                                if (!(grid.RowHeight > 0) && Live() && lease.Source is ObservableCollection<SummaryRow> mounted &&
+                                    !OpeningGridRows.TryTrimToViewport(grid, mounted, Live) && Live())
+                                    ClearSummaryOpening();
+                                return await Full();
+                            }
+                            var binding = BindOpeningRows(grid, prefix, Live, lease.Undo, Complete, () => lease.Retain,
                                 static rows => new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget);
-                            lease.Source = grid.ItemsSource;
-                            StartupTrace.Mark("embedded_summary_initial_rows_bound");
+                            if (Live() && ReferenceEquals(grid.ItemsSource, lease.Source))
+                                StartupTrace.Mark("embedded_summary_initial_rows_bound");
                             if (await binding && Live()) lease.Rows = await Full();
                         }
                         if (lease.Rows is null && ReferenceEquals(_summaryOpening, lease) &&

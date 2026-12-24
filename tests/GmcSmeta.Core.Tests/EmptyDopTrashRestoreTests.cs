@@ -149,4 +149,77 @@ public sealed class EmptyDopTrashRestoreTests
         var other = new SqlServerTrash.SqlEmptyDopTrashRestoreCommand(nonce, basis, Guid.NewGuid(), Guid.NewGuid());
         Assert.Throws<ArgumentException>(() => command.PrepareScope(other.Intent));
     }
+
+    [Fact]
+    public void Final_forget_of_exact_paired_dop_has_only_one_trash_change_and_pins_retained_family()
+    {
+        using var snapshot = JsonDocument.Parse(Snapshot);
+        var evidence = SqlServerTrash.RequireEmptyDopEnvelope(snapshot.RootElement);
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 10, 4, 17);
+        const string nonce = "09af273cb0c847558ddae5c9b0ee3e03";
+        var entry = new SqlServerTrash.TrashEntry(90, "contract", "ДС", "Объект", 0, DateTime.Today.AddYears(-1), "tester")
+            { IsPairedEmptyDop = true, PairedEmptyDopRestoreAvailable = true };
+        var basis = new SqlServerTrash.SqlEmptyDopTrashRestoreCommand.Original(entry,
+            new string('A', 64), new string('B', 64), cursor, evidence,
+            new("Main exact", "Card exact", "Members exact", "Объект", new(0, "Signed peer act exact")), snapshot.RootElement);
+        var original = new SqlTrashForgetCommand.Original(entry, basis.Digest, epoch, basis);
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        SqlTrashForgetCommand Create(SqlTrashForgetCommand.Original source) =>
+            SqlTrashForgetCommand.CreateOwnedSchema32(nonce, source, operation, session);
+        var forget = Create(original);
+        var change = Assert.Single(forget.Intent.Changes);
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Trash, entry.Id, "snapshot"), change.Target);
+        Assert.Equal(SqlWriteValue.From(basis.Digest), change.Expected);
+        Assert.Equal(SqlWriteValue.From(null), change.Desired);
+        Assert.Contains(SqlServerTrash.SqlEmptyDopTrashRestoreCommand.LifecycleProof(basis), forget.Intent.Expectations);
+        var forgetScope = forget.PrepareScope(forget.Intent);
+        var restored = new SqlServerTrash.SqlEmptyDopTrashRestoreCommand(nonce, basis, Guid.NewGuid(), session);
+        Assert.True(forgetScope.ConflictsWith(restored.PrepareScope(restored.Intent)));
+        foreach (var request in SqlServerTrash.SqlEmptyDopTrashRestoreCommand.LifecycleScopes(basis,
+            SqlServerTrash.SqlEmptyDopTrashRestoreCommand.LifecycleProof(basis).Target))
+            Assert.Contains(request, forgetScope.Requests);
+        Assert.False(forgetScope.ConflictsWith(new([
+            new(new(SqlWriteEntity.Object, basis.Evidence.ObjectId + 1, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)])));
+        Assert.NotEqual(forget.Intent.RequestFingerprint,
+            Create(original with { Paired = basis with { Family = basis.Family with { RetainedActs = new(0, "Different act") } } })
+                .Intent.RequestFingerprint);
+        Assert.Throws<ArgumentException>(() => Create(original with { Paired = null }));
+        Assert.Throws<ArgumentException>(() => Create(original with { Digest = new string('C', 64) }));
+        Assert.Throws<ArgumentException>(() => Create(original with { Entry = entry with { Id = 91 } }));
+        Assert.Throws<ArgumentException>(() => Create(original with { Epoch = Guid.NewGuid() }));
+        Assert.Throws<InvalidDataException>(() => SqlTrashForgetCommand.CreateOwnedSchema32(nonce,
+            original, basis.Evidence.OperationId, session));
+        using var forged = JsonDocument.Parse(Snapshot.Replace("\"acts\":[]", "\"acts\":[{\"id\":1}]"));
+        Assert.Throws<InvalidDataException>(() => Create(original with { Paired = basis with { Envelope = forged.RootElement } }));
+    }
+
+    [Fact]
+    public void Final_forget_reuses_exact_native_move_receipt_and_checks_family_after_its_own_journal()
+    {
+        var db = Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db");
+        var command = File.ReadAllText(Path.Combine(db, "SqlTrashForgetCommand.cs"));
+        Assert.Contains("PairedDop.CaptureOwnedEntryAsync(cs, nonce, displayed, shown, token, forForget: true)", command);
+        var apply = command[command.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..];
+        Assert.Contains("PairedDop.ReadBefore(conn, tx, record, paired.Cursor, FixtureNonce", apply);
+        Assert.Contains("current.Evidence != paired.Evidence || current.Family != paired.Family", apply);
+        Assert.Contains("record.Document.RootElement, Marker, original.Paired?.Evidence", apply);
+        Assert.Contains("if (forWrite && original.Paired is { } paired)", command);
+        Assert.Contains("PairedDop.VerifyForgottenFamily(conn, tx, paired, FixtureNonce, token);", command);
+        var paired = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
+        Assert.Contains("SqlEmptyDopTrashCommand.RequireSourceReceipt(conn, tx, cursor.ProtocolEpoch, nonce, evidence,", paired);
+        Assert.Contains("SqlEmptyDopTrashCommand.RequireDocumentShape(conn, tx, evidence, forWrite, present: false, token);", paired);
+        Assert.Contains("(!forForget && record.Entry.DaysLeft <= 0)", paired);
+        Assert.Contains("source.Entry.Id, source.PayloadDigest, forWrite: true, token, checkExternal: true) != source.Family", paired);
+        var core = File.ReadAllText(Path.Combine(db, "SqlServerTrashRestore.cs"));
+        var forget = core[core.IndexOf("internal static bool ForgetCore", StringComparison.Ordinal)..
+            core.IndexOf("public static int Purge", StringComparison.Ordinal)];
+        Assert.Contains("TrashRestoreSafety.ValidateForget(root, kind);", forget);
+        Assert.Contains("RequireEmptyDopEnvelope(root) != provenEmptyDop", forget);
+        Assert.Contains("ReadCompleteEmptyDopRow(conn, tx, root)", forget);
+        Assert.Contains("RequireNoExternalDependencies(conn, tx, root)", forget);
+        Assert.Contains("DELETE dbo.trash WHERE id=@id", forget);
+        Assert.DoesNotContain("DELETE dbo.contracts", forget);
+    }
 }

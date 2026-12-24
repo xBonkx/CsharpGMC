@@ -7,6 +7,16 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerTrash
 {
+    private static (List<ColumnMeta> Columns, Dictionary<string, object?> Row) ReadCompleteEmptyDopRow(
+        SqlConnection conn, SqlTransaction tx, JsonElement envelope)
+    {
+        var columns = LoadColumns(conn, tx, ["contracts"])["contracts"];
+        var row = SnapshotRows(envelope, "contracts", columns).Single();
+        if (!columns.Select(column => column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(row.Keys))
+            throw InvalidEmptyDop();
+        return (columns, row);
+    }
+
     /// <summary>Restores only a verified empty DS to its exact, still-active MAIN and legal card.
     /// There is no standalone/replacement object path. Register only with its paired trash adapter.</summary>
     internal sealed class SqlEmptyDopTrashRestoreCommand : ISqlWriteAdapter
@@ -26,27 +36,43 @@ public static partial class SqlServerTrash
 
         internal SqlEmptyDopTrashRestoreCommand(string nonce, Original source, Guid operation, Guid session)
         {
+            RequireOriginal(nonce, source, operation);
+            original = source with { Envelope = source.Envelope.Clone() };
+            FixtureNonce = nonce;
+            var snapshot = new SqlWriteTarget(SqlWriteEntity.Trash, source.Entry.Id, "snapshot");
+            var target = new SqlWriteTarget(SqlWriteEntity.Object, ObjectId, "empty_dop_restored");
+            var proof = LifecycleProof(source);
+            Intent = new(operation, session, FixtureKind,
+                [new(snapshot, SqlWriteValue.From(source.Digest), SqlWriteValue.From(null)),
+                 new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
+                [proof], protocolEpoch: source.Cursor.ProtocolEpoch);
+            scope = new(LifecycleScopes(source, proof.Target).Concat(Intent.Changes.Select(change =>
+                SqlPlainPositionRead.FieldScope(change.Target, SqlWriteLockMode.Exclusive))));
+        }
+
+        internal static void RequireOriginal(string nonce, Original source, Guid operation)
+        {
             if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || source.Cursor.IsPartial ||
                 source.Cursor.ProtocolEpoch == Guid.Empty || source.Entry.Id <= 0 || source.Entry.Kind != "contract" ||
                 source.Entry.Rows != 0 || source.Evidence != RequireEmptyDopEnvelope(source.Envelope) ||
                 source.Digest.Length != 64 || source.PayloadDigest.Length != 64 || operation == source.Evidence.OperationId)
                 throw InvalidEmptyDop();
-            original = source with { Envelope = source.Envelope.Clone() };
-            FixtureNonce = nonce;
-            var snapshot = new SqlWriteTarget(SqlWriteEntity.Trash, source.Entry.Id, "snapshot");
-            var target = new SqlWriteTarget(SqlWriteEntity.Object, ObjectId, "empty_dop_restored");
-            var proof = new SqlWriteTarget(SqlWriteEntity.Trash, source.Entry.Id, "empty_dop_restore_basis");
-            Intent = new(operation, session, FixtureKind,
-                [new(snapshot, SqlWriteValue.From(source.Digest), SqlWriteValue.From(null)),
-                 new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
-                [new(proof, SqlWriteValue.From(SqlActSignatureCommand.Digest(new
-                { source.Digest, source.PayloadDigest, source.Evidence, source.Family })))],
-                protocolEpoch: source.Cursor.ProtocolEpoch);
+        }
+
+        internal static SqlWriteExpectation LifecycleProof(Original source) =>
+            new(new(SqlWriteEntity.Trash, source.Entry.Id, "empty_dop_restore_basis"),
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(new
+                { source.Digest, source.PayloadDigest, source.Evidence, source.Family })));
+
+        // Restore and irreversible discard must pin exactly the same retained
+        // legal family, even though discard changes only the trash snapshot.
+        internal static IReadOnlyList<SqlWriteScopeRequest> LifecycleScopes(Original source, SqlWriteTarget proof)
+        {
             List<SqlWriteScopeRequest> requests =
             [
                 new(new(SqlWriteEntity.Trash, source.Entry.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive),
-                new(new(SqlWriteEntity.Object, ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-                new(new(SqlWriteEntity.Object, ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
+                new(new(SqlWriteEntity.Object, source.Evidence.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Object, source.Evidence.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
                 SqlPlainPositionRead.FieldScope(proof, SqlWriteLockMode.Shared)
             ];
             foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
@@ -58,19 +84,18 @@ public static partial class SqlServerTrash
             }
             foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Aggregate })
                 requests.Add(new(new(SqlWriteEntity.Contract, source.Evidence.OldId, role), SqlWriteLockMode.Exclusive));
-            scope = new(requests.Concat(Intent.Changes.Select(change =>
-                SqlPlainPositionRead.FieldScope(change.Target, SqlWriteLockMode.Exclusive))));
+            return requests;
         }
 
         internal static Task<Original> CaptureOwnedEntryAsync(string connection, string nonce, TrashEntry displayed,
-            SqlWriteFeedCursor shown, CancellationToken token = default) =>
+            SqlWriteFeedCursor shown, CancellationToken token = default, bool forForget = false) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
             {
                 var cursor = RequireCursor(conn, tx, shown, ct);
                 SqlEmptyDopTrashCommand.RequirePairAvailable(conn, tx, locked: false, ct);
                 using var record = ReadStageRestoreRecord(conn, tx, displayed.Id, token: ct);
                 if (!SameTrashMetadata(record.Entry, displayed)) throw InvalidEmptyDop();
-                return ReadBefore(conn, tx, record, cursor, nonce, forWrite: false, ct);
+                return ReadBefore(conn, tx, record, cursor, nonce, forWrite: false, ct, forForget);
             }, token);
 
         private static SqlWriteFeedCursor RequireCursor(SqlConnection conn, SqlTransaction tx, SqlWriteFeedCursor shown,
@@ -82,21 +107,41 @@ public static partial class SqlServerTrash
             return cursor;
         }
 
-        private static Original ReadBefore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
-            SqlWriteFeedCursor cursor, string nonce, bool forWrite, CancellationToken token)
+        internal static Original ReadBefore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
+            SqlWriteFeedCursor cursor, string nonce, bool forWrite, CancellationToken token, bool forForget = false)
         {
             if (record.Entry.Kind != "contract" || record.Entry.Rows != 0 || record.Entry.DeletedAt is null ||
-                record.Entry.DaysLeft <= 0 || string.IsNullOrWhiteSpace(record.Entry.DeletedBy))
+                (!forForget && record.Entry.DaysLeft <= 0) || string.IsNullOrWhiteSpace(record.Entry.DeletedBy))
                 throw InvalidEmptyDop();
             var envelope = record.Document.RootElement;
             var evidence = RequireEmptyDopEnvelope(envelope);
+            // On the discard write path ForgetCore checks external dependencies
+            // under the same held locks immediately before DML.
+            var family = ReadProtectedFamily(conn, tx, cursor, nonce, evidence, envelope, record.Entry.Id,
+                record.PayloadDigest, forWrite, token, checkExternal: !(forForget && forWrite));
+            return new(record.Entry, record.Digest, record.PayloadDigest, cursor, evidence, family, envelope.Clone());
+        }
+
+        private static EmptyDopFamilyWitness ReadProtectedFamily(SqlConnection conn, SqlTransaction tx,
+            SqlWriteFeedCursor cursor, string nonce, EmptyDopEvidence evidence, JsonElement envelope,
+            long trashId, string payloadDigest, bool forWrite, CancellationToken token, bool checkExternal)
+        {
             SqlEmptyDopTrashCommand.RequireSourceReceipt(conn, tx, cursor.ProtocolEpoch, nonce, evidence,
-                record.PayloadDigest, record.Entry.Id, token);
+                payloadDigest, trashId, token);
             var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, null, forWrite, token);
             if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);
             SqlEmptyDopTrashCommand.RequireDocumentShape(conn, tx, evidence, forWrite, present: false, token);
-            _ = RequireNoExternalDependencies(conn, tx, envelope);
-            return new(record.Entry, record.Digest, record.PayloadDigest, cursor, evidence, family, envelope.Clone());
+            if (checkExternal) _ = RequireNoExternalDependencies(conn, tx, envelope);
+            return family;
+        }
+
+        internal static void VerifyForgottenFamily(SqlConnection conn, SqlTransaction tx, Original source,
+            string nonce, CancellationToken token)
+        {
+            SqlEmptyDopTrashCommand.RequirePairAvailable(conn, tx, locked: true, token);
+            if (ReadProtectedFamily(conn, tx, source.Cursor, nonce, source.Evidence, source.Envelope,
+                source.Entry.Id, source.PayloadDigest, forWrite: true, token, checkExternal: true) != source.Family)
+                throw InvalidEmptyDop();
         }
 
         private static void RequireTrashAbsent(SqlConnection conn, SqlTransaction tx, long trashId, bool forWrite,
@@ -136,11 +181,8 @@ public static partial class SqlServerTrash
                 current.Evidence != original.Evidence || current.Family != original.Family)
                 throw new SqlWriteDependencyException("Корзина или исходное основание ДС изменились после подтверждения.");
 
-            var columns = LoadColumns(conn, tx, ["contracts"])["contracts"];
-            var row = SnapshotRows(current.Envelope, "contracts", columns).Single();
-            if (!columns.Select(column => column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(row.Keys) ||
-                !row.Remove("id"))
-                throw InvalidEmptyDop();
+            var (columns, row) = ReadCompleteEmptyDopRow(conn, tx, current.Envelope);
+            if (!row.Remove("id")) throw InvalidEmptyDop();
             // No alternative destination or rewritten fields. SQL generates only the new document ID.
             var id = InsertRow(conn, tx, "contracts", columns, row);
             if (id is <= 0 or > int.MaxValue || id == original.Evidence.OldId || id == original.Evidence.ParentMainId)

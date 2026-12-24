@@ -163,7 +163,7 @@ public partial class TrashWindow : Window
     private bool CanSelectScoped(Row row, bool forget)
     {
         if (row.Entry.IsPairedEmptyDop)
-            return !forget && row.Entry.PairedEmptyDopRestoreAvailable && row.Entry.StageOf is null && row.Entry.DaysLeft > 0;
+            return row.Entry.PairedEmptyDopRestoreAvailable && row.Entry.StageOf is null && (forget || row.Entry.DaysLeft > 0);
         return forget ? row.Entry.StageOf is null :
             row.Entry.StageOf is not long parent || _scopedFullId == 0 || parent == _scopedFullId;
     }
@@ -262,12 +262,12 @@ public partial class TrashWindow : Window
         SqlEmptyDopTrashRestoreCommand.Original? paired = null;
         try
         {
-            if (row.Entry.IsPairedEmptyDop)
-                paired = await SqlEmptyDopTrashRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
-                    row.Entry, shown, token);
-            else if (forget)
+            if (forget)
                 discard = await SqlTrashForgetCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
                     row.Entry, _scopedEpoch, token, shown);
+            else if (row.Entry.IsPairedEmptyDop)
+                paired = await SqlEmptyDopTrashRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
+                    row.Entry, shown, token);
             else if (row.Entry.StageOf is null)
                 standalone = await SqlStandaloneTrashRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
                     row.Entry, _scopedEpoch, token, shown);

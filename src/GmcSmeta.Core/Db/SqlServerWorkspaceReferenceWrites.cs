@@ -69,8 +69,8 @@ public static class SqlServerWorkspaceReferenceWrites
         cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = company.Name.Trim();
         cmd.Parameters.Add("@address", SqlDbType.NVarChar, -1).Value = company.Address;
         cmd.Parameters.Add("@inn", SqlDbType.NVarChar, 255).Value = company.InnKpp;
-        cmd.Parameters.Add("@phone", SqlDbType.NVarChar, 255).Value = company.Phone;
-        cmd.Parameters.Add("@email", SqlDbType.NVarChar, 255).Value = company.Email;
+        BindCompanyContact(cmd,"phone",company.Phone);
+        BindCompanyContact(cmd,"email",company.Email);
         cmd.Parameters.Add("@vat", SqlDbType.Float).Value = originalVat is { } nativeVat
             ? nativeVat.IsNull ? DBNull.Value : nativeVat.Value
             : (double)company.VatRate;
@@ -91,6 +91,31 @@ public static class SqlServerWorkspaceReferenceWrites
             ReadConfirmedCompanyId(cmd, id);
         }
         return id;
+    }
+
+    // The existing directory uses raw, untrimmed contact text, up to 255
+    // characters. A scoped inverse can also restore a native SQL NULL.
+    private static void BindCompanyContact(SqlCommand cmd,string field,string? value)
+    {
+        if(field is not ("phone" or "email") || value?.Length>255)
+            throw new ArgumentException("Недопустимый контакт организации.");
+        cmd.Parameters.Add("@"+field,SqlDbType.NVarChar,255).Value=(object?)value??DBNull.Value;
+    }
+
+    internal static void ApplyCompanyContacts(SqlConnection conn,SqlTransaction tx,long id,string name,
+        IReadOnlyList<SqlWriteChange> changes)
+    {
+        if(id<=0 || changes.Count is <1 or >2 ||
+            changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Company || c.Target.Id!=id ||
+                c.Target.Field is not ("phone" or "email") || c.Desired.Value is not (null or string)) ||
+            changes.Select(c=>c.Target.Field).Distinct().Count()!=changes.Count)
+            throw new ArgumentException("Только точные контакты одной организации.");
+        var set=string.Join(",",changes.Select(c=>c.Target.Field+"=@"+c.Target.Field));
+        using var cmd=new SqlCommand("UPDATE dbo.companies SET "+set+" WHERE id=@id;",conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+        foreach(var change in changes) BindCompanyContact(cmd,change.Target.Field,(string?)change.Desired.Value);
+        if(SqlDmlCount.Execute(cmd)!=1) throw new DBConcurrencyException("Организация изменилась.");
+        Log(conn,tx,"company",id,"update",name);
     }
 
     private static long ReadConfirmedCompanyId(SqlCommand cmd, long expectedId)

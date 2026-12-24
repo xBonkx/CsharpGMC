@@ -3,7 +3,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedCompanyReadSourceTests
 {
     [Fact]
-    public void Company_menu_exposes_the_owned_snapshot_without_enabling_editing()
+    public void Company_menu_exposes_owned_snapshot_with_only_proven_contact_editing()
     {
         var app = AppResourceSource.AppDirectory();
         var menu = File.ReadAllText(Path.Combine(app, "MainWindow.Navigation.cs"));
@@ -18,14 +18,25 @@ public sealed class ScopedCompanyReadSourceTests
         Assert.DoesNotContain("writes: true", route);
 
         var windows = File.ReadAllText(Path.Combine(app, "WorkspaceReferenceWindows.cs"));
-        var company = windows[windows.IndexOf("public sealed class CompanyWindow", StringComparison.Ordinal)..
+        var company = windows[windows.IndexOf("public sealed partial class CompanyWindow", StringComparison.Ordinal)..
             windows.IndexOf("public sealed class TagsWindow", StringComparison.Ordinal)];
         Assert.Contains("IsReadOnly = readOnly", company);
         Assert.Contains("!readOnly", company);
         Assert.Contains("_ownedCompanies is null && !_closed", company);
         Assert.Contains("await LoadOwnedCompaniesAsync(owned", company);
-        Assert.Contains("!result.Cursor.IsCompletedContinuationOf(RequireOwnedCompaniesFloor(owned, floor))", company);
-        Assert.Contains("if (_ownedCompanies is not null) return;", company);
+        Assert.Contains("!result.Cursor.IsCompletedContinuationOf(RequireOwnedCompaniesFloor(owned,floor))", company);
+        Assert.Contains("if (_ownedCompanies is not null) return;", company); // logo/delete remain legacy-only
+        Assert.Contains("if(_ownedCompanies is not null) { await SaveOwnedContactsAsync(false); return; }",company);
+        var contacts=File.ReadAllText(Path.Combine(app,"CompanyWindow.ScopedContacts.cs"));
+        Assert.Contains("NativeContacts: { } native",contacts);
+        Assert.Contains("phone.IsReadOnly=email.IsReadOnly=!editable",contacts);
+        Assert.Contains("!_contactCapability",contacts);
+        Assert.Contains("SqlCompanyContactCommand.FromEditor",contacts);
+        Assert.DoesNotContain("SaveCompany(",contacts);
+        Assert.DoesNotContain("CheckRevision",contacts);
+        Assert.Contains("ReconcileOwnedSchema32",contacts);
+        Assert.Contains("verifyReceipt:true",contacts);
+        Assert.Contains("ReferenceEquals(entry.NativeContacts,basis.Item)",contacts);
     }
     [Fact]
     public void Company_reader_uses_one_owned_snapshot_and_keeps_legacy_revision_separate()
@@ -39,7 +50,8 @@ public sealed class ScopedCompanyReadSourceTests
         var owned = source[start..next];
         Assert.Contains("RunOwnedSchema32Async(connectionString, nonce", owned);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, floor)", owned);
-        Assert.Contains("ReadCompanies(conn, ct, tx)", owned);
+        Assert.Contains("ReadCompanies(conn, ct, tx,captureContacts:native)", owned);
+        Assert.Contains("SqlCompanyContactCommand.ReviewedShape(conn,tx)",owned);
         Assert.DoesNotContain("Revision", owned);
         Assert.DoesNotContain("ExecuteNonQuery", owned);
         var reader = source[next..source.IndexOf("internal static CompanyEntry ReadCompany", next, StringComparison.Ordinal)];

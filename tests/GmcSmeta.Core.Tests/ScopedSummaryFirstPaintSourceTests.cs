@@ -16,7 +16,7 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("ReferenceEquals(snapshot.Cursor, opening.Cursor)", load);
         Assert.Contains("ReferenceEquals(snapshot.Prepared!.Result.Rows, opening.Rows)", load);
         Assert.Contains("ReferenceEquals(snapshot.Cursor, _scopedSummaryCursor)", load);
-        var bind = load.IndexOf("BindOpeningRows(grid, prefix, Live, lease.Undo, Full", StringComparison.Ordinal);
+        var bind = load.IndexOf("BindOpeningRows(grid, prefix, Live, lease.Undo, Complete", StringComparison.Ordinal);
         var confirmed = load.IndexOf("var snapshot = await read;", bind, StringComparison.Ordinal);
         var publish = load.IndexOf("PublishLoadedSummary(snapshot.Data", confirmed, StringComparison.Ordinal);
         Assert.True(bind >= 0 && confirmed > bind && publish > confirmed);
@@ -61,7 +61,16 @@ public sealed class ScopedSummaryFirstPaintSourceTests
     public void RealViewportUsesMeasuredHeightAndNeverResetsTheConfirmedCollection()
     {
         var source = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
-        Assert.Contains("OpeningViewportRowBudget(viewport.ActualHeight, 0, grid.RowHeight)", source);
+        Assert.Contains("grid.RowHeight > 0 ? grid.RowHeight : TableRowHeightPolicy.Minimum(grid.FontSize)", source);
+        Assert.Contains("OpeningViewportRowBudget(viewport.ActualHeight, 0, OpeningRowHeight())", source);
+        Assert.Contains("var firstPaintRows = previewView is null ? 0 : MeasuredBudget()", source);
+        Assert.Contains("OpeningGridRows.TryTrimToViewport(grid, mounted, Live)", source);
+        Assert.Contains("if (!(grid.RowHeight > 0) && Live()", source); // fixed-height path remains measured directly
+        var common = AppResourceSource.ReadSource("OpeningGridRows.cs");
+        Assert.Contains("GridViewportOffsets.VisibleItems(grid).Count()", common);
+        Assert.Contains("source.Count > shown + 4", common);
+        Assert.Contains("GridViewportOffsets.FindScrollViewer(grid)?.VerticalOffset != 0", common);
+        Assert.Contains("if (!Owns()) return false; // ItemsSource notification", common);
         Assert.Contains("SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", source);
         Assert.Contains("new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget", source);
         Assert.DoesNotContain("prefix.Take(budget)", source);

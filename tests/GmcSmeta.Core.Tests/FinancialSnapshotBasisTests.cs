@@ -132,6 +132,127 @@ public sealed class FinancialSnapshotBasisTests
         Reject([LinkedOwner(""),..Graph(Owner+1)],Epoch);
     }
 
+    private static readonly string[] CompanyTermsNames=["id","name","object_id","kind","stage_of","stage_rest","stage_sum","locked","form",
+        "smr_mode","smr_percent","smr_amount","transport_amount","pnr_amount","material_tag_id"];
+    private static object?[] CompanyTerms()=>[Owner,"КП",9L,"kp",null,false,null,false,"kp","sum",0d,Math.BitIncrement(12d),0d,0d,23L];
+    private static object?[] CompanyIdentity()=>[Epoch,9L,"kp","kp",3L,null,null,"",null,"17",null,false,null,null,null];
+
+    private static SqlFinancialGraphOriginal BorrowedCompanyGraph()
+    {
+        var identity=new SqlSectionIdentity(Owner,9,Epoch,"kp","kp",3,null,null,"",null,"17",null,false,true);
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        var terms=CompanyTerms();
+        for(var i=1;i<terms.Length;i++) cells[new(SqlWriteEntity.Contract,Owner,CompanyTermsNames[i])]=SqlWriteValue.From(terms[i]);
+        cells[new(SqlWriteEntity.Object,9,"archived")]=SqlWriteValue.From(false);
+        cells[new(SqlWriteEntity.Tag,23,"key")]=SqlWriteValue.From("kp");
+        cells[new(SqlWriteEntity.Tag,23,"rules")]=SqlWriteValue.From("{}");
+        cells[new(SqlWriteEntity.System,5,"contract_id")]=SqlWriteValue.From(Owner);
+        cells[new(SqlWriteEntity.System,5,"stage_sys_src")]=SqlWriteValue.From(null);
+        cells[new(SqlWriteEntity.Position,11,"system_id")]=SqlWriteValue.From(5L);
+        cells[new(SqlWriteEntity.Position,11,"stage_src")]=SqlWriteValue.From(null);
+        cells[new(SqlWriteEntity.Position,11,"price")]=SqlWriteValue.From(Math.BitIncrement(12.5d));
+        return new(Guid.NewGuid().ToString("N"),identity,new(Owner,cells))
+            {EstimateCells=true,IndependentCompanyQuantities=new HashSet<long>{11}};
+    }
+
+    [Theory]
+    [InlineData("ok",true)]
+    [InlineData("cursor",false)]
+    [InlineData("history",false)]
+    [InlineData("generation",false)]
+    [InlineData("kinds",false)]
+    [InlineData("nonce",false)]
+    [InlineData("owner",false)]
+    [InlineData("role",false)]
+    [InlineData("company",false)]
+    [InlineData("membership",false)]
+    [InlineData("act",false)]
+    [InlineData("link",false)]
+    public void WarmCompanySummarySelectionRequiresTheSameCompletedAuthoritativeOwner(string mode,bool expected)
+    {
+        var graph=BorrowedCompanyGraph();
+        var original=graph;
+        graph=mode switch
+        {
+            "role"=>graph with {EstimateCells=false},
+            "company"=>graph with {Identity=graph.Identity with {CompanyId=null}},
+            "membership"=>graph with {IndependentCompanyQuantities=null},
+            _=>graph
+        };
+        if(mode is "act" or "link")
+        {
+            var cells=graph.Graph.Cells.ToDictionary();
+            cells[mode=="act"?new SqlWriteTarget(SqlWriteEntity.Act,1,"signed"):new SqlWriteTarget(SqlWriteEntity.Position,11,"stage_src")]=SqlWriteValue.From(mode=="act"? (object)false:2L);
+            graph=graph with {Graph=new(Owner,cells)};
+        }
+        var held=new SqlWriteFeedCursor(Epoch,10,1,7);
+        var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
+        var source=new SqlFinancialGraphOriginal.UnchangedCompanySummarySource(graph,held,kinds);
+        var current=new SqlFeedSnapshot.OwnedProjectionCheckpoint(new(mode=="generation"?Guid.NewGuid():Epoch,mode=="cursor"?11:10,1,7),
+            mode=="kinds"?new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind,"other"}:kinds,false,mode=="history");
+        Assert.Equal(expected,source.Matches(mode=="nonce"?Guid.NewGuid().ToString("N"):original.FixtureNonce,
+            mode=="owner"?Owner+1:Owner,current));
+    }
+
+    [Theory]
+    [InlineData("ok",true)]
+    [InlineData("company",false)]
+    [InlineData("terms-native",false)]
+    [InlineData("tag",false)]
+    [InlineData("tag-missing",false)]
+    [InlineData("extra",false)]
+    public void WarmCompanySummaryStillReadsExactNativeIdentityAndTermsWithoutGraph(string mode,bool expected)
+    {
+        var retained=BorrowedCompanyGraph();
+        var identity=CompanyIdentity();
+        if(mode=="company") identity[4]=4L;
+        var terms=CompanyTerms();
+        if(mode=="terms-native") terms[11]=12d;
+        object?[][] tags=mode=="tag-missing"?[] : [[23L,"kp",mode=="tag"?"{ }":"{}"]];
+        var sets=new List<(string[] Names,object?[][] Rows)>{
+            (Enumerable.Range(0,identity.Length).Select(i=>"f"+i).ToArray(),[identity]),
+            (CompanyTermsNames,[terms]),
+            (["id","key","rules"],tags)};
+        if(mode=="extra") sets.Add((["unexpected"],[[1]]));
+        using var r=ScriptedReader.Of(sets.ToArray());
+        Assert.Equal(expected,SqlFinancialGraphOriginal.MatchesUnchangedCompanySummaryNative(r,retained,default));
+        Assert.True(retained.Graph.Cells[new(SqlWriteEntity.Position,11,"price")].MatchesNative(Math.BitIncrement(12.5d)));
+        var sql=SqlFinancialGraphOriginal.UnchangedCompanySummaryTermsSql;
+        Assert.StartsWith(SqlFinancialGraphOriginal.IdentitySql+"\nIF @@ROWCOUNT <> 1 RETURN;",sql);
+        Assert.EndsWith(SqlLinkedFinancialGraph.LiteralTermsSql,sql);
+        Assert.DoesNotContain("SELECT p.id,p.name,p.unit",sql);
+        Assert.DoesNotContain("SELECT a.id,a.contract_id",sql);
+        Assert.DoesNotContain("SELECT l.id,l.act_id",sql);
+        Assert.DoesNotContain("SELECT s.id,s.name,s.contract_id",sql);
+    }
+
+    [Fact]
+    public void WarmSummaryGraphHandoffIsAfterPassiveFirstPaintAndRetainsFreshWriterProof()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App"))) root=root.Parent;
+        Assert.NotNull(root);
+        string App(string file)=>File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App",file));
+        var summary=App("EstimateView.ScopedSummaryFeed.cs");
+        int paint=summary.IndexOf("displayReady?.Invoke(summary)",StringComparison.Ordinal);
+        int warm=summary.IndexOf("TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,checkpoint,retainedFinancial,sharedPlans,token)",StringComparison.Ordinal);
+        int cold=summary.IndexOf("financial ??= ReadScopedFinancialBasis",StringComparison.Ordinal);
+        Assert.True(paint>=0 && warm>paint && cold>warm);
+        Assert.Contains("!force ? CaptureCompanySummarySource(document, displayed) : null",App("EstimateView.CostSummary.cs"));
+        Assert.Contains("canPreview ? StartProjection : null, retainedTotals, retainedFinancial",App("EstimateView.CostSummary.cs"));
+        var gate=App("EstimateView.FinancialGraph.cs");
+        Assert.Contains("ScopedEstimateReady(document)",gate);
+        Assert.Contains("!HasUnsettledCacheWrites && !HasActiveCostGridEdit()",gate);
+        var core=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlFinancialGraphCommand.cs"));
+        var capture=core.Split("internal static SqlFinancialGraphOriginal? TryCaptureUnchangedCompanySummary(")[1]
+            .Split("internal static bool MatchesUnchangedCompanySummaryNative(")[0];
+        int native=capture.IndexOf("MatchesUnchangedCompanySummaryNative(reader,retained,token)",StringComparison.Ordinal);
+        int admission=capture.IndexOf("ReadIndependentCompanyQuantities(conn,tx,retained.Identity,summaryPlans,token)",StringComparison.Ordinal);
+        int publish=capture.IndexOf("return new(nonce,retained.Identity,retained.Graph) {IndependentCompanyQuantities=quantities}",StringComparison.Ordinal);
+        Assert.True(native>=0 && admission>native && publish>admission);
+        Assert.DoesNotContain("EstimateCells=true",capture);
+    }
+
     [Fact]
     public void MissingDuplicateForeignAndIncompleteResultsAreNeverAccepted()
     {

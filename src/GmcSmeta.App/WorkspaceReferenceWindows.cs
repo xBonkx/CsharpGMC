@@ -10,7 +10,7 @@ using GmcSmeta.Core.Db;
 namespace GmcSmeta.App;
 
 /// <summary>Own legal entities; edits do not rewrite historical contracts or replace their signatories.</summary>
-public sealed class CompanyWindow : Window
+public sealed partial class CompanyWindow : Window
 {
     private readonly string _connectionString;
     private readonly Func<bool>? _legacyAdmission;
@@ -58,14 +58,14 @@ public sealed class CompanyWindow : Window
         DockPanel.SetDock(heading, Dock.Top);
         root.Children.Add(heading);
         var hint = WorkspaceWindowUi.Hint(readOnly
-            ? "Только просмотр. Редактирование организаций в режиме S-01 пока недоступно."
+            ? "Телефон и E-mail можно изменить при подтверждённых реквизитах. Остальные поля только для просмотра."
             : "Реквизиты выводятся в КП и КС. Существующие документы не переназначаются.");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
 
         var refresh = WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync());
         var close = WorkspaceWindowUi.Button("Закрыть", (_, _) => Close());
-        var footer = readOnly ? WorkspaceWindowUi.Buttons(refresh, close) : WorkspaceWindowUi.Buttons(
-            WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync()), refresh, close);
+        var save = WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync());
+        var footer = readOnly ? OwnedContactFooter(save,refresh,close,hint) : WorkspaceWindowUi.Buttons(save,refresh,close);
         footer.Margin = LayoutSpacing.Get("LayoutFormFooterGap");
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
@@ -99,7 +99,7 @@ public sealed class CompanyWindow : Window
                 IsReadOnly = readOnly, AcceptsReturn = col.Multiline, TextWrapping = col.Multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
                 MinHeight = col.Multiline ? 60 : 32, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             _fields[col.Id] = entry;
-            entry.TextChanged += (_, _) => { if (!_loading) _dirty = true; };
+            entry.TextChanged += (_, _) => { if (!_loading) { _dirty = true; UpdateContactActions(); } };
             Grid.SetRow(entry, i); Grid.SetColumn(entry, 1); form.Children.Add(entry);
         }
         form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -148,6 +148,7 @@ public sealed class CompanyWindow : Window
         };
         Closing += (_, e) =>
         {
+            if(_pendingContact is not null) { e.Cancel=true; return; }
             if (_operation.IsBusy && _readCancellation is null) { e.Cancel = true; return; }
             if (_dirty && MessageBox.Show(this, "Закрыть без сохранения изменённых реквизитов?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
@@ -158,6 +159,7 @@ public sealed class CompanyWindow : Window
             _closed = true;
             _readCancellation?.Cancel();
         };
+        if(readOnly) ReferenceWindowOperation.ProtectOwnerCloseWhile(this,()=>_pendingContact is not null);
         Loaded += async (_, _) => await LoadAsync();
     }
 
@@ -170,10 +172,23 @@ public sealed class CompanyWindow : Window
         _readCancellation = cancellation;
         try
         {
-            if (_ownedCompanies is { } owned) await LoadOwnedCompaniesAsync(owned, cancellation.Token);
+            if (_ownedCompanies is { } owned)
+            {
+                if(_pendingContact is { } pending) await ResolveOwnedContactAsync(pending,cancellation.Token);
+                else
+                {
+                    if(_dirty && MessageBox.Show(this,"Сбросить несохранённые контакты?",Title,
+                        MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                    await LoadOwnedCompaniesAsync(owned,cancellation.Token);
+                }
+            }
             else await LoadCoreAsync(selectId, cancellation.Token);
         }
-        finally { _readCancellation = null; }
+        catch(Exception ex)
+        {
+            if(!_closed && !cancellation.IsCancellationRequested) WorkspaceWindowUi.Error(this,ex,"Организации");
+        }
+        finally { _readCancellation = null; UpdateContactActions(); }
     }
 
     private bool OwnedCompanyOwnerCurrent(OwnedCompanyRead owned) =>
@@ -188,46 +203,59 @@ public sealed class CompanyWindow : Window
         return SqlFeedSnapshot.RequireRecoveryBasis(retained, live)!;
     }
 
-    private async Task LoadOwnedCompaniesAsync(OwnedCompanyRead owned, CancellationToken token)
+    private async Task<(IReadOnlyList<SqlServerWorkspaceNavigation.CompanyEntry> Rows,SqlWriteFeedCursor Cursor,bool ContactEditable)>
+        ReadOwnedCompaniesCurrentAsync(OwnedCompanyRead owned,CancellationToken token,bool verifyReceipt=false)
     {
-        try
-        {
-            var floor = RequireOwnedCompaniesFloor(owned, _companiesCursor);
-            var result = await SqlServerWorkspaceNavigation.ReadOwnedCompaniesAsync(
-                _connectionString, owned.Nonce, floor, token);
-            if (_closed || token.IsCancellationRequested) return;
-            if (!result.Cursor.IsCompletedContinuationOf(RequireOwnedCompaniesFloor(owned, floor)))
-                throw new System.Data.DBConcurrencyException("Список обновился. Нажмите «Обновить».");
-            var selection = _editingId;
-            _companiesCursor = result.Cursor;
-            _loading = true;
-            _companies = result.Rows;
-            _list.ItemsSource = _companies;
-            if (!OwnedCompanyOwnerCurrent(owned)) { ClearOwnedCompanyDisplay(); return; }
-            _list.SelectedItem = _companies.FirstOrDefault(c => c.Id == selection) ?? _companies.FirstOrDefault();
-            _loading = false;
-            if (!OwnedCompanyOwnerCurrent(owned) || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry item)
-                ClearOwnedCompanyDisplay();
-            else Show(item);
-        }
-        catch (Exception ex)
+        var floor=RequireOwnedCompaniesFloor(owned,_companiesCursor);
+        var result=await SqlServerWorkspaceNavigation.ReadOwnedCompaniesAsync(_connectionString,owned.Nonce,floor,token,verifyReceipt);
+        token.ThrowIfCancellationRequested();
+        if(_closed || !result.Cursor.IsCompletedContinuationOf(RequireOwnedCompaniesFloor(owned,floor)))
+            throw new System.Data.DBConcurrencyException("Список обновился. Нажмите «Обновить».");
+        return result;
+    }
+
+    private async Task LoadOwnedCompaniesAsync(OwnedCompanyRead owned,CancellationToken token)
+    {
+        try { PublishOwnedCompanies(owned,await ReadOwnedCompaniesCurrentAsync(owned,token)); }
+        catch(Exception ex)
         {
             if (_closed || token.IsCancellationRequested) return;
             ClearOwnedCompanyDisplay();
-            if (!_closed) WorkspaceWindowUi.Error(this, ex, "Организации");
+            if (!_closed) WorkspaceWindowUi.Error(this,ex,"Организации");
         }
+    }
+
+    private void PublishOwnedCompanies(OwnedCompanyRead owned,
+        (IReadOnlyList<SqlServerWorkspaceNavigation.CompanyEntry> Rows,SqlWriteFeedCursor Cursor,bool ContactEditable) result)
+    {
+        var selection=_editingId;
+        _companiesCursor=result.Cursor;
+        _contactCapability=result.ContactEditable;
+        _loading=true;
+        _dirty=false;
+        _companies=result.Rows;
+        _list.ItemsSource=_companies;
+        if(!OwnedCompanyOwnerCurrent(owned)) { ClearOwnedCompanyDisplay(); return; }
+        _list.SelectedItem=_companies.FirstOrDefault(c=>c.Id==selection)??_companies.FirstOrDefault();
+        _loading=false;
+        if(!OwnedCompanyOwnerCurrent(owned) || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry item)
+            ClearOwnedCompanyDisplay();
+        else Show(item);
     }
 
     private void ClearOwnedCompanyDisplay()
     {
         _loading = true;
         _companies = [];
+        _contactCapability=false;
+        _dirty=false;
         _editingId = 0;
         _list.ItemsSource = null;
         foreach (var field in _fields.Values) field.Clear();
         _logo = null;
         _logoView.Source = null;
         _loading = false;
+        UpdateContactActions();
     }
 
     private bool LegacyAdmissionCurrent => _ownedCompanies is null && !_closed &&
@@ -297,6 +325,7 @@ public sealed class CompanyWindow : Window
         _ = RenderLogoAsync();
         _dirty = false;
         _loading = false;
+        UpdateContactActions();
     }
 
     private void New()
@@ -384,7 +413,7 @@ public sealed class CompanyWindow : Window
 
     private async Task SaveAsync()
     {
-        if (_ownedCompanies is not null) return;
+        if(_ownedCompanies is not null) { await SaveOwnedContactsAsync(false); return; }
         using var operation = _operation.TryEnter(this);
         if (operation is null || !RequireRevision()) return;
         var revision = _revision;

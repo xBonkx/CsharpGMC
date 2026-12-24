@@ -332,10 +332,13 @@ internal static partial class SqlLinkedFinancialGraph
             IsGraphValue(graph, SqlWriteEntity.System, native.SystemId, "contract_id", graph.OwnerId);
     }
 
-    internal static bool OwnLeafTermsCurrent(Snapshot graph, SqlSectionIdentity owner, Func<bool> termsCurrent) =>
+    internal static bool HasOwnLeafTermsBasis(Snapshot graph,SqlSectionIdentity owner) =>
         IsGraphValue(graph, SqlWriteEntity.Object, owner.ObjectId, "archived", false) &&
         !graph.Cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
-            k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId) && termsCurrent();
+            k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId);
+
+    internal static bool OwnLeafTermsCurrent(Snapshot graph, SqlSectionIdentity owner, Func<bool> termsCurrent) =>
+        HasOwnLeafTermsBasis(graph,owner) && termsCurrent();
 
     // A verified literal text change outside the financial graph cannot alter its
     // native cells. The caller already reread the exact own note/identity in this
@@ -402,6 +405,11 @@ internal static partial class SqlLinkedFinancialGraph
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = graph.OwnerId;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return DecodeLiteralTermsCurrent(r,graph,token);
+    }
+
+    internal static bool DecodeLiteralTermsCurrent(System.Data.Common.DbDataReader r,Snapshot graph,CancellationToken token)
+    {
         bool MatchesRow(SqlWriteEntity entity, long id)
         {
             if (!r.Read() || SqlInteger.ReadInt64(r, 0) != id) return false;

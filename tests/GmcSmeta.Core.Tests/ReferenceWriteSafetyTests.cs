@@ -20,7 +20,7 @@ public sealed class ReferenceWriteSafetyTests
     public void ReferenceWritesHoldExclusiveOperationAndDisplayedRevision(string window, string save, string delete, string read)
     {
         var all = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");
-        var start = all.IndexOf("public sealed class " + window, StringComparison.Ordinal);
+        var start = all.IndexOf(window=="CompanyWindow"?"public sealed partial class CompanyWindow":"public sealed class "+window,StringComparison.Ordinal);
         Assert.True(start >= 0);
         var end = all.IndexOf("public sealed class ", start + 1, StringComparison.Ordinal);
         var source = end < 0 ? all[start..] : all[start..end];

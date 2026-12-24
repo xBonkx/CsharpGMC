@@ -1093,3 +1093,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1243 · №15.2 · Большая Сводная: общий opening proof с работами поставщика и фактом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Large ordinary Summary >256 + supplier СМР groups up to 256 supplier IDs mixed no-fact/fact: one ExecuteReader instead of two. Work_cost/work_sell native no repeat, same Snapshot raw fact/ID bit exact, optional suffix separate bound, required no-fact prefix preserved upon overflow, first display before proof. No added edit admission. Other financial reads/larger groups remain.
 
 Общие проверки A1238–A1243: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 1962/1974 PASS, 0 skipped; 12 прежних сбоев, новых нет. Исправлены только тестовые имена переменных и ожидания точного manifest 66 kinds вместо 65 (добавлен отдельный exact catalog case); production hash неизменен после исправлений тестов. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
+
+<a id="s01-accept-a1244"></a>
+
+- [ ] **№A1244 · №03 · Разрешение спорных совпадений при добавлении позиций · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing exact review PlanId/owner + explicit 1:1 candidate IDs permitted with independent new ordinary root in same section, one typed qty+extra_json/native append map, receipt and own Undo/Redo. Unselected old duplicate remains DeletedInSource, no mutation manual values. Unresolved incoming skip without matching target, mapping without qty/manual qty, nested/formulas remain.
+
+<a id="s01-accept-a1245"></a>
+
+- [ ] **№A1245 · №09 · Количество и цена одной строки КП подряд · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary unsigned standalone root qty→sale/sale→qty before ACK, same preview and worker, exact predecessor gate existing ContractCellSaveQueue; distinct keys/formulas, untouched native original of second field. First receipt confirmed before second SQL; refusal/unknown/foreign blocks dependent. Ordered journal/native readback and separate own Undo, late ACK no overwrite. Cross-tab same root and longer dependent series remain.
+
+<a id="s01-accept-a1246"></a>
+
+- [ ] **№A1246 · №11 · Сводная с авто-высотой строк: реальный первый экран · 24.12.2026 · CODE READY, live acceptance NOT RUN.** AutoForWrappedValues=True sets RowHeight NaN; fixed-height gate previously disabled existing prefix. Minimum only bounds worker budget, shared OpeningGridRows.TryTrimToViewport (also KS) measures actual visible containers and trims +4 before first render, tail same row objects background. Ownership recheck after ItemsSource notification, selection/filter/scroll/editor/cursor and fixed-height route preserved. Other grouping/search/retained modes unchanged.
+
+<a id="s01-accept-a1247"></a>
+
+- [ ] **№A1247 · №06 · Окончательное удаление подтверждённого пустого ДС · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing SqlTrashForgetCommand/ForgetCore and shared paired source receipt/native family/lifecycle scopes; exact trash-only terminal receipt, old ID absent, retained MAIN/DS/KS/dependencies unchanged, immutable marker on late reconciliation, including expired exact envelope. Generic legal snapshots refused; no fake Undo. Locked/special/nonneutral/foreign/multi-root remain.
+
+<a id="s01-accept-a1248"></a>
+
+- [ ] **№A1248 · №15.2 · Сводная из тёплого КП с организацией: повторный граф не нужен · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact same completed owner/epoch/version/generation/kinds/nonce and no pending/lost history. Immutable confirmed parent graph reused with new native Summary identity/contract/tag terms one SQL; prior transaction provenance not renewed and EstimateCells=false. Company eligibility/plan proof independent. 8→3 result sets (no repeated wide positions/system/act/object); mismatch/full fallback, no extra roundtrip, display stays before proof. Linked/legal/other warm scenarios remain.
+
+<a id="s01-accept-a1249"></a>
+
+- [ ] **№A1249 · №08 · Контакты организации в штатном справочнике · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing CompanyWindow phone/email only, exact native selected company ID, raw untouched digest incl VAT/logo, independent contact CAS, shared company identity plus field scope; preserve other contact peer change, no contract scope/reference writes. Shared old contact binding/audit; narrow UPDATE, journal/terminal native postimage and own inverse, unknown COMMIT reconciliation same request. Standard runtime kind requires exact native shape; existing explicit idle upgrade/status, no actual DDL/DB. Other company legal/financial/signature fields, address/name/logo, add/delete remain read-only.
+
+Общие проверки A1244–A1249: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2253/2274 PASS, 0 skipped; 21 прежний сбой (12 ранее подтверждённых и 9 source-check из расширенного фильтра воспроизведены с исходным src/tools 4b85bd5; CompanyWindow старый negative также воспроизвёлся, новый проходит). Три устаревшие source/manifest assertions уточнены без изменения production. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.

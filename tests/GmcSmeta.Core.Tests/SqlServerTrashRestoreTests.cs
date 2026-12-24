@@ -120,7 +120,7 @@ public sealed class SqlServerTrashRestoreTests
         var proof = executor.IndexOf("if (adapter is SqlTrashForgetCommand trashForget)", StringComparison.Ordinal);
         var finish = executor.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false);", StringComparison.Ordinal);
         Assert.True(replay >= 0 && apply > replay && journal > apply && proof > journal && finish > proof);
-        Assert.Contains("trashForget.VerifyTerminalForget(conn, tx, default);", executor[proof..finish]);
+        Assert.Contains("trashForget.VerifyTerminalForget(conn, tx, default, forWrite: true);", executor[proof..finish]);
 
         var command = Source("SqlTrashForgetCommand.cs");
         var write = command[command.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..];

@@ -29,6 +29,10 @@ internal static class SqlRuntimeObjectCreateUpgrade
     private static bool ReviewedSystemShape(SqlConnection c, SqlTransaction t) =>
         HasExactGeneratedIdentitySlot(c, t) && SqlKpCopyUndoSql.IsSystemSchemaEligible(c, t, default);
 
+    internal static bool EnableCompanyContact(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch) =>
+        EnableKind(conn,tx,target,deployment,epoch,SqlCompanyContactCommand.FixtureKind,SqlCompanyContactCommand.ReviewedShape);
+
     internal static bool EnableCatalogRename(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCatalogRenameCommand.FixtureKind,
@@ -97,7 +101,7 @@ internal static class SqlRuntimeObjectCreateUpgrade
         }
         if (!exists || prepareWhenEnabled) prepareMissing?.Invoke(conn, tx);
         if (reviewedShape?.Invoke(conn, tx) == false)
-            throw new InvalidOperationException("Не подтверждены адресные индексы для этой операции; манифест не изменён.");
+            throw new InvalidOperationException("Не подтверждена нативная структура для этой операции; манифест не изменён.");
         if (exists)
         {
             if(prepareWhenEnabled) RequireExactInstallation(conn,tx,deployment,epoch);

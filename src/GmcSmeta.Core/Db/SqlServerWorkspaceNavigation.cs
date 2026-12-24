@@ -56,6 +56,7 @@ public static class SqlServerWorkspaceNavigation
         public byte[]? Logo { get; init; }
         public long AgreementUses { get; init; }
         internal SqlDouble? NativeVatRate { get; init; }
+        internal SqlCompanyContactCommand.NativeRow? NativeContacts { get; init; }
     }
 
     public sealed record TagEntry(long Id, string Key, string Name, string Rules,
@@ -465,26 +466,29 @@ public static class SqlServerWorkspaceNavigation
     public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn) =>
         ReadCompanies(conn, CancellationToken.None);
 
-    internal static Task<(IReadOnlyList<CompanyEntry> Rows, SqlWriteFeedCursor Cursor)> ReadOwnedCompaniesAsync(
-        string connectionString, string nonce, SqlWriteFeedCursor floor, CancellationToken token) =>
+    internal static Task<(IReadOnlyList<CompanyEntry> Rows, SqlWriteFeedCursor Cursor,bool ContactEditable)> ReadOwnedCompaniesAsync(
+        string connectionString, string nonce, SqlWriteFeedCursor floor, CancellationToken token,bool verifyContactReceipt=false) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
-            return (ReadCompanies(conn, ct, tx), cursor);
+            var enabled=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlCompanyContactCommand.FixtureKind);
+            var native=(enabled||verifyContactReceipt) && SqlCompanyContactCommand.ReviewedShape(conn,tx);
+            return (ReadCompanies(conn, ct, tx,captureContacts:native), cursor,enabled&&native);
         }, token);
 
     public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token) =>
         ReadCompanies(conn, token, null);
 
-    private static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token, SqlTransaction? transaction)
+    internal const string CompanyNativeColumns="c.id,c.name,c.address,c.inn_kpp,c.phone,c.email,c.vat_rate,c.legal_full,c.signer_post,c.signer_name,c.[order]";
+
+    private static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token, SqlTransaction? transaction,bool captureContacts=false)
     {
         token.ThrowIfCancellationRequested();
         var legalUses = SqlServerAgreements.Enabled(conn, transaction, token)
             ? "(SELECT COUNT_BIG(*) FROM dbo.agreements WHERE company_id=c.id)"
             : "CAST(0 AS bigint)";
         using var cmd = new SqlCommand(
-            "SELECT c.id,c.name,c.address,c.inn_kpp,c.phone,c.email,c.vat_rate," +
-            "c.legal_full,c.signer_post,c.signer_name,c.[order]," +
+            "SELECT "+CompanyNativeColumns+"," +
             "(SELECT COUNT_BIG(*) FROM dbo.contracts WHERE company_id=c.id),c.logo," + legalUses + " " +
             "FROM dbo.companies c ORDER BY c.[order],c.id", conn, transaction);
         using var registration = SqlReadCancellation.Register(cmd, token);
@@ -493,7 +497,8 @@ public static class SqlServerWorkspaceNavigation
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
-            rows.Add(ReadCompany(r));
+            var entry=ReadCompany(r);
+            rows.Add(captureContacts?entry with { NativeContacts=SqlCompanyContactCommand.CaptureNative(r,entry.Logo) }:entry);
         }
         token.ThrowIfCancellationRequested();
         return rows;

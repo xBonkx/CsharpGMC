@@ -51,9 +51,10 @@ public sealed class SqlRuntimeInstallerTests
     {
         var kinds=SqlWriteProtocolAdmission.RuntimeInstallKinds;
         // The 61 exact registered kinds plus system copy, position transfer,
-        // order issue, agreement company and catalog rename. The installer
+        // order issue, agreement company, catalog rename and company contacts. The installer
         // still checks catalog's physical ranges before enabling that kind.
-        Assert.Equal(66,kinds.Length);
+        Assert.Equal(67,kinds.Length);
+        Assert.Contains(SqlCompanyContactCommand.FixtureKind,kinds);
         Assert.Contains(SqlAgreementCompanyCommand.FixtureKind,kinds);
         Assert.Contains(SqlCatalogRenameCommand.FixtureKind,kinds);
         Assert.Contains(SqlOrderIssueCommand.FixtureKind,kinds);

@@ -51,13 +51,16 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("b9a9f12a925b9e6b6aab9aa6627b89e6f3b9efd3d8c6d4734f5442c865889ec8",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(76, command.Parameters.Count); // 44 keys, one count, thirty-one named extensions.
+        Assert.Equal(77, command.Parameters.Count); // 44 keys, one count, thirty-two named extensions.
         Assert.Equal(SqlOrderIssueCommand.FixtureKind, command.Parameters["@manifestOrderIssueKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestOrderIssueKind)", sql);
         Assert.Equal(SqlOwnedAgreementSubjectCommand.AddressKind,command.Parameters["@manifestAgreementAddressKind"].Value);
         Assert.Equal(SqlCatalogRenameCommand.FixtureKind, command.Parameters["@manifestCatalogRenameKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCatalogRenameKind)", sql);
         Assert.DoesNotContain(SqlCatalogRenameCommand.FixtureKind, prior);
+        Assert.Equal(SqlCompanyContactCommand.FixtureKind,command.Parameters["@manifestCompanyContactKind"].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestCompanyContactKind)",sql);
+        Assert.DoesNotContain(SqlCompanyContactCommand.FixtureKind,prior);
         Assert.Equal("fixture32_ks_customer_signer", command.Parameters["@manifestKsCustomerSignerKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestKsCustomerSignerKind)", sql);
         Assert.Equal(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind, command.Parameters["@manifestKpApplicationKind"].Value);

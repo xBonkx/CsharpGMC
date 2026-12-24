@@ -725,15 +725,27 @@ public static partial class SqlServerTrash
     // Same irreversible-deletion safeguards for both transaction owners.
     // Caller holds the exact trash row lock before reviewing the snapshot.
     internal static bool ForgetCore(SqlConnection conn, SqlTransaction tx, long trashId, string kind,
-        JsonElement root, string? scopedAudit = null)
+        JsonElement root, string? scopedAudit = null, EmptyDopEvidence? provenEmptyDop = null)
     {
-        TrashRestoreSafety.ValidateForget(root, kind);
+        if (provenEmptyDop is null)
+        {
+            TrashRestoreSafety.ValidateForget(root, kind);
+            // Unknown fields must never be discarded merely because this is Forget.
+            var tables = new[] { "objects", "contracts", "systems", "positions" };
+            var columns = LoadColumns(conn, tx, tables);
+            foreach (var table in tables)
+                _ = SnapshotRows(root, table, columns[table]);
+        }
+        else
+        {
+            // The scoped paired caller has already pinned the exact durable
+            // source receipt and live family. The generic/legacy guard stays
+            // closed to legal envelopes; only this complete empty row is legal.
+            if (scopedAudit is null || kind != "contract" || RequireEmptyDopEnvelope(root) != provenEmptyDop)
+                throw InvalidEmptyDop();
+            _ = ReadCompleteEmptyDopRow(conn, tx, root);
+        }
         RequireNoExternalDependencies(conn, tx, root);
-        // Unknown fields must never be discarded merely because this is Forget.
-        var tables = new[] { "objects", "contracts", "systems", "positions" };
-        var columns = LoadColumns(conn, tx, tables);
-        foreach (var table in tables)
-            _ = SnapshotRows(root, table, columns[table]);
         using var cmd = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
         var removed = SqlDmlCount.Execute(cmd);

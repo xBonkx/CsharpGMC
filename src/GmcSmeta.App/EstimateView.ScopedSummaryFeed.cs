@@ -39,7 +39,8 @@ public partial class EstimateView
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token,
-        Action<CostSummaryData>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null)
+        Action<CostSummaryData>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null,
+        SqlFinancialGraphOriginal.UnchangedCompanySummarySource? retainedFinancial = null)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -155,7 +156,16 @@ public partial class EstimateView
             ? new SqlMaterialMarkupOriginal.SummarySelection(tx, contract, planCandidates.Select(row => row.Id).ToArray(),
                 planCandidates.Where(row => row.NativeProcurementId.HasValue)
                     .ToDictionary(row => row.Id, row => row.NativeProcurementId!.Value)) : null;
-        var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
+        ScopedFinancialBasis? financial=null;
+        if(!locked && document.Kind=="kp" && retainedFinancial is not null)
+            try
+            {
+                if(SqlFinancialGraphOriginal.TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,checkpoint,retainedFinancial,sharedPlans,token) is { } reused)
+                    financial=new(cursor,reused);
+            }
+            catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
+            { /* use the same complete current financial reader */ }
+        financial ??= ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
         // A private menu basis can extend the legal proof without broadening
         // admission for other financial commands or rereading the same graph.
         ScopedFinancialBasis? numberedPlan = null;

@@ -105,21 +105,16 @@ public partial class ActsEditorView
             EditorRoot.IsEnabled = true;
             async Task<IReadOnlyList<KsRowVm>> Complete()
             {
-                opening.Source = (ObservableCollection<KsRowVm>)ActGrid.ItemsSource;
+                var source = (ObservableCollection<KsRowVm>)ActGrid.ItemsSource;
+                opening.Source = source;
                 if (Active() && current())
                 {
                     EditorRoot.Visibility = Visibility.Visible;
                     if (!Active()) return await complete();
                     ActLoadingPanel.Visibility = Visibility.Collapsed;
                     if (!Active()) return await complete();
-                    ActGrid.UpdateLayout();
-                    // Before the first render, trim the cold upper bound to actual visible
-                    // containers + four (including wrapped names / partial bottom row).
-                    int shown = GridViewportOffsets.VisibleItems(ActGrid).Count();
-                    if (!Active()) return await complete();
-                    if (shown == 0 || !current() || ActScroll()?.VerticalOffset != 0) ClearOpeningActRows();
-                    else while (Active() && opening.Source.Count > shown + 4)
-                        opening.Source.RemoveAt(opening.Source.Count - 1);
+                    if (!OpeningGridRows.TryTrimToViewport(ActGrid, source, () => Active() && current()) && Active())
+                        ClearOpeningActRows();
                 }
                 return await complete();
             }

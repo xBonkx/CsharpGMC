@@ -39,6 +39,13 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { return null; }
     }
 
+    private SqlFinancialGraphOriginal.UnchangedCompanySummarySource? CaptureCompanySummarySource(EstimateDocument? document,SqlWriteFeedCursor? owner) =>
+        document is not null && owner is not null && ScopedEstimateReady(document) &&
+        !HasUnsettledCacheWrites && !HasActiveCostGridEdit() && _scopedFeedKinds is { } kinds &&
+        _scopedEstimateFinancial is { } parent && FinancialBasisCurrent(parent,owner) &&
+        parent.Original.Identity.CompanyId is >0 && !document.Locked && parent.Original.FixtureNonce==_scopedReadNonce
+            ? new(parent.Original,owner,kinds.ToHashSet()) : null;
+
     private bool FinancialBasisCurrent(ScopedFinancialBasis? basis, SqlWriteFeedCursor? cursor) =>
         basis is not null && cursor is { IsPartial: false } && ReferenceEquals(basis.Cursor, cursor) &&
         basis.Original.Identity.ContractId == _contractId && basis.Original.Identity.ProtocolEpoch == cursor.ProtocolEpoch;

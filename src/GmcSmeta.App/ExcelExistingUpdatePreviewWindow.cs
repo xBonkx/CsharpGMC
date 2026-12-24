@@ -609,8 +609,10 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                     _mappingChoices=[];
                     _scopedResult=reviewed;
                     _grid.ItemsSource=reviewed.Differences;
-                    _summary.Text=reviewed.ApplyEvidence is null ? reviewed.ApplyUnavailableReason :
-                         $"Сопоставлено пар: {pairs.Length}. {reviewed.Summary}\nSQL ID указаны в таблице. Отметьте нужные объёмы и подтвердите применение. КП не изменено.";
+                    _summary.Text=reviewed.NewSection is not null ?
+                        $"Сопоставлено пар: {pairs.Length}. {reviewed.Summary}\nSQL ID указаны в таблице. Подтвердите пакет целиком. КП не изменено." :
+                        reviewed.ApplyEvidence is null ? reviewed.ApplyUnavailableReason :
+                        $"Сопоставлено пар: {pairs.Length}. {reviewed.Summary}\nSQL ID указаны в таблице. Отметьте нужные объёмы и подтвердите применение. КП не изменено.";
                     dialog.DialogResult=true;
                     return;
                 }

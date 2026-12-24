@@ -118,8 +118,16 @@ internal sealed partial class SqlExcelAppendCommand
     internal static bool IsNewOrdinarySection(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
         IReadOnlyList<ExcelExistingSectionIdentity> native) => SelectNewSections(block,differences,native) is not null;
 
+    internal static SectionSelection? SelectNewSections(ExcelImportBlock block,ExcelExistingUpdatePlan plan,
+        IReadOnlyList<ExcelExistingSectionIdentity> native,SqlSectionIdentity owner,bool includeQuantity) =>
+        SelectNewSections(block,plan.Differences,native,includeQuantity,diff=>plan.IsReviewedQuantityMapping(owner,diff));
+
     internal static SectionSelection? SelectNewSections(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
-        IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity=false)
+        IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity=false) =>
+        SelectNewSections(block,differences,native,includeQuantity,null);
+
+    private static SectionSelection? SelectNewSections(ExcelImportBlock block,IReadOnlyList<ExcelExistingDifference> differences,
+        IReadOnlyList<ExcelExistingSectionIdentity> native,bool includeQuantity,Func<ExcelExistingDifference,bool>? reviewedMapping)
     {
         static string Normal(string? value)=>ExcelExistingUpdatePlan.Normalize(value);
         // The parser keeps the dedicated native "Обоснование" column in Extra too.
@@ -181,7 +189,9 @@ internal sealed partial class SqlExcelAppendCommand
         }
         var names=new HashSet<string>(StringComparer.Ordinal);
         var sourceRows=new HashSet<int>();
-        var keys=new HashSet<(string,string,string)>();
+        // Repeated incoming keys are permitted only when EVERY occurrence
+        // belongs to its own explicitly reviewed physical quantity target.
+        var keys=new Dictionary<(string,string,string),bool>();
         var keep=new List<KeptRow>();
         // Audit key still denotes the entire reviewed worksheet span. Do not mask a
         // previous import by minting a shorter range for the selected sections.
@@ -208,14 +218,16 @@ internal sealed partial class SqlExcelAppendCommand
             foreach(var p in section.Positions)
             {
                 if (p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
-                    at[index++] is not { Source:{ ParentOrdinal:null, ParentName:"" } source, Action:ExcelExistingAction.Skip } diff ||
-                    !keys.Add(Key(section.Name,p.Name,p.Unit))) return null;
+                    at[index++] is not { Source:{ ParentOrdinal:null, ParentName:"" } source, Action:ExcelExistingAction.Skip } diff) return null;
                 var family=p.Children.Count!=0;
+                var key=Key(section.Name,p.Name,p.Unit);
+                bool reviewed=includeQuantity && exists && !family && reviewedMapping?.Invoke(diff)==true;
+                if(!keys.TryAdd(key,reviewed) && (!reviewed || !keys[key]))return null;
                 if(includeQuantity && exists && !family && diff is {Kind:ExcelExistingChangeKind.Changed,SafeToApply:true,
                     SafeForBulk:true,CanConfirmLegacySource:false,Existing:{IsImported:true,ParentId:null,HasChildren:false,HasDependencies:false,HasSignedAct:false,AreaMember:false} oldQuantity} &&
                     oldQuantity.SystemId==owner!.Value.Id && source.SectionPath==oldQuantity.SectionPath &&
                     source.StableId is null && PlainOrBasis(p) && oldQuantity.Quantity!=source.Quantity &&
-                    !duplicateKeys.Contains(Key(section.Name,p.Name,p.Unit)))
+                    (reviewed || !duplicateKeys.Contains(key)))
                 {
                     changed.Add(source.Ordinal);
                     continue;

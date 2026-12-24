@@ -231,6 +231,99 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
+    [InlineData(false,"applied")]
+    [InlineData(true,"applied")]
+    [InlineData(false,"rejected")]
+    [InlineData(true,"unknown")]
+    [InlineData(false,"foreign")]
+    [InlineData(true,"wrong-native")]
+    [InlineData(false,"peer-second")]
+    public async Task SameOrdinaryRootQuantityAndSaleUseOneConfirmedPredecessorAndTwoOwnInverses(bool priceFirst,string fault)
+    {
+        var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
+        SqlScopedNumericCell Origin(SqlPositionNumericField field,double value,long id=10,string? formula=null) =>
+            new(OrdinaryRoot(epoch,id),field,SqlWriteValue.From(value),SqlWriteValue.From(formula));
+        var quantity=Origin(SqlPositionNumericField.Quantity,2d);
+        var price=Origin(SqlPositionNumericField.SalePrice,12d);
+        var firstOriginal=priceFirst?price:quantity; var other=priceFirst?quantity:price;
+        var firstText=priceFirst?"15":"4"; var secondText=priceFirst?"4":"15";
+        SqlPurchasePriceKeyCommand Edit(SqlScopedNumericCell cell,string text) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,text,
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand c) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new(c.Intent,c.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired))));
+        static SqlWritePreparedCommand Prepare(SqlPurchasePriceKeyCommand c) => SqlWriteExecutor.Prepare(c.Intent,c);
+        var first=Edit(firstOriginal,firstText); var second=Edit(other,secondText);
+        var wrong=Origin(other.Field,Math.BitIncrement((double)other.Value.Value!));
+        Assert.True(second.FollowsLiteralEstimateField(first,other));
+        Assert.False(second.FollowsLiteralEstimateField(first,wrong));
+        Assert.False(first.CanFollowLiteralEstimateField(Origin(other.Field,(double)other.Value.Value!,11)));
+        Assert.False(first.CanFollowLiteralEstimateField(Origin(other.Field,(double)other.Value.Value!,formula:"\"2*6\"")));
+        Assert.False(second.FollowsLiteralEstimateField(Edit(firstOriginal,"=2*4"),other));
+        Assert.False(Edit(other,"=3*5").FollowsLiteralEstimateField(first,other));
+        var hold=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls=new List<Guid>(); var gate=new OrderedWriteGate();
+        var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(session,epoch,async command =>
+        {
+            await hold.Task;
+            calls.Add(command.Intent.OperationId);
+            if (ReferenceEquals(command.Adapter,first))
+            {
+                if(fault=="rejected") return new(SqlWriteExecutionState.Rejected);
+                if(fault=="unknown") return new(SqlWriteExecutionState.Unconfirmed);
+                if(fault=="foreign") return Confirm(Edit(firstOriginal,"9"));
+            }
+            if(fault=="peer-second" && ReferenceEquals(command.Adapter,second))
+                return new(SqlWriteExecutionState.Rejected);
+            return Confirm((SqlPurchasePriceKeyCommand)command.Adapter);
+        }));
+        var screen=new EditableEstimateRow(new EstimateRow(RowKind.Position,1,1,10,false,"1","Труба","шт",
+            2m,12m,24m,null,false,"") { WorkPrice=3m });
+        var a=queue.EnqueueScoped(Prepare(first),gate.Reserve());
+        var paintA=screen.BeginNumericPreview(SqlPositionNumericPolicy.Column(first.Field),firstText,priceFirst?15m:4m);
+        var b=queue.EnqueueAfterOwnEstimateNumber(Prepare(second),gate.Reserve(),first,a,fault=="wrong-native"?wrong:other);
+        var paintB=screen.BeginNumericPreview(SqlPositionNumericPolicy.Column(second.Field),secondText,priceFirst?4m:15m);
+        try
+        {
+            Assert.False(a.IsCompleted || b.IsCompleted);
+            Assert.Equal(60m,screen.DisplayAmount); Assert.Equal(12m,screen.DisplayWorkAmount);
+            Assert.Equal(2m,screen.Source.Qty); Assert.Equal(12m,screen.Source.Price);
+        }
+        finally { hold.SetResult(); }
+        var receipts=await Task.WhenAll(a,b).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(fault is "applied" or "peer-second" ? new[]{first.Intent.OperationId,second.Intent.OperationId} :
+            new[]{first.Intent.OperationId},calls);
+        if(fault!="applied")
+        {
+            Assert.False(receipts[1].Saved || receipts[1].UnknownCommit);
+            if(fault is "unknown" or "foreign") Assert.True(receipts[0].UnknownCommit);
+            if(receipts[0].Saved) paintA(PendingCellOutcome.Confirmed);
+            paintB(PendingCellOutcome.Rejected);
+            return;
+        }
+        Assert.All(receipts,r=>Assert.True(r.Saved));
+        paintA(PendingCellOutcome.Confirmed);
+        Assert.Equal(60m,screen.DisplayAmount); // predecessor ACK cannot roll back the other editor
+        paintB(PendingCellOutcome.Confirmed);
+        Assert.Equal(60m,screen.DisplayAmount);
+        Assert.Equal(12m,screen.DisplayWorkAmount);
+        var journal=receipts.Select(r=>r.ScopedResult!.Receipt!).ToArray();
+        Assert.True(SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(session,journal,journal));
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var page=new SqlWriteFeedPage(new(epoch,12,1,7),journal.Select((r,i)=>
+            SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(r,epoch),r.OperationId,session,epoch,r.RequestFingerprint,11+i)));
+        Assert.True(page.ProvesCellWrites(floor,journal,exactFifo:true));
+        Assert.False(page.ProvesCellWrites(floor,journal.Reverse().ToArray(),exactFifo:true));
+        var undoB=second.CreateInverse(session,receipts[1].ScopedResult!,Guid.NewGuid());
+        var undoA=first.CreateInverse(session,receipts[0].ScopedResult!,Guid.NewGuid());
+        Assert.Equal(other.Value,undoB.Intent.Changes[1].Desired);
+        Assert.Equal(firstOriginal.Value,undoA.Intent.Changes[1].Desired);
+        Assert.DoesNotContain(undoB.Intent.Changes,c=>c.Target.Field==SqlPositionNumericPolicy.Column(first.Field));
+        Assert.DoesNotContain(undoA.Intent.Changes,c=>c.Target.Field==SqlPositionNumericPolicy.Column(second.Field));
+        Assert.False(second.FollowsConfirmedEstimateNumber(first,receipts[0])); // no accidental widening of same-key repeat
+    }
+
+    [Theory]
     [InlineData(SqlPositionNumericField.Quantity, false)]
     [InlineData(SqlPositionNumericField.SalePrice, false)]
     [InlineData(SqlPositionNumericField.Quantity, true)]

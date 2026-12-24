@@ -637,6 +637,82 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
             Assert.Null(Plan([a,b,c],[first,second,unsafeRow]).ScopedQuantityMapping(Owner));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReviewedTwinsAndIndependentNewRootAreOneAtomicAppendSelection(bool two)
+    {
+        var a=Existing(45);
+        var b=Existing(73) with {Name="Ручная вторая марка",Note="Не заменять",SourceRow=7};
+        var manual=Existing(81) with {Quantity=9m,Price=750m,Note="Ручной объём"};
+        var block=new ExcelImportBlock {Sheet="Лист 1",FirstRow=1,LastRow=8};
+        var section=new ExcelImportSection{Name="Раздел"};block.Sections.Add(section);
+        section.Positions.Add(new(){Name="Труба",Number="1",Unit="м",Quantity=5m,Price=999m,SourceRow=3});
+        if(two)section.Positions.Add(new(){Name="Труба",Number="2",Unit="м",Quantity=7m,Price=999m,SourceRow=4});
+        section.Positions.Add(new(){Name="Отвод",Number="20",Unit="м",Quantity=3m,Price=50m,SourceRow=5});
+        var input=ExcelExistingUpdatePlan.Flatten([block]).ToArray();
+        var rows=new[]{a,b,manual};
+        var plan=Plan(rows,input);
+        ExcelExistingSectionIdentity[] sections=[new(7,null,"Раздел",null)];
+        SqlExcelAppendCommand.SectionSelection? Select(ExcelExistingUpdatePlan source,SqlSectionIdentity? owner=null) =>
+            SqlExcelAppendCommand.SelectNewSections(block,source,sections,owner??Owner,includeQuantity:true);
+
+        var offer=Assert.IsType<ExcelExistingUpdatePlan.ScopedMappingOffer>(plan.ScopedQuantityMapping(Owner));
+        Assert.Equal(two?2:1,offer.Rows.Count);
+        Assert.All(offer.Rows,row=>Assert.Equal(new[]{45L,73L},row.Candidates.Select(c=>c.Id)));
+        Assert.Null(Select(plan)); // no name/order fallback for unresolved twins
+        var pairs=offer.Choose([],1,b.Id);
+        if(two)
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>plan.ResolveScopedQuantityMapping(Owner,pairs));
+            pairs=offer.Choose(pairs,2,a.Id);
+        }
+        var mapped=plan.ResolveScopedQuantityMapping(Owner,pairs);
+        var legacy=Plan(rows,input,map:pairs.ToDictionary(p=>p.Ordinal,p=>p.ExistingId));
+        Assert.Null(Select(legacy));
+        Assert.Null(Select(mapped,Owner with {CompanyId=999}));
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,mapped.Differences,sections,includeQuantity:true));
+        var selection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(mapped));
+        Assert.Equal(two?new[]{1,2}:new[]{1},selection.ChangedOrdinals);
+        Assert.Equal(new[]{7L},selection.ExistingSections);
+        Assert.Equal("Отвод",Assert.Single(Assert.Single(selection.Added.Sections).Positions).Name);
+        Assert.Equal(input[^1],Assert.Single(selection.Appended!));
+        Assert.Equal(manual,Assert.Single(mapped.Differences,d=>d.Existing?.Id==manual.Id).Existing);
+        Assert.Equal(ExcelExistingChangeKind.DeletedInSource,Assert.Single(mapped.Differences,d=>d.Existing?.Id==manual.Id).Kind);
+        Assert.Empty(selection.Kept);
+
+        var native=new SqlEstimateIdentityOriginal(Nonce,Owner,rows.Select(Raw).ToArray());
+        var evidence=ScopedExcelQuantityBatchEvidence.Prepare(mapped,Hash,Cursor,Owner,native,selection.ChangedOrdinals!,appendSelection:selection);
+        Assert.Equal(two?new[]{(1,73L,5d),(2,45L,7d)}:new[]{(1,73L,5d)},
+            evidence.Edits.OrderBy(e=>e.SourceOrdinal).Select(e=>(e.SourceOrdinal,e.Existing.Id,(double)e.NextQuantity.Value!)));
+        var session=Guid.NewGuid();
+        var writer=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,Guid.NewGuid(),session);
+        Assert.All(writer.Intent.Changes,c=>Assert.True((c.Target.Id==b.Id || two && c.Target.Id==a.Id) &&
+            (c.Target.Field is "qty" or "extra_json")));
+        var undo=writer.CreateInverse(session,Confirm(writer),Guid.NewGuid());
+        Assert.Equal(writer.Intent.Changes.Select(x=>new SqlWriteChange(x.Target,x.Desired,x.Expected)),undo.Intent.Changes);
+        Assert.Equal(writer.Intent.Changes,undo.CreateInverse(session,Confirm(undo),Guid.NewGuid()).Intent.Changes);
+
+        var operation=Guid.NewGuid();
+        var marker=new SqlWriteChange(new(SqlWriteEntity.Contract,Owner.ContractId,"excel_append_operation"),
+            SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")));
+        var packetIntent=new SqlWriteIntent(operation,session,SqlExcelAppendCommand.FixtureKind,
+            new[]{marker}.Concat(writer.Intent.Changes),protocolEpoch:Epoch);
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selection.Added);
+        var proof=new SqlExcelAppendCommand.SectionProof([7L,200L],4,21,new string('A',64),new string('B',64));
+        var packet=SqlExcelAppendCommand.PackSection(packetIntent,Nonce,proof,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:true);
+        var confirmed=SqlExcelAppendCommand.UnpackSection(packet,new(packetIntent),Nonce,proof.Ids.Length,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:true);
+        Assert.Equal(proof.Ids,confirmed.Ids);
+        var appendOnly=new SqlWriteIntent(operation,session,SqlExcelAppendCommand.FixtureKind,[marker],protocolEpoch:Epoch);
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,new(appendOnly),Nonce,
+            proof.Ids.Length,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:true));
+        // A changed file or stale candidate cannot inherit the already confirmed mapping.
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan([a,b with {Note="Коллега изменил"},manual],input)
+            .ResolveScopedQuantityMapping(Owner,pairs));
+        section.Positions[^1].Name="Труба";
+        Assert.Null(Select(mapped));
+    }
+
     [Fact]
     public void TwoExplicitTwinsAndAnOrdinaryMatchAreOneTypedUndoablePackageInUserChosenPhysicalOrder()
     {

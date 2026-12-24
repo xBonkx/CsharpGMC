@@ -39,7 +39,17 @@ internal static class SummaryOpeningStabilityChecks
             var completion = new TaskCompletionSource<IReadOnlyList<Row>>(TaskCreationOptions.RunContinuationsAsynchronously);
             var undo = new Stack<Action>();
             bool retain = false;
-            var cascade = OpeningGridRows.Bind(grid, rows.Take(48).ToArray(), () => true, undo, () => completion.Task, () => retain);
+            Task<IReadOnlyList<Row>> Complete()
+            {
+                var prefix=(ObservableCollection<Row>)grid.ItemsSource;
+                if (!double.IsNaN(grid.RowHeight) || !OpeningGridRows.TryTrimToViewport(grid,prefix,()=>true))
+                    throw new Exception("Wrapped Summary did not measure its real viewport.");
+                int shown=GridViewportOffsets.VisibleItems(grid).Count();
+                if(shown<=0 || prefix.Count<shown || prefix.Count>shown+4 || prefix.Count>=48)
+                    throw new Exception($"Wrapped Summary prefix was not trimmed to visible rows + 4: {prefix.Count}/{shown}.");
+                return completion.Task;
+            }
+            var cascade = OpeningGridRows.Bind(grid, rows.Take(48).ToArray(), () => true, undo, Complete, () => retain);
             host.Layout(grid);
             var source = (ObservableCollection<Row>)grid.ItemsSource;
             var cell = new DataGridCellInfo(source[1], money);

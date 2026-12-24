@@ -25,6 +25,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
     [Theory]
     [InlineData("fixture32_kp_rate_transfer", "@manifestStandardRateTransferKind")]
     [InlineData("fixture32_catalog_rename", "@manifestCatalogRenameKind")]
+    [InlineData("fixture32_company_contact", "@manifestCompanyContactKind")]
     [InlineData("fixture32_kp_copy", "@manifestKpCopyKind")]
     [InlineData("fixture32_system_copy", "@manifestSystemCopyKind")]
     [InlineData("fixture32_area_by_system", "@manifestAreaBySystemKind")]
@@ -38,7 +39,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains("protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" + parameter + ")", predicate);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter + ")", predicate);
         Assert.Contains("(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=", predicate);
-        Assert.Equal(66, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
+        Assert.Equal(67, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
         Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
         var optional = "CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 " +
             "AND DATALENGTH(kind)=DATALENGTH(" + parameter + ") AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," +

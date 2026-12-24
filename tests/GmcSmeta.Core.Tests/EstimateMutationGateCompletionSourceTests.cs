@@ -26,7 +26,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
     {
         var cells = Source("EstimateView.ScopedCells.cs");
         AssertOrdered(cells, "var latest = _scopedCellReadbacks.Values.ToArray();",
-            "if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);",
+            "if (latest.Length == burst.Accepted.Count && !burst.Accepted.Any(a=>a.NumericSuccessor is not null)) return new(document, cells, latest);",
             "if (burst.CostTabOwner is not null");
         AssertOrdered(cells, "burst.HasCrossTabSale |= afterMaterialPurchase;",
             "TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input);",

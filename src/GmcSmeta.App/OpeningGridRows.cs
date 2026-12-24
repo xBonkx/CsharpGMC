@@ -6,6 +6,21 @@ namespace GmcSmeta.App;
 
 internal static class OpeningGridRows
 {
+    // For wrapped rows the minimum height gives only a safe upper bound.
+    // Measure the actual realized viewport before first render, retaining the
+    // same row objects and four spare rows. Never trim a scrolled/foreign grid.
+    internal static bool TryTrimToViewport<T>(DataGrid grid, ObservableCollection<T> source, Func<bool> current) where T : class
+    {
+        bool Owns() => current() && ReferenceEquals(grid.ItemsSource, source);
+        if (!Owns()) return false;
+        grid.UpdateLayout();
+        if (!Owns()) return false;
+        int shown = GridViewportOffsets.VisibleItems(grid).Count();
+        if (shown == 0 || !Owns() || GridViewportOffsets.FindScrollViewer(grid)?.VerticalOffset != 0) return false;
+        while (Owns() && source.Count > shown + 4) source.RemoveAt(source.Count - 1);
+        return Owns();
+    }
+
     // One UI-owned collection for the whole visit. A checked persistent opening may
     // supply the first exact row objects before its worker finishes the rest.
     internal static async Task<bool> Bind<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,
@@ -31,6 +46,7 @@ internal static class OpeningGridRows
         bool Owns() => current() && ReferenceEquals(grid.ItemsSource, visible);
         if (completed is not null)
         {
+            if (!Owns()) return false; // ItemsSource notification can replace the grid synchronously.
             rows = await completed();
             if (!Owns() || rows.Count < visible.Count) return false;
             for (var i = 0; i < visible.Count; i++)

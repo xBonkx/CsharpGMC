@@ -307,7 +307,8 @@ public partial class EstimateView
             if (companySparse is null && checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
                 checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Journal ?? sparse.Writes.Select(w => w.Receipt).ToArray(),
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
-                        ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
+                        ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind),
+                    exactFifo:sparse.Journal is not null) == true)
             {
                 pairNative = pending is null ? CaptureLiteralSeriesNatives(sparse) : null;
                 EstimateReader.LiteralDisplayRow? display = null;

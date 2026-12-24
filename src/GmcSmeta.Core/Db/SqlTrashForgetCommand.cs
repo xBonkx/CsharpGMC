@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
+using PairedDop = GmcSmeta.Core.Db.SqlServerTrash.SqlEmptyDopTrashRestoreCommand;
 
 namespace GmcSmeta.Core.Db;
 
@@ -15,7 +16,8 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
 
-    internal sealed record Original(SqlServerTrash.TrashEntry Entry, string Digest, Guid Epoch);
+    internal sealed record Original(SqlServerTrash.TrashEntry Entry, string Digest, Guid Epoch,
+        PairedDop.Original? Paired = null);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
 
@@ -26,23 +28,45 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
             string.IsNullOrWhiteSpace(original.Digest) || original.Epoch == Guid.Empty)
             throw new ArgumentException("Exact owned trash original required.");
         FixtureNonce = nonce;
-        this.original = original;
         var target = new SqlWriteTarget(SqlWriteEntity.Trash, original.Entry.Id, "snapshot");
+        SqlWriteExpectation[] dependencies = [];
+        IEnumerable<SqlWriteScopeRequest> requests =
+            [new(new(SqlWriteEntity.Trash, original.Entry.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)];
+        if (original.Paired is { } paired)
+        {
+            PairedDop.RequireOriginal(nonce, paired, operation);
+            if (!SqlServerTrash.SameTrashMetadata(original.Entry, paired.Entry) ||
+                paired.Digest != original.Digest || paired.Cursor.ProtocolEpoch != original.Epoch)
+                throw new ArgumentException("Exact paired trash original required.");
+            var proof = PairedDop.LifecycleProof(paired);
+            dependencies = [proof];
+            requests = PairedDop.LifecycleScopes(paired, proof.Target);
+            original = original with { Paired = paired with { Envelope = paired.Envelope.Clone() } };
+        }
+        else if (original.Entry.IsPairedEmptyDop)
+            throw new ArgumentException("Exact paired trash original required.");
+        this.original = original;
         Intent = new(operation, session, FixtureKind,
             [new(target, SqlWriteValue.From(original.Digest), SqlWriteValue.From(null))],
-            protocolEpoch: original.Epoch);
-        scope = new([
-            new(new(SqlWriteEntity.Trash, original.Entry.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive),
-            SqlPlainPositionRead.FieldScope(target, SqlWriteLockMode.Exclusive)
-        ]);
+            dependencies, protocolEpoch: original.Epoch);
+        scope = new(requests.Append(SqlPlainPositionRead.FieldScope(target, SqlWriteLockMode.Exclusive)));
     }
 
     internal static SqlTrashForgetCommand CreateOwnedSchema32(string nonce, Original original,
         Guid operation, Guid session) => new(nonce, original, operation, session);
 
-    internal static Task<Original> CaptureOwnedEntryAsync(string cs, string nonce,
-        SqlServerTrash.TrashEntry displayed, Guid epoch, CancellationToken token = default, SqlWriteFeedCursor? shown = null) =>
-        SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+    internal static async Task<Original> CaptureOwnedEntryAsync(string cs, string nonce,
+        SqlServerTrash.TrashEntry displayed, Guid epoch, CancellationToken token = default, SqlWriteFeedCursor? shown = null)
+    {
+        if (displayed.IsPairedEmptyDop)
+        {
+            if (shown is not { IsPartial: false } || shown.ProtocolEpoch != epoch)
+                throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
+            var paired = await PairedDop.CaptureOwnedEntryAsync(cs, nonce, displayed, shown, token, forForget: true)
+                .ConfigureAwait(false);
+            return new(paired.Entry, paired.Digest, epoch, paired);
+        }
+        return await SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
         {
             if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, shown).ProtocolEpoch != epoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола корзины.");
@@ -51,7 +75,8 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
             TrashRestoreSafety.ValidateForget(record.Document.RootElement, record.Entry.Kind);
             return new Original(record.Entry, record.Digest, epoch);
-        }, token);
+        }, token).ConfigureAwait(false);
+    }
 
     private string Marker => $"S1:{Intent.OperationId:N}:trash:{original.Entry.Id}:{original.Digest}";
 
@@ -63,7 +88,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         { [Intent.Changes[0].Target] = SqlWriteValue.From(null) };
     }
 
-    internal void VerifyTerminalForget(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    internal void VerifyTerminalForget(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool forWrite = false)
     {
         // Absence alone is not proof: a different employee may have restored
         // or discarded the entry. Require our exact immutable journal marker.
@@ -79,6 +104,11 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd, token)) != 1)
             throw new SqlWriteDependencyException("Не подтверждено окончательное удаление этой записи корзины.");
+        // Only the guarded transaction checks that our DML/journal touched no
+        // live family. Later reconciliation must not mistake a legitimate
+        // subsequent peer edit for a failure of this trash-only operation.
+        if (forWrite && original.Paired is { } paired)
+            PairedDop.VerifyForgottenFamily(conn, tx, paired, FixtureNonce, token);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -97,8 +127,17 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
             forWrite: true, allowObject: true);
         if (record.Digest != original.Digest || !SqlServerTrash.SameTrashMetadata(record.Entry, original.Entry))
             throw new SqlWriteDependencyException("Снимок корзины изменился после подтверждения.");
+        if (original.Paired is { } paired)
+        {
+            SqlServerTrash.SqlEmptyDopTrashCommand.RequirePairAvailable(conn, tx, locked: true, default);
+            var current = PairedDop.ReadBefore(conn, tx, record, paired.Cursor, FixtureNonce,
+                forWrite: true, default, forForget: true);
+            if (current.Digest != paired.Digest || current.PayloadDigest != paired.PayloadDigest ||
+                current.Evidence != paired.Evidence || current.Family != paired.Family)
+                throw new SqlWriteDependencyException("Корзина или исходное основание ДС изменились после подтверждения.");
+        }
         if (!SqlServerTrash.ForgetCore(conn, tx, original.Entry.Id, record.Entry.Kind,
-            record.Document.RootElement, Marker))
+            record.Document.RootElement, Marker, original.Paired?.Evidence))
             throw new SqlWriteDependencyException("Запись корзины уже отсутствует.");
         // This receipt remains provisional until exact absence and our audit
         // marker are proved after recording it, in the same transaction.

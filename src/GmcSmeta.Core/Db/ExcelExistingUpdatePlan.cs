@@ -172,6 +172,14 @@ public sealed class ExcelExistingUpdatePlan
         !_contractLocked && DocumentBaseline is null && _composition?.BelongsToOrdinaryOwner(owner)==true &&
         (_manualMappings.Count==0 || _reviewedQuantityOwner==owner);
 
+    // Only the fresh 1:1 review may disambiguate duplicate source/native keys in
+    // an append packet. A legacy WithExplicitMapping plan cannot claim this proof.
+    internal bool IsReviewedQuantityMapping(SqlSectionIdentity owner,ExcelExistingDifference difference) =>
+        _reviewedQuantityOwner==owner &&
+        difference is {Source:{} source,Existing:{} existing,Kind:ExcelExistingChangeKind.Changed,
+            SafeForBulk:true,SafeToApply:true,CanConfirmLegacySource:false} &&
+        _manualMappings.TryGetValue(source.Ordinal,out var id) && id==existing.Id;
+
     internal sealed record ScopedMappingChoice(string PlanId,int Ordinal,long ExistingId);
     internal sealed record ScopedMappingRow(ExcelExistingSourceRow Source,IReadOnlyList<ExcelExistingDbRow> Candidates);
     internal sealed record ScopedMappingOffer(string PlanId,IReadOnlyList<ScopedMappingRow> Rows)

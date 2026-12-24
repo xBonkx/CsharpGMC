@@ -83,7 +83,8 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("if (!LoadOwnerCurrent()) return null;", setup);
         var viewport = AppResourceSource.ReadSource("ActsEditorView.Viewport.cs");
         Assert.Contains("OpeningGridRows.Bind(ActGrid, prefix", viewport);
-        Assert.Contains("opening.Source.Count > shown + 4", viewport);
+        Assert.Contains("OpeningGridRows.TryTrimToViewport(ActGrid, source,", viewport);
+        Assert.Contains("source.Count > shown + 4", AppResourceSource.ReadSource("OpeningGridRows.cs"));
         Assert.Contains("ReferenceEquals(opening.Sheet, sheet) && ReferenceEquals(opening.Cursor, cursor)", viewport);
         Assert.DoesNotContain("OpeningActRows", AppResourceSource.ReadSource("ActsEditorView.xaml"));
     }
