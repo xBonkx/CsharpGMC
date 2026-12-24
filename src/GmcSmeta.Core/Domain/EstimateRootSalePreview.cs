@@ -62,7 +62,7 @@ public static partial class EstimateDeletePreview
 
         private static RootSaleProjection? CaptureCore(EstimateDocument source,EstimateEditPreview.LinkedPriceMoney? linkedOwner,CancellationToken token)
         {
-            if(source.Locked||source.MoneyFromStages!=(linkedOwner is not null)||source.RoundRows is not bool roundRows||
+            if(source.Locked||source.MoneyFromStages!=(linkedOwner is not null && !linkedOwner.Series.IsHistorical)||source.RoundRows is not bool roundRows||
                 source.Positions<1||source.Positions!=source.Totals.Positions||
                 source.Positions!=source.PositionsInOrder.Count||source.Positions>ExactDecimalSum.MaxContributions)return null;
             var slots=new Dictionary<int,(int Row,int Position)>();
@@ -96,7 +96,7 @@ public static partial class EstimateDeletePreview
                 // The linked parent reader uses the parent's own row sums and
                 // header terms. Its statistics are the exact reader's policy,
                 // not the old ordinary display split by work-name.
-                var statistics=linkedOwner is null?fold.Statistics:EstimateReader.Statistics(fold.Totals);
+                var statistics=source.MoneyFromStages?EstimateReader.Statistics(fold.Totals):fold.Statistics;
                 if(!fold.Exact||fold.Totals!=source.Totals||statistics!=source.Statistics)return null;
                 var children=ChildSums(systems,fold.Sections,token);
                 foreach(var section in systems)
@@ -163,7 +163,7 @@ public static partial class EstimateDeletePreview
                 decimal w=workRows-oldValue.WorkRows+newValue.WorkRows;
                 decimal currentWork=work-oldValue.Work+newValue.Work;
                 var totals=Totals.FinishEstimateDeletePreview(Source,m,currentWork,Source.Positions);
-                var statistics=linkedOwner is null?Statistics(totals,w):EstimateReader.Statistics(totals);
+                var statistics=Source.MoneyFromStages?EstimateReader.Statistics(totals):Statistics(totals,w);
                 var document=Source with {Rows=nextRows,PositionsInOrder=nextPositions,Totals=totals,Statistics=statistics};
                 return new(Source,document,positions,sections,nextRows,nextPositions,latest,linkedOwner,edited,
                     affected.Add((section.SystemId,section.ParentSystemId)),m,currentWork,w);

@@ -83,8 +83,8 @@ public static class EstimateEditPreview
             // writer's already validated native old/new amount. This projects
             // the PARENT estimate only; it is not stage allocation evidence.
             var target=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"price");
-            if(!source.MoneyFromStages||edit.FinancialReservation is not null||edit.Field!="price"||
-                edit.Input!=linked.Input||!ReferenceEquals(linked.Row,row)||!linked.Series.IsAddressedOnly||
+            if(source.MoneyFromStages==linked.Series.IsHistorical||edit.FinancialReservation is not null||edit.Field!="price"||
+                edit.Input!=linked.Input||!ReferenceEquals(linked.Row,row)||!linked.Series.RootOnlyPrice||
                 !linked.Series.CanReserve(linked.Original,source,row)||linked.Change.Target!=target||
                 !linked.Original.Graph.Cells.TryGetValue(target,out var old)||!old.Equals(linked.Change.Expected)||
                 old.Equals(linked.Change.Desired)||linked.Change.Desired.Value is not double||

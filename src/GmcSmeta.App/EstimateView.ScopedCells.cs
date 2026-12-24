@@ -295,10 +295,7 @@ public partial class EstimateView
         {
             // Capture exact FIFO for one complete journal window; native stage
             // effects still require the complete canonical graph reader.
-            if(burst.CompanyRows is not {} linkedIds || linkedIds.Count!=burst.Accepted.Count || latest.Length!=burst.Accepted.Count ||
-                !burst.Preparation.IsCompletedSuccessfully || burst.Pending.Count!=0 || burst.Next!=burst.Accepted.Count ||
-                !linkedIds.SetEquals(burst.Accepted.Select(i=>i.Id)) || burst.Accepted.Any(a=>a.Field!="price" ||
-                    a.Command.Adapter is not SqlFinancialGraphCommand || !OwnCellReceipt(burst,a))) return null;
+            if(!CompleteLinkedPriceReceipts(burst))return null;
             return new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray(),LinkedPriceSeries:linkedSeries);
         }
         if (burst.AddressedPurchaseLane)
@@ -336,6 +333,12 @@ public partial class EstimateView
         return SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(_scopedSession, journal, latest.Select(w => w.Receipt))
             ? new(document, cells, latest, journal) : null;
     }
+
+    private bool CompleteLinkedPriceReceipts(ScopedCellBurst burst)=>
+        burst is {Running:false,CompanyRows:{} roots} && roots.Count==burst.Accepted.Count && roots.Count>0 &&
+        _scopedCellReadbacks.Count==roots.Count && burst.Preparation.IsCompletedSuccessfully && burst.Pending.Count==0 &&
+        burst.Next==roots.Count && roots.SetEquals(burst.Accepted.Select(i=>i.Id)) &&
+        burst.Accepted.All(a=>a.Field=="price" && a.Command.Adapter is SqlFinancialGraphCommand && OwnCellReceipt(burst,a));
 
     private static bool ExactOpposingPrefix(ScopedCellBurst burst) =>
         burst.Accepted is [var warmSaleEntry,var warmQtyEntry,..] &&
@@ -833,7 +836,8 @@ public partial class EstimateView
             : requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             _scopedEstimateIdentity is {} mixedIdentity && next.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"} textTarget}] &&
             ConfirmedMaterialQuantitiesBeforeText(burst,mixedIdentity,textTarget.Id) &&
-            burst.Accepted.All(a=>SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(a.Command,next,mixedIdentity)) ||
+            burst.Accepted.All(a=>SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(a.Command,next,mixedIdentity,
+                a.Completion.Result.ScopedResult,_scopedMaterialsCells!.Numbers[(a.Id,"qty")])) ||
             requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>a.Command.FixtureNonce==burst.Nonce &&
                 ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
@@ -1357,7 +1361,7 @@ public partial class EstimateView
             }
             // The financial-root reservation published its immediate row and
             // canonical accumulated money draft BEFORE CPU preparation.
-            if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.IsAddressedOnly!=true &&
+            if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.RootOnlyPrice!=true &&
                 (burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
             {
                 burst.CanProjectEstimateMoney &= (ScopedCellBurstCurrent(burst) || afterMaterialPurchase) && OrdinaryEstimateMoneyOwner &&

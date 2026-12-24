@@ -39,6 +39,28 @@ public sealed class MixedCostQuantityTextTests
         }
         Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(q,Text(2,"name",session),source));
         Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(q,Text(2,"unit",session),source));
+        foreach(var field in new[]{"name","unit"})
+        {
+            var next=Text(1,field,session);
+            Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(q,next,source,ack,cell));
+            Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(q,next,source,new(SqlWriteExecutionState.Unconfirmed),cell));
+            var text=(SqlEstimateIdentityCommand)next.Adapter;
+            var payload=text.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{1,new(null,72L)}});
+            var changed=next.Intent.Changes.Single();
+            var textReceipt=new SqlWriteReceipt(next.Intent,[new(changed.Target,changed.Expected,changed.Desired)]){GeneratedIdentity=payload};
+            var textAck=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,textReceipt);
+            var terminal=Row(1) with{Quantity=V(9d),Name=field=="name"?V("B"):V("A"),Unit=field=="unit"?V("kg"):V("m"),Catalog=V(72L)};
+            Set(nameof(native.Name),terminal.Name);Set(nameof(native.Unit),terminal.Unit);Set(nameof(native.CatalogId),terminal.Catalog);
+            var current=new SqlScopedNumericCell(native,cell.Field,V(9d),V(null));
+            Set(nameof(native.Name),V("A"));Set(nameof(native.Unit),V("m"));Set(nameof(native.CatalogId),V(null));
+            bool Matches(SqlEstimateIdentityOriginal.Row row,SqlWriteExecutionResult result)=>
+                text.MatchesQuantityThenText(q,ack,cell,next,result,new(nonce,owner,[row,Row(2)]){EstimateCells=true},current,session);
+            Assert.True(Matches(terminal,textAck));
+            Assert.False(Matches(terminal,new(SqlWriteExecutionState.Unconfirmed)));
+            Assert.False(Matches(terminal with{Quantity=V(8d)},textAck));
+            Assert.False(Matches(terminal with{Formulas=V("{ }")},textAck));
+            Assert.False(Matches(terminal with{Catalog=V(73L)},textAck));
+        }
         Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(q,Text(1,"name",session),source));
         Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(q,Text(2,"name",Guid.NewGuid()),source));
         Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedCostQuantityWithText(q,Text(2,"name",session),

@@ -108,11 +108,14 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlWriteFeedCursor currentCursor)
     {
         if(current.Identity!=displayed.Identity || current.FixtureNonce!=displayed.FixtureNonce ||
-            !current.EstimateCells || current.SummaryLink is not null ||
+            (!current.EstimateCells && current.HistoricalSale is null) || current.SummaryLink is not null ||
             !ExactLinkedPriceSeries(displayed,writes,session,floor,page,currentCursor,out var last) ||
             !last.MatchesReadback(current))return false;
         // Full fallback on this lane must also prove the terminal native root
         // operands, not only the graph labels/values.
+        if(displayed.HistoricalSale is not null || current.HistoricalSale is not null)
+            return last.priceSeries!.IsHistorical && SqlLinkedFinancialGraph.Same(last.expected,current.Graph) &&
+                writes.All(w=>w.Command.historical is not null && w.Command.MatchesReadback(current));
         return !last.IsAddressedLinkedSale || writes.All(w=>
             w.Command.addressedLinkedSale!.Advance(w.Command.ExpectedGraph).MatchesPublished(current));
     }
@@ -176,12 +179,14 @@ internal sealed partial class SqlFinancialGraphCommand
     // slice is not captured. Never mix that full lane with an addressed burst.
     internal sealed class LinkedLiteralPriceSeries
     {
-        private sealed record Root(EstimateRow Row, AddressedPurchase Proof, SqlWriteValue Price, SqlWriteValue Map,
+        private sealed record Root(EstimateRow Row, AddressedPurchase? Proof, SqlWriteValue Price, SqlWriteValue Map,
             IReadOnlySet<long>? StagePrices,AddressedLinkedSale? Addressed=null);
         private readonly SqlFinancialGraphOriginal basis;
         private readonly EstimateDocument document;
         private readonly FrozenDictionary<long, Root> roots;
         internal bool IsAddressedOnly {get;}
+        internal bool IsHistorical=>basis.HistoricalSale is not null;
+        internal bool RootOnlyPrice=>IsAddressedOnly || IsHistorical;
 
         private LinkedLiteralPriceSeries(SqlFinancialGraphOriginal basis,EstimateDocument document,
             Dictionary<long,Root> roots,bool addressedOnly=false)
@@ -206,6 +211,29 @@ internal sealed partial class SqlFinancialGraphCommand
         internal static LinkedLiteralPriceSeries? Capture(SqlFinancialGraphOriginal basis, EstimateDocument document,
             CancellationToken token = default,AddressedLinkedSale.Indexes? indexes=null)
         {
+            if(basis.HistoricalSale is {} historical)
+            {
+                if(document.MoneyFromStages || document.Locked || document.RoundRows is null ||
+                    document.Positions!=document.PositionsInOrder.Count || document.ContractId!=basis.Identity.ContractId ||
+                    document.Form!=basis.Identity.Form || basis.Graph.HasOtherContract)return null;
+                var admitted=new Dictionary<long,Root>();
+                var graph=basis.Graph.Cells;
+                foreach(var row in document.PositionsInOrder)
+                {
+                    token.ThrowIfCancellationRequested();
+                    long id=row.Id;
+                    if(id<=0 || row.IsSystem || row.IsSub || row.ParentPositionId is not null || row.IsAreaSummary || row.OutOfKp ||
+                        !historical.CanEdit(basis,id))continue;
+                    SqlWriteValue? HistoricalCell(string field)=>graph.GetValueOrDefault(new(SqlWriteEntity.Position,id,field));
+                    if(HistoricalCell("system_id")?.MatchesNative((long)row.SystemId)!=true || HistoricalCell("name")?.MatchesNative(row.Name)!=true ||
+                        HistoricalCell("unit")?.MatchesNative(row.Unit)!=true || HistoricalCell("qty") is not {} qty || HistoricalCell("price") is not {} price ||
+                        HistoricalCell("formulas") is not {} map || (map.Value as string??"")!=row.Formulas ||
+                        !MatchesAmount(qty,row.Qty) || !MatchesAmount(price,row.Price) || row.Amount!=Money.Amount(row.Qty,row.Price))
+                        continue;
+                    if(!admitted.TryAdd(id,new(row,null,price,map,null)))return null;
+                }
+                return admitted.Count==0?null:new(basis,document,admitted);
+            }
             if (basis is not { EstimateCells:true, SummaryLink:null, AddressedPurchases:{ } proofs } ||
                 basis.Identity is not { Schema32Fixture:true,Kind:"kp",CompanyId:>0,AgreementId:null,BaseContractId:null,
                     StageOf:null,Locked:false,Form:"" or "kp",AnnexNumber:"" } owner ||
@@ -319,7 +347,7 @@ internal sealed partial class SqlFinancialGraphCommand
             var root=roots[row.Id];
             try
             {
-                var next=SqlServerDatabase.PrepareScopedPurchasePrice(root.Price,root.Map,input,"price");
+                var next=SqlServerDatabase.PrepareScopedPurchasePrice(root.Price,root.Map,input,"price",preserveLiteralFormulaMap:IsHistorical);
                 if(root.Price.Equals(next.Price) || next.Price.Value is not double native)return false;
                 var amount=new SqlWriteChange(new(SqlWriteEntity.Position,row.Id,"price"),root.Price,next.Price);
                 var formula=new SqlWriteChange(new(SqlWriteEntity.Position,row.Id,"formulas"),root.Map,next.Formulas);
@@ -351,12 +379,14 @@ internal sealed partial class SqlFinancialGraphCommand
             else if(confirmation is not null) throw Invalid();
 
             var root=roots[row.Id];
-            if(!root.Proof.MatchesPriceSeriesRoot(current,row.Id) || !SupportsCell(current,row.Id,"price") ||
+            if(!(IsHistorical ? current.HistoricalSale?.CanEdit(current,row.Id)==true : root.Proof?.MatchesPriceSeriesRoot(current,row.Id)==true) ||
+                !SupportsCell(current,row.Id,"price") ||
                 !current.Graph.Cells.TryGetValue(amount.Target,out var present) || !present.Equals(amount.Expected)) throw Invalid();
             var inputs=new Dictionary<long,string>{[row.Id]=input};
             var addressed=root.Addressed?.Rebase(current);
             if(IsAddressedOnly && addressed is null)throw Invalid(); // never silently enter a full writer in this lane
-            var command=addressed is null?CreateCells(current,"price",inputs,operation,session):
+            var command=current.HistoricalSale is {} history ? history.Prepare(current,row.Id,input,operation,session) :
+                addressed is null?CreateCells(current,"price",inputs,operation,session):
                 CreateCellsCore(current,"price",inputs,operation,session,nullActPriceIsZero:true,addressedLinkedSale:addressed);
             var mapTarget=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"formulas");
             var terminalMap=addressed is null?root.Map:

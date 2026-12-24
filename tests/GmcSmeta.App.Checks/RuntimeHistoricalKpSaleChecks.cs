@@ -57,10 +57,9 @@ internal static class RuntimeHistoricalKpSaleChecks
         }
         string Input(long id,double plus)=>((double?)original.Graph.Cells[Price(id)].Value+plus??plus).ToString("R",CultureInfo.InvariantCulture);
         var posts=new List<SqlLinkedFinancialGraph.Snapshot>();
-        foreach(var id in new[]{first,second})
+        void Enter(long id,string input)
         {
             var row=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==id&&!r.IsSystem);
-            var input=Input(id,id==first?12.5:13.25);
             var cell=ScopedEnterHarness.VisibleCell(grid,row,col);
             if(cell is null){grid.ScrollIntoView(row,col);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,row,col);}
             Require(cell is not null,"Target not realized");
@@ -70,17 +69,53 @@ internal static class RuntimeHistoricalKpSaleChecks
                 ReferenceEquals(grid.CurrentCell.Item,row) && ReferenceEquals(grid.CurrentCell.Column,col),"Physical first symbol refused: "+id);
             if(input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,editor!,input[1..]));
             Require(NumberText.Parse(editor!.Text)==decimal.Parse(input,CultureInfo.InvariantCulture),"Native editor rejected number");
-            int before=History().Length;ScopedEnterHarness.Enter(grid);
-            Program.PumpUntil(()=>Idle() && History().Length==before+1,"historical sale real confirmation");
-            var last=History()[^1];var logged=last.Command.Intent;
+            ScopedEnterHarness.Enter(grid);
+        }
+        void CheckReceipt(long id,string input,(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) last)
+        {
+            var logged=last.Command.Intent;
             Require(last.Command.Adapter is SqlFinancialGraphCommand && logged.Changes.Count==2 &&
                 SqlWriteReceipt.IsConfirmed(logged.ClientSessionId,logged,last.Result) &&
                 logged.Changes.Any(x=>x.Target==Price(id) && x.Expected.Equals(expected.Cells[Price(id)]) &&
                     x.Desired.MatchesNative(double.Parse(input,CultureInfo.InvariantCulture))) &&
                 logged.Changes.Any(x=>x.Target==new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") && x.Expected.Equals(x.Desired)),
                 "Missing exact price+raw receipt");
-            expected=expected.ProjectCell(logged.Changes.Single(x=>x.Target==Price(id)));posts.Add(expected);CheckNative("forward "+id);
-            Console.WriteLine($"HISTORICAL_WPF id={id} native_editor=true native_graph=true receipt=true dependent_dop_unchanged=true");
+            expected=expected.ProjectCell(logged.Changes.Single(x=>x.Target==Price(id)));posts.Add(expected);
+        }
+        var values=new[]{(Id:first,Input:Input(first,12.5)),(Id:second,Input:Input(second,13.25))};
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_HISTORICAL_SALE_BURST")=="1")
+        {
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))
+            {
+                using var hold=new SqlCommand("SELECT p.id FROM dbo.positions p WITH(UPDLOCK,HOLDLOCK) "+
+                    "JOIN dbo.systems s ON s.id=p.system_id WHERE p.id=@id AND s.contract_id=@doc AND p.parent_id IS NULL",conn,tx);
+                hold.Parameters.AddWithValue("@id",first);hold.Parameters.AddWithValue("@doc",document);hold.CommandTimeout=5;
+                Require(Convert.ToInt64(hold.ExecuteScalar())==first,"Cannot hold exact first fixture root");
+                Enter(first,values[0].Input);
+                var fifo=Field("_scopedCellBurst");var queue=Field("_scopedQueue");
+                Enter(second,values[1].Input);
+                Require(fifo is not null && queue is not null && ReferenceEquals(fifo,Field("_scopedCellBurst")) &&
+                    ReferenceEquals(queue,Field("_scopedQueue")) && History().Length==start &&
+                    fifo.GetType().GetField("CompanyRows",BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(fifo) is HashSet<long> roots &&
+                    roots.SetEquals([first,second]),"Second reservation did not enter same FIFO before A's ACK");
+                foreach(var (id,input) in values)
+                {
+                    var r=grid.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==id&&!r.IsSystem);
+                    Require(r.DisplayAmount==Money.Amount(r.Source.Qty,Money.FromDouble(double.Parse(input,CultureInfo.InvariantCulture))),
+                        "Displayed line amount is not exact before SQL: "+id);
+                }
+                tx.Rollback();
+            }
+            Program.PumpUntil(()=>Idle()&&History().Length==start+2,"historical FIFO native readback");
+            for(int i=0;i<values.Length;i++)CheckReceipt(values[i].Id,values[i].Input,History()[start+i]);
+            CheckNative("held historical burst");
+        }
+        else foreach(var (id,input) in values)
+        {
+            int before=History().Length;Enter(id,input);
+            Program.PumpUntil(()=>Idle() && History().Length==before+1,"historical sale real confirmation");
+            CheckReceipt(id,input,History()[^1]);CheckNative("forward "+id);
         }
         void HistoryButton(bool undo,SqlLinkedFinancialGraph.Snapshot next)
         {

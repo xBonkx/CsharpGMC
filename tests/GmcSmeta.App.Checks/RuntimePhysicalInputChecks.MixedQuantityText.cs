@@ -22,7 +22,9 @@ internal static partial class RuntimePhysicalInputChecks
     {
         if(document!=30072 || Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES")
             throw new InvalidOperationException("Only the reviewed disposable document 30072 is supported.");
-        const long a=71124,b=71125,control=71126;
+        const long a=71124,other=71125,control=71126;
+        long b=Environment.GetEnvironmentVariable("GMC_INPUT_MATERIAL_QTY_TEXT_SAME_ROW")=="1"?a:other;
+        var ids=new[]{a,other,control};
         int Fail(string reason){Console.WriteLine("MATERIAL_MIXED_BLOCKED "+reason);return 1;}
         ((RadioButton)page.FindName("MaterialsModeTab")).IsChecked=true;
         Program.PumpUntil(()=>idle()&&state("_materialsData") is CostMaterialsData,"mixed open Materials");
@@ -34,7 +36,7 @@ internal static partial class RuntimePhysicalInputChecks
         if(Row(a) is not {Source:{} sourceA,Parent:{} header} rowA || Row(b) is not {} rowB ||
             state("_materialsData") is not CostMaterialsData data || Col("qty") is not {} quantity || Col("name") is not {} name ||
             state("_scopedSession") is not Guid session)return Fail("mount_or_native");
-        var before=ReadNative(connection,nonce,document,[a,b,control]);
+        var before=ReadNative(connection,nonce,document,ids);
         if(before.Count!=3*NativeFields.Length || before[(a,"qty")] is not double old || before[(b,"name")] is not string)
             return Fail("incomplete_native");
         var first=new Sample(new(1,"qty",a,true)){Input=(old+1.25).ToString("R",CultureInfo.InvariantCulture)};
@@ -74,7 +76,7 @@ internal static partial class RuntimePhysicalInputChecks
             entries.Count==2 && ReferenceEquals(Member(burst,"SupersededOwnRead"),lease);
         bool immediateMoney=MoneyExact();
         Program.PumpUntil(()=>idle()||unsafeState(),"mixed quantity/text settle");
-        var actual=ReadNative(connection,nonce,document,[a,b,control]);
+        var actual=ReadNative(connection,nonce,document,ids);
         bool native=actual.Count==before.Count && before.All(p=>actual.TryGetValue(p.Key,out var value) &&
             (p.Key==(a,"qty")?MatchesNative("qty",value,first.Input):p.Key==(b,"name")?Equals(value,second.Input):Equals(value,p.Value)));
         bool receipts=ordered && !unsafeState() && Journal(entries[0]!,a,"qty") && Journal(entries[1]!,b,"name") &&
@@ -92,7 +94,7 @@ internal static partial class RuntimePhysicalInputChecks
             int count=history.Count();button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Program.PumpUntil(()=>idle()&&state(key) is IEnumerable<(SqlWritePreparedCommand,SqlWriteExecutionResult)> h&&h.Count()==count-1,
                 "mixed history "+buttonName);
-            var observed=ReadNative(connection,nonce,document,[a,b,control]);
+            var observed=ReadNative(connection,nonce,document,ids);
             bool exact=observed.Count==actual.Count && actual.All(p=>observed.TryGetValue(p.Key,out var value) &&
                 Equals(value,p.Key==(b,"name")&&undo?before[p.Key]:p.Value));
             Console.WriteLine($"MATERIAL_MIXED_HISTORY route={buttonName} all_native_exact={exact}");

@@ -1320,17 +1320,20 @@ internal static class SqlPlainPositionRead
         return string.Join(",", values);
     }
 
-    internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
+    internal static bool SameIdentityOwner(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
         now.Schema32Fixture == before.Schema32Fixture && now.EstimateScalarOnly == before.EstimateScalarOnly &&
         (!before.EstimateScalarOnly || now.Field == before.Field) &&
         now.ComponentNumeric == before.ComponentNumeric &&
         now.ParentId == before.ParentId && now.StageSourceId == before.StageSourceId &&
         Equals(now.NoteOwner, before.NoteOwner) &&
         now.ProtocolEpoch == before.ProtocolEpoch && now.SystemId == before.SystemId && now.ObjectId == before.ObjectId &&
-        now.ContractId == before.ContractId && now.PositionId == before.PositionId &&
+        now.ContractId == before.ContractId && now.PositionId == before.PositionId && now.Form.Equals(before.Form);
+
+    internal static bool SameIdentity(SqlNoteWriteBaseline before, SqlNoteWriteBaseline now) =>
+        SameIdentityOwner(before,now) &&
         (before.Field == "name" || now.Name.Equals(before.Name)) &&
         (before.Field == "unit" || now.Unit.Equals(before.Unit)) &&
-        now.CatalogId.Equals(before.CatalogId) && now.Form.Equals(before.Form);
+        now.CatalogId.Equals(before.CatalogId);
 
     internal static IEnumerable<SqlWriteScopeRequest> IdentityScopes(SqlNoteWriteBaseline original) => [
         new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),

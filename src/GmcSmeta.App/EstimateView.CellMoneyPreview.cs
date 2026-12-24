@@ -34,15 +34,15 @@ public partial class EstimateView
             !ReferenceEquals(burst.Document,snapshot)||!ReferenceEquals(burst.Cursor,_scopedCursor)||
             _bulkMoneyBasis is not null||_pendingEstimateInserts.Count!=0||_bulkInsertPreview is not null||
             _draftDeleteHiddenIds.Count!=0||_cellMoneyUnknown)return false;
-        if(!snapshot.MoneyFromStages)
+        if(!snapshot.MoneyFromStages && burst.LinkedPriceSeries?.IsHistorical!=true)
             return OrdinaryEstimateMoneyOwner && burst.FinancialRootBasis?.FinancialRoots is not null &&
                 ReferenceEquals(burst.FinancialRootBasis,_scopedEstimateFinancial);
         // Only addressed-only linked sales, whose native proof excludes
         // any stage/copy/act DML. Keep the existing linked FIFO and the exact
         // same parent document, financial owner and complete cursor.
         return _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null} && !snapshot.Locked &&
-            burst is {FinancialRootBasis:null,LinkedPriceSeries:{IsAddressedOnly:true} series} &&
-            _scopedEstimateFinancial is {} basis && ReferenceEquals(basis.LinkedPriceSeries,series) &&
+            burst is {FinancialRootBasis:null,LinkedPriceSeries:{RootOnlyPrice:true} series} &&
+            (series.IsHistorical?_historicalKpSale:_scopedEstimateFinancial) is {} basis && ReferenceEquals(basis.LinkedPriceSeries,series) &&
             FinancialBasisCurrent(basis,_scopedCursor) && basis.Original.FixtureNonce==_scopedReadNonce;
     }
 
@@ -137,9 +137,9 @@ public partial class EstimateView
     private bool TryTrackLinkedPriceMoneyEdit(EstimateRow row,string input,ScopedFinancialBasis basis,
         SqlFinancialGraphCommand.LinkedLiteralPriceSeries series,SqlWriteChange amount)
     {
-        if(_estimate is not {MoneyFromStages:true} snapshot||!RootSaleOwner(snapshot)||
+        if(_estimate is not {} snapshot||snapshot.MoneyFromStages==series.IsHistorical||!RootSaleOwner(snapshot)||
             _scopedCellBurst is not {CompanyRows:{} roots} burst||!ReferenceEquals(burst.LinkedPriceSeries,series)||
-            !ReferenceEquals(basis,_scopedEstimateFinancial)||!series.IsAddressedOnly||
+            !ReferenceEquals(basis,FinancialForEditor([row.Id],"price"))||!series.RootOnlyPrice||
             !series.CanReserve(basis.Original,snapshot,row)||amount.Target!=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"price")||
             !roots.Contains(row.Id)||roots.Count!=_cellMoneyEdits.Count+1||
             _cellMoneyEdits.Count!=0&&!_rootSaleMode||_cellMoneyEdits.Count>=10_000)return false;
@@ -371,7 +371,7 @@ public partial class EstimateView
                         else
                         {
                             rootMoney=await Task.Run(()=>ExtendRootSales(
-                                snapshot.MoneyFromStages&&edits.Length>0
+                                edits.Length>0&&edits[0].LinkedPrice is not null
                                     ?EstimateDeletePreview.RootSaleProjection.CaptureLinked(snapshot,edits[0],token)
                                     :EstimateDeletePreview.RootSaleProjection.Capture(snapshot,token),edits,token),token);
                             StartupTrace.Mark(snapshot.MoneyFromStages

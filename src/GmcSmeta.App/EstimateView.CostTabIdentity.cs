@@ -221,7 +221,7 @@ public partial class EstimateView
             burst.Accepted.Count is 0 or >= SqlWriteQueueMode.MaxPendingCommands ||
             _scopedMaterialsCells is not {} materials || _scopedCells is not {} parent) return false;
         var seen=new HashSet<long>();
-        return burst.Accepted.All(a=>a.Id!=nextId && seen.Add(a.Id) && a.Field=="qty" &&
+        return burst.Accepted.All(a=>(a.Id!=nextId || burst.Accepted.Count==1) && seen.Add(a.Id) && a.Field=="qty" &&
             OwnCellReceipt(burst,a) &&
             materials.Numbers.TryGetValue((a.Id,"qty"),out var cell) && parent.Numbers.TryGetValue((a.Id,"qty"),out var basis) &&
             SqlPlainPositionRead.SameIdentity(cell.Identity,basis.Identity) && cell.Value.Equals(basis.Value) &&
@@ -247,15 +247,15 @@ public partial class EstimateView
 
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode,readingOwn:resumingRead) &&
-              burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a => a.Id == id) &&
-              (linkedEstimate
-                ? burst.CompanyRows is null && burst.PurchasePair is null && burst.CostTabOwner is null &&
-                    (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id)
-                : !resumingRead && burst.SupersededOwnRead is null ||
-                    mode=="materials" && (resumingRead || burst.SupersededOwnRead is not null) &&
+              burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+              (mode=="materials" && (resumingRead || burst.SupersededOwnRead is not null) &&
                     ConfirmedMaterialQuantitiesBeforeText(burst,original,id) ||
-                    (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id) &&
-                    SqlEstimateIdentityCommand.SupportsCostTabRootText(original,id,field) && !original.HasChildren(id))
+                !burst.Accepted.Any(a=>a.Id==id) && (linkedEstimate
+                    ? burst.CompanyRows is null && burst.PurchasePair is null && burst.CostTabOwner is null &&
+                        (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id)
+                    : !resumingRead && burst.SupersededOwnRead is null ||
+                        (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id) &&
+                        SqlEstimateIdentityCommand.SupportsCostTabRootText(original,id,field) && !original.HasChildren(id)))
             : !resumingRead && ScopedEstimateReady(document);
     }
 

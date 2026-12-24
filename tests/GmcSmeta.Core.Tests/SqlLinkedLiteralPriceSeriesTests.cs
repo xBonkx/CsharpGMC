@@ -70,6 +70,49 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
             command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
 
     [Fact]
+    public void HistoricalSeriesRequiresTwoDistinctRootsConfirmedChainAndExactParentAndChildProof()
+    {
+        var (other,linked,rows)=Basis(" { } ");
+        var cells=other.Graph.Cells.Where(p=>p.Key.Entity switch
+        {
+            SqlWriteEntity.Position=>rows.Any(row=>row.Id==p.Key.Id),
+            SqlWriteEntity.Contract=>p.Key.Id==1,SqlWriteEntity.System=>p.Key.Id==3,_=>true
+        }).ToDictionary();
+        var doc=linked with{MoneyFromStages=false};
+        var shape=typeof(SqlFinancialGraphCommand.HistoricalKpSale);
+        // Model the private Snapshot evidence, not a way to create a runtime capability.
+        Type Nested(string name)=>shape.GetNestedType(name,BindingFlags.NonPublic)!;
+        object Build(Type t,params object?[] args)=>Activator.CreateInstance(t,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,
+            null,args,null)!;
+        SqlFinancialGraphOriginal Native(SqlLinkedFinancialGraph.Snapshot graph,string version="v1")
+        {
+            var rowType=Nested("Row");
+            var list=(System.Collections.IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(typeof(long),rowType))!;
+            foreach(var r in rows)list[(long)r.Id]=Build(rowType,(long)r.Id,3L,V(2d),graph.Cells[P(r.Id)],V(" { } "),null);
+            var ranges=Build(Nested("NativeRanges"),new Dictionary<int,string>{{1,"position_id"}});
+            return new(other.FixtureNonce,other.Identity,graph){HistoricalSale=(SqlFinancialGraphCommand.HistoricalKpSale)
+                Build(shape,Build(Nested("Link"),99L,100L,version),list,ranges)};
+        }
+        var original=Native(new(1,cells));
+        var series=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(original,doc)!;
+        Assert.NotNull(series);Assert.True(series.IsHistorical);Assert.False(series.IsAddressedOnly);
+        Assert.True(series.CanReserve(original,doc,rows[0]));Assert.True(series.CanReserve(original,doc,rows[1]));
+        Assert.False(series.CanReserve(original,doc,rows[1] with{}));Assert.False(series.TryLiteral(original,doc,rows[1],"=8+1",out _));
+        var session=Guid.NewGuid();var a=series.Prepare(original,doc,rows[0],"8",Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(original,doc,rows[1],"9",Guid.NewGuid(),session,a,new(SqlWriteExecutionState.Unconfirmed)));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(original,doc,rows[0],"9",Guid.NewGuid(),session,a,Confirm(a)));
+        var b=series.Prepare(original,doc,rows[1],"9",Guid.NewGuid(),session,a,Confirm(a));
+        Assert.False(a.PrepareScope(a.Intent).ConflictsWith(b.PrepareScope(b.Intent)));
+        var writes=new[]{(a,Confirm(a).Receipt!),(b,Confirm(b).Receipt!)};
+        var epoch=original.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);var cursor=new SqlWriteFeedCursor(epoch,12,1,7);
+        var page=new SqlWriteFeedPage(cursor,writes.Select((w,i)=>new SqlWriteNotification(w.Item2.OperationId,session,epoch,
+            w.Item2.RequestFingerprint,11+i,w.Item2.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray())));
+        bool Matches(SqlFinancialGraphOriginal current)=>SqlFinancialGraphCommand.MatchesLinkedPriceSeries(original,writes,current,session,floor,page,cursor);
+        Assert.True(Matches(Native(b.ExpectedGraph)));Assert.False(Matches(Native(a.ExpectedGraph)));
+        Assert.False(Matches(Native(b.ExpectedGraph,"peer")));Array.Reverse(writes);Assert.False(Matches(Native(b.ExpectedGraph)));
+    }
+
+    [Fact]
     public void LiteralSeriesUsesConfirmedFullGraphChainAndKeepsLockedStageAndOwnInverse()
     {
         var (basis,doc,rows)=Basis();

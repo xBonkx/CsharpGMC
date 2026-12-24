@@ -107,7 +107,7 @@ public partial class EstimateView
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
         SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
         Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null,
-        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null);
+        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null,SqlWriteReceipt? VerifiedQtyBeforeText=null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -118,6 +118,11 @@ public partial class EstimateView
         Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null)
     {
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
+        var displayedHistory=_historicalKpSale;
+        var historicalWrites=_scopedCellBurst is {LinkedPriceSeries:{IsHistorical:true} historicalSeries} historicalBurst &&
+            ReferenceEquals(displayedHistory?.LinkedPriceSeries,historicalSeries) && ReferenceEquals(historicalBurst.Cursor,requiredDisplayed) &&
+            ReferenceEquals(displayedHistory!.Cursor,requiredDisplayed) && _scopedConfirmedReadback is null && CompleteLinkedPriceReceipts(historicalBurst)
+            ? historicalBurst.Accepted.Select(a=>((SqlFinancialGraphCommand)a.Command.Adapter,a.ConfirmedReceipt!)).ToArray() : null;
         var capturedCost=CaptureAddressedCostRead(sparse,displayedFinancial,requiredDisplayed);
         if(_scopedCellBurst is {AddressedPurchaseLane:true,CostTabOwner:not null})StartupTrace.Mark(capturedCost is not null?"addressed_cost_capture_exact":"addressed_cost_capture_refused");
         if(_scopedCellBurst is {FinancialRootBasis:not null,CostTabOwner:not null})
@@ -136,6 +141,11 @@ public partial class EstimateView
         var areaExpand = CaptureScopedAreaExpansionProbe();
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
+        var qtyText = _scopedCellBurst is {Running:false,SupersededOwnRead:{Mode:"materials",Count:1} lease,
+            Accepted:[var q,var t]} fifo && q.Id==t.Id && q.Field=="qty" && t.Field is ("name" or "unit") &&
+            ReferenceEquals(fifo.Cursor,requiredDisplayed) && _scopedCellReadbacks.Count==2 &&
+            OwnCellReceipt(fifo,q) && OwnCellReceipt(fifo,t) && lease.Cells.Numbers.TryGetValue((q.Id,"qty"),out var basisQty)
+            ? (q,t,basisQty) : default;
         var materialNoteTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})
             .Select(w=>((SqlSchema32NoteCommand)w.Adapter,w.Receipt)).ToArray();
         var invoiceTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true})
@@ -673,6 +683,13 @@ public partial class EstimateView
                         .Select(w => w.Receipt.OperationId).ToHashSet()
                     : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct,
                         financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null) : null);
+            SqlWriteReceipt? qtyBeforeText=null;
+            if(qtyText.q is {} first && qtyText.t is {} second && second.Command.Adapter is SqlEstimateIdentityCommand textCommand &&
+                !checkpoint.HistoryLost && identityCells is not null && cells?.Numbers.GetValueOrDefault((first.Id,"qty")) is {} now &&
+                identityBurstProof?.Contains(second.Command.Intent.OperationId)==true &&
+                textCommand.MatchesQuantityThenText(first.Command,first.Completion.Result.ScopedResult!,qtyText.basisQty,
+                    second.Command,second.Completion.Result.ScopedResult!,identityCells,now,literalSession))
+                qtyBeforeText=first.ConfirmedReceipt;
             // Addressed purchase receipts have disjoint local native postimages.
             // Do not require the entire graph that existed before a peer's different edit.
             if(companyGraphs.Length>0 && financialBasis is not null && !checkpoint.HistoryLost &&
@@ -797,7 +814,15 @@ public partial class EstimateView
                 try
                 {
                     if(SqlFinancialGraphCommand.HistoricalKpSale.Capture(conn,tx,_contractId,nonce,cursor.ProtocolEpoch,ct) is {} historical)
-                        historicalSale=new(cursor,historical);
+                    {
+                        historicalSale=new(cursor,historical); // retain the established single editor if the optional series cannot be captured
+                        historicalSale=historicalSale with {LinkedPriceSeries=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(historical,document,ct)};
+                        if(historicalWrites is not null && requiredDisplayed is {} historicalFloor && !checkpoint.HistoryLost &&
+                            probeKinds is not null && enabled.SetEquals(probeKinds) && displayedHistory is not null &&
+                            SqlFinancialGraphCommand.MatchesLinkedPriceSeries(displayedHistory.Original,historicalWrites,historical,literalSession,
+                                historicalFloor,checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,historicalFloor,token:ct),cursor))
+                            identityBurstProof=historicalWrites.Select(w=>w.Item2.OperationId).ToHashSet();
+                    }
                 }
                 catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or OverflowException)
                 { /* optional single-cell capability only; never withhold the read-only estimate */ }
@@ -807,7 +832,7 @@ public partial class EstimateView
                 PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
-                Financial: financialBasis, HistoricalKpSale:historicalSale,
+                Financial: financialBasis, HistoricalKpSale:historicalSale, VerifiedQtyBeforeText:qtyBeforeText,
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
                 FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(
@@ -1749,7 +1774,8 @@ public partial class EstimateView
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
                             ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
-                            : loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
+                            : ReferenceEquals(cell.Receipt,loaded.VerifiedQtyBeforeText) ||
+                              loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)

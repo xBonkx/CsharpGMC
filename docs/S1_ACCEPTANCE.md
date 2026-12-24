@@ -1084,3 +1084,6 @@
 **01 · Адресный финансовый граф и мгновенный независимый ввод**
 - 01.1 Эталон старого/нового purchase graph и точный inverse · [№A1361](S1_ACCEPT_A1000.md#s01-accept-a1361)
 - 01.2 Адресный typed core writer и два независимых SQL клиента · [№A1362](S1_ACCEPT_A1000.md#s01-accept-a1362)
+
+- 01.3/01.4 Historical КП independent client-price burst · [№A1415](S1_ACCEPT_A1000.md#s01-accept-a1415)
+- 01.3/01.4 Материалы same-row qty → name/unit after ACK · [№A1416](S1_ACCEPT_A1000.md#s01-accept-a1416)
