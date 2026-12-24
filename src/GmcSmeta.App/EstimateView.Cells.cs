@@ -145,6 +145,8 @@ public partial class EstimateView
             return;
         }
         var field=Field(e.Column);
+        if (_refreshing && _scopedCellBurst is {FinancialRootBasis:not null} && FinancialRootEditorReady(row,field,out _))
+            TryContinueScopedInputReadback("estimate",row.Id);
         if (_refreshing && _scopedCellBurst is {AddressedPurchaseLane:true} &&
             (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _) ||
              field=="note" && AddressedNoteEditorReady(row,out _,out _)))
