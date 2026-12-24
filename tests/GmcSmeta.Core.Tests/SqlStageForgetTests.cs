@@ -23,7 +23,9 @@ public sealed class SqlStageForgetTests
     [InlineData("\"stage_rest\":false","\"stage_rest\":true",false)]
     [InlineData("\"locked\":false","\"locked\":true",false)]
     [InlineData("\"agreement_id\":null","\"agreement_id\":52",false)]
-    [InlineData("\"company_id\":null","\"company_id\":9",false)]
+    [InlineData("\"company_id\":null","\"company_id\":9",true)]
+    [InlineData("\"company_id\":null","\"company_id\":0",false)]
+    [InlineData("\"company_id\":null","\"company_id\":-9",false)]
     [InlineData("\"stage_sum\":null","\"stage_sum\":0",false)]
     [InlineData("\"form\":\"kp\"","\"form\":\"r4\"",false)]
     [InlineData("\"pnr_amount\":0","\"pnr_amount\":0.01",false)]
@@ -38,6 +40,10 @@ public sealed class SqlStageForgetTests
             var shape=SqlServerTrash.RequireStageForgetEnvelope(root.RootElement);
             Assert.Equal((31L,20L,15L),(shape.OldId,shape.Parent,shape.ObjectId));
             Assert.Empty(shape.Systems); Assert.Empty(shape.Positions); Assert.False(shape.HasNonzeroQuantity);
+            var expectedCompany=to=="\"company_id\":9"?(long?)9:null;
+            Assert.Equal(expectedCompany,shape.CompanyId);
+            Assert.Equal(expectedCompany is long id?new[]{id}:Array.Empty<long>(),
+                SqlServerTrash.DirectoryReferences(root.RootElement)["companies"]);
             Assert.Throws<InvalidOperationException>(()=>TrashRestoreSafety.ValidateForget(root.RootElement,"contract"));
         }
         else Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequireStageForgetEnvelope(root.RootElement));
@@ -59,6 +65,7 @@ public sealed class SqlStageForgetTests
     [InlineData("", "",true)]
     [InlineData("\"qty\":0","\"qty\":0.000000001",true)]
     [InlineData("\"qty\":0","\"qty\":-1",false)]
+    [InlineData("\"company_id\":null","\"company_id\":9",false)]
     [InlineData("\"qty\":0","\"qty\":1e309",false)]
     [InlineData("\"stage_src\":null","\"stage_src\":87",false)]
     [InlineData("\"stage_sys_src\":null","\"stage_sys_src\":83",false)]
@@ -111,14 +118,17 @@ public sealed class SqlStageForgetTests
         Assert.EndsWith(probes,SqlKpCopyUndoSql.SystemDependencySql(removed:true));
     }
 
-    [Fact]
-    public void SameExactOldStageDeletionReceiptAndEpochAreRequiredWithoutReconstructingTheOldIntent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SameExactOldStageDeletionReceiptAndEpochAreRequiredWithoutReconstructingTheOldIntent(bool company)
     {
-        using var root=JsonDocument.Parse(Snapshot);
-        var native=NativeDigest(Snapshot);
+        var payload=company?Snapshot.Replace("\"company_id\":null","\"company_id\":9"):Snapshot;
+        using var root=JsonDocument.Parse(payload);
+        var native=NativeDigest(payload);
         var digest=SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,native);
-        Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Snapshot))),digest);
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,NativeDigest(Snapshot+" ")));
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))),digest);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,NativeDigest(payload+" ")));
         const string prefix="Объект: КП — Этап";
         var marker=$"{prefix} | S1:{operation:N}:trash:17";
         Assert.Equal(operation,SqlServerTrash.StageForgetOperation(marker,17,prefix));
@@ -185,14 +195,17 @@ public sealed class SqlStageForgetTests
             current with { Money=current.Money with { HasProtectedDocuments=true } }));
     }
 
-    [Fact]
-    public void ForgetWritesOnlyExactTrashRowAndSharesLiveGroupFences()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(9L)]
+    public void ForgetWritesOnlyExactTrashRowAndSharesLiveGroupFences(long? company)
     {
-        using var root=JsonDocument.Parse(Snapshot);
+        var payload=company is long id?Snapshot.Replace("\"company_id\":null", $"\"company_id\":{id}"):Snapshot;
+        using var root=JsonDocument.Parse(payload);
         var snapshot=new SqlStageRestoreCommand.Snapshot(17,31,20,15,1,"Этап","sum",0m,0m,new string('D',64),null);
         var group=new SqlStageCreationCommand.Original(epoch,20,15,null,"КП","header",[],false,null);
         var stage=new SqlStageRestoreCommand.Original(snapshot,group,new(V("sum"),V(0d),V(0d),[],false),[],"distribution",0,0,[],[]);
-        var proof=new SqlServerTrash.StageForgetBasis(stage,NativeDigest(Snapshot),operation,session,new string('A',64),root.RootElement,
+        var proof=new SqlServerTrash.StageForgetBasis(stage,NativeDigest(payload),operation,session,new string('A',64),root.RootElement,
             new(SqlStageDeleteCommand.MembershipIds([31]),SqlStageDeleteCommand.MembershipIds([]),false));
         var entry=new SqlServerTrash.TrashEntry(17,"contract","Этап","Объект",0,DateTime.Today,"user") { StageOf=20 };
         var source=new SqlTrashForgetCommand.Original(entry,snapshot.Digest,epoch,Stage:proof);
@@ -202,6 +215,15 @@ public sealed class SqlStageForgetTests
             command.PrepareScope(command.Intent).Requests);
         Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Trash,17,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
             command.PrepareScope(command.Intent).Requests);
+        var companyScopes=command.PrepareScope(command.Intent).Requests
+            .Where(r=>r.Key.Resource.StartsWith("GMC.SqlWrite.v2/Company/",StringComparison.Ordinal)).ToArray();
+        if(company is long selected)
+            Assert.Equal(new SqlWriteScopeRequest(new(SqlWriteEntity.Company,selected,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+                Assert.Single(companyScopes));
+        else Assert.Empty(companyScopes);
+        Assert.Equal(company,proof.CompanyId);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireSameStageForget(proof,
+            proof with { Stage=stage with { Group=group with { HeaderDigest="changed parent owner" } } }));
         Assert.Throws<ArgumentException>(()=>SqlTrashForgetCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),source with { Stage=null },Guid.NewGuid(),Guid.NewGuid()));
     }
 
@@ -217,6 +239,8 @@ public sealed class SqlStageForgetTests
         Assert.Contains("SqlKpCopyUndoSql.RequireRemovedStageRows(conn,tx,oldId,shape.Systems,shape.Positions,token)",proof);
         Assert.Contains("RequireLastIndependentStageDeletion(shape,deletion,stage)",proof);
         Assert.Contains("RequireCompleteSnapshotColumns(columns[table],SnapshotRows(root,table,columns[table]))",proof);
+        Assert.Contains("(company_id=@company OR (company_id IS NULL AND @company IS NULL))",proof);
+        Assert.Contains("owner.Parameters.Add(\"@company\",SqlDbType.BigInt).Value=(object?)shape.CompanyId??DBNull.Value",proof);
         var command=File.ReadAllText(Path.Combine(db,"SqlTrashForgetCommand.cs"));
         Assert.Contains("SqlStageRestoreCommand.LifecycleScopes(stage.Stage, restoring:false)",command);
         Assert.Contains("SqlServerTrash.VerifyStageForgetExternal(conn,tx,stage)",command);

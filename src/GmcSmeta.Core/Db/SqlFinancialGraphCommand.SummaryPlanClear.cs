@@ -276,8 +276,9 @@ internal sealed partial class SqlFinancialGraphCommand
             if (edited) seen++;
             var target=WorkbookPlanProof(source,row);
             if (!TryGetSummaryMaterialClearEvidence(basis,target.Row,"purchase_price",out var prior,out var formula) ||
-                !prior.MatchesNative(row.Price is decimal before ? (object)(double)before : null) || formula.Value is not null)
-                throw Invalid();
+                !prior.MatchesNative(row.Price is decimal before ? (object)(double)before : null) ||
+                !formula.MatchesNative(row.PlanFormulaToken) || formula.Value is not null &&
+                    !(legalPlan && SqlSummaryPriceExchange.MatchesLocalPlanFormula(basis,row.Id))) throw Invalid();
             targets.Add(target);
         }
         if (seen!=changes.Count || legalPlan && (targets.Count!=source.Rows.Length ||

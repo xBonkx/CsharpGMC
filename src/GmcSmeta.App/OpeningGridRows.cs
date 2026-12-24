@@ -50,7 +50,13 @@ internal static class OpeningGridRows
         // only while creating the final UI collection, not into another prefix array.
         IEnumerable<T> slice = count >= rows.Count ? rows : rows.Take(count);
         var visible = collection?.Invoke(slice) ?? new ObservableCollection<T>(slice);
-        void BlockEdit(object? sender, DataGridBeginningEditEventArgs e) => e.Cancel = true;
+        // An obsolete tail may still be awaiting its formatter when a new
+        // authoritative collection is already mounted. Block only this
+        // incomplete source (even if its visit has since become obsolete).
+        void BlockEdit(object? sender, DataGridBeginningEditEventArgs e)
+        {
+            if (ReferenceEquals(grid.ItemsSource, visible)) e.Cancel = true;
+        }
         grid.BeginningEdit += BlockEdit;
         undo.Push(() =>
         {
@@ -60,7 +66,7 @@ internal static class OpeningGridRows
         // The owner must know this exact collection before synchronous
         // ItemsSource notifications can change its filter or invalidate it.
         mounted?.Invoke(visible);
-        if (!current()) return false;
+        if (!current() || grid.ItemsSource is not null) return false;
         grid.ItemsSource = visible;
         bool Owns() => current() && ReferenceEquals(grid.ItemsSource, visible);
         if (completed is not null)

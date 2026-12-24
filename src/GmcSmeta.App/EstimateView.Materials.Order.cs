@@ -14,6 +14,7 @@ public partial class EstimateView
 
     private sealed record MaterialsOrderBasis(EstimateDocument Estimate, SqlSectionIdentity Identity,
         DataGrid Grid, ObservableCollection<MaterialsRow> PublishedRows, MaterialsRow[] Section, MaterialsRow[] Selection,
+        MaterialsRow[] Moving, bool Families,
         Func<bool> OwnerCurrent, Func<bool> DragCurrent);
 
     private bool MaterialsOrderEnabled =>
@@ -32,7 +33,7 @@ public partial class EstimateView
     {
         if (!ScopedMaterialsOrderReady || selection.Length is < 1 or >= MaxMaterialsOrderPreviewRows ||
             selection.Any(row => row is { IsGroup: true } or { IsSub: true } or { IsWork: true } or
-                { HasChildren: true } or { IsSystemHeader: true } ||
+                { IsSystemHeader: true } ||
                 row.Source is not { ParentId: null, IsAreaSummary: false }) ||
             MaterialsGrid is not { ItemsSource: ObservableCollection<MaterialsRow> published } grid ||
             !GridSelectionScope.MatchesRows(grid, selection) ||
@@ -43,15 +44,22 @@ public partial class EstimateView
         if (system is <= 0 or > int.MaxValue || selection.Any(row => row.SystemId != system)) return null;
         var section = published.Where(row => row.SystemId == system && !row.IsSystemHeader)
             .Take(MaxMaterialsOrderPreviewRows + 1).ToArray();
-        // Reject hidden positions, components and group rows. Do not infer
-        // their placement from the visible neighbours on a filtered grid.
+        // A family route requires every root and every direct child physically
+        // visible, expanded and from the exact published source. Old flat
+        // sections keep their original native-order check.
         if (section.Length > MaxMaterialsOrderPreviewRows || selection.Length >= section.Length ||
             !section.ToHashSet(ReferenceEqualityComparer.Instance).IsSupersetOf(selection) ||
+            published.FirstOrDefault(row => row.SystemId == system && row.IsSystemHeader) is not { IsExpanded: true } header)
+            return null;
+        var families=section.Any(row=>row.IsSub || row.HasChildren);
+        if (families ? !identity.StageOf.HasValue || !MatchesStageMaterialsFamilies(data,section,header,system) :
             section.Any(row => row.IsGroup || row.IsSub || row.HasChildren ||
                 row.Source is not { ParentId: null, IsAreaSummary: false } || row.Source.Id != row.PositionId) ||
             !section.Select(row => row.Source).SequenceEqual(data.Positions.Where(p => p.SystemId == system)) ||
-            published.FirstOrDefault(row => row.SystemId == system && row.IsSystemHeader) is not { IsExpanded: true } header ||
             section.Any(row => !ReferenceEquals(row.Parent, header))) return null;
+        var selectedIds=selection.Select(row=>row.PositionId).ToHashSet();
+        var moving=families ? section.Where(row=>selectedIds.Contains(row.Source!.ParentId??row.PositionId)).ToArray() : selection;
+        if (moving.Length>=section.Length) return null;
 
         var session = _scopedSession;
         var connection = _sqlConnectionString;
@@ -74,7 +82,37 @@ public partial class EstimateView
             ReferenceEquals(data, _materialsKpPublished);
         bool DragCurrent() => OwnerCurrent() && !_materialsBusy && !_scopedWritePending &&
             ReferenceEquals(grid.ItemsSource, published) && GridSelectionScope.MatchesRows(grid, selection);
-        return DragCurrent() ? new(estimate, identity, grid, published, section, selection, OwnerCurrent, DragCurrent) : null;
+        return DragCurrent() ? new(estimate, identity, grid, published, section, selection, moving, families, OwnerCurrent, DragCurrent) : null;
+    }
+
+    private static bool MatchesStageMaterialsFamilies(CostMaterialsData data,MaterialsRow[] section,MaterialsRow header,long system)
+    {
+        var native=data.Positions.Where(row=>row.SystemId==system).Take(MaxMaterialsOrderPreviewRows+1).ToArray();
+        if (native.Length!=section.Length || native.Select(row=>row.Id).Distinct().Count()!=native.Length) return false;
+        // Reuse the canonical Materials projection's root/child bands, not
+        // raw rank order (historical child ranks can be interleaved).
+        var bands=MaterialsProjection.KpBands.From(native,default);
+        var expected=bands.Get(false,system).SelectMany(root=>new[]{root}.Concat(bands.Get(true,root.Id))).ToArray();
+        if (expected.Length!=native.Length || !section.Select(row=>row.Source)
+            .SequenceEqual(expected,ReferenceEqualityComparer.Instance)) return false;
+        MaterialsRow? parent=null;
+        foreach(var row in section)
+        {
+            if (row.IsGroup || row.IsWork || row.HasFact || row.Source is not { IsAreaSummary:false, NativeProcurementId:null } source ||
+                source.Id!=row.PositionId || row.IsSub!=source.ParentId.HasValue) return false;
+            if (row.IsSub)
+            {
+                if(parent is null || source.ParentId!=parent.PositionId || !ReferenceEquals(row.Parent,parent) ||
+                    row.HasChildren || row.Num.Length!=0) return false;
+            }
+            else
+            {
+                var hasChildren=bands.Get(true,row.PositionId).Count!=0;
+                if(!ReferenceEquals(row.Parent,header) || row.HasChildren!=hasChildren || hasChildren && !row.IsExpanded) return false;
+                parent=row;
+            }
+        }
+        return true;
     }
 
     private interface IMaterialsOrderPreview { bool IsDisplayed { get; } }
@@ -105,9 +143,9 @@ public partial class EstimateView
         if (!preview.IsDisplayed || !preview.Basis.OwnerCurrent()) return;
         var rows = preview.Rows;
         var first = preview.First;
-        var numbers = rows.Skip(first).Take(requested.Count).Select(row => row.Num).ToArray();
+        var numbers = rows.Skip(first).Take(requested.Count).Where(row=>!row.IsSub).Select(row => row.Num).ToArray();
         var destinations = requested.Select((id, i) => (id, index: first + i)).ToDictionary(x => x.id, x => x.index);
-        var selected = preview.Basis.Selection.OrderBy(row => destinations[row.PositionId]).ToArray();
+        var selected = preview.Basis.Moving.OrderBy(row => destinations[row.PositionId]).ToArray();
         // Both directions preserve the relative order of moved and untouched rows.
         // This only moves selected rows, including when restoring a noncontiguous selection.
         void Move(IEnumerable<MaterialsRow> sequence, bool left)
@@ -123,12 +161,16 @@ public partial class EstimateView
         }
         Move(selected, left: true);
         Move(selected.Reverse(), left: false);
+        var number=0;
         for (var i = 0; i < requested.Count; i++)
         {
             if (!preview.IsDisplayed || !preview.Basis.OwnerCurrent()) return;
-            if (rows[first+i].Num == numbers[i]) continue;
-            rows[first+i].Num = numbers[i];
-            rows[first+i].NotifyOrderNumber();
+            var row=rows[first+i];
+            if(row.IsSub) continue;
+            var next=numbers[number++];
+            if (row.Num == next) continue;
+            row.Num = next;
+            row.NotifyOrderNumber();
         }
     }
 
@@ -145,7 +187,11 @@ public partial class EstimateView
     private async Task ReorderMaterialsSectionAsync(MaterialsDrag source, MaterialsOrderBasis basis, long? after)
     {
         var shown = basis.Section.Select(row => row.PositionId).ToArray();
-        if (MaterialsSectionOrder.Plan(shown, source.Roots, after) is not { } requested ||
+        var requested=basis.Families
+            ? MaterialsSectionOrder.PlanFamilies(basis.Section.Select((row,i)=>new EstimateDragPlan.Position(
+                row.PositionId,row.SystemId,row.Source!.ParentId,i)).ToArray(),source.Roots,after)
+            : MaterialsSectionOrder.Plan(shown, source.Roots, after);
+        if (requested is null ||
             CreateMaterialsOrderPreview(basis, requested) is not { } preview ||
             !MaterialsDragCurrent(source) || !basis.DragCurrent() || _scopedReadNonce is not { } nonce)
             return;
@@ -181,10 +227,10 @@ public partial class EstimateView
             var prepared = await Task.Run(() =>
             {
                 var original = SqlPositionOrderOriginal.FromDisplayed(basis.Identity, basis.Estimate, system);
-                if (!original.MatchesMaterialsOrder(shown))
+                if (!original.MatchesMaterialsOrder(shown,basis.Families))
                     throw new SqlWriteDependencyException("Изменился исходный порядок или состав раздела.");
                 var command = SqlPositionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session,
-                    Guid.NewGuid(), requested);
+                    Guid.NewGuid(), requested,stageMaterialFamilies:basis.Families);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             _materialsBusy = false;

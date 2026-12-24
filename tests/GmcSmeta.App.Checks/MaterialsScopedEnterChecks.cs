@@ -39,9 +39,13 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,reverse:true,sameRoot:true,thirdSummary:true);
         Scenario(true,reverse:true,quantityFirst:true,thirdSummary:true,returnBeforeLocal:true);
         Scenario(true,reverse:true,sameRoot:true,thirdSummary:true,thirdConflict:true);
+        Scenario(false,sameRoot:true,thirdInput:true);
+        Scenario(false,saleFirst:true,thirdInput:true,thirdPrepared:true);
+        Scenario(true,sameRoot:true,thirdInput:true,thirdFault:1);
+        Scenario(true,saleFirst:true,thirdInput:true,thirdFault:2);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -184,6 +188,32 @@ internal static class MaterialsScopedEnterChecks
                 Check(rows[0].Source is {Qty:2,Price:10} && ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,
                     "carried projection cannot authorize another edit or change its native original");
             }
+            bool ExtraRoot()
+            {
+                if(!thirdInput) return false;
+                if(thirdPrepared) ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible,"pair prepared without SQL ACK");
+                Check(ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,
+                    "same native key was admitted as independent tail");
+                var cursor=h.Get("_materialsFeedObserved"); h.Set("_materialsFeedObserved",null);
+                Check(ScopedEnterHarness.Begin(grid,rows[1],Column("Цена клиенту")) is null,"foreign feed acquired tail");
+                h.Set("_materialsFeedObserved",cursor);
+                Edit(1,"Цена клиенту","15");
+                Check(h.Submitted.Length==1 && rows[0].PendingAmountText==Money.Format(36) &&
+                    rows[1].PendingAmountText==Money.Format(30),"independent third native sale waited for preceding receipt");
+                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+26) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible &&
+                    panel.MatContractPreview.Text.Contains(Money.Format(start+26)),"same-root pair plus independent tail uses cumulative contract");
+                if(thirdFault==1) {h.FinishCrossTab(1,true,false);return true;}
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered opposing receipt");
+                if(thirdFault==2) {h.FinishCrossTab(2,true,true);return true;}
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"disjoint third sale after both actual ACKs");
+                Check(h.Submitted[2].Intent.Changes.Any(d=>d.Target.Id==rows[1].PositionId && d.Target.Field=="price" &&
+                    d.Expected.Value is 10d && d.Desired.Value is 15d),"tail used the pair's native original");
+                h.FinishCrossTab(3,false,false);
+                h.CheckOpposingPairTailReadback();
+                return true;
+            }
             if(reverse)
             {
                 // In production the warm displayed КП has its mounted identity index;
@@ -289,6 +319,7 @@ internal static class MaterialsScopedEnterChecks
                     rows[0].PendingSaleText==Money.Format(12) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
                     rows[0].PendingAmountText==Money.Format(36) && rows[0].PendingPurchaseAmount==Money.Format(9),
                     "both actual native operands and joint cost must paint before price ACK");
+                if(ExtraRoot()) return;
                 if(returnBeforeLocal && !thirdSummary)
                     h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
                         ()=>a.DisplayAmount==24 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+4),
@@ -325,6 +356,7 @@ internal static class MaterialsScopedEnterChecks
                 Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource) &&
                     rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].PendingAmountText==Money.Format(36) &&
                     rows[0].PendingPurchaseAmount==Money.Format(9),"same-root joint row must use both actual inputs before ACK");
+                if(ExtraRoot()) return;
                 if(returnBeforeLocal && !thirdSummary)
                 {
                     h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),

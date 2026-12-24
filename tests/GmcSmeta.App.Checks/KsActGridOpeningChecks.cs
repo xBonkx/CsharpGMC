@@ -31,7 +31,7 @@ internal static class KsActGridOpeningChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         try
         {
-            foreach (var mode in new[] { "accept", "cursor", "cancel" })
+            foreach (var mode in new[] { "accept", "cursor", "cancel", "newSource" })
             {
                 var owner = new ActsEditorView();
                 var window = new Window { Width = 900, Height = 620, Content = owner, ShowInTaskbar = false };
@@ -58,7 +58,13 @@ internal static class KsActGridOpeningChecks
                     grid.Focus();
                     var focus = grid.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
                     var firstCount = source.Count;
-                    if (mode == "cancel") source.CollectionChanged += (_, _) => current = false;
+                    var fresh = mode == "newSource" ? new ObservableCollection<KsRowVm>(
+                        ActsEditorView.PrepareActGridRows(sheet, null, false, default).Take(2)) : new();
+                    if (mode is "cancel" or "newSource") source.CollectionChanged += (_, _) =>
+                    {
+                        current = false;
+                        if (mode == "newSource") grid.ItemsSource = fresh;
+                    };
                     published.SetResult(all);
                     var frame = new DispatcherFrame();
                     _ = paint.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)), TaskScheduler.Default);
@@ -66,7 +72,9 @@ internal static class KsActGridOpeningChecks
                     var mounted = paint.GetAwaiter().GetResult();
                     owner.CompleteOpeningActRows(11, sheet, mode == "cursor" ?
                         new SqlWriteFeedCursor(cursor.ProtocolEpoch, 12, 1, 8) : cursor, mounted);
-                    if (mode == "accept" ? !ReferenceEquals(grid.ItemsSource, source) || source.Count != 2601 ||
+                    if (mode == "newSource" ?
+                        mounted is not null || !ReferenceEquals(grid.ItemsSource, fresh) || fresh.Count != 2 || source.Count != firstCount + 1 :
+                        mode == "accept" ? !ReferenceEquals(grid.ItemsSource, source) || source.Count != 2601 ||
                         !ReferenceEquals(source[^1], all[^1]) || !grid.SelectedCells.Contains(cell) ||
                         !ReferenceEquals(grid.CurrentCell.Item, all[4]) || focus is not null && !ReferenceEquals(focus, Keyboard.FocusedElement) :
                         grid.ItemsSource is not null || mode == "cancel" && (mounted is not null || source.Count != firstCount + 1))

@@ -165,7 +165,7 @@ public partial class EstimateView
                 else if(document.Kind=="main" && SqlFinancialGraphOriginal.TryCaptureUnchangedNumberedMainSummaryPlan(
                     conn,tx,nonce,contract,checkpoint,retainedFinancial,token) is { } reusedPlan)
                     numberedPlan=new(cursor,reusedPlan);
-                else if(document.Kind=="dop" && SqlFinancialGraphOriginal.TryCaptureUnchangedOrdinaryAddendumSummary(
+                else if(document.Kind is ("main" or "dop") && SqlFinancialGraphOriginal.TryCaptureUnchangedLegalSummary(
                     conn,tx,nonce,contract,checkpoint,retainedFinancial,token) is { } reusedLegal)
                 {
                     financial=new(cursor,reusedLegal.Financial);
@@ -175,7 +175,7 @@ public partial class EstimateView
             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
             { /* use the same complete current financial reader */ }
         // A freshly proved numbered MAIN is excluded by the general reader;
-        // ordinary DS already holds that reader's exact identity alongside
+        // ordinary legal MAIN/DS already holds that reader's exact identity alongside
         // its distinct plan original. Never attach a plan-only role to financial.
         if(numberedPlan is null)
             financial ??= ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);

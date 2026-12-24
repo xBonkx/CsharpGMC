@@ -190,6 +190,11 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("second.FollowsLiteralEstimateField(first,otherFieldOriginal)",cells);
         Assert.Contains("ReferenceEquals(warmSaleEntry.NumericSuccessor,warmQtyEntry)",cells);
         Assert.Contains("burst.Accepted.All(a=>OwnCellReceipt(burst,a))",cells);
+        Assert.Contains("ExactOpposingPrefix(burst) && ExactIndependentSaleTail(burst)",cells);
+        Assert.Contains("return burst.Accepted.Skip(2).All(a=>a.Field==\"price\" && ids.Add(a.Id)",cells);
+        Assert.Contains("a.NumericSuccessor is null && a.OtherFieldOriginal is null && DirectInput(a.Command)",cells);
+        Assert.Contains("!a.Command.DomainScope.ConflictsWith(burst.Accepted[1].Command.DomainScope)",cells);
+        Assert.Contains("prefix.First.Field==\"qty\" || burst.Running && burst.Accepted.Count==2 && ExactOpposingPrefix(burst)",cells);
         var paint=Read("EstimateView.PricePreview.cs");
         Assert.Contains("ReferenceEquals(originals,_scopedMaterialsCells) && SameNativeRoot(originals)",paint);
         Assert.Contains("ReferenceEquals(numbers,_scopedSummaryNumbers) && SameNativeRoot(numbers)",paint);
@@ -267,7 +272,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("CanProjectIndependentLeaf(prefix.Source.Source,field,kp)",gate);
         Assert.Contains("Row.OwnsSalePaint(paint,settled) || carried && settled && Row.OwnsSalePaint(paint,false)",gate);
         Assert.Contains("ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money)",gate);
-        Assert.Contains("prefix.First.Field==\"price\" && (burst.Accepted.Count!=2 || entry.Id!=prefix.First.Id)",gate);
+        Assert.Contains("prefix.First.Field==\"price\" && (!ExactOpposingPrefix(burst) || !ExactIndependentSaleTail(burst))",gate);
         Assert.Contains("RootSource(allowSale:true)",Read("EstimateView.AcceptedMoney.cs"));
         var summary=Read("EstimateView.CostSummary.cs");
         Assert.Contains("qty.ProjectLiteralEstimateNumber() is not {Field:SqlPositionNumericField.Quantity}",summary);
@@ -283,7 +288,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
     {
         var material=Read("EstimateView.Materials.cs");
         Assert.Contains("field is (\"qty\" or \"price\")",material);
-        Assert.Contains("field==\"price\" && frozen.First.Field==\"qty\" && !frozen.Contains(source.Id)",material);
+        Assert.Contains("WarmOtherRootSale(series,frozen,source.Id,field)",material);
         Assert.Contains("MaterialMoneyBatch.MatchesLiteralRootNumber(prepared,targetNative,after,\"qty\")",material);
         Assert.Contains("sameField=incoming.OtherFieldOriginal=dependentNative",material);
         Assert.Contains("if(field==\"qty\") settle+=BeginCostTabIdentityPreview(row,\"qty\",money.QtyText)",material);

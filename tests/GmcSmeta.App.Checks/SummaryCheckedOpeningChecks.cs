@@ -16,8 +16,10 @@ internal static class SummaryCheckedOpeningChecks
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         try
         {
-            foreach (var fail in new[] { false, true })
+            foreach (var mode in new[] { "confirm", "fail", "newSource" })
             {
+                bool fail = mode == "fail";
+                bool replaced = mode == "newSource";
                 var panel = new EstimateSummaryPanel();
                 var grid = panel.SummaryGrid;
                 var all = Enumerable.Range(1, 2601).Select(i => new Row
@@ -37,6 +39,8 @@ internal static class SummaryCheckedOpeningChecks
                 var cell = new DataGridCellInfo(source[4], grid.Columns[1]);
                 grid.CurrentCell = cell;
                 if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+                var fresh = new EstimateGridRowUpdates.BatchRows<Row>(new[] { new Row { PositionId = 9999, Name = "Новая сводная" } });
+                if (replaced) grid.ItemsSource = fresh;
                 if (fail) read.SetException(new InvalidDataException("Failed native witness")); else read.SetResult(all);
                 var frame = new DispatcherFrame();
                 _ = paint.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)), TaskScheduler.Default);
@@ -44,7 +48,8 @@ internal static class SummaryCheckedOpeningChecks
                 if (fail != (paint.Exception?.GetBaseException() is InvalidDataException)) throw new Exception("Unexpected read outcome.");
                 retain = !fail && paint.GetAwaiter().GetResult();
                 while (undo.TryPop(out var release)) release();
-                if (fail ? grid.ItemsSource is not null :
+                if (replaced ? retain || !ReferenceEquals(grid.ItemsSource, fresh) || source.Count != budget || fresh.Count != 1 :
+                    fail ? grid.ItemsSource is not null :
                     !ReferenceEquals(grid.ItemsSource, source) || source.Count != all.Count ||
                     !ReferenceEquals(source[^1], all[^1]) || !grid.SelectedCells.Contains(cell) ||
                     !ReferenceEquals(grid.CurrentCell.Item, all[4]))

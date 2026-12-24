@@ -19,4 +19,27 @@ internal static class MaterialsSectionOrder
         remaining.InsertRange(index, displayed.Where(selected.Contains));
         return remaining.SequenceEqual(displayed) ? null : remaining.ToArray();
     }
+
+    // The complete projected section uses the same root + child placement as
+    // КП. The grip selects only roots; their components stay in sibling order.
+    internal static long[]? PlanFamilies(IReadOnlyList<EstimateDragPlan.Position> displayed,
+        IReadOnlyList<long> moving,long? after)
+    {
+        if (displayed.Count is < 2 or > EstimateDragPlan.MaxPositions) return null;
+        var system=displayed[0].SystemId;
+        if (system<=0 || displayed.Any(row=>row.SystemId!=system)) return null;
+        var selected=moving.ToHashSet();
+        var roots=displayed.Where(row=>row.ParentId is null).Select(row=>row.Id).ToArray();
+        if (selected.Count!=moving.Count || selected.Count==0 || selected.Count>=roots.Length ||
+            !selected.IsSubsetOf(roots) || after is long anchor && (!roots.Contains(anchor) || selected.Contains(anchor)))
+            return null;
+        try
+        {
+            var plan=EstimateDragPlan.PlacePositions(displayed,[new(system,null,0,"")],
+                roots.Where(selected.Contains).ToArray(),system,after);
+            var requested=plan.Assignments.Select(row=>row.Id).ToArray();
+            return requested.SequenceEqual(displayed.Select(row=>row.Id)) ? null : requested;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return null; }
+    }
 }

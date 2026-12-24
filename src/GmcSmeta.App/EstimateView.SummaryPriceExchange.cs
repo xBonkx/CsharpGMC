@@ -190,6 +190,8 @@ public partial class EstimateView
                             detail=$"Закуп по изменённым строкам ({ids.Length}): {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
                             if (source.Rows.Any(r=>prices.ContainsKey(r.Id) && r.DisplayedFact.HasValue))
                                 detail+=" Где есть факт по счёту, изменяется только план; фактическая цена остаётся прежней.";
+                            if (source.Rows.Any(r=>prices.ContainsKey(r.Id) && r.PlanFormulaToken is not null))
+                                detail+=" Формулы изменённых плановых цен заменяются введёнными числами или удаляются при очистке; остальные формулы сохраняются.";
                         }
                         if (!Verified()) throw new SqlWriteDependencyException("Изменился исходный снимок цен.");
                     }

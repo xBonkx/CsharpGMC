@@ -76,7 +76,7 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     private static readonly string SummaryPlanIdentityAtEpochSql=SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';') + " AND pm.epoch=@epoch;";
     internal static readonly string UnchangedNumberedMainSummaryPlanTermsSql=WithSnapshotStatements(
         SummaryPlanIdentityAtEpochSql,SqlLinkedFinancialGraph.LiteralTermsSql);
-    internal static readonly string UnchangedOrdinaryAddendumSummaryTermsSql=WithSnapshotStatements(
+    internal static readonly string UnchangedLegalSummaryTermsSql=WithSnapshotStatements(
         IdentitySql+"\nIF @@ROWCOUNT <> 1 RETURN;\n"+SummaryPlanIdentityAtEpochSql,SqlLinkedFinancialGraph.LiteralTermsSql);
     internal static readonly string SnapshotBasisSql = WithSnapshotGraph(IdentitySql);
     internal static readonly string EstimateCellSnapshotBasisSql = WithSnapshotGraph(SqlSectionOrderOriginal.EstimateCellIdentitySql);
@@ -127,10 +127,13 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
             Original.IndependentCompanyQuantities is null && SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(Original) &&
             MatchesOwner(nonce,contract,current);
 
-        internal bool MatchesOrdinaryAddendum(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
-            Original.IndependentCompanyQuantities is null && SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(Original) &&
+        internal bool MatchesLegalPair(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+            Original.IndependentCompanyQuantities is null && SupportsWarmLegalPair(Original) &&
             MatchesOwner(nonce,contract,current);
     }
+
+    internal static bool SupportsWarmLegalPair(SqlFinancialGraphOriginal original) => original.EstimateCells &&
+        (SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(original) || SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(original));
 
     // Numbered MAIN is excluded by the general Summary financial identity.
     // Its existing plan-only admission has a separate native owner/link read.
@@ -162,29 +165,32 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         return new(retained.FixtureNonce,identity,retained.Graph){EstimateCells=true,SummaryLink=link};
     }
 
-    // Unlike numbered MAIN, this DS already admits both the general Summary
-    // identity and the independent plan/link original. Keep both native reads
-    // in the same Snapshot batch; only their equal authoritative graph is shared.
-    internal static (SqlFinancialGraphOriginal Financial,SqlFinancialGraphOriginal Plan)? TryCaptureUnchangedOrdinaryAddendumSummary(
+    // Unlike numbered MAIN, ordinary legal MAIN and DS already admit both the
+    // general Summary identity and independent plan/link original. Keep both
+    // native reads in one Snapshot batch; only their authoritative graph is shared.
+    internal static (SqlFinancialGraphOriginal Financial,SqlFinancialGraphOriginal Plan)? TryCaptureUnchangedLegalSummary(
         SqlConnection conn,SqlTransaction tx,string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current,
         UnchangedSummarySource source,CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
-        if(!source.MatchesOrdinaryAddendum(nonce,contract,current)) return null;
-        using var cmd=new SqlCommand(UnchangedOrdinaryAddendumSummaryTermsSql,conn,tx);
+        if(!source.MatchesLegalPair(nonce,contract,current)) return null;
+        using var cmd=new SqlCommand(UnchangedLegalSummaryTermsSql,conn,tx);
         cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=contract;
         cmd.Parameters.Add("@epoch",System.Data.SqlDbType.UniqueIdentifier).Value=current.Cursor.ProtocolEpoch;
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
-        return DecodeUnchangedOrdinaryAddendumSummary(reader,source.Original,token);
+        return DecodeUnchangedLegalSummary(reader,source.Original,token);
     }
 
-    internal static (SqlFinancialGraphOriginal Financial,SqlFinancialGraphOriginal Plan)? DecodeUnchangedOrdinaryAddendumSummary(
+    internal static (SqlFinancialGraphOriginal Financial,SqlFinancialGraphOriginal Plan)? DecodeUnchangedLegalSummary(
         System.Data.Common.DbDataReader reader,SqlFinancialGraphOriginal retained,CancellationToken token)
     {
+        if(!SupportsWarmLegalPair(retained)) return null;
         var identity=SqlSectionIdentity.ReadOwned(reader,retained.Identity.ContractId,token);
+        // A MAIN has no base whatsoever; a DS admitted by the general reader
+        // has an existing unnumbered base. SQL NULL and empty are distinct.
         if(identity!=retained.Identity || !reader.NextResult() ||
-            DecodeUnchangedLegalSummaryPlan(reader,retained,baseAnnex:"",token) is not {} plan) return null;
+            DecodeUnchangedLegalSummaryPlan(reader,retained,baseAnnex:identity.Kind=="dop" ? "" : null,token) is not {} plan) return null;
         return (new(retained.FixtureNonce,identity,retained.Graph),plan);
     }
 
@@ -507,10 +513,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             Own(o,pair.Key);
             var target=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,field);var ft=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,"formulas");
             var old=o.Graph.Cells[target];var raw=o.Graph.Cells[ft];
-            var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,pair.Value,field);
-            // A reviewed literal workbook admitted only a missing formula
-            // key. Preserve every unrelated physical byte (including NULL).
-            if (preserveFormulaMap) next.Formulas=raw;
+            var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,pair.Value,field,
+                preserveLiteralFormulaMap:preserveFormulaMap);
             witnesses.Add(new(target,old,next.Price));witnesses.Add(new(ft,raw,next.Formulas));
             if(old.Equals(next.Price)&&raw.Equals(next.Formulas)) continue;
             direct.Add(new(target,old,next.Price));direct.Add(new(ft,raw,next.Formulas));

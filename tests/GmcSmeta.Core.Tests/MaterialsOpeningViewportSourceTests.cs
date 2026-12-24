@@ -139,6 +139,9 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("=> OpeningGridRows.Bind(grid, rows, current, undo", AppResourceSource.ReadSource("EstimateView.OpeningViewport.cs"));
         var grid = AppResourceSource.ReadSource("OpeningGridRows.cs");
         Assert.Contains("grid.BeginningEdit += BlockEdit;", grid);
+        Assert.Contains("if (ReferenceEquals(grid.ItemsSource, visible)) e.Cancel = true;", grid);
+        Assert.Contains("mounted?.Invoke(visible);", grid);
+        Assert.Contains("if (!current() || grid.ItemsSource is not null) return false;", grid);
         Assert.Contains("if (!ReferenceEquals(visible[i], rows[i])) return false;", grid);
         Assert.Contains("while (visible.Count < end && (stillOwned is null ? Owns()", grid);
         Assert.Contains("stillOwned() && ReferenceEquals(grid.ItemsSource, visible))) visible.Add", grid);

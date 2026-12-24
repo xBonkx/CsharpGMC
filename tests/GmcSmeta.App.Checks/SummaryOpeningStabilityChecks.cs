@@ -116,7 +116,83 @@ internal static class SummaryOpeningStabilityChecks
             while(coldUndo.TryPop(out var releaseCold)) releaseCold();
             if(!coldRetain || coldSource.Count!=rows.Count || !ReferenceEquals(cold.ItemsSource,coldSource))
                 throw new Exception("Already prepared adaptive tail replaced its original source.");
+            CheckReplacedLease(rows, staged: true, changedSource: true, duringAdd: false, lightweightVisit: false);
+            CheckReplacedLease(rows, staged: true, changedSource: false, duringAdd: false, lightweightVisit: true);
+            CheckReplacedLease(rows, staged: true, changedSource: true, duringAdd: true, lightweightVisit: true);
+            CheckReplacedLease(rows, staged: false, changedSource: true, duringAdd: true, lightweightVisit: false);
+            CheckCompetingMount(rows);
         }
         finally { SynchronizationContext.SetSynchronizationContext(old); }
+    }
+
+    private sealed class ProbeGrid : DataGrid
+    {
+        internal ProbeGrid()
+        {
+            AutoGenerateColumns = false;
+            CanUserAddRows = false;
+            Columns.Add(new DataGridTextColumn { Header = "Имя", Binding = new Binding("Name") });
+        }
+
+        // Test the actual BeginningEdit event without letting synthetic rows
+        // touch an application's native editor or SQL.
+        internal bool Blocks(object item)
+        {
+            var args = new DataGridBeginningEditEventArgs(Columns[0], new DataGridRow { Item = item }, null);
+            OnBeginningEdit(args);
+            return args.Cancel;
+        }
+    }
+
+    private static void CheckReplacedLease(IReadOnlyList<Row> rows, bool staged, bool changedSource,
+        bool duringAdd, bool lightweightVisit)
+    {
+        var grid = new ProbeGrid();
+        var completion = new TaskCompletionSource<IReadOnlyList<Row>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var undo = new Stack<Action>();
+        var fresh = new ObservableCollection<Row> { new() { Name = "Новый документ/версия" } };
+        int generation = 1;
+        bool Current() => generation == 1;
+        var bind = OpeningGridRows.Bind(grid, staged ? rows.Take(24).ToArray() : rows,
+            Current, undo, staged ? () => completion.Task : null,
+            stillOwned: lightweightVisit ? Current : null);
+        var old = (ObservableCollection<Row>)grid.ItemsSource;
+        var before = old.Count;
+        if (!grid.Blocks(old[0])) throw new Exception("An incomplete grid admitted an edit.");
+        void Replace()
+        {
+            generation++;
+            if (changedSource)
+            {
+                grid.ItemsSource = fresh;
+                // The old asynchronous formatter has not completed/cleaned
+                // up. Its event must not cancel the new owner's real editor.
+                if (grid.Blocks(fresh[0])) throw new Exception("Obsolete opening blocked the newer grid's editor.");
+            }
+            else if (!grid.Blocks(old[0]))
+                throw new Exception("An obsolete but still mounted incomplete source admitted an edit.");
+        }
+        if (duringAdd) old.CollectionChanged += (_, _) => { if (old.Count == before + 1) Replace(); };
+        else Replace();
+        completion.TrySetResult(rows);
+        Program.PumpUntil(() => bind.IsCompleted, "obsolete opening source/generation");
+        if (bind.GetAwaiter().GetResult() || old.Count != before + (duringAdd ? 1 : 0))
+            throw new Exception("An obsolete tail appended into its abandoned visit.");
+        while (undo.TryPop(out var release)) release();
+        if (changedSource ? !ReferenceEquals(grid.ItemsSource, fresh) || grid.Blocks(fresh[0]) || fresh.Count != 1 :
+            grid.ItemsSource is not null)
+            throw new Exception("Obsolete cleanup changed the replacement view or left an incomplete one mounted.");
+    }
+
+    private static void CheckCompetingMount(IReadOnlyList<Row> rows)
+    {
+        var grid = new ProbeGrid();
+        var undo = new Stack<Action>();
+        var fresh = new ObservableCollection<Row> { new() { Name = "Новый источник" } };
+        var offered = OpeningGridRows.Bind(grid, rows, () => true, undo, mounted: _ => grid.ItemsSource = fresh);
+        if (!offered.IsCompleted || offered.GetAwaiter().GetResult() || !ReferenceEquals(grid.ItemsSource, fresh) || grid.Blocks(fresh[0]))
+            throw new Exception("Reentrant mount changed the source before assignment, but the stale offer overwrote it.");
+        while (undo.TryPop(out var release)) release();
+        if (!ReferenceEquals(grid.ItemsSource, fresh)) throw new Exception("Old mount cleanup reset the newer collection.");
     }
 }

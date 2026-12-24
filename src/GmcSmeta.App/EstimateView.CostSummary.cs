@@ -1367,7 +1367,7 @@ public partial class EstimateView
             return field is ("price" or "qty") && WarmSiblingInput(transfer,"summary",resumingRead) is WarmSummaryRoot warm &&
                 WarmSalePeer(transfer,id,source) is {} target && SummarySaleLineMatches(row,target.Source) &&
                 SameSummarySalePeer(target.Source,transfer,originals,estimateCells) &&
-                (field=="price" && warm.First.Field=="qty" && !warm.Contains(id) && CostRowPriceInputReady(transfer,source) ||
+                (WarmOtherRootSale(transfer,warm,id,field) && CostRowPriceInputReady(transfer,source) ||
                  ReferenceEquals(warm.Row,row) && WarmOpposingNumber(transfer,warm,id,source));
         return _scopedCellBurst is { } burst
             ? (resumingRead || ScopedCellBurstCurrent(burst, "summary")) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
@@ -1421,7 +1421,7 @@ public partial class EstimateView
                     return false;
                 sameField=native;
             }
-            else if (field!="price" || warm.First.Field!="qty" || warm.Contains(id)) return false;
+            else if (!WarmOtherRootSale(burst,warm,id,field)) return false;
             // The one shared prefix has prepared its canonical row and contract
             // already. Change only the successor key on that exact warm image.
             var money=SqlServerCostSummary.PreparedMoneyRows(dependent?warm.Amounts.Data:edit.Data,[id],prepared.Intent.Changes);

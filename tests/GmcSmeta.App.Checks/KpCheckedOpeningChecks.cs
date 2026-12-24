@@ -33,7 +33,7 @@ internal static class KpCheckedOpeningChecks
                 new ContractTotals(1, "kp", "", 22m, 0m, 0m, 0m, 0m, 0m, 0));
             var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 1, 8);
             var originalReadOnly = grid.IsReadOnly;
-            foreach (var mode in new[] { "complete", "obsolete", "newCursor", "search", "obsoleteSearch", "searchWrongCursor" })
+            foreach (var mode in new[] { "complete", "obsolete", "newCursor", "search", "obsoleteSearch", "searchWrongCursor", "newSource" })
             {
                 var entries = EstimateRowViewIndex.PrepareInitialViewport(raw, new HashSet<int>(), new HashSet<int>(), true, 24, default);
                 var offered = new EstimateRowViewIndex.OpeningPrefix(raw, entries, true);
@@ -58,7 +58,9 @@ internal static class KpCheckedOpeningChecks
                         !grid.IsReadOnly || !ReferenceEquals(grid.CurrentCell.Item, selected))
                         throw new Exception("Changing КП search discarded the exact still read-only viewport.");
                 }
-                if (mode is "obsolete" or "obsoleteSearch") current = false;
+                if (mode is "obsolete" or "obsoleteSearch" or "newSource") current = false;
+                var replacement = EstimateGridRowUpdates.CreateSource(new[] { new EditableEstimateRow(raw[^1]) });
+                if (mode == "newSource") grid.ItemsSource = replacement;
                 read.SetResult(plan.Visible);
                 Pump(paint);
                 if (filtering && current)
@@ -91,7 +93,9 @@ internal static class KpCheckedOpeningChecks
                 }
                 owner.CompleteInitialEstimateViewport(7, doc, mode is "newCursor" or "searchWrongCursor" ?
                     new SqlWriteFeedCursor(cursor.ProtocolEpoch, 12, 1, 8) : cursor);
-                if (grid.IsReadOnly != originalReadOnly || (mode is not ("complete" or "search") ? grid.ItemsSource is not null :
+                if (grid.IsReadOnly != originalReadOnly || (mode == "newSource" ?
+                    !ReferenceEquals(grid.ItemsSource, replacement) || source.Count != 24 || replacement.Count != 1 :
+                    mode is not ("complete" or "search") ? grid.ItemsSource is not null :
                     !ReferenceEquals(source, grid.ItemsSource) ||
                     mode == "complete" && (source.Count != 2601 || !ReferenceEquals(source[^1], plan.Visible[^1])) ||
                     !ReferenceEquals(grid.SelectedItem, selected) || !ReferenceEquals(grid.CurrentCell.Item, selected)))

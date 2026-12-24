@@ -125,6 +125,15 @@ internal sealed class ScopedEnterHarness : IDisposable
         }
     }
 
+    internal void CheckOpposingPairTailReadback()
+    {
+        var proof=typeof(EstimateView).GetMethod("CaptureCellReadback",Private)!.Invoke(Page,null);
+        if(proof is null || proof.GetType().GetProperty("Journal",BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance)?
+                .GetValue(proof) is not IEnumerable<SqlWriteReceipt> journal ||
+            !journal.Select(r=>r.OperationId).SequenceEqual(Submitted.Select(w=>w.Intent.OperationId)))
+            throw new InvalidOperationException("Opposing pair and disjoint tail lost their exact native FIFO readback");
+    }
+
     // Call directly after the last AckNext, before pumping at Background priority.
     // The real collector publishes the ACK. Stop immediately afterwards, before its
     // scheduled Background refresh, then hold the exact same reader generation as Reload.

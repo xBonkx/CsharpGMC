@@ -247,6 +247,7 @@ internal static class SummaryPriceExchangeChecks
         CheckLegalPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof,mainAnnex:"7");
         CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true,mainAnnex:"");
         CheckLegalPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof,mainAnnex:"");
+        CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true,mainAnnex:"7",planFormula:true);
         SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
         var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
         Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&
@@ -381,7 +382,7 @@ internal static class SummaryPriceExchangeChecks
         finally { File.Delete(temp); }
     }
     private static void CheckLegalPhysicalWorkbook(SqlFinancialGraphOriginal original,CostSummaryData data,SqlWriteFeedCursor cursor,bool multipleSystems,
-        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? suppliers=null,string? mainAnnex=null)
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? suppliers=null,string? mainAnnex=null,bool planFormula=false)
     {
         var cells=original.Graph.Cells.ToDictionary();
         var main=mainAnnex is not null;
@@ -390,6 +391,9 @@ internal static class SummaryPriceExchangeChecks
         cells[new(SqlWriteEntity.Contract,1,"stage_rest")]=SqlWriteValue.From(false);
         foreach(var row in data.Rows)
             cells[new(SqlWriteEntity.Position,row.Id,"formulas")]=SqlWriteValue.From(null);
+        var formulaKey=new SqlWriteTarget(SqlWriteEntity.Position,10,"formulas");
+        if (planFormula)
+            cells[formulaKey]=SqlWriteValue.From(" { \"qty\": \"=1+1\", \"purchase_price\": \"=1+0.25\" } ");
         if (multipleSystems)
         {
             cells[new(SqlWriteEntity.System,3,"contract_id")]=SqlWriteValue.From(1L);
@@ -432,6 +436,13 @@ internal static class SummaryPriceExchangeChecks
                 Require(paint.Plan is null && paint.Fact && paint.FactPrice==0m && paint.UCost==0m &&
                     cmd.Intent.Expectations.Any(e=>e.Target.Entity==SqlWriteEntity.Procurement && e.Target.Field=="cost_price" && e.Expected.MatchesNative(0d)),
                     "DS workbook changed its actual cost or lost its raw fact.");
+            }
+            if (planFormula)
+            {
+                var after=cmd.ExpectedGraph.Cells[formulaKey];
+                Require(SqlFormulaKeyEvidence.Read(after,"purchase_price").Value is null &&
+                    SqlFormulaKeyEvidence.Read(after,"qty").Equals(SqlFormulaKeyEvidence.Read(cells[formulaKey],"qty")),
+                    "Legal workbook lost unrelated formula or failed to replace edited formula.");
             }
             var receipt=new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
             Require(edits.Count==2 && cmd.IsSummaryPlanClear && cmd.IsSummaryAddendumPlanClear!=main &&

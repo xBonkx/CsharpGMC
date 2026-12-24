@@ -45,6 +45,8 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
             dependencies = [proof];
             requests = SqlStageRestoreCommand.LifecycleScopes(stage.Stage, restoring:false)
                 .Append(SqlPlainPositionRead.FieldScope(proof.Target, SqlWriteLockMode.Shared));
+            if(stage.CompanyId is long company)
+                requests=requests.Append(new(new(SqlWriteEntity.Company,company,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
             original = original with { Stage = stage with { Envelope = stage.Envelope.Clone() } };
         }
         else if (original.Paired is { } paired)

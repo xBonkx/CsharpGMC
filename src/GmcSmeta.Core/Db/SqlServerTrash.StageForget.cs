@@ -15,12 +15,22 @@ public static partial class SqlServerTrash
         Guid DeleteOperation, Guid DeleteSession, string RequestHash, JsonElement Envelope, StageForgetDeletionWitness Deletion)
     {
         internal string FamilyDigest=>SqlActSignatureCommand.Digest(Stage);
+        internal long? CompanyId=>StageForgetCompany(Envelope.GetProperty("contracts")[0]);
     }
 
     private static SqlWriteDependencyException InvalidStageForget()=>
         new("Не подтверждён обычный неподписанный этап и его исходное удаление. Снимок оставлен в корзине.");
 
-    internal sealed record StageForgetShape(long OldId,long Parent,long ObjectId,long[] Systems,long[] Positions,bool HasNonzeroQuantity);
+    internal sealed record StageForgetShape(long OldId,long Parent,long ObjectId,long[] Systems,long[] Positions,bool HasNonzeroQuantity,
+        long? CompanyId);
+
+    private static long? StageForgetCompany(JsonElement contract)
+    {
+        if(!contract.TryGetProperty("company_id",out var value)) throw InvalidStageForget();
+        if(value.ValueKind==JsonValueKind.Null) return null;
+        if(value.ValueKind==JsonValueKind.Number&&value.TryGetInt64(out var key)&&key>0) return key;
+        throw InvalidStageForget();
+    }
 
     internal static StageForgetShape RequireStageForgetEnvelope(JsonElement root)
     {
@@ -35,7 +45,8 @@ public static partial class SqlServerTrash
         static bool EmptyJson(JsonElement fields,string field)=>IsNull(fields,field)||IsText(fields,field,"")||IsText(fields,field,"{}");
         static long Key(JsonElement fields,string field)=>fields.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Number&&
             value.TryGetInt64(out var key)&&key>0?key:throw InvalidStageForget();
-        if(!IsNull(row,"agreement_id") || !IsNull(row,"company_id") || !IsNull(row,"base_contract_id") || !IsNull(row,"stage_sum") ||
+        var company=StageForgetCompany(row);
+        if(!IsNull(row,"agreement_id") || !IsNull(row,"base_contract_id") || !IsNull(row,"stage_sum") ||
             row.GetProperty("stage_rest").ValueKind!=JsonValueKind.False || !IsText(row,"annex_number","") ||
             !(IsText(row,"form","")||IsText(row,"form","kp")) || !IsText(row,"smr_mode","sum") ||
             new[]{"smr_amount","transport_amount","pnr_amount","discount_percent","transport_cost","pnr_cost",
@@ -45,7 +56,11 @@ public static partial class SqlServerTrash
         var oldId=Key(row,"id"); var parent=Key(row,"stage_of");
         if(oldId==parent) throw InvalidStageForget();
         var sections=root.GetProperty("systems"); var positions=root.GetProperty("positions");
-        if(sections.GetArrayLength()+(long)positions.GetArrayLength()>SqlWriteGeneratedIds.MaxCount) throw InvalidStageForget();
+        // A company-backed snapshot is admitted only for the already
+        // deleted empty unsigned stage. Retain the exact directory key and
+        // parent affiliation; no legal or nonempty company stage is opened.
+        if(company is not null&&(sections.GetArrayLength()!=0||positions.GetArrayLength()!=0) ||
+            sections.GetArrayLength()+(long)positions.GetArrayLength()>SqlWriteGeneratedIds.MaxCount) throw InvalidStageForget();
         var systems=new List<long>(sections.GetArrayLength());
         foreach(var section in sections.EnumerateArray())
         {
@@ -67,7 +82,7 @@ public static partial class SqlServerTrash
             nonzero|=!IsZero(position,"qty");
             ids.Add(Key(position,"id"));
         }
-        return new(oldId,parent,Key(row,"object_id"),systems.Order().ToArray(),ids.Order().ToArray(),nonzero);
+        return new(oldId,parent,Key(row,"object_id"),systems.Order().ToArray(),ids.Order().ToArray(),nonzero,company);
     }
 
     internal static string RequireStageForgetSourceDigest(JsonElement envelope,string nativeDigest)
@@ -210,10 +225,12 @@ public static partial class SqlServerTrash
             SqlKpCopyUndoSql.RequireRemovedStageRows(conn,tx,oldId,shape.Systems,shape.Positions,token);
         var hold=forWrite?" WITH(HOLDLOCK,FORCESEEK)":"";
         using(var owner=new SqlCommand("SELECT id FROM dbo.contracts"+hold+
-            " WHERE id=@parent AND object_id=@owner AND company_id IS NULL AND agreement_id IS NULL;",conn,tx))
+            " WHERE id=@parent AND object_id=@owner AND agreement_id IS NULL" +
+            " AND (company_id=@company OR (company_id IS NULL AND @company IS NULL));",conn,tx))
         {
             owner.Parameters.Add("@parent",SqlDbType.BigInt).Value=parent;
             owner.Parameters.Add("@owner",SqlDbType.BigInt).Value=objectId;
+            owner.Parameters.Add("@company",SqlDbType.BigInt).Value=(object?)shape.CompanyId??DBNull.Value;
             if(SqlReadCancellation.Scalar(owner,token) is not long id||id!=parent) throw InvalidStageForget();
         }
         var stage=SqlStageRestoreCommand.Read(conn,tx,record.Entry.Id,record,token,protectWholeGroup:true);

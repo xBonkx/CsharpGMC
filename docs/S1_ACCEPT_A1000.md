@@ -1483,3 +1483,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1333 · №11 · Сводная: повторный поиск и раскрытие готовых систем без повторного обхода · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact membership witness attached to existing detached KpGroups (same Data/index/labels+query equivalence/systems/missing/marks); warm fold/equivalent search no CostSummarySearchIndex.Filter/ToLookup/member-match, reuse group dictionary/money/templates/AmountSnapshot. First open of already-proved collapsed group formats hidden members only through existing row factory; original header/member IDs/aggregate unchanged. Changed predicate/owner falls back, UI editor/version checks retained. No SQL. Other sorts/groups and live remain.
 
 Общие проверки A1328–A1333: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 444/450 адресных проверок, 0 skipped; 6 прежних source assertions (ScopedSummaryFeed ×3, EmbeddedCostReadbackProjection ×2, ScopedEstimateTabDraft ×1), новых нет. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1334"></a>
+
+- [ ] **№A1334 · №15 · Тёплый ненумерованный MAIN → Сводная по общему legal-pair снимку · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same exact shared SupportsWarmLegalPair/MatchesLegalPair/TryCaptureUnchangedLegalSummary as DS, no acts/stage/other owners, same immutable source. Fresh generic owner plus separate plan owner/link/terms in one command, MAIN BaseAnnex SQL NULL (DS empty). Both existing roles retained, unnumbered workbook plan yes, numbered-only clear false, generic no plan. 2→1 calls, 9→4 resultsets, no duplicate wide graph, fallback on changed proof.
+
+<a id="s01-accept-a1335"></a>
+
+- [ ] **№A1335 · №04 · Замена точной локальной формулы плановой цены через Excel · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same old numeric/blank update removes only target formula; exact native local arithmetic cache and all formula keys via existing CopyFormulaValuesMatch. Shared PrepareScopedPurchasePrice keeps raw map if target key untouched, otherwise removes only target key, preserves unrelated logical formulas, exact original bytes in own inverse. Capture native graph digest/target token and same field-only batch/one receipt; warning confirmed. Unknown/stale/referenced formula refused. No extra SQL.
+
+<a id="s01-accept-a1336"></a>
+
+- [ ] **№A1336 · №06 · Окончательное удаление пустого этапа с организацией из корзины · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact original stage deletion receipt, native full snapshot/digest, positive company matches current native parent object/company and no agreement, existing RequireNoExternalDependencies holds exact company row before and after journal plus shared Company Identity scope and stage/trash fences. Only Trash DML, no live document mutation. Nonempty company/linked/legal/signed remain, group restore needs multi-root typed mapping/receipt.
+
+<a id="s01-accept-a1337"></a>
+
+- [ ] **№A1337 · №11 · Отклонить старую порцию при смене документа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete №11.5.1 source-level coverage: shared OpeningGridRows BeginningEdit cancels only exact still-mounted incomplete ItemsSource, never newer authoritative collection during pending cleanup; post-mounted callback rechecks empty source, cannot overwrite new one. All staged Bind callsites KP, Materials, Summary, KS, accepted-money cold Materials/Summary/Totals already check origin document/owner and actual visit (NavigableCellTab); source replacement/reentrant Add/competing mount/new editor checks. No new SQL or write rights. Same-document target load/version/filter for accepted-money cold tail remains separately 11.5.2.
+
+<a id="s01-accept-a1338"></a>
+
+- [ ] **№A1338 · №09 · Третья независимая продажная цена после qty↔sale в тёплой cost-вкладке · 24.12.2026 · CODE READY, live acceptance NOT RUN.** KP qty→same-root sale or KP sale→same-root qty in warm Materials/Summary, then one independent ordinary other-root sale before ACK. Shared WarmOtherRootSale/ExactOpposingPrefix/ExactIndependentSaleTail and existing FIFO native scopes/receipts, actual ordered sparse mixed receipt includes distinct tail, cumulative canonical worker; no new queue or calc. First unknown/second refused prevents third SQL, foreign cursor/same root not admitted, own inverse. Reverse KP destination, third qty/repeated field/longer series remain.
+
+<a id="s01-accept-a1339"></a>
+
+- [ ] **№A1339 · №13 · Перестановка раскрытых полных семейств Материалов физического этапа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Complete visible native KpBands root/child IDs, expanded direct family source/parent, no hidden/area/proc/fact and exact section. Shared KP EstimateDragPlan.PlacePositions moves selected full root families (possibly noncontiguous and mixed) as blocks; existing preview renumbers only roots. Same SqlPositionOrderOriginal/SqlScopedOrderWrite receipt/Undo, exact relative child rank/native source parent and own procurement absence proof, shared A1327 allocation digest pre/post. Collapsed/hidden/nested/cross-section/stage/manual/signed remain.
+
+Общие проверки A1334–A1339: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 658/663 адресных проверок, 0 skipped; 5 прежних source assertions (ScopedSummaryFeed ×3, SqlScopedPurchasePrice ×1, ScopedEstimateTabDraft ×1), новых нет. Live GUI/SQL/админ подготовка NOT RUN.

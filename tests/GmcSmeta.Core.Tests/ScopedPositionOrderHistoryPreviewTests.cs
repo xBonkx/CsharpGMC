@@ -340,6 +340,70 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
     }
 
     [Fact]
+    public void PhysicalStageMaterialFamiliesMoveWholeDirectBlocksWithExactSourcesAndOwnHistory()
+    {
+        var owner=Owner with { StageOf=91, ParentKind="kp" };
+        var seed=Document(false,manual:true);
+        var expanded=seed.Rows.Take(4).Append(seed.Rows[3] with {Id=22,Name="Комплектующее 22"})
+            .Concat(seed.Rows.Skip(4)).Select((row,i)=>row with {SortKey=i}).ToArray();
+        var positions=expanded.Where(r=>!r.IsSystem).ToArray();
+        var before=seed with { Positions=positions.Length,Rows=expanded,PositionsInOrder=positions,
+            Totals=seed.Totals with {Positions=positions.Length},
+            NativeSectionSources=new Dictionary<int,long?> { [7]=456,[8]=null },
+            NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>
+            { [10]=(7,null,11,1010,false),[20]=(7,null,22,1020,false),
+                [21]=(7,20,33,1021,false),[22]=(7,20,34,null,false),[30]=(8,null,0,null,false) }};
+        var original=SqlPositionOrderOriginal.FromDisplayed(owner,before,7);
+        Assert.False(original.MatchesMaterialsOrder([10,20,21,22]));
+        Assert.True(original.MatchesMaterialsOrder([10,20,21,22],stageMaterialFamilies:true));
+        Assert.False(original.MatchesMaterialsOrder([10,20,22,21],stageMaterialFamilies:true));
+        Assert.False(original.MatchesMaterialsOrder([10,20,21],stageMaterialFamilies:true));
+        var native=before.NativePositionOrders!;
+        var bad=native.ToDictionary(p=>p.Key,p=>p.Value);
+        bad[22]=(7,20,34,1021,false); // duplicate child source
+        Assert.False(SqlPositionOrderOriginal.FromDisplayed(owner,before with {NativePositionOrders=bad},7)
+            .MatchesMaterialsOrder([10,20,21,22],stageMaterialFamilies:true));
+
+        var projectedRows=positions.Where(r=>r.SystemId==7).Select((r,i)=>
+            new EstimateDragPlan.Position(r.Id,r.SystemId,r.ParentPositionId,i)).ToArray();
+        var order=MaterialsSectionOrder.PlanFamilies(projectedRows,[20],null)!;
+        Assert.Equal(new long[]{20,21,22,10},order);
+        SqlPositionOrderCommand Command(IEnumerable<long> target)=>SqlPositionOrderCommand.CreateOwnedSchema32(Nonce,
+            original,Guid.NewGuid(),Session,Guid.NewGuid(),target,stageMaterialFamilies:true);
+        Assert.Throws<SqlWriteDependencyException>(()=>Command([20,22,21,10]));
+        Assert.Throws<ArgumentException>(()=>Command([20,21,10,22]));
+        var cmd=Command(order);
+        Assert.True(cmd.HasStageMaterialFamilyProof && cmd.RequiresTerminalJournalProof);
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal("order",c.Target.Field));
+        Assert.DoesNotContain(cmd.Intent.Changes,c=>c.Target.Id==30);
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="stage_material_family_order" &&
+            e.Expected.Equals(SqlWriteValue.From(true)));
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Position,21,"parent_id") &&
+            e.Expected.Equals(SqlWriteValue.From(20L)));
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Position,22,"stage_src") &&
+            e.Expected.Equals(SqlWriteValue.From(null)));
+        var projected=Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreatePositionOrder(before,7,order));
+        var persisted=projected with { NativePositionOrders=native.ToDictionary(p=>p.Key,p=>p.Value.SystemId==7
+            ? (p.Value.SystemId,p.Value.ParentId,(int?)Array.IndexOf(order,(long)p.Key),p.Value.StageSource,p.Value.Outside)
+            : p.Value) };
+        var undo=cmd.CreateInverse(Session,Confirm(cmd),Guid.NewGuid());
+        var restored=Assert.IsType<EstimateDocument>(undo.PreviewOrder(persisted,owner));
+        Assert.Equal(new[]{10,20,21,22,30},restored.PositionsInOrder.Select(r=>r.Id));
+        Assert.Same(before.Totals,restored.Totals);
+        Assert.True(undo.HasStageMaterialFamilyProof);
+        var redo=undo.CreateInverse(Session,Confirm(undo),Guid.NewGuid());
+        Assert.True(redo.HasStageMaterialFamilyProof);
+        Assert.Equal(new[]{20,21,22,10,30},Assert.IsType<EstimateDocument>(redo.PreviewOrder(before,owner))
+            .PositionsInOrder.Select(r=>r.Id));
+        var drift=persisted.NativePositionOrders!.ToDictionary(p=>p.Key,p=>p.Value);
+        drift[22]=(7,20,2,1022,false);
+        Assert.Null(undo.PreviewOrder(persisted with {NativePositionOrders=drift},owner));
+        Assert.Null(undo.PreviewOrder(persisted,owner with {StageOf=92}));
+        Assert.Contains("src.parent_id=root.stage_src",SqlPositionOrderOriginal.StageMaterialFamilyFilterSql);
+        Assert.Contains(SqlPlainPositionRead.MaterialPlanMarkupProcurementAbsent,SqlPositionOrderOriginal.StageMaterialFamilyFilterSql);
+    }
+
+    [Fact]
     public void MixedStageOrderAllocationProofDoesNotConflateNativeNullParentOrQuantity()
     {
         static string Digest(long? localParent, long? source, double qty, long? sourceParent, double? sourceQty)

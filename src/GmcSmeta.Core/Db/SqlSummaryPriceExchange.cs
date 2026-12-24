@@ -23,6 +23,8 @@ internal static class SqlSummaryPriceExchange
         internal SqlServerCostSummary.SummarySupplierWitness? SupplierProof { get; init; }
         // A separate readonly invoice column; this is never the editable plan.
         internal decimal? DisplayedFact { get; init; }
+        // Exact token of an existing local plan formula, only on legal plan books.
+        internal string? PlanFormulaToken { get; init; }
         internal SqlFinancialGraphCommand.SummaryPlanClearTarget PlanProof =>
             new(new(Id,System,Name,Unit),ProcurementId) { SupplierProof=this.SupplierProof };
     }
@@ -110,6 +112,17 @@ internal static class SqlSummaryPriceExchange
     internal static bool MatchesMixedFactPrice(double? fact,decimal? displayed) =>
         fact is null ? displayed is null : double.IsFinite(fact.Value) && fact.Value>=0 &&
             fact.Value<=(double)NumberText.MaxNumber && displayed==Money.FromDouble(fact.Value);
+
+    // Existing copy/order proof admits only local arithmetic with a native
+    // value recomputed exactly by the editor's own grammar. Never repair a
+    // stale formula or silently discard unknown/foreign references.
+    internal static bool MatchesLocalPlanFormula(SqlFinancialGraphOriginal original,long position)
+    {
+        object? Native(string field)=>original.Graph.Cells.GetValueOrDefault(new(SqlWriteEntity.Position,position,field))?.Value;
+        double? Numeric(string field)=>Native(field) is double value?value:null;
+        return Native("formulas") is string raw && SqlSystemCopyCommand.CopyFormulaValuesMatch(raw,true,
+            Numeric("qty"),Numeric("price"),Numeric("purchase_price"),Numeric("work_price"));
+    }
 
     internal static string PriceText(decimal n) => n.ToString("0.######", CultureInfo.InvariantCulture);
 
@@ -215,7 +228,7 @@ internal static class SqlSummaryPriceExchange
             bool Add(ICollection<Row> target, string field, decimal? displayed, bool sale)
             {
                 if (!SqlFinancialGraphCommand.TryGetEditorEvidence(original,r.Id,field,out var native,out var formula) ||
-                    formula.Value is not null) return true;
+                    formula.Value is not null && !(legalPlan && !sale && MatchesLocalPlanFormula(original,r.Id))) return true;
                 decimal? price = null;
                 if (native.Value is not null)
                 {
@@ -227,7 +240,8 @@ internal static class SqlSummaryPriceExchange
                 }
                 if ((sale ? price ?? 0m : price) != displayed) return false;
                 target.Add(new(r.Id,r.SystemId,label,r.Name,r.Unit,price)
-                    { ProcurementId=sale ? null : r.NativeProcurementId, DisplayedFact=sale ? null : r.FactPrice });
+                    { ProcurementId=sale ? null : r.NativeProcurementId, DisplayedFact=sale ? null : r.FactPrice,
+                        PlanFormulaToken=formula.Value as string });
                 return true;
             }
             var independentCompany=company && original.IndependentCompanyQuantities!.Contains(r.Id);

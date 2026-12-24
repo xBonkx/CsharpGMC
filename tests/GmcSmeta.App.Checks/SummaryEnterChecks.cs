@@ -32,13 +32,17 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,sameRoot:true,thirdMaterials:true);
         Scenario("kp",true,quantityFirst:true,thirdMaterials:true,returnBeforeLocal:true);
         Scenario("kp",true,sameRoot:true,thirdMaterials:true,thirdConflict:true);
+        Scenario("kp",false,true,sameRoot:true,thirdInput:true);
+        Scenario("kp",false,true,saleFirst:true,thirdInput:true,thirdPrepared:true);
+        Scenario("kp",true,true,sameRoot:true,thirdInput:true,thirdFault:1);
+        Scenario("kp",true,true,saleFirst:true,thirdInput:true,thirdFault:2);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false,bool thirdMaterials=false,bool thirdConflict=false,bool thirdInput=false,bool thirdPrepared=false,int thirdFault=0)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -167,6 +171,31 @@ internal static class SummaryEnterChecks
                 Check(a.Source.Qty==2 && a.Source.Price==10 && ScopedEnterHarness.Begin(kp,a,qty) is null,
                     "display return did not preserve original owner or admitted another editor");
             }
+            bool ExtraRoot()
+            {
+                if(!thirdInput) return false;
+                if(thirdPrepared) ScopedEnterHarness.Wait(()=>panel.SummaryTileSellValue.Text==Money.Format(start+16),
+                    "pair prepared without SQL ACK");
+                Check(Begin(rows[0],"m_uprice") is null,"same native sale key admitted as independent tail");
+                h.Set("_summaryFeedObserved",null);
+                Check(Begin(rows[1],"m_uprice") is null,"foreign feed acquired tail");
+                h.Set("_summaryFeedObserved",h.Cursor);
+                Edit(1,"m_uprice","15");
+                Check(h.Submitted.Length==1 && rows[0].ShownMoney.Value.MSellText==Money.Format(36) &&
+                    rows[1].ShownMoney.Value.MSellText==Money.Format(30),"independent third native sale waited for preceding receipt");
+                ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+26) &&
+                    panel.SummaryTileSellValue.Text==Money.Format(start+26) &&
+                    panel.SummaryTileSellDetail.Text.Contains(Money.Format(start+26)),"same-root pair plus independent tail uses cumulative contract");
+                if(thirdFault==1) {h.FinishCrossTab(1,true,false);return true;}
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered opposing receipt");
+                if(thirdFault==2) {h.FinishCrossTab(2,true,true);return true;}
+                h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==3,"disjoint third sale after both actual ACKs");
+                Check(h.Submitted[2].Intent.Changes.Any(d=>d.Target.Id==rows[1].PositionId && d.Target.Field=="price" &&
+                    d.Expected.Value is 10d && d.Desired.Value is 15d),"tail used the pair's native original");
+                h.FinishCrossTab(3,false,false);
+                h.CheckOpposingPairTailReadback();
+                return true;
+            }
             if(fromEstimate)
             {
                 h.Set("_estimate",null); ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true; h.Set("_estimate",doc);
@@ -189,6 +218,7 @@ internal static class SummaryEnterChecks
                     Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) &&
                         rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].PreviewSalePriceText==Money.Format(12) &&
                         rows[0].ShownMoney.Value.MSellText==Money.Format(36),"same root price and quantity must paint before first ACK");
+                    if(ExtraRoot()) return;
                     if(returnBeforeLocal && !thirdMaterials)
                         h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
                             ()=>a.DisplayAmount==24 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+4),
@@ -227,6 +257,7 @@ internal static class SummaryEnterChecks
                     Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) &&
                         rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].ShownMoney.Value.MSellText==Money.Format(36),
                         "same root quantity and sale did not paint before first ACK");
+                    if(ExtraRoot()) return;
                     if(returnBeforeLocal && !thirdMaterials)
                         h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
                             ()=>a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+10),

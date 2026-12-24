@@ -704,4 +704,56 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,independentRoot:true,mainAnnex:mainAnnex));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("7")]
+    [InlineData("")]
+    public void LegalPlanWorkbookReplacesOnlyTheEditedLocalPlanFormulaAndOwnUndoRestoresItsExactMap(string? mainAnnex)
+    {
+        var (original,data,cursor)=AddendumSample(true);
+        if (mainAnnex is not null) original=MainSample(original,mainAnnex);
+        var cells=original.Graph.Cells.ToDictionary();
+        var target=new SqlWriteTarget(SqlWriteEntity.Position,10,"formulas");
+        var neighbor=new SqlWriteTarget(SqlWriteEntity.Position,11,"formulas");
+        var untouched=new SqlWriteTarget(SqlWriteEntity.Position,14,"formulas");
+        cells[target]=SqlWriteValue.From(" { \"qty\": \"=1+1\", \"purchase_price\": \"=1+0.25\", \"price\": \"=10+2.5\" } ");
+        cells[neighbor]=SqlWriteValue.From(" { \"qty\": \"=1+1\" } ");
+        cells[untouched]=SqlWriteValue.From(" { \"purchase_price\": \"=1+2\" } ");
+        cells[new(SqlWriteEntity.Position,14,"purchase_price")]=SqlWriteValue.From(3d);
+        original=original with {Graph=new(1,cells)};
+        data=data with {Rows=data.Rows.Select(row=>row.Id==14?row with {Plan=3m,UCost=3m,MCost=6m}:row).ToArray()};
+        SqlSummaryPriceExchange.Source? Offer(SqlFinancialGraphOriginal basis)=>
+            SqlSummaryPriceExchange.CapturePriceOffers(basis,data,cursor,"server","db",null).Plan;
+        var source=Assert.IsType<SqlSummaryPriceExchange.Source>(Offer(original));
+        Assert.Equal(SqlFormulaKeyEvidence.FromInput("purchase_price","=1+0.25").Value,source.Rows[0].PlanFormulaToken);
+        Assert.Null(source.Rows[1].PlanFormulaToken);
+        Assert.NotNull(source.Rows[^1].PlanFormulaToken);
+        foreach(var map in new[]{"{\"purchase_price\":\"=2+2\"}","{\"purchase_price\":\"=A1\"}",
+            "{\"purchase_price\":null}","{\"purchase_price\":\"=1+0.25\",\"qty\":\"=3+3\"}",
+            "{\"purchase_price\":\"=1+0.25\",\"external\":\"=1+1\"}"})
+        {
+            var broken=cells.ToDictionary();broken[target]=SqlWriteValue.From(map);
+            Assert.Null(Offer(original with {Graph=new(1,broken)}));
+        }
+        var session=Guid.NewGuid();var edits=new Dictionary<long,string>{{10,"5"},{11,"0"}};
+        SqlFinancialGraphCommand Create(SqlSummaryPriceExchange.Source s)=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(s,edits,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Rows=source.Rows.Select(r=>r.Id==10?r with {PlanFormulaToken=null}:r).ToArray()}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Graph="stale"}));
+        var command=Create(source);
+        var intent=SqlWriteExecutor.Prepare(command.Intent,command).Intent;
+        Assert.Equal(cells[target],intent.Changes.Single(c=>c.Target==target).Expected);
+        var after=command.ExpectedGraph.Cells[target];
+        Assert.Null(SqlFormulaKeyEvidence.Read(after,"purchase_price").Value);
+        Assert.Equal(SqlFormulaKeyEvidence.Read(cells[target],"qty"),SqlFormulaKeyEvidence.Read(after,"qty"));
+        Assert.Equal(SqlFormulaKeyEvidence.Read(cells[target],"price"),SqlFormulaKeyEvidence.Read(after,"price"));
+        Assert.Equal(cells[neighbor],command.ExpectedGraph.Cells[neighbor]);
+        Assert.Equal(cells[untouched],command.ExpectedGraph.Cells[untouched]);
+        Assert.DoesNotContain(intent.Changes,c=>c.Target.Id==14);
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
+        Assert.Equal(cells[target],undo.ExpectedGraph.Cells[target]);
+        Assert.Equal(cells[neighbor],undo.ExpectedGraph.Cells[neighbor]);
+    }
+
 }

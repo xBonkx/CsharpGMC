@@ -76,11 +76,12 @@ internal sealed class SqlPositionOrderOriginal
     // local independent rows (native NULL stage_src, not an allocation).
     // Only positive distinct references may own an allocation. The physical
     // section, complete membership and each original NULL/ID remain pinned.
-    internal bool MatchesMaterialsOrder(IReadOnlyList<long> shown) =>
+    internal bool MatchesMaterialsOrder(IReadOnlyList<long> shown,bool stageMaterialFamilies=false) =>
         SupportsMaterialsOrderOwner(Identity) &&
-        Entries.All(e=>e.ParentId is null && e.Outside!=true) &&
+        (stageMaterialFamilies ? Identity.StageOf.HasValue && Entries.Any(e=>e.ParentId.HasValue) &&
+            Entries.All(e=>e.Outside==false) : Entries.All(e=>e.ParentId is null && e.Outside!=true)) &&
         (SystemStageSource is null ? Entries.All(e=>e.StageSource is null) : HasExactStageSources()) &&
-        Entries.OrderBy(e=>e.Order).ThenBy(e=>e.Id).Select(e=>e.Id).SequenceEqual(shown);
+        SqlSectionOrderOriginal.InDisplayOrder(Entries).Select(e=>e.Id).SequenceEqual(shown);
 
     private bool HasExactStageSources()
     {
@@ -103,6 +104,20 @@ internal sealed class SqlPositionOrderOriginal
         AND (p.formulas IS NULL OR DATALENGTH(p.formulas)=0 OR
             CONVERT(varbinary(max),p.formulas)=CONVERT(varbinary(max),N'{}'))
         """;
+
+    // A material family reorder must not normalize an invalid stage-source
+    // relationship or operate on a position with an unproved procurement.
+    // The existing complete membership read fails if even one row is absent.
+    internal static readonly string StageMaterialFamilyFilterSql = """
+        AND p.out_of_kp=0 AND p.area_manual IS NULL
+        AND (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR
+            CONVERT(varbinary(max),p.extra_json)=CONVERT(varbinary(max),N'{}'))
+        AND (p.stage_src IS NULL OR EXISTS(
+            SELECT 1 FROM dbo.positions src LEFT JOIN dbo.positions root ON root.id=p.parent_id
+            WHERE src.id=p.stage_src AND src.stage_src IS NULL AND src.out_of_kp=0
+              AND ((p.parent_id IS NULL AND src.parent_id IS NULL) OR
+                   (p.parent_id IS NOT NULL AND root.stage_src IS NOT NULL AND src.parent_id=root.stage_src))))
+        """ + " " + SqlPlainPositionRead.MaterialPlanMarkupProcurementAbsent;
 
     internal readonly record struct ColorFormulaNative(long Id,bool Component,string? Map,
         double? Quantity,double? Sale,double? Plan,double? Work)
@@ -135,14 +150,15 @@ internal sealed class SqlPositionOrderOriginal
 
     internal static SqlPositionOrderOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long systemId,
         CancellationToken token=default,bool plainColorOrder=false,bool colorFormulaOrder=false,
-        SqlSectionIdentity? stageAllocationOwner=null)
+        SqlSectionIdentity? stageAllocationOwner=null,bool stageMaterialFamilies=false)
     {
         if (colorFormulaOrder && !plainColorOrder) throw new ArgumentException("Local arithmetic requires the saved color order.");
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(systemId<=0) throw new ArgumentOutOfRangeException(nameof(systemId));
         var join=plainColorOrder ?
             "JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id" : "";
-        var filter=plainColorOrder ? colorFormulaOrder ? ColorOrderEligibilitySql : PlainColorOrderFilterSql : "";
+        var filter=plainColorOrder ? colorFormulaOrder ? ColorOrderEligibilitySql : PlainColorOrderFilterSql :
+            stageMaterialFamilies ? StageMaterialFamilyFilterSql : "";
         var formulaColumns=colorFormulaOrder ? ",p.formulas,p.qty,p.price,p.purchase_price,p.work_price" : "";
         using var cmd=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql + "\n" + $"""
             SELECT sy.parent_id,sy.stage_sys_src FROM dbo.systems sy WHERE sy.id=@system AND sy.contract_id=@id
@@ -168,6 +184,7 @@ internal sealed class SqlPositionOrderOriginal
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var identity=SqlSectionIdentity.ReadOwned(reader,contractId,token);
         if(identity.Locked || plainColorOrder && !SupportsPlainColorOwner(identity) ||
+            stageMaterialFamilies && (!SupportsMaterialsOrderOwner(identity) || identity.StageOf is null) ||
             !reader.NextResult() || !reader.Read())
             throw new SqlWriteDependencyException("Signed or ineligible section for position order.");
         var parent=reader.IsDBNull(0)?(long?)null:SqlInteger.ReadInt64(reader,0);
@@ -284,6 +301,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
 
     internal bool IsPlainColorOrder { get; }
     internal bool HasColorFormulaProof { get; }
+    internal bool HasStageMaterialFamilyProof { get; }
     internal bool RequiresTerminalJournalProof => IsPlainColorOrder || original.Identity.StageOf.HasValue;
     internal bool RequiresColorOrderNativeProof => IsPlainColorOrder &&
         RequiresColorOrderNativeProofFor(original.Identity,HasColorFormulaProof,original.Entries.Any(e=>e.ParentId.HasValue));
@@ -293,10 +311,11 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
 
 
     private SqlPositionOrderCommand(string nonce,SqlPositionOrderOriginal original,SqlWriteIntent intent,
-        bool plainColorOrder=false,bool colorFormulaOrder=false)
+        bool plainColorOrder=false,bool colorFormulaOrder=false,bool stageMaterialFamilies=false)
     {
         FixtureNonce=nonce; this.original=original; Intent=intent;
         IsPlainColorOrder=plainColorOrder; HasColorFormulaProof=colorFormulaOrder;
+        HasStageMaterialFamilyProof=stageMaterialFamilies;
         // The admitted plain row writers all take the system Structure fence
         // shared; contract/stage/act structural writers use the common parent
         // fence. Exact membership, parent and native order are proved again in
@@ -393,11 +412,12 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         },CancellationToken.None);
 
     internal static SqlPositionOrderCommand CreateOwnedSchema32(string nonce,SqlPositionOrderOriginal original,
-        Guid operation,Guid session,Guid group,IEnumerable<long> requested) =>
-        CreateCore(nonce,original,operation,session,group,requested);
+        Guid operation,Guid session,Guid group,IEnumerable<long> requested,bool stageMaterialFamilies=false) =>
+        CreateCore(nonce,original,operation,session,group,requested,stageMaterialFamilies:stageMaterialFamilies);
 
     private static SqlPositionOrderCommand CreateCore(string nonce,SqlPositionOrderOriginal original,
-        Guid operation,Guid session,Guid group,IEnumerable<long> requested,bool plainColorOrder=false,bool colorFormulaOrder=false)
+        Guid operation,Guid session,Guid group,IEnumerable<long> requested,bool plainColorOrder=false,bool colorFormulaOrder=false,
+        bool stageMaterialFamilies=false)
     {
         ArgumentNullException.ThrowIfNull(original);
         if(!Guid.TryParseExact(nonce,"N",out _) || group==Guid.Empty || !original.Identity.Schema32Fixture)
@@ -406,6 +426,19 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         // RequirePermutation already enforces that every direct child follows its own root.
         var orders=ids.Select((id,index)=>(id,index)).ToDictionary(x=>x.id,x=>x.index);
         var dependencies=original.Dependencies();
+        if(stageMaterialFamilies)
+        {
+            var shown=SqlSectionOrderOriginal.InDisplayOrder(original.Entries).Select(e=>e.Id).ToArray();
+            if(!original.MatchesMaterialsOrder(shown,stageMaterialFamilies:true))
+                throw new SqlWriteDependencyException("Complete stage material family required.");
+            var children=original.Entries.Where(e=>e.ParentId.HasValue).ToDictionary(e=>e.Id);
+            var requestedChildren=ids.Where(children.ContainsKey).ToLookup(id=>children[id].ParentId);
+            if(children.Values.GroupBy(e=>e.ParentId).Any(g=>!g.OrderBy(e=>e.Order).ThenBy(e=>e.Id)
+                .Select(e=>e.Id).SequenceEqual(requestedChildren[g.Key])))
+                throw new SqlWriteDependencyException("Stage material reorder cannot change child sibling order.");
+            dependencies=dependencies.Append(new(new(SqlWriteEntity.System,original.SystemId,"stage_material_family_order"),
+                SqlWriteValue.From(true)));
+        }
         if (plainColorOrder) dependencies=dependencies.Append(new(
             new(SqlWriteEntity.System,original.SystemId,"plain_color_order"),SqlWriteValue.From(true)));
         if (colorFormulaOrder) dependencies=dependencies.Append(new(
@@ -413,7 +446,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         return new(nonce,original,new(operation,session,FixtureKind,
             original.Entries.Select(e=>new SqlWriteChange(new(SqlWriteEntity.Position,e.Id,"order"),
                 SqlWriteValue.From(e.Order),SqlWriteValue.From(orders[e.Id]))),
-            dependencies,group,original.ProtocolEpoch),plainColorOrder,colorFormulaOrder);
+            dependencies,group,original.ProtocolEpoch),plainColorOrder,colorFormulaOrder,stageMaterialFamilies);
     }
 
     // Outside rows use the same parent topology as included rows.
@@ -434,7 +467,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return new(FixtureNonce,original.Advance(receipt),
-            SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),IsPlainColorOrder,HasColorFormulaProof);
+            SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind),IsPlainColorOrder,HasColorFormulaProof,HasStageMaterialFamilyProof);
     }
 
     // Display only. The owner and every native order/parent must match this
@@ -486,7 +519,8 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         RequireIntent(intent);
         SqlPositionOrderOriginal ReadCurrent()=>SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,
             plainColorOrder:IsPlainColorOrder,colorFormulaOrder:HasColorFormulaProof,
-            stageAllocationOwner:original.Identity.StageOf.HasValue ? original.Identity : null);
+            stageAllocationOwner:original.Identity.StageOf.HasValue ? original.Identity : null,
+            stageMaterialFamilies:HasStageMaterialFamilyProof);
         var before=ReadCurrent();
         if(!original.SameScope(before))
             throw new SqlWriteDependencyException("Position membership, parent or order changed.");
