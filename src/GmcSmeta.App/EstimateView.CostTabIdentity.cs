@@ -50,10 +50,15 @@ public partial class EstimateView
     // presentation, not a component/ownership flag. SQL proves ParentId.
     private SqlEstimateIdentityOriginal? SummaryCostTabIdentity(SummaryRow row, string field)
     {
-        if (_summaryMode != "kp" || row.Kind != "pos" || row.IsTransport || row.IsFact || row.HasKids ||
+        if (_summaryMode != "kp" || row.Kind != "pos" || row.IsTransport || row.IsFact ||
             row.MemberIds is not [var id] || id != row.PositionId ||
             _summaryFeedObserved?.IsCompletedContinuationOf(_scopedSummaryCursor) != true) return null;
         var native = CostTabRootIdentity(id, row.SystemId, row.Name, row.Unit, field, _scopedSummaryCursor, _summaryFeedKinds);
+        if(native?.HasChildren(id)==true)
+            return _scopedCursor is { } owner && _scopedSummaryCursor?.Version==owner.Version &&
+                SqlEstimateIdentityCommand.SupportsCostTabFamilyText(native,_costSummaryData,id,field)
+                    ? native : null;
+        if(row.HasKids) return null;
         if (!row.IsWork || native is null) return native;
         return field == "name" && row is { SupplierRaw.Length: 0, SupplierMixed: false, SupplierGroupKey: null } &&
             (SummarySupplierSelectionDocument && SqlServerCostSummary.MatchesSummaryWorkRenameSource(native,
@@ -129,7 +134,9 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             preview = BeginCostTabIdentityPreview(row, field, trimmed);
-            var prepared = await Task.Run(() =>
+            var prepared = row is SummaryRow && original.HasChildren(id) && _costSummaryData is { } data && cursor is not null
+                ? await SqlEstimateIdentityCommand.PrepareCostTabFamilyTextAsync(connection,original,data,id,field,input,cursor,session)
+                : await Task.Run(() =>
             {
                 var command = SqlEstimateIdentityCommand.CreateCostTabRootText(original, id, field, input, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);

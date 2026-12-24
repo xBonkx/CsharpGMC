@@ -99,7 +99,13 @@ internal static class Program
             outcome is ("confirm" or "refuse"))
             return OwnedPnrQuantityChecks.Run(manifest, outcome=="refuse",sale:mixed.Contains("sale",StringComparison.Ordinal),
                 reverse:mixed.StartsWith("--s01-owned-quantity-",StringComparison.Ordinal) || mixed.StartsWith("--s01-owned-sale-",StringComparison.Ordinal),
-                transport:mixed.Contains("transport",StringComparison.Ordinal),expense:mixed.Contains("expense",StringComparison.Ordinal));
+                transport:mixed.Contains("transport",StringComparison.Ordinal),
+                expenseKind:mixed.Contains("expense",StringComparison.Ordinal) ? SqlTotalsArticle.TransportCost : null);
+        if (args is ["--s01-owned-mixed-expense-check",var expenseManifest,var expenseOutcome,var expenseField,var rootField,var order] &&
+            expenseOutcome is ("confirm" or "refuse") && rootField is ("qty" or "price") && order is ("expense" or "root") &&
+            SqlTotalsArticlePolicy.TryFind(expenseField,out var expenseKind) && SqlTotalsArticlePolicy.ExpenseLine(expenseKind) is not null)
+            return OwnedPnrQuantityChecks.Run(expenseManifest,expenseOutcome=="refuse",sale:rootField=="price",
+                reverse:order=="root",expenseKind:expenseKind);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

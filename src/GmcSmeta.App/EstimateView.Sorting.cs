@@ -53,7 +53,10 @@ public partial class EstimateView
             ToolTip = "По цветам отображённого снимка КП. Последующие изменения цветов порядок не меняют. Отмена через Ctrl+Z." };
         menu.Items.Add(new Separator());
         menu.Items.Add(item);
-        if (_estimate is not { } snapshot || _scopedCells is not { } cells ||
+        // A company/family/formula order obtains its own complete native proof
+        // before enabling the command. Do not require an unrelated scalar map.
+        var cells=_scopedCells;
+        if (_estimate is not { } snapshot ||
             EstimateGrid.SelectedItems.Count != 1 ||
             EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem:false, IsSub:false } anchor ||
             CaptureScopedPositionOrderBasis(snapshot,[anchor]) is not { } basis ||
@@ -88,7 +91,7 @@ public partial class EstimateView
 
         // Do not infer the native admission from the colors, formatted
         // formulas, or a flattened screen. Reuse this proven intent on click.
-        // Formula-free flat roots retain the zero-extra-read fast path.
+        // Formula-free flat roots without a company retain the zero-extra-read fast path.
         async Task OfferProvenOrderAsync()
         {
             try
@@ -120,7 +123,7 @@ public partial class EstimateView
     }
 
     private bool CanSaveScopedColorOrder(EstimateDocument snapshot,ScopedDragBasis basis,EditableEstimateRow anchor,
-        ScopedCells cells,out bool nativeProof)
+        ScopedCells? cells,out bool nativeProof)
     {
         nativeProof=false;
         if (!ScopedPositionOrderBasisCurrent(basis) || _inlineStagesOn ||
@@ -129,7 +132,8 @@ public partial class EstimateView
         var rows=snapshot.Rows.Where(r=>!r.IsSystem && r.SystemId==anchor.Source.SystemId)
             .Take(SqlPositionOrderOriginal.MaxPositions+1).ToArray();
         if (rows.Length is <2 or >SqlPositionOrderOriginal.MaxPositions) return false;
-        nativeProof=rows.Any(r=>r.IsSub || SqlPositionOrderCommand.NeedsColorFormulaProof(r));
+        nativeProof=SqlPositionOrderCommand.RequiresColorOrderNativeProofFor(basis.Identity,
+            rows.Any(SqlPositionOrderCommand.NeedsColorFormulaProof),rows.Any(r=>r.IsSub));
         int previous=-1; bool changed=false;
         foreach(var row in rows)
         {
@@ -137,7 +141,7 @@ public partial class EstimateView
                 !native.TryGetValue(row.Id,out var n) || n.SystemId!=row.SystemId ||
                 n.ParentId!=row.ParentPositionId || n.StageSource.HasValue || n.Outside!=false || !n.Order.HasValue)
                 return false;
-            if (!nativeProof && (!cells.Numbers.TryGetValue((row.Id,"qty"),out var qty) ||
+            if (!nativeProof && (cells is null || !cells.Numbers.TryGetValue((row.Id,"qty"),out var qty) ||
                 qty.Identity is not { Schema32Fixture:true, ComponentNumeric:false, ParentId:null, StageSourceId:null } ||
                 qty.Identity.ProtocolEpoch!=basis.Cursor.ProtocolEpoch || qty.ContractId!=basis.Identity.ContractId ||
                 qty.Identity.SystemId!=row.SystemId)) return false;

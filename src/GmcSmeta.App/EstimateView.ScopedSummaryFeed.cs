@@ -64,16 +64,9 @@ public partial class EstimateView
         // The display projection is now complete and immutable. Edit witnesses below are
         // read-only consumers of it; they (and COMMIT) still gate the editable grid.
         displayReady?.Invoke(summary);
-        // Only fields actually editable on this tab. The same Snapshot
-        // supplies exact native values, including NULL, and the financial view.
-        var stagedNumbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
-            ? ReadScopedSummaryNumbers(conn, tx, nonce, contract,
-                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => borrowedNegatives is null ? row.Id :
-                    SqlServerCostSummary.PlainProbeExclusions.ObserveCandidate(row, borrowedNegatives)),
-                locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind)
-            : null;
-        // This narrow projection is opt-in. Track native work_cost and work_sell only for
-        // standalone supplier groups, and only from this owned display Snapshot.
+        // Plan the same supplier groups first so a no-fact group can share
+        // the ordinary large opening proof's single SQL round trip.
+        (long ContractId,long PositionId)[] keys=[],factKeys=[];
         if (!locked && suppliers is { Count: > 0 } && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
         {
             var groups = summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))
@@ -84,7 +77,7 @@ public partial class EstimateView
                         witness.NativeInvoiceFact.HasValue == row.Fact))
                 .ToArray();
             const int limit = SqlNoteWriteBaseline.MaxRefreshPositions;
-            var keys = groups.Where(group => group.All(row => !row.Fact))
+            keys = groups.Where(group => group.All(row => !row.Fact))
                 .SelectMany(group => group.Select(row => (ContractId: (long)contract, PositionId: row.Id)))
                 .Take(limit + 1).ToArray();
             if (keys.Length <= limit)
@@ -92,33 +85,44 @@ public partial class EstimateView
                 // Optional fact-bearing groups cannot consume the old supplier
                 // capture budget. Either their full set fits or omit that route.
                 var remaining = SqlNoteWriteBaseline.MaxRefreshPositions - keys.Length;
-                var factKeys = groups.Where(group => group.Any(row => row.Fact))
+                factKeys = groups.Where(group => group.Any(row => row.Fact))
                     .SelectMany(group => group.Select(row => (ContractId: (long)contract, PositionId: row.Id)))
                     .Take(remaining + 1).ToArray();
                 if (factKeys.Length > remaining) factKeys = [];
-                if (keys.Length != 0 || factKeys.Length != 0)
-                {
-                    IReadOnlyList<SqlPurchasePriceOriginal> native;
-                    try
-                    {
-                        native = SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
-                            factKeys.Length == 0 ? keys : keys.Concat(factKeys).ToArray(), token,
-                            new SqlFeedProjectionBudget(), allowIneligible: true, allowProcurementFact: factKeys.Length != 0,
-                            strictOpeningPrefix: keys.Length != 0 && factKeys.Length != 0 ? keys.Length : null);
-                    }
-                    catch (SqlWriteDependencyException) when (factKeys.Length != 0)
-                    {
-                        // This remains the same Snapshot and the original
-                        // no-fact read. Never publish partial optional evidence.
-                        native = keys.Length == 0 ? [] : SqlPlainPositionRead.ReadSummarySupplierWork(
-                            conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);
-                    }
-                    // Both readers write only into this invocation's private map.
-                    // Never enumerate/clone the entire ordinary projection for a supplier group.
-                    stagedNumbers ??= new();
-                    SqlServerCostSummary.AppendSupplierWorkNumbers(stagedNumbers, native, contract, cursor.ProtocolEpoch, token);
-                }
             }
+            else keys=[];
+        }
+        IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier=null;
+        var supplierRaw=keys.Length!=0 && factKeys.Length==0 && suppliers is not null
+            ? plainProbe?.ForSupplierWork(conn,tx,contract,keys,suppliers) : null;
+        // Only fields actually editable on this tab. The same Snapshot
+        // supplies exact native values, including NULL, and the financial view.
+        var stagedNumbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
+            ? ReadScopedSummaryNumbers(conn, tx, nonce, contract,
+                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => borrowedNegatives is null ? row.Id :
+                    SqlServerCostSummary.PlainProbeExclusions.ObserveCandidate(row, borrowedNegatives)),
+                locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind,
+                keys, supplierRaw, out openedSupplier)
+            : null;
+        if(keys.Length!=0 || factKeys.Length!=0)
+        {
+            IReadOnlyList<SqlPurchasePriceOriginal> native;
+            try
+            {
+                native=openedSupplier ?? SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
+                    factKeys.Length == 0 ? keys : keys.Concat(factKeys).ToArray(), token,
+                    new SqlFeedProjectionBudget(), allowIneligible: true, allowProcurementFact: factKeys.Length != 0,
+                    strictOpeningPrefix: keys.Length != 0 && factKeys.Length != 0 ? keys.Length : null);
+            }
+            catch (SqlWriteDependencyException) when (factKeys.Length != 0)
+            {
+                // This remains the same Snapshot and the original
+                // no-fact read. Never publish partial optional evidence.
+                native = keys.Length == 0 ? [] : SqlPlainPositionRead.ReadSummarySupplierWork(
+                    conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);
+            }
+            stagedNumbers ??= new();
+            SqlServerCostSummary.AppendSupplierWorkNumbers(stagedNumbers,native,contract,cursor.ProtocolEpoch,token);
         }
         ScopedCells? numbers = stagedNumbers is null ? null : new(new Dictionary<long, SqlNoteWriteBaseline>(),
             stagedNumbers, new Dictionary<(long, string), SqlNoteWriteBaseline>());
@@ -191,8 +195,12 @@ public partial class EstimateView
 
     private static Dictionary<(long,string),SqlScopedNumericCell>? ReadScopedSummaryNumbers(SqlConnection conn, SqlTransaction tx, string nonce,
         int contract, IEnumerable<long> candidates, bool locked, Guid expectedEpoch, CancellationToken token,
-        SqlServerCostSummary.PlainProbeExclusions? plainProbe, string documentKind)
+        SqlServerCostSummary.PlainProbeExclusions? plainProbe, string documentKind,
+        IReadOnlyList<(long ContractId,long PositionId)> supplierTargets,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput>? supplierRaw,
+        out IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier)
     {
+        openedSupplier=null;
         var ids = candidates.Distinct().Take(EstimateDragPlan.MaxPositions + 1).ToArray();
         if (ids.Length is < 1 or > EstimateDragPlan.MaxPositions) return null;
         if (contract <= 0 || ids.Any(id => id <= 0))
@@ -215,7 +223,8 @@ public partial class EstimateView
                 foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
                     numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
             }
-            if (!SqlPositionFeedProjection.TryReadOpeningNumbers(conn, tx, contract, fields, ids, plainProbe, token, Copy))
+            if (!SqlPositionFeedProjection.TryReadOpeningNumbers(conn, tx, contract, fields, ids, plainProbe, token, Copy,
+                supplierTargets,supplierRaw,expectedEpoch,out openedSupplier))
             {
                 numbers.Clear(); // a mismatching large pass is never partially published
                 foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))

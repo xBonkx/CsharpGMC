@@ -59,8 +59,11 @@ internal sealed class SqlPositionOrderOriginal
             (conn,tx,ct)=>Read(conn,tx,contractId,systemId,ct),token);
 
     internal static bool SupportsPlainColorOwner(SqlSectionIdentity owner) =>
-        owner is { Kind:"kp", Schema32Fixture:true, Locked:false, StageOf:null, CompanyId:null,
-            AgreementId:null, BaseContractId:null, Form:"" or "kp" };
+        // A company on an ordinary non-legal KP is not a linked financial
+        // parent. Its exact native ID already participates in the structural
+        // identity, contract field dependency and both transaction readbacks.
+        owner is { Kind:"kp", Schema32Fixture:true, Locked:false, StageOf:null, CompanyId:null or >0,
+            AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" };
 
     // Saving a displayed sorted order is structural; unlike a temporary sort it
     // must not change the meaning of a formula, area summary or linked record.
@@ -242,6 +245,12 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
 
     internal bool IsPlainColorOrder { get; }
     internal bool HasColorFormulaProof { get; }
+    internal bool RequiresColorOrderNativeProof => IsPlainColorOrder &&
+        RequiresColorOrderNativeProofFor(original.Identity,HasColorFormulaProof,original.Entries.Any(e=>e.ParentId.HasValue));
+
+    internal static bool RequiresColorOrderNativeProofFor(SqlSectionIdentity owner,bool formulas,bool family) =>
+        owner.CompanyId.HasValue || formulas || family;
+
 
     private SqlPositionOrderCommand(string nonce,SqlPositionOrderOriginal original,SqlWriteIntent intent,
         bool plainColorOrder=false,bool colorFormulaOrder=false)
@@ -327,16 +336,15 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         return preview is null ? null : (CreateCore(nonce,original,Guid.NewGuid(),session,Guid.NewGuid(),sorted,plainColorOrder:true,colorFormulaOrder:colorFormulaOrder),preview);
     }
 
-    // Formula and family menus need this early read. Unlike the scalar root
-    // opening proof, a displayed family's shape or a formatted expression
-    // does not prove every native dependency and every raw formula operand.
+    // Company-owned KP, formula and family menus need this early read.
+    // The ordinary scalar opening does not prove company roots, complete
+    // families or every native formula operand.
     // The command retains the displayed orders, never a later SQL rebase.
     internal Task<bool> ProveDisplayedColorOrderAsync(string connection,SqlWriteFeedCursor displayed) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,FixtureNonce,(conn,tx,ct)=>
         {
-            if (!IsPlainColorOrder || displayed.IsPartial ||
-                displayed.ProtocolEpoch!=original.ProtocolEpoch ||
-                !HasColorFormulaProof && !original.Entries.Any(e=>e.ParentId.HasValue)) return false;
+            if (!RequiresColorOrderNativeProof || displayed.IsPartial ||
+                displayed.ProtocolEpoch!=original.ProtocolEpoch) return false;
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:displayed);
             return !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(displayed) &&
                 checkpoint.EnabledKinds.Contains(FixtureKind) &&

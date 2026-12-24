@@ -198,6 +198,12 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal CostTotalsData TotalsView(CostTotalsData source, CostSummaryAmounts.Snapshot amounts) =>
         FinishTotals(SqlServerCostTotals.ApplyFinancialAmounts(source, amounts.Amounts, Document.Totals, amounts.NoCost));
 
+    private bool ChangesArticle(SqlTotalsArticle article)
+    {
+        var field=SqlTotalsArticlePolicy.Column(article);
+        return Changes.Any(c=>c.Target.Field==field);
+    }
+
     private CostTotalsData FinishTotals(CostTotalsData next)
     {
         if (!HasArticles) return next;
@@ -206,7 +212,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         var articles=ArticleValues is not null ? this : Prefix;
         if (articles is {ArticleValues:{} values})
             foreach (var a in SqlTotalsArticlePolicy.Articles)
-                if (SqlTotalsArticlePolicy.ExpenseLine(a) is {} key && articles.Changes.Any(c=>c.Target.Field==SqlTotalsArticlePolicy.Column(a)))
+                if (SqlTotalsArticlePolicy.ExpenseLine(a) is {} key && articles.ChangesArticle(a))
                     next=next.WithExpense(key,values[(int)a]);
         return next.WithClientLines(k => k switch
         {
@@ -223,7 +229,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         if (ArticleSource is not {} source || !HasArticles || Positions.Count!=0 || Sections.Count!=0 ||
             !ReferenceEquals(Basis.Rows,Document.Rows) || !ReferenceEquals(Basis.PositionsInOrder,Document.PositionsInOrder) ||
             Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Contract || c.Target.Id!=Basis.ContractId ||
-                c.Target.Field is not ("pnr_amount" or "transport_amount" or "smr_percent" or "smr_amount" or "transport_cost")) ||
+                !SqlTotalsArticlePolicy.TryFind(c.Target.Field,out _)) ||
             floor.IsPartial || read.HistoryLost || read.Cursor.Version!=floor.Version || !read.Cursor.IsCompletedContinuationOf(floor) ||
             !read.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) ||
             read.Original is not {Locked.Value:false,StageGroup:false,LegalOwner:null} native || !source.SameIdentity(native) ||
@@ -234,8 +240,8 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             data.Lines is not [{Key:"mat",Cost:decimal material} m,{Key:"smr",Cost:decimal work} s,
                 {Key:"pnr"} p,{Key:"trans"} t,{Key:"consumables"},{Key:"other"},{Key:"reserve"}] ||
             m.Sell!=before.Materials || s.Sell!=before.Smr || p.Sell!=before.Pnr || t.Sell!=before.Transport ||
-            Changes.Any(c=>c.Target.Field=="transport_cost") &&
-                !data.MatchesShownArticle("trans","cost",native.Value(SqlTotalsArticle.TransportCost))) return null;
+            SqlTotalsArticlePolicy.Articles.Any(a=>SqlTotalsArticlePolicy.ExpenseLine(a) is {} key &&
+                ChangesArticle(a) && !data.MatchesShownArticle(key,"cost",native.Value(a)))) return null;
         return FinishTotals(SqlServerCostTotals.ApplyFinancialAmounts(data,material,work,Document.Totals,data.NoCost));
     }
 

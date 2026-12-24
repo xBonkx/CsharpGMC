@@ -234,8 +234,10 @@ public sealed class SqlMaterialsPlannedPurchaseTests
         var start = source.IndexOf("private SqlEstimateIdentityOriginal? SummaryCostTabIdentity", StringComparison.Ordinal);
         var end = source.IndexOf("private void QueueMaterialsCostTabIdentity", start, StringComparison.Ordinal);
         var approval = source[start..end];
-        Assert.Contains("row.MemberIds is [var id] && id == row.PositionId", approval);
-        Assert.Contains("!row.HasKids", approval);
+        Assert.Contains("row.MemberIds is not [var id] || id != row.PositionId", approval);
+        Assert.Contains("if(row.HasKids) return null;", approval);
+        Assert.Contains("SupportsCostTabFamilyText(native,_costSummaryData,id,field)",approval);
+        Assert.Contains("!original.HasChildren(id)",approval);
         Assert.DoesNotContain("row.IsIndented", approval);
         var projection = File.ReadAllText(Path.Combine(root.FullName,
             "src/GmcSmeta.App/EstimateView.CostSummary.Projection.cs"));

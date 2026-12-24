@@ -164,8 +164,8 @@ internal sealed partial class SqlExcelAppendCommand
                 {
                     if (!family && PlainOrBasis(p) && ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(diff))
                     {
-                        // The ordered target list reserves zero for a new section; mixed
-                        // packets remain ordinary roots only, with no changed quantities.
+                        // Existing target additions remain ordinary roots. The ordered
+                        // list reserves zero for newly created complete sections/families.
                         if (duplicateKeys.Contains(Key(section.Name,p.Name,p.Unit)) || oldKeys.Contains(Key(section.Name,p.Name,p.Unit)))return null;
                         if(selected is null)
                         {
@@ -239,7 +239,6 @@ internal sealed partial class SqlExcelAppendCommand
         }
         if(added.Sections.Count==0)return null;
         bool existing=existingSections.Any(id=>id>0);
-        if(existing && existingSections.Contains(0) && added.Sections.Any(s=>s.Positions.Any(p=>p.Children.Count!=0)))return null;
         return new(CopyBlock(added),keep.AsReadOnly(),existing ? existingSections.ToArray() : []);
     }
 
@@ -682,19 +681,21 @@ internal sealed partial class SqlExcelAppendCommand
         return p;
     }
 
-    internal sealed record MixedShape(long[] NewIds,int[] NewCounts,int NewOrder,RootTarget[] ExistingTargets,long[] ExistingRows,int[] ExistingCounts)
+    internal sealed record MixedShape(long[] NewIds,int[] NewCounts,int NewOrder,RootTarget[] ExistingTargets,long[] ExistingRows,int[] ExistingCounts,int[]? NewParents)
     {
         internal string NewSections => JsonSerializer.Serialize(NewIds.Take(NewCounts.Length).Order());
         internal string ExistingPositions => JsonSerializer.Serialize(ExistingRows.Order());
     }
 
-    internal static MixedShape DescribeMixed(RootTarget[] targets,SectionProof proof,int[] counts)
+    internal static MixedShape DescribeMixed(RootTarget[] targets,SectionProof proof,int[] counts,int[]? parents=null)
     {
         if(targets.Length!=counts.Length || !targets.Any(t=>t.Id==0) || !targets.Any(t=>t.Id>0) ||
             counts.Any(n=>n<1) || counts.Sum(n=>(long)n)+targets.Length!=proof.Ids.Length || proof.Order!=targets[0].Order ||
-            targets.Any(t=>t.Id<0 || t.Order<0) || proof.Ids.Any(id=>id is <=0 or >int.MaxValue))
+            targets.Any(t=>t.Id<0 || t.Order<0) || proof.Ids.Any(id=>id is <=0 or >int.MaxValue) ||
+            !SqlKpCopyUndoSql.IsAppendedFamilyLayout(counts,parents))
             throw Stale();
         var newSections=new List<long>();var newRows=new List<long>();var newCounts=new List<int>();
+        List<int>? newParents=parents is null ? null : new();
         var existing=new List<RootTarget>();var existingRows=new List<long>();var existingCounts=new List<int>();
         int order=0;
         for(int section=0,index=targets.Length;section<targets.Length;section++)
@@ -705,11 +706,20 @@ internal sealed partial class SqlExcelAppendCommand
             {
                 if(newSections.Count==0)order=target.Order;
                 if(target.Order!=(long)order+newSections.Count)throw Stale();
+                // Protected family ordinals are global across the whole packet.
+                // Rebase them only after the parent has been proved in this same
+                // new section, using the existing direct-family layout validator.
+                if(newParents is not null)
+                    foreach(var parent in parents!.AsSpan(index-targets.Length,rows.Length))
+                        newParents.Add(parent==0 ? 0 : checked(newRows.Count+parent-(index-targets.Length)));
                 newSections.Add(proof.Ids[section]);newRows.AddRange(rows);newCounts.Add(rows.Length);
             }
             else
             {
                 if(target.Id!=proof.Ids[section])throw Stale();
+                if(parents is not null)
+                    foreach(var parent in parents.AsSpan(index-targets.Length,rows.Length))
+                        if(parent!=0)throw Stale(); // no new family in an existing section here
                 existing.Add(target);existingRows.AddRange(rows);existingCounts.Add(rows.Length);
             }
             index+=rows.Length;
@@ -717,12 +727,12 @@ internal sealed partial class SqlExcelAppendCommand
         // Both existing shape validators also protect the range, namespace and rank maps.
         if(proof.Ids.Take(targets.Length).Distinct().Count()!=targets.Length ||
             proof.Ids.Skip(targets.Length).Distinct().Count()!=proof.Ids.Length-targets.Length)throw Stale();
-        return new(newSections.Concat(newRows).ToArray(),newCounts.ToArray(),order,existing.ToArray(),existingRows.ToArray(),existingCounts.ToArray());
+        return new(newSections.Concat(newRows).ToArray(),newCounts.ToArray(),order,existing.ToArray(),existingRows.ToArray(),existingCounts.ToArray(),newParents?.ToArray());
     }
 
     private string MixedGraph(SqlConnection conn,SqlTransaction tx,SectionProof p,CancellationToken ct)
     {
-        var shape=DescribeMixed(RootTargets,p,RowCounts);
+        var shape=DescribeMixed(RootTargets,p,RowCounts,Layout.ParentOrdinals);
         return ImportedDigest(conn,tx,original.Identity.ContractId,shape.NewSections,ct,shape.ExistingPositions);
     }
 
@@ -730,10 +740,9 @@ internal sealed partial class SqlExcelAppendCommand
     {
         if(MixedAppend)
         {
-            if(Layout.ParentOrdinals is not null)throw Stale();
-            var shape=DescribeMixed(RootTargets,p,RowCounts);
+            var shape=DescribeMixed(RootTargets,p,RowCounts,Layout.ParentOrdinals);
             SqlKpCopyUndoSql.ProveAppendedRoots(conn,tx,original.Identity.ContractId,shape.ExistingTargets,shape.ExistingRows,shape.ExistingCounts,absent,remove,ct);
-            SqlKpCopyUndoSql.ProveAppendedSections(conn,tx,original.Identity.ContractId,shape.NewIds,shape.NewOrder,shape.NewCounts,absent,remove,ct);
+            SqlKpCopyUndoSql.ProveAppendedSections(conn,tx,original.Identity.ContractId,shape.NewIds,shape.NewOrder,shape.NewCounts,absent,remove,ct,shape.NewParents);
         }
         else if(AddsExistingRoot)
         {
@@ -749,7 +758,7 @@ internal sealed partial class SqlExcelAppendCommand
     {
         long doc=original.Identity.ContractId;
         var json=MarkerSections(p);
-        var mixed=MixedAppend ? DescribeMixed(RootTargets,p,RowCounts) : null;
+        var mixed=MixedAppend ? DescribeMixed(RootTargets,p,RowCounts,Layout.ParentOrdinals) : null;
         if (ReadIndependentIdentity(conn,tx,doc,ct,out var protectedGraph)!=original.Identity || !protectedGraph ||
             CatalogWitness(conn,tx,ExistingCatalogKeys(),ct)!=spec!.Catalog ||
             ReadMarker(conn,tx,ct,false,marker)!=(json,p.Graph) || RetainedAudit(conn,tx,p.Audit,ct)!=p.AuditDigest ||

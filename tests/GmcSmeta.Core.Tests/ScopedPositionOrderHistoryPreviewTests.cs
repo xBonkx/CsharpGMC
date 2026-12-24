@@ -65,7 +65,8 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
             before.NativePositionOrders![(int)c.Target.Id].Order,c.Desired.Value));
         Assert.True(inverse.CreateInverse(Session,Confirm(inverse),Guid.NewGuid()).IsPlainColorOrder);
         Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),Confirm(cmd),Guid.NewGuid()));
-        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner with {CompanyId=30},before,7,Session));
+        Assert.False(cmd.RequiresColorOrderNativeProof);
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner with {CompanyId=0},before,7,Session));
         Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,Document(false),7,Session)); // formula/child
         var formula=rows.Select(r=>r.Id==10 ? r with {Formulas="qty=1"} : r).ToArray();
         Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before with {Rows=formula},7,Session));
@@ -159,6 +160,60 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlPositionOrderOriginal.ColorFormulaEvidence([c,a with {Map="""{"qty":"=2-1","qty":"=3-2"}"""},b]));
         var bad=rows.Select(r=>r.Id==20 ? r with {Formulas="""{"qty":"=R1+1"}"""} : r).ToArray();
         Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before with {Rows=bad},7,Session));
+    }
+
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void CompanyColorOrderAlwaysProvesNativeOwnerAndOnlyLocksItsSection(bool family,bool formula)
+    {
+        var before=Document(false);
+        var rows=before.Rows.Select(r=>r.IsSystem ? r :
+            r with {Formulas=formula && r.Id==20 ? """{"qty":"=2-1"}""" : "",
+                CostColor=r.Id==20 ? RowColorPalette.Colors[0].Hex : "",
+                Price=r.Id==21 && family ? 0m : r.Price,
+                Amount=r.Id==21 && family ? 0m : r.Amount}).ToArray();
+        if (!family)
+            rows=rows.Select(r=>r with {IsSub=false,ParentPositionId=null,
+                Level=r.IsSystem?0:1,Num=(r.SortKey+1).ToString()}).ToArray();
+        before=before with {Rows=rows,PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray(),
+            NativePositionOrders=before.NativePositionOrders!.ToDictionary(p=>p.Key,p=>(p.Value.SystemId,
+                family ? p.Value.ParentId : null,p.Value.Order,p.Value.StageSource,p.Value.Outside))};
+        var company=Owner with {CompanyId=30L};
+        var plan=SqlPositionOrderCommand.PlanColorOrder(Nonce,company,before,7,Session)!.Value;
+        var cmd=plan.Command;
+        Assert.True(cmd.IsPlainColorOrder && cmd.RequiresColorOrderNativeProof);
+        Assert.Equal(formula,cmd.HasColorFormulaProof);
+        Assert.Equal(family ? new[]{20,21,10,30} : new[]{20,10,21,30},
+            plan.Preview.Rows.Where(r=>!r.IsSystem).Select(r=>r.Id));
+        Assert.Same(before.Totals,plan.Preview.Totals);
+        var companyField=new SqlWriteTarget(SqlWriteEntity.Contract,company.ContractId,"company_id");
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target==companyField && e.Expected.MatchesNative(30L));
+        var scope=cmd.PrepareScope(cmd.Intent);
+        Assert.Contains(SqlPlainPositionRead.FieldScope(companyField,SqlWriteLockMode.Shared),scope.Requests);
+        Assert.True(scope.ConflictsWith(new SqlWriteScopePlan([SqlPlainPositionRead.FieldScope(companyField,SqlWriteLockMode.Exclusive)])));
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.System,7,SqlWriteScopeRole.Structure),
+            SqlWriteLockMode.Exclusive),scope.Requests);
+        Assert.All(scope.Requests.Where(r=>r.Mode==SqlWriteLockMode.Exclusive),r=>
+            Assert.Equal(new SqlWriteScopeKey(SqlWriteEntity.System,7,SqlWriteScopeRole.Structure),r.Key));
+        _=SqlWriteExecutor.Prepare(cmd.Intent,cmd);
+        var undo=cmd.CreateInverse(Session,Confirm(cmd),Guid.NewGuid());
+        var redo=undo.CreateInverse(Session,Confirm(undo),Guid.NewGuid());
+        foreach (var direction in new[]{undo,redo})
+        {
+            Assert.True(direction.RequiresColorOrderNativeProof);
+            Assert.Equal(formula,direction.HasColorFormulaProof);
+            Assert.Contains(direction.Intent.Expectations,e=>e.Target==companyField && e.Expected.MatchesNative(30L));
+            Assert.All(direction.Intent.Changes,c=>Assert.Equal("order",c.Target.Field));
+        }
+        Assert.True(cmd.MatchesReadbackScope(SqlPositionOrderOriginal.FromDisplayed(company,before,7)));
+        Assert.False(cmd.MatchesReadbackScope(SqlPositionOrderOriginal.FromDisplayed(company with {CompanyId=31L},before,7)));
+        Assert.False(cmd.MatchesReadbackScope(SqlPositionOrderOriginal.FromDisplayed(Owner,before,7)));
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,company with {AgreementId=3},before,7,Session));
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,company with {StageOf=8},before,7,Session));
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,company with {AnnexNumber="1"},before,7,Session));
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,company with {CompanyId=-1L},before,7,Session));
     }
 
     [Theory]

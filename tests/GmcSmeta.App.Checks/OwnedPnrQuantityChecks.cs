@@ -19,7 +19,7 @@ namespace GmcSmeta.App.Checks;
 // Hold only the first physical writer; no fabricated native originals, ACK, cursor or screen data.
 internal static class OwnedPnrQuantityChecks
 {
-    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,bool expense = false)
+    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null)
     {
         using var manifest = JsonDocument.Parse(File.ReadAllText(path));
         string Get(string name) => manifest.RootElement.GetProperty(name).GetString() ?? "";
@@ -39,19 +39,22 @@ internal static class OwnedPnrQuantityChecks
         Set("GMC_S01_STRICT_META_REV","1"); Set("GMC_SMETA_NO_UPDATE","1"); Set("GMC_SMETA_AUTO_RESTART","0");
         Set("GMC_SMETA_STARTUP_TRACE_DIR",output); Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
         var old=EstimateUiSettings.CheckProfileDirectory;
-        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expense)); }
+        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind)); }
         finally { EstimateUiSettings.CheckProfileDirectory=old; }
     }
 
-    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,bool expense)
+    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind)
     {
         const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
         object? Field(string key)=>typeof(EstimateView).GetField(key,priv)!.GetValue(page);
         T Control<T>(string name) where T:FrameworkElement => (T)page.FindName(name);
         static void Check(bool ok,string why) { if (!ok) throw new InvalidOperationException("Mixed client article/root: "+why); }
         var field=sale ? "price" : "qty";
-        var kind=expense ? SqlTotalsArticle.TransportCost : transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount;
-        var articleField=SqlTotalsArticlePolicy.Column(kind); var rowKey=transport || expense ? "trans" : "pnr";
+        var expense=expenseKind.HasValue;
+        var kind=expenseKind ?? (transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount);
+        var articleField=SqlTotalsArticlePolicy.Column(kind);
+        var rowKey=expense ? SqlTotalsArticlePolicy.ExpenseLine(kind) ?? throw new InvalidOperationException("Not a direct expense") :
+            transport ? "trans" : "pnr";
         var column=expense ? "cost" : "sell";
         decimal articleSale=expense ? 87500m : 87513m, mixedSale=expense ? 87535m : 87548m;
         double initial=sale ? 17.5 : 2, next=sale ? 35 : 4;
@@ -66,11 +69,11 @@ internal static class OwnedPnrQuantityChecks
         Check(read?.Opening?.Nonce==nonce && read.MixedFinancial is {HasExactClientBasis:true} f &&
             ReferenceEquals(f.Cursor,read.Cursor) && f.MatchesMixedRoot(target), "production cold opening has no exact client basis for B");
         // This fixture root has no purchase/work cost; changing its quantity or
-        // sale cannot change the expense tile. Only the transport article can.
+        // sale cannot change the expense tile. Only the selected expense article can.
         if(expense) Check(read!.Opening!.Data.Rows.Single(r=>r.Id==target.Id) is
             {MCost:0m,WCost:0m,UCost:null or 0m,UWcost:null or 0m},"fixture root has a dependent expense");
         var expectedMixedCost=read!.Totals.ArticleSubtotals().Cost-
-            (read.Totals.Lines.Single(l=>l.Key=="trans").Cost ?? 0m)+13m;
+            (read.Totals.Lines.Single(l=>l.Key==rowKey).Cost ?? 0m)+13m;
         var session=(Guid)Field("_scopedSession")!;
         var commands=new ConcurrentQueue<SqlWritePreparedCommand>();
         var results=new ConcurrentQueue<SqlWriteExecutionResult>();
@@ -101,7 +104,10 @@ internal static class OwnedPnrQuantityChecks
             using var connection=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
             using var tx=connection.BeginTransaction(System.Data.IsolationLevel.Snapshot);
             SqlWriteClientAdmission.RequireOwnedFixture(connection,tx,nonce);
-            using var cmd=new SqlCommand("SELECT c.pnr_amount,c.transport_amount,c.transport_cost,p.qty,p.price FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id "+
+            // All nine SQL-native article columns, not just the edited one.
+            var nativeColumns=SqlTotalsArticlePolicy.Articles;
+            var select=string.Join(",",nativeColumns.Select(a=>"c."+SqlTotalsArticlePolicy.Column(a)));
+            using var cmd=new SqlCommand("SELECT "+select+",p.qty,p.price FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id "+
                 "JOIN dbo.positions p ON p.system_id=s.id WHERE c.id=@c AND p.id=@p",connection,tx);
             cmd.Parameters.Add("@c",System.Data.SqlDbType.BigInt).Value=doc.ContractId;
             cmd.Parameters.Add("@p",System.Data.SqlDbType.BigInt).Value=target.Id;
@@ -113,8 +119,9 @@ internal static class OwnedPnrQuantityChecks
                     double? expected=article==kind && client!=0d ? client : before;
                     return rows.IsDBNull(ordinal) ? expected is null : rows.GetDouble(ordinal)==expected;
                 }
-                Check(rows.Read()&&Same(0,SqlTotalsArticle.PnrAmount)&&Same(1,SqlTotalsArticle.TransportAmount)&&Same(2,SqlTotalsArticle.TransportCost)&&
-                    rows.GetDouble(3)==(sale ? 2 : root)&&rows.GetDouble(4)==(sale ? root : 17.5)&&!rows.Read(),"native readback");
+                Check(rows.Read()&&nativeColumns.Select((article,i)=>Same(i,article)).All(ok=>ok)&&
+                    rows.GetDouble(nativeColumns.Length)==(sale ? 2 : root)&&rows.GetDouble(nativeColumns.Length+1)==(sale ? root : 17.5)&&
+                    !rows.Read(),"native readback");
             }
             if (operation is Guid op)
             {

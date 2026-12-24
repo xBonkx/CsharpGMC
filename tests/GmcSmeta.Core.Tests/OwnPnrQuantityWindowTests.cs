@@ -59,19 +59,21 @@ public sealed class OwnPnrQuantityWindowTests
         Assert.Contains("DirectArticleInverseOperation: directArticleInverseOperation",app);
     }
 
+    [Fact]
+    public void MixedArticlesIncludeExactlyFiveExpensesAndTwoIndependentClientAmounts()
+    {
+        Assert.Equal(new[]{SqlTotalsArticle.PnrCost,SqlTotalsArticle.TransportCost,SqlTotalsArticle.ConsumablesCost,
+            SqlTotalsArticle.OtherCost,SqlTotalsArticle.ReserveCost,SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount},
+            SqlTotalsArticlePolicy.Articles.Where(SqlTotalsArticlePolicy.IsMixedRootArticle));
+    }
+
+    public static IEnumerable<object[]> MixedArticleCases =>
+        new[]{SqlPositionNumericField.Quantity,SqlPositionNumericField.SalePrice}
+            .SelectMany(numericField=>SqlTotalsArticlePolicy.Articles.Where(SqlTotalsArticlePolicy.IsMixedRootArticle)
+                .SelectMany(kind=>new[]{new object[]{numericField,kind,true},new object[]{numericField,kind,false}}));
+
     [Theory]
-    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.PnrAmount,true)]
-    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.TransportAmount,true)]
-    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.TransportCost,true)]
-    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.PnrAmount,true)]
-    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.TransportAmount,true)]
-    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.TransportCost,true)]
-    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.PnrAmount,false)]
-    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.TransportAmount,false)]
-    [InlineData(SqlPositionNumericField.Quantity,SqlTotalsArticle.TransportCost,false)]
-    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.PnrAmount,false)]
-    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.TransportAmount,false)]
-    [InlineData(SqlPositionNumericField.SalePrice,SqlTotalsArticle.TransportCost,false)]
+    [MemberData(nameof(MixedArticleCases))]
     public void OnlyTheTwoOrderedOwnLiteralReceiptsCanEstablishTheMixedCut(SqlPositionNumericField field,SqlTotalsArticle kind,bool articleFirst)
     {
         var a=Receipt(true,kind:kind); var b=Receipt(false,field:field);

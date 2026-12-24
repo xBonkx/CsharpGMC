@@ -22,6 +22,38 @@ public sealed class SqlEstimateIdentityTests
     private static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand step) => new(SqlWriteExecutionState.ConfirmedApplied,
         new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
+    [Fact]
+    public void SummaryFamilyRenameRequiresExactOrdinaryDisplayedChildren()
+    {
+        var owner=Owner() with { Form="" };
+        var root=R(1,name:"Материал",unit:"шт");
+        var child=R(2,parent:1);
+        var original=new SqlEstimateIdentityOriginal(Nonce,owner,[root,child]);
+        var row=new CostSummaryRow(1,11,"Материал","шт",5m,"",10m,1.01m,0m,0m,
+            false,false,false,false,1m,0.201m,0m,0m,false,1m,true,false)
+            { ProcurementIdentityKnown=true,ComponentCost=5m };
+        var data=new CostSummaryData([], [row], [], [], 0m) {
+            Origin=new((int)owner.ContractId,"qa","pilot","",true),
+            DocumentTotals=new((int)owner.ContractId,"kp",owner.Form,0m,1.01m,0m,1.01m,1.01m,0m,1),
+            PlanComponents=[new(2,1,11,null,false)] };
+        bool Allows(SqlEstimateIdentityOriginal native, CostSummaryData image, string field="name") =>
+            SqlEstimateIdentityCommand.SupportsCostTabFamilyText(native,image,1,field);
+        Assert.True(Allows(original,data));
+        Assert.False(Allows(original,data,"unit"));
+        Assert.False(Allows(original,data with { PlanComponents=[] }));
+        Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,88,false)] }));
+        Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,null,true)] }));
+        Assert.False(Allows(original,data with { Rows=[row with { NativeProcurementId=25 }] }));
+        Assert.False(Allows(original,data with { Rows=[row with { Qty=6m }] }));
+        Assert.False(Allows(new(Nonce,owner,[root,child,R(3,parent:2)]),data));
+        Assert.False(Allows(new(Nonce,owner,[root,child with { Outside=true }]),data));
+        Assert.False(Allows(new(Nonce,owner with { CompanyId=55 },[root,child]),data));
+        // The ordinary synchronous and sparse readback path must not silently
+        // accept a linked family; only the full protected proof may do so.
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateCostTabRootText(
+            original,1,"name","Монтаж",Guid.NewGuid(),Guid.NewGuid()));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

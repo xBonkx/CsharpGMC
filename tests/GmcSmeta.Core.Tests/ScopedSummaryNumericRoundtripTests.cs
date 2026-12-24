@@ -50,6 +50,9 @@ public sealed class ScopedSummaryNumericRoundtripTests
         var read = summary[summary.IndexOf("private static OwnedSummarySnapshot ReadScopedSummarySnapshot", StringComparison.Ordinal)..
             summary.IndexOf("private static decimal? SummaryPlanDisplay", StringComparison.Ordinal)];
         Assert.Contains("ReadScopedSummaryNumbers(conn, tx, nonce, contract", read);
+        Assert.Contains("plainProbe?.ForSupplierWork(conn,tx,contract,keys,suppliers)",read);
+        Assert.Contains("keys.Length!=0 && factKeys.Length==0 && suppliers is not null",read);
+        Assert.Contains("native=openedSupplier ?? SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,",read);
         Assert.Contains("summary.Rows.Where(row => !row.Fact && !row.Kids)", read);
         Assert.Contains("SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)", read);
         Assert.Contains("SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token)", read);
@@ -147,6 +150,59 @@ public sealed class ScopedSummaryNumericRoundtripTests
         var raw = new Dictionary<long, SqlServerCostSummary.NativeRoot> { [7] = default, [8] = default };
         Assert.False(SqlPositionFeedProjection.DecodeOpeningNumbers(reader, 7, SqlPositionFeedProjection.SummaryDraftFields,
             raw.Keys.ToHashSet(), raw, default, _ => Assert.Fail("Unexpected publication.")));
+    }
+
+    [Fact]
+    public void OrdinaryProofAndStandaloneSupplierShareOneCommandWithoutRereadingWorkValues()
+    {
+        using var cmd=new Microsoft.Data.SqlClient.SqlCommand(SqlPlainPositionRead.SummaryRootProofSql);
+        (long ContractId,long PositionId)[] targets=[(7,19),(7,20)];
+        SqlPlainPositionRead.AppendBorrowedSupplierOpening(cmd,targets,7);
+        // Both result sets bind the one contract parameter. The ordinary mask
+        // belongs only to the initial proof; supplier no-fact eligibility is exact.
+        Assert.Single(cmd.Parameters.Cast<Microsoft.Data.SqlClient.SqlParameter>().Where(p=>p.ParameterName=="@contract"));
+        Assert.Equal(7L,cmd.Parameters["@contract"].Value);
+        string tail=cmd.CommandText[SqlPlainPositionRead.SummaryRootProofSql.Length..];
+        Assert.Contains("sg.cost_price IS NULL",tail);
+        Assert.Contains("sg.supplier_id IS NOT NULL",tail);
+        Assert.Contains("AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0",tail);
+        Assert.Contains("dbo.agreement_migration_links",tail);
+        Assert.Contains("CAST(NULL AS float)",tail);
+        Assert.DoesNotContain("p.work_cost",tail);Assert.DoesNotContain("p.work_sell",tail);
+        Assert.DoesNotContain("{{",tail);
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.AppendBorrowedSupplierOpening(cmd,[(7,19),(8,20)],7));
+        Assert.Throws<ArgumentException>(()=>SqlPlainPositionRead.AppendBorrowedSupplierOpening(cmd,[(7,19),(7,19)],7));
+    }
+
+    [Fact]
+    public void CombinedResultStillUsesSeparateExactOrdinaryAndSupplierMemberships()
+    {
+        var epoch=Guid.NewGuid();
+        var ordinaryRows=new object?[][]{[epoch,3L,2L,"Корень","шт",null,null,"КП","Раздел","kp",8L,null]};
+        string[] ordinaryNames=Enumerable.Range(0,12).Select(i=>"c"+i).ToArray();
+        string[] supplierNames=Enumerable.Range(0,13).Select(i=>"s"+i).ToArray();
+        object?[] Supplier(int ordinal,long position,Guid owner)=>[owner,3L,2L,"Поставщик","шт",null,null,"КП","Раздел","kp",ordinal,null,position];
+        var suppliers=new Dictionary<long,SqlServerCostSummary.SupplierWorkInput>
+        { [19]=new(70,null,2.67500049d), [20]=new(71,0d,Math.BitIncrement(12d)) };
+        var roots=new Dictionary<long,SqlServerCostSummary.NativeRoot>{[8]=new(1d,2d,null,3d,4d)};
+        using var reader=ScriptedReader.Of((ordinaryNames,ordinaryRows),(supplierNames,[Supplier(0,19,epoch),Supplier(1,20,epoch)]));
+        var projected=new List<SqlPurchasePriceOriginal>();
+        Assert.True(SqlPositionFeedProjection.DecodeOpeningNumbers(reader,7,SqlPositionFeedProjection.SummaryDraftFields,
+            roots.Keys.ToHashSet(),roots,default,result=>projected.AddRange(result.Numbers),expectSupplier:true));
+        Assert.Equal(5,projected.Count);Assert.All(projected,row=>Assert.Equal(8L,row.PositionId));
+        (long ContractId,long PositionId)[] keys=[(7,19),(7,20)];
+        var native=SqlPlainPositionRead.DecodeBorrowedSupplierOpening(reader,keys,suppliers,epoch,default);
+        Assert.Equal(4,native.Count);
+        Assert.Null(native[0].Price.Value);
+        Assert.True(native[1].Price.MatchesNative(2.67500049d));
+        Assert.True(native[2].Price.MatchesNative(0d));
+        Assert.True(native[3].Price.MatchesNative(Math.BitIncrement(12d)));
+        using var wrong=ScriptedReader.Of((supplierNames,[Supplier(0,20,epoch)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlPlainPositionRead.DecodeBorrowedSupplierOpening(wrong,keys,suppliers,epoch,default));
+        using var wrongEpoch=ScriptedReader.Of((supplierNames,[Supplier(0,19,Guid.NewGuid())]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlPlainPositionRead.DecodeBorrowedSupplierOpening(wrongEpoch,keys,suppliers,epoch,default));
+        using var duplicate=ScriptedReader.Of((supplierNames,[Supplier(0,19,epoch),Supplier(0,19,epoch)]));
+        Assert.Throws<InvalidDataException>(()=>SqlPlainPositionRead.DecodeBorrowedSupplierOpening(duplicate,keys,suppliers,epoch,default));
     }
 
     private static System.Data.DataTable ProofRows(params long[] ids)

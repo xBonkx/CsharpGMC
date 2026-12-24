@@ -42,22 +42,33 @@ internal static class SqlPositionFeedProjection
     // discarded as early as on the keyed path. Never publish a partial match.
     internal static bool TryReadOpeningNumbers(SqlConnection conn, SqlTransaction tx, int contract,
         SqlPositionFeedFields fields, long[] ids, SqlServerCostSummary.PlainProbeExclusions? opening,
-        CancellationToken token, Action<Result> copy)
+        CancellationToken token, Action<Result> copy,
+        IReadOnlyList<(long ContractId,long PositionId)>? supplierTargets,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput>? supplierRaw,Guid epoch,
+        out IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier)
     {
+        openedSupplier=null;
         if (fields is not (SummaryDraftFields or SummaryPrivateCostFields) ||
             opening?.For(conn, tx, contract, ids) is not { } raw) return false;
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         using var command = new SqlCommand(SqlPlainPositionRead.SummaryRootProofSql, conn, tx);
-        command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
+        bool combined=fields==SummaryDraftFields && supplierTargets is { Count:>0 } && supplierRaw is not null;
+        if(combined)SqlPlainPositionRead.AppendBorrowedSupplierOpening(command,supplierTargets!,contract);
+        else command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
         command.Parameters.Add("@mask", SqlDbType.Int).Value = (int)fields;
         using var cancel = SqlReadCancellation.Register(command, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
-        return DecodeOpeningNumbers(r, contract, fields, ids.ToHashSet(), raw, token, copy);
+        if(!DecodeOpeningNumbers(r,contract,fields,ids.ToHashSet(),raw,token,copy,expectSupplier:combined))return false;
+        if(combined)
+            try { openedSupplier=SqlPlainPositionRead.DecodeBorrowedSupplierOpening(r,supplierTargets!,supplierRaw!,epoch,token); }
+            catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
+            { /* retain exact ordinary originals; use the existing independent supplier reader */ }
+        return true;
     }
 
     internal static bool DecodeOpeningNumbers(IDataReader r, int contract, SqlPositionFeedFields fields,
         IReadOnlySet<long> wanted, IReadOnlyDictionary<long, SqlServerCostSummary.NativeRoot> raw,
-        CancellationToken token, Action<Result> copy)
+        CancellationToken token, Action<Result> copy,bool expectSupplier=false)
     {
         if (fields is not (SummaryDraftFields or SummaryPrivateCostFields)) return false;
         var batch = new List<SqlPurchasePriceOriginal>();
@@ -79,7 +90,7 @@ internal static class SqlPositionFeedProjection
             if (++count % SqlNoteWriteBaseline.MaxRefreshPositions == 0) { copy(new([], batch)); batch.Clear(); }
         }
         token.ThrowIfCancellationRequested();
-        if (r.NextResult()) return false;
+        if (r.NextResult()!=expectSupplier) return false;
         if (batch.Count != 0) copy(new([], batch));
         return true;
     }

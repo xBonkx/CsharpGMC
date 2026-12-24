@@ -668,9 +668,9 @@ public partial class EstimateView
                         tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId && tree.Nonce==burst.Nonce &&
                         TotalsGrid is {} totalsGrid && _totalsShownData is {} confirmed && confirmed.SameTotals(original) &&
                         delta.Positions.TryGetValue(warm.Input.Id,out var rootImage) && RootPaint(warm.Input,warm.Source,rootImage.After) &&
-                        (projection.MatchesShownArticle("pnr","sell",native.Value(SqlTotalsArticle.PnrAmount)) ||
-                         projection.MatchesShownArticle("trans","sell",native.Value(SqlTotalsArticle.TransportAmount)) ||
-                         projection.MatchesShownArticle("trans","cost",native.Value(SqlTotalsArticle.TransportCost))))
+                        SqlTotalsArticlePolicy.Articles.Any(a=>SqlTotalsArticlePolicy.IsMixedRootArticle(a) &&
+                            PlainTotalsCell(SqlTotalsArticlePolicy.Column(a)) is {} cell &&
+                            projection.MatchesShownArticle(cell.Key,cell.Column,native.Value(a))))
                     {
                         var visit=_totalsFeedVisit; var items=totalsGrid.ItemsSource;
                         bool Basis() => ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(native,_scopedTotalsGridOriginal) &&

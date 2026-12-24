@@ -37,27 +37,31 @@ public sealed class AcceptedWarmArticleTotalsTests
         Assert.Null(image.WarmArticleTotals(read with {Cursor=f.End},p.Published));
         Assert.Null(image.WarmArticleTotals(read with {Totals=f.Grid with {Vat=f.Grid.Vat+1m}},p.Published));
     }
+    public static IEnumerable<object[]> DirectExpenseCases =>
+        SqlTotalsArticlePolicy.Articles.Where(a=>SqlTotalsArticlePolicy.ExpenseLine(a) is not null)
+            .SelectMany(a=>new[] {new object[]{a,true},new object[]{a,false}});
+
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void OwnTransportExpenseKeepsClientTotalAndUpdatesSameWarmCostLine(bool vatTop)
+    [MemberData(nameof(DirectExpenseCases))]
+    public void OwnExpenseKeepsClientTotalAndUpdatesSameWarmCostLine(SqlTotalsArticle kind,bool vatTop)
     {
         var f=OwnTotalsBothClientReadbackTests.Publish(vatTop,"sum",1);
-        var expense=f.Write(SqlTotalsArticle.TransportCost,27.1256m);
+        var expense=f.Write(kind,27.1256m); var key=SqlTotalsArticlePolicy.ExpenseLine(kind)!;
         var before=expense.Document!;
         var doc=new EstimateDocument(before.Id,"КП","КП","","",before.Form,before.VatRate,vatTop,false,"",1,before.Positions,[],[],before)
             {SmrMode="sum",RoundRows=true,Statistics=EstimateReader.Statistics(before)};
         var image=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,expense.Before,expense.Command.Intent.Changes));
         var read=new SqlServerCostTotals.OwnedTotals(f.Grid,f.Capture(f.Before),expense.Published,expense.Kinds,false){Document=before};
         var expected=f.Before.ToArray();
-        expected[(int)SqlTotalsArticle.TransportCost]=expense.Command.Intent.Changes.Single().Desired;
+        expected[(int)kind]=expense.Command.Intent.Changes.Single().Desired;
         var result=Assert.IsType<CostTotalsData>(image.WarmArticleTotals(read,expense.Published));
         Assert.True(f.Full(expected).Grid.SameTotals(result));
         Assert.Equal(before,image.Document.Totals);
         Assert.Equal(f.Grid.Total,result.Total);
         Assert.Equal(f.Grid.NoCost,result.NoCost);
-        for (var i=0;i<f.Grid.Lines.Count;i++) if(i is not (2 or 3)) Assert.Same(f.Grid.Lines[i],result.Lines[i]);
-        Assert.Null(image.WarmArticleTotals(read with {Totals=f.Grid.WithExpense("trans",99m)},expense.Published));
+        for (var i=0;i<f.Grid.Lines.Count;i++)
+            if (f.Grid.Lines[i].Key!=key && i is not (2 or 3)) Assert.Same(f.Grid.Lines[i],result.Lines[i]);
+        Assert.Null(image.WarmArticleTotals(read with {Totals=f.Grid.WithExpense(key,99m)},expense.Published));
         Assert.Null(image.WarmArticleTotals(read with {HistoryLost=true},expense.Published));
     }
 }

@@ -269,7 +269,7 @@ internal static class SqlServerExcelPositionBatch
         int expectedRoots, CancellationToken token, string? newCatalogSeek = null,bool mixedExisting=false)
     {
         if (!ReferenceEquals(tx.Connection, conn) || expectedRoots <= 0 ||
-            expectedRoots > totalRows || data.Rows.Count > totalRows || mixedExisting && expectedRoots!=totalRows)
+            expectedRoots > totalRows || data.Rows.Count > totalRows)
             throw new InvalidOperationException("Excel import requires an active caller transaction and exact row counts.");
         // Only transport is chunked. All catalog/root/child DML below still uses
         // the complete staging set in the original caller-owned transaction.
@@ -298,7 +298,7 @@ internal static class SqlServerExcelPositionBatch
                 throw new DBConcurrencyException("Не все основные позиции записаны. Транзакция отменена.");
         }
         token.ThrowIfCancellationRequested();
-        if(mixedExisting)return; // proved ordinary roots only; no zero-row child DML
+        if(mixedExisting && expectedRoots==totalRows)return; // no zero-row child DML
         // Use a separate OUTPUT map: the child source reads the root map.
         using (var insertChildren = new SqlCommand(
             @"MERGE dbo.positions AS target

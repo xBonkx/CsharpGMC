@@ -194,7 +194,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static string ReadExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        IReadOnlyList<Row> children,CancellationToken ct,bool pin)
+        IReadOnlyList<Row> children,CancellationToken ct,bool pin,bool unlinked=false)
     {
         using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=owner.ContractId;
@@ -220,11 +220,11 @@ internal sealed partial class SqlEstimateIdentityCommand
             """;
         using var cancel=SqlReadCancellation.Register(cmd,ct);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
-        return ExcelFamilyDigest(reader,children,ct);
+        return ExcelFamilyDigest(reader,children,ct,unlinked);
     }
 
     internal static string ExcelFamilyDigest(System.Data.Common.DbDataReader reader,
-        IReadOnlyList<Row> children,CancellationToken ct)
+        IReadOnlyList<Row> children,CancellationToken ct,bool unlinked=false)
     {
         using var hash=SHA256.Create();
         using var stream=new CryptoStream(Stream.Null,hash,CryptoStreamMode.Write);
@@ -270,6 +270,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             while(reader.Read())
             {
                 ct.ThrowIfCancellationRequested();
+                if(unlinked) throw new SqlWriteDependencyException("Комплектующая связана с закупкой, движением, выдачей или актом.");
                 if(set!=0 && reader.GetInt32(reader.FieldCount-1)!=1)
                     throw new SqlWriteDependencyException("Комплектующая связана с чужим, подписанным или закреплённым документом.");
                 writer.Write(++count);
@@ -286,7 +287,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     private void RequireExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,CancellationToken ct,bool pin)
     {
         if(excelReplacementFamily is { } family &&
-            ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,ct,pin)!=family.Digest)
+            ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,ct,pin,unlinked:IsCostTabFamilyText)!=family.Digest)
             throw new SqlWriteDependencyException("Данные комплектующих изменились; замена отменена.");
     }
 

@@ -21,7 +21,7 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         typeof(SqlActChargeOriginal).GetProperty("NativeRequisites",hidden)!.SetValue(h,new byte[]?[]{null,[],[65,0]});
         var p=new SqlActExtraCommand.Position(7,1,"Доп","шт",3,10.005,true,true,false,true,false,"",false,0,"",false,SystemId:5);
         var line=new SqlActExtraCommand.Line(8,p.Id,3,"",10.005,0);
-        var other=p with {Id=11,Extra=false,Qty=1,Price=50.985};
+        var other=p with {Id=11,Order=0,Extra=false,Qty=1,Price=50.985};
         var a=KsFinancialPolicy.Calculate(81m,3m,5m,7m,20m,top,manualTotalCents:12345);
         var act=new SqlServerActs.ActInfo(4,"1",date,date,date,false,2,a.Gross,ContractId:2,Ks3Net:a.Ks3Net,
             Vat:a.Vat,Materials:a.Materials,Smr:3m,Transport:5m,Pnr:7m,VatRate:20m,VatOnTop:top,
@@ -151,6 +151,7 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             Assert.True(cmd.PrepareScope(cmd.Intent).TryGetMode(new(SqlWriteEntity.Contract,2,SqlWriteScopeRole.Membership),out var membership));
             Assert.Equal(SqlWriteLockMode.Exclusive,membership);
             Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {Systems=sheet.Systems.Reverse().ToArray()}));
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {Positions=sheet.Positions.Reverse().ToArray()}));
             Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
                 Systems=[sheet.Systems[0],sheet.Systems[1] with {ParentId=0,IsSub=false}]}));
             foreach(var bad in new[]{o with {PayableHierarchy=[(4L,"Родитель",0L),(5L,"Без системы",9L)]},
@@ -214,14 +215,20 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         Assert.Equal(selected==7 ? anchor+".1" : "2.1",projected.Positions.Single(p=>p.PositionId==left).NumText);
         Assert.DoesNotContain(projected.Positions,p=>p.PositionId==selected);
         Assert.Equal(projected.Positions.Count,sheet.Positions.Count-1);
-        // The choice that would remove the last position of a child is unavailable;
-        // the other single-row action is independent and still available.
+        // A proven last row in the second child can disappear together with
+        // its ancestor header if that root has no other visible descendants.
+        // The native system rows themselves are not deleted.
         var lastChild=o with {Positions=o.Positions.Where(p=>p.Id!=21).ToArray()};
-        Assert.Equal(7L,Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(lastChild,[7,13],default)).Key);
-        Assert.Null(SqlActExtraCommand.PrivatePayableAfter(lastChild.ForPrivatePayable(13)!,13));
-        if(selected==13)
-            Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
-                Positions=sheet.Positions.Where(p=>p.PositionId!=21).ToArray()}));
+        var lastAdmitted=SqlActExtraCommand.AdmitPrivatePayables(lastChild,[7,13],default);
+        Assert.Equal(2,lastAdmitted.Count);
+        var lastDelete=SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),lastAdmitted[13],13,Guid.NewGuid(),Guid.NewGuid());
+        var lastSheet=sheet with {Positions=sheet.Positions.Where(p=>p.PositionId!=21).ToArray()};
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(lastSheet)); // not the old native membership
+        var lastProjected=lastDelete.PrivatePayableSheetAfter(lastSheet);
+        Assert.Equal(new long[]{4,5},KsActSheetProjection.Sections(lastProjected,null,false,false).Select(s=>s.SystemId));
+        Assert.Equal(tree.Select(s=>s.Id),lastProjected.Systems.Select(s=>s.SystemId));
+        Assert.Equal("2.1",lastProjected.Positions.Single(p=>p.PositionId==7).NumText);
+        Assert.Equal(new long[]{11,7},lastProjected.Positions.Select(p=>p.PositionId));
         foreach(var bad in new[]{o with {PayablePositionSystems=new HashSet<long>{5}},
             o with {PayablePositionSystems=new HashSet<long>{4,5,6}},o with {PayableHierarchy=tree.Reverse().ToArray()},
             o with {PeerLines=[new(77,2,false,o.Lines[0] with {Id=99})]},
@@ -345,6 +352,54 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         Assert.Equal(unselectedKp ? 1 : 0,KsActSheetProjection.Sections(after,null,false,false).Count);
         Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
             Systems=[sheet.Systems[0] with {ParentId=3,IsSub=true}]}));
+    }
+
+    [Theory]
+    [InlineData(false,false,false)]
+    [InlineData(true,true,false)]
+    [InlineData(false,true,true)]
+    [InlineData(true,false,true)]
+    public void LastNativeChildExtraVanishesWithEmptyAncestorsOnly(bool top,bool unpriced,bool parentRemains)
+    {
+        var o=LastZero(top,unpriced) with {FlatPayableSystem=false,
+            PayableHierarchy=[(4L,"Корень",0L),(5L,"Подраздел",4L)],
+            PayableSystems=new HashSet<long>{4,5},PayablePositionSystems=new HashSet<long>{5}};
+        var p=Assert.Single(o.Positions); var l=Assert.Single(o.Lines);
+        var command=Delete(Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value);
+        Assert.Equal(KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345),command.PayableAfter);
+        Assert.True(command.MatchesPayableAfter(o.PayableAct! with {Lines=0}));
+        Assert.False(command.SupportsStructuralHistory);
+        Assert.Equal(2,command.Intent.Changes.Count);
+        Assert.Contains(command.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,p.Id,"extra_exists"));
+        Assert.Contains(command.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,l.Id,"extra_exists"));
+
+        var extra=new SqlServerActs.ActSheetRow(p.Id,p.SystemId,".1",p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,true,"",
+            l.Id,(decimal)l.Qty,"",(decimal)l.Price,0,0,0,false)
+            {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),0)};
+        // The native position scope is only the chosen child. A parent root
+        // row may still exist in the full authoritative sheet.
+        var parent=extra with {PositionId=11,SystemId=4,OutOfKp=false,NumText="2",QtyByKp=9m,
+            LineQty=0m,LinePrice=0m,LineId=null,NativeLineBits=null};
+        var sheet=new SqlServerActs.ActSheetData(SqlServerActs.ProjectActSystems(o.PayableHierarchy!),
+            parentRemains ? [parent,extra] : [extra],new Dictionary<long,string>(),new Dictionary<long,string>(),
+            false,top ? "dns" : "") {NativeOwner=(2,4)};
+        Assert.Equal(new long[]{4,5},KsActSheetProjection.Sections(sheet,null,false,false).Select(s=>s.SystemId));
+        var after=command.PrivatePayableSheetAfter(sheet);
+        Assert.Equal(new long[]{4,5},after.Systems.Select(s=>s.SystemId)); // no physical system deletion
+        Assert.DoesNotContain(after.Positions,r=>r.LineId.HasValue);
+        Assert.Equal(parentRemains ? new long[]{4} : Array.Empty<long>(),
+            KsActSheetProjection.Sections(after,null,false,false).Select(s=>s.SystemId));
+        Assert.Throws<SqlWriteDependencyException>(()=>command.PrivatePayableSheetAfter(sheet with {Systems=sheet.Systems.Reverse().ToArray()}));
+        Assert.Throws<SqlWriteDependencyException>(()=>command.PrivatePayableSheetAfter(sheet with {
+            Positions=sheet.Positions.Select(r=>r.PositionId==7 ? r with {SystemId=4} : r).ToArray()}));
+        foreach(var changed in new[]{o with {PayableHierarchy=null},o with {PayableHierarchy=o.PayableHierarchy!.Reverse().ToArray()},
+            o with {PayablePositionSystems=new HashSet<long>{4}},o with {PayableSystems=new HashSet<long>{4,5,6}},
+            o with {Positions=[p with {Qty=p.Qty+1d}]},o with {Lines=[l with {Formula="@11"}]},
+            o with {ProtectedDeletion=new(1,"procurement")},o with {PeerLines=[new(77,2,false,l with {Id=99})]}})
+        {
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(changed,7));
+            Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(changed,[7],default));
+        }
     }
 
     [Theory]

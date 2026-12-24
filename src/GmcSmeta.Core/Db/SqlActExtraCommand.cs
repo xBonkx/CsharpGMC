@@ -55,8 +55,27 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         internal IReadOnlySet<long>? PayableSystems {get;init;}
         internal IReadOnlySet<long>? PayablePositionSystems {get;init;}
         internal IReadOnlyList<(long Id,string Name,long Parent)>? PayableHierarchy {get;init;}
-        internal bool MatchesPayableHierarchy(SqlServerActs.ActSheetData sheet) =>
-            PayableHierarchy is null || SqlServerActs.ProjectActSystems(PayableHierarchy).SequenceEqual(sheet.Systems);
+        internal bool MatchesPayableHierarchy(SqlServerActs.ActSheetData sheet)
+        {
+            if(PayableHierarchy is not { } tree) return true;
+            if(PayablePositionSystems is not { } children || !SqlServerActs.ProjectActSystems(tree).SequenceEqual(sheet.Systems) ||
+                Positions.Any(p=>!children.Contains(p.SystemId))) return false;
+            // The selected native subsection may become empty. Verify its
+            // entire displayed root membership and the same SQL order,
+            // including ordinary KP rows without an act line.
+            var ranks=tree.Select((s,i)=>(s.Id,i)).ToDictionary(s=>s.Id,s=>s.i);
+            var expected=Positions.Where(p=>p.Root).ToDictionary(p=>p.Id);
+            var previousRank=-1; var previousOrder=0; long previousId=0;
+            foreach(var row in sheet.Positions)
+            {
+                if(!children.Contains(row.SystemId)) continue;
+                if(!expected.Remove(row.PositionId,out var p) || p.SystemId!=row.SystemId || p.Extra!=row.OutOfKp ||
+                    !ranks.TryGetValue(row.SystemId,out var rank) || rank<previousRank ||
+                    rank==previousRank && (p.Order<previousOrder || p.Order==previousOrder && p.Id<=previousId)) return false;
+                previousRank=rank; previousOrder=p.Order; previousId=p.Id;
+            }
+            return expected.Count==0;
+        }
         internal bool FlatPayableSystem {get;init;}
         internal Original? ForPrivatePayable(long id) =>
             LinkedDeletionTarget==id ? this :
@@ -86,15 +105,15 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(PayableAfter is null || sheet.NativeOwner!=(original.Header.Identity.ContractId,original.Header.ActId))
             throw new SqlWriteDependencyException("Изменился владелец листа КС-2.");
         SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,original);
-        if(original.Lines is [var only] && LeavesProvedEmptyAct(original,only) &&
-            (!sheet.Systems.Any(s=>s.SystemId==original.SystemId && !s.IsSub && s.ParentId==0) ||
+        if(!original.MatchesPayableHierarchy(sheet) ||
+            original.Lines is [var only] && LeavesProvedEmptyAct(original,only) &&
+            (original.PayableHierarchy is null &&
+                !sheet.Systems.Any(s=>s.SystemId==original.SystemId && !s.IsSub && s.ParentId==0) ||
              !sheet.Positions.Any(p=>p.PositionId==positionId && p.SystemId==original.SystemId && p.OutOfKp)))
             throw new SqlWriteDependencyException("Изменился исходный раздел последней доппозиции КС-2.");
         var rows=sheet.Positions.Where(p=>p.PositionId!=positionId).ToArray();
         if(!rows.Any(p=>p.OutOfKp && p.LineId.HasValue)) return sheet with {Positions=rows};
-        if(!original.MatchesPayableHierarchy(sheet) ||
-            original.PayableHierarchy is not null && !rows.Any(p=>p.SystemId==original.SystemId) ||
-            original.PayableHierarchy is null && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) ||
+        if(original.PayableHierarchy is null && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) ||
             sheet.Positions.Any(p=>p.OutOfKp && p.LineId.HasValue &&
                 (original.PrivatePayableOwners?.TryGetValue(p.PositionId,out var owner)!=true || owner!=p.SystemId)))
             throw new SqlWriteDependencyException("Не подтверждены владельцы и порядок разделов доппозиций.");
@@ -610,7 +629,6 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         internal readonly bool HasFormula,CompletePrivateGroup;
         internal readonly ILookup<long,PeerLine> Peers;
         internal readonly HashSet<long> PaidOrdinarySystems;
-        internal readonly HashSet<long>? RetainedNestedSystems;
 
         internal PayableIndex(Original o)
         {
@@ -643,15 +661,6 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                     catch(SqlWriteDependencyException) { return; }
                 }
             }
-            if(o.PayableHierarchy is not null)
-            {
-                // A section with another saved extra or an ordinary root stays
-                // visible when any selected extra is removed. Do not promise
-                // removal of the last row/ancestor via this existing preview.
-                RetainedNestedSystems=owners.Values.GroupBy(id=>id).Where(group=>group.Count()>1)
-                    .Select(group=>group.Key).ToHashSet();
-                RetainedNestedSystems.UnionWith(Positions.Values.Where(p=>p.Root && !p.Extra).Select(p=>p.SystemId));
-            }
             CompletePrivateGroup=true;
         }
     }
@@ -675,7 +684,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     // Only the whole native act, not an empty visible filter, can stand in for
     // the absent sibling. The captured financial header/tag and exact zero guards still apply.
     private static bool LeavesProvedEmptyAct(Original o,Line own) =>
-        o.FlatPayableSystem && o.PrivatePayableOwners is null && o.PayableSystems is null &&
+        o.PrivatePayableOwners is null &&
+        (o.FlatPayableSystem && o.PayableHierarchy is null && o.PayableSystems is null && o.PayablePositionSystems is null ||
+         o.PayableHierarchy is { } tree && o.PayableSystems is { } systems && o.PayablePositionSystems is {Count:1} child &&
+            child.Contains(o.SystemId) && ValidPayableHierarchy(tree,systems,child)) &&
         o.PayableAct is {Signed:false,Lines:1,Materials:0m,ManualTotalCents:>0} &&
         o.Lines is [var only] && SameNative(only,own) && o.LinkedDeletionTarget==own.PositionId &&
         IsExactZeroMaterialValue(own.Qty,own.Price);
@@ -684,7 +696,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     {
         if(!original.AllowDeletionFinancialMetadata || !IsManualEmptyOwner(original.Header.Identity) ||
             (index?.HasFormula ?? original.Lines.Any(line=>line.Formula.Length!=0)) ||
-            original.PayableHierarchy is not null && original.PrivatePayableOwners is not {Count:>1} ||
+            original.PayableHierarchy is not null && original.PrivatePayableOwners is not {Count:>1} &&
+                !(original.Lines is [var only] && LeavesProvedEmptyAct(original,only)) ||
             original.Header.NativeRequisites is not {Length:3} ds || ds.Any(v=>v?.Length>SqlWriteBinaryCodec.MaxTextLength*sizeof(char)) ||
             !CanDeleteSpecialEmpty(original.Header) || original.LinkedDeletionTarget!=positionId ||
             original.DeletionInputFormula.Length!=0 || original.ProtectedEditTarget.HasValue || original.PositiveQuantityTarget.HasValue)
@@ -694,8 +707,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(payable && original.PrivatePayableOwners is not null)
             {
                 index??=new PayableIndex(original);
-                if(!index.CompletePrivateGroup || !original.PrivatePayableOwners.ContainsKey(positionId) ||
-                    original.PayableHierarchy is not null && index.RetainedNestedSystems?.Contains(original.SystemId)!=true) return false;
+                if(!index.CompletePrivateGroup || !original.PrivatePayableOwners.ContainsKey(positionId)) return false;
             }
             var position=RequirePosition(original,positionId,index:index);
             var own=index?.Lines[positionId] ?? original.Lines.Single(l=>l.PositionId==positionId);

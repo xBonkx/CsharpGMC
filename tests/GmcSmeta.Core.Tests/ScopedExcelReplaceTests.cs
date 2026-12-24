@@ -143,7 +143,7 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("RequireExcelReplacementFamily(conn, tx, token, pin:false)",read);
     }
 
-    private static string FamilyDigest(int? purchase=100,int denied=-1,int sets=4,int parent=10)
+    private static string FamilyDigest(int? purchase=100,int denied=-1,int sets=4,int parent=10,bool unlinked=false,int onlySet=-1)
     {
         var data=new DataSet();
         DataTable Table(params string[] fields)
@@ -156,10 +156,10 @@ public sealed class ScopedExcelReplaceTests
         for(int i=0;i<sets;i++)
         {
             var table=Table("id","position_id",i==0?"amount":"allowed");
-            if(i!=0 || purchase.HasValue) table.Rows.Add(42,11,i==0?purchase!.Value:i==denied?0:1);
+            if(unlinked ? i==onlySet : i!=0 || purchase.HasValue) table.Rows.Add(42,11,i==0?purchase!.Value:i==denied?0:1);
         }
         using var reader=data.CreateDataReader();
-        return SqlEstimateIdentityCommand.ExcelFamilyDigest(reader,[Row(11,17,10)],default);
+        return SqlEstimateIdentityCommand.ExcelFamilyDigest(reader,[Row(11,17,10)],default,unlinked);
     }
 
     [Fact]
@@ -172,6 +172,17 @@ public sealed class ScopedExcelReplaceTests
         Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(parent:12));
         Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(sets:3));
         Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(sets:5));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void CostTabFamilyEvidenceRefusesEvenOrdinaryLinkedRows(int set)
+    {
+        Assert.Equal(FamilyDigest(unlinked:true),FamilyDigest(unlinked:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(unlinked:true,onlySet:set));
     }
 
     [Theory]

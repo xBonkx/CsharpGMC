@@ -34,11 +34,10 @@ internal static class SqlTotalsArticlePolicy
         return article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent;
     }
 
-    // Direct articles proved independent of an ordinary root scalar. The
-    // transport expense is separate from row procurement and client totals.
-    // Other totals fields keep their own mode/dependency-specific routes.
+    // These direct contract expenses and PNR/transport client amounts are
+    // separate from row procurement. SMR keeps its mode-dependent routes.
     internal static bool IsMixedRootArticle(SqlTotalsArticle article) =>
-        article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.TransportCost;
+        article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount || ExpenseLine(article) is not null;
     internal static bool TryFindMixedRootArticle(string field,out SqlTotalsArticle article) =>
         TryFind(field,out article) && IsMixedRootArticle(article);
 

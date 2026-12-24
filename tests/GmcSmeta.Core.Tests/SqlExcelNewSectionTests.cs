@@ -249,8 +249,63 @@ public sealed class SqlExcelNewSectionTests
         Assert.DoesNotContain("excel_source_sha256",(string)staged[1]["extra_json"]);
 
         block.Sections[1].Positions[0].Children.Add(new(){Name="Деталь",Unit="шт.",Quantity=1,SourceRow=6});
-        Assert.Null(SelectMixed(block,old)); // mixed families are not yet a proved inverse
+        var family=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old));
+        Assert.Equal(new[]{0,0,2,0},SqlExcelAppendCommand.DescribeFamilies(family.Added).ParentOrdinals);
         Assert.Null(SelectMixed(block,old with {Quantity=9m}));
+    }
+
+    [Fact]
+    public void MixedFamiliesRebaseProtectedChildOrdinalsOnlyAcrossNewSectionPartitions()
+    {
+        var (block,old)=MixedBlock();
+        block.LastRow=10;
+        block.Sections[0].Positions.Add(new(){Name="Автомат",Unit="шт.",Number="2",Quantity=1,SourceRow=3});
+        block.Sections[1].Positions[0].SourceRow=4;
+        block.Sections[1].Positions[0].Children.Add(new(){Name="Крепёж",Unit="шт.",Quantity=2,SourceRow=5});
+        block.Sections[1].Positions[1].SourceRow=6;
+        block.Sections[1].Positions[1].Children.Add(new(){Name="Клапан",Unit="шт.",Quantity=1,SourceRow=7});
+        var other=new ExcelImportSection{Name="Другая система"};
+        other.Positions.Add(new(){Name="Шина",Unit="шт.",Quantity=3,SourceRow=8});
+        block.Sections.Add(other);
+        var newFamily=new ExcelImportSection{Name="Ещё система"};
+        newFamily.Positions.Add(new(){Name="Установка",Unit="шт.",Quantity=1,SourceRow=9});
+        newFamily.Positions[0].Children.Add(new(){Name="Регулятор",Unit="шт.",Quantity=2,SourceRow=10});
+        block.Sections.Add(newFamily);
+        SqlExcelAppendCommand.SectionSelection? Select() =>
+            SqlExcelAppendCommand.SelectNewSections(block,ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],
+                ExcelExistingUpdatePlan.Flatten([block]),["Оборудование","Другая система"]).Differences,
+                [new(14,null,"Оборудование",null),new(15,null,"Другая система",null)]);
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select());
+        Assert.Equal(new[]{14L,0L,15L,0L},selected.ExistingSections);
+        Assert.Equal(old,Assert.Single(selected.Kept).Existing);
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+        Assert.Equal(new[]{1,4,1,2},layout.RowsPerSection);
+        Assert.Equal(new[]{0,0,2,0,4,0,0,7},layout.ParentOrdinals);
+        Assert.Equal(3,layout.Components);
+
+        SqlKpCopyUndoSql.RootAppendTarget[] targets=[new(14,9),new(0,3),new(15,4),new(0,4)];
+        var proof=new SqlExcelAppendCommand.SectionProof([14,71,15,72,81,91,92,93,94,15,14,72],
+            9,41,new string('A',64),new string('B',64));
+        var intent=Intent();var nonce=Guid.NewGuid().ToString("N");var request=new SqlWriteGeneratedIds.RequestIdentity(intent);
+        var packet=SqlExcelAppendCommand.PackSection(intent,nonce,proof,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:true);
+        var confirmed=SqlExcelAppendCommand.UnpackSection(packet,request,nonce,12,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:true);
+        var shape=SqlExcelAppendCommand.DescribeMixed(targets,confirmed,layout.RowsPerSection,layout.ParentOrdinals);
+        Assert.Equal(new[]{4,2},shape.NewCounts);
+        Assert.Equal(new[]{0,1,0,3,0,5},shape.NewParents);
+        Assert.Equal(new[]{71L,72L,91L,92L,93L,94L,14L,72L},shape.NewIds);
+        var newUndo=SqlKpCopyUndoSql.AppendedShape(shape.NewIds,shape.NewOrder,shape.NewCounts,shape.NewParents);
+        Assert.Equal(new long?[]{null,91,null,93,null,14},newUndo.Rows.Select(p=>p.ParentId));
+        Assert.Equal(new[]{71L,71L,71L,71L,72L,72L},newUndo.Rows.Select(p=>p.SystemId));
+        var oldUndo=SqlKpCopyUndoSql.AppendedRootsShape(shape.ExistingTargets,shape.ExistingRows,shape.ExistingCounts);
+        Assert.Equal(new[]{(81L,14L,9),(15L,15L,4)},oldUndo.Select(p=>(p.Id,p.SystemId,p.Order)));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,request,nonce,12,layout.RowsPerSection,
+            [0,0,2,0,4,0,0,4],independentOrders:true)); // changed child source map
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.DescribeMixed(targets,confirmed,layout.RowsPerSection,[0,0,2,0,4,0,0,4]));
+        // Structurally valid child map, but the child targets an existing section:
+        // still fail closed instead of silently turning it into an ordinary root.
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.DescribeMixed(targets,confirmed,[2,3,1,2],[0,1,0,3,0,0,0,7]));
+        block.Sections[0].Positions[1].Children.Add(new(){Name="Крепёж",Unit="шт.",Quantity=1,SourceRow=11});
+        Assert.Null(Select());
     }
 
     [Fact]

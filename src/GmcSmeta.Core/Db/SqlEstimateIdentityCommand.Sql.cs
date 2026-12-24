@@ -126,6 +126,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         }
         if (RequiresCompanyCostTabLeaf)
             SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,selected.Single(),token);
+        else if (IsCostTabFamilyText)
+        {
+            _=ReadExcelReplacementLeafEvidence(conn,tx,token,pin:writing);
+            RequireExcelReplacementFamily(conn,tx,token,pin:writing);
+        }
         else if (IsCostTabRootText)
         {
             // Even after the grid was displayed, another client can add a
@@ -366,8 +371,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (resize is not null || IsExcelQuantityBatch || IsExcelReplacement || RequiresCompanyCostTabLeaf) { return null; }
-        catch (SqlException error) when ((resize is not null || IsExcelQuantityBatch || IsExcelReplacement) && error.Number is 51007 or 8622)
+        catch (SqlWriteDependencyException) when (resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText || RequiresCompanyCostTabLeaf) { return null; }
+        catch (SqlException error) when ((resize is not null || IsExcelQuantityBatch || IsExcelReplacement || IsCostTabFamilyText) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let
             // canonical readback retire this history rather than retrying SQL.

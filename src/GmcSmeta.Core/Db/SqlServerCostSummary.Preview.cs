@@ -227,9 +227,13 @@ public static partial class SqlServerCostSummary
             // sale column can switch its existing rounding policy.
             if (EstimateStatistics.IsWorkName(row.Name) != row.Work || identity is not { IsCostTabRootText: true } ||
                 !ReferenceEquals(identity.Intent.Changes, changes) || row is not { ProcurementIdentityKnown: true,
-                    NativeProcurementId: null, Fact: false, FactPrice: null, Supplier.Length: 0, Kids: false, ComponentCost: 0m } ||
+                    NativeProcurementId: null, Fact: false, FactPrice: null, Supplier.Length: 0 } ||
                 row.UCost != row.Plan || data.DocumentTotals is not { Kind: "kp" } totals ||
                 data.Origin?.ContractId != totals.Id || totals.Smr != data.SmrContract) return null;
+            if(identity.IsCostTabFamilyText)
+                return identity.MatchesCostTabFamilyRenamePreview(data,row.Id)
+                    ? new Dictionary<long,CostSummaryRow> { [row.Id]=Reclassify() } : null;
+            if(row.Kids || row.ComponentCost!=0m) return null;
             if (identity.RequiresCompanyCostTabLeaf)
                 return company is not null && totals.Id==company.Identity.ContractId && totals.Form==company.Identity.Form &&
                     identity.MatchesCompanyRenamePreview(company,row)
@@ -359,7 +363,7 @@ public static partial class SqlServerCostSummary
 
     // Only changed records are replaced. An unchanged projection keeps its
     // exact identity, so the UI can avoid rebuilding it while SQL still saves.
-    private static readonly Func<CostSummaryRow, long> PreviewRowId = static row => row.Id;
+    internal static readonly Func<CostSummaryRow, long> PreviewRowId = static row => row.Id;
 
     private static CostSummaryData MapSummaryPreview(CostSummaryData data,
         IReadOnlySet<long> ids, Func<CostSummaryRow, CostSummaryRow> transform)

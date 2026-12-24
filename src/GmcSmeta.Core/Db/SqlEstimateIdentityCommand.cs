@@ -21,6 +21,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly IReadOnlyDictionary<long, Row> after;
     private readonly string? groupKey;
     internal bool IsCostTabRootText { get; }
+    internal bool IsCostTabFamilyText => IsCostTabRootText && excelReplacementFamily is not null;
     internal bool RequiresCompanyCostTabLeaf => IsCostTabRootText && original.Owner.CompanyId is >0 && original.Owner.Form is ("" or "kp") && this.field=="name" &&
         EstimateStatistics.IsWorkName(before[selected[0]].Name.Value as string ?? "") !=
         EstimateStatistics.IsWorkName(after[selected[0]].Name.Value as string ?? "");
@@ -54,7 +55,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             EvidenceFields(row.Id).Where(f => !OwnedFields(row.Id).Contains(f) &&
                 !(f == "catalog_item_id" && previous is not null && selectedIds.Contains(row.Id)))
                 .Select(f => new SqlWriteExpectation(Target(row.Id, f), Value(row, f)))));
-        if (IsCostTabRootText)
+        if (IsCostTabRootText && !IsCostTabFamilyText)
             dependencies = dependencies.Append(new(Target(selected[0], "cost_tab_identity_leaf"), SqlWriteValue.From(true)));
         if (RequiresCompanyCostTabLeaf)
             dependencies = dependencies.Append(new(Target(selected[0],"cost_tab_company_independent_leaf"),SqlWriteValue.From(true)));
@@ -141,6 +142,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         else if (selectedIds.Contains(id) && field == "area_manual") yield return "area_manual";
         if (selectedIds.Contains(id) && field == "qty") { yield return "qty"; yield return "formula_qty"; }
         if (IsCostTabRootText) yield return "formulas";
+        if (IsCostTabFamilyText) yield return "qty";
     }
 
     internal static SqlEstimateIdentityCommand Create(SqlEstimateIdentityOriginal original, string field,
@@ -182,7 +184,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     }
 
     private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
-        IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText)
+        IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
+        ExcelReplacementFamily? family = null)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -244,7 +247,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             if (Math.Abs(old - quantity) > 0.0000005m)
                 next[parent] = next[parent] with { Quantity = SqlWriteValue.From((double)quantity) };
         }
-        return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText)
+        return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText, excelReplacementFamily: family)
             { ForwardQuantityInput = field == "qty" ? input : null };
     }
 

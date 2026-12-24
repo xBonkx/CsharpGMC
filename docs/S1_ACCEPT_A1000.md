@@ -717,3 +717,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1159 · №15.2 · Полное КП с организацией: общий display/native identity · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Company-backed independent KP exact positive company ID совпадает native SqlSectionIdentity/DocRow same Snapshot owner/object/form/epoch. Existing DisplayRead decoder переиспользует already-read positions+catalog_id; 2 full SELECT→1, 2500–10000 rows repeated transport removed. Locked/linked/partial/stage/owner mismatch fallback. First screen SQL unchanged.
 
 Общие проверки A1154–A1159: Windows-target Release App.Checks 150 предупреждений / 0 ошибок; Core.Tests 424/426 PASS, 0 пропусков. Два старых source-сбоя SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback и VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch уже подтверждены на предыдущем 080aba2 (те же assertions). Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
+
+
+<a id="s01-accept-a1160"></a>
+
+- [ ] **№A1160 · №03 · Смешанное добавление новых разделов с прямыми комплектующими · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Существующий MixedAppendV2, единые stage MERGE, точная карта родителей (включая смещение мимо старых разделов), общий native graph и атомарный own Undo/Redo. В существующих разделах только ordinary roots; новые семьи в существующих разделах, qty+append, nested/formulas отдельно.
+
+<a id="s01-accept-a1161"></a>
+
+- [ ] **№A1161 · №05 · Удаление последней доппозиции подраздела · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Private child-row: ProjectActSections / IncludeSectionAncestors / NumberRows вычисляют точное исчезновение заголовков, native systems остаются. Единственная zero-material строка при неизменном positive manual total, native ordered tree proof; при отказе возврат строк и заголовков, штатное подтверждение необратимости. Mixed root+child, deeper, shared и monetary last отдельно.
+
+<a id="s01-accept-a1162"></a>
+
+- [ ] **№A1162 · №09/15.3 · Все пять расходов ↔ цена/количество КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** ПНР себест., транспорт, расходные, прочие и непредвиденные: common ExpenseLine, CostTotalsData.WithExpense, same FIFO/native ordered receipts и own inverse. Семь статей × literal qty/sale × два направления; клиентская сумма расходом не меняется. NULL/clear, другие режимы, longer/cold отдельно.
+
+<a id="s01-accept-a1163"></a>
+
+- [ ] **№A1163 · №10 · Сводная: имя и вид корня с прямыми комплектующими · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary company-free KP Form:"", 1–128 native direct children без procurement/act/movements/stage, общий ExcelReplacementFamily digest и incoming-range proof, точный shown checkpoint, прежний SaveCellCore/receipt/Undo; SummaryRowSale сохраняет компонентный закуп при переклассификации. Company/linked/deep/actual procurement отдельно.
+
+<a id="s01-accept-a1164"></a>
+
+- [ ] **№A1164 · №13 · Порядок по цветам КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary positive company ID + independent root/direct family или local arithmetic formulas, existing frozen displayed order, selected-section native proof before enable; shared company field и exclusive section structure, точные before/postjournal и собственный Undo/Redo. Временная сортировка не меняет БД; legal/linked/area/stage/procurement/nested отдельно.
+
+<a id="s01-accept-a1165"></a>
+
+- [ ] **№A1165 · №15.2 · Сводная: объединение native proof обычных строк и supplier-work · 24.12.2026 · CODE READY, live acceptance NOT RUN.** После first paint >256 eligible ordinary rows + до 256 standalone no-invoice supplier groups: два прежних запроса в одной SQL command/two resultsets, supplier FLOAT/NULL повторно используется из same opening snapshot при exact owner/procurement id, canonical supplier eligibility, отдельные бюджеты, fallback на прежний SQL при несовпадении/partial/fact. 2→1 roundtrips на доказанном маршруте; live latency отдельно.
+
+Общие проверки A1160–A1165: Windows-target Release App.Checks 142 предупреждения / 0 ошибок; Core.Tests 498/501 PASS, 0 пропусков. Все три source-сбоя воспроизведены на исходном a96c69c: SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback; VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch; SqlScopedPurchasePriceTests.MaterialsSaleClearUsesTerminalProofEvenForStandaloneNoOpsAndInverse. После проверки восстановлен точный hash сборки. Live WPF/SQL, двухклиентская приёмка и скорость NOT RUN; рабочая БД не открывалась.

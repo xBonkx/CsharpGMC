@@ -637,13 +637,7 @@ internal static class SqlPlainPositionRead
             prefix = new(count);
         }
         var primary = field ?? SqlPositionNumericField.WorkCost;
-        var sql = WithSchema32Eligibility(CandidateSql)
-            .Replace(PlainPositionEligibility, prefix is not null ? MixedOpeningSupplierWorkEligibility :
-                allowProcurementFact ? SummarySupplierWorkSellWithFactEligibility :
-                SummarySupplierWorkCostEligibility, StringComparison.Ordinal)
-            .Replace("{{value}}", "p." + SqlPositionNumericPolicy.Column(primary), StringComparison.Ordinal)
-            .Replace("{{extra}}", field is null ? ",p.work_sell" : includeMarkupCost ? ",p.work_cost" : "", StringComparison.Ordinal)
-            .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+        var sql = SupplierWorkSql(field,includeMarkupCost,allowProcurementFact,prefix is not null);
         var rows = ReadCore(conn, tx, targets, sql, (reader, contract, position) =>
         {
             if (prefix is null) budget.ChargeIdentity(reader);
@@ -652,10 +646,59 @@ internal static class SqlPlainPositionRead
             SqlWriteValue Native(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
             SqlPurchasePriceOriginal Read(int ordinal, SqlPositionNumericField selected, SqlWriteValue? cost = null) =>
                 new(identity, Native(ordinal), SqlWriteValue.From(null), selected, cost);
-            return field is null ? new[] { Read(6, primary), Read(11, SqlPositionNumericField.WorkSell) }
+            return field is null ? SupplierWorkPair(identity,Native(6),Native(11))
                 : new[] { Read(6, primary, includeMarkupCost ? Native(11) : null) };
         }, prefix is null ? null : Enumerable.Range(0,targets.Count).Select(prefix.Mask).ToArray(), token, allowIneligible);
         return (prefix?.Complete(rows) ?? rows).SelectMany(row => row).ToArray();
+    }
+
+    private static string SupplierWorkSql(SqlPositionNumericField? field,bool includeMarkupCost,bool allowProcurementFact,
+        bool mixed,bool borrowedOpening=false)
+    {
+        var primary=field??SqlPositionNumericField.WorkCost;
+        return WithSchema32Eligibility(CandidateSql)
+            .Replace(PlainPositionEligibility,mixed?MixedOpeningSupplierWorkEligibility:
+                allowProcurementFact?SummarySupplierWorkSellWithFactEligibility:SummarySupplierWorkCostEligibility,StringComparison.Ordinal)
+            .Replace("{{value}}",borrowedOpening?"CAST(NULL AS float)":"p."+SqlPositionNumericPolicy.Column(primary),StringComparison.Ordinal)
+            .Replace("{{extra}}",borrowedOpening?",CAST(NULL AS float),p.id":
+                field is null?",p.work_sell":includeMarkupCost?",p.work_cost":"",StringComparison.Ordinal)
+            .Replace("{{lockPredicate}}","AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0",StringComparison.Ordinal);
+    }
+
+    private static SqlPurchasePriceOriginal[] SupplierWorkPair(SqlNoteWriteBaseline identity,SqlWriteValue cost,SqlWriteValue sell) =>
+        [new(identity,cost,SqlWriteValue.From(null),SqlPositionNumericField.WorkCost),
+         new(identity,sell,SqlWriteValue.From(null),SqlPositionNumericField.WorkSell)];
+
+    // This second statement uses the identical no-fact supplier predicate.
+    // The ordinary proof shares its already-bound @contract; no duplicate
+    // price operands are sent because the first display read owns them.
+    internal static void AppendBorrowedSupplierOpening(SqlCommand command,
+        IReadOnlyList<(long ContractId,long PositionId)> targets,long contract)
+    {
+        if(targets.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions ||
+            targets.Any(t=>t.ContractId!=contract || t.ContractId<=0 || t.PositionId<=0) ||
+            targets.Distinct().Count()!=targets.Count)
+            throw new ArgumentException("Expected one bounded Summary supplier opening.");
+        var sql=SupplierWorkSql(null,false,false,false,borrowedOpening:true);
+        command.CommandText+="\n"+sql.Replace("{{targets}}",BindTargets(command,targets,null),StringComparison.Ordinal)
+            .Replace("{{maskColumn}}","",StringComparison.Ordinal);
+    }
+
+    internal static IReadOnlyList<SqlPurchasePriceOriginal> DecodeBorrowedSupplierOpening(IDataReader reader,
+        IReadOnlyList<(long ContractId,long PositionId)> targets,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput> raw,Guid epoch,CancellationToken token)
+    {
+        var budget=new SqlFeedProjectionBudget();
+        var rows=DecodeEligibleRows(reader,targets,(r,contract,position)=>
+        {
+            if(r.FieldCount!=13 || r.GetGuid(0)!=epoch || SqlInteger.ReadInt64(r,12)!=position || !raw.TryGetValue(position,out var value))
+                throw new SqlWriteDependencyException("Недоступны точные исходные цены СМР Сводной.");
+            budget.ChargeIdentity(r);
+            var cost=SqlWriteValue.From(value.Cost);
+            var identity=new SqlNoteWriteBaseline(r,contract,position,schema32Fixture:true,verifiedValue:cost);
+            return SupplierWorkPair(identity,cost,SqlWriteValue.From(value.Sell));
+        },token);
+        return rows.SelectMany(row=>row).ToArray();
     }
 
     internal static string WithSchema32Eligibility(string template)
@@ -1180,23 +1223,7 @@ internal static class SqlPlainPositionRead
         token.ThrowIfCancellationRequested();
         using var cancellation = SqlReadCancellation.Register(command, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
-        if (allowIneligible)
-        {
-            var eligible = new List<T>(targets.Count);
-            var previous = -1;
-            while (reader.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                var ordinal = reader.GetInt32(10);
-                if (ordinal <= previous || ordinal >= targets.Count)
-                    throw new InvalidDataException("Ambiguous or unexpected eligible position original.");
-                previous = ordinal;
-                eligible.Add(project(reader, targets[ordinal].ContractId, targets[ordinal].PositionId));
-            }
-            if (reader.NextResult()) throw new InvalidDataException("Unexpected eligible position result.");
-            token.ThrowIfCancellationRequested();
-            return eligible.AsReadOnly();
-        }
+        if (allowIneligible) return DecodeEligibleRows(reader,targets,project,token);
         var result = new T[targets.Count];
         for (var index = 0; index < targets.Count; index++)
         {
@@ -1210,6 +1237,26 @@ internal static class SqlPlainPositionRead
         if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous or unexpected position original result.");
         token.ThrowIfCancellationRequested();
         return Array.AsReadOnly(result);
+    }
+
+    private static IReadOnlyList<T> DecodeEligibleRows<T,TReader>(TReader reader,
+        IReadOnlyList<(long ContractId,long PositionId)> targets,Func<TReader,long,long,T> project,CancellationToken token)
+        where TReader:IDataReader
+    {
+        var eligible=new List<T>(targets.Count);
+        int previous=-1;
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var ordinal=reader.GetInt32(10);
+            if (ordinal <= previous || ordinal >= targets.Count)
+                throw new InvalidDataException("Ambiguous or unexpected eligible position original.");
+            previous=ordinal;
+            eligible.Add(project(reader,targets[ordinal].ContractId,targets[ordinal].PositionId));
+        }
+        if(reader.NextResult())throw new InvalidDataException("Unexpected eligible position result.");
+        token.ThrowIfCancellationRequested();
+        return eligible.AsReadOnly();
     }
 
     // Same-size batches with the same uniform/mixed shape reuse SQL text.
