@@ -16,6 +16,9 @@ public partial class EstimateView
         internal SqlWritePreparedCommand? NativeWriter { get; set; }
         internal IReadOnlyList<SqlWriteChange>? Inputs { get; init; }
         internal SqlScopedNumericCell? OtherFieldOriginal { get; set; }
+        internal SqlFinancialGraphCommand.FinancialRootSeries.Reservation? RootReservation { get; init; }
+        internal CostMaterialsPosition? RootCombined { get; init; }
+        internal MaterialsRow? RootDisplay { get; init; }
         // The same native row may compose a sale with a plan, or with an
         // already accepted literal quantity. In both cases join unit operands
         // on the immutable original; the normal renderer computes sums once.
@@ -95,13 +98,37 @@ public partial class EstimateView
     internal sealed record MaterialAggregate((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Tiles,
         Dictionary<MaterialsRow, MaterialsRow> Headers);
 
+    private static MaterialMoneyBatch? FinancialRootMaterialBatch(IReadOnlyCollection<MaterialMoneyBatch> items)
+    {
+        if(items.Count is <1 or >3)return null;
+        var heads=items.Where(b=>b.RootReservation is {} token &&
+            !items.Any(other=>ReferenceEquals(other.RootReservation?.Previous,token))).Take(2).ToArray();
+        if(heads is not [var last] || last.RootReservation is not {} latest || last.RootCombined is not {} combined ||
+            FinancialRootDisplayChain(latest) is not {} chain || chain.Length!=items.Count ||
+            !last.Before.TryGetValue(latest.Position,out var source) || combined.Id!=source.Id ||
+            items.Any(b=>b.RootReservation is null || b.Before.Count!=1 || b.After.Count!=1 ||
+                !ReferenceEquals(b.Before.GetValueOrDefault(source.Id),source) ||
+                !chain.Any(token=>ReferenceEquals(token,b.RootReservation))))return null;
+        return chain.All(token=>items.Count(b=>ReferenceEquals(token,b.RootReservation))==1)?last:null;
+    }
+
     internal static MaterialAggregate? ProjectMaterialsAggregate(CostMaterialsData data, string mode, IReadOnlyList<MaterialsRow> built,
         IReadOnlyList<MaterialMoneyBatch> drafts, MaterialsTileTotals.GroupedCounts? grouped, MaterialsTileTotals.TotalCounts? ordered,
         CancellationToken token)
     {
         var before = new Dictionary<long, CostMaterialsPosition>(); var after = new Dictionary<long, CostMaterialsPosition>();
         var single = new Dictionary<long, MaterialMoneyBatch>();
-        foreach (var draft in drafts)
+        // Each physical financial root contributes one already canonical image:
+        // the latest exact reserved prefix, never a sum of overlapping row drafts.
+        foreach(var root in drafts.Where(d=>d.RootReservation is not null).GroupBy(d=>d.RootReservation!.Position))
+        {
+            token.ThrowIfCancellationRequested();
+            var items=root.ToArray();
+            if(FinancialRootMaterialBatch(items) is not {} last || last.RootCombined is not {} combined ||
+                !last.Before.TryGetValue(root.Key,out var original) || !before.TryAdd(root.Key,original))return null;
+            after.Add(root.Key,combined);
+        }
+        foreach (var draft in drafts.Where(d=>d.RootReservation is null))
             foreach (var (id, value) in draft.After)
             {
                 token.ThrowIfCancellationRequested();
@@ -305,7 +332,11 @@ public partial class EstimateView
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
-            var projectContract = (warm || AllPending()) && SameContractBasis() && batches.All(b => b.Inputs is not null);
+            var rootDocument=batches.Any(b=>b.RootReservation is {Field:"qty" or "price"});
+            var exactRootOrder=!rootDocument || _scopedCellBurst is {FinancialRootBasis:not null} root &&
+                root.Accepted.Count==batches.Length && root.Accepted.All(a=>batches.Any(b=>
+                    ReferenceEquals(b.NativeWriter,a.Command) && ReferenceEquals(b.Inputs,a.Command.Intent.Changes)));
+            var projectContract = (warm || AllPending()) && SameContractBasis() && batches.All(b => b.Inputs is not null) && exactRootOrder;
             var series = PendingRootMoneySeries("materials",batches.Length,out var seriesCurrent);
             var sale = pending is [{ Batch: { Before.Count: 1, After.Count: 1, Scalar: MaterialDisplayCell.Sale, NativeWriter: {} writerForSale } } onePrice] &&
                 SqlServerCostSummary.LiteralRootPrice(writerForSale) is { Target.Field: "price" } ? onePrice : null;

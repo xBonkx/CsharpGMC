@@ -48,7 +48,18 @@ public partial class EstimateView
         if(!Match("system_id",native.SystemId) || !Match("name",operand.Plan.Identity.Name.Value) ||
             !Match("unit",operand.Plan.Identity.Unit.Value) || !Number("qty",native.Qty) || !Number("price",native.UPrice))
             return null;
+        if(!TryFinancialRootProjection(basis,id,field,out _,out _,out var latest) ||
+            FinancialRootDisplayChain(latest) is not {} chain || chain.Any(r=>r.Field==field) ||
+            !SummaryFinancialRootPaintCurrent(row,latest))return null;
         return new(basis,plans,operand,data,native);
+    }
+
+    private bool SummaryFinancialRootPaintCurrent(SummaryRow row,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
+    {
+        var drafts=_summaryMoneyDrafts.Values.Where(d=>ReferenceEquals(d.PriceOwner,row) && d.RootReservation is not null).ToArray();
+        if(latest is null)return drafts.Length==0;
+        return FinancialRootSummaryDraft(drafts) is {} prior && ReferenceEquals(prior.RootReservation,latest) &&
+            ReferenceEquals(row.ShownMoney.Value,prior.RootDisplay);
     }
 
     private bool? TryQueueSummaryFinancialRoot(ScopedSummaryInlineEdit edit,string input)
@@ -62,8 +73,9 @@ public partial class EstimateView
             !ScopedSummaryInlineAdmissionCurrent(edit))return false;
         // An unsupported literal may still go through the established single
         // price route while idle, never while an independent series owns FIFO.
-        if(!TryFinancialRootLiteral(offer.Basis,row.PositionId,field,input,out var change) || change is null)
+        if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out var reservation) || reservation is null)
             return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty"?false:null;
+        var change=reservation.Change;
 
         var basis=offer.Basis;var native=offer.Native;var data=offer.Data;var grid=SummaryGrid;
         var items=grid.ItemsSource;var seen=_summaryFeedObserved;var kinds=_summaryFeedKinds;
@@ -94,7 +106,7 @@ public partial class EstimateView
             row.QtyRaw==qtyRaw && row.PriceUnitRaw==saleRaw && row.CostUnitRaw==costRaw &&
             !row.IsFact && !row.SupplierMixed && row.SupplierGroupKey is null && !row.HasKids;
         if(!Owns() || ProjectSummaryRootMoney(row,native,data,change,Owns,
-                graph=>basis.FinancialRoots!.OwnsCommand(graph,basis.Original,id,field)) is not {} paint)return false;
-        return QueueFinancialRoot(row,id,"summary",field,input,row.Name,basis,Owns,paint.Begin,paint.Prepared);
+                graph=>basis.FinancialRoots!.OwnsCommand(graph,basis.Original,id,field),reservation) is not {} paint)return false;
+        return QueueFinancialRoot(row,id,"summary",field,input,row.Name,basis,Owns,paint.Begin,paint.Prepared,reservation:reservation);
     }
 }

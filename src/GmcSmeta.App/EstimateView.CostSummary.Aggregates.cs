@@ -19,7 +19,9 @@ public partial class EstimateView
         return amounts;
     }
     private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null, SummaryRow? PriceOwner = null, IReadOnlyList<SqlWriteChange>? Inputs = null,
-        Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null, SqlWritePreparedCommand? RootWriter = null)
+        Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null, SqlWritePreparedCommand? RootWriter = null,
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? RootReservation = null,
+        IReadOnlyDictionary<long,CostSummaryRow>? RootCombined = null, SummaryRow? RootDisplay = null)
     {
         internal Task<SharedSaleFrame?>? EstimateSale { get; set; }
     }
@@ -161,11 +163,38 @@ public partial class EstimateView
             _summaryMoneyDrafts.Values.Count(d => ReferenceEquals(row, d.PriceOwner)) == commands.Length ? joint : null;
     }
 
+    private static SummaryMoneyDraft? FinancialRootSummaryDraft(IReadOnlyCollection<SummaryMoneyDraft> drafts)
+    {
+        if(drafts.Count is <1 or >3 || drafts.Any(d=>!d.Complete || d.RootReservation is null))return null;
+        var heads=drafts.Where(d=>!drafts.Any(other=>ReferenceEquals(other.RootReservation?.Previous,d.RootReservation))).Take(2).ToArray();
+        if(heads is not [var last] || last.RootReservation is not {} latest ||
+            FinancialRootDisplayChain(latest) is not {} chain || chain.Length!=drafts.Count ||
+            last.RootCombined?.GetValueOrDefault(latest.Position) is null || last.RootDisplay is null)return null;
+        return chain.All(token=>drafts.Count(d=>ReferenceEquals(token,d.RootReservation))==1)?last:null;
+    }
+
     private void UpdateSummaryCombinedPrice(SummaryRow owner, CostSummaryData data,
         Func<IReadOnlyDictionary<long, CostSummaryRow>?>? preparedPaint = null)
     {
         var drafts = _summaryMoneyDrafts.Values.Where(d => ReferenceEquals(owner, d.PriceOwner)).ToArray();
         var id = owner.PositionId;
+        if(drafts.Any(d=>d.RootReservation is not null))
+        {
+            // The common reservation prefix already supplied the canonical
+            // combined row before SQL. Do not recalculate or count it twice.
+            if(FinancialRootSummaryDraft(drafts) is {} latest)
+            {
+                if(drafts.Length>1)_summaryCombinedPrices[owner]=latest.RootCombined!;
+                else _summaryCombinedPrices.Remove(owner);
+                owner.SetBurstPriceMoney(latest.RootDisplay);
+            }
+            else
+            {
+                _summaryCombinedPrices.Remove(owner);
+                owner.SetBurstPriceMoney(owner); // missing/unknown predecessor: authoritative readback only
+            }
+            return;
+        }
         CostSummaryRow? native;
         if (drafts.Length > 1 && drafts.All(d => d.Complete && d.Inputs is not null) &&
             (preparedPaint is null ? SqlServerCostSummary.ComposeSummaryPriceInputs(data, id, drafts.Select(d => d.Inputs!)) : preparedPaint()) is { } joint)
@@ -345,12 +374,26 @@ public partial class EstimateView
         try
         {
             var drafts = _summaryMoneyDrafts.Values.ToArray();
+            // The temporary display keys are intentionally not SQL tickets.
+            // For a document-affecting dependent root, use the actual prepared
+            // FIFO order and only after every displayed scalar owns its command.
+            bool financialRootDrafts=drafts.Any(d=>d.RootReservation is not null);
+            bool exactFinancialOrder=false;
+            if(financialRootDrafts && _scopedCellBurst is {FinancialRootBasis:not null} root &&
+                root.Accepted.Count==drafts.Length && root.Accepted.All(a=>
+                    _summaryMoneyDrafts.TryGetValue(a.Command.Intent.OperationId,out var own) &&
+                    own.RootReservation is not null && ReferenceEquals(own.Inputs,a.Command.Intent.Changes)))
+            {
+                drafts=root.Accepted.Select(a=>_summaryMoneyDrafts[a.Command.Intent.OperationId]).ToArray();
+                exactFinancialOrder=true;
+            }
             var tab = _acceptedCellTab;
             var arrival = _scopedCellBurst?.Arrival as WarmSummaryRoot;
             bool ExactArrival() => arrival is null || tab is not null && ReferenceEquals(tab,NavigableCellTab) &&
                 (ReferenceEquals(WarmPaintPrefix(tab,"summary",_scopedCellReadbacks.Count),arrival) ||
                     ReferenceEquals(tab.WarmPairReturn?.First,arrival.Image) && CarriedWarmPair(tab,arrival));
-            var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival();
+            var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival() ||
+                financialRootDrafts && drafts.Any(d=>!d.FixedDocument) && !exactFinancialOrder;
             if (discardPrevious || cannotProject)
             {
                 RestoreFrame(retryOnIdle: cannotProject);

@@ -34,7 +34,22 @@ public partial class EstimateView
             !(qty.Value is double raw && double.IsFinite(raw) && Money.FromDouble(raw)==source.Qty ||
               qty.Value is null && source.Qty==0m)) return null;
         if(field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
+        if(!TryFinancialRootProjection(basis,source.Id,field,out _,out _,out var latest) ||
+            FinancialRootDisplayChain(latest) is not {} chain || chain.Any(r=>r.Field==field) ||
+            !MaterialsFinancialRootPaintCurrent(row,latest))return null;
         return (basis,snapshot,operand);
+    }
+
+    private bool MaterialsFinancialRootPaintCurrent(MaterialsRow row,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
+    {
+        var previews=_materialsSalePreviews.Where(p=>ReferenceEquals(p.Key.Row,row) && p.Value.Batch?.RootReservation is not null).ToArray();
+        if(latest is null)return previews.Length==0;
+        if(previews.Length==0 || previews.Any(p=>p.Value.Uncertain || p.Value.SupersededFinancial ||
+                p.Value.Visit!=_materialsFeedVisit || !ReferenceEquals(p.Value.Snapshot,_materialsData)) ||
+            FinancialRootMaterialBatch(previews.Select(p=>p.Value.Batch!).ToArray()) is not {} last ||
+            !ReferenceEquals(last.RootReservation,latest) || last.RootDisplay is not {} combined)return false;
+        return previews.All(p=>p.Key.Scalar is {} cell &&
+            row.OwnsFinancialRootPaint(cell,p.Value.Token,p.Value.SettledAfter!=long.MaxValue,combined));
     }
 
     // A null offer means the original (idle) formula/graph editor may handle
@@ -48,14 +63,21 @@ public partial class EstimateView
             !ReferenceEquals(plan.Original,current.Original)) return false;
         // Materials has historically treated an empty quantity edit as zero.
         var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;
-        if(!TryFinancialRootLiteral(plan.Financial,row.PositionId,field,literal,out var price) || price is null)
+        if(!TryFinancialRootReservation(plan.Financial,row.PositionId,field,literal,out var reservation) || reservation is null)
             return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty" ? false : null;
-        if(row.Source is not {} source || MaterialsGrid is not {} grid)return false;
-        // Exact same native price change drives the canonical existing Material
-        // display math before the command preparation/SQL. No optimistic receipt.
-        var painted=ProjectMaterialsMoney([price],field,new Dictionary<long,CostMaterialsPosition>{{source.Id,source}},[row])
-            .GetValueOrDefault(row);
-        if(painted?.PreparedMoneyBatch is not {} batch) return false;
+        if(row.Source is not {} source || MaterialsGrid is not {} grid ||
+            FinancialRootDisplayChain(reservation) is not {} chain || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return false;
+        // Independent scalar slots retain their exact outcome; the one
+        // canonical combined row is computed from all reserved native operands.
+        var price=reservation.Change;
+        var sources=new Dictionary<long,CostMaterialsPosition>{{source.Id,source}};
+        var cell=field switch {"qty"=>MaterialDisplayCell.Quantity,"price"=>MaterialDisplayCell.Sale,_=>MaterialDisplayCell.Cost};
+        var painted=ProjectMaterialsMoney([price],field,sources,[row]).GetValueOrDefault(row);
+        if(painted?.PreparedMoneyBatch is not {} single) return false;
+        var combined=chain.Length==1?painted:ProjectMaterialsMoney(chain.Select(r=>r.Change).ToArray(),field,sources,[row]).GetValueOrDefault(row);
+        if(combined?.PreparedMoneyBatch?.After.GetValueOrDefault(source.Id) is not {} final)return false;
+        var batch=single with {Scalar=cell,RootReservation=reservation,RootCombined=final,RootDisplay=combined};
+        painted.PreparedMoneyBatch=batch;
 
         var owner=_scopedCursor;var observed=_materialsFeedObserved;var kinds=_materialsFeedKinds;
         var session=_scopedSession;var connection=_sqlConnectionString;var items=grid.ItemsSource;
@@ -88,12 +110,11 @@ public partial class EstimateView
             row.UnitCost==source.Plan && row.Price==source.Price && row.CostRaw==MaterialsPlanInput(source) &&
             row.PriceRaw==MaterialsSaleInput(source) && row.QtyRaw==source.Qty.ToString("0.############################",Ru) && !row.HasFact;
         if(!Admitting())return false;
-        var cell=field switch {"qty"=>MaterialDisplayCell.Quantity,"price"=>MaterialDisplayCell.Sale,_=>MaterialDisplayCell.Cost};
         var text=field switch {"qty"=>painted.QtyText,"price"=>painted.PriceText,_=>painted.CostText};
         Action<PendingCellOutcome>? Paint()
         {
-            if(!Admitting())return null;
-            var money=BeginMaterialsCellDisplay(editor,text,cell,painted);
+            if(!Admitting() || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return null;
+            var money=BeginMaterialsCellDisplay(editor,text,cell,painted,combined);
             if(money is null)return null;
             if(field!="qty")return money;
             if(!Owns()){money(PendingCellOutcome.Rejected);return null;}
@@ -108,7 +129,7 @@ public partial class EstimateView
             // aggregate worker; QueueMaterialsAggregate cancels that frame.
             if(Owns() && prepared.Adapter is SqlFinancialGraphCommand graph &&
                 plan.Financial.FinancialRoots!.OwnsCommand(graph,plan.Financial.Original,source.Id,field) &&
-                prepared.Intent.Changes.Contains(price) && _materialsSalePreviews.TryGetValue((row,null),out var preview) &&
+                prepared.Intent.Changes.Contains(price) && _materialsSalePreviews.TryGetValue((row,cell),out var preview) &&
                 ReferenceEquals(preview.Batch,batch))
             {
                 preview.Batch=batch with {Inputs=prepared.Intent.Changes,NativeWriter=prepared};
@@ -116,6 +137,6 @@ public partial class EstimateView
             }
             return null;
         }
-        return QueueFinancialRoot(row,source.Id,"materials",field,literal,"Материалы: "+row.Name,plan.Financial,Owns,Paint,Prepared);
+        return QueueFinancialRoot(row,source.Id,"materials",field,literal,"Материалы: "+row.Name,plan.Financial,Owns,Paint,Prepared,reservation:reservation);
     }
 }

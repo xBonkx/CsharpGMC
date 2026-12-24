@@ -15,6 +15,25 @@ public partial class EstimateView
         Func<SqlWriteChange, CostPurchasePaint?> Project);
     private CostPurchaseEdit? _addressedMaterialsPurchase, _addressedSummaryPurchase;
 
+    // Use the common dispatcher reservation chain as the only source of new
+    // raw operands. Distinct fields make the untouched scalar before-images
+    // match the immutable cost row; the canonical renderers apply the changes.
+    private static SqlFinancialGraphCommand.FinancialRootSeries.Reservation[]? FinancialRootDisplayChain(
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
+    {
+        if(latest is null)return [];
+        var chain=new List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation>(3);
+        var fields=new HashSet<string>();
+        for(var next=latest;next is not null;next=next.Previous)
+        {
+            if(next.Position!=latest.Position || next.Field is not ("qty" or "price" or "purchase_price") ||
+                !fields.Add(next.Field) || chain.Count==3)return null;
+            chain.Add(next);
+        }
+        chain.Reverse();
+        return chain.ToArray();
+    }
+
     private CostPurchaseEdit? CaptureCostPurchase(object row, DataGridColumn column, long id, long system,
         string name, string unit, decimal qty, decimal sale, decimal? plan, string openText, string mode,
         Func<bool> tabOwner, Func<SqlWriteChange, CostPurchasePaint?> project)
@@ -177,7 +196,9 @@ public partial class EstimateView
         decimal totalCost=amounts.MaterialCost;
         foreach(var draft in _summaryMoneyDrafts.Values)
         {
-            if (!draft.Complete || !draft.FixedDocument || draft.Text || draft.PriceOwner is not null ||
+            if (!draft.Complete || !draft.FixedDocument || draft.Text ||
+                draft.PriceOwner is not null && !(draft.RootReservation is {Previous:null,Field:"purchase_price"} &&
+                    ReferenceEquals(draft.Rows,draft.RootCombined)) ||
                 !_addressedSummaryBefore.TryGetValue(draft,out var old) || draft.Rows.Count!=1 ||
                 draft.Rows.GetValueOrDefault(old.Id) is not {} next || !ids.Add(old.Id) ||
                 draft.Inputs is not {} inputs || !SqlServerCostSummary.CompleteSummaryMoneyScope(inputs,draft.Rows,out var fixedDocument) ||
@@ -269,7 +290,8 @@ public partial class EstimateView
     // Only a fixed document purchase may publish an *early* aggregate; price
     // and quantity additionally depend on the prepared authoritative graph.
     private CostPurchasePaint? ProjectSummaryRootMoney(SummaryRow row,CostSummaryRow native,
-        CostSummaryData data,SqlWriteChange change,Func<bool> owns,Func<SqlFinancialGraphCommand,bool> ownsCommand)
+        CostSummaryData data,SqlWriteChange change,Func<bool> owns,Func<SqlFinancialGraphCommand,bool> ownsCommand,
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? reservation=null)
     {
         var id=native.Id;
         var field=change.Target.Field;
@@ -279,9 +301,22 @@ public partial class EstimateView
         var money=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],[change]);
         if (money.GetValueOrDefault(id) is not {} post) return null;
         var shown=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
+        IReadOnlyDictionary<long,CostSummaryRow> combined=money;
+        var combinedLabel=shown;
+        if(reservation is not null)
+        {
+            if(FinancialRootDisplayChain(reservation) is not {} chain || !SummaryFinancialRootPaintCurrent(row,reservation.Previous))return null;
+            if(chain.Length>1)
+            {
+                combined=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],chain.Select(r=>r.Change).ToArray());
+                if(combined.GetValueOrDefault(id) is not {} joint)return null;
+                combinedLabel=SummaryRowFromRec(ToRec(joint),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
+            }
+        }
         SummaryProjection? aggregate=null;
         SummaryMoneyDraft? early=null;
         Guid displayKey=Guid.Empty;
+        bool paintedEarly=false;
         bool OwnDraft()=>early is not null && _summaryMoneyDrafts.TryGetValue(displayKey,out var own) && ReferenceEquals(own,early);
         void Settle(PendingCellOutcome outcome)
         {
@@ -289,19 +324,26 @@ public partial class EstimateView
             if(outcome==PendingCellOutcome.Rejected)
             {
                 _summaryMoneyDrafts.Remove(displayKey);
-                if(ReferenceEquals(aggregate,_summaryAggregateBaseline) && !TryPaintAddressedSummaryDrafts(aggregate))
-                    RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
+                if(ReferenceEquals(aggregate,_summaryAggregateBaseline))
+                {
+                    if(reservation is not null)UpdateSummaryCombinedPrice(row,data);
+                    if(!TryPaintAddressedSummaryDrafts(aggregate))RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
+                }
             }
             else if(outcome==PendingCellOutcome.Uncertain)
             {
                 _summaryMoneyDrafts[displayKey]=early! with {Complete=false};
-                if(ReferenceEquals(aggregate,_summaryAggregateBaseline))RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
+                if(ReferenceEquals(aggregate,_summaryAggregateBaseline))
+                {
+                    if(reservation is not null)UpdateSummaryCombinedPrice(row,data);
+                    RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
+                }
             }
             else ScheduleSummaryDeferredFrame();
         }
         Action<PendingCellOutcome>? Begin()
         {
-            if (!owns()) return null;
+            if (!owns() || reservation is not null && !SummaryFinancialRootPaintCurrent(row,reservation.Previous)) return null;
             if (_scopedCellBurst is null) ClearSummarySalePreview(_summarySalePreviewOwner);
             if (!owns()) return null;
             var token=_summarySalePreviewOwner ??= new([]);
@@ -311,14 +353,32 @@ public partial class EstimateView
                     marked:field=="price"?shown.PriceMark:shown.CostMark,money:new(()=>shown));
             if (!owns() || !ReferenceEquals(token,_summarySalePreviewOwner)) { complete(PendingCellOutcome.Rejected); return null; }
             token.Cells.Add(complete);
-            if(field=="purchase_price" && _summaryAggregateBaseline is {} baseline && owns())
+            if((reservation is not null || field=="purchase_price") && _summaryAggregateBaseline is {} baseline &&
+                ReferenceEquals(data,baseline.AmountSnapshot.Data) && owns())
             {
                 // A provisional display key remains local; SQL creates the
                 // real operation only after this synchronous paint returns.
                 aggregate=baseline; displayKey=Guid.NewGuid();
-                early=new(money,true,true,Inputs:[change]);
+                early=new(money,true,field=="purchase_price",PriceOwner:reservation is null?null:row,Inputs:[change],
+                    RootReservation:reservation,RootCombined:reservation is null?null:combined,RootDisplay:reservation is null?null:combinedLabel);
                 _addressedSummaryBefore.Add(early,native);
                 _summaryMoneyDrafts.Add(displayKey,early);
+                if(reservation is not null)
+                {
+                    UpdateSummaryCombinedPrice(row,data);
+                    if(!owns() || !OwnDraft() || !ReferenceEquals(row.ShownMoney.Value,combinedLabel))
+                    {
+                        complete(PendingCellOutcome.Rejected);Settle(PendingCellOutcome.Rejected);return null;
+                    }
+                    if(field=="purchase_price" && reservation.Previous is null && TryPaintAddressedSummaryDrafts(baseline))
+                    {
+                        paintedEarly=true;
+                        StartupTrace.Mark("summary_addressed_group_immediate");
+                    }
+                    else if(reservation.Previous is not null)
+                        RefreshSummaryMoneyDrafts(baseline,discardPrevious:true);
+                    return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};
+                }
                 var paintGeneration=_summaryDraftGeneration;
                 if(!TryPaintAddressedSummaryDrafts(baseline))
                 {
@@ -337,6 +397,20 @@ public partial class EstimateView
         {
             if(!owns() || prepared.Adapter is not SqlFinancialGraphCommand graph || !ownsCommand(graph) ||
                 !prepared.Intent.Changes.Contains(change))return null;
+            if(reservation is not null && OwnDraft() && aggregate is not null && ReferenceEquals(aggregate,_summaryAggregateBaseline))
+            {
+                var complete=SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes,money,out var fixedDocument);
+                if(!complete || fixedDocument!=early!.FixedDocument)return null;
+                var key=prepared.Intent.OperationId;
+                var admitted=early with {Inputs=prepared.Intent.Changes,RootWriter:fixedDocument?null:prepared,
+                    FinishIdleRow=CaptureSummaryDisplayIdleRow(prepared,aggregate)};
+                if(!_summaryMoneyDrafts.TryAdd(key,admitted))return null;
+                _addressedSummaryBefore.Add(admitted,native);
+                _summaryMoneyDrafts.Remove(displayKey);displayKey=key;early=admitted;
+                if(!paintedEarly || _summaryMoneyDrafts.Values.Any(d=>!d.FixedDocument || !d.Complete))
+                    RefreshSummaryMoneyDrafts(aggregate);
+                return null;
+            }
             if(OwnDraft() && aggregate is not null && ReferenceEquals(aggregate,_summaryAggregateBaseline) &&
                 prepared.Intent.Changes.Count==2 && prepared.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") && c.Expected.Equals(c.Desired)))
             {
