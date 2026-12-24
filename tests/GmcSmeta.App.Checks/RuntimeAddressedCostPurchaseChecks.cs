@@ -120,18 +120,29 @@ internal static class RuntimeAddressedCostPurchaseChecks
             if(candidates.Count!=Count) failed=true;
             var actual=new List<Candidate>();
             var bursts=new HashSet<object>(ReferenceEqualityComparer.Instance);
-            var timings=new List<(double Enter,double Next,int Index)>();
+            var timings=new List<(double Enter,double Next,string Target,bool Transition)>();
+            var phases=new List<(string Name,double Ms)>();
             var messages=new List<string>();
             Stopwatch? previousEnter=null;
             foreach(var c in candidates)
             {
+                string targetVisibility="unknown";
+                bool transition=previousEnter is not null;
                 var begin=Stopwatch.StartNew();
                 // One physical WPF BeginEdit attempt, no waiting/retry after rejection.
-                var editor=ScopedEnterHarness.Begin(grid,c.Row,col);
-                double next=previousEnter?.Elapsed.TotalMilliseconds??begin.Elapsed.TotalMilliseconds;
+                // Reuse the same measured path as КП: no forced scroll for an actual
+                // visible target, and native scroll/layout retained for all other targets.
+                var editor=ScopedEnterHarness.Begin(grid,c.Row,col,(name,ms)=>
+                {
+                    phases.Add((name,ms));
+                    if(name is "target_visible" or "target_scroll")targetVisibility=name;
+                });
+                double beginMs=begin.Elapsed.TotalMilliseconds;
+                double next=previousEnter?.Elapsed.TotalMilliseconds??beginMs;
+                if(targetVisibility=="unknown")failed=true;
                 if(editor is null || Field(EditorKey()) is not {} edit || !Equals(Get(edit,"Id"),c.Id))
                 {
-                    messages.Add($"BLOCKED {tab} row={c.Id} first_attempt=true ms={next:F1} addressed_editor={Field(EditorKey()) is not null} {State()}");
+                    messages.Add($"BLOCKED {tab} row={c.Id} first_attempt=true target={targetVisibility} ms={next:F1} begin_ms={beginMs:F1} addressed_editor={Field(EditorKey()) is not null} {State()}");
                     if(editor is not null || GridEditInteraction.EditingCellContent(grid) is not null)
                     {grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);}
                     failed=true;previousEnter=null;continue;
@@ -160,12 +171,27 @@ internal static class RuntimeAddressedCostPurchaseChecks
                 // No dispatcher pump between Enter and this check: pending amount and margin
                 // must already have been painted by the real WPF commit handler.
                 bool exact=show==c.Expected;
-                timings.Add((enterMs,next,actual.Count));
-                messages.Add($"ENTER {tab} row={c.Id} first_attempt=true enter_ms={enterMs:F1} next_ms={next:F1} immediate={exact} "+
+                timings.Add((enterMs,next,targetVisibility,transition));
+                messages.Add($"ENTER {tab} row={c.Id} first_attempt=true target={targetVisibility} enter_ms={enterMs:F1} next_ms={next:F1} begin_ms={beginMs:F1} immediate={exact} "+
                     $"shown={show} expected={c.Expected}");
                 if(!exact || enterMs>BudgetMs || actual.Count>1 && next>BudgetMs)failed=true;
             }
             foreach(var message in messages)Console.WriteLine(message);
+            foreach(var group in phases.GroupBy(x=>x.Name))
+            {
+                var times=group.Select(x=>x.Ms).Order().ToArray();
+                Console.WriteLine($"BEGIN_PHASE {tab} {group.Key} n={times.Length} p95_ms={times[(int)Math.Ceiling(times.Length*.95)-1]:F1} max_ms={times[^1]:F1}");
+            }
+            // Report both classes, even when a real candidate sequence has
+            // none in one of them. Exclude first/restarted attempts from the
+            // transition distribution; the original all-edit result is retained.
+            foreach(var target in new[]{"target_visible","target_scroll"})
+            {
+                var group=timings.Where(t=>t.Transition && t.Target==target).ToArray();
+                var next=group.Select(t=>t.Next).Order().ToArray();
+                double p95=next.Length==0?double.NaN:next[(int)Math.Ceiling(next.Length*.95)-1];
+                Console.WriteLine($"TARGET {tab} {target} n={next.Length} next_p95_ms={p95:F1} next_max_ms={(next.Length==0?double.NaN:next[^1]):F1} enter_max_ms={(group.Length==0?double.NaN:group.Max(t=>t.Enter)):F1}");
+            }
             var settle=Stopwatch.StartNew();
             Program.PumpUntil(Idle,tab+" SQL/readback settle");
             Console.WriteLine($"SETTLED {tab} submitted={actual.Count}/{Count} ms={settle.Elapsed.TotalMilliseconds:F1} {State()}");
