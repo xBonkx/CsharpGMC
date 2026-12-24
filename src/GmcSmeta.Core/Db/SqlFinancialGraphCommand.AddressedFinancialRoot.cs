@@ -8,12 +8,12 @@ internal sealed partial class SqlFinancialGraphCommand
     // Exact standalone company root with one EXISTING, unpriced procurement
     // row. The same canonical material/sale DML and full raw map receipt are
     // reused; only the irrelevant graph-wide dependencies are removed.
-    private sealed class AddressedFinancialRoot(SqlFinancialGraphOriginal basis,SqlMaterialMarkupOriginal row,string field)
+    private sealed class AddressedFinancialRoot(SqlFinancialGraphOriginal basis,SqlMaterialMarkupOriginal row,string rootField)
     {
         internal long Position=>row.PositionId;
-        internal string Field=>field;
+        internal string Field=>rootField;
         internal SqlMaterialMarkupOriginal Row=>row;
-        private SqlPurchasePriceOriginal Amount=>field=="price"?row.Sale:row.Plan;
+        private SqlPurchasePriceOriginal Amount=>rootField=="price"?row.Sale:row.Plan;
 
         internal static bool MatchesGraph(SqlFinancialGraphOriginal original,SqlMaterialMarkupOriginal row)
         {
@@ -53,7 +53,7 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if(!ReferenceEquals(basis.Graph,original.Graph) || original.Identity!=basis.Identity || original.FixtureNonce!=basis.FixtureNonce ||
                 changes.Count!=2 || !MatchesGraph(original,row))return false;
-            var target=new SqlWriteTarget(SqlWriteEntity.Position,Position,field);
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,Position,rootField);
             var map=new SqlWriteTarget(SqlWriteEntity.Position,Position,"formulas");
             var amount=changes.SingleOrDefault(c=>c.Target==target);
             var formula=changes.SingleOrDefault(c=>c.Target==map);
@@ -114,7 +114,7 @@ internal sealed partial class SqlFinancialGraphCommand
             {
                 Sale=new SqlPurchasePriceOriginal(row.Sale.Identity,price,row.Sale.Formulas,SqlPositionNumericField.SalePrice),
                 Plan=new SqlPurchasePriceOriginal(row.Plan.Identity,plan,row.Plan.Formulas,SqlPositionNumericField.PurchasePrice)
-            },field);
+            },rootField);
         }
     }
 }
