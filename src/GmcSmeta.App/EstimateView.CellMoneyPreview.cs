@@ -16,12 +16,101 @@ public partial class EstimateView
     private readonly GridSearchRequestSlot _cellMoneyCalculation = new();
     private bool _cellMoneyPreviewActive, _cellMoneyUnknown, _cellMoneyWorkerRunning;
     private bool _cellMoneyWaiting;
+    // A display-only accumulator for this exact ordinary financial-root owner.
+    // The full canonical proof runs once, never once per reserved price.
+    private bool _rootSaleMode;
+    private EstimateDeletePreview.RootSaleProjection? _rootSaleMoney;
+    private int _rootSalePublished;
+
+    private bool RootSaleOwner(EstimateDocument snapshot) =>
+        ReferenceEquals(snapshot,_estimate) && OrdinaryEstimateMoneyOwner && OrdinaryCellMoneyView &&
+        _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && !_detached &&
+        !_serverConflict && _saveError is null &&
+        _scopedCellBurst is {FinancialRootBasis:not null,CostTabOwner:null} burst &&
+        ReferenceEquals(burst.Document,snapshot) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
+        ReferenceEquals(burst.FinancialRootBasis,_scopedEstimateFinancial) &&
+        _bulkMoneyBasis is null && _pendingEstimateInserts.Count==0 && _bulkInsertPreview is null &&
+        _draftDeleteHiddenIds.Count==0 && !_cellMoneyUnknown;
+
+    private void AbandonRootSaleMoney()
+    {
+        if(!_rootSaleMode)return;
+        _rootSaleMode=false;_rootSaleMoney=null;_rootSalePublished=0;
+        // A sparse waiting frame must not mask a newly uncertain full one.
+        _cellMoneyWaiting=false;
+    }
+
+    private bool MarkRootSaleSectionPending(EstimateDocument snapshot)
+    {
+        if(!RootSaleOwner(snapshot) || CurrentMoneyRowIndex is not {} index ||
+            _cellMoneyEdits.Count==0 || index.MountedPosition(_cellMoneyEdits[^1].PositionId) is not {} root ||
+            index.FindSection(root.Source.SystemId) is not {} section) return false;
+        int? parentId=section.Source.ParentSystemId;
+        var parent=parentId.HasValue?index.FindSection(parentId.Value):null;
+        if(parentId.HasValue&&parent is null)return false;
+        long generation=_cellMoneyGeneration;
+        section.SetEditAmountPreview(true);
+        if(generation!=_cellMoneyGeneration||!RootSaleOwner(snapshot))return false;
+        parent?.SetEditAmountPreview(true);
+        return generation==_cellMoneyGeneration&&RootSaleOwner(snapshot);
+    }
+
+    private static EstimateDeletePreview.RootSaleProjection? ExtendRootSales(
+        EstimateDeletePreview.RootSaleProjection? prior,IReadOnlyList<EstimateEditPreview.Edit> edits,CancellationToken token)
+    {
+        if(prior is null||prior.Applied>edits.Count)return null;
+        for(int i=prior.Applied;i<edits.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            prior=prior.Append(edits[i]);
+            if(prior is null)return null;
+        }
+        return prior;
+    }
+
+    private bool PublishRootSaleSections(EstimateDeletePreview.RootSaleProjection projection,long generation)
+    {
+        if(!RootSaleOwner(projection.Source)||_rootSalePublished>projection.Applied||
+            CurrentMoneyRowIndex is not {} index)return false;
+        var updates=new List<(EditableEstimateRow Row,decimal Amount)>();
+        foreach(var id in projection.AffectedSections(_rootSalePublished).Distinct())
+        {
+            if(!projection.TrySection(id,out var original,out var next)||
+                index.FindSection(id) is not {} row||!ReferenceEquals(row.Source,original)) return false;
+            updates.Add((row,next.Amount));
+        }
+        _rootSaleMoney=projection;
+        foreach(var (row,amount) in updates)
+        {
+            if(generation!=_cellMoneyGeneration)return true;
+            if(!RootSaleOwner(projection.Source))return false;
+            row.SetEditAmountPreview(false,amount);
+        }
+        if(generation!=_cellMoneyGeneration)return true;
+        if(!RootSaleOwner(projection.Source))return false;
+        // This lane deliberately has no NavigableCellTab; its exact header
+        // is the same canonical display result, not a new edit baseline.
+        PublishCellMoneyTotals(projection.Document,preserveEditor:true);
+        if(generation==_cellMoneyGeneration&&RootSaleOwner(projection.Source))
+            _rootSalePublished=projection.Applied;
+        else if(_cellMoneyPreviewActive)
+        {
+            // A reentrant input invalidates this generation. The existing
+            // worker will advance the latest prefix before its next frame.
+            _cellMoneyWaiting=true;
+            if(_cellMoneyUnknown)PublishCellMoneyWaiting();
+        }
+        return true;
+    }
 
     private void TrackCellMoneyEdit(int rowId, string field, string input)
     {
-        if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
+        if (_estimate is not {} snapshot || !EstimateEditPreview.AffectsMoney(field)) return;
         try
         {
+            bool rootSale=field=="price"&&RootSaleOwner(snapshot)&&(_cellMoneyEdits.Count==0||_rootSaleMode);
+            if(!rootSale)AbandonRootSaleMoney();
+            else _rootSaleMode=true;
             if (_cellMoneyEdits.Count < 10_000)
                 _cellMoneyEdits.Add(new(rowId, field, input));
             else
@@ -39,7 +128,9 @@ public partial class EstimateView
         catch (Exception)
         {
             // A presentation error must not suppress or reclassify a SQL write.
+            bool root=_rootSaleMode;
             _cellMoneyUnknown = true;
+            if(root)InvalidateCellMoneyPreview();
             StartupTrace.Mark("estimate_edit_preview_failed");
         }
     }
@@ -64,6 +155,7 @@ public partial class EstimateView
         if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
         try
         {
+            AbandonRootSaleMoney();
             if (bulk && preparedMoney is not null && _cellMoneyEdits.Count == 0) _bulkMoneyBasis = preparedMoney;
             else if (ids.Count <= 10_000 - _cellMoneyEdits.Count)
                 _cellMoneyEdits.AddRange(ids.Select(id => new EstimateEditPreview.Edit(checked((int)id), field, input)));
@@ -101,6 +193,7 @@ public partial class EstimateView
         if (_estimate is null) return;
         try
         {
+            AbandonRootSaleMoney();
             _cellMoneyUnknown |= !visibleDraft || _doc.IsStage || _inlineStagesOn ||
                 _deletePreview is not null || _moveReadbackPending;
             RequestCellMoneyPreview();
@@ -115,6 +208,7 @@ public partial class EstimateView
     private void InvalidateCellMoneyPreview()
     {
         if (_estimate is null) return;
+        AbandonRootSaleMoney();
         if (_preparedSaleViewportOnly) _cellMoneyWaiting = false; // hide the admitted postimage even mid-calculation
         _cellMoneyUnknown = true;
         try { RequestCellMoneyPreview(); }
@@ -126,7 +220,30 @@ public partial class EstimateView
         ++_cellMoneyGeneration;
         _cellMoneyCalculation.Cancel();
         _cellMoneyPreviewActive = true;
-        if (!_cellMoneyWaiting)
+        if(_rootSaleMode && (_estimate is not {} snapshot || !RootSaleOwner(snapshot)))
+            AbandonRootSaleMoney();
+        if(_rootSaleMode && _estimate is {} source)
+        {
+            if(_rootSaleMoney is null)
+            {
+                // Initial proof is still on the worker. Only the touched
+                // section and its direct parent need an unknown amount.
+                if(!MarkRootSaleSectionPending(source))AbandonRootSaleMoney();
+                else if(!_cellMoneyWaiting)
+                {
+                    _cellMoneyWaiting=true;
+                    PublishCellMoneyWaiting(skipSections:true);
+                }
+            }
+            else
+            {
+                // The exact sparse suffix runs on the next DataBind turn,
+                // before Render/Input. Keep the prior layout rather than
+                // hiding/repainting all header tiles on every Enter.
+                _cellMoneyWaiting=true;
+            }
+        }
+        if (!_rootSaleMode && !_cellMoneyWaiting)
         {
             _cellMoneyWaiting = true;
             PublishCellMoneyWaiting();
@@ -165,13 +282,42 @@ public partial class EstimateView
                 var deletedDraftIds = _draftDeleteHiddenIds.ToHashSet();
                 using var request = _cellMoneyCalculation.Begin();
                 var token = request.Token;
-                EstimateDocument? result;
+                EstimateDocument? result=null;
+                EstimateDeletePreview.RootSaleProjection? rootMoney=null;
                 try
                 {
-                    result = ReferenceEquals(snapshot,moneyBasis)
-                        ? await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds, token), token)
-                        : edits.Length == 0 && drafts.Length == 0 && deletedDraftIds.Count == 0 ? moneyBasis
-                        : await Task.Run(() => EstimateEditPreview.TryCreate(moneyBasis,drafts,edits,deletedDraftIds,token),token);
+                    if(_rootSaleMode&&!RootSaleOwner(snapshot))
+                    {
+                        AbandonRootSaleMoney();
+                        _cellMoneyWaiting=true;
+                        PublishCellMoneyWaiting();
+                    }
+                    if(_rootSaleMode&&RootSaleOwner(snapshot))
+                    {
+                        var prior=_rootSaleMoney;
+                        if(prior is not null&&ReferenceEquals(prior.Source,snapshot))
+                            rootMoney=ExtendRootSales(prior,edits,token);
+                        else
+                        {
+                            rootMoney=await Task.Run(()=>ExtendRootSales(
+                                EstimateDeletePreview.RootSaleProjection.Capture(snapshot,token),edits,token),token);
+                            StartupTrace.Mark(rootMoney is null?"ui_input_EstimateGrid_root_sale_basis_refused":"ui_input_EstimateGrid_root_sale_basis_exact");
+                        }
+                        if(generation!=_cellMoneyGeneration||!request.IsCurrent)continue;
+                        if(rootMoney is not null&&RootSaleOwner(snapshot))result=rootMoney.Document;
+                        else
+                        {
+                            AbandonRootSaleMoney();
+                            _cellMoneyWaiting=true;
+                            PublishCellMoneyWaiting();
+                            rootMoney=null;
+                        }
+                    }
+                    if(result is null)
+                        result = ReferenceEquals(snapshot,moneyBasis)
+                            ? await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds, token), token)
+                            : edits.Length == 0 && drafts.Length == 0 && deletedDraftIds.Count == 0 ? moneyBasis
+                            : await Task.Run(() => EstimateEditPreview.TryCreate(moneyBasis,drafts,edits,deletedDraftIds,token),token);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -191,7 +337,22 @@ public partial class EstimateView
                     foreach (var draft in draftModels) draft.SetEditAmountPreview(true);
                     return; // no safe financial prediction for this generation
                 }
-                using var publishTiming = StartupTrace.MeasureElapsed("ui_input_EstimateGrid_preview_publish");
+                using var publishTiming = StartupTrace.MeasureElapsed(rootMoney is null?
+                    "ui_input_EstimateGrid_preview_publish":"ui_input_EstimateGrid_root_sale_sparse_publish");
+                if(rootMoney is not null)
+                {
+                    if(PublishRootSaleSections(rootMoney,generation))
+                    {
+                        if(generation!=_cellMoneyGeneration)continue;
+                        return;
+                    }
+                    // Structural/source mismatch: retain exact canonical
+                    // result, but present it using the ordinary full route.
+                    StartupTrace.Mark("ui_input_EstimateGrid_root_sale_sparse_fallback");
+                    AbandonRootSaleMoney();
+                    if(generation!=_cellMoneyGeneration||_cellMoneyUnknown||_detached||_serverConflict||
+                        _saveError is not null||!ReferenceEquals(snapshot,_estimate))continue;
+                }
                 if (!PreparedSaleRowsCurrent)
                 {
                     _preparedSaleViewportOnly = false;
@@ -230,7 +391,9 @@ public partial class EstimateView
         }
         catch (Exception)
         {
+            bool root=_rootSaleMode;
             _cellMoneyUnknown = true;
+            if(root)InvalidateCellMoneyPreview();
             StartupTrace.Mark("estimate_edit_preview_failed");
         }
         finally { _cellMoneyWorkerRunning = false; }
@@ -272,9 +435,9 @@ public partial class EstimateView
         ? Enumerable.Empty<EditableEstimateRow>()
         : EstimateGrid.Items.OfType<EditableEstimateRow>().Where(row => row.IsGroup || row.IsTypeHeader);
 
-    private void PublishCellMoneyWaiting()
+    private void PublishCellMoneyWaiting(bool skipSections=false)
     {
-        if (!PreparedSaleRowsCurrent)
+        if (!skipSections && !PreparedSaleRowsCurrent)
         {
             _preparedSaleViewportOnly = false;
             foreach (var row in MoneySections()) row.SetEditAmountPreview(true);
@@ -308,6 +471,7 @@ public partial class EstimateView
             foreach (var row in MoneyVirtualHeaders()) row.SetEditAmountPreview(false);
             foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(false);
         }
+        AbandonRootSaleMoney();
         _bulkMoneyBasis = null;
         _cellMoneyEdits.Clear();
         _preparedSaleViewportOnly = _cellMoneyPreviewActive = _cellMoneyUnknown = _cellMoneyWaiting = false;

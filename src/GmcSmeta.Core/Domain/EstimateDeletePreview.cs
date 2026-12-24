@@ -1,7 +1,7 @@
 namespace GmcSmeta.Core.Domain;
 
 /// <summary>A display-only projection from one confirmed snapshot. Never a SQL receipt.</summary>
-public static class EstimateDeletePreview
+public static partial class EstimateDeletePreview
 {
     public static EstimateDocument? TryCreate(EstimateDocument source, IReadOnlyCollection<long> selectedIds)
     {
@@ -74,7 +74,8 @@ public static class EstimateDeletePreview
     internal static bool MatchesMoneyBasis(EstimateDocument source, IReadOnlyList<EstimateRow> positions,
         IReadOnlyList<EstimateRow> systems, bool roundRows, CancellationToken token, bool smrDiscount = false)
     {
-        var (sums, totals, statistics) = FoldMoney(source, positions, roundRows, token);
+        var fold = FoldMoney(source, positions, roundRows, token);
+        var sums=fold.Sections;
         var children = ChildSums(systems, sums, token);
         if (children is not null || smrDiscount)
             foreach (var section in systems)
@@ -85,29 +86,51 @@ public static class EstimateDeletePreview
                 var expected = SectionAmount(section.SystemId, sums, children);
                 if (smrDiscount && section.Amount != expected) return false;
             }
-        return totals == source.Totals && (smrDiscount ? EstimateReader.Statistics(totals) : statistics) == source.Statistics;
+        return fold.Totals == source.Totals && (smrDiscount ? EstimateReader.Statistics(fold.Totals) : fold.Statistics) == source.Statistics;
     }
 
-    private static (Dictionary<int,decimal> Sections, ContractTotals Totals, EstimateStatistics Statistics) FoldMoney(
-        EstimateDocument source, IReadOnlyList<EstimateRow> positions, bool roundRows, CancellationToken token)
+    private readonly record struct RowContribution(decimal Material, decimal Work, decimal WorkRows)
+    {
+        internal bool CanSumExactly => ExactDecimalSum.Fits(Material) && ExactDecimalSum.Fits(Work) && ExactDecimalSum.Fits(WorkRows);
+    }
+
+    private static RowContribution Contribution(EstimateRow row,bool roundRows)
+    {
+        var amount=row.Qty*row.Price;
+        return new(roundRows?Money.Round2(amount):amount,row.Qty*(row.WorkPrice??0m),
+            EstimateStatistics.IsWorkName(row.Name)?amount:0m);
+    }
+
+    private static EstimateStatistics Statistics(ContractTotals totals,decimal workRows)
+    {
+        var work=decimal.Round(workRows,2,MidpointRounding.ToEven);
+        return new(decimal.Round(totals.Materials-work,2,MidpointRounding.ToEven),
+            decimal.Round(totals.Smr+work,2,MidpointRounding.ToEven),work);
+    }
+
+    private readonly record struct MoneyFold(Dictionary<int,decimal> Sections,ContractTotals Totals,EstimateStatistics Statistics,
+        decimal MaterialRaw,decimal WorkRaw,decimal WorkRowsRaw,bool Exact);
+
+    private static MoneyFold FoldMoney(EstimateDocument source,IReadOnlyList<EstimateRow> positions,
+        bool roundRows,CancellationToken token,bool certifyExact=false)
     {
         token.ThrowIfCancellationRequested();
-        var sums = new Dictionary<int, decimal>();
-        decimal workPrice = 0m, workRows = 0m;
-        foreach (var row in positions)
+        var sums=new Dictionary<int,decimal>();
+        decimal workPrice=0m,workRows=0m;
+        bool exact=certifyExact&&positions.Count<=ExactDecimalSum.MaxContributions;
+        foreach(var row in positions)
         {
             token.ThrowIfCancellationRequested();
-            if (row.ParentPositionId is not null || row.OutOfKp) continue;
-            var amount = row.Qty * row.Price;
-            sums[row.SystemId] = sums.GetValueOrDefault(row.SystemId) + (roundRows ? Money.Round2(amount) : amount);
-            workPrice += row.Qty * (row.WorkPrice ?? 0m);
-            if (EstimateStatistics.IsWorkName(row.Name)) workRows += amount;
+            if(row.ParentPositionId is not null||row.OutOfKp)continue;
+            var value=Contribution(row,roundRows);
+            if(exact&&!value.CanSumExactly)exact=false;
+            sums[row.SystemId]=sums.GetValueOrDefault(row.SystemId)+value.Material;
+            workPrice+=value.Work;
+            workRows+=value.WorkRows;
         }
-        var totals = Totals.FinishEstimateDeletePreview(source, sums.Values.Sum(), workPrice, positions.Count);
-        var work = decimal.Round(workRows, 2, MidpointRounding.ToEven);
-        var statistics = new EstimateStatistics(decimal.Round(totals.Materials - work, 2, MidpointRounding.ToEven),
-            decimal.Round(totals.Smr + work, 2, MidpointRounding.ToEven), work);
-        return (sums, totals, statistics);
+        decimal material=sums.Values.Sum();
+        var totals=Totals.FinishEstimateDeletePreview(source,material,workPrice,positions.Count);
+        return new(sums,totals,Statistics(totals,workRows),material,workPrice,workRows,exact);
     }
 
     private static Dictionary<int,decimal>? ChildSums(IReadOnlyList<EstimateRow> rows,
@@ -136,7 +159,8 @@ public static class EstimateDeletePreview
             token.ThrowIfCancellationRequested();
             return !r.IsSystem;
         }).ToArray();
-        var (sums, totals, statistics) = FoldMoney(source, positions, roundRows, token);
+        var fold=FoldMoney(source,positions,roundRows,token);
+        var sums=fold.Sections;
         var childSums = ChildSums(rows, sums, token);
         var display = rows.Select(row =>
         {
@@ -147,7 +171,7 @@ public static class EstimateDeletePreview
         }).ToArray();
         // Keep stable numbering/sort keys until the authoritative SQL readback.
         return source with { Rows = display, PositionsInOrder = positions, Positions = positions.Length,
-            Totals = totals, Statistics = statistics };
+            Totals = fold.Totals, Statistics = fold.Statistics };
     }
 }
 

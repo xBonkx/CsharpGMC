@@ -46,6 +46,22 @@ public static class EstimateEditPreview
          source.SmrMode=="percent" && source.RoundRows==true && fixedSmr is null && edits.All(e=>e.Field=="price")) ?
             TryCreateCore(source,[],edits,null,default,null,fixedSmr:fixedSmr,smrDiscount:true) : null;
 
+    // Existing ordinary literals and the incremental root sale use precisely
+    // the same native FLOAT-to-reader-decimal normalization.
+    private static decimal ReaderNumber(double native)=>Money.FromDouble(native);
+
+    internal static EstimateRow? LiteralRootSale(EstimateRow row,Edit edit)
+    {
+        if(edit.PositionId!=row.Id||edit.Field!="price"||row.Id<=0||row.IsSystem||row.IsSub||
+            row.ParentPositionId is not null||row.OutOfKp||row.IsAreaSummary||
+            string.IsNullOrWhiteSpace(edit.Input)||edit.Input.TrimStart().StartsWith('=')||
+            NumberText.FormulaText(edit.Input) is not null||
+            SqlServerDatabase.ValidateCellInput(edit.Field,edit.Input,out _,out _,out var value) is not null||
+            value is not decimal parsed||parsed<0m)return null;
+        var price=ReaderNumber((double)parsed);
+        return row with {Price=price,Amount=Money.Amount(row.Qty,price)};
+    }
+
     private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,
         IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, IReadOnlyDictionary<int, int>? componentParents,
         int? independentSale = null,decimal? fixedSmr = null,bool smrDiscount = false)
@@ -138,7 +154,7 @@ public static class EstimateEditPreview
                     var native = (double)(value ?? 0m);
                     // The КП reader and totals decode both persisted root inputs to six decimals.
                     var number = row.Id > 0 && componentParents is null && fixedSmr is null && edit.Field is ("qty" or "price")
-                        ? Money.FromDouble(native) : (decimal)native;
+                        ? ReaderNumber(native) : (decimal)native;
                     row = edit.Field switch
                     {
                         "qty" => row with { Qty = number },
