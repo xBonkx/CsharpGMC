@@ -853,6 +853,7 @@ public partial class EstimateView
         if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
         if (IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
+        if(IsLinkedCompanyEstimateTextHistory(steps[^1].Command) && !LinkedCompanyEstimateTextHistoryCurrent(steps[^1]))return false;
         if (adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } bulk &&
             (!OrdinaryEstimateMoneyOwner || _inlineStagesOn || _visibleEstimateMode != "estimate" || !EstimateTablePanel.IsVisible ||
              bulk.Field == SqlPositionNumericField.WorkPrice && estimate.SmrMode != "pos")) return false;
@@ -1000,6 +1001,9 @@ public partial class EstimateView
                 var cursor = _scopedCursor;
                 var metadata = _doc;
                 var textCells = _scopedCells;
+                bool linkedTextHistory=IsLinkedCompanyEstimateTextHistory(previous.Command);
+                var linkedIdentity=_scopedEstimateIdentity;
+                var linkedFinancial=_scopedEstimateFinancial;
                 var visit = _scopedEstimateVisit;
                 var stageVisit = _inlineStagesVersion;
                 var window = Window.GetWindow(this);
@@ -1014,11 +1018,12 @@ public partial class EstimateView
                     ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
                     !_inlineStagesOn && stageVisit == _inlineStagesVersion &&
                     (_visibleEstimateMode == "estimate" || identityHistory.IsCostTabRootText && CostTabCurrent()) &&
-                    ReferenceEquals(snapshot, _estimate) && snapshot is { Locked: false, MoneyFromStages: false } &&
+                    ReferenceEquals(snapshot, _estimate) && snapshot is { Locked: false } && (linkedTextHistory || !snapshot.MoneyFromStages) &&
                     ReferenceEquals(metadata, _doc) && metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
-                    (identityHistory.IsCostTabRootText ||
-                     ReferenceEquals(textCells, _scopedCells) &&
-                     textCells?.AdditionalText.ContainsKey((textHistoryTarget.Id, textHistoryTarget.Field)) == true) &&
+                    (linkedTextHistory ? ReferenceEquals(linkedIdentity,_scopedEstimateIdentity) && ReferenceEquals(linkedFinancial,_scopedEstimateFinancial) &&
+                        LinkedCompanyEstimateTextHistoryCurrent(previous) :
+                        identityHistory.IsCostTabRootText || ReferenceEquals(textCells, _scopedCells) &&
+                        textCells?.AdditionalText.ContainsKey((textHistoryTarget.Id, textHistoryTarget.Field)) == true) &&
                     ReferenceEquals(cursor, _scopedCursor) && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
                     _scopedFeedKinds?.Contains(identityHistory.Kind) == true && ScopedIdentityHandoffReady() &&
                     !_detached && IsLoaded && IsVisible && IsEnabled &&

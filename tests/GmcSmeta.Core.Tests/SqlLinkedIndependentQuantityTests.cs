@@ -18,7 +18,7 @@ public sealed class SqlLinkedIndependentQuantityTests
         string nonce=Guid.NewGuid().ToString("N");
         var owner=new SqlSectionIdentity(1,2,epoch,"","kp",8,null,null,"",null,null,null,false,true);
         var original=new SqlEstimateIdentityOriginal(nonce,owner,new long[]{10,20}.Select(id=>
-            new SqlEstimateIdentityOriginal.Row(id,3L,null,null,false,V("A"),V("m"),V(19L),V(2d),V(null),V(null),V("{}"))){EstimateCells=true};
+            new SqlEstimateIdentityOriginal.Row(id,3L,null,null,false,V("A"),V("m"),V(19L),V(2d),V(null),V(null),V("{}")))){EstimateCells=true};
         var graph=new SqlLinkedFinancialGraph.Snapshot(1,new Dictionary<SqlWriteTarget,SqlWriteValue>{
             [new(SqlWriteEntity.Contract,4,"stage_of")]=V(1L)});
         var financial=new SqlFinancialGraphOriginal(nonce,owner,graph){EstimateCells=true};

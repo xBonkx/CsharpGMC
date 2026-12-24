@@ -1649,3 +1649,8 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1371"></a>
 
 - [ ] **№A1371 · №01.3 · Материалы/Сводная: отмена нового черновика после прерывания собственной сверки · 24.12.2026 · CODE DONE (узкий), actual WPF/SQL PASS.** Old confirmed A retained; actual B opens same owned lease then CancelEdit(Cell/Row), no B reservation or journal, exactly 1/1 actual operation each tab, B unchanged native/display, mandatory A-read settles and checkpoint advances. No new queue; rejected/unknown protection retained.
+
+
+<a id="s01-accept-a1372"></a>
+
+- [ ] **№A1372 · №01.5 · Связанный КП: независимые наименование/единица с собственным catalog-aware Undo/Redo · 24.12.2026 · CODE DONE (узкий pure distinct native root FIFO), real WPF/SQL functional PASS.** Existing identity writer, exclusive membership and catalog guards retained, exact mounted root/owner/nonce scope, only pure text commands on different physical roots. Actual 15+15 30/30, own lease and same-root refusal, exact native catalog/journal/history/display, actual own Undo+Redo preserves other 29. Strict terminal history proof based on current native identity and actual generated catalog artifact incl inverse, no old MoneyFromStages blanket. Full readback retained, final speed budget not passed (p95 49.1 max52.1, Enter max62.6); no cross-field/catalog rebase or other tabs claimed.
