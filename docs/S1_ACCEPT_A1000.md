@@ -1666,3 +1666,34 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1375"></a>
 
 - [ ] **A1375 — №01.6 — собственные Undo/Redo после точной серии клиентских/закупочных цен с существующей закупкой — 24.12.2026 — CODE DONE (свой последовательный inverse), actual WPF/SQL PASS.** On KP20066 two actual full 30-entry series; own last Undo then Redo for each grid, exact native before/after, other 29 root values unchanged in each, exact full authoritative history trace four times. No unknown replay, 80 actual SQL transactions begin/commit, no rollback and no XE loss. Disjoint peer/overlap/unknown must still pass separate two-client acceptance; no general safety claim beyond this proof.
+<a id="s01-accept-a1376"></a>
+
+- [ ] **A1376 — №01.3/01.5 — КП: смешанные quantity/sale/purchase на разных обычных retained-procurement NULL-fact корнях — 24.12.2026 — CODE DONE (узкий функциональный сценарий).** Реальный КП20066: 10+10+10, 30/30 editor_ready, commit, immediate canonical row amount, same common FinancialRootSeries/FIFO, exact native and persisted receipts, exact qty-key removal with unrelated raw formula map retained. Same row/text/formula creation/linked shapes remain outside. Strict ≤50 ms FAIL (16/30, next p95 63.4ms, response 50.0ms). Speed remains separate.
+
+<a id="s01-accept-a1377"></a>
+
+- [ ] **A1377 — №01.3/01.5 — Материалы: та же смешанная серия на независимых retained-procurement корнях — 24.12.2026 — CODE DONE (узкий).** КП20066 30/30 same captured canonical basis, immediate row money and quantity, exact FIFO ACK/SQL and raw formula witness, existing procurement/NULL fact untouched. Parent exact sparse; mixed cost-tab independent readback remains conservative full fallback. Strict speed 28/30, next p95 57.1ms, settle 1649.8ms.
+
+<a id="s01-accept-a1378"></a>
+
+- [ ] **A1378 — №01.3/01.5 — Сводная КП ordinary/unfiltered: same common quantity/sale/purchase retained procurement — 24.12.2026 — CODE DONE (узкий, real WPF/SQL).** 30/30 first-attempt, exact canonical row sums/margin, exact receipts, 30/30 native, same shared queue (no dedicated Summary writer). Strict speed 25/30, next p95 58.5ms, settle1582.2ms. Group/filtered/other sort/fact/signed/linked/same root remain separately guarded.
+
+<a id="s01-accept-a1379"></a>
+
+- [ ] **A1379 — №01.6 — свой Undo/Redo после смешанной серии трёх числовых полей во всех трёх вкладках — 24.12.2026 — CODE DONE (own sequential history).** 6/6 real history actions, last exact native value/raw map, other 29 unchanged each tab, full exact native history markers; 119 Begin/Commit, 0 rollback, 0 XE loss. Two-client overlap/unknown not claimed.
+
+<a id="s01-accept-a1380"></a>
+
+- [ ] **A1380 — №01.1/01.2 — общая проверка владельца: эквивалентные indexed absence probes — 24.12.2026 — CODE DONE (SQL shape).** On #20066 four actual same parameterized query A/B 72,639→10,190 logical reads (−86%), 115–149→32–49ms. Full Snapshot 53 documents six policies same old/new result 0 mismatch; 12/12 SQL negative/positive link/sign/act checks. Actual focused writer 61 owner RPC 10,204–10,791 reads (avg 10,222; avg36ms), old trace ~73k; native guards, journal and scopes unchanged. No claim independent UI acceptance.
+
+<a id="s01-accept-a1381"></a>
+
+- [ ] **A1381 — №01.4 — КП: канонический incremental distinct literal sale projection without full repeated fold — 24.12.2026 — CODE DONE (узкий exact projection).** One frozen canonical basis, 30 sparse price publish spans, changed root/section/parent and same Totals finalizer; eight round_rows×СМР combinations differential equal old full, unchanged rows retained; fallback for mixed/linked/invalid. Actual 30/30 row+receipt, response p95 40.2ms, settle3.732s vs prior8.362s (combined SQL+projection improvements), next p95 74.5ms (strict still FAIL), no overall latency PASS.
+
+<a id="s01-accept-a1382"></a>
+
+- [ ] **A1382 — №01.4 — Материалы: принять точное собственное purchase-only подтверждение из общей parent sparse read — 24.12.2026 — CODE DONE (same typed retained procurement).** 30/30 exact actual cost/journal, owner capture and prepared exact and materials_scoped_financial_plan_sparse markers all observed, no second full tab load needed for this proof; settle1.405s. Mixed qty/sale fallback open; strict speed 26/30, next p95 51.1ms.
+
+<a id="s01-accept-a1383"></a>
+
+- [ ] **A1383 — №01.3/навигация — смена документа при чистой первой загрузке с уже показанными строками — 24.12.2026 — CODE DONE (real WPF tree selection + SQL).** First KP39 early_rows=32, hold first after SQL but before authoritative publish. Before fix second native selection timed out from redundant OpenScopedEstimate idle guard; reuse exact CanLeaveScopedEstimate for passive opening only, cached/unsaved/unknown protections unchanged. After fix KP20066 selected, own header and totals published before releasing first, late KP39 read rejected. Held-test destination 1635ms not speed result; active write navigation still guarded.
