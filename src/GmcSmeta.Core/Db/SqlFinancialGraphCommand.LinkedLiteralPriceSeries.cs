@@ -1,7 +1,9 @@
 using System.Collections.Frozen;
+using System.Collections.ObjectModel;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
@@ -26,30 +28,49 @@ internal sealed partial class SqlFinancialGraphCommand
     private LinkedLiteralPriceSeries? priceSeries;
     private ImmutableHashSet<long>? priceSeriesRoots;
 
-    // Full native publication only. The caller captures the actual ACCEPTED
-    // order and confirmed receipts before opening the same feed/row Snapshot.
-    // A terminal graph alone cannot prove its own intermediate writes.
-    internal static bool MatchesLinkedPriceSeries(SqlFinancialGraphOriginal displayed,
-        IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
-        SqlFinancialGraphOriginal current,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
-        SqlWriteFeedCursor currentCursor)
+    // Exact local forward/history receipt for the newly tested fixed-only route.
+    // The full canonical factory remains independently usable for older slices.
+    internal SqlWriteAppliedChange? OwnAddressedLinkedSaleValue(SqlWriteReceipt receipt,Guid session)
     {
+        if(addressedLinkedSale is not {FixedOnly:true} proof || session==Guid.Empty ||
+            receipt.ClientSessionId!=session || Intent.ClientSessionId!=session ||
+            receipt.OperationId!=Intent.OperationId || receipt.RequestFingerprint!=Intent.RequestFingerprint ||
+            receipt.GeneratedIdentity is not null || Intent.AtomicGroupId is not null ||
+            receipt.Changes.Count!=2 || !receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>
+                new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
+        var amount=receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,"price"));
+        var formula=receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,"formulas"));
+        if(amount is null || formula is null || amount.Before.Equals(amount.After))return null;
+        return (formula.Before.Equals(formula.After)?SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,
+            new(amount.Target,amount.Before,amount.After)):SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,Intent.Changes))
+            ?amount:null;
+    }
+
+    // The actual ACCEPTED order and positive receipts must be captured before
+    // opening the same feed/row Snapshot. A graph terminal alone cannot prove
+    // intermediate writes, including the empty raw map -> {} transition.
+    private static bool ExactLinkedPriceSeries(SqlFinancialGraphOriginal displayed,
+        IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
+        [NotNullWhen(true)] out SqlFinancialGraphCommand? last)
+    {
+        last=null;
         if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || session==Guid.Empty ||
             floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
             currentCursor.Version!=page.Cursor.Version || !currentCursor.IsCompletedContinuationOf(page.Cursor) ||
-            current.Identity!=displayed.Identity || current.FixtureNonce!=displayed.FixtureNonce ||
-            !current.EstimateCells || current.SummaryLink is not null ||
             !ReferenceEquals(writes[0].Command.original,displayed) || writes[0].Command.priceSeries is not { } series)
             return false;
 
         var receipts=new SqlWriteReceipt[writes.Count];
         var priorRoots=ImmutableHashSet<long>.Empty;
         var priorGraph=displayed.Graph;
+        var priceMaps=series.IsAddressedOnly?new HashSet<SqlWriteTarget>():null;
         for(int i=0;i<writes.Count;i++)
         {
             var (command,receipt)=writes[i];
             if(!ReferenceEquals(command.priceSeries,series) || command.priceSeriesRoots is not { } roots ||
                 roots.Count!=i+1 || !priorRoots.IsSubsetOf(roots) || command.inverse ||
+                command.IsAddressedLinkedSale!=series.IsAddressedOnly ||
                 command.original.Identity!=displayed.Identity || command.FixtureNonce!=displayed.FixtureNonce ||
                 !ReferenceEquals(command.original.Graph,priorGraph) || command.Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
                 command.Intent.ClientSessionId!=session || command.Intent.AtomicGroupId is not null ||
@@ -62,39 +83,128 @@ internal sealed partial class SqlFinancialGraphCommand
                 if(actual.Target!=wanted.Target || !actual.Before.Equals(wanted.Expected) || !actual.After.Equals(wanted.Desired))
                     return false;
             }
-            // The preparation proof reserves one NEW physical root per step.
-            // A repeated root or a different branch cannot stand in for the
-            // actual predecessor even if its final scalar happens to match.
+            // One NEW physical root per step in this linked series.
             var id=roots.Except(priorRoots).Single();
             var valueTarget=new SqlWriteTarget(SqlWriteEntity.Position,id,"price");
             var formulaTarget=new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas");
-            if(!receipt.Changes.Any(c=>c.Target==valueTarget && !c.Before.Equals(c.After)) ||
-                !receipt.Changes.Any(c=>c.Target==formulaTarget && c.Before.Equals(c.After)))
-                return false;
+            if(series.IsAddressedOnly)
+            {
+                if(command.OwnAddressedLinkedSaleValue(receipt,session)?.Target!=valueTarget)return false;
+                priceMaps!.Add(formulaTarget);
+            }
+            else if(!receipt.Changes.Any(c=>c.Target==valueTarget && !c.Before.Equals(c.After)) ||
+                !receipt.Changes.Any(c=>c.Target==formulaTarget && c.Before.Equals(c.After)))return false;
             receipts[i]=receipt;
             priorRoots=roots;
             priorGraph=command.expected;
         }
-        return page.ProvesCellWrites(floor,receipts,exactFifo:true) && writes[^1].Command.MatchesReadback(current);
+        if(!page.ProvesCellWrites(floor,receipts,exactFifo:true,ownedPriceMaps:priceMaps))return false;
+        last=writes[^1].Command;return true;
+    }
+
+    internal static bool MatchesLinkedPriceSeries(SqlFinancialGraphOriginal displayed,
+        IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
+        SqlFinancialGraphOriginal current,Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
+        SqlWriteFeedCursor currentCursor)
+    {
+        if(current.Identity!=displayed.Identity || current.FixtureNonce!=displayed.FixtureNonce ||
+            !current.EstimateCells || current.SummaryLink is not null ||
+            !ExactLinkedPriceSeries(displayed,writes,session,floor,page,currentCursor,out var last) ||
+            !last.MatchesReadback(current))return false;
+        // Full fallback on this lane must also prove the terminal native root
+        // operands, not only the graph labels/values.
+        return !last.IsAddressedLinkedSale || writes.All(w=>
+            w.Command.addressedLinkedSale!.Advance(w.Command.ExpectedGraph).MatchesPublished(current));
+    }
+
+    // Exact sparse native publication of a tested addressed-only series, or
+    // one own confirmed inverse/redo. The caller still owns canonical visible
+    // rows/totals and the same completed Snapshot checkpoint.
+    internal static SqlFinancialGraphOriginal? ReadOwnAddressedLinkedPriceSeries(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal displayed,IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
+        Guid session,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
+        CancellationToken token=default,bool history=false)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(!displayed.EstimateCells || displayed.SummaryLink is not null || displayed.AddressedPurchases is not { } prior ||
+            floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
+            page.Cursor.Version!=currentCursor.Version || !currentCursor.IsCompletedContinuationOf(page.Cursor))return null;
+        var posts=new Dictionary<long,AddressedLinkedSale>();
+        SqlLinkedFinancialGraph.Snapshot terminal;
+        try
+        {
+            if(history)
+            {
+                if(writes.Count!=1 || !writes[0].Command.inverse ||
+                    writes[0].Command.addressedLinkedSale is not {FixedOnly:true} proof ||
+                    !proof.MatchesPublished(displayed) ||
+                    writes[0].Command.OwnAddressedLinkedSaleValue(writes[0].Receipt,session) is not { } amount)return null;
+                var formulaTarget=new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,"formulas");
+                if(!page.ProvesCellWrites(floor,[writes[0].Receipt],exactFifo:true,
+                    ownedPriceMaps:new HashSet<SqlWriteTarget>{formulaTarget}))return null;
+                var formula=writes[0].Receipt.Changes.Single(c=>c.Target==formulaTarget);
+                var number=new SqlWriteChange(amount.Target,amount.Before,amount.After);
+                terminal=formula.Before.Equals(formula.After)?displayed.Graph.ProjectCell(number):
+                    displayed.Graph.ProjectCells([number,new(formulaTarget,formula.Before,formula.After)]);
+                posts.Add(proof.Position,proof.Advance(terminal));
+            }
+            else
+            {
+                if(!ExactLinkedPriceSeries(displayed,writes,session,floor,page,currentCursor,out var last) ||
+                    !last.IsAddressedLinkedSale)return null;
+                terminal=last.ExpectedGraph;
+                foreach(var (command,receipt) in writes)
+                {
+                    var proof=command.addressedLinkedSale!;
+                    posts.Add(proof.Position,proof.Advance(command.ExpectedGraph));
+                }
+            }
+            if(SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,displayed.Identity.ContractId,token)!=displayed.Identity ||
+                !AddressedLinkedSale.ConfirmFixedSeries(conn,tx,displayed,posts,token))return null;
+            var proofs=new Dictionary<long,AddressedPurchase>(prior);
+            foreach(var (id,proof) in posts)proofs[id]=proof.RootProof;
+            return displayed with {Graph=terminal,AddressedPurchases=new ReadOnlyDictionary<long,AddressedPurchase>(proofs)};
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException or ArgumentException or OverflowException)
+        {return null;}
     }
 
     // Admission evidence, not a second writer or a queue. Capture on the existing
     // worker using the parent EstimateDocument and financial graph from ONE complete
     // checkpoint. Only exact references may subsequently admit a physical editor.
-    // The full graph writer, its CAS, stage refresh, receipt and inverse are unchanged.
+    // The original full linked FIFO remains available when the exact addressed
+    // slice is not captured. Never mix that full lane with an addressed burst.
     internal sealed class LinkedLiteralPriceSeries
     {
         private sealed record Root(EstimateRow Row, AddressedPurchase Proof, SqlWriteValue Price, SqlWriteValue Map,
-            IReadOnlySet<long>? StagePrices);
+            IReadOnlySet<long>? StagePrices,AddressedLinkedSale? Addressed=null);
         private readonly SqlFinancialGraphOriginal basis;
         private readonly EstimateDocument document;
         private readonly FrozenDictionary<long, Root> roots;
+        internal bool IsAddressedOnly {get;}
 
-        private LinkedLiteralPriceSeries(SqlFinancialGraphOriginal basis, EstimateDocument document, Dictionary<long, Root> roots)
-            => (this.basis,this.document,this.roots) = (basis,document,roots.ToFrozenDictionary());
+        private LinkedLiteralPriceSeries(SqlFinancialGraphOriginal basis,EstimateDocument document,
+            Dictionary<long,Root> roots,bool addressedOnly=false)
+            => (this.basis,this.document,this.roots,IsAddressedOnly)=(basis,document,roots.ToFrozenDictionary(),addressedOnly);
+
+        internal static LinkedLiteralPriceSeries? CaptureNative(SqlConnection conn,SqlTransaction tx,
+            SqlFinancialGraphOriginal basis,EstimateDocument document,CancellationToken token=default)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            AddressedLinkedSale.Indexes? indexes=null;
+            // Do not query optional native index metadata for an ordinary,
+            // unrelated or already protected display.
+            if(basis is {EstimateCells:true,SummaryLink:null,AddressedPurchases:{Count:>0}} &&
+                basis.Graph.HasOtherContract && document.MoneyFromStages && !document.Locked &&
+                basis.Identity.ContractId==document.ContractId)
+                try { indexes=AddressedLinkedSale.Indexes.Capture(conn,tx,token); }
+                catch(SqlException) when(!token.IsCancellationRequested) { } // legacy full lane, explicitly not addressed
+            token.ThrowIfCancellationRequested();
+            return Capture(basis,document,token,indexes);
+        }
 
         internal static LinkedLiteralPriceSeries? Capture(SqlFinancialGraphOriginal basis, EstimateDocument document,
-            CancellationToken token = default)
+            CancellationToken token = default,AddressedLinkedSale.Indexes? indexes=null)
         {
             if (basis is not { EstimateCells:true, SummaryLink:null, AddressedPurchases:{ } proofs } ||
                 basis.Identity is not { Schema32Fixture:true,Kind:"kp",CompanyId:>0,AgreementId:null,BaseContractId:null,
@@ -143,6 +253,7 @@ internal sealed partial class SqlFinancialGraphCommand
             }
 
             var roots=new Dictionary<long,Root>();
+            var addressedRoots=new Dictionary<long,Root>();
             var seen=new HashSet<long>();
             foreach(var row in document.PositionsInOrder)
             {
@@ -169,12 +280,21 @@ internal sealed partial class SqlFinancialGraphCommand
                     // changed literal. A no-op can otherwise retain a raw map
                     // that the next real edit would rewrite.
                     var sample=Convert.ToDecimal(price.Value)==1m ? "2" : "1";
-                    if(!SqlServerDatabase.PrepareScopedPurchasePrice(price,map,sample,"price").Formulas.Equals(map)) continue;
-                    roots.Add(id,new(row,proof,price,map,stagePrices.GetValueOrDefault(id)));
+                    var next=SqlServerDatabase.PrepareScopedPurchasePrice(price,map,sample,"price");
+                    var candidate=new Root(row,proof,price,map,stagePrices.GetValueOrDefault(id));
+                    if(next.Formulas.Equals(map)) roots.Add(id,candidate);
+                    // Real differential proved roots with only fixed/locked
+                    // copies; no potentially eligible copy (even NULL/equal)
+                    // and no PRICE formula key enters the live new lane.
+                    if(indexes is not null && candidate.StagePrices is null &&
+                        AddressedLinkedSale.TryCreate(basis,indexes,id,
+                            new(new(P,id,"price"),price,next.Price),new(new(P,id,"formulas"),map,next.Formulas)) is {FixedOnly:true} addressed)
+                        addressedRoots.Add(id,candidate with {Addressed=addressed});
                 }
                 catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException) { }
             }
-            return roots.Count!=0 ? new(basis,document,roots) : null;
+            return addressedRoots.Count!=0?new(basis,document,addressedRoots,addressedOnly:true):
+                roots.Count!=0?new(basis,document,roots):null;
 
             static bool MatchesAmount(SqlWriteValue native,decimal shown) => shown>=0 && (native.Value switch
             {
@@ -200,10 +320,12 @@ internal sealed partial class SqlFinancialGraphCommand
             try
             {
                 var next=SqlServerDatabase.PrepareScopedPurchasePrice(root.Price,root.Map,input,"price");
-                if(!next.Formulas.Equals(root.Map) || root.Price.Equals(next.Price) || next.Price.Value is not double native) return false;
+                if(root.Price.Equals(next.Price) || next.Price.Value is not double native)return false;
+                var amount=new SqlWriteChange(new(SqlWriteEntity.Position,row.Id,"price"),root.Price,next.Price);
+                var formula=new SqlWriteChange(new(SqlWriteEntity.Position,row.Id,"formulas"),root.Map,next.Formulas);
+                if(root.Addressed is { } addressed ? !addressed.AllowsDirect(amount,formula):!next.Formulas.Equals(root.Map))return false;
                 _=Money.Amount(row.Qty,Money.FromDouble(native));
-                change=new(new(SqlWriteEntity.Position,row.Id,"price"),root.Price,next.Price);
-                return true;
+                change=amount;return true;
             }
             catch(Exception ex) when(ex is ArgumentException or OverflowException) { return false; }
         }
@@ -220,6 +342,7 @@ internal sealed partial class SqlFinancialGraphCommand
             if(predecessor is not null)
             {
                 if(!ReferenceEquals(predecessor.priceSeries,this) || predecessor.priceSeriesRoots is not { } prior ||
+                    predecessor.IsAddressedLinkedSale!=IsAddressedOnly ||
                     prior.Count>=SqlWriteQueueMode.MaxPendingCommands || prior.Contains(row.Id) ||
                     !SqlWriteReceipt.IsConfirmed(session,predecessor.Intent,confirmation)) throw Invalid();
                 current=predecessor.Advance(session,confirmation);
@@ -230,12 +353,19 @@ internal sealed partial class SqlFinancialGraphCommand
             var root=roots[row.Id];
             if(!root.Proof.MatchesPriceSeriesRoot(current,row.Id) || !SupportsCell(current,row.Id,"price") ||
                 !current.Graph.Cells.TryGetValue(amount.Target,out var present) || !present.Equals(amount.Expected)) throw Invalid();
-            var command=CreateCells(current,"price",new Dictionary<long,string>{[row.Id]=input},operation,session);
+            var inputs=new Dictionary<long,string>{[row.Id]=input};
+            var addressed=root.Addressed?.Rebase(current);
+            if(IsAddressedOnly && addressed is null)throw Invalid(); // never silently enter a full writer in this lane
+            var command=addressed is null?CreateCells(current,"price",inputs,operation,session):
+                CreateCellsCore(current,"price",inputs,operation,session,nullActPriceIsZero:true,addressedLinkedSale:addressed);
             var mapTarget=new SqlWriteTarget(SqlWriteEntity.Position,row.Id,"formulas");
-            if(!command.Intent.Changes.Contains(amount) ||
-                !command.Intent.Changes.Contains(new(mapTarget,root.Map,root.Map)) ||
-                command.Intent.Changes.Any(c=>c.Target!=amount.Target && c.Target!=mapTarget &&
-                    (c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field!="price" || root.StagePrices?.Contains(c.Target.Id)!=true)))
+            var terminalMap=addressed is null?root.Map:
+                SqlServerDatabase.PrepareScopedPurchasePrice(root.Price,root.Map,input,"price").Formulas;
+            if(command.IsAddressedLinkedSale!=IsAddressedOnly || !command.Intent.Changes.Contains(amount) ||
+                !command.Intent.Changes.Contains(new(mapTarget,root.Map,terminalMap)) ||
+                (IsAddressedOnly?command.Intent.Changes.Count!=2:
+                    command.Intent.Changes.Any(c=>c.Target!=amount.Target && c.Target!=mapTarget &&
+                        (c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field!="price" || root.StagePrices?.Contains(c.Target.Id)!=true))))
                 throw Invalid(); // never publish an unproved linked/signed/money effect
             command.priceSeries=this;
             command.priceSeriesRoots=visited.Add(row.Id);

@@ -10,7 +10,7 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
     private static SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
     private static SqlWriteTarget P(long id,string field="price")=>new(SqlWriteEntity.Position,id,field);
 
-    private static (SqlFinancialGraphOriginal Basis,EstimateDocument Document,EstimateRow[] Rows) Basis()
+    private static (SqlFinancialGraphOriginal Basis,EstimateDocument Document,EstimateRow[] Rows) Basis(string raw="{}",bool fixedOnly=false)
     {
         var owner=new SqlSectionIdentity(1,2,Guid.NewGuid(),"","kp",8,null,null,"",null,null,null,false,true);
         var nonce=Guid.NewGuid().ToString("N");
@@ -31,7 +31,7 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
         for(int i=5;i<=6;i++)
             Set(SqlWriteEntity.System,i*10,"contract_id",(long)i);
         var rows=new[]{10,20,30}.Select((id,i)=>new EstimateRow(RowKind.Position,1,i+1,id,false,$"{id}","A","m",
-            2m,7m,14m,3m,false,""){SystemId=3,Formulas="{}"}).ToArray();
+            2m,7m,14m,3m,false,""){SystemId=3,Formulas=raw}).ToArray();
         foreach(var row in rows)
         {
             var id=row.Id;
@@ -39,7 +39,7 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
             {
                 [P(id,"system_id")]=V(3L),[P(id,"parent_id")]=V(null),[P(id,"stage_src")]=V(null),
                 [P(id,"out_of_kp")]=V(false),[P(id,"name")]=V(row.Name),[P(id,"unit")]=V(row.Unit),
-                [P(id,"catalog_item_id")]=V(null),[P(id,"purchase_price")]=V(3d),[P(id,"formulas")]=V("{}"),
+                [P(id,"catalog_item_id")]=V(null),[P(id,"purchase_price")]=V(3d),[P(id,"formulas")]=V(raw),
                 [new(SqlWriteEntity.System,3,"name")]=V("S"),[new(SqlWriteEntity.System,3,"contract_id")]=V(1L),
                 [new(SqlWriteEntity.Contract,1,"name")]=V("KP")
             };
@@ -51,8 +51,14 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
         void Link(long id,long root,long sy)
         {
             cells[P(id,"stage_src")]=V(root);cells[P(id,"system_id")]=V(sy);cells[P(id)]=V(7d);
+            cells[P(id,"parent_id")]=V(null);cells[P(id,"out_of_kp")]=V(false);
         }
-        Link(110,10,50);Link(120,20,50);Link(210,10,60);
+        if(fixedOnly)
+        {
+            Header(7,1L,null,false,true);Set(SqlWriteEntity.System,70,"contract_id",7L);
+            Link(110,10,60);Link(120,20,60);Link(210,30,70);
+        }
+        else {Link(110,10,50);Link(120,20,50);Link(210,10,60);}
         var basis=new SqlFinancialGraphOriginal(nonce,owner,new(1,cells)){EstimateCells=true,AddressedPurchases=proofs};
         var document=new EstimateDocument(1,"KP","kp","","","",0m,true,false,"",1,rows.Length,rows,rows,
             new(1,"kp","",0m,42m,0m,42m,42m,0m,rows.Length)){MoneyFromStages=true,RoundRows=true};
@@ -174,4 +180,89 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
         Assert.False(series?.CanReserve(actual,doc,rows[0])==true);
         if(mode!="no-fixed") Assert.True(series?.CanReserve(actual,doc,rows[2])==true);
     }
+
+    private static SqlFinancialGraphCommand.AddressedLinkedSale.Indexes Indexes()
+    {
+        var ctor=typeof(SqlFinancialGraphCommand.AddressedLinkedSale.Indexes)
+            .GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
+        return (SqlFinancialGraphCommand.AddressedLinkedSale.Indexes)ctor.Invoke([new[]{
+            "IX_s1_subject_stage","ix_positions_stage_src","ix_positions_parent_id","IX_act_position",
+            "IX_s1_subject_acts","IX_proc_position","IX_ship_position","IX_move_position"}]);
+    }
+
+    [Fact]
+    public void NativeFixedOnlySeriesAcceptsTwoBlankMapRootsBeforeAckAndRetainsExactHistory()
+    {
+        var (basis,doc,rows)=Basis("",fixedOnly:true);
+        // Without exact native seek evidence the blank map normalization was
+        // never admitted by the old full literal reservation.
+        Assert.Null(SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis,doc));
+        var series=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis,doc,indexes:Indexes());
+        Assert.NotNull(series);Assert.True(series.IsAddressedOnly);
+        Assert.True(series.CanReserve(basis,doc,rows[0]));
+        Assert.True(series.CanReserve(basis,doc,rows[1]));
+        Assert.False(series.CanReserve(basis,doc,rows[2])); // Rest copy is not this tested slice
+        Assert.True(series.TryLiteral(basis,doc,rows[0],"8",out var a));
+        Assert.True(series.TryLiteral(basis,doc,rows[1],"9",out var b));
+        var session=Guid.NewGuid();var epoch=basis.Identity.ProtocolEpoch;
+        var first=series.Prepare(basis,doc,rows[0],"8",Guid.NewGuid(),session);
+        Assert.True(first.IsAddressedLinkedSale);
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,doc,rows[1],"9",Guid.NewGuid(),session,first));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,doc,rows[1],"9",Guid.NewGuid(),session,first,
+            new(SqlWriteExecutionState.Unconfirmed)));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,doc,rows[1],"9",Guid.NewGuid(),Guid.NewGuid(),first,Confirm(first)));
+        var second=series.Prepare(basis,doc,rows[1],"9",Guid.NewGuid(),session,first,Confirm(first));
+        Assert.True(second.IsAddressedLinkedSale);Assert.Same(first.ExpectedGraph,second.Original.Graph);
+        Assert.Same(basis.Graph.Cells.Keys,second.ExpectedGraph.Cells.Keys);
+        Assert.Equal(a!.Desired,second.ExpectedGraph.Cells[P(10)]);
+        Assert.Equal(b!.Desired,second.ExpectedGraph.Cells[P(20)]);
+        Assert.Equal(V("{}"),second.ExpectedGraph.Cells[P(10,"formulas")]);
+        Assert.Equal(V("{}"),second.ExpectedGraph.Cells[P(20,"formulas")]);
+        Assert.Equal(V(7d),second.ExpectedGraph.Cells[P(110)]);
+        Assert.Equal(V(7d),second.ExpectedGraph.Cells[P(120)]);
+        Assert.Equal(V(7d),second.ExpectedGraph.Cells[P(210)]);
+        Assert.DoesNotContain(first.Intent.Expectations,e=>e.Target.Field=="financial_graph");
+        Assert.DoesNotContain(second.Intent.Expectations,e=>e.Target.Field=="financial_graph");
+        Assert.False(first.PrepareScope(first.Intent).ConflictsWith(second.PrepareScope(second.Intent)));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,doc,rows[0],"10",Guid.NewGuid(),session,second,Confirm(second)));
+        var canonical=SqlFinancialGraphCommand.CreateCells(basis,"price",new Dictionary<long,string>{{10,"8"},{20,"9"}},Guid.NewGuid(),session);
+        Assert.True(SqlLinkedFinancialGraph.Same(canonical.ExpectedGraph,second.ExpectedGraph));
+
+        var writes=new[]{(first,Confirm(first).Receipt!),(second,Confirm(second).Receipt!)};
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var cursor=new SqlWriteFeedCursor(epoch,12,1,7);
+        var events=writes.Select((w,i)=>SqlWriteNotificationCodec.Decode(SqlWriteNotificationCodec.Encode(w.Item2,epoch),
+            w.Item2.OperationId,session,epoch,w.Item2.RequestFingerprint,11+i)).ToArray();
+        var page=new SqlWriteFeedPage(cursor,events);
+        Assert.False(page.ProvesCellWrites(floor,writes.Select(w=>w.Item2).ToArray(),exactFifo:true));
+        var proofs=new Dictionary<long,SqlFinancialGraphCommand.AddressedPurchase>(basis.AddressedPurchases!);
+        proofs[10]=proofs[10].AdvancePriceSeriesRoot(first.ExpectedGraph);
+        proofs[20]=proofs[20].AdvancePriceSeriesRoot(second.ExpectedGraph);
+        var current=basis with {Graph=second.ExpectedGraph,AddressedPurchases=proofs};
+        Assert.True(SqlFinancialGraphCommand.MatchesLinkedPriceSeries(basis,writes,current,session,floor,page,cursor));
+        Assert.False(SqlFinancialGraphCommand.MatchesLinkedPriceSeries(basis,writes,current with {AddressedPurchases=basis.AddressedPurchases},session,floor,page,cursor));
+        Assert.False(SqlFinancialGraphCommand.MatchesLinkedPriceSeries(basis,writes.Reverse().ToArray(),current,session,floor,page,cursor));
+        Assert.False(SqlFinancialGraphCommand.MatchesLinkedPriceSeries(basis,writes,current,session,floor,new(cursor,events,silentJournalEntries:true),cursor));
+        var inverse=second.CreateInverse(session,Confirm(second),Guid.NewGuid());
+        Assert.True(inverse.IsAddressedLinkedSale);
+        Assert.Equal(V(""),inverse.ExpectedGraph.Cells[P(20,"formulas")]);
+        Assert.Equal(V("{}"),inverse.ExpectedGraph.Cells[P(10,"formulas")]);
+        Assert.Equal(V(7d),inverse.OwnAddressedLinkedSaleValue(Confirm(inverse).Receipt!,session)!.After);
+        Assert.Null(inverse.OwnAddressedLinkedSaleValue(Confirm(inverse).Receipt!,Guid.NewGuid()));
+        Assert.True(SqlLinkedFinancialGraph.Same(first.ExpectedGraph,inverse.ExpectedGraph));
+    }
+
+    [Fact]
+    public void AddressedSelectionNeverMixesTheLegacyFullWriterOrAdmitsPriceFormulaReplacement()
+    {
+        var (basis,doc,rows)=Basis();
+        var full=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis,doc)!;
+        Assert.False(full.IsAddressedOnly);Assert.True(full.CanReserve(basis,doc,rows[0]));
+        var addressed=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis,doc,indexes:Indexes())!;
+        Assert.True(addressed.IsAddressedOnly);
+        Assert.False(addressed.CanReserve(basis,doc,rows[0])); // eligible non-rest change remains old protected writer
+        Assert.True(addressed.CanReserve(basis,doc,rows[2]));
+        var (formulaBasis,formulaDoc,formulaRows)=Basis("{\"price\":\"=3+4\"}",fixedOnly:true);
+        Assert.Null(SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(formulaBasis,formulaDoc,indexes:Indexes()));
+    }
+
 }

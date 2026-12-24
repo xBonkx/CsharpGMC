@@ -134,6 +134,55 @@ internal sealed partial class SqlFinancialGraphCommand
             if(reader.NextResult())throw Invalid();
         }
 
+        // Publication of an exact own-only guarded journal window. Reuse the
+        // existing selected root native/absence + ALL linked header/tag reader;
+        // the additional bounded result only contains the remaining price/qty,
+        // area and incoming copy/child evidence of the tested fixed-only roots.
+        internal static bool ConfirmFixedSeries(SqlConnection conn,SqlTransaction tx,SqlFinancialGraphOriginal basis,
+            IReadOnlyDictionary<long,AddressedLinkedSale> expected,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            if(expected.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+                expected.Any(p=>p.Key!=p.Value.Position || !p.Value.FixedOnly || p.Value.basis.Identity!=basis.Identity ||
+                    p.Value.basis.FixtureNonce!=basis.FixtureNonce))return false;
+            if(!AddressedPurchase.ConfirmSeries(conn,tx,basis,expected.ToDictionary(p=>p.Key,p=>p.Value.RootProof),token))return false;
+            var ordered=expected.OrderBy(p=>p.Key).Select(p=>p.Value).ToArray();
+            var ids=string.Join(",",Enumerable.Range(0,ordered.Length).Select(i=>"@root"+i));
+            using var cmd=new SqlCommand($"""
+                SELECT p.id,p.price,p.qty,p.extra_json FROM dbo.positions p
+                JOIN dbo.systems sy ON sy.id=p.system_id WHERE sy.contract_id=@owner AND p.id IN({ids}) ORDER BY p.id;
+                SELECT p.stage_src,p.id,p.system_id,sy.contract_id,p.parent_id,p.out_of_kp FROM dbo.positions p
+                LEFT JOIN dbo.systems sy ON sy.id=p.system_id
+                WHERE p.stage_src IN({ids}) ORDER BY p.stage_src,p.id;
+                SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions WHERE parent_id IN({ids})) THEN 0 ELSE 1 END;
+                """,conn,tx);
+            cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=basis.Identity.ContractId;
+            for(int i=0;i<ordered.Length;i++)cmd.Parameters.Add("@root"+i,SqlDbType.BigInt).Value=ordered[i].Position;
+            using var cancellation=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            SqlWriteValue Cell(int i)=>SqlWriteValue.From(reader.IsDBNull(i)?null:reader.GetValue(i));
+            var budget=new SqlFeedProjectionBudget();
+            foreach(var post in ordered)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=post.Position ||
+                    !Cell(1).Equals(post.price) || !Cell(2).Equals(post.qty) ||
+                    !IsOrdinaryQuantityRow(reader,budget,3))return false;
+            }
+            if(reader.Read() || !reader.NextResult())return false;
+            foreach(var post in ordered)
+                foreach(var copy in post.copies)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=post.Position || !Cell(0).Equals(copy.Source) ||
+                        SqlInteger.ReadInt64(reader,1)!=copy.Id || SqlInteger.ReadInt64(reader,2)!=copy.System ||
+                        reader.IsDBNull(3) || SqlInteger.ReadInt64(reader,3)!=copy.Owner ||
+                        !Cell(4).Equals(copy.Parent) || !Cell(5).Equals(copy.Outside))return false;
+                }
+            return !reader.Read() && reader.NextResult() && reader.Read() && reader.GetInt32(0)==1 &&
+                !reader.Read() && !reader.NextResult();
+        }
+
         private static SqlWriteDependencyException Invalid()=>new("Addressed linked sale native stage, incoming membership or root changed.");
     }
 }

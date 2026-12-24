@@ -51,6 +51,11 @@ internal sealed partial class SqlFinancialGraphCommand
         private readonly IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> native;
         private readonly SqlWriteValue price,qty,map;
         internal long Position=>root.Position;
+        internal AddressedPurchase RootProof=>root;
+        // The live FIFO activates only the tested fixed/locked-only slice.
+        // Potentially eligible copies (even SQL NULL/equal no-ops) remain on
+        // the earlier explicit factory/full route until individually accepted.
+        internal bool FixedOnly=>copies.All(c=>c.EligiblePrice is null);
 
         private AddressedLinkedSale(SqlFinancialGraphOriginal basis,AddressedPurchase root,Indexes indexes,
             Stage[] stages,Copy[] copies,SqlWriteValue price,SqlWriteValue qty,SqlWriteValue map)
@@ -167,17 +172,45 @@ internal sealed partial class SqlFinancialGraphCommand
             catch(Exception ex) when(ex is ArgumentException or InvalidDataException){return false;}
         }
 
+        internal bool AllowsDirect(SqlWriteChange amount,SqlWriteChange formula)=>
+            amount.Target==new SqlWriteTarget(SqlWriteEntity.Position,Position,"price") && amount.Expected.Equals(price) &&
+            amount.Desired.Value is double value && !amount.Expected.Equals(amount.Desired) &&
+            formula.Target==new SqlWriteTarget(SqlWriteEntity.Position,Position,"formulas") &&
+            formula.Expected.Equals(map) && LiteralMap(map,formula.Desired) &&
+            copies.All(c=>c.EligiblePrice?.Value is not double old || old==value);
+
         internal SqlLinkedFinancialGraph.Snapshot ProjectExpected(IReadOnlyList<SqlWriteChange> direct)
         {
             var amount=direct.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,Position,"price"));
             var formula=direct.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,Position,"formulas"));
-            if(direct.Count!=2 || amount is null || formula is null || !amount.Expected.Equals(price) ||
-                amount.Desired.Value is not double value || amount.Expected.Equals(amount.Desired) ||
-                !formula.Expected.Equals(map) || !LiteralMap(map,formula.Desired) ||
-                copies.Any(c=>c.EligiblePrice?.Value is double old && old!=value))throw Invalid();
-            return formula.Expected.Equals(formula.Desired)?basis.Graph.ProjectCell(amount):
+            if(direct.Count!=2 || amount is null || formula is null || !AllowsDirect(amount,formula))throw Invalid();
+            var projected=formula.Expected.Equals(formula.Desired)?basis.Graph.ProjectCell(amount):
                 basis.Graph.ProjectCells([amount,formula]);
+            // Carry the exact previous topology certificate across this
+            // neutral structural edge for the next distinct root, no scan.
+            _=projected.LinkedTopology();
+            return projected;
         }
+
+        // Exact local published native root + all affected/excluded membership.
+        // Current may contain unrelated peer edits that predate its checkpoint.
+        internal bool MatchesPublished(SqlFinancialGraphOriginal current)
+        {
+            if(current.Identity!=basis.Identity || current.FixtureNonce!=basis.FixtureNonce ||
+                !root.MatchesPriceSeriesRoot(current,Position) ||
+                current.AddressedPurchases?.TryGetValue(Position,out var observed)!=true || !root.SameNative(observed) ||
+                native.Any(p=>!current.Graph.Cells.TryGetValue(p.Key,out var value) || !value.Equals(p.Value)))return false;
+            var topology=current.Graph.LinkedTopology();
+            return !topology.Parents.Contains(Position) && !topology.ActPositions.Contains(Position) &&
+                topology.StageHeaders.Select(h=>h.Id).ToHashSet().SetEquals(stages.Select(s=>s.Id)) &&
+                topology.Incoming(Position).ToHashSet().SetEquals(copies.Select(c=>c.Id));
+        }
+
+        // Used only by the homogeneous series after its own actual predecessor
+        // ACK. Membership index equality is structural, not matching totals.
+        internal AddressedLinkedSale? Rebase(SqlFinancialGraphOriginal current)=>
+            FixedOnly && ReferenceEquals(basis.Graph.LinkedTopology(),current.Graph.LinkedTopology()) && MatchesPublished(current)
+                ? new(current,root,indexes,stages,copies,price,qty,map):null;
 
         internal bool CanApply(SqlFinancialGraphOriginal original,SqlLinkedFinancialGraph.Snapshot expected,
             IReadOnlyList<SqlWriteChange> changes,bool inverse)
