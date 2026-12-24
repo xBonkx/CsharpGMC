@@ -28,6 +28,28 @@ public sealed class EstimateColumnFitScrollSourceTests
     }
 
     [Fact]
+    public void LinkedScrollDiagnosisUsesOnlyTheExistingBufferedGestureObserver()
+    {
+        var layout = Source("EstimateView.ColumnLayout.cs");
+        var viewport = Source("GridViewportOffsets.cs");
+        foreach (var phase in new[]
+        {
+            "kp_viewport_layout_updated", "kp_viewport_scroll_changed", "kp_viewport_width_identity",
+            "kp_viewport_width_cache_miss", "kp_viewport_measure_columns", "kp_viewport_fit_columns"
+        })
+            Assert.Contains($"GridEditInteraction.MeasureInputPhase(EstimateGrid, \"{phase}\")", layout);
+        var visible = viewport.Split("internal static IEnumerable<object> VisibleItems(DataGrid grid)")[1]
+            .Split("internal static void ObserveVisibleRows")[0];
+        Assert.Contains("GridEditInteraction.MeasureInputPhase(grid, \"viewport_visible_items\")", visible);
+        Assert.DoesNotContain("UpdateLayout()", visible);
+        Assert.DoesNotContain("ScrollIntoView(", visible);
+        Assert.DoesNotContain("StartupTrace", visible);
+        Assert.DoesNotContain("StartupTrace", layout);
+        Assert.Contains("InputObservation(grid) is {} observation?new InputPhaseTiming(observation,phase):null;",
+            Source("GridEditInteraction.cs"));
+    }
+
+    [Fact]
     public void FirstRealizedFrameAndActualDataChangesStillDetermineWidths()
     {
         var code = Source("EstimateView.ColumnLayout.cs");

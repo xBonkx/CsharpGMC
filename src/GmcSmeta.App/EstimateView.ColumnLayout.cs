@@ -76,6 +76,7 @@ public partial class EstimateView
         EstimateGrid.Loaded += (_, _) => RequestEstimateColumnFit();
         EstimateGrid.LayoutUpdated += (_, _) =>
         {
+            using var timing = GridEditInteraction.MeasureInputPhase(EstimateGrid, "kp_viewport_layout_updated");
             if (!_uiSettingsReady || _uiSettings.ColumnWidths.Count > 0 ||
                 !EstimateGrid.IsLoaded || !EstimateGrid.IsVisible || _estimateHeaderResizeActive ||
                 _estimateFitQueued) return;
@@ -95,6 +96,7 @@ public partial class EstimateView
         // Ignore nested TextBox scroll viewers.
         if (e.OriginalSource is not ScrollViewer scroll ||
             !ReferenceEquals(scroll, EstimateScrollViewer())) return;
+        using var timing = GridEditInteraction.MeasureInputPhase(EstimateGrid, "kp_viewport_scroll_changed");
         if (Math.Abs(e.ViewportWidthChange) > 0.1) RequestEstimateColumnFit();
         if (e.VerticalChange != 0 || e.HorizontalChange != 0 ||
             e.ViewportHeightChange != 0 || e.ViewportWidthChange != 0)
@@ -148,6 +150,7 @@ public partial class EstimateView
 
     private bool EstimateMeasurementIdentityCurrent()
     {
+        using var timing = GridEditInteraction.MeasureInputPhase(EstimateGrid, "kp_viewport_width_identity");
         if (!IsMeasuredIdentity(_estimateMeasuredSource, EstimateGrid.ItemsSource) ||
             !IsMeasuredIdentity(_estimateMeasuredRows, _rows) ||
             !_estimateMeasuredFont.Equals(EstimateMeasurementFont()) ||
@@ -167,6 +170,7 @@ public partial class EstimateView
     private IReadOnlyDictionary<DataGridColumn, double>? EstimateMeasuredMinimums()
     {
         if (EstimateMeasurementsCurrent()) return _estimateMeasuredMinimums!;
+        using var timing = GridEditInteraction.MeasureInputPhase(EstimateGrid, "kp_viewport_width_cache_miss");
         var visible = _defaultEstimateColumns.Concat(_inlineStageColumns)
             .Where(c => c.Visibility == Visibility.Visible).ToArray();
         var rows = GridViewportOffsets.VisibleItems(EstimateGrid).OfType<EditableEstimateRow>().ToArray();
@@ -189,6 +193,7 @@ public partial class EstimateView
     private Dictionary<DataGridColumn, double> MeasureEstimateColumns(DataGridColumn[] visible,
         IEnumerable<EditableEstimateRow> rows, string? basisHeader = null, GridDisplayWidthMeasure? measure = null)
     {
+        using var timing = GridEditInteraction.MeasureInputPhase(EstimateGrid, "kp_viewport_measure_columns");
         // Opening/other one-off measurement retains its independent pass.
         measure ??= new GridDisplayWidthMeasure(EstimateGrid);
         var widths = visible.ToDictionary(c => c, c => measure.Header(
@@ -234,6 +239,7 @@ public partial class EstimateView
 
     private void FitEstimateColumns()
     {
+        using var timing = GridEditInteraction.MeasureInputPhase(EstimateGrid, "kp_viewport_fit_columns");
         var scroll = EstimateScrollViewer();
         // WPF's horizontal viewport is measured in DIPs for the DataGrid.
         // Keep 2 DIP for rounding/grid chrome, as in Python common.setup_columns.

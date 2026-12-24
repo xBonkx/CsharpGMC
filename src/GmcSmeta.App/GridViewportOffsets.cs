@@ -56,6 +56,7 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
     // Never enumerate ItemsSource or ask the generator to realize unseen rows.
     internal static IEnumerable<object> VisibleItems(DataGrid grid)
     {
+        using var timing = GridEditInteraction.MeasureInputPhase(grid, "viewport_visible_items");
         if (!grid.IsVisible || FindViewport(FindScrollViewer(grid)) is not { } viewport) yield break;
         foreach (var row in RealizedRows(grid))
             if (RowY(row, viewport, requireIntersection: true) is not null &&
