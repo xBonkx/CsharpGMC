@@ -350,6 +350,8 @@ public partial class EstimateView
             return field == "purchase_price" && ScopedExistingMaterialsPrice(row, field, cursor) is { } direct &&
                 (direct.Cell.Value.Value is not null || direct.Cell.FormulaEvidence.Value is not null)
                 ? [row.PositionId] : null;
+        // Only this frozen typed root may reopen or extend a financial-series read.
+        if ((inline || probeReadback) && MaterialsFinancialRootPlan(row,field,cursor) is not null) return [row.PositionId];
         // This extra typed original belongs only to a literal single inline price,
         // never the name/unit alias, menu clear, percent or grouped operations.
         if (inline && ScopedMaterialsCompanyQuantityBasis(row, field, cursor) is not null) return [row.PositionId];
@@ -486,6 +488,8 @@ public partial class EstimateView
     {
         if (_scopedCellBurst is {} textBurst && (probeReadback || textBurst.SupersededOwnRead is not null) &&
             OrdinaryIdentityTextPrefix(textBurst) && field is not ("name" or "unit")) return false;
+        if (_scopedCellBurst?.FinancialRootBasis is not null)
+            return _scopedMaterialsCursor is { } financialCursor && MaterialsFinancialRootPlan(row,field,financialCursor) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)
             return !probeReadback && CompanyQuantityAvailable(row.PositionId, "materials") &&
                 _scopedMaterialsCursor is { } cursorForQuantity && ScopedMaterialsCompanyQuantityBasis(row, field, cursorForQuantity) is not null;
@@ -818,6 +822,7 @@ public partial class EstimateView
             if (ScopedMaterialsFinancialPlan(row, field, editor.Cursor) is not { } current ||
                 !ReferenceEquals(plan.Financial, current.Financial) || !ReferenceEquals(plan.Snapshot, current.Snapshot) ||
                 !ReferenceEquals(plan.Original, current.Original)) return false;
+            if(TryQueueMaterialsFinancialPlan(editor,input) is bool submitted)return submitted;
             _ = SubmitScopedMaterialsFinancialPriceAsync(editor, input);
             return true;
         }
@@ -2311,7 +2316,16 @@ public partial class EstimateView
         { e.Cancel=true; return; }
         if (_scopedReadNonce is { } nonce)
         {
-            if (_inputReadback is not null && e.Row.Item is MaterialsRow candidate &&
+            if (_inputReadback is not null && _scopedCellBurst?.FinancialRootBasis is not null)
+            {
+                // The same exact physical root is required before canceling an
+                // unpublished own-series reader; not the ordinary direct-price lease.
+                if(e.Row.Item is not MaterialsRow root || ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } rootField ||
+                    ScopedMaterialsTargets(root,rootField,probeReadback:true) is not [var id] || id!=root.PositionId ||
+                    !TryContinueScopedInputReadback("materials",id))
+                {e.Cancel=true;return;}
+            }
+            else if (_inputReadback is not null && e.Row.Item is MaterialsRow candidate &&
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is { } next &&
                 (next is ("name" or "unit") ? MaterialsIdentityVisualTarget(_materialsMode,candidate) :
                     next is ("cost_note" or "qty" or "price" or "purchase_price") &&

@@ -59,6 +59,11 @@ public partial class EstimateView
             Markup = ReadScopedMaterialsMarkup(common, data, cursor),
             Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)
         };
+        // Bind the new common financial-root lane to the typed plan operands
+        // from the SAME Snapshot batch. No SQL or proof from a later UI row.
+        if(!snapshot.HistoryLost && snapshot.Financial is {} graph && snapshot.Markup is {} plans &&
+            ReferenceEquals(graph.Cursor,plans.Cursor))
+            snapshot=snapshot with {Financial=WithFinancialRootSeries(graph,plans.Originals,token)};
         if (snapshot.HistoryLost || snapshot.Financial is not { } financialBasis ||
             !ReferenceEquals(financialBasis.Original.Graph, common.Graph) ||
             SqlLinkedFinancialGraph.OrdinarySaleSource(tx, financialBasis.Original) is not { } source)

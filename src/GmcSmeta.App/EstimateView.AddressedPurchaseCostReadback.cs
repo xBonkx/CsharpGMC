@@ -23,19 +23,22 @@ public partial class EstimateView
 
     // Used by the parent exact-prefix collector; the common FIFO and receipt
     // barriers still provide the actual per-operation admission.
-    private bool CostAddressedPurchaseOwnerCurrent(ScopedCellBurst burst)
+    private bool CostAddressedPurchaseOwnerCurrent(ScopedCellBurst burst,bool financialPlanSeries=false)
     {
-        if (!burst.AddressedPurchaseLane || burst.CostTabOwner?.Invoke()!=true ||
+        if ((!financialPlanSeries && !burst.AddressedPurchaseLane || financialPlanSeries &&
+             (burst.FinancialRootBasis is null || burst.AddressedPurchaseLane)) || burst.CostTabOwner?.Invoke()!=true ||
             burst.Arrival is not null || !ReferenceEquals(burst.Cursor,_scopedCursor) ||
             _scopedEstimateFinancial is not {} parent || !ReferenceEquals(parent.Cursor,burst.Cursor))
         { StartupTrace.Mark("addressed_cost_prefix_owner_refused"); return false; }
         bool summary=_visibleEstimateMode=="summary";
-        if (!summary && _visibleEstimateMode!="materials") return false;
+        if (!summary && _visibleEstimateMode!="materials" || financialPlanSeries && summary) return false;
         var basis=summary?_scopedSummaryFinancial:_scopedMaterialsFinancial;
         var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
         var seen=summary?_summaryFeedObserved:_materialsFeedObserved;
         var kinds=summary?_summaryFeedKinds:_materialsFeedKinds;
-        if(basis is null || cursor is null || seen is null) { StartupTrace.Mark("addressed_cost_prefix_native_missing"); return false; }
+        if(basis is null || cursor is null || seen is null ||
+            financialPlanSeries && !ReferenceEquals(basis,burst.FinancialRootBasis))
+        { StartupTrace.Mark("addressed_cost_prefix_native_missing"); return false; }
         if(!ReferenceEquals(cursor,basis.Cursor) || !cursor.IsCompletedContinuationOf(burst.Cursor) || cursor.Version!=burst.Cursor.Version)
         { StartupTrace.Mark("addressed_cost_prefix_cursor_refused"); return false; }
         if(!seen.IsCompletedContinuationOf(cursor) || seen.Version!=cursor.Version)
@@ -54,10 +57,13 @@ public partial class EstimateView
         ScopedFinancialBasis? parent, SqlWriteFeedCursor? floor)
     {
         if(readback is not {} read || parent is null || floor is null ||
-            !ReferenceEquals(parent.Cursor,floor) || _scopedCellBurst is not {} burst ||
-            !CostAddressedPurchaseOwnerCurrent(burst) ||
-            read.Writes.Length==0 || read.Writes.Any(w=>w.Adapter is not SqlFinancialGraphCommand {IsAddressedPurchase:true}))
+            !ReferenceEquals(parent.Cursor,floor) || _scopedCellBurst is not {} burst || read.Writes.Length==0)
             return null;
+        bool financialPlanSeries=read.FinancialRootOriginal is not null;
+        if(!CostAddressedPurchaseOwnerCurrent(burst,financialPlanSeries) ||
+            (financialPlanSeries ? !ReferenceEquals(read.FinancialRootOriginal,burst.FinancialRootBasis?.Original) ||
+                read.Writes.Any(w=>w.Adapter is not SqlFinancialGraphCommand {MaterialsPlannedPurchasePositionId:not null})
+                : read.Writes.Any(w=>w.Adapter is not SqlFinancialGraphCommand {IsAddressedPurchase:true})))return null;
         var nonce=_scopedReadNonce; var contract=_contractId; var connection=_sqlConnectionString; var session=_scopedSession;
         bool Owner()=>!_detached && nonce==_scopedReadNonce && contract==_contractId && session==_scopedSession &&
             connection==_sqlConnectionString && !_serverConflict && _scopedUnresolved is null;
@@ -143,14 +149,31 @@ public partial class EstimateView
         try
         {
             var before=source.Parent.Original;var after=verified.Financial.Original;
+            var financialPlanSeries=source.Readback.FinancialRootOriginal is not null;
+            if(financialPlanSeries && (source.Materials?.Original.Markup is null ||
+                !ReferenceEquals(source.Readback.FinancialRootOriginal,source.Tab.Original)))return null;
             var values=new Dictionary<long,SqlWriteAppliedChange>();
+            var planOperands=new Dictionary<long,SqlMaterialMarkupOriginal>();
             foreach(var (adapter,receipt) in source.Readback.Writes)
             {
                 token.ThrowIfCancellationRequested();
-                if(adapter is not SqlFinancialGraphCommand writer ||
-                    writer.OwnAddressedPurchase(before,receipt,source.Session) is not {} change ||
+                if(adapter is not SqlFinancialGraphCommand writer)return null;
+                var change=financialPlanSeries?writer.OwnLiteralCompanyPlan(receipt,source.Session):
+                    writer.OwnAddressedPurchase(before,receipt,source.Session);
+                if(change is null || change.Target.Field!="purchase_price" ||
+                    !before.Graph.Cells.TryGetValue(change.Target,out var original) || !change.Before.Equals(original) ||
                     !after.Graph.Cells.TryGetValue(change.Target,out var terminal) || !change.After.Equals(terminal) ||
                     !values.TryAdd(change.Target.Id,change)) return null;
+                if(financialPlanSeries)
+                {
+                    var id=change.Target.Id;
+                    if(!source.Materials!.Original.Markup!.Originals.TryGetValue(id,out var operand) ||
+                        operand.ProcurementId is not >0 || operand.Fact.Value is not null ||
+                        !operand.Plan.Price.Equals(change.Before) || !writer.MatchesMaterialsPlannedPurchaseFact(operand) ||
+                        !before.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"formulas"),out var map) ||
+                        !after.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,"formulas"),out var nextMap) || !map.Equals(nextMap))return null;
+                    planOperands.Add(id,operand);
+                }
             }
             var ids=values.Keys.ToHashSet();
             // The complete tab role can be retained only if it owned the same
@@ -191,7 +214,8 @@ public partial class EstimateView
                 {
                     if(!old.TryGetValue(id,out var row))continue;
                     var plan=row.Plan;var sale=row.Sale;
-                    if(row.ProcurementId is not null || row.Fact.Value is not null || plan.PositionId!=id ||
+                    if((financialPlanSeries ? !planOperands.TryGetValue(id,out var capturedPlan) || !ReferenceEquals(row,capturedPlan)
+                        : row.ProcurementId is not null) || row.Fact.Value is not null || plan.PositionId!=id ||
                         sale.PositionId!=id || plan.Field!=SqlPositionNumericField.PurchasePrice ||
                         sale.Field!=SqlPositionNumericField.SalePrice || plan.ContractId!=before.Identity.ContractId ||
                         plan.ProtocolEpoch!=cursor.ProtocolEpoch || plan.MarkupCost is not null ||
@@ -247,9 +271,11 @@ public partial class EstimateView
                 {
                     token.ThrowIfCancellationRequested();
                     if(!applied.Add(p.Id) || p.ParentId is not null || p.Work || p.IsAreaSummary ||
-                        p.NativeProcurementId is not null || p.Fact is not null || p.Supplier.Length!=0 ||
-                        !before.AddressedPurchases!.TryGetValue(p.Id,out var proof) ||
-                        !proof.MatchesDisplay(before,p.Id,p.SystemId,p.Name,p.Unit) ||
+                        p.Fact is not null || (financialPlanSeries ? !planOperands.TryGetValue(p.Id,out var operand) ||
+                            p.NativeProcurementId!=operand.ProcurementId || operand.Plan.Identity.SystemId!=p.SystemId ||
+                            (operand.Plan.Identity.Name.Value as string??"")!=p.Name || (operand.Plan.Identity.Unit.Value as string??"")!=p.Unit :
+                            p.NativeProcurementId is not null || p.Supplier.Length!=0 ||
+                            !before.AddressedPurchases!.TryGetValue(p.Id,out var proof) || !proof.MatchesDisplay(before,p.Id,p.SystemId,p.Name,p.Unit)) ||
                         p.Plan!=Amount(values[p.Id].Before) || !MatchesOperands(p.Id,p.Qty,p.Price))throw new InvalidDataException("Stale Materials row");
                     return p with {Plan=Amount(values[p.Id].After)};
                 });
@@ -258,12 +284,47 @@ public partial class EstimateView
                 if(supplier is not null)
                 {
                     var invoice=supplier.InvoiceFact;
-                    if(ids.Any(id=>supplier.Originals.ContainsKey(id) || invoice?.Originals.ContainsKey(id)==true ||
-                        invoice?.MarkupSales?.ContainsKey(id)==true || invoice?.MarkupPlans?.ContainsKey(id)==true))return null;
+                    if(!financialPlanSeries)
+                    {
+                        if(ids.Any(id=>supplier.Originals.ContainsKey(id) || invoice?.Originals.ContainsKey(id)==true ||
+                            invoice?.MarkupSales?.ContainsKey(id)==true || invoice?.MarkupPlans?.ContainsKey(id)==true))return null;
+                    }
+                    else
+                    {
+                        // The terminal parent already verified this same existing
+                        // procurement row and NULL fact. Retain its own unchanged
+                        // supplier/fact witness, advance only any native planned cell.
+                        Dictionary<long,SqlScopedNumericCell>? invoicePlans=null;
+                        foreach(var (id,delta) in values)
+                        {
+                            var operand=planOperands[id];
+                            bool SameProcurement(SqlProcurementFieldOriginal witness)=>witness.ProcurementId==operand.ProcurementId &&
+                                witness.PositionId==id && witness.ContractId==before.Identity.ContractId &&
+                                witness.ProtocolEpoch==cursor.ProtocolEpoch && witness.NativeParentId is null &&
+                                !witness.DocumentLocked && SqlPlainPositionRead.SameIdentity(witness.Identity,operand.Plan.Identity);
+                            if(supplier.Absent.ContainsKey(id) || supplier.Originals.TryGetValue(id,out var supplierWitness) &&
+                                (supplierWitness.Field!=SqlProcurementField.Supplier || !SameProcurement(supplierWitness)))return null;
+                            if(invoice?.Originals.TryGetValue(id,out var fact)==true &&
+                                (fact.Field!=SqlProcurementField.FactCost || fact.Value.Value is not null || !SameProcurement(fact)))return null;
+                            if(invoice?.MarkupPlans?.TryGetValue(id,out var cell)==true)
+                            {
+                                if(cell.PositionId!=id || cell.Field!=SqlPositionNumericField.PurchasePrice ||
+                                    !SqlPlainPositionRead.SameIdentity(cell.Identity,operand.Plan.Identity) ||
+                                    cell.FormulaEvidence.Value is not null || !cell.Value.Equals(delta.Before))return null;
+                                (invoicePlans??=new(invoice.MarkupPlans))[id]=new(cell.Identity,cell.Field,delta.After,cell.FormulaEvidence);
+                            }
+                            if(invoice?.MarkupSales?.TryGetValue(id,out var sale)==true &&
+                                (sale.PositionId!=id || sale.Field!=SqlPositionNumericField.SalePrice ||
+                                 !SqlPlainPositionRead.SameIdentity(sale.Identity,operand.Sale.Identity) ||
+                                 !sale.Value.Equals(operand.Sale.Price) || !sale.FormulaEvidence.Equals(operand.Sale.FormulaEvidence)))return null;
+                        }
+                        if(invoicePlans is not null)invoice=invoice! with {MarkupPlans=invoicePlans};
+                    }
                     supplier=supplier with {Cursor=cursor,InvoiceFact=invoice is null?null:invoice with {Cursor=cursor}};
                 }
                 if(old.PlanLeaf is {} leaf && (ids.Contains(leaf.Leaf.Id)||ids.Contains(leaf.Parent.Id)))return null;
                 var markup=old.Markup is {} m?m with {Cursor=cursor,Originals=AdvancePlans(m.Originals)!}:null;
+                financial=WithFinancialRootSeries(financial,markup?.Originals,token)!;
                 var snapshot=old with
                 {
                     Cursor=cursor,Data=projected,Cells=AdvanceNumbers(old.Cells),Suppliers=supplier,Financial=financial,
@@ -327,7 +388,8 @@ public partial class EstimateView
                 pricePreviewReadback:readback.Source.Materials!.PreviewClock);
             if(current() && ReferenceEquals(material.Cursor,_scopedMaterialsCursor) &&
                 ReferenceEquals(material.Data,_materialsData) && _materialsRevision==loaded.Revision)
-            {StartupTrace.Mark("materials_scoped_addressed_purchase_sparse");return true;}
+            {StartupTrace.Mark(readback.Source.Readback.FinancialRootOriginal is not null?
+                "materials_scoped_financial_plan_sparse":"materials_scoped_addressed_purchase_sparse");return true;}
             return false;
         }
         if(readback.Summary is {} summary && readback.SummaryProjection is {} summaryPrepared)
