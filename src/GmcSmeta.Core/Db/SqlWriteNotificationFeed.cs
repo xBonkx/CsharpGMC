@@ -124,7 +124,7 @@ public sealed record SqlWriteFeedPage
     // This two-command route does not admit a third journal operation, even an
     // invisible no-op/fence. Neither receipt substitutes for the native cell read.
     internal bool ProvesPnrRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
-        SqlWriteReceipt pnr,SqlWriteReceipt root,SqlPositionNumericField field)
+        SqlWriteReceipt pnr,SqlWriteReceipt root,SqlPositionNumericField field,bool pnrFirst=true)
     {
         if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice)) return false;
         var column=SqlPositionNumericPolicy.Column(field); var formula=SqlPositionNumericPolicy.FormulaTarget(field);
@@ -141,7 +141,7 @@ public sealed record SqlWriteFeedPage
         bool Exact(SqlWriteNotification n,SqlWriteReceipt r,SqlWriteTarget changed) =>
             ContainsNotificationAfter(basis,n) && n.OperationId==r.OperationId && n.ClientSessionId==session &&
             n.RequestFingerprint==r.RequestFingerprint && n.Targets is [var target] && target==changed;
-        return Exact(a,pnr,p) && Exact(b,root,q);
+        return pnrFirst ? Exact(a,pnr,p) && Exact(b,root,q) : Exact(a,root,q) && Exact(b,pnr,p);
     }
 
     private bool HasSilentJournalEntries { get; }

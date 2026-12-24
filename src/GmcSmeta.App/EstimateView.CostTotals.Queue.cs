@@ -40,8 +40,9 @@ public partial class EstimateView
 
     // Presentation only; never use this to admit another writer, unlock Undo or claim a commit.
     private bool QuietTotalsPreview => !_serverConflict && _saveError is null && _scopedUnresolved is null &&
-        !_totalsBindingIncomplete && _totalsPendingDisplay is
-            { Outcome: null or PendingCellOutcome.Confirmed, ExactFiguresCurrent: { } current } && current();
+        !_totalsBindingIncomplete && (_totalsPendingDisplay is
+            { Outcome: null or PendingCellOutcome.Confirmed, ExactFiguresCurrent: { } current } && current() ||
+            _scopedCellBurst is {} burst && WarmTotalsInput(burst) is not null);
 
     private bool CanRetainTotalsDisplay(TotalsPendingDisplay pending) =>
         pending is { Writer: { TotalsBasis: { } read } burst, Batch: { } batch } && !_detached &&
@@ -49,9 +50,8 @@ public partial class EstimateView
         ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
         ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce == _scopedReadNonce && burst.Connection == _sqlConnectionString &&
         ReferenceEquals(read,_totalsPublishedRead) && read.Totals.SameTotals(_totalsShownData) &&
-        (batch.Count == burst.Accepted.Count || burst.PnrPrefix is {} pnr && ReferenceEquals(read,pnr.Read) &&
-            burst.Accepted is [var first,{Field:"qty" or "price",Command.Adapter:SqlPurchasePriceKeyCommand}] && ReferenceEquals(first,pnr.Input) &&
-            batch is [{Row.Key:"pnr",Column:"sell"}]) && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
+        (batch.Count == burst.Accepted.Count || ReferenceEquals(read,burst.MixedPnrRead) &&
+            burst.Accepted.Count==2 && batch is [{Row.Key:"pnr",Column:"sell"}]) && batch.All(c => c.Outcome is null or PendingCellOutcome.Confirmed);
 
     private bool OwnsPnrPublication(ScopedCellBurst burst, SqlServerCostTotals.OwnedTotals read) =>
         ReferenceEquals(read,burst.TotalsBasis) && ReferenceEquals(read,_totalsPublishedRead) &&
@@ -65,7 +65,8 @@ public partial class EstimateView
         ReferenceEquals(pending.Writer,burst) &&
         (pending.ExactFiguresCurrent?.Invoke()==true || pending.HiddenPnrFrameCurrent?.Invoke()==true) &&
         read.Original is {Locked.Value:false,StageGroup:false,LegalOwner:null} original && original.ObjectId==_objectId &&
-        burst.Accepted.Count>=1 && burst.Accepted[0].Command is {Adapter:SqlTotalsArticleCommand article} cmd &&
+        burst.Accepted.Count>(burst.PnrAfterRoot is null ? 0 : 1) &&
+        burst.Accepted[burst.PnrAfterRoot is null ? 0 : 1].Command is {Adapter:SqlTotalsArticleCommand article} cmd &&
         ReferenceEquals(article.Intent,cmd.Intent) && article.IsIndependentArticle("pnr_amount") &&
         cmd.Intent.Changes is [{Target.Field:"pnr_amount",Desired.Value:double amount} c] &&
         original.Target(SqlTotalsArticle.PnrAmount)==c.Target && original.Value(SqlTotalsArticle.PnrAmount).Equals(c.Expected) &&
@@ -155,9 +156,10 @@ public partial class EstimateView
         _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
         (_scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true || PendingArticlePredecessor(row,column) is not null);
 
-    private bool TotalsArticleBurstOpen => _totalsPendingDisplay?.Batch is not null &&
-        _scopedCellBurst is { } burst && (burst.Running || _saveAwaitingReadback) &&
-        burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && ScopedCellBurstCurrent(burst, "totals");
+    private bool TotalsArticleBurstOpen => _scopedCellBurst is { } burst &&
+        (WarmTotalsInput(burst) is not null || _totalsPendingDisplay?.Batch is not null && burst.PnrAfterRoot is null &&
+        (burst.Running || _saveAwaitingReadback) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+        ScopedCellBurstCurrent(burst, "totals"));
 
     private bool TrySubmitTotalsArticle(TotalsTransportInput transport, string column, string field, decimal? value, string input)
     {
@@ -179,15 +181,24 @@ public partial class EstimateView
             _totalsFeedKinds is { } kinds && read.EnabledKinds.SetEquals(kinds) ? read : null;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
             { CostTabOwner = transport.OwnerCurrent, CostTabReadOwner = transport.ReadOwnerCurrent, ParentTotalsCells = _scopedCells, TotalsBasis = basis };
-        if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
+        var root=WarmTotalsInput(burst);
+        AcceptedMoneyImage? combined=null;
+        if(root is not null)
+        {
+            if (field!="pnr_amount" || !ReferenceEquals(root.Read,basis) || !root.Basis() ||
+                root.Image.WithPnr(transport.Original,prepared) is not {} image) return false;
+            combined=image;
+        }
+        else if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
         return EnqueueScopedBurstInput(burst, transport.Original.ContractId, field, input, "Итоги", prepared,
-            () => BeginTotalsArticlePreview(transport, column, value, burst),
+            () => BeginTotalsArticlePreview(transport, column, value, burst,root,combined),
             CaptureCostGridIdleRow(grid, transport.Row, () => !_detached && IsLoaded && _visibleEstimateMode == "totals" &&
                 grid.IsVisible && ReferenceEquals(grid, TotalsGrid) && _sqlConnectionString == connection &&
                 _scopedReadNonce == nonce && _scopedSession == session && visit == _totalsFeedVisit && load == _totalsLoadVersion &&
-                ReferenceEquals(_estimate, document) && ReferenceEquals(_scopedCursor, cursor) && ReferenceEquals(grid.ItemsSource, source)));
+                ReferenceEquals(_estimate, document) && ReferenceEquals(_scopedCursor, cursor) && ReferenceEquals(grid.ItemsSource, source)),
+            totalsHandoff:root is null ? null : (root,transport.OwnerCurrent,transport.ReadOwnerCurrent));
     }
 
     private SqlTotalsArticleCommand PrepareFifoArticle(string nonce, SqlTotalsArticleOriginal original,
@@ -201,7 +212,7 @@ public partial class EstimateView
                 new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
 
     private Action<PendingCellOutcome> BeginTotalsArticlePreview(TotalsTransportInput transport, string column, decimal? amount,
-        ScopedCellBurst burst)
+        ScopedCellBurst burst,WarmTotalsRoot? root=null,AcceptedMoneyImage? combined=null)
     {
         var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [], Writer = burst, Visit = _totalsFeedVisit };
         var batch = pending.Batch!;
@@ -211,7 +222,14 @@ public partial class EstimateView
         bool Owned() => ReferenceEquals(pending, _totalsPendingDisplay);
         var display = amount is decimal n ? GmcSmeta.Core.Money.Format(n) : "—";
         transport.Row.SetPendingDisplay(column, display);
-        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned);
+        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,root?.Paint);
+        if (root is not null && combined is not null && _acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,burst) &&
+            Owned() && root.Basis() && OwnsPnrPublication(burst,root.Read))
+        {
+            tab.Image=combined.Document;
+            tab.Delta=Task.FromResult<AcceptedMoneyImage?>(combined);
+            tab.ImageCurrent=()=>root.Basis() && OwnsPnrPublication(burst,root.Read);
+        }
         return outcome =>
         {
             if (!Owned()) return;
@@ -229,7 +247,7 @@ public partial class EstimateView
     // scalar as entered; shares and parent reconciliation belong to OTHER document IDs.
     // Never project those from this table, or change which writer/Undo is used.
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
-        TotalsPendingDisplay pending, Func<bool> isOwned)
+        TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? rootPreview=null)
     {
         pending.ExactFiguresCurrent = pending.HiddenPnrFrameCurrent = null;
         if (_costTotalsData is not { } data ||
@@ -247,7 +265,7 @@ public partial class EstimateView
                 !data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))) return;
             // Round-trip the native SQL FLOAT using the same conversion as the reader.
             var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
-            var preview = data;
+            var preview = rootPreview ?? data;
             if (pending.Batch is { } batch)
                 for (var i = 0; i < batch.Count; i++)
                 {
@@ -266,7 +284,7 @@ public partial class EstimateView
                 var projected = BuildTotalsRows(preview, cost, sell);
                 if (rows.Select(r => r.Key).SequenceEqual(projected.Select(r => r.Key)))
                 {
-                    var changed = rows.Zip(projected).Where(pair => ReferenceEquals(pair.First, transport.Row) ||
+                    var changed = rows.Zip(projected).Where(pair => rootPreview is not null || ReferenceEquals(pair.First, transport.Row) ||
                         pending.Batch?.Any(item => ReferenceEquals(item.Row, pair.First)) == true || pair.First.IsSubtotal || pair.First.Kind is "vat" or "grand").ToArray();
                     pending.ClearFigures = () =>
                     {

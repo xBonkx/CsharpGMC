@@ -235,7 +235,9 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("seen.Count != expected.Count", marker);
         Assert.Contains("if (reader.NextResult()) throw", marker);
         Assert.Contains("var marker = ReadMarker(conn, tx, token, readProtectedProof: original.RequiresProtectedGraph);", marker);
-        var limit = marker.IndexOf("reader.GetChars(0, 0, null, 0, 0) > MaxSections * 22 + 256", StringComparison.Ordinal);
+        Assert.Contains("var markerCount=AddsExistingRoot ? SectionRows : sectionCount;", marker);
+        Assert.Contains("ids.Length != markerCount || ids.Length > SqlWriteGeneratedIds.MaxCount", marker);
+        var limit = marker.IndexOf("reader.GetChars(0, 0, null, 0, 0) > (long)markerCount * 22 + 256", StringComparison.Ordinal);
         Assert.True(limit >= 0 && limit < marker.IndexOf("var details = reader.GetString(0);", StringComparison.Ordinal));
         var route = Read("EstimateView.Import.Structured.cs");
         Assert.Contains("ReferenceEquals(original, _scopedExcelAppendOriginal)", route);

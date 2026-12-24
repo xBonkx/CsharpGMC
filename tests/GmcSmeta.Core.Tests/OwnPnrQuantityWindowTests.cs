@@ -60,35 +60,37 @@ public sealed class OwnPnrQuantityWindowTests
     }
 
     [Theory]
-    [InlineData(SqlPositionNumericField.Quantity)]
-    [InlineData(SqlPositionNumericField.SalePrice)]
-    public void OnlyTheTwoOrderedOwnLiteralReceiptsCanEstablishTheMixedCut(SqlPositionNumericField field)
+    [InlineData(SqlPositionNumericField.Quantity,true)]
+    [InlineData(SqlPositionNumericField.SalePrice,true)]
+    [InlineData(SqlPositionNumericField.Quantity,false)]
+    public void OnlyTheTwoOrderedOwnLiteralReceiptsCanEstablishTheMixedCut(SqlPositionNumericField field,bool pnrFirst)
     {
         var a=Receipt(true); var b=Receipt(false,field:field);
-        var first=Event(a,11); var last=Event(b,12);
+        var first=Event(pnrFirst ? a : b,11); var last=Event(pnrFirst ? b : a,12);
         var cursor=new SqlWriteFeedCursor(epoch,12,1,7);
         var page=new SqlWriteFeedPage(cursor,[first,last]);
-        bool Exact(SqlWriteFeedPage p)=>p.ProvesPnrRootWrites(Basis,session,5,42,a,b,field);
+        bool Exact(SqlWriteFeedPage p)=>p.ProvesPnrRootWrites(Basis,session,5,42,a,b,field,pnrFirst);
         Assert.True(Exact(page));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,b,field,!pnrFirst));
         var other=field==SqlPositionNumericField.Quantity ? SqlPositionNumericField.SalePrice : SqlPositionNumericField.Quantity;
-        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,b,other));
-        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,b,SqlPositionNumericField.WorkPrice));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,b,other,pnrFirst));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,b,SqlPositionNumericField.WorkPrice,pnrFirst));
         Assert.False(page.ProvesCellWrites(Basis,[a,b])); // general gate is still cells only
-        Assert.False(page.ProvesPnrRootWrites(Basis,session,6,42,a,b,field));
-        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,43,a,b,field));
-        Assert.False(page.ProvesPnrRootWrites(Basis,Guid.NewGuid(),5,42,a,b,field));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,6,42,a,b,field,pnrFirst));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,43,a,b,field,pnrFirst));
+        Assert.False(page.ProvesPnrRootWrites(Basis,Guid.NewGuid(),5,42,a,b,field,pnrFirst));
         Assert.False(Exact(new(cursor,[first,last],silentJournalEntries:true))); // a third fence or no-op
         Assert.False(Exact(new(cursor,[first,last],more:true)));
         Assert.False(Exact(new(cursor,[first,last],reason:"HistoryLost")));
         Assert.False(Exact(new(cursor,[last,first])));
-        Assert.False(Exact(new(cursor,[first,Event(b,11)]))); // a tied commit version proves no strict FIFO order
+        Assert.False(Exact(new(cursor,[first,Event(pnrFirst ? b : a,11)]))); // a tied commit version proves no strict FIFO order
         Assert.False(Exact(new(cursor,[first,last,Event(Receipt(false,id:43,field:field),12)])));
         Assert.False(Exact(new(cursor,[first])));
         Assert.False(Exact(new(cursor,[first,new(last.OperationId,session,epoch,last.RequestFingerprint,12,first.Targets.ToArray())])));
         Assert.False(Exact(new(cursor,[first,new(last.OperationId,session,epoch,first.RequestFingerprint,12,last.Targets.ToArray())])));
         Assert.False(Exact(new(cursor,[first,new(last.OperationId,session,Guid.NewGuid(),last.RequestFingerprint,12,last.Targets.ToArray())])));
         foreach(var invalid in new[]{Receipt(false,owner:Guid.NewGuid(),field:field),Receipt(false,formula:"=2+1",field:field),Receipt(false,id:43,field:field),Receipt(false,after:1,field:field)})
-            Assert.False(new SqlWriteFeedPage(cursor,[first,Event(invalid,12)]).ProvesPnrRootWrites(Basis,session,5,42,a,invalid,field));
-        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,Receipt(false,field:field),field));
+            Assert.False(new SqlWriteFeedPage(cursor,[first,Event(invalid,12)]).ProvesPnrRootWrites(Basis,session,5,42,a,invalid,field,pnrFirst));
+        Assert.False(page.ProvesPnrRootWrites(Basis,session,5,42,a,Receipt(false,field:field),field,pnrFirst));
     }
 }

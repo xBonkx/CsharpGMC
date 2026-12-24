@@ -54,7 +54,7 @@ public sealed class ScopedSummaryNumericRoundtripTests
         Assert.Contains("SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)", read);
         Assert.Contains("SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token)", read);
         Assert.Contains("ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", read);
-        Assert.Contains("allowOwnedSummaryIneligible: true", read);
+        Assert.Contains("ownedRoots: OwnedRootProjection.Summary", read);
         Assert.Contains("n.ProtocolEpoch != expectedEpoch", read);
         Assert.Contains("SqlScopedNumericCell.FromProjection(projection.Numbers, token)", read);
         Assert.DoesNotContain("ReviewSchema32NoteTargets(", read);
@@ -67,8 +67,8 @@ public sealed class ScopedSummaryNumericRoundtripTests
         var plain = Source("GmcSmeta.Core", "Db/SqlPlainPositionRead.cs");
         var read = plain[plain.IndexOf("internal static IReadOnlyList<T> ReadProjection<T>", StringComparison.Ordinal)..
             plain.IndexOf("private static IReadOnlyList<T> ReadCore<T>", StringComparison.Ordinal)];
-        Assert.Contains("!schema32Fixture || includeEstimateFields || includeManualArea || literalDisplay", read);
-        Assert.Contains("includeCostNote || allowOwnedMaterialRootIneligible",read);
+        Assert.Contains("!schema32Fixture || includeManualArea || literalDisplay || !validShape", read);
+        Assert.Contains("OwnedRootProjection.Summary => !includeEstimateFields && !includeCostNote",read);
         Assert.Contains("SqlPositionFeedProjection.SummaryPrivateCostFields or SqlPositionFeedProjection.SummaryDraftFields", read);
         Assert.Contains("t.ContractId != targets[0].ContractId", read);
         Assert.Contains("t.Fields != targets[0].Fields", read);
@@ -78,7 +78,8 @@ public sealed class ScopedSummaryNumericRoundtripTests
         Assert.Contains("AND ((requested.mask & 93)=0 OR c.locked=0)", read);
         Assert.Contains("AND ((requested.mask & 96)=0 OR ISNULL(p.out_of_kp,0)=0)", read);
         Assert.Contains("WithSchema32Eligibility(template)", read);
-        Assert.Contains("SqlInteger.ReadInt64(reader, materials ? 21 : 19) != position", read);
+        Assert.Contains("OwnedRootProjection.Summary when !includeCostNote => 19", read);
+        Assert.Contains("reader.FieldCount != ordinal + 1 || SqlInteger.ReadInt64(reader, ordinal) != position", read);
         Assert.Contains("reader.GetInt32(16) != (int)fields", read);
         Assert.Contains("allowIneligible: allowIneligible", read);
     }

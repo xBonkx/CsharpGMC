@@ -91,6 +91,82 @@ public sealed class CrossObjectRateTransferTests
             donorFormula:Map("=50*2"),purchase:purchase,targetRate:100)));
     }
 
+    [Theory]
+    [InlineData(true,"purchase_price")]
+    [InlineData(false,"price")]
+    public void ConfirmedReplacementClearsOnlyTheEvaluatedTargetFormulaAndOwnUndoRestoresIt(bool purchase,string field)
+    {
+        var raw="{ \""+field+"\" : \"=2*4\", \"qty\":\"=1+0\" }";
+        SqlServerRateTransfer.OwnedOriginal Observe(double rate,string? formula, bool protect=false) =>
+            Pair(reviewed:Owners,purchase:purchase,targetRate:rate,targetFormula:formula,protect:protect);
+        var original=Observe(8,raw);
+        int f=purchase?RateFields.PurchasePrice:RateFields.Price;
+        SqlServerRateTransfer.OwnedCommand Plan(SqlServerRateTransfer.OwnedOriginal b,bool replace=true) => purchase ?
+            b.PreparePurchaseRates([new(11,21,[(f,100m)])],replace,Guid.NewGuid(),_session) :
+            b.PrepareSingleCustomerPrice(11,21,false,Guid.NewGuid(),_session,replaceConfirmed:replace,reviewed:[(f,100m)]);
+        Assert.True(original.HasTargetRateFormula(21,f));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan(original,false));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan(Observe(9,raw)));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan(Observe(8,raw,true)));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan(Observe(8,"{\""+field+"\":null}")));
+
+        var cmd=Plan(original);
+        Assert.Equal(2,cmd.Intent.Changes.Count);
+        var formula=Assert.Single(cmd.Intent.Changes,c=>c.Target.Field=="formula_"+field);
+        Assert.Equal(SqlWriteValue.From("\"=2*4\""),formula.Expected);
+        Assert.Null(formula.Desired.Value);
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position,21,SqlWriteScopeRole.Field,"formula_"+field),
+            SqlWriteLockMode.Exclusive),cmd.PrepareScope(cmd.Intent).Requests);
+        cmd.RequireCurrent(original);
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(Observe(8,raw.Replace("=2*4","=4+4"))));
+
+        var after=Observe(100,"""{"qty":"=1+0"}""");
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(original,after));
+        Assert.True(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,after.Rows[21]}}));
+        Assert.False(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,Observe(100,raw).Rows[21]}}));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(original,Observe(100,"{}")));
+        var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        undo.RequireCurrent(after);
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,original));
+        undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone)).RequireCurrent(original);
+
+        // A peer may change an independent formula after COMMIT; Undo does not replace that map.
+        var peer=Observe(100,"""{"qty":"=6/6"}""");
+        undo.RequireCurrent(peer);
+        var restored=Observe(8,"{\"qty\":\"=6/6\",\""+field+"\":\"=2*4\"}");
+        Assert.Equal(2,undo.RequireResult(peer,restored).Length);
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireResult(peer,original));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(100,raw)));
+        Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(101,peer.Rows[21].Formulas)));
+    }
+
+    [Theory]
+    [InlineData(true,"purchase_price")]
+    [InlineData(false,"price")]
+    public void FormulaAndLiteralRowsTransferAndUndoAsOneReviewedSet(bool purchase,string field)
+    {
+        var before=Pair(reviewed:Owners,targetRate:8,targetFormula:"{\""+field+"\":\"=2*4\"}",purchase:purchase);
+        var f=purchase?RateFields.PurchasePrice:RateFields.Price;
+        SqlServerRateTransfer.OwnedOriginal.RateSelection[] selection=
+            [new(11,21,[(f,100m)]),new(12,22,[(f,23m)])];
+        var cmd=purchase ? before.PreparePurchaseRates(selection,true,Guid.NewGuid(),_session) :
+            before.PrepareBatch(selection,false,new HashSet<int>(),true,Guid.NewGuid(),_session,null);
+        Assert.Equal(3,cmd.Intent.Changes.Count);
+        Assert.Equal(cmd.Intent.OperationId,cmd.Intent.AtomicGroupId);
+        var partial=Pair(reviewed:Owners,targetRate:100,targetFormula:"{}",purchase:purchase);
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(before,partial));
+        var target=partial.Data.Target with { Rows=[partial.Data.Target.Rows[0],
+            partial.Data.Target.Rows[1] with { Prices=partial.Data.Target.Rows[1].Prices.SetItem(f,23m) }] };
+        var after=new SqlServerRateTransfer.OwnedOriginal(Nonce,_epoch,new(partial.Data.Source,target,[]),true,
+            partial.Rows.Values.Select(r=>r.Id!=22?r:purchase?r with { PurchasePrice=23d }:r with { Price=23d }),
+            101,202,partial.SourceCompany,partial.TargetCompany,Owners);
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after));
+        Assert.True(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,after.Rows[21]},{22,after.Rows[22]}}));
+        var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        undo.RequireCurrent(after);
+        Assert.Equal(3,undo.RequireResult(after,before).Length);
+    }
+
     [Fact]
     public void WholeReviewedMixedOwnerSelectionRemainsOneAtomicTransaction()
     {

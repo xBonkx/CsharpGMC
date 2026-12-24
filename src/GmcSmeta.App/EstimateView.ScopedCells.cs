@@ -95,11 +95,13 @@ public partial class EstimateView
         internal Func<bool>? CostTabOwner { get; set; }
         internal WarmQtyArrival? Arrival { get; set; }
         internal WarmEstimatePnr? PnrPrefix { get; set; }
+        internal WarmTotalsRoot? PnrAfterRoot { get; set; }
+        internal SqlServerCostTotals.OwnedTotals? MixedPnrRead => PnrPrefix?.Read ?? PnrAfterRoot?.Read;
         internal WarmInputPrefix? AdoptedPrefix => Arrival as WarmInputPrefix;
-        internal Func<bool>? CostTabReadOwner { get; init; }
+        internal Func<bool>? CostTabReadOwner { get; set; }
         internal SqlTotalsArticleOriginal? HeaderOriginal { get; init; }
         internal EstimateDocument? HeaderPreview { get; set; }
-        internal ScopedCells? ParentTotalsCells { get; init; }
+        internal ScopedCells? ParentTotalsCells { get; set; }
         internal SqlServerCostTotals.OwnedTotals? TotalsBasis { get; set; }
         internal SqlServerCostTotals.OwnExpense? TotalsEvidence { get; set; }
         internal EstimatePurchasePair? PurchasePair { get; set; }
@@ -129,7 +131,7 @@ public partial class EstimateView
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
         SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
-        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null);
+        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,bool MixedPnrFirst = true);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -188,9 +190,12 @@ public partial class EstimateView
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
-        if (burst.PnrPrefix is {} pnr && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
-            ReferenceEquals(read,pnr.Read) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
-            burst.Accepted is [var a,var b] && ReferenceEquals(a,pnr.Input) && a.Command.Adapter is SqlTotalsArticleCommand &&
+        if (burst.MixedPnrRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
+            ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
+            burst.Accepted.Count==2 && (burst.PnrPrefix?.Input ?? burst.Accepted[1]) is {} a &&
+            (burst.PnrAfterRoot?.Input ?? burst.Accepted[1]) is {} b &&
+            (burst.PnrPrefix is not null ? ReferenceEquals(a,burst.Accepted[0]) : ReferenceEquals(b,burst.Accepted[0])) &&
+            a.Command.Adapter is SqlTotalsArticleCommand &&
             a.ConfirmedReceipt is { Changes:[{Target.Field:"pnr_amount"}] } ra && b.ConfirmedReceipt is {} rb &&
             b.Command.Adapter is SqlPurchasePriceKeyCommand bn && bn.ProjectLiteralEstimateNumber() is { } scalar &&
             scalar.PositionId==b.Id && b.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==b.Field && latest.Length==2 &&
@@ -201,7 +206,7 @@ public partial class EstimateView
                 _scopedCellReadbacks.TryGetValue(own.Changes[0].Target,out var held) &&
                 ReferenceEquals(held.Receipt,own) && ReferenceEquals(held.Adapter,item.Command.Adapter)))
             return new(document,cells,[(a.Command.Adapter,ra),(b.Command.Adapter,rb)],MixedTotals:read,
-                Structure:new(cursor,tree,_scopedPositionInsertOriginals));
+                Structure:new(cursor,tree,_scopedPositionInsertOriginals),MixedPnrFirst:burst.PnrAfterRoot is null);
         // The parent collector indexes terminal targets, not FIFO positions.
         // Match every accepted adapter/receipt by its target, then freeze them
         // in submission order alongside the unchanged displayed parent cells.
@@ -360,7 +365,19 @@ public partial class EstimateView
         Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):WarmEstimateArrival(Input,Image,Basis,Owner,SamePeer);
     private sealed record WarmEstimatePnr(ScopedCellInput Input,AcceptedMoneyImage Articles,SqlServerCostTotals.OwnedTotals Read,
         Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):WarmEstimateArrival(Input,Articles.Document,Basis,Owner,SamePeer);
-    private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode=="estimate" ? WarmEstimateInput(burst) : WarmSiblingInput(burst,mode);
+    private sealed record WarmTotalsRoot(ScopedCellInput Input,EditableEstimateRow Source,AcceptedMoneyImage Image,
+        SqlServerCostTotals.OwnedTotals Read,CostTotalsData Paint,ScopedCells Cells,Func<bool> Basis,Func<bool> Owner):IWarmInput;
+
+    private WarmTotalsRoot? WarmTotalsInput(ScopedCellBurst burst) =>
+        !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && _visibleEstimateMode=="totals" &&
+        _totalsPendingDisplay is null && burst is {Running:true,PurchasePair:null,CostTabOwner:null,Accepted:[var first]} &&
+        !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,InputPrefix:WarmTotalsRoot input} tab &&
+        ReferenceEquals(tab.Burst,burst) && ReferenceEquals(first,input.Input) && input.Basis() && input.Owner() ? input : null;
+
+    private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode switch
+    {
+        "estimate"=>WarmEstimateInput(burst), "totals"=>WarmTotalsInput(burst), _=>WarmSiblingInput(burst,mode)
+    };
     private WarmEstimateArrival? WarmEstimateInput(ScopedCellBurst burst) =>
         !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && PreparedGroupMoneyReady && !_estimateProjectionPublishing &&
         _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && burst is {Running:true,PurchasePair:null,Accepted:[var first]} &&
@@ -829,10 +846,11 @@ public partial class EstimateView
     private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,
         SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null,
         EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null, bool afterMaterialPurchase = false,
-        ScopedCellInput? predecessor = null,(WarmQtyArrival Prefix,Func<bool> Owner)? handoff = null,WarmEstimateArrival? reverse=null,Action? afterPreview=null)
+        ScopedCellInput? predecessor = null,(WarmQtyArrival Prefix,Func<bool> Owner)? handoff = null,WarmEstimateArrival? reverse=null,Action? afterPreview=null,
+        (WarmTotalsRoot Prefix,Func<bool> Owner,Func<bool> ReadOwner)? totalsHandoff=null)
     {
-        var required=(IWarmInput?)reverse ?? handoff?.Prefix;
-        if (handoff is {} transfer && !transfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
+        var required=(IWarmInput?)reverse ?? (IWarmInput?)handoff?.Prefix ?? totalsHandoff?.Prefix;
+        if (handoff is {} transfer && !transfer.Owner() || totalsHandoff is {} totalsTransfer && !totalsTransfer.Owner() || burst.SupersededOwnRead is {} heldRead && !InputVisitCurrent(heldRead) ||
             (required is not null || burst.SupersededOwnRead is not null) && !ScopedInputLaneAllows(burst,prepared,required)) return false;
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
@@ -900,7 +918,15 @@ public partial class EstimateView
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
         if (predecessor is not null) predecessor.NumericSuccessor = accepted;
         if (reverse is WarmEstimatePnr joined) burst.PnrPrefix=joined;
-        burst.HasCrossTabSale |= afterMaterialPurchase || handoff is not null;
+        burst.HasCrossTabSale |= afterMaterialPurchase || handoff is not null || totalsHandoff is not null;
+        if(totalsHandoff is {} adoptedTotals)
+        {
+            burst.PnrAfterRoot=adoptedTotals.Prefix;
+            burst.TotalsBasis=adoptedTotals.Prefix.Read;
+            burst.ParentTotalsCells=adoptedTotals.Prefix.Cells;
+            burst.CostTabOwner=adoptedTotals.Owner;
+            burst.CostTabReadOwner=adoptedTotals.ReadOwner;
+        }
         if (handoff is {} acceptedTransfer)
         {
             burst.CostTabOwner=acceptedTransfer.Owner;
@@ -966,7 +992,7 @@ public partial class EstimateView
     private void InvalidateScopedBurstMoney(ScopedCellBurst burst)
     {
         _acceptedCellTab?.RetireSharedPrice();
-        if (_serverConflict && burst.PnrPrefix is not null && _totalsPendingDisplay is {} pending && ReferenceEquals(pending.Writer,burst))
+        if (_serverConflict && burst.MixedPnrRead is not null && _totalsPendingDisplay is {} pending && ReferenceEquals(pending.Writer,burst))
             ClearTotalsPendingDisplay(pending);
         InvalidateMaterialsComponentBurstMoney(burst);
         if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedGroupPricePreview?.Invoke();
@@ -1161,7 +1187,7 @@ public partial class EstimateView
         int contractId, EstimateDocument? document, CancellationToken token, bool includeCostNote = false,
         Guid? expectedEpoch = null, bool noteOnly = false, IReadOnlyCollection<long>? componentNumericIds = null,
         bool includeEstimateColor = false, bool noteAdapterEnabled = true,
-        IReadOnlyCollection<long>? materialNoteReadbackIds = null)
+        IReadOnlyCollection<long>? materialNoteReadbackIds = null, bool completeCursor = false)
     {
         // Locked linked documents may read back only the exact pending
         // internal note targets; customer notes remain unavailable.
@@ -1198,7 +1224,7 @@ public partial class EstimateView
         return ReadScopedCellsForIds(conn, tx, nonce, contractId,
             noteOnly ? Array.Empty<long>() : ordinaryIds,
             noteOnly ? SqlPositionFeedFields.Note : document.Locked ? SqlPositionFeedFields.PurchasePrice :
-                SqlPositionFeedFields.Note | SqlPositionFeedFields.FormulaNumeric, token,
+                SqlPositionFeedProjection.EstimateDraftFields, token,
             includeEstimateFields: !document.Locked, includeCostNote: includeCostNote, expectedEpoch: expectedEpoch,
             maxRows: EstimateDragPlan.MaxPositions,
             estimateNoteIds: document.Locked ? null : document.Rows
@@ -1211,7 +1237,9 @@ public partial class EstimateView
             estimateColorIds: !includeEstimateColor || document.Locked ? null : document.Rows
                 .Where(r => !r.IsSystem && !r.OutOfKp && r.Id > 0).Select(r => (long)r.Id),
             includeEstimateBasis: document.BasisAllowed && !document.Locked,
-            materialNoteIds: includeCostNote ? materialNoteReadbackIds : null);
+            materialNoteIds: includeCostNote ? materialNoteReadbackIds : null,
+            combineEstimateRoots: completeCursor && !noteOnly && !document.Locked && !document.MoneyFromStages &&
+                document.ContractId == contractId && (document.Form is "" or "kp") && expectedEpoch is Guid epoch && epoch != Guid.Empty);
     }
 
     private static ScopedCells? ReadScopedCellsForIds(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -1222,7 +1250,8 @@ public partial class EstimateView
         IEnumerable<long>? estimateColorIds = null, IEnumerable<long>? componentAreaIds = null,
         bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null,
         IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null,
-        List<SqlPurchasePriceOriginal>? pairNative = null, SqlPlainPositionRead.MaterialRootReview? materialRootReview = null)
+        List<SqlPurchasePriceOriginal>? pairNative = null, SqlPlainPositionRead.MaterialRootReview? materialRootReview = null,
+        bool combineEstimateRoots = false)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -1277,22 +1306,28 @@ public partial class EstimateView
         var budget = new SqlFeedProjectionBudget();
         try
         {
-            // Materials already has exact root candidates and negative proofs
-            // from this Snapshot. Like Summary, read eligibility and native
-            // values together, with the original 256-row bound per SQL request.
-            bool combinedMaterialRoots = primaryAdmitted && includeCostNote && !includeEstimateFields &&
-                fields is (SqlPositionFeedFields.PurchasePrice or
-                    SqlPositionFeedProjection.MaterialsDraftFields) && manualAreaIds is null && captureSingleNative is null && pairNative is null &&
-                materialRootReview?.IsCurrent(conn, tx, contractId, expectedEpoch) == true;
+            // One root proof and native projection for full cost/estimate
+            // openings. The exact SQL predicates still decide every candidate.
+            var ownedRoots = OwnedRootProjection.Strict;
+            if (primaryAdmitted && manualAreaIds is null && captureSingleNative is null && pairNative is null)
+            {
+                if (includeEstimateFields && combineEstimateRoots && fields == SqlPositionFeedProjection.EstimateDraftFields)
+                    ownedRoots = OwnedRootProjection.Estimate;
+                else if (includeCostNote && !includeEstimateFields &&
+                    fields is (SqlPositionFeedFields.PurchasePrice or SqlPositionFeedProjection.MaterialsDraftFields) &&
+                    materialRootReview?.IsCurrent(conn, tx, contractId, expectedEpoch) == true)
+                    ownedRoots = OwnedRootProjection.Materials;
+            }
+            bool combinedRoots = ownedRoots != OwnedRootProjection.Strict;
             var reviewTargets = ids.Select(id => ((long)contractId, id)).ToArray();
-            var eligible = combinedMaterialRoots
+            var eligible = combinedRoots
                 ? SqlPlainPositionRead.PrepareReviewTargets(conn, tx, nonce, reviewTargets, token, materialRootReview)
                     .Select(t => t.PositionId).ToArray()
                 : primaryAdmitted ? SqlPlainPositionRead.ReviewSchema32NoteTargets(conn, tx, nonce, reviewTargets, token,
                     allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields,
                     materialRootReview: materialRootReview).ToArray()
                 : Array.Empty<long>();
-            var batches = combinedMaterialRoots ? eligible.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Select(a => new ArraySegment<long>(a))
+            var batches = combinedRoots ? eligible.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Select(a => new ArraySegment<long>(a))
                 : SqlFeedSnapshot.Batches(eligible, fields);
             foreach (var batch in batches)
             {
@@ -1301,8 +1336,8 @@ public partial class EstimateView
                     includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote,
                     manualAreaIds: manualAreaIds, literalDisplay: captureSingleNative is not null && ids.Length == 1 &&
                         manualAreaIds is null && fields is (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice),
-                    allowOwnedMaterialRootIneligible: combinedMaterialRoots);
-                int rows = combinedMaterialRoots ? projection.ProjectedRows : batch.Count;
+                    ownedRoots: ownedRoots);
+                int rows = combinedRoots ? projection.ProjectedRows : batch.Count;
                 var requiredNumbers = rows * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
                 var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? rows : 0;
                 if (projection.Notes.Count != requiredNotes ||

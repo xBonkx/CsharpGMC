@@ -97,7 +97,7 @@ public partial class ActsEditorView
             extras.Length>1 && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) ||
             extras.Any(row=>!IsSavedEmptyExtra(row) && (row is not {LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m,LineFormula.Length:0} ||
                 bits.WorkPrice!=0 || !(BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d) ||
-                !(BitConverter.Int64BitsToDouble(bits.Price)>0d)))) return legacy;
+                !SqlActExtraCommand.IsPrivateRemovalPrice(BitConverter.Int64BitsToDouble(bits.Price))))) return legacy;
         return extras;
     }
 

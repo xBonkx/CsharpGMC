@@ -613,3 +613,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1135 · №15.2 · Общая проверка и native чтение Материалов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** ReadScopedCellsForIds использует тот же combined cost-tab projection что Сводная для точного same-Snapshot MaterialRootReview, 2500 обычных unsigned строк: 10 eligibility + 30 native →10 combined SELECT (signed plan 20→10), неизменные nonce/manifest, другие queries не считаются. Owner/epoch/transaction/mask/partial/linked guards и text budget сохранены. Живой замер отдельно.
 
 Общие проверки A1130–A1135: общая Windows-target Release App.Checks 142 предупреждения / 0 ошибок после устранения CS0136 (имя локальной reviewTargets); Core.Tests 223/224 PASS, 0 пропусков. Один прежний source-сбой SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback с тем же assertion воспроизведён на src 84d96b0. Живая WPF/SQL, фактическое быстродействие и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
+
+<a id="s01-accept-a1136"></a>
+
+- [ ] **№A1136 · №02 · Перенос цены с заменой целевой формулы числом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Обычные КП, доказанная локальная arithmetic native formula/value, явное подтверждение замены. Общий SqlFormulaKeyEvidence.Patch и existing OwnedCommand; один receipt цены и logical key, остальные ключи сохраняются. Собственный Undo восстанавливает исходное сырьё при exact postimage, сохраняет независимый чужой ключ; Redo/terminal proof. Проверить stale expression, NULL, signed/linked и dirty procurement.
+
+<a id="s01-accept-a1137"></a>
+
+- [ ] **№A1137 · №03 · Пакет новых корней в существующем разделе · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Несколько уникальных обычных новых корней одного существующего раздела с точными catalog keys; existing RootAppendV2/InsertAdditionsInTransaction, native ordered OUTPUT и set-only digest, одна квитанция и один атомарный typed Undo/Redo без изменения siblings. Проверить SQL native ID/order/receipt/audit и foreign incoming refs. Нет произвольного порога 32.
+
+<a id="s01-accept-a1138"></a>
+
+- [ ] **№A1138 · №04 · Плановый XLSX до 2048 строк · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Существующий MaxRows=2048 вместо несвязанного sparse-note limit 256; existing CreateCellsCore, XML HOLDLOCK procurement range, full after-journal native proof, one bulk DML и Undo/Redo Restore по 500. Sale/transport лимит не меняется. Проверить 2048, последнее changed ID/факт 0/partial receipt; >2048 и mixed остаются.
+
+<a id="s01-accept-a1139"></a>
+
+- [ ] **№A1139 · №05 · Удаление нерасценённой доппозиции с объёмом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Положительный native qty и exact +0 цена, ordinary оплачиваемая основа или приватный плоский пакет; общий IsPrivateRemovalPrice/PayableIndex/KsFinancialPolicy/DeleteExtraLineCore, итог/материалы неизменны, terminal exact membership/requisites. Старый штатный маршрут не предусматривал Undo; предупреждение «Удаление нельзя отменить» остаётся. Другие связи/распределения/подписи/last sole positive-zero отказ.
+
+<a id="s01-accept-a1140"></a>
+
+- [ ] **№A1140 · №09/15.3 · КП количество → ПНР Итогов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** При точном owner/opening checkpoint ordinary qty accepted image и независимая ПНР в тёплых Итогах до первого ACK, общий FIFO/AcceptedMoneyImage, exact two own receipts in actual order, existing mixed sparse reader. Отказ/unknown, peer, возврат, own Undo; другие статьи/sale→ПНР/longer/cold отдельно.
+
+<a id="s01-accept-a1141"></a>
+
+- [ ] **№A1141 · №15.2 · Общая проверка и native чтение КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Полное ordinary unsigned КП использует typed OwnedRootProjection как Материалы/Сводная, точный same-Snapshot/nonce/manifest/owner, id/mask/width и text budget; eligibility+native проекции 2500 rows 10+50→10, 10000 40+197→40 по коду данного участка. Signed, partial, numeric-only, linked/stage/special readback strict fallback. Живая скорость отдельно.
+
+Общие проверки A1136–A1141: Windows-target Release App.Checks 142 предупреждения / 0 ошибок после устранения CS0136 (nativeKinds); Core.Tests 308/310 PASS, 0 пропусков. Source assertion ExcelImportSqlSafetyTests уточнён по размеру новой root/section-карты, проверяет лимит до GetString и точное число ID; проходит. Два старых source-сбоя SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback и VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch воспроизведены на src 7457526. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.

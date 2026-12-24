@@ -38,13 +38,31 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),o,7,Guid.NewGuid(),Guid.NewGuid());
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CompleteNativeLinesUseCanonicalVatAndKeepManualPayable(bool top)
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(false,true)]
+    [InlineData(true,true)]
+    public void CompleteNativeLinesUseCanonicalVatAndKeepManualPayable(bool top,bool unpriced)
     {
-        var o=Basis(top); var act=o.PayableAct!;
-        var command=Delete(o);
+        var o=Basis(top);
         var after=KsFinancialPolicy.Calculate(50.99m,3m,5m,7m,20m,top,manualTotalCents:12345);
+        if(unpriced)
+        {
+            o=o with {Positions=[o.Positions[0] with {Price=0d},o.Positions[1]],
+                Lines=[o.Lines[0] with {Price=0d},o.Lines[1]],
+                PayableAct=o.PayableAct! with {Materials=after.Materials,Vat=after.Vat,Ks3Net=after.Ks3Net,Total=after.Gross}};
+            Assert.True(SqlActExtraCommand.IsPrivateRemovalPrice(0d));
+            var negativeZero=BitConverter.Int64BitsToDouble(long.MinValue);
+            Assert.False(SqlActExtraCommand.IsPrivateRemovalPrice(negativeZero));
+            Assert.False(SqlActExtraCommand.IsPrivateRemovalPrice(-1d));
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {Lines=[o.Lines[0] with {Price=negativeZero},o.Lines[1]]},7));
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {ProtectedDeletion=new(1,"procurement")},7));
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {PeerLines=[new(77,2,false,o.Lines[0] with {Id=99})]},7));
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(o with {PayableAct=o.PayableAct! with {Materials=50.98m}},7));
+        }
+        var act=o.PayableAct!;
+        Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default));
+        var command=Delete(o);
         Assert.Equal(after,command.PayableAfter);
         Assert.Equal(123.45m,after.Gross);
         Assert.Equal(top ? 13.20m : 20.58m,after.Vat);
@@ -124,12 +142,13 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             Positions=[sheet.Positions[0],sheet.Positions[1],sheet.Positions[2] with {NativeLineBits=(0,0,0)}]}));
     }
 
-    private static SqlActExtraCommand.Original Mixed(bool top=false,bool emptyFirst=true)
+    private static SqlActExtraCommand.Original Mixed(bool top=false,bool emptyFirst=true,bool unpriced=false)
     {
         var o=Basis(top);
-        // No ordinary sibling: deleting the paid line leaves just the saved zero and the manual payable.
-        var first=o.Positions[0] with {Qty=emptyFirst ? 0d : 3d,Price=emptyFirst ? 0d : 10.005d};
-        var second=first with {Id=13,SystemId=6,Qty=emptyFirst ? 3d : 0d,Price=emptyFirst ? 10.005d : 0d};
+        // No ordinary sibling: deleting the paid line leaves just the saved zero-value line and manual payable.
+        var zeroQty=unpriced ? 2d : 0d;
+        var first=o.Positions[0] with {Qty=emptyFirst ? zeroQty : 3d,Price=emptyFirst ? 0d : 10.005d};
+        var second=first with {Id=13,SystemId=6,Qty=emptyFirst ? 3d : zeroQty,Price=emptyFirst ? 10.005d : 0d};
         var sum=KsFinancialPolicy.Calculate(30.02m,3,5,7,20,top,manualTotalCents:12345);
         var act=o.PayableAct! with {Lines=2,Materials=sum.Materials,Vat=sum.Vat,Ks3Net=sum.Ks3Net,Total=sum.Gross};
         return o with {Positions=[first,second],Lines=[new(8,7,first.Qty,"",first.Price,0),new(14,13,second.Qty,"",second.Price,0)],
@@ -137,13 +156,17 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
     }
 
     [Theory]
-    [InlineData(7L,true,false)]
-    [InlineData(13L,true,true)]
-    [InlineData(7L,false,false)]
-    [InlineData(13L,false,true)]
-    public void MixedGroupUsesExactZeroOrPaidProofForEitherSelection(long id,bool emptyFirst,bool top)
+    [InlineData(7L,true,false,false)]
+    [InlineData(13L,true,true,false)]
+    [InlineData(7L,false,false,false)]
+    [InlineData(13L,false,true,false)]
+    [InlineData(7L,true,false,true)]
+    [InlineData(13L,true,true,true)]
+    [InlineData(7L,false,false,true)]
+    [InlineData(13L,false,true,true)]
+    public void MixedGroupUsesExactZeroValueOrPaidProofForEitherSelection(long id,bool emptyFirst,bool top,bool unpriced)
     {
-        var o=Mixed(top,emptyFirst);
+        var o=Mixed(top,emptyFirst,unpriced);
         var admitted=SqlActExtraCommand.AdmitPrivatePayables(o,[7,13],default);
         Assert.Equal(2,admitted.Count);
         var cmd=SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),admitted[id],id,Guid.NewGuid(),Guid.NewGuid());

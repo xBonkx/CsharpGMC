@@ -89,6 +89,82 @@ public sealed class SummaryExchangeStageProbeTests
     }
 
     [Fact]
+    public void PlanWorkbookAtExistingRowLimitKeepsEveryNativeRangeInOneReceiptAndInverse()
+    {
+        var original=Standalone();
+        var count=SqlSummaryPriceExchange.MaxPlanChanges;
+        Assert.True(count>SqlSummaryPriceExchange.MaxChanges);
+        Assert.InRange(count,257,SqlSummaryPriceExchange.MaxRows);
+        var cells=original.Graph.Cells.Where(c=>c.Key.Entity!=SqlWriteEntity.Position).ToDictionary(c=>c.Key,c=>c.Value);
+        cells[new(SqlWriteEntity.System,2,"name")]=SqlWriteValue.From("Зал");
+        var rows=Enumerable.Range(10,count).Select(i=>
+        {
+            void P(string field,object? value)=>cells[new(SqlWriteEntity.Position,i,field)]=SqlWriteValue.From(value);
+            P("system_id",2L); P("name","Материал"); P("unit","м");
+            P("qty",1d); P("price",10d); P("purchase_price",null);
+            P("parent_id",null); P("stage_src",null); P("out_of_kp",false); P("formulas",null);
+            return new CostSummaryRow(i,2,"Материал","м",1m,"",0m,10m,0m,0m,true,false,false,false,
+                null,10m,null,null,false,null,false,false)
+                {ProcurementIdentityKnown=true,NativeProcurementId=i%2==0?10000L+i:null};
+        }).ToArray();
+        original=original with {Graph=new(1,cells)};
+        var cursor=new SqlWriteFeedCursor(original.Identity.ProtocolEpoch,7,5,19);
+        var data=new CostSummaryData([(2L,"Зал",false)],rows,[],[],0)
+            {Origin=new(1,"server","db","fixture",false)};
+        var (sale,captured)=SqlSummaryPriceExchange.CapturePrices(original,data,cursor,"server","db");
+        var source=Assert.IsType<SqlSummaryPriceExchange.Source>(captured);
+        Assert.Equal(SqlSummaryPriceExchange.MaxChanges,sale!.ChangeLimit);
+        Assert.Equal(count,source.ChangeLimit);
+        Assert.Equal(count,source.Rows.Length);
+        var changes=source.Rows.ToDictionary(r=>r.Id,r=>"5");
+        var session=Guid.NewGuid();
+        var cmd=SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,changes,Guid.NewGuid(),session);
+        var intent=SqlWriteExecutor.Prepare(cmd.Intent,cmd).Intent;
+        var targets=source.Rows.Select(r=>r.PlanProof).ToArray();
+        Assert.Equal(count,intent.Changes.Count(c=>c.Target.Field=="purchase_price"));
+        Assert.Equal(count,intent.Expectations.Count(c=>c.Target.Field=="material_plan_procurement_id"));
+        var witnesses=intent.Expectations.Where(c=>c.Target.Field=="material_plan_procurement_id")
+            .ToDictionary(c=>c.Target.Id,c=>c.Expected);
+        Assert.All(targets,t=>Assert.True(witnesses[t.Row.Position].MatchesNative(t.ProcurementId)));
+        Assert.True(cmd.RequiresSummaryClearFactProof);
+        var preview=SqlServerCostSummary.PreparedMoneyRows(data,changes.Keys.ToArray(),intent.Changes);
+        Assert.Equal(count,preview.Count);
+        Assert.All(preview.Values,r=>Assert.Equal(5m,r.MCost));
+        var applied=intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)).ToArray();
+        Assert.Throws<InvalidOperationException>(()=>new SqlWriteReceipt(intent,applied.SkipLast(1)));
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,applied));
+        var undo=cmd.CreateInverse(session,ack,Guid.NewGuid());
+        _=SqlWriteExecutor.Prepare(undo.Intent,undo);
+        Assert.True(undo.RequiresSummaryClearFactProof);
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
+        var reverse=new SqlWriteReceipt(undo.Intent,undo.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,reverse),Guid.NewGuid());
+        Assert.True(redo.RequiresSummaryClearFactProof);
+        Assert.True(SqlLinkedFinancialGraph.Same(cmd.ExpectedGraph,redo.ExpectedGraph));
+
+        using var facts=new System.Data.DataTable();
+        facts.Columns.Add("pos",typeof(long));
+        facts.Columns.Add("procurement",typeof(long));
+        facts.Columns.Add("fact",typeof(double));
+        foreach(var t in targets) facts.Rows.Add(t.Row.Position,(object?)t.ProcurementId??DBNull.Value,DBNull.Value);
+        bool Proof()
+        {
+            using var reader=facts.CreateDataReader();
+            return SqlFinancialGraphCommand.IsExactSummaryPlanClearFacts(reader,targets);
+        }
+        Assert.True(Proof());
+        // A concurrent invoice near the end (well beyond the old 256 cap)
+        // must invalidate the entire import, not only this row.
+        facts.Rows[count-1]["fact"]=0d;
+        Assert.False(Proof());
+        facts.Rows[count-1]["fact"]=DBNull.Value;
+        facts.Rows[count-1]["procurement"]=999999L;
+        Assert.False(Proof());
+        var oversized=changes.Append(new KeyValuePair<long,string>(count+10L,"6")).ToDictionary();
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(source,oversized,Guid.NewGuid(),session));
+    }
+
+    [Fact]
     public void CompanyOrUnknownIdentityCannotSupplyTheEmptyStageProof()
     {
         var original=Standalone();

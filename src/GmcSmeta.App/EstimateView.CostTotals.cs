@@ -784,6 +784,8 @@ public partial class EstimateView
             return;
         }
         var column = e.Column.SortMemberPath ?? "";
+        if (_scopedCellBurst is { } burst && WarmTotalsInput(burst) is not null && (row.Key!="pnr" || column!="sell"))
+        { e.Cancel = true; return; }
         if (row.CanEdit(column) && CanEditTotalsArticle(row.Key, column))
         {
             if (sender is DataGrid grid) _totalsTransportInput = CaptureTotalsTransportInput(grid, row, e.Column);

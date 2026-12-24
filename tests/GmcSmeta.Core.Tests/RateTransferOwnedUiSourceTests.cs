@@ -110,6 +110,12 @@ public sealed class RateTransferOwnedUiSourceTests
         var sql = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.OwnedBatch.cs");
         Assert.Contains("SET purchase_price=v.purchase_price", sql);
         Assert.Contains("IF @@ROWCOUNT<>@purchase", sql);
+        Assert.Contains("SET purchase_price=v.purchase_price,formulas=v.formulas",sql);
+        Assert.Contains("IF @@ROWCOUNT<>@purchaseFormula",sql);
+        Assert.Contains("SET price=v.price,formulas=v.formulas",sql);
+        Assert.Contains("IF @@ROWCOUNT<>@priceFormula",sql);
+        Assert.Contains("Формула цены получателя будет заменена числом.",dialog);
+        Assert.Contains("Формул получателя, заменяемых числом:",dialog);
     }
 
     [Fact]

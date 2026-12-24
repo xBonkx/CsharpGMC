@@ -144,10 +144,49 @@ public sealed class SqlExcelNewSectionTests
         Assert.Null(SelectMixed(block,old));
         added.Children.Clear();
         block.Sections[0].Positions.Add(new(){Name="Ещё",Unit="шт.",Quantity=1,SourceRow=6});
-        Assert.Null(SelectMixed(block,old)); // multiple roots need their own complete map
-        block.Sections[0].Positions.RemoveAt(2);
+        Assert.Equal(2,Assert.Single(Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old)).Added.Sections).Positions.Count);
         block.Sections.Add(Sample().Sections[0]);
         Assert.Null(SelectMixed(block,old)); // mixed packet is not split into receipts
+    }
+
+    [Fact]
+    public void ExistingSectionPacketRetainsEveryOrdinaryRootOrdinalAndDeletesOnlyOwnGeneratedShape()
+    {
+        var (block,old)=MixedBlock();
+        block.Sections.RemoveAt(1);
+        block.Sections[0].Positions.Add(new(){Name="Автомат",Unit="шт.",Number="2",Quantity=1,SourceRow=4});
+        block.Sections[0].Positions.Add(new(){Name="Рубильник",Unit="шт.",Number="3",Quantity=2,SourceRow=5});
+        var result=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SelectMixed(block,old));
+        Assert.Equal(14L,result.ExistingSection);
+        Assert.Equal(old,Assert.Single(result.Kept).Existing);
+        Assert.Equal(new[]{("Автомат",4),("Рубильник",5)},Assert.Single(result.Added.Sections).Positions.Select(p=>(p.Name,p.SourceRow)));
+        Assert.Equal(SqlServerExcelAppend.ValidateInput("файл.xlsx",[block],default).Single(),
+            SqlServerExcelAppend.ValidateInput("файл.xlsx",[result.Added],default).Single());
+
+        // OUTPUT order is bound by the protected ordinal map, not by numeric ID order.
+        var intent=Intent();var nonce=Guid.NewGuid().ToString("N");
+        var proof=new SqlExcelAppendCommand.SectionProof([14,71,14],19,41,new string('A',64),new string('B',64));
+        var stored=SqlExcelAppendCommand.PackSection(intent,nonce,proof,[2]);
+        var read=SqlExcelAppendCommand.UnpackSection(stored,new(intent),nonce,3,[2]);
+        var shape=SqlKpCopyUndoSql.AppendedRootsShape(read.Ids[0],read.Ids[1..],read.Order);
+        Assert.Equal(new[]{(71L,14L,19),(14L,14L,20)},shape.Select(p=>(p.Id,p.SystemId,p.Order)));
+        Assert.All(shape,p=>Assert.Null(p.ParentId));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsShape(14,[71,71],19));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsShape(14,[71,14],int.MaxValue));
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(stored,new(intent),nonce,2,[1]));
+
+        // Another existing root section is genuinely independent and therefore cannot
+        // accidentally join this one-section receipt or be left out of the selected packet.
+        var other=new ExcelImportSection{Name="Другая система"};
+        other.Positions.Add(new(){Name="Шина",Unit="шт.",Quantity=3,SourceRow=6});
+        block.Sections.Add(other);
+        var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],
+            ExcelExistingUpdatePlan.Flatten([block]),["Оборудование","Другая система"]);
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,
+            [new(14,null,"Оборудование",null),new(15,null,"Другая система",null)]));
+        block.Sections.Remove(other);
+        block.Sections[0].Positions[2].Name="АВТОМАТ";
+        Assert.Null(SelectMixed(block,old));
     }
 
     [Fact]

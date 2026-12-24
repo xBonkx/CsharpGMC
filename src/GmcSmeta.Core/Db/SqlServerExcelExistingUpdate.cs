@@ -730,11 +730,13 @@ public static partial class SqlServerExcelExistingUpdate
         BulkCopy(conn, tx, "#excel_new", table);
         cancellationToken.ThrowIfCancellationRequested();
         using (var duplicates = new SqlCommand(
-            @"SELECT COUNT_BIG(*) FROM #excel_new n
+            @"SELECT (SELECT COUNT_BIG(*) FROM #excel_new n
               WHERE EXISTS(
                 SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
                 WHERE p.system_id=n.sy AND p.parent_id IS NULL
-                    AND p.name=n.name AND p.unit=n.unit)", conn, tx))
+                    AND p.name=n.name AND p.unit=n.unit))" + (exactExistingCatalog ? """
+                  + (SELECT COUNT_BIG(*) FROM (SELECT sy,name,unit FROM #excel_new GROUP BY sy,name,unit HAVING COUNT_BIG(*)>1) duplicates)
+                  """ : ""), conn, tx))
         {
             if (SqlInteger.RequireInt64(duplicates.ExecuteScalar()) != 0)
                 throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");

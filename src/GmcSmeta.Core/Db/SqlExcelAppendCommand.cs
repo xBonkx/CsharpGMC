@@ -176,7 +176,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
     }
 
     private static string ExistingDigest(SqlConnection conn, SqlTransaction tx, long id,
-        bool excludeAdded, CancellationToken token, string? retainedSections = null, long? retainedRoot = null)
+        bool excludeAdded, CancellationToken token, string? retainedSections = null, string? retainedRoots = null)
     {
         var exclude = excludeAdded ? " AND NOT EXISTS(SELECT 1 FROM #excel_sections n WHERE n.id=s.id)" :
             retainedSections is not null ? " AND NOT EXISTS(SELECT 1 FROM @skip n WHERE n.id=s.id)" : "";
@@ -184,16 +184,20 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
             DECLARE @skip TABLE (id bigint PRIMARY KEY);
             INSERT @skip SELECT id FROM OPENJSON(@retained) WITH (id bigint '$');
             """;
-        using var cmd = new SqlCommand(skipped + "\n" + """
+        var skippedRoots = retainedRoots is null ? "" : """
+            DECLARE @skipRoots TABLE (id bigint PRIMARY KEY);
+            INSERT @skipRoots SELECT id FROM OPENJSON(@retainedRoots) WITH (id bigint '$');
+            """;
+        using var cmd = new SqlCommand(skipped + "\n" + skippedRoots + "\n" + """
             SELECT c.* FROM dbo.contracts c WHERE c.id=@id;
             SELECT s.* FROM dbo.systems s WHERE s.contract_id=@id
             """ + exclude + " ORDER BY s.id; " + """
             SELECT p.* FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
             WHERE s.contract_id=@id
-            """ + exclude + (retainedRoot is null ? "" : " AND p.id<>@retainedRoot") + " ORDER BY p.id;", conn, tx) { CommandTimeout = 180 };
+            """ + exclude + (retainedRoots is null ? "" : " AND NOT EXISTS(SELECT 1 FROM @skipRoots n WHERE n.id=p.id)") + " ORDER BY p.id;", conn, tx) { CommandTimeout = 180 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         if (retainedSections is not null) cmd.Parameters.Add("@retained", SqlDbType.NVarChar, -1).Value=retainedSections;
-        if (retainedRoot is long root) cmd.Parameters.Add("@retainedRoot",SqlDbType.BigInt).Value=root;
+        if (retainedRoots is not null) cmd.Parameters.Add("@retainedRoots",SqlDbType.NVarChar,-1).Value=retainedRoots;
         // The same witness checks the originals before DML and after the journal.
         // Do not let JSON replacement hide a change to an existing SQL text value.
         return DigestRows(cmd, token);
@@ -356,7 +360,8 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read() || reader.IsDBNull(0))
             throw new SqlWriteDependencyException("Нет квитанции добавления Excel.");
-        if (reader.GetChars(0, 0, null, 0, 0) > MaxSections * 22 + 256)
+        var markerCount=AddsExistingRoot ? SectionRows : sectionCount;
+        if (reader.GetChars(0, 0, null, 0, 0) > (long)markerCount * 22 + 256)
             throw new SqlWriteDependencyException("Слишком большая квитанция добавления Excel.");
         var details = reader.GetString(0);
         if (original.RequiresProtectedGraph &&
@@ -372,7 +377,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         long[]? ids;
         try { ids = JsonSerializer.Deserialize<long[]>(sections); }
         catch (JsonException) { throw new SqlWriteDependencyException("Некорректная карта новых разделов Excel."); }
-        if (ids is null || ids.Length != sectionCount || ids.Length > MaxSections ||
+        if (ids is null || ids.Length != markerCount || ids.Length > SqlWriteGeneratedIds.MaxCount ||
             ids.Any(id => id <= 0) || !ids.SequenceEqual(ids.Distinct().OrderBy(id => id)))
             throw new SqlWriteDependencyException("Неполная карта новых разделов Excel.");
         // The operation marker and the ordinary duplicate-import audit keys

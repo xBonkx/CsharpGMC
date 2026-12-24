@@ -221,7 +221,7 @@ public partial class EstimateView
                 foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                     Copy(SqlPositionFeedProjection.Read(conn, tx, contract,
                         chunk.Select(id => (id, fields)).ToArray(), token, budget,
-                        schema32Fixture: true, allowOwnedSummaryIneligible: true));
+                        schema32Fixture: true, ownedRoots: OwnedRootProjection.Summary));
             }
         }
         catch (SqlWriteDependencyException) { return null; } // no partial publication

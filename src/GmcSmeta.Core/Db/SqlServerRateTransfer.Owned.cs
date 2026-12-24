@@ -70,6 +70,7 @@ public static partial class SqlServerRateTransfer
         {
             "work_cost" => WorkCost, "work_sell" => WorkSell, "purchase_price" => PurchasePrice,
             "price" => Price, "formulas" => Formulas, "supplier_id" => Supplier,
+            "formula_price" or "formula_purchase_price" => SqlFormulaKeyEvidence.Read(SqlWriteValue.From(Formulas),field[8..]).Value,
             "updated_at" => UpdatedAt, "updated_by" => UpdatedBy,
             _ => throw new InvalidOperationException("Unknown rate field.")
         };

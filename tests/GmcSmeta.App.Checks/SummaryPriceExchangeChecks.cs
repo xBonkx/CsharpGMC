@@ -177,7 +177,15 @@ internal static class SummaryPriceExchangeChecks
         BadMember(plan with {Rows=[plan.Rows[0],plan.Rows[1] with {Name="Чужая"}]},batch);
         BadMember(plan with {Rows=[plan.Rows[0],plan.Rows[0]]},batch);
         BadMember(plan,new Dictionary<long,string>{{10,"3.5"},{12,"0"}});
-        var oversized=plan with {Rows=Enumerable.Range(1,SqlSummaryPriceExchange.MaxChanges+1)
+        var large=plan with {Rows=Enumerable.Range(1,SqlSummaryPriceExchange.MaxPlanChanges)
+            .Select(i=>plan.Rows[0] with {Id=i,Price=null}).ToArray()};
+        using (var largeBook=SummaryPriceExchangeWorkbook.Create(large))
+        {
+            foreach(var r in large.Rows) largeBook.Worksheet(1).Cell((int)r.Id+2,6).Value="1";
+            Require(SummaryPriceExchangeWorkbook.Changes(largeBook,large).Count==large.Rows.Length,
+                "The existing workbook cap must allow a whole plan batch.");
+        }
+        var oversized=plan with {Rows=Enumerable.Range(1,SqlSummaryPriceExchange.MaxPlanChanges+1)
             .Select(i=>plan.Rows[0] with {Id=i,Price=null}).ToArray()};
         using (var limit=SummaryPriceExchangeWorkbook.Create(oversized))
         {

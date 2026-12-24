@@ -23,6 +23,20 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         return rows with {Prefix=this,Basis=this.Basis};
     }
 
+    // The opposite arrival: the already prepared root image remains the first
+    // postimage. Project only the independent PNR article on its exact header.
+    internal AcceptedMoneyImage? WithPnr(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
+    {
+        if (HasArticles || Positions.Count!=1 || Document.SmrMode!="sum" ||
+            Changes is not [{Target.Field:"qty"}] ||
+            input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
+            !article.IsIndependentArticle("pnr_amount") ||
+            input.Intent.Changes is not [{Target.Field:"pnr_amount",Desired.Value:double amount} change] ||
+            change.Expected.Equals(change.Desired) || !double.IsFinite(amount) || amount<0 ||
+            FromArticles(Document,native,input.Intent.Changes) is not {} header) return null;
+        return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};
+    }
+
     private SqlTotalsArticleOriginal? ArticleSource { get; init; }
     private decimal?[]? ArticleValues { get; init; }
     private Dictionary<long,(string Name,int? Parent)>? SmrSections { get; init; }

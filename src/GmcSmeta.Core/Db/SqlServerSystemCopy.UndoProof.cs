@@ -200,27 +200,37 @@ internal static partial class SqlKpCopyUndoSql
         if (remove) Run(BuildSystemRemovalSql(flatRoots:true),true);
     }
 
-    // Existing section is not owned by an append. Prove and remove only the
-    // generated root; reuse exactly the incoming links used for section Undo.
-    internal static void ProveAppendedRoot(SqlConnection conn,SqlTransaction tx,long contract,
-        long section,long position,int order,bool absent,bool remove,CancellationToken token)
+    internal static Position[] AppendedRootsShape(long section,long[] positions,int order)
     {
-        if (contract<=0 || section<=0 || position<=0 || order<0 || !IsSystemSchemaEligible(conn,tx,token) ||
+        if(section is <=0 or >int.MaxValue || positions.Length<1 || positions.Length>=SqlWriteGeneratedIds.MaxCount ||
+            order<0 || (long)order+positions.Length-1>int.MaxValue ||
+            positions.Any(id=>id is <=0 or >int.MaxValue) || positions.Distinct().Count()!=positions.Length)
+            throw SqlSystemCopyCommand.Changed();
+        return positions.Select((id,i)=>new Position(id,null,checked(order+i),section)).ToArray();
+    }
+
+    // Existing section is not owned by an append. Prove and remove only the
+    // generated roots in one statement, using the existing typed shape and edge checks.
+    internal static void ProveAppendedRoots(SqlConnection conn,SqlTransaction tx,long contract,
+        long section,long[] positions,int order,bool absent,bool remove,CancellationToken token)
+    {
+        if (contract<=0 || !IsSystemSchemaEligible(conn,tx,token) ||
             remove && (absent || tx.IsolationLevel!=IsolationLevel.ReadCommitted))throw SqlSystemCopyCommand.Changed();
+        var shape=AppendedRootsShape(section,positions,order);
         const string exact="""
-            p.id=@position AND p.system_id=@target AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.[order]=@order
+            p.id=e.id AND p.system_id=e.system_id AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.[order]=e.ord
             AND sy.contract_id=@doc AND sy.parent_id IS NULL AND sy.stage_sys_src IS NULL
             """;
-        var sql=MapsSql+IncomingSystemCopySql(Side.Position,allowChildren:false)+
-            (absent ? Reject("SELECT 1 FROM dbo.positions"+SystemCopyHint+" WHERE id=@position") :
-                Reject("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p"+SystemCopyHint+
+        var sql=MapsSql+SqlSystemCopyCommand.PositionShapeSql+IncomingSystemCopySql(Side.Position,allowChildren:false)+
+            (absent ? Reject("SELECT 1 FROM @positions m JOIN dbo.positions d"+SystemCopyHint+" ON d.id=m.id") :
+                Reject("SELECT 1 FROM @expectedPositions e WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p"+SystemCopyHint+
                     " JOIN dbo.systems sy"+SystemCopyHint+" ON sy.id=p.system_id WHERE "+exact+")"));
-        if(remove)sql+="DELETE p FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id WHERE "+exact+
-            ";\nIF @@ROWCOUNT<>1 THROW 51007,N'Не подтверждено удаление собственной позиции Excel',1;";
-        using var cmd=BindTargets(conn,tx,section,[],[position],sql);
+        if(remove)sql+="DELETE p FROM @expectedPositions e JOIN dbo.positions p ON p.id=e.id JOIN dbo.systems sy ON sy.id=p.system_id WHERE "+exact+
+            " OPTION(FORCE ORDER,LOOP JOIN);\nIF @@ROWCOUNT<>@rootCount THROW 51007,N'Не подтверждено удаление собственных позиций Excel',1;";
+        using var cmd=BindTargets(conn,tx,section,[],positions,sql);
+        SqlSystemCopyCommand.BindPositionShape(cmd,shape);
         cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=contract;
-        cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position;
-        cmd.Parameters.Add("@order",SqlDbType.Int).Value=order;
+        cmd.Parameters.Add("@rootCount",SqlDbType.Int).Value=shape.Length;
         using var cancel=SqlReadCancellation.Register(cmd,token);
         cmd.ExecuteNonQuery();
     }

@@ -205,7 +205,7 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyDictionary<long,string> changes, Guid operation, Guid session)
     {
         if (source.PlanBasis is not { } basis || source.Transport is not null ||
-            changes.Count is < 1 or > SqlSummaryPriceExchange.MaxChanges ||
+            changes.Count is < 1 or > SqlSummaryPriceExchange.MaxPlanChanges ||
             source.Rows.Length is < 1 or > SqlSummaryPriceExchange.MaxRows ||
             basis.Identity is not { Kind:"kp", Locked:false, Schema32Fixture:true, CompanyId:null, StageOf:null,
                 AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" } owner ||

@@ -64,7 +64,7 @@ public static partial class SqlServerRateTransfer
             Rows.TryGetValue(donorId,out var donor) && Rows.TryGetValue(recipientId,out var target) &&
             EligibleFormulaPair(donor,target,"price");
 
-        private enum FormulaRate { Missing, DonorValue, Blocked }
+        private enum FormulaRate { Missing, Evaluated, Blocked }
         // A preview can visit one pair several times (filters, selections, manual matching).
         // Each nonempty immutable native map is verified only once per row/field.
         private readonly System.Collections.Concurrent.ConcurrentDictionary<(long,string),FormulaRate> formulaRates = new();
@@ -78,21 +78,24 @@ public static partial class SqlServerRateTransfer
                 {
                     var value = SqlFormulaKeyEvidence.Read(SqlWriteValue.From(native.Formulas),key.Item2).Value;
                     if (value is null) return FormulaRate.Missing;
-                    // Legacy transfer copies the evaluated number, not the expression.
-                    // SQL NULL, a JSON null key, a stale cached value and a formula in
-                    // the target are all distinct. Never clear or copy a formula map.
-                    if (native.Owner == original.Data.Source.Id && value is string json &&
+                    // Legacy copies the evaluated number and removes only the target key.
+                    // SQL NULL, a JSON null key and a stale cached value remain distinct.
+                    if (value is string json &&
                         JsonSerializer.Deserialize<string>(json) is { Length: > 0 and <= 41 } input &&
                         NumberText.FormulaText(input) is not null && NumberText.Parse(input) is decimal expected &&
                         native.Value(key.Item2) is double d && double.IsFinite(d) && d == (double)expected)
-                        return FormulaRate.DonorValue;
+                        return FormulaRate.Evaluated;
                 }
                 catch (Exception ex) when (ex is InvalidDataException or JsonException or OverflowException) { }
                 return FormulaRate.Blocked;
             },this);
         }
         private bool EligibleFormulaPair(NativeRateRow donor, NativeRateRow target, string field) =>
-            CheckFormula(donor,field) != FormulaRate.Blocked && CheckFormula(target,field) == FormulaRate.Missing;
+            CheckFormula(donor,field) != FormulaRate.Blocked && CheckFormula(target,field) != FormulaRate.Blocked;
+
+        internal bool HasTargetRateFormula(int recipientId,int field) =>
+            Rows.TryGetValue(recipientId,out var row) && row.Owner==Data.Target.Id &&
+            CheckFormula(row,ColumnOfRate(field))==FormulaRate.Evaluated;
 
         internal sealed record RateSelection(int DonorId, int RecipientId,
             IReadOnlyList<(int Field, decimal Amount)>? Reviewed);
@@ -122,7 +125,7 @@ public static partial class SqlServerRateTransfer
             Guid operation, Guid session, IReadOnlyDictionary<int, int>? manualChoice = null)
         {
             if (selection.Any(s => s.Reviewed is not { Count: > 0 } || !HasOwnedPurchaseRatePair(s.DonorId, s.RecipientId)))
-                throw new SqlWriteDependencyException("Закупочная цена требует чистого плана без счёта, движения, акта и формулы получателя. Поставщик источника должен отсутствовать или совпадать.");
+                throw new SqlWriteDependencyException("Закупочная цена требует чистого плана без счёта, движения и акта, с проверяемыми формулами. Поставщик источника должен отсутствовать или совпадать.");
             return PrepareRates(selection, [RateFields.PurchasePrice], null, replaceConfirmed, operation, session, manualChoice);
         }
 
@@ -172,8 +175,12 @@ public static partial class SqlServerRateTransfer
                         field == RateFields.Price && rate <= 0d || field is (RateFields.WorkSell or RateFields.PurchasePrice) && rate < 0d ||
                         !EligibleFormulaPair(donor, recipient, column))
                         throw new SqlWriteDependencyException("В наборе есть неподтверждённое значение или формула. Ничего не перенесено.");
-                    fromFormula |= CheckFormula(donor,column) == FormulaRate.DonorValue;
+                    var clearFormula = CheckFormula(recipient,column)==FormulaRate.Evaluated;
+                    fromFormula |= CheckFormula(donor,column)==FormulaRate.Evaluated || clearFormula;
                     changes.Add(new(new(SqlWriteEntity.Position, recipientId, column), SqlWriteValue.From(previous), SqlWriteValue.From(rate)));
+                    if (clearFormula)
+                        changes.Add(new(new(SqlWriteEntity.Position, recipientId, "formula_"+column),
+                            SqlFormulaKeyEvidence.Read(SqlWriteValue.From(recipient.Formulas),column), SqlWriteValue.From(null)));
                 }
             }
             // Identity of the complete reviewed original, not only the values being replaced.
@@ -192,8 +199,9 @@ public static partial class SqlServerRateTransfer
 
     // work_cost/work_sell are planning scalars, unlike the separate work_price
     // formula key. The receipt proof still preserves the entire formula map.
-    private static bool HasNoRateFormula(NativeRateRow row, string field) => field is not ("price" or "purchase_price") ||
-        SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas), field).Value is null;
+    private static bool MatchesUnchangedFormula(NativeRateRow row, string field, Dictionary<string,SqlWriteChange> changes) =>
+        field is not ("price" or "purchase_price") || changes.ContainsKey("formula_"+field) ||
+        SqlFormulaKeyEvidence.Read(SqlWriteValue.From(row.Formulas),field).Value is null;
 
     internal sealed partial class OwnedCommand : ISqlWriteAdapter
     {
@@ -215,20 +223,25 @@ public static partial class SqlServerRateTransfer
         {
             this.original = original;
             this.retained = retained ?? [];
-            purchase = intent.Changes.All(c => c.Target.Field == "purchase_price");
+            purchase = intent.Changes.All(c => c.Target.Field is "purchase_price" or "formula_purchase_price");
             if (intent.Changes.Count == 0 ||
                 intent.Changes.Any(c => c.Target.Entity != SqlWriteEntity.Position ||
                     !original.Rows.TryGetValue(c.Target.Id, out var row) || row.Owner != original.Data.Target.Id ||
                     purchase && !row.CanKeepPurchase) ||
-                !(purchase || intent.Changes.All(c => c.Target.Field == "price") ||
+                !(purchase || intent.Changes.All(c => c.Target.Field is "price" or "formula_price") ||
                     intent.Changes.All(c => c.Target.Field is "work_cost" or "work_sell")))
                 throw new SqlWriteDependencyException("Выберите для всего набора закупочную цену, цену клиента или расценки СМР.");
+            positions = intent.Changes.GroupBy(c => c.Target.Id).ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Target.Field));
+            if (positions.Values.Any(c=>FormulaChange(c) is { } formula &&
+                (!c.ContainsKey(formula.Target.Field[8..]) ||
+                 (history && !redo ? formula.Expected.Value is not null || formula.Desired.Value is null :
+                     formula.Expected.Value is null || formula.Desired.Value is not null))))
+                throw new SqlWriteDependencyException("Формула заменяется или восстанавливается только вместе со своей ценой.");
             // The six shared contract keys and the standard executor keys
             // also count. Do not silently split the user's selected batch.
-            if (6 + intent.Changes.Count + intent.Changes.Count(c => c.Target.Field is "price" or "purchase_price") >
+            if (6 + intent.Changes.Count + positions.Values.Count(c => FormulaChange(c) is null && (c.ContainsKey("price") || c.ContainsKey("purchase_price"))) >
                 SqlWriteScopeLocks.MaxDomainRequests)
                 throw new SqlWriteDependencyException("Слишком много строк для одного переноса. Уменьшите выделение; ничего не записано.");
-            positions = intent.Changes.GroupBy(c => c.Target.Id).ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Target.Field));
             this.history = history;
             this.redo = redo;
             this.fromFormula = fromFormula;
@@ -292,8 +305,33 @@ public static partial class SqlServerRateTransfer
                     !SameCoordinates(original.Rows[position], native) ||
                     (purchase || changes.ContainsKey("price")) && current.Data.ProtectedPrices.Contains(checked((int)position)) ||
                     purchase && !native.CanKeepPurchase ||
-                    changes.Values.Any(c => !HasNoRateFormula(native, c.Target.Field) || !c.Expected.MatchesNative(native.Value(c.Target.Field))))
+                    !MatchesRateOriginal(native,changes))
                     throw new SqlWriteDependencyException("Строка или цена изменились. Перенос всего набора отклонён.");
+        }
+
+        private static bool MatchesRateOriginal(NativeRateRow row, Dictionary<string,SqlWriteChange> changes)
+        {
+            try { return changes.Values.All(c=>MatchesUnchangedFormula(row,c.Target.Field,changes) &&
+                c.Expected.MatchesNative(row.Value(c.Target.Field))); }
+            catch (InvalidDataException) { return false; }
+        }
+
+        private static SqlWriteChange? FormulaChange(Dictionary<string,SqlWriteChange> changes) =>
+            changes.GetValueOrDefault("formula_price") ?? changes.GetValueOrDefault("formula_purchase_price");
+
+        // Shared logical-key patch preserves all unrelated formulas. Reinstall the exact
+        // original raw map on Undo only when today's map is the unchanged own postimage.
+        private SqlWriteValue NextFormulas(NativeRateRow row, SqlWriteChange formula)
+        {
+            var map=SqlWriteValue.From(row.Formulas);
+            var field=formula.Target.Field[8..];
+            var patched=SqlFormulaKeyEvidence.Patch(map,field,formula.Expected,formula.Desired);
+            if (history && !redo)
+            {
+                var old=SqlWriteValue.From(original.Rows[row.Id].Formulas);
+                if (map.Equals(SqlFormulaKeyEvidence.Patch(old,field,formula.Desired,formula.Expected))) return old;
+            }
+            return patched;
         }
 
         private static bool SameNative(IReadOnlyDictionary<long, NativeRateRow> before, IReadOnlyDictionary<long, NativeRateRow> after) =>
@@ -316,7 +354,7 @@ public static partial class SqlServerRateTransfer
             RequireOwnedRateIndexedRanges(conn, tx, default, purchase);
             var current = ReadCurrent(conn, tx);
             RequireCurrent(current);
-            UpdateRates(conn, tx);
+            UpdateRates(conn, tx,current);
             using (var audit = new SqlCommand("""
                 INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id)
                 VALUES (SYSDATETIME(),@user,N'contract',@id,N'update',@details,@id,@object)
@@ -350,9 +388,11 @@ public static partial class SqlServerRateTransfer
             foreach (var (id, old) in before.Rows)
             {
                 var changes = positions.GetValueOrDefault(id);
+                var formula = changes is null ? null : FormulaChange(changes);
                 if (!after.Rows.TryGetValue(id, out var row) || !SameCoordinates(old, row) ||
                     NativeFields.Any(field => !(changes?.TryGetValue(field, out var change) == true
-                        ? change.Desired : SqlWriteValue.From(old.Value(field))).MatchesNative(row.Value(field))))
+                        ? change.Desired : field=="formulas" && formula is not null ? NextFormulas(old,formula)
+                        : SqlWriteValue.From(old.Value(field))).MatchesNative(row.Value(field))))
                     throw new SqlWriteDependencyException("Проверка результата переноса не пройдена: изменилось другое значение.");
             }
             return Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,
@@ -360,24 +400,29 @@ public static partial class SqlServerRateTransfer
                 SqlWriteValue.From(after.Rows[c.Target.Id].Value(c.Target.Field)))).ToArray();
         }
 
-        private void UpdateRates(SqlConnection conn, SqlTransaction tx)
+        private void UpdateRates(SqlConnection conn, SqlTransaction tx,OwnedOriginal current)
         {
             if (positions.Count > 1)
             {
-                UpdateRateBatch(conn, tx);
+                UpdateRateBatch(conn, tx,current);
                 return;
             }
             var (position, changes) = positions.Single();
             // The one-row command keeps its existing direct write path.
-            var assignments = string.Join(",", changes.Keys.Select(field => $"{field}=@{field}"));
+            var formula=FormulaChange(changes);
+            var rates=changes.Values.Where(c=>c!=formula).ToArray();
+            var assignments = string.Join(",", rates.Select(c => $"{c.Target.Field}=@{c.Target.Field}")) +
+                (formula is null ? "" : ",formulas=@formulas");
             using var cmd = new SqlCommand($"""
                 UPDATE p WITH (ROWLOCK) SET {assignments} FROM dbo.positions p
                 JOIN dbo.systems sy WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON sy.id=p.system_id
                 WHERE p.id=@position AND sy.contract_id=@contract;
                 IF @@ROWCOUNT<>1 THROW 51007,N'Строка переноса больше не принадлежит КП',1;
                 """, conn, tx);
-            foreach (var (field, change) in changes)
-                cmd.Parameters.Add("@" + field, SqlDbType.Float).Value = change.Desired.Value ?? DBNull.Value;
+            foreach (var change in rates)
+                cmd.Parameters.Add("@" + change.Target.Field, SqlDbType.Float).Value = change.Desired.Value ?? DBNull.Value;
+            if (formula is not null)
+                cmd.Parameters.Add("@formulas",SqlDbType.NVarChar,-1).Value=NextFormulas(current.Rows[position],formula).Value ?? DBNull.Value;
             cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = position;
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Data.Target.Id;
             cmd.ExecuteNonQuery();

@@ -119,6 +119,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static bool ValidNativePrice(double value) =>
         double.IsFinite(value) && value>=0d && value<=(double)NumberText.MaxNumber;
 
+    // A real positive quantity can be saved before its price is entered.
+    // Accept native +0, not a rounded displayed zero or negative zero.
+    internal static bool IsPrivateRemovalPrice(double value) =>
+        ValidNativePrice(value) && (value>0d || SameFloat(value,0d));
+
     // Metadata-only edits retain the exact SQL FLOAT, not the rounded dialog text.
     internal static (double Price,double? LinePrice) RetainedEditPrices(Position position,Line line)
     {
@@ -558,7 +563,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         KsFinancialPolicy.Calculate(material,act.Smr,act.Transport,act.Pnr,act.VatRate,act.VatOnTop,manualTotalCents:act.ManualTotalCents);
 
     private static bool MatchesRemovalDelta(Line own,decimal before,decimal after) =>
-        SameFloat(own.Qty,0d) ? after==before : after<before;
+        SameFloat(own.Qty,0d) || SameFloat(own.Price,0d) ? after==before : after<before;
 
     internal static KsFinancialPolicy.Amounts? PrivatePayableAfter(Original o,long id)
     {
@@ -598,7 +603,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 { if(!SameFloat(p.Qty,0d)) return; }
                 else
                 {
-                    if(l.Price<=0d) return;
+                    if(!IsPrivateRemovalPrice(l.Price)) return;
                     try { RequireExactDeletionQuantity(p,l,[],linkedReferencesVerified:true); }
                     catch(SqlWriteDependencyException) { return; }
                 }
@@ -652,7 +657,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 if(position.SystemId!=original.SystemId || original.HasLinkedExtras) return false;
                 if(index?.CompletePrivateGroup!=true && !LeavesProvedEmptyAct(original,own))
                 {
-                    if(own.Price<=0d) return false;
+                    if(!IsPrivateRemovalPrice(own.Price)) return false;
                     RequireExactDeletionQuantity(position,own,original.PeerLines,linkedReferencesVerified:true);
                 }
             }

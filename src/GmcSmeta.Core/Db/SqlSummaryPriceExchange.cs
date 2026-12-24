@@ -10,6 +10,11 @@ internal static class SqlSummaryPriceExchange
 {
     internal const int MaxRows = 2048;
     internal const int MaxChanges = SqlNoteWriteBaseline.MaxRefreshPositions;
+    // Plan exchange uses the exact family-clear graph writer and its native
+    // XML procurement-range witness, not the sparse note/position readback.
+    // Keep the old workbook-size cap AND the existing protected plan budget.
+    internal const int MaxPlanChanges = MaxRows < SqlPurchasePriceKeyCommand.MaxOwnedPositions
+        ? MaxRows : SqlPurchasePriceKeyCommand.MaxOwnedPositions;
     internal sealed record Row(long Id, long System, string Section, string Name, string Unit, decimal? Price)
     {
         // Only plan workbooks carry this native Snapshot identity; never read it from Excel.
@@ -21,6 +26,7 @@ internal static class SqlSummaryPriceExchange
         internal SqlTotalsArticleOriginal? Transport { get; init; }
         internal SqlFinancialGraphOriginal? PlanBasis { get; init; }
         internal bool IsPlan => PlanBasis is not null;
+        internal int ChangeLimit => IsPlan ? MaxPlanChanges : MaxChanges;
     }
     internal static string PriceText(decimal n) => n.ToString("0.######", CultureInfo.InvariantCulture);
 

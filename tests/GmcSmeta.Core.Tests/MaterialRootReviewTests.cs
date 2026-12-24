@@ -49,46 +49,56 @@ public sealed class MaterialRootReviewTests
     }
 
     [Theory]
-    [InlineData(false, 40)]
-    [InlineData(true, 20)]
-    public void FullPlainOpeningUsesTenCombinedRequestsInsteadOfTwoPasses(bool locked,int oldRequests)
+    [InlineData(SqlPositionFeedProjection.MaterialsDraftFields,2500,40,10)]
+    [InlineData(SqlPositionFeedFields.PurchasePrice,2500,20,10)]
+    [InlineData(SqlPositionFeedProjection.EstimateDraftFields,2500,60,10)]
+    [InlineData(SqlPositionFeedProjection.EstimateDraftFields,10000,237,40)]
+    public void FullPlainOpeningUsesOneCombinedRequestPerNativeBatch(SqlPositionFeedFields fields,int count,int oldRequests,int newRequests)
     {
-        var ids=Enumerable.Range(1,2500).Select(i=>(long)i).ToArray();
-        var fields=locked ? SqlPositionFeedFields.PurchasePrice : SqlPositionFeedProjection.MaterialsDraftFields;
+        var ids=Enumerable.Range(1,count).Select(i=>(long)i).ToArray();
         Assert.Equal(oldRequests,ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Count()+SqlFeedSnapshot.Batches(ids,fields).Count());
-        Assert.Equal(10,ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Count());
+        Assert.Equal(newRequests,ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Count());
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CombinedResultMustKeepTheExactIdAndMask(bool materials)
+    [InlineData((int)OwnedRootProjection.Summary,false,20,SqlPositionFeedProjection.SummaryDraftFields)]
+    [InlineData((int)OwnedRootProjection.Materials,true,22,SqlPositionFeedProjection.MaterialsDraftFields)]
+    [InlineData((int)OwnedRootProjection.Estimate,false,25,SqlPositionFeedProjection.EstimateDraftFields)]
+    [InlineData((int)OwnedRootProjection.Estimate,true,26,SqlPositionFeedProjection.EstimateDraftFields)]
+    public void CombinedResultMustKeepTheExactIdAndMask(int shape,bool costText,int width,SqlPositionFeedFields fields)
     {
+        var mode=(OwnedRootProjection)shape;
         using var table=new DataTable();
-        for(int i=0;i<(materials?22:20);i++)
+        for(int i=0;i<width;i++)
             table.Columns.Add("c"+i,i==16?typeof(int):typeof(long));
-        var fields=materials?SqlPositionFeedProjection.MaterialsDraftFields:SqlPositionFeedProjection.SummaryDraftFields;
         var values=Enumerable.Repeat<object>(DBNull.Value,table.Columns.Count).ToArray();
         values[16]=(int)fields; values[^1]=41L;
         table.Rows.Add(values);
         using var reader=table.CreateDataReader();Assert.True(reader.Read());
-        SqlPlainPositionRead.VerifyOwnedCostTabRow(reader,41,fields,materials);
-        Assert.Throws<System.IO.InvalidDataException>(()=>SqlPlainPositionRead.VerifyOwnedCostTabRow(reader,42,fields,materials));
-        Assert.Throws<System.IO.InvalidDataException>(()=>SqlPlainPositionRead.VerifyOwnedCostTabRow(reader,41,SqlPositionFeedFields.PurchasePrice,materials));
+        SqlPlainPositionRead.VerifyOwnedRootRow(reader,41,fields,mode,costText);
+        Assert.Throws<System.IO.InvalidDataException>(()=>SqlPlainPositionRead.VerifyOwnedRootRow(reader,42,fields,mode,costText));
+        Assert.Throws<System.IO.InvalidDataException>(()=>SqlPlainPositionRead.VerifyOwnedRootRow(reader,41,SqlPositionFeedFields.PurchasePrice,mode,costText));
+        if (mode == OwnedRootProjection.Estimate)
+            Assert.Throws<System.IO.InvalidDataException>(()=>SqlPlainPositionRead.VerifyOwnedRootRow(reader,41,fields,mode,!costText));
     }
 
     [Fact]
-    public void CombinedMaterialProjectionRejectsAnotherMaskOrEstimateReaderBeforeAccessingSql()
+    public void CombinedProjectionRejectsAnotherShapeBeforeAccessingSql()
     {
         using var conn=new SqlConnection();
-        int Read(SqlPositionFeedFields fields,bool materialText=true,bool estimate=false,bool summary=false) =>
-            SqlPlainPositionRead.ReadProjection(conn,null!,[(7L,9L,fields)],(_,_,_)=>1,schema32Fixture:true,
-                includeCostNote:materialText,includeEstimateFields:estimate,allowOwnedSummaryIneligible:summary,
-                allowOwnedMaterialRootIneligible:true).Count;
+        int Read(SqlPositionFeedFields fields,OwnedRootProjection ownedRoots=OwnedRootProjection.Materials,bool materialText=true,
+            bool estimate=false,bool schema=true,IReadOnlySet<long>? manual=null) =>
+            SqlPlainPositionRead.ReadProjection(conn,null!,[(7L,9L,fields)],(_,_,_)=>1,schema32Fixture:schema,
+                includeCostNote:materialText,includeEstimateFields:estimate,ownedRoots:ownedRoots,manualAreaIds:manual).Count;
         Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedFields.WorkSell));
         Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedFields.PurchasePrice,materialText:false));
-        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.MaterialsDraftFields,estimate:true));
-        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.MaterialsDraftFields,summary:true));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.EstimateDraftFields,estimate:true));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.MaterialsDraftFields,ownedRoots:OwnedRootProjection.Summary));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.EstimateDraftFields,OwnedRootProjection.Estimate,estimate:false));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedFields.Note,OwnedRootProjection.Estimate,estimate:true));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.EstimateDraftFields,OwnedRootProjection.Estimate,estimate:true,schema:false));
+        Assert.Throws<ArgumentException>(()=>Read(SqlPositionFeedProjection.EstimateDraftFields,OwnedRootProjection.Estimate,estimate:true,
+            manual:new HashSet<long>{9}));
     }
 
     [Fact]

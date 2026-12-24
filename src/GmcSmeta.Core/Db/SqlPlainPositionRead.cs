@@ -1038,11 +1038,11 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
         bool includeEstimateFields = false, bool includeCostNote = false, IReadOnlySet<long>? manualAreaIds = null,
-        bool allowOwnedSummaryIneligible = false, bool literalDisplay = false, bool allowOwnedMaterialRootIneligible = false)
+        OwnedRootProjection ownedRoots = OwnedRootProjection.Strict, bool literalDisplay = false)
     {
         token.ThrowIfCancellationRequested();
         if (literalDisplay && (!schema32Fixture || includeEstimateFields || includeCostNote || manualAreaIds is not null ||
-            allowOwnedSummaryIneligible || allowOwnedMaterialRootIneligible || targets is not [{ Fields:SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice }]))
+            ownedRoots != OwnedRootProjection.Strict || targets is not [{ Fields:SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice }]))
             throw new ArgumentException("Only a single owned estimate price or quantity carries its display row.");
         if (includeCostNote && !schema32Fixture)
             throw new ArgumentException("Cost note requires an owned schema32 projection.");
@@ -1057,19 +1057,24 @@ internal static class SqlPlainPositionRead
             targets.Any(t => t.Fields == 0 || (t.Fields & ~SqlPositionFeedFields.All) != 0))
             throw new ArgumentOutOfRangeException(nameof(targets));
         // A combined read uses precisely the same native eligibility as the
-        // standalone review. Only Summary's masks and the Materials root
-        // cost-text projection force both the same unsigned/in-KP predicates.
-        bool allowIneligible = allowOwnedSummaryIneligible || allowOwnedMaterialRootIneligible;
-        if (allowIneligible && (!schema32Fixture || includeEstimateFields || includeManualArea || literalDisplay ||
-            (allowOwnedSummaryIneligible
-                ? includeCostNote || allowOwnedMaterialRootIneligible ||
-                    targets[0].Fields is not (SqlPositionFeedProjection.SummaryPrivateCostFields or SqlPositionFeedProjection.SummaryDraftFields)
-                : !includeCostNote || targets[0].Fields is not (SqlPositionFeedFields.PurchasePrice or
-                    SqlPositionFeedProjection.MaterialsDraftFields)) ||
+        // standalone review. Only these exact shapes force both the same
+        // unsigned/in-KP predicates. Estimate includes its native note fields.
+        bool allowIneligible = ownedRoots != OwnedRootProjection.Strict;
+        bool validShape = ownedRoots switch
+        {
+            OwnedRootProjection.Strict => true,
+            OwnedRootProjection.Summary => !includeEstimateFields && !includeCostNote &&
+                targets[0].Fields is SqlPositionFeedProjection.SummaryPrivateCostFields or SqlPositionFeedProjection.SummaryDraftFields,
+            OwnedRootProjection.Materials => !includeEstimateFields && includeCostNote &&
+                targets[0].Fields is SqlPositionFeedFields.PurchasePrice or SqlPositionFeedProjection.MaterialsDraftFields,
+            OwnedRootProjection.Estimate => includeEstimateFields && targets[0].Fields == SqlPositionFeedProjection.EstimateDraftFields,
+            _ => false
+        };
+        if (allowIneligible && (!schema32Fixture || includeManualArea || literalDisplay || !validShape ||
             targets.Any(t => t.ContractId <= 0 || t.ContractId != targets[0].ContractId ||
                 t.PositionId <= 0 || t.Fields != targets[0].Fields) ||
             targets.Select(t => t.PositionId).Distinct().Count() != targets.Count))
-            throw new ArgumentException("Expected one owned cost-tab numeric projection.", nameof(targets));
+            throw new ArgumentException("Expected one owned root projection.", nameof(targets));
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Projection read requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
@@ -1094,21 +1099,31 @@ internal static class SqlPlainPositionRead
                     schema32Fixture ? " AND ((requested.mask & 1)=0 OR ISNULL(p.out_of_kp,0)=0)" : ""));
         if (schema32Fixture) template = WithSchema32Eligibility(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
-            template, allowIneligible ? ProjectOwnedCostTab : project, targets.Select(t => (int)t.Fields |
+            template, allowIneligible ? ProjectOwnedRoot : project, targets.Select(t => (int)t.Fields |
                 (manualAreaIds?.Contains(t.PositionId) == true ? ManualAreaProjectionMask : 0)).ToArray(), token,
             allowIneligible: allowIneligible);
 
-        T ProjectOwnedCostTab(SqlDataReader reader, long contract, long position)
+        T ProjectOwnedRoot(SqlDataReader reader, long contract, long position)
         {
-            VerifyOwnedCostTabRow(reader, position, targets[0].Fields, allowOwnedMaterialRootIneligible);
+            VerifyOwnedRootRow(reader, position, targets[0].Fields, ownedRoots, includeCostNote);
             return project(reader, contract, position);
         }
     }
 
-    internal static void VerifyOwnedCostTabRow(IDataRecord reader, long position, SqlPositionFeedFields fields, bool materials)
+    internal static void VerifyOwnedRootRow(IDataRecord reader, long position, SqlPositionFeedFields fields,
+        OwnedRootProjection ownedRoots, bool includeCostNote)
     {
-        if (SqlInteger.ReadInt64(reader, materials ? 21 : 19) != position || reader.GetInt32(16) != (int)fields)
-            throw new InvalidDataException("Unexpected owned cost-tab numeric original.");
+        // Position ID is appended after the projection's existing columns.
+        int ordinal = ownedRoots switch
+        {
+            OwnedRootProjection.Summary when !includeCostNote => 19,
+            OwnedRootProjection.Materials when includeCostNote => 21,
+            OwnedRootProjection.Estimate => includeCostNote ? 25 : 24,
+            _ => throw new ArgumentException("Expected an owned root projection.")
+        };
+        if (reader.FieldCount != ordinal + 1 || SqlInteger.ReadInt64(reader, ordinal) != position ||
+            reader.GetInt32(16) != (int)fields)
+            throw new InvalidDataException("Unexpected owned root original.");
     }
 
     private static IReadOnlyList<T> ReadCore<T>(SqlConnection conn, SqlTransaction tx,

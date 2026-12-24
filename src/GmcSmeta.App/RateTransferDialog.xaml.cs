@@ -339,7 +339,7 @@ public partial class RateTransferDialog : Window
                 CurrentPrice = row.Target is null ? "—" : Prices(row.Target, _fields),
                 SourcePrice = Prices(row.Source, _fields),
                 ResultText = _excluded.Contains(sourceId) ? "Исключено" :
-                    OwnedPairUnavailable(row) && OwnedPurchaseMode ? "Нужен чистый план без счёта, связей и формулы получателя. Поставщик источника должен отсутствовать или совпадать" :
+                    OwnedPairUnavailable(row) && OwnedPurchaseMode ? "Нужен чистый план без счёта и связей, с проверяемыми формулами. Поставщик источника должен отсутствовать или совпадать" :
                     OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status,
                 NeedsReview = NeedsReview(row),
             };
@@ -647,6 +647,8 @@ public partial class RateTransferDialog : Window
                 $"{RateFields.Short[c.Field]}: {Format(target.Rate(c.Field))} → {Format(c.Amount)}"));
             var prompt = !row.Exact || !replacing ? "Скопировать только в выбранную строку?" :
                 work ? "Заменить расценки только этой строки?" : "Заменить только эту цену?";
+            if (row.Changes.Any(c=>reviewed.HasTargetRateFormula(target.Id,c.Field)))
+                prompt="Формула цены получателя будет заменена числом.\n"+prompt;
             if (MessageBox.Show(this,
                     (reviewed.SourceObject != reviewed.TargetObject ? CrossObjectCaption(reviewed) : "") +
                     $"Из: {row.Source.SystemLabel} · {row.Source.Name}\nВ: {target.SystemLabel} · {target.Name}\n{values}\n{prompt}",
@@ -710,10 +712,12 @@ public partial class RateTransferDialog : Window
             chosen.Add(new(row.Source.Id, target.Id, row.Changes));
         }
         var values = selection.Sum(row => row.Changes.Length);
+        var formulas=selection.Sum(row=>row.Changes.Count(c=>reviewed.HasTargetRateFormula(row.Target!.Id,c.Field)));
         if (MessageBox.Show(this,
                 (reviewed.SourceObject != reviewed.TargetObject ? CrossObjectCaption(reviewed) :
                     $"Из: {reviewed.Data.Source.Title}\nВ: {reviewed.Data.Target.Title}\n") +
                 $"Выделено строк: {chosen.Count}. Цен: {values}, из них замен: {replaced}.\n" +
+                (formulas==0 ? "" : $"Формул получателя, заменяемых числом: {formulas}.\n") +
                 "Перенести весь выделенный набор одной операцией?",
                 "Подтвердить перенос расценок", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;

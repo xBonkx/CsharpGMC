@@ -206,7 +206,7 @@ public partial class EstimateView
                 number.ProjectLiteralEstimateNumber() is { Field:SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice } leaf &&
                 leaf.ContractId==_contractId && leaf.Identity.ObjectId==mixedPrior.ObjectId && source.Document==sparse.Document.Totals &&
                 source.Cursor.Version==requiredDisplayed!.Version && source.Cursor.IsCompletedContinuationOf(requiredDisplayed) &&
-                checkpoint.Window?.ProvesPnrRootWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,pnrReceipt,rootReceipt,leaf.Field)==true)
+                checkpoint.Window?.ProvesPnrRootWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,pnrReceipt,rootReceipt,leaf.Field,sparse.MixedPnrFirst)==true)
             {
                 // Capture B's one native row and its formula witness, never give A's receipt to a cell reader.
                 EstimateReader.LiteralDisplayRow? row=null;
@@ -400,7 +400,8 @@ public partial class EstimateView
                     noteAdapterEnabled: enabled.Contains(SqlSchema32NoteCommand.CommandKind),
                     materialNoteReadbackIds: pending?.Adapter is SqlSchema32NoteCommand
                         ? pending.Intent.Changes.Where(c => c.Target.Field == "cost_note").Select(c => c.Target.Id).ToArray()
-                        : materialNoteTail.Length!=0 ? materialNoteTail.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray() : null) : null;
+                        : materialNoteTail.Length!=0 ? materialNoteTail.Select(w=>w.Receipt.Changes[0].Target.Id).ToArray() : null,
+                    completeCursor: !cursor.IsPartial) : null;
             IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
             if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&

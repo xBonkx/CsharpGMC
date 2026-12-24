@@ -70,7 +70,7 @@ public static partial class SqlServerRateTransfer
                     changes.TryGetValue(written.Target.Field, out var change) && written.Target == change.Target &&
                     written.Before.Equals(change.Expected) && written.After.Equals(change.Desired) &&
                     written.After.MatchesNative(rows[written.Target.Id].Value(written.Target.Field)) &&
-                    HasNoRateFormula(rows[written.Target.Id], written.Target.Field));
+                    MatchesUnchangedFormula(rows[written.Target.Id], written.Target.Field,changes));
             }
             catch (InvalidDataException) { return false; }
         }

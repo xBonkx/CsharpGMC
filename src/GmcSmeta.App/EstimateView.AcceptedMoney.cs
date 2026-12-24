@@ -254,7 +254,7 @@ public partial class EstimateView
     {
         var mode = _visibleEstimateMode;
         var burst = tab.Burst;
-        if (burst.PnrPrefix is not null && mode is not ("estimate" or "totals")) return;
+        if (burst.MixedPnrRead is not null && mode is not ("estimate" or "totals")) return;
         if (mode == tab.Mode || tab.Display is not null || tab.SharedPrice is not null ||
             !ReferenceEquals(tab, NavigableCellTab) || !OrdinaryEstimateMoneyOwner ||
             mode == "estimate" && tab.StandaloneCurrent is null && burst.Accepted is [{ Field: "price" or "purchase_price" }]) return;
@@ -308,7 +308,7 @@ public partial class EstimateView
             Same(_scopedSummaryCursor) && Same(_summaryFeedObserved) && !_summaryBusy && !_summaryLoading;
         bool TotalsCurrent() => _totalsRevision == _serverRevision && ReferenceEquals(_totalsFeedOwner, burst.Cursor) &&
             Same(_totalsPublishedCursor) && Same(_totalsFeedObserved) && !_totalsLoading && !_totalsBindingIncomplete &&
-            (_totalsPendingDisplay is null || burst.PnrPrefix is {} pnr && OwnsPnrPublication(burst,pnr.Read)) &&
+            (_totalsPendingDisplay is null || burst.MixedPnrRead is {} mixedRead && OwnsPnrPublication(burst,mixedRead)) &&
             _totalsPublishedRead is { HistoryLost: false } read &&
             ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
             read.Document == burst.Document.Totals;
@@ -370,7 +370,8 @@ public partial class EstimateView
                 HasPublishedIndependentLeaf(input.Id,burst.Cursor,burst.Nonce) && _scopedCells is {} kp &&
                 CanProjectIndependentLeaf(source.Source,"qty",kp) ? (input,source,kp) : null;
             var adopted=burst.AdoptedPrefix;
-            if (mode == "estimate" && SharedSaleLayout && (PreparedGroupMoneyReady || adopted is not null) && !_estimateProjectionPublishing &&
+            var rootPrefix=burst.PnrAfterRoot;
+            if (mode == "estimate" && SharedSaleLayout && (PreparedGroupMoneyReady || adopted is not null || rootPrefix is not null) && !_estimateProjectionPublishing &&
                 _rowViewIndex is { } index && ReferenceEquals(index.Rows, _rows) && !HasActiveEstimateEdit())
             {
                 bool Owns() => Current() && ReferenceEquals(index, _rowViewIndex) && ReferenceEquals(index.Rows, _rows) && SharedSaleLayout;
@@ -380,7 +381,8 @@ public partial class EstimateView
                         row.Source != old || row.PreviewPriceText != row.DisplayPriceText || row.PreviewPurchaseText != row.PurchaseText) return;
                     // The retained original КП editor still paints precisely A. Only B
                     // and the combined header need borrowing on the trip back.
-                    if (adopted is not null && ReferenceEquals(row,adopted.Source) && adopted.First.Id==old.Id &&
+                    if ((adopted is not null && ReferenceEquals(row,adopted.Source) && adopted.First.Id==old.Id ||
+                        rootPrefix is not null && ReferenceEquals(row,rootPrefix.Source) && rootPrefix.Input.Id==old.Id) &&
                         row.PreviewQtyText==EstimateVisualPolicy.Quantity(next.Qty) && row.DisplayAmount==next.Amount) continue;
                     if (row.PreviewQtyText != row.QtyText) return;
                     var release = row.ShareCostPrice(null, Owns, next);
@@ -390,6 +392,11 @@ public partial class EstimateView
                 foreach (var (old, next) in delta.Sections)
                 {
                     if (!Owns() || index.FindSection(old.SystemId) is not { } section || section.Source != old) return;
+                    if(rootPrefix is not null)
+                    {
+                        if(section.DisplayAmount!=next.Amount) return;
+                        continue; // the original КП edit still owns the identical section amount
+                    }
                     undo.Push(() => section.SetEditAmountPreview(false));
                     section.SetEditAmountPreview(false, next.Amount);
                 }
@@ -397,8 +404,9 @@ public partial class EstimateView
                 var hint = (SmrHintText.Text, SmrHintText.Visibility);
                 undo.Push(() =>
                 {
-                    if (!ReferenceEquals(delta.Basis, _estimate) || _cellMoneyPreviewActive) return;
-                    PublishEstimateMoney(delta.Basis, preserveEditor: true);
+                    if (!ReferenceEquals(delta.Basis, _estimate)) return;
+                    if (_cellMoneyPreviewActive && (rootPrefix is null || !rootPrefix.Basis())) return;
+                    PublishEstimateMoney(_cellMoneyPreviewActive ? rootPrefix!.Image.Document : delta.Basis, preserveEditor: true);
                     (SmrHintText.Text, SmrHintText.Visibility) = hint;
                 });
                 PublishCellMoneyTotals(image, preserveEditor: true);
@@ -547,7 +555,9 @@ public partial class EstimateView
                         return;
                     }
                 }
-                var prior = SummaryCurrent() ? _summaryPublishedAmounts : null;
+                var ownFinancial = mode=="totals" && TotalsCurrent() && QtySource() is not null
+                    ? _totalsPublishedRead?.MixedFinancial : null;
+                var prior = ownFinancial?.Amounts ?? (SummaryCurrent() ? _summaryPublishedAmounts : null);
                 var opening = TotalsCurrent() ? _totalsPublishedRead?.Opening : null;
                 var source = prior?.Data ?? opening?.Data ?? tab.ColdSummary;
                 var coldTotals = mode == "totals" && _costTotalsData is null && TotalsGrid is { ItemsSource: null } &&
@@ -587,7 +597,9 @@ public partial class EstimateView
                     var components = tab.Mode == "materials" ? _materialsData : null;
                     var amounts = await Task.Run(() => delta.ProjectSummary(source, prior, token, components), token);
                     if (amounts is null || !Current() || !(SummaryCurrent() && ReferenceEquals(source, _costSummaryData) ||
-                        TotalsCurrent() && ReferenceEquals(source, _totalsPublishedRead?.Opening?.Data) ||
+                        TotalsCurrent() && (ReferenceEquals(source, _totalsPublishedRead?.Opening?.Data) ||
+                            ownFinancial is not null && ReferenceEquals(ownFinancial,_totalsPublishedRead?.MixedFinancial) &&
+                            ReferenceEquals(source,ownFinancial.Summary)) ||
                         ReferenceEquals(source, tab.ColdSummary))) return;
                     tab.SummaryAmounts = amounts;
                 }
@@ -629,7 +641,34 @@ public partial class EstimateView
                     return;
                 }
                 if (mode == "totals" && TotalsCurrent() && _costTotalsData is { } original)
-                    painted=PaintWarmTotals(original,delta.TotalsView(original,totals),static () => true);
+                {
+                    var projection=delta.TotalsView(original,totals);
+                    painted=PaintWarmTotals(original,projection,static () => true);
+                    if (painted && QtySource() is {} warm && burst.Document is {SmrMode:"sum",RoundRows:true} && _doc.CompanyId is null &&
+                        _totalsPublishedRead is {MixedFinancial:{HasExactClientBasis:true} financial,Original:{Locked.Value:false,StageGroup:false,LegalOwner:null} native} read &&
+                        ReferenceEquals(financial.Cursor,read.Cursor) && native.ObjectId==_objectId &&
+                        ReferenceEquals(native,_scopedTotalsGridOriginal) && _scopedFeedKinds is {} nativeKinds && read.EnabledKinds.SetEquals(nativeKinds) &&
+                        read.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) && financial.MatchesMixedRoot(warm.Source.Source) &&
+                        ReferenceEquals(ownFinancial,financial) && ReferenceEquals(source,financial.Summary) && ReferenceEquals(_scopedIdentityCursor,burst.Cursor) &&
+                        _scopedEstimateIdentity is {EstimateCells:true} tree && tree.Owner==_scopedStructureIdentity &&
+                        tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId && tree.Nonce==burst.Nonce &&
+                        TotalsGrid is {} totalsGrid && _totalsShownData is {} confirmed && confirmed.SameTotals(original) &&
+                        projection.MatchesShownArticle("pnr","sell",native.Value(SqlTotalsArticle.PnrAmount)))
+                    {
+                        var visit=_totalsFeedVisit; var items=totalsGrid.ItemsSource;
+                        bool Basis() => ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(native,_scopedTotalsGridOriginal) &&
+                            ReferenceEquals(original,_costTotalsData) && ReferenceEquals(confirmed,_totalsShownData) &&
+                            ReferenceEquals(read.Cursor,_totalsPublishedCursor) && ReferenceEquals(burst.Cursor,_totalsFeedOwner) &&
+                            ReferenceEquals(tree,_scopedEstimateIdentity) && tree.Owner==_scopedStructureIdentity &&
+                            ReferenceEquals(warm.Cells,_scopedCells) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
+                            ReferenceEquals(burst.Document,_estimate) && _totalsRevision==_serverRevision &&
+                            Same(_totalsFeedObserved) && Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() &&
+                            ReferenceEquals(totalsGrid,TotalsGrid) && ReferenceEquals(items,totalsGrid.ItemsSource);
+                        tab.InputPrefix=new WarmTotalsRoot(warm.Input,warm.Source,delta,read,projection,warm.Cells,Basis,
+                            ()=>Current() && Basis() && TotalsCurrent() && visit==_totalsFeedVisit);
+                        SyncTotalsEditAvailability();
+                    }
+                }
                 else if (mode == "summary" && SummaryCurrent() && _summaryAggregateBaseline is { } baselineView &&
                     ReferenceEquals(baselineView.AmountSnapshot, prior) && _summaryMoneyDrafts.Count == 0 &&
                     SummaryGrid.ItemsSource is IEnumerable<SummaryRow> shown && !HasGridEdit(SummaryGrid))
