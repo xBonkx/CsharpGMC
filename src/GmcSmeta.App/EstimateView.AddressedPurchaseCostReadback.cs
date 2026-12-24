@@ -11,9 +11,10 @@ public partial class EstimateView
     // The parent worker must attach this result ONLY when its addressed native
     // readback proved the complete own-only checkpoint (not a full-read match).
     private sealed record AddressedMaterialsSeed(ScopedMaterialsSnapshot Original,
-        MaterialsProjectionOptions Options, MaterialsPreparationCounts Counts, long PreviewClock);
+        MaterialsProjectionOptions Options, MaterialsPreparationCounts Counts, long PreviewClock,
+        CostTabIdentityPreview[]? IdentityReadback);
     private sealed record AddressedSummarySeed(OwnedSummarySnapshot Original,
-        SummaryProjectionOptions Options, SummaryPreparationCache Cache);
+        SummaryProjectionOptions Options, SummaryPreparationCache Cache, CostTabIdentityPreview[]? IdentityReadback);
     private sealed record AddressedCostRead(ScopedFinancialBasis Parent, CellReadback Readback,
         ScopedFinancialBasis Tab, IReadOnlySet<string> Kinds, Guid Session, Func<bool> ViewCurrent,
         AddressedMaterialsSeed? Materials = null, AddressedSummarySeed? Summary = null, bool CrossTab = false);
@@ -131,8 +132,11 @@ public partial class EstimateView
                 ReferenceEquals(old.Suppliers?.InvoiceFact,_scopedMaterialsInvoiceFact) &&
                 ReferenceEquals(old.Markup,_scopedMaterialsMarkup) && ReferenceEquals(old.Palette,_scopedMaterialsPalette) &&
                 ReferenceEquals(old.OrdinarySales,_publishedMaterialsOrdinarySales) && ReferenceEquals(old.PlanLeaf,_materialsPlanLeaf);
-            return new(parent,read,tab,kinds,session,Current,Materials:new(old,options,CaptureMaterialsPreparationCounts(),CaptureMaterialsSalePreviewReadback()),
-                CrossTab:cross is not null);
+            // Like the normal tab reader, capture only settled exact display
+            // edits now; a later authoritative publication retires those
+            // tokens, never a successor or another row's quantity preview.
+            return new(parent,read,tab,kinds,session,Current,Materials:new(old,options,CaptureMaterialsPreparationCounts(),
+                CaptureMaterialsSalePreviewReadback(),CaptureCostTabIdentityReadback(materials:true)),CrossTab:cross is not null);
         }
         if(_visibleEstimateMode=="summary" && _summaryMode=="kp" && ScopedSummaryUnfiltered &&
             !_summaryLoading && !_summaryBusy && !_summaryReadOnlyShape && !_summarySearchDirty &&
@@ -164,7 +168,8 @@ public partial class EstimateView
                 ReferenceEquals(old.Rules,_scopedSummaryTotalsRules) && ReferenceEquals(old.Suppliers,_scopedSummarySuppliers) &&
                 ReferenceEquals(old.NumberedPlan,_scopedSummaryNumberedPlan) && ReferenceEquals(old.Plans,_scopedSummaryPlans) &&
                 Equals(old.OrdinarySales,_summaryOrdinarySales);
-            return new(parent,read,financial,enabled,session,Current,Summary:new(old,options,cache),CrossTab:cross is not null);
+            return new(parent,read,financial,enabled,session,Current,Summary:new(old,options,cache,
+                CaptureCostTabIdentityReadback(materials:false)),CrossTab:cross is not null);
         }
         return null;
     }
@@ -626,7 +631,8 @@ public partial class EstimateView
         if(readback.Materials is {} material && readback.MaterialsProjection is {} materialsPrepared)
         {
             PublishScopedMaterialsSnapshot(material,materialsPrepared,loaded.Revision,
-                pricePreviewReadback:readback.Source.Materials!.PreviewClock);
+                pricePreviewReadback:readback.Source.Materials!.PreviewClock,
+                identityReadback:readback.Source.Materials!.IdentityReadback);
             if(current() && ReferenceEquals(material.Cursor,_scopedMaterialsCursor) &&
                 ReferenceEquals(material.Data,_materialsData) && _materialsRevision==loaded.Revision)
             {StartupTrace.Mark(readback.Source.Readback.FinancialRootOriginal is not null?
@@ -640,7 +646,8 @@ public partial class EstimateView
             ResetSummaryMoneyDrafts(); // only the authoritative frame survives
             if(!current() || !AddressedCostPublicationCurrent(loaded,"summary"))return false;
             PublishLoadedSummary(summary.Data,summaryPrepared,loaded.Revision,null,readback.Parent.Cursor,
-                readback.Parent.Cursor,summary,readback.Source.Kinds);
+                readback.Parent.Cursor,summary,readback.Source.Kinds,
+                identityReadback:readback.Source.Summary!.IdentityReadback);
             if(current() && ReferenceEquals(summary.Data,_costSummaryData) &&
                 ReferenceEquals(readback.Parent.Cursor,_scopedSummaryCursor) && _summaryRevision==loaded.Revision)
             {StartupTrace.Mark(readback.Source.Readback.FinancialRootOriginal is not null?

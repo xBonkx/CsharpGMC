@@ -3,6 +3,25 @@ namespace GmcSmeta.Core.Tests;
 public sealed class FinancialRootCrossReadbackSourceTests
 {
     [Fact]
+    public void SparsePublicationRetiresOnlyCapturedSettledCostIdentityTokens()
+    {
+        var cost=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
+        var tokens=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.Preview.cs");
+        var materials=AppResourceSource.ReadSource("EstimateView.ScopedMaterialsFeed.cs");
+        var summary=AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("CaptureCostTabIdentityReadback(materials:true)",cost);
+        Assert.Contains("CaptureCostTabIdentityReadback(materials:false)",cost);
+        Assert.Contains("identityReadback:readback.Source.Materials!.IdentityReadback",cost);
+        Assert.Contains("identityReadback:readback.Source.Summary!.IdentityReadback",cost);
+        Assert.DoesNotContain("ClearCostTabIdentityPreviewForTab(",cost);
+        Assert.Contains("p.Settled && p.Materials == materials",tokens);
+        Assert.Contains("!ReferenceEquals(current, pending)",tokens);
+        Assert.Contains("ReferenceEquals(scoped.Cursor, _scopedMaterialsCursor))",materials);
+        Assert.Contains("ClearCostTabIdentityPreview(identityReadback);",materials);
+        Assert.Contains("if (ContinuePublication()) ClearCostTabIdentityPreview(identityReadback);",summary);
+    }
+
+    [Fact]
     public void ConfirmedActiveCrossUsesExistingOwnerAndFullParentReceiptProofAtPublication()
     {
         var cost=AppResourceSource.ReadSource("EstimateView.AddressedPurchaseCostReadback.cs");
