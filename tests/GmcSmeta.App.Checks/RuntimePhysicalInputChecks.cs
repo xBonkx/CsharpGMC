@@ -36,8 +36,95 @@ internal static class RuntimePhysicalInputChecks
         internal int CommitEvents;
         internal double QueueMs,ScrollMs,ClickMs=double.NaN,FirstSymbolMs=double.NaN,InputMs=double.NaN,NextMs=double.NaN,EnterMs=double.NaN;
         internal DateTime? AttemptUtc,CommitUtc;
+        // Allocated only for the explicit diagnostic run, not the normal budget run.
+        internal long[]? WaitTicks;
+        internal int[]? WaitOperations;
+        internal double LocateEditorMs=double.NaN,PreviewKeyMs=double.NaN,BubbleKeyMs=double.NaN;
+        internal void EnterPhase(string phase,double milliseconds)
+        {
+            switch(phase)
+            {
+                case "locate_editor":LocateEditorMs=milliseconds;break;
+                case "preview_key":PreviewKeyMs=milliseconds;break;
+                case "bubble_key":BubbleKeyMs=milliseconds;break;
+            }
+        }
         internal bool Fast=>Ready && VisibleAtInput && QueueMs+InputMs<=Budget &&
             (!InitiallyVisible || double.IsNaN(NextMs) || NextMs<=Budget) && Committed && EnterMs<=Budget;
+    }
+
+    // Observe the actual higher-priority operations WPF executes before an Input
+    // gesture. Exclusive time buckets (including nested dispatcher operations) sum
+    // to the measured wait; the unclassified bucket is message pump/other time,
+    // not evidence of SQL or rendering. Priority is not a callback identity.
+    // No OperationPosted handler, reflection, per-operation I/O or dispatcher posts.
+    private sealed class DispatcherWaitPhases:IDisposable
+    {
+        private const int Unclassified=11;
+        private readonly DispatcherHooks _hooks;
+        private readonly List<(DispatcherOperation Operation,int Priority)> _stack=new(16);
+        private Sample? _sample;
+        private long _last;
+        private bool _disposed;
+        internal DispatcherWaitPhases(Dispatcher dispatcher)
+        {
+            _hooks=dispatcher.Hooks;
+            _hooks.OperationStarted+=Started;
+            _hooks.OperationCompleted+=Completed;
+        }
+        internal void Prepare(Sample sample)
+        {
+            sample.WaitTicks=new long[Unclassified+1];
+            sample.WaitOperations=new int[Unclassified+1];
+        }
+        internal void Begin(Sample sample,long requested)
+        {
+            _stack.Clear();_sample=sample;_last=requested;
+        }
+        private void Charge(long now)
+        {
+            if(_sample is not {} sample)return;
+            int bucket=_stack.Count==0?Unclassified:_stack[^1].Priority;
+            sample.WaitTicks![bucket]+=now-_last;_last=now;
+        }
+        private void Started(object? sender,DispatcherHookEventArgs e)
+        {
+            if(_sample is not {} sample)return;
+            Charge(Stopwatch.GetTimestamp());
+            int priority=(int)e.Operation.Priority;
+            int bucket=priority>=0&&priority<Unclassified?priority:Unclassified;
+            sample.WaitOperations![bucket]++;
+            _stack.Add((e.Operation,bucket));
+        }
+        private void Completed(object? sender,DispatcherHookEventArgs e)
+        {
+            if(_sample is null)return;
+            Charge(Stopwatch.GetTimestamp());
+            for(int i=_stack.Count-1;i>=0;i--)
+                if(ReferenceEquals(_stack[i].Operation,e.Operation)){_stack.RemoveAt(i);break;}
+        }
+        internal void End()
+        {
+            if(_sample is null)return;
+            Charge(Stopwatch.GetTimestamp());_sample=null;_stack.Clear();
+        }
+        internal static void Log(string tab,Sample sample)
+        {
+            if(sample.WaitTicks is not {} ticks||sample.WaitOperations is not {} count)return;
+            string Bucket(int i)=>i==Unclassified?"unclassified":((DispatcherPriority)i).ToString();
+            string phases=string.Join(' ',Enumerable.Range(0,ticks.Length).Where(i=>ticks[i]>0||count[i]>0)
+                .Select(i=>$"{Bucket(i)}_ms={1000d*ticks[i]/Stopwatch.Frequency:F2} {Bucket(i)}_ops={count[i]}"));
+            Console.WriteLine($"PHYSICAL_DISPATCHER {tab} index={sample.Slot.Index} initially_visible={sample.InitiallyVisible} queue_ms={sample.QueueMs:F2} "+
+                $"accounted_ms={1000d*ticks.Sum()/Stopwatch.Frequency:F2} {phases}");
+            Console.WriteLine($"PHYSICAL_ENTER_PHASE {tab} index={sample.Slot.Index} enter_ms={sample.EnterMs:F2} "+
+                $"locate_editor_ms={sample.LocateEditorMs:F2} preview_key_ms={sample.PreviewKeyMs:F2} bubble_key_ms={sample.BubbleKeyMs:F2}");
+        }
+        public void Dispose()
+        {
+            if(_disposed)return;_disposed=true;End();
+            _hooks.OperationStarted-=Started;
+            _hooks.OperationCompleted-=Completed;
+        }
     }
 
     internal static int Run(EstimateView page,string connection,string nonce,int document)
@@ -47,6 +134,8 @@ internal static class RuntimePhysicalInputChecks
         bool financialRoots=financialSingle||financialMixed;
         bool mixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1";
         bool ownHistory=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_HISTORY")=="1";
+        bool dispatcherDiagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1";
+        if(dispatcherDiagnostic)Console.WriteLine($"PHYSICAL_DIAGNOSTICS dispatcher_phases=True startup_trace={StartupTrace.Enabled} no_per_event_io=True");
         if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
             financialSingle&&financialMixed || financialRoots==mixed || ownHistory&&!financialRoots ||
             Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")!=document.ToString(CultureInfo.InvariantCulture))
@@ -129,6 +218,7 @@ internal static class RuntimePhysicalInputChecks
             var financialQueues=new HashSet<object>(ReferenceEqualityComparer.Instance);
             long previousEnter=0;
             string stamp=DateTime.UtcNow.ToString("HHmmssfff",CultureInfo.InvariantCulture);
+            using var dispatchPhases=dispatcherDiagnostic?new DispatcherWaitPhases(grid.Dispatcher):null;
             foreach(var slot in slots)
             {
                 var sample=new Sample(slot);samples.Add(sample);
@@ -139,13 +229,16 @@ internal static class RuntimePhysicalInputChecks
                 {sample.Reason="missing_distinct_root_column_or_native_baseline";Log(tab,sample);continue;}
                 sample.Input=InputFor(slot,prior,stamp);
                 Console.WriteLine($"PHYSICAL_REQUEST {tab} index={slot.Index} row={slot.Id} field={slot.Field} numeric={slot.Numeric} known_repro={slot.Known} utc={DateTime.UtcNow:O}");
+                dispatchPhases?.Prepare(sample);
                 long requested=Stopwatch.GetTimestamp();
+                dispatchPhases?.Begin(sample,requested);
                 // One normal dispatcher Input turn, allowing queued write/read
                 // continuations to run exactly as they would between user gestures.
                 // No time delay and no retry of a denied input.
                 grid.Dispatcher.Invoke(DispatcherPriority.Input,new Action(()=>
                 {
                     sample.QueueMs=Stopwatch.GetElapsedTime(requested).TotalMilliseconds;
+                    dispatchPhases?.End();
                     if(Unsafe()){sample.Reason="unresolved_before_gesture";return;}
                     var matches=grid.Items.Cast<object>().Where(r=>PhysicalId(r)==slot.Id).Take(2).ToArray();
                     if(matches is not [var row]){sample.Reason="target_projection_missing_or_ambiguous";return;}
@@ -249,8 +342,9 @@ internal static class RuntimePhysicalInputChecks
                     grid.CellEditEnding+=ObserveCommit;
                     try
                     {
+                        Action<string,double>? enterPhase=dispatcherDiagnostic?sample.EnterPhase:null;
                         sample.CommitAttempted=true;sample.CommitUtc=DateTime.UtcNow;previousEnter=Stopwatch.GetTimestamp();
-                        ScopedEnterHarness.Enter(grid);
+                        ScopedEnterHarness.Enter(grid,enterPhase);
                         sample.EnterMs=Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
                     }
                     finally{grid.CellEditEnding-=ObserveCommit;}
@@ -288,14 +382,17 @@ internal static class RuntimePhysicalInputChecks
                 Log(tab,sample);
                 if(financialRoots&&sample.Committed&&!sample.FinancialLane)break;
             }
+            dispatchPhases?.Dispose();
             var settle=Stopwatch.StartNew();
             try{Program.PumpUntil(Idle,tab+" physical mixed SQL/readback settle");}
             catch(TimeoutException ex)
             {
                 Console.WriteLine($"PHYSICAL_TIMEOUT {tab} phase=settle ms={settle.Elapsed.TotalMilliseconds:F1} failure={ex.Message}");
+                if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
                 Result(tab,samples,false,financialRoots,financialQueues.Count);return 1;
             }
             Console.WriteLine($"PHYSICAL_SETTLE {tab} ms={settle.Elapsed.TotalMilliseconds:F1} committed={samples.Count(s=>s.Committed)} unsafe={Unsafe()} utc={DateTime.UtcNow:O}");
+            if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
             var after=ReadNative(connection,nonce,document,samples.Where(s=>s.Committed).Select(s=>s.Slot.Id));
             foreach(var sample in samples.Where(s=>s.Committed))
             {

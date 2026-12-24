@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -337,14 +338,24 @@ internal sealed class ScopedEnterHarness : IDisposable
         current=FindCurrentEditor();Phase("find_editor_after_layout");
         return current is { IsVisible:true, IsEnabled:true, IsReadOnly:false } ? current : null;
     }
-    internal static void Enter(DataGrid grid)
+    internal static void Enter(DataGrid grid,Action<string,double>? measure=null)
     {
+        long phase=measure is null?0:Stopwatch.GetTimestamp();
+        void Phase(string name)
+        {
+            if(measure is null)return;
+            long now=Stopwatch.GetTimestamp();
+            measure(name,Stopwatch.GetElapsedTime(phase,now).TotalMilliseconds);
+            phase=Stopwatch.GetTimestamp();
+        }
         var box=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))
             ?? throw new Exception("Enter requires a real editor");
         var source=PresentationSource.FromVisual(box)??throw new Exception("Editor is not on screen");
         var args=new KeyEventArgs(Keyboard.PrimaryDevice,source,Environment.TickCount,Key.Enter){RoutedEvent=Keyboard.PreviewKeyDownEvent};
+        Phase("locate_editor");
         box.RaiseEvent(args);
-        if(!args.Handled) {args.RoutedEvent=Keyboard.KeyDownEvent;box.RaiseEvent(args);}
+        Phase("preview_key");
+        if(!args.Handled) {args.RoutedEvent=Keyboard.KeyDownEvent;box.RaiseEvent(args);Phase("bubble_key");}
     }
 
     internal static SqlScopedNumericCell Number(SqlWriteFeedCursor c,long contract,long obj,EstimateRow r,string field,double? value,bool noCatalog=false)
