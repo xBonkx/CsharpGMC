@@ -2,11 +2,11 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 129 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
+24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 135 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
 
 24.12.2026 · [S‑01 · прогресс по сценариям](docs/S1_START.md#как-читать-прогресс). Отмечать законченные подпункты в том же коммите, родительские вопросы остаются открыты.
 
-24.12.2026 · [A1310–A1315](docs/S1_ACCEPT_A1000.md#s01-accept-a1310): private KS extra deletion independent formulas, DS plan actual fact, early forward cost navigation, KS cold act viewport, company receipt review 3N→N+1, proven empty stage Forget. Release App/Pilot build 0 ошибок; Core.Tests 697/700, 3 прежних source checks. №01–15, 129 переданных/122 открытых шага; live отдельно, без выпуска. Продолжать после подтверждённого push.
+24.12.2026 · [A1316–A1321](docs/S1_ACCEPT_A1000.md#s01-accept-a1316): private KS extra local formula deletion, numbered MAIN plan XLSX, KP cold search, shared batch company receipt review 129→2, warm third Summary navigation, zero stage Forget. Release App/Pilot build 0 ошибок; Core.Tests 779/782, 3 прежних source checks. №01–15, 135 переданных/122 открытых шага; live отдельно, без выпуска. Продолжать после подтверждённого push.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

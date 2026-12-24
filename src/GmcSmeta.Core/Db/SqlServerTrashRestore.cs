@@ -23,7 +23,7 @@ public static partial class SqlServerTrash
     {
         // Only a scoped list projection; persisted evidence is compared separately.
         internal long? StageOf { get; init; }
-        internal bool EmptyStageForgetCandidate { get; init; }
+        internal bool StageForgetCandidate { get; init; }
         internal bool IsPairedEmptyDop { get; init; }
         internal bool PairedEmptyDopRestoreAvailable { get; init; }
         public int DaysLeft => DeletedAt is DateTime deleted
@@ -150,7 +150,9 @@ public static partial class SqlServerTrash
                     SELECT 1 FROM OPENJSON(checked_data.payload) marker
                     WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'empty_legal_dop'
                     AND DATALENGTH(marker.[key])=DATALENGTH(N'empty_legal_dop')) THEN 1 ELSE 0 END)
-                ,CONVERT(bit,CASE WHEN kind=N'contract' AND stage.parent_id>0 AND [rows]=0
+                ,CONVERT(bit,CASE WHEN kind=N'contract' AND stage.parent_id>0 AND [rows]>=0
+                    AND JSON_VALUE(checked_data.payload,'$.contracts[0].form') IN(N'',N'kp')
+                    AND JSON_VALUE(checked_data.payload,'$.contracts[0].smr_mode')=N'sum'
                     AND EXISTS(SELECT 1 FROM dbo.change_log l
                       WHERE l.entity=N'contract' AND l.entity_id=TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].id'))
                         AND l.contract_id=l.entity_id AND l.object_id IS NULL AND l.action=N'delete'
@@ -179,7 +181,7 @@ public static partial class SqlServerTrash
             {
                 StageOf = scoped && !r.IsDBNull(7) ? SqlInteger.ReadInt64(r, 7) : null,
                 IsPairedEmptyDop = scoped && SqlFlag.Read(r, 8),
-                EmptyStageForgetCandidate = scoped && SqlFlag.Read(r, 9)
+                StageForgetCandidate = scoped && SqlFlag.Read(r, 9)
             });
         }
         if (tx is not null && entries.Any(entry => entry.IsPairedEmptyDop))
@@ -385,9 +387,7 @@ public static partial class SqlServerTrash
                 throw new SqlWriteDependencyException("Восстановление вне подтверждённого состава.");
             foreach (var table in restoreOrder)
             {
-                var names = columns[table].Select(column => column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (decoded[table].Any(row => !names.SetEquals(row.Keys)))
-                    throw new SqlWriteDependencyException("Состав полей снимка корзины не соответствует текущей схеме.");
+                RequireCompleteSnapshotColumns(columns[table],decoded[table]);
             }
         }
 
@@ -738,9 +738,10 @@ public static partial class SqlServerTrash
     {
         if (provenEmptyStage is { } stage)
         {
-            var ids = RequireEmptyStageForgetEnvelope(root);
+            var shape = RequireStageForgetEnvelope(root);
             if (provenEmptyDop is not null || scopedAudit is null || kind != "contract" ||
-                stage.Stage.Snapshot.TrashId != trashId || ids != (stage.Stage.Snapshot.OldId,stage.Stage.Snapshot.FullId,stage.Stage.Snapshot.ObjectId))
+                stage.Stage.Snapshot.TrashId != trashId || (shape.OldId,shape.Parent,shape.ObjectId) !=
+                    (stage.Stage.Snapshot.OldId,stage.Stage.Snapshot.FullId,stage.Stage.Snapshot.ObjectId))
                 throw InvalidStageForget();
             // NativeDigest was verified against the immutable stage-deletion
             // receipt under this same trash-row lock immediately before DML.
@@ -828,6 +829,18 @@ public static partial class SqlServerTrash
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = oldId;
             cmd.ExecuteNonQuery();
         }
+    }
+
+    private static bool HasCompleteSnapshotColumns(IReadOnlyList<ColumnMeta> columns,IReadOnlyList<Dictionary<string,object?>> rows)
+    {
+        var names=columns.Select(column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return rows.All(row=>names.SetEquals(row.Keys));
+    }
+
+    private static void RequireCompleteSnapshotColumns(IReadOnlyList<ColumnMeta> columns,IReadOnlyList<Dictionary<string,object?>> rows)
+    {
+        if(!HasCompleteSnapshotColumns(columns,rows))
+            throw new SqlWriteDependencyException("Состав полей снимка корзины не соответствует текущей схеме.");
     }
 
     /// <summary>Строки одной таблицы снимка, приведённые к колонкам реальной таблицы (trash._decode).</summary>

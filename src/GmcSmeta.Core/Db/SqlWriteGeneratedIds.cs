@@ -185,18 +185,21 @@ internal static class SqlWriteGeneratedIds
         if (reader.FieldCount != 1 || reader.GetName(0) != "generated_identity" || reader.GetFieldType(0) != typeof(byte[]))
             throw new InvalidDataException("Invalid generated identity result shape.");
         if (!reader.Read()) return null;
-        byte[]? payload = null;
-        if (!reader.IsDBNull(0))
-        {
-            // SQL already returns NULL for a mismatching length. Verify the
-            // native result independently before obtaining the managed value.
-            if (reader.GetBytes(0, 0, null, 0, 0) != payloadBytes ||
-                reader.GetValue(0) is not byte[] exact || exact.Length != payloadBytes)
-                throw new InvalidDataException("Invalid generated identity payload size.");
-            payload = exact;
-        }
+        var payload=DecodePayloadValue(reader,0,payloadBytes);
         if (reader.Read()) throw new InvalidDataException("Unexpected generated identity result.");
         return payload;
+    }
+
+    internal static byte[]? DecodePayloadValue(System.Data.Common.DbDataReader reader,int ordinal,int payloadBytes)
+    {
+        RequirePayloadSize(payloadBytes);
+        if (reader.IsDBNull(ordinal)) return null;
+        // SQL already returns NULL for a mismatching length. Verify the
+        // native result independently before obtaining the managed value.
+        if (reader.GetBytes(ordinal,0,null,0,0)!=payloadBytes ||
+            reader.GetValue(ordinal) is not byte[] exact || exact.Length!=payloadBytes)
+            throw new InvalidDataException("Invalid generated identity payload size.");
+        return exact;
     }
 
     private static Guid RequireOwner(string nonce) => SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce)

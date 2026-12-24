@@ -165,7 +165,7 @@ public partial class TrashWindow : Window
         if (row.Entry.IsPairedEmptyDop)
             return row.Entry.PairedEmptyDopRestoreAvailable && row.Entry.StageOf is null && (forget || row.Entry.DaysLeft > 0);
         return (row.Entry.StageOf is not long parent || _scopedFullId == 0 || parent == _scopedFullId) &&
-            (!forget || row.Entry.StageOf is null || row.Entry.EmptyStageForgetCandidate);
+            (!forget || row.Entry.StageOf is null || row.Entry.StageForgetCandidate);
     }
 
     private long? CurrentId() => TrashGrid.SelectedItem is Row row ? row.Id : null;
@@ -278,7 +278,7 @@ public partial class TrashWindow : Window
             var caption = forget ? "Удалить навсегда" : paired is not null ? "Восстановление допсоглашения" :
                 standalone is not null ? "Восстановление из корзины" : "Восстановление этапа";
             var details = forget
-                ? (discard?.Stage is not null ? "Пустой неподписанный этап уже удалён. Исходное КП и его этапы не изменятся. " : "")+
+                ? (discard?.Stage is not null ? "Неподписанный этап с нулевыми объёмами уже удалён. Исходное КП и его этапы не изменятся. " : "")+
                     "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере."
                 : paired is not null
                     ? "Допсоглашение вернётся в исходный договор и получит новый ID. Другая карточка не создаётся."

@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerTrash
 {
-    // Only the ordinary empty stage produced by the existing S-01 stage
+    // Only the ordinary neutral stage produced by the existing S-01 stage
     // deletion route. The durable old receipt is read, not reconstructed.
     internal sealed record StageForgetBasis(SqlStageRestoreCommand.Original Stage, string NativeDigest,
         Guid DeleteOperation, Guid DeleteSession, string RequestHash, JsonElement Envelope)
@@ -18,29 +18,53 @@ public static partial class SqlServerTrash
     }
 
     private static SqlWriteDependencyException InvalidStageForget()=>
-        new("Не подтверждён пустой неподписанный этап и его исходное удаление. Снимок оставлен в корзине.");
+        new("Не подтверждён неподписанный этап с нулевыми объёмами и его исходное удаление. Снимок оставлен в корзине.");
 
-    internal static (long OldId,long Parent,long ObjectId) RequireEmptyStageForgetEnvelope(JsonElement root)
+    internal sealed record StageForgetShape(long OldId,long Parent,long ObjectId,long[] Systems,long[] Positions);
+
+    internal static StageForgetShape RequireStageForgetEnvelope(JsonElement root)
     {
         TrashRestoreSafety.ValidateSnapshot(root,"contract",allowStage:true);
         var row=root.GetProperty("contracts")[0];
-        bool IsNull(string field)=>row.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Null;
-        bool IsText(string field,string value)=>row.TryGetProperty(field,out var text)&&text.ValueKind==JsonValueKind.String&&text.GetString()==value;
-        bool IsZero(string field)=>IsNull(field)||row.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Number&&
+        static bool IsNull(JsonElement fields,string field)=>fields.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Null;
+        static bool IsText(JsonElement fields,string field,string value)=>fields.TryGetProperty(field,out var text)&&text.ValueKind==JsonValueKind.String&&text.GetString()==value;
+        static bool IsZero(JsonElement fields,string field)=>IsNull(fields,field)||fields.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Number&&
             value.TryGetDouble(out var number)&&number==0d;
-        long Key(string field)=>row.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Number&&
+        static bool Finite(JsonElement fields,string field)=>IsNull(fields,field)||fields.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Number&&
+            value.TryGetDouble(out var number)&&double.IsFinite(number);
+        static bool EmptyJson(JsonElement fields,string field)=>IsNull(fields,field)||IsText(fields,field,"")||IsText(fields,field,"{}");
+        static long Key(JsonElement fields,string field)=>fields.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.Number&&
             value.TryGetInt64(out var key)&&key>0?key:throw InvalidStageForget();
-        if(root.GetProperty("systems").GetArrayLength()!=0 || root.GetProperty("positions").GetArrayLength()!=0 ||
-            !IsNull("agreement_id") || !IsNull("company_id") || !IsNull("base_contract_id") || !IsNull("stage_sum") ||
-            row.GetProperty("stage_rest").ValueKind!=JsonValueKind.False || !IsText("annex_number","") ||
-            !(IsText("form","")||IsText("form","kp")) || !IsText("smr_mode","sum") ||
+        if(!IsNull(row,"agreement_id") || !IsNull(row,"company_id") || !IsNull(row,"base_contract_id") || !IsNull(row,"stage_sum") ||
+            row.GetProperty("stage_rest").ValueKind!=JsonValueKind.False || !IsText(row,"annex_number","") ||
+            !(IsText(row,"form","")||IsText(row,"form","kp")) || !IsText(row,"smr_mode","sum") ||
             new[]{"smr_amount","transport_amount","pnr_amount","discount_percent","transport_cost","pnr_cost",
-                "consumables_cost","other_cost","reserve_cost"}.Any(field=>!IsZero(field)) ||
-            !IsNull("declared_material") || !IsNull("declared_total")) throw InvalidStageForget();
-        _=Key("stage_no");
-        var identity=(Key("id"),Key("stage_of"),Key("object_id"));
-        if(identity.Item1==identity.Item2) throw InvalidStageForget();
-        return identity;
+                "consumables_cost","other_cost","reserve_cost"}.Any(field=>!IsZero(row,field)) ||
+            !IsNull(row,"declared_material") || !IsNull(row,"declared_total")) throw InvalidStageForget();
+        _=Key(row,"stage_no");
+        var oldId=Key(row,"id"); var parent=Key(row,"stage_of");
+        if(oldId==parent) throw InvalidStageForget();
+        var sections=root.GetProperty("systems"); var positions=root.GetProperty("positions");
+        if(sections.GetArrayLength()+(long)positions.GetArrayLength()>SqlWriteGeneratedIds.MaxCount) throw InvalidStageForget();
+        var systems=new List<long>(sections.GetArrayLength());
+        foreach(var section in sections.EnumerateArray())
+        {
+            if(!IsNull(section,"parent_id")||!IsNull(section,"stage_sys_src")||!IsZero(section,"smr_amount")) throw InvalidStageForget();
+            systems.Add(Key(section,"id"));
+        }
+        var ids=new List<long>(positions.GetArrayLength());
+        foreach(var position in positions.EnumerateArray())
+        {
+            // Quantity is the literal native zero, not an amount rounded to
+            // zero. The ordinary rate fields can be finite and nonzero: with
+            // no formula, allocated source, area or component they add zero.
+            if(!IsNull(position,"parent_id")||!IsNull(position,"stage_src")||!IsZero(position,"qty")||
+                !IsNull(position,"area_manual")||!EmptyJson(position,"extra_json")||!EmptyJson(position,"formulas")||
+                position.GetProperty("out_of_kp").ValueKind!=JsonValueKind.False ||
+                new[]{"price","purchase_price","work_price","work_sell","work_cost"}.Any(field=>!Finite(position,field))) throw InvalidStageForget();
+            ids.Add(Key(position,"id"));
+        }
+        return new(oldId,parent,Key(row,"object_id"),systems.Order().ToArray(),ids.Order().ToArray());
     }
 
     internal static string RequireStageForgetSourceDigest(JsonElement envelope,string nativeDigest)
@@ -108,10 +132,14 @@ public static partial class SqlServerTrash
         Guid epoch,bool forWrite,CancellationToken token)
     {
         var root=record.Document.RootElement;
-        var (oldId,parent,objectId)=RequireEmptyStageForgetEnvelope(root);
-        if(record.Entry.Kind!="contract"||record.Entry.Rows!=0||record.Entry.DeletedAt is null||string.IsNullOrWhiteSpace(record.Entry.DeletedBy))
+        var shape=RequireStageForgetEnvelope(root);
+        var oldId=shape.OldId; var parent=shape.Parent; var objectId=shape.ObjectId;
+        if(record.Entry.Kind!="contract"||record.Entry.Rows!=shape.Positions.Length||record.Entry.DeletedAt is null||string.IsNullOrWhiteSpace(record.Entry.DeletedBy))
             throw InvalidStageForget();
-        _=ReadCompleteEmptyContractRow(conn,tx,root); // same exact native contract columns; no DS/Stage field coercion
+        var tables=new[]{"contracts","systems","positions"};
+        var columns=LoadColumns(conn,tx,tables);
+        foreach(var table in tables)
+            RequireCompleteSnapshotColumns(columns[table],SnapshotRows(root,table,columns[table]));
         var sourceDigest=RequireStageForgetSourceDigest(root,record.PayloadDigest);
         Guid operation;
         using(var audit=new SqlCommand("""
@@ -153,6 +181,8 @@ public static partial class SqlServerTrash
             absent.Parameters.Add("@owner",SqlDbType.BigInt).Value=objectId;
             if(SqlReadCancellation.Scalar(absent,token) is not true) throw InvalidStageForget();
         }
+        if(shape.Systems.Length!=0)
+            SqlKpCopyUndoSql.RequireRemovedStageRows(conn,tx,oldId,shape.Systems,shape.Positions,token);
         var hold=forWrite?" WITH(HOLDLOCK,FORCESEEK)":"";
         using(var owner=new SqlCommand("SELECT id FROM dbo.contracts"+hold+
             " WHERE id=@parent AND object_id=@owner AND company_id IS NULL AND agreement_id IS NULL;",conn,tx))

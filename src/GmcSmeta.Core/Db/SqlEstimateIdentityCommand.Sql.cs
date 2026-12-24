@@ -266,35 +266,13 @@ internal sealed partial class SqlEstimateIdentityCommand
         if (writes.Length is 0 or > SqlWriteQueueMode.MaxPendingCommands ||
             writes.Any(w => !w.Command.IsIndependentRootText) ||
             writes.Select(w => w.Command.selected[0]).Distinct().Count() != writes.Length) return verified;
-        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
-        var parameters = writes.Select((w, i) =>
+        var proofs=ReadSingleRowProofBatch(conn,tx,writes,writes.Any(w=>w.Command.IsCostTabRootText),token);
+        if(proofs is null) return verified;
+        for(var i=0;i<writes.Length;i++)
         {
-            cmd.Parameters.Add("@op" + i, SqlDbType.UniqueIdentifier).Value = w.Command.Intent.OperationId;
-            cmd.Parameters.Add("@id" + i, SqlDbType.BigInt).Value = w.Command.selected[0];
-            return $"({i},@op{i},@id{i})";
-        }).ToArray();
-        cmd.Parameters.Add("@size", SqlDbType.Int).Value = writes[0].Command.ProofBytes;
-        // The Estimate editor's writer does not depend on incoming references. Do
-        // not scan the component/stage/KS tables for an Estimate-only burst.
-        var links = writes.Any(w => w.Command.IsCostTabRootText)
-            ? "CASE WHEN EXISTS(SELECT 1 FROM dbo.positions p WHERE p.parent_id=q.id) OR EXISTS(SELECT 1 FROM dbo.positions s WHERE s.stage_src=q.id) " +
-              "OR EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=q.id) THEN 1 ELSE 0 END" : "0";
-        cmd.CommandText = "SELECT q.n,w.client_session_id,w.request_hash," +
-            "CASE WHEN DATALENGTH(w.generated_identity)=@size THEN w.generated_identity END," + links +
-            " FROM (VALUES " + string.Join(",", parameters) + ") q(n,op,id) " +
-            "JOIN dbo.gmc_write_operations w ON w.operation_id=q.op WHERE w.receipt_version=1 AND w.outcome=1";
-        using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using (var reader = SqlReadCancellation.ExecuteReader(cmd, token))
-        {
-            while (reader.Read())
-            {
-                var (command, receipt) = writes[reader.GetInt32(0)];
-                if (!reader.IsDBNull(3) && command.Intent.ClientSessionId == reader.GetGuid(1) &&
-                    Convert.FromHexString(command.Intent.RequestFingerprint).AsSpan().SequenceEqual((byte[])reader[2]) &&
-                    command.MatchesRootTextReceipt(receipt, observed, (byte[])reader[3], reader.GetInt32(4) != 0,currentCompany))
-                    verified.Add(command.Intent.OperationId);
-            }
-            if (reader.NextResult()) return new HashSet<Guid>();
+            var (command,receipt)=writes[i];
+            if(proofs[i] is { } proof && command.MatchesRootTextReceipt(receipt,observed,proof.Payload,proof.HasReferences,currentCompany))
+                verified.Add(command.Intent.OperationId);
         }
         // Normally the authoritative graph in this same Snapshot already
         // proved the independent company rows. Without it, use the existing
@@ -311,6 +289,72 @@ internal sealed partial class SqlEstimateIdentityCommand
                 }
                 catch (SqlWriteDependencyException) { /* a new dependency superseded this confirmed row */ }
         return verified;
+    }
+
+    // The existing one-row identity journal projection is also sufficient
+    // for a company quantity FIFO. Each ordinal retains its own protected
+    // request identity and sized payload; only text edits need reverse links.
+    private static (byte[] Payload,bool HasReferences)?[]? ReadSingleRowProofBatch(SqlConnection conn,SqlTransaction tx,
+        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes,bool readIncomingLinks,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(!SingleRowProofBatchShape(writes)) return null;
+        using var cmd=new SqlCommand { Connection=conn,Transaction=tx };
+        var parameters=writes.Select((w,i)=>
+        {
+            cmd.Parameters.Add("@op"+i,SqlDbType.UniqueIdentifier).Value=w.Command.Intent.OperationId;
+            cmd.Parameters.Add("@id"+i,SqlDbType.BigInt).Value=w.Command.selected[0];
+            return $"({i},@op{i},@id{i})";
+        }).ToArray();
+        cmd.Parameters.Add("@size",SqlDbType.Int).Value=writes[0].Command.ProofBytes;
+        var links=readIncomingLinks
+            ? "CASE WHEN EXISTS(SELECT 1 FROM dbo.positions p WHERE p.parent_id=q.id) OR EXISTS(SELECT 1 FROM dbo.positions s WHERE s.stage_src=q.id) " +
+              "OR EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=q.id) THEN 1 ELSE 0 END" : "0";
+        cmd.CommandText="SELECT q.n,w.client_session_id,w.request_hash," +
+            "CASE WHEN DATALENGTH(w.generated_identity)=@size THEN w.generated_identity END,"+links+
+            " FROM (VALUES "+string.Join(",",parameters)+") q(n,op,id) "+
+            "JOIN dbo.gmc_write_operations w ON w.operation_id=q.op WHERE w.receipt_version=1 AND w.outcome=1 ORDER BY q.n;";
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        return DecodeSingleRowProofBatch(reader,writes,token);
+    }
+
+    private static bool SingleRowProofBatchShape((SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes) =>
+        writes.Length is >=1 and <=SqlWriteQueueMode.MaxPendingCommands && writes.All(w=>w.Command.selected.Length==1) &&
+        writes.Select(w=>w.Command.selected[0]).Distinct().Count()==writes.Length &&
+        writes.Select(w=>w.Command.Intent.OperationId).Distinct().Count()==writes.Length;
+
+    // No ordering by GUID/row identity, duplicate ordinals or partial artifact
+    // may stand in for the accepted FIFO. Root text may use a matching subset;
+    // company quantity requires EVERY exact row before retaining its graph.
+    internal static (byte[] Payload,bool HasReferences)?[]? DecodeSingleRowProofBatch(System.Data.Common.DbDataReader reader,
+        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes,CancellationToken token)
+    {
+        if(!SingleRowProofBatchShape(writes) || reader.FieldCount!=5 || reader.GetFieldType(0)!=typeof(int) ||
+            reader.GetFieldType(1)!=typeof(Guid) || reader.GetFieldType(2)!=typeof(byte[]) ||
+            reader.GetFieldType(3)!=typeof(byte[]) || reader.GetFieldType(4)!=typeof(int)) return null;
+        var verified=new (byte[] Payload,bool HasReferences)?[writes.Length];
+        var previous=-1;
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(reader.IsDBNull(0)) return null;
+            var ordinal=reader.GetInt32(0);
+            if(ordinal<=previous || ordinal>=writes.Length) return null;
+            previous=ordinal;
+            var intent=writes[ordinal].Command.Intent;
+            if(reader.IsDBNull(1) || reader.GetGuid(1)!=intent.ClientSessionId || reader.IsDBNull(2) ||
+                reader.GetValue(2) is not byte[] hash || !hash.AsSpan().SequenceEqual(Convert.FromHexString(intent.RequestFingerprint)) ||
+                reader.IsDBNull(4) || reader.GetInt32(4) is not (0 or 1)) continue;
+            try
+            {
+                if(SqlWriteGeneratedIds.DecodePayloadValue(reader,3,writes[ordinal].Command.ProofBytes) is { } payload)
+                    verified[ordinal]=(payload,reader.GetInt32(4)!=0);
+            }
+            catch(InvalidDataException) { /* this ordinal cannot authorize publication */ }
+        }
+        token.ThrowIfCancellationRequested();
+        return reader.NextResult() ? null : verified;
     }
 
     private bool IsIndependentRootText => !IsCostTabFamilyText && previous is null && groupKey is null && selected.Length == 1 && Intent.Changes.Count == 1 &&
@@ -339,13 +383,10 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
-        long contract, CancellationToken token, SqlWriteReceipt? companyLiteralReceipt = null,SqlEstimateIdentityOriginal? companyDisplayed=null,
-        (SqlEstimateIdentityOriginal Native,SqlSectionIdentity Owner)? companyNative=null)
+        long contract, CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (contract != original.Owner.ContractId || companyNative.HasValue && (companyLiteralReceipt is null || companyDisplayed is null) ||
-            companyLiteralReceipt is not null && OwnLiteralCompanyQuantity(companyLiteralReceipt,companyLiteralReceipt.ClientSessionId,
-                companyDisplayed ?? original) is null) return null;
+        if (contract != original.Owner.ContractId) return null;
         try
         {
             if (resize is not null)
@@ -354,15 +395,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
             }
             var proof = ReadProof(conn, tx, new(Intent), token);
-            if (companyNative is { } native)
-            {
-                if(!MatchesCompanyQuantityNativeReceipt(companyLiteralReceipt!,companyDisplayed!,native.Native,native.Owner,proof)) return null;
-            }
-            else
-            {
-                if (companyLiteralReceipt is not null && !MatchesCompanyQuantityArtifact(companyLiteralReceipt,proof)) return null;
-                RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
-            }
+            RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
             if (IsExcelReplacement)
             {
                 if (proof.Any(pair => after[pair.Key].Catalog.Value is 0L

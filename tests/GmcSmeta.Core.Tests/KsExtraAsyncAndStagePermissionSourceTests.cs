@@ -425,7 +425,9 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         var core=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("ActQuantityInput.MatchesIndependentFormula(formula,quantity)",core);
         Assert.Contains("HasUnprovedPayableFormula(original.Lines)",core);
-        Assert.Contains("own.Id<=0 || own.Formula.Length!=0",core);
+        Assert.Contains("own.Id<=0 || !payable && own.Formula.Length!=0",core);
+        Assert.Contains("extras.Any(row=>!IsManualPayableCandidate(row))",scoped);
+        Assert.Contains("bits.Qty==0L && row.QtyByKp==0m",scoped);
         Assert.Contains("!original.RemainingFormulaValuesExact || original.FormulaDeletion is not null",core);
         Assert.Contains("SameNativeSequence(after.Lines.Where(l=>l.PositionId!=id)",core);
     }

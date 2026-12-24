@@ -219,20 +219,21 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("companyIdentity.OwnLiteralCompanyQuantity(companyReceipt,_scopedSession,heldIdentity)",collector);
         var sparse=App("EstimateView.MaterialMarkup.cs").Split("private static CompanyScalarSparse? TryReadOwnCompanyScalarSparse(")[1].Split("// The #956 native/display route")[0];
         var owner=sparse.IndexOf("var nativeOwner=SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,contract,token)",StringComparison.Ordinal);
-        var loop=sparse.IndexOf("foreach(var (adapter,own) in sparse.Writes)",StringComparison.Ordinal);
-        var verify=sparse.IndexOf("ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:own,companyDisplayed:before,companyNative:(advanced,nativeOwner))",StringComparison.Ordinal);
-        Assert.True(owner>=0 && loop>owner && verify>loop);
+        var verify=sparse.IndexOf("SqlEstimateIdentityCommand.ReadCompanyQuantityReceipts(conn,tx,before,advanced,nativeOwner,identityWrites,session,token)",StringComparison.Ordinal);
         var advance=sparse.IndexOf("SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantities(before,prior.Original,advanced",StringComparison.Ordinal);
-        Assert.True(verify>=0 && advance>verify);
-        Assert.Contains("is not { } nativeReceipt",sparse);
-        var reader=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlEstimateIdentityCommand.Sql.cs"));
-        var receipt=reader.Split("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(")[1];
-        var persisted=receipt.IndexOf("MatchesCompanyQuantityArtifact(companyLiteralReceipt,proof)",StringComparison.Ordinal);
-        var readProof=receipt.IndexOf("ReadProof(conn, tx, new(Intent), token)",StringComparison.Ordinal);
-        var nativeProof=receipt.IndexOf("MatchesCompanyQuantityNativeReceipt(companyLiteralReceipt!,companyDisplayed!,native.Native,native.Owner,proof)",StringComparison.Ordinal);
-        Assert.True(nativeProof>readProof && persisted>nativeProof &&
-            persisted<receipt.IndexOf("RequireCurrent(conn, tx, after, proof",StringComparison.Ordinal));
-        Assert.Contains("if (companyNative is { } native)",receipt);
+        Assert.True(owner>=0 && verify>owner && advance>verify);
+        Assert.DoesNotContain("ownIdentity.ReadReceiptValues",sparse);
+        var db=Path.Combine(root.FullName,"src","GmcSmeta.Core","Db");
+        var reader=File.ReadAllText(Path.Combine(db,"SqlEstimateIdentityCommand.Sql.cs"));
+        Assert.Contains("ReadSingleRowProofBatch(conn,tx,writes,writes.Any(w=>w.Command.IsCostTabRootText),token)",reader);
+        Assert.Contains("WHERE w.receipt_version=1 AND w.outcome=1 ORDER BY q.n",reader);
+        Assert.Contains("reader.GetGuid(1)!=intent.ClientSessionId",reader);
+        Assert.Contains("hash.AsSpan().SequenceEqual(Convert.FromHexString(intent.RequestFingerprint))",reader);
+        Assert.Contains("DecodePayloadValue(reader,3,writes[ordinal].Command.ProofBytes)",reader);
+        var company=File.ReadAllText(Path.Combine(db,"SqlEstimateIdentityCommand.CompanyQuantityReadback.cs"));
+        Assert.Contains("ReadSingleRowProofBatch(conn,tx,writes,readIncomingLinks:false,token)",company);
+        Assert.Contains("proofs.Any(p=>p is null)",company);
+        Assert.Contains("MatchesCompanyQuantityNativeReceipt(receipt,displayed,native,currentOwner,command.DecodeProof(proof.Payload,new(command.Intent)))",company);
     }
 
     [Fact]
@@ -278,7 +279,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         var command=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlEstimateIdentityCommand.CompanyQuantityReadback.cs"));
         Assert.Contains("displayed.Rows.TryGetValue(id,out var shown) || shown!=before[id]",command);
         var app=App("EstimateView.MaterialMarkup.cs");
-        Assert.Contains("companyLiteralReceipt:own,companyDisplayed:before",app);
+        Assert.Contains("ReadCompanyQuantityReceipts(conn,tx,before,advanced,nativeOwner,identityWrites,session,token)",app);
         Assert.Contains("verified.Select(v=>v.Receipt.OperationId).ToHashSet(),verified.Count==1 ? verified[0].Verified : null",app);
     }
 

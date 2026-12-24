@@ -638,9 +638,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return hierarchical && selected.IsSubsetOf(ids) && expected.SetEquals(ids);
     }
 
-    // Explicit deletion does not run the formula editor. A surviving literal
-    // expression is harmless only when the old editor's parser proves its
-    // exact native quantity; references, stale values and malformed maps fail.
+    // Explicit deletion does not run the formula editor. A stored literal
+    // expression is harmless (on the selected line or any survivor) only when
+    // the old editor's parser proves its exact native quantity. All references,
+    // stale values and malformed maps fail.
     internal static bool IsUnchangedIndependentPayableFormula(string? formula,double quantity) =>
         ActQuantityInput.MatchesIndependentFormula(formula,quantity) &&
         (formula=="" || quantity!=0d || SameFloat(quantity,0d));
@@ -676,7 +677,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             {
                 if(!Positions.TryGetValue(id,out var p) || !Lines.TryGetValue(id,out var l) || p.SystemId!=system || Peers.Contains(id) ||
                     p is not {Extra:true,Root:true,CanonicalNew:true,Shared:false,Unsafe:false,RetainOnDelete:false} ||
-                    l.Id<=0 || l.Formula.Length!=0 || !SameFloat(l.WorkPrice,0d) || !ValidNativePrice(l.Price) || !ValidNativePrice(p.Price) ||
+                    l.Id<=0 || !SameFloat(l.WorkPrice,0d) || !ValidNativePrice(l.Price) || !ValidNativePrice(p.Price) ||
                     !SameFloat(p.RemainingQty,0d)) return;
                 if(SameFloat(l.Qty,0d))
                 { if(!SameFloat(p.Qty,0d)) return; }
@@ -769,7 +770,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             original.Header.Identity is not {Signed:false,GrossAdjustmentCents:0,
                 SectionJson.Length:0,SmrBySystem:false} || !manual && original.Header.Identity.ManualTotalCents!=-1 ||
             !position.CanonicalNew || position.Unsafe || position.Shared || position.RetainOnDelete ||
-            own.Id<=0 || own.Formula.Length!=0 || !SameFloat(own.WorkPrice,0d) ||
+            own.Id<=0 || !payable && own.Formula.Length!=0 || !SameFloat(own.WorkPrice,0d) ||
             (!payable || SameFloat(own.Qty,0d)) && !SameFloat(position.Qty,0d) || !SameFloat(position.RemainingQty,0d) ||
             !ValidNativePrice(position.Price) || !ValidNativePrice(own.Price) ||
             (index?.Peers.Contains(position.Id) ?? original.PeerLines.Any(p=>p.Line.PositionId==position.Id)) ||

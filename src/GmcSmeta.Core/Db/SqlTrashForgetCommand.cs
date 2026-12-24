@@ -34,10 +34,10 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
             [new(new(SqlWriteEntity.Trash, original.Entry.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)];
         if (original.Stage is { } stage)
         {
-            if (original.Paired is not null || original.Entry.IsPairedEmptyDop || original.Entry.Rows != 0 ||
+            if (original.Paired is not null || original.Entry.IsPairedEmptyDop || original.Entry.Rows != stage.Envelope.GetProperty("positions").GetArrayLength() ||
                 original.Entry.StageOf != stage.Stage.Snapshot.FullId || original.Entry.Id != stage.Stage.Snapshot.TrashId ||
                 original.Digest != stage.Stage.Snapshot.Digest || original.Epoch != stage.Stage.Group.Epoch ||
-                stage.DeleteOperation == operation) throw new ArgumentException("Exact empty stage trash original required.");
+                stage.DeleteOperation == operation) throw new ArgumentException("Exact neutral stage trash original required.");
             var proof = new SqlWriteExpectation(new(SqlWriteEntity.Trash, original.Entry.Id, "stage_forget_basis"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(new { stage.NativeDigest, stage.DeleteOperation,
                     stage.DeleteSession, stage.RequestHash, stage.FamilyDigest, stage.Stage.Money.ParentPnr,

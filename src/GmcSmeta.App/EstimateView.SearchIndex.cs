@@ -88,6 +88,40 @@ public partial class EstimateView
     }
 
 
+    // No timer or duplicate hierarchy: fill the same raw search cache as the
+    // normal editor, only after the native read confirms this mounted owner.
+    // The dispatcher still applies fold/selection changes to its live models.
+    internal async Task<bool> PrepareLatestOpeningEstimateSearchAsync(long requestId, EstimateDocument document,
+        GmcSmeta.Core.Db.SqlWriteFeedCursor cursor, CancellationToken token)
+    {
+        if (_initialEstimateOpening is not { ViewChanged: true } opening || opening.Request != requestId ||
+            !ReferenceEquals(opening.Document, document) || !ReferenceEquals(opening.Cursor, cursor)) return false;
+        bool Current() => !token.IsCancellationRequested && ColdEstimateOpeningCurrent(opening);
+        var index = new EstimateSearchIndex(document.Rows);
+        while (Current())
+        {
+            var query = EstimateSearch.Text;
+            if (index.HasCachedMatch(query))
+            {
+                _estimateSearchIndex = index;
+                return true;
+            }
+            using var request = _estimateSearchRequest.Begin();
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token, request.Token);
+            try
+            {
+                await Task.Run(() => index.Match(query, cancel.Token), cancel.Token);
+                if (request.IsCurrent && Current() && string.Equals(query, EstimateSearch.Text, StringComparison.Ordinal))
+                {
+                    _estimateSearchIndex = index;
+                    return true;
+                }
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        }
+        return false;
+    }
+
     private EstimateSearchIndex SearchIndexFor(IReadOnlyList<EstimateRow> rows)
     {
         if (_estimateSearchIndex is null || !ReferenceEquals(_estimateSearchIndex.Rows, rows))

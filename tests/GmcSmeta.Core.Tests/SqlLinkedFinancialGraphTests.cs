@@ -346,6 +346,46 @@ public sealed class SqlLinkedFinancialGraphTests
             proof[id]=new(1000L+id,1001L+id);
             Assert.False(command.MatchesCompanyQuantityNativeReceipt(receipt,before,native,before.Owner,proof));
         }
+        if(estimate)
+        {
+            var writes=identityWrites.Select(w=>(w.Command,w.Receipt)).ToArray();
+            (byte[] Payload,bool HasReferences)?[]? ReadProofs(string defect)
+            {
+                using var table=new System.Data.DataTable();
+                table.Columns.Add("n",typeof(int));table.Columns.Add("client_session_id",typeof(Guid));
+                table.Columns.Add("request_hash",typeof(byte[]));table.Columns.Add("generated_identity",typeof(byte[]));
+                table.Columns.Add("has_references",typeof(int));
+                var order=defect=="reversed" ? Enumerable.Range(0,count).Reverse() : Enumerable.Range(0,count);
+                foreach(var i in order)
+                {
+                    var (command,receipt)=writes[i];var intent=command.Intent;
+                    if(i==count-1 && defect=="missing") continue;
+                    var ordinal=i==count-1 && defect=="duplicate" ? 0 : i;
+                    var hash=Convert.FromHexString(intent.RequestFingerprint);
+                    if(i==0 && defect=="hash") hash[0]^=1;
+                    object payload=receipt.GeneratedIdentity!;
+                    if(i==0 && defect=="null") payload=DBNull.Value;
+                    if(i==0 && defect=="size") payload=receipt.GeneratedIdentity![..^1];
+                    if(i==0 && defect=="swapped") payload=writes[1].Receipt.GeneratedIdentity!;
+                    if(i==0 && defect=="catalog") payload=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[ids[i]]=new(1000L+ids[i],2000L+ids[i])});
+                    table.Rows.Add(ordinal,i==0 && defect=="session" ? Guid.NewGuid() : intent.ClientSessionId,
+                        hash,payload,i==0 && defect=="links" ? 1 : 0);
+                }
+                using var reader=table.CreateDataReader();
+                return SqlEstimateIdentityCommand.DecodeSingleRowProofBatch(reader,writes,CancellationToken.None);
+            }
+            var proofs=ReadProofs("ok");Assert.NotNull(proofs);Assert.Equal(count,proofs.Length);
+            var verified=SqlEstimateIdentityCommand.VerifyCompanyQuantityProofs(before,native,before.Owner,writes,session,proofs);
+            Assert.NotNull(verified);Assert.Equal(count,verified.Count);
+            Assert.True(verified.Select(w=>w.Receipt.OperationId).SequenceEqual(writes.Select(w=>w.Receipt.OperationId)));
+            Assert.All(verified,w=>Assert.All(w.Receipt.Changes,c=>Assert.Equal(c.After,w.Verified[c.Target])));
+            // Every artifact is mandatory for the sparse graph; text readback
+            // can still keep independently verified ordinals from this reader.
+            var missing=ReadProofs("missing");Assert.NotNull(missing);Assert.Null(missing[^1]);Assert.NotNull(missing[0]);
+            foreach(var defect in new[]{"missing","duplicate","reversed","hash","session","null","swapped","catalog","links","size"})
+                Assert.Null(SqlEstimateIdentityCommand.VerifyCompanyQuantityProofs(before,native,before.Owner,writes,session,ReadProofs(defect)));
+            Assert.Null(SqlEstimateIdentityCommand.VerifyCompanyQuantityProofs(before,native,before.Owner,writes.Reverse().ToArray(),session,proofs));
+        }
         var page=new SqlWriteFeedPage(new(epoch,10+count,1,7),notifications);
         int ranges=0,terms=0;
         bool Roots(IReadOnlyList<long> actual){ranges++;Assert.Equal(ids,actual);return true;}
@@ -649,6 +689,8 @@ public sealed class SqlLinkedFinancialGraphTests
             var advanced=parent.AfterOwnCompanyQuantity(parent.Nonce,parent.Owner,after.Rows[3],quantity);Assert.NotNull(advanced);
             Assert.True(command.MatchesCompanyQuantityNativeReceipt(receipt,parent,advanced,parent.Owner,
                 new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,71)}));
+            Assert.NotNull(SqlEstimateIdentityCommand.VerifyCompanyQuantityProofs(parent,advanced,parent.Owner,[(command,receipt)],session,
+                [(receipt.GeneratedIdentity!,false)]));
             Assert.False(command.MatchesCompanyQuantityNativeReceipt(receipt,parent,parent,parent.Owner,
                 new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,71)}));
             var epoch=financial.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,version-1,1,7);

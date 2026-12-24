@@ -309,10 +309,19 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "SameWarmRootNumbers(kp,cost,first.Id,burst.Cursor.ProtocolEpoch)",
             "ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true)", "tab.Image is null ||",
             "next.Qty==qty && next.Price==price",
-            "visits.Current && stable()", "visits.Begin(from,to,stable)", "retired=true", "return static ()=>{}"})
+            "visits.Current && OwnedVisit()", "visits.Begin(from,to,OwnedVisit)", "retired=true", "return static ()=>{}"})
             Assert.Contains(part,capture);
         Assert.Contains("tab.WarmPairReturn=(firstImage,Owner)",capture);
         Assert.Contains("tab.ImageCurrent=Owner",capture);
+        Assert.Contains("CaptureWarmThirdSummary(tab,prefix.Source.Source,kp)",capture);
+        var third=capture.Split("private WarmThirdCost? CaptureWarmThirdSummary(")[1].Split("private void ArmWarmPairVisits(")[0];
+        foreach(var guard in new[]{"ReferenceEquals(baseline.AmountSnapshot,amounts)", "data.DocumentTotals!=burst.Document.Totals",
+            "SameSummarySalePeer(root,burst,numbers,kp)", "SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch)",
+            "_summaryMoneyDrafts.Count==0", "ReferenceEquals(cursor,_summaryFeedBasis)", "Same(seen)"})
+            Assert.Contains(guard,third);
+        Assert.Contains("!thirdActive || third?.Owner()==true",capture);
+        Assert.DoesNotContain("SqlFeedSnapshot",third);
+
         Assert.Contains("row.ShareCostPrice(null,Owns,next)",money);
         Assert.Contains("row.DisplayAmount!=next.DisplayAmount",money);
         Assert.Contains("section.OwnsSectionAmountPreview(priorSection.Amount)",money);

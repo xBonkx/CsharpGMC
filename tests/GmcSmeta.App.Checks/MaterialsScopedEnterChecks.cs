@@ -33,9 +33,12 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,sameRoot:true,returnToKp:true,returnBeforeLocal:true);
         Scenario(true,saleFirst:true,returnToKp:true,returnBeforeLocal:true);
         Scenario(true,sameRoot:true,returnToKp:true,returnBeforeLocal:true,firstUnknown:true);
+        Scenario(false,sameRoot:true,thirdSummary:true);
+        Scenario(true,saleFirst:true,thirdSummary:true,returnBeforeLocal:true);
+        Scenario(true,sameRoot:true,thirdSummary:true,thirdConflict:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -80,6 +83,22 @@ internal static class MaterialsScopedEnterChecks
         h.Set("_scopedMaterialsCursor",h.Cursor);h.Set("_materialsFeedBasis",h.Cursor);h.Set("_materialsFeedObserved",h.Cursor);
         h.Set("_materialsFeedKinds",h.Get("_scopedFeedKinds"));h.Set("_materialsRevision",h.Get("_serverRevision"));
         h.Set("_materialsData",data); Call("MaterialsPrepareCache");Call("MaterialsRebuild",false);
+        EstimateSummaryPanel? third=null;
+        if(thirdSummary)
+        {
+            third=EstimateView.EnsureSummaryView((Border)h.Page.FindName("SummaryPanel"),h.Page);
+            var records=roots.Select(row=>new CostSummaryRow(row.Id,system,row.Name,row.Unit,row.Qty,"",row.Qty*3,row.Amount,0,0,
+                false,false,true,true,3,row.Price,null,null,false,3,false,false){ProcurementIdentityKnown=true}).ToArray();
+            var summaryData=new CostSummaryData([(system,"Раздел",false)],records,[],[],0)
+                {RoundClientRows=true,DocumentTotals=doc.Totals};
+            var suppliers=roots.ToDictionary(r=>(long)r.Id,r=>new SqlServerCostSummary.SummarySupplierWitness(
+                0,null,"",null,system,obj,r.Name,r.Unit,"",(long)r.Id+100));
+            h.Set("_scopedSummaryNumbers",cells); h.Set("_scopedSummarySuppliers",suppliers);
+            h.Set("_summaryMode","kp"); h.Set("_costSummaryData",summaryData);
+            foreach(var key in new[]{"_scopedSummaryOwner","_scopedSummaryCursor","_summaryFeedObserved","_summaryFeedBasis"}) h.Set(key,h.Cursor);
+            h.Set("_summaryFeedKinds",h.Get("_scopedFeedKinds")); h.Set("_summaryRevision",h.Get("_serverRevision"));
+            Call("SummaryRebuild",false,null);
+        }
         h.Window.UpdateLayout();
         var rows=grid.Items.OfType<EstimateView.MaterialsRow>().Where(r=>!r.IsSystemHeader).OrderBy(r=>r.PositionId).ToArray();
         DataGridColumn Column(string text)=>grid.Columns.Single(c=>Equals(c.Header,text));
@@ -108,6 +127,33 @@ internal static class MaterialsScopedEnterChecks
             var kp=(DataGrid)h.Page.FindName("EstimateGrid");
             var a=kp.Items.OfType<EditableEstimateRow>().Single(r=>r.Id==roots[0].Id && !r.IsSystem);
             h.Window.Activate();
+            var thirdSource=third?.SummaryGrid.ItemsSource;
+            void OpenThird(bool afterAck=false)
+            {
+                if(third is null) return;
+                var thirdRow=third.SummaryGrid.Items.OfType<EstimateView.SummaryRow>().Single(r=>r.IsPositionRow && r.PositionId==a.Id);
+                bool Initial()=>thirdRow.ShownMoney.Value.MSellText==Money.Format(20) &&
+                    third.SummaryTileSellValue.Text==Money.Format(start);
+                if(!afterAck)
+                {
+                    if(thirdConflict) h.Set("_summaryFeedObserved",null);
+                    var radio=(RadioButton)h.Page.FindName("SummaryModeTab");
+                    if(returnBeforeLocal) h.ReturnBeforeLocal(radio,(Border)h.Page.FindName("SummaryPanel"),Initial,estimateWorker:false);
+                    else radio.IsChecked=true;
+                    Check(third.IsVisible,"third warm view was pinned by SQL");
+                    if(thirdConflict) h.Set("_summaryFeedObserved",h.Cursor); // cannot resurrect the rejected move
+                }
+                if(thirdConflict) Check(Initial(),"a revoked third checkpoint acquired borrowed money");
+                else ScopedEnterHarness.Wait(()=>thirdRow.PreviewQtyText==NumberText.QtyText(3) &&
+                    thirdRow.PreviewSalePriceText==Money.Format(12) && thirdRow.ShownMoney.Value.MSellText==Money.Format(36) &&
+                    third.SummaryTileSellValue.Text==Money.Format(start+16) &&
+                    third.SummaryTileSellDetail.Text.Contains(Money.Format(start+16)),
+                    "third warm Summary displays the same admitted pair before SQL");
+                Check(h.Submitted.Length==(afterAck?2:1) && ReferenceEquals(thirdSource,third.SummaryGrid.ItemsSource) &&
+                    thirdRow.QtyRaw==NumberText.QtyText(2) &&
+                    ScopedEnterHarness.Begin(third.SummaryGrid,thirdRow,third.SummaryGrid.Columns.Single(c=>c.SortMemberPath=="m_uprice")) is null,
+                    "third display replaced its native originals, acquired a writer or awaited SQL");
+            }
             void ReturnToEstimate(bool afterAck=false)
             {
                 if(!returnToKp) return;
@@ -234,15 +280,17 @@ internal static class MaterialsScopedEnterChecks
                     rows[0].PendingSaleText==Money.Format(12) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
                     rows[0].PendingAmountText==Money.Format(36) && rows[0].PendingPurchaseAmount==Money.Format(9),
                     "both actual native operands and joint cost must paint before price ACK");
-                if(returnBeforeLocal)
+                if(returnBeforeLocal && !thirdSummary)
                     h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
                         ()=>a.DisplayAmount==24 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+4),
                         estimateWorker:false);
-                else ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                else if(!returnBeforeLocal) ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
                     panel.MatContractPreview.Visibility==Visibility.Visible &&
                     panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"Materials tile and contract before price ACK");
+                OpenThird();
                 ReturnToEstimate();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered Materials qty after КП sale");
+                OpenThird(afterAck:true);
                 ReturnToEstimate(afterAck:true);
                 Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                     d.Target.Id==rows[0].PositionId && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),
@@ -268,7 +316,7 @@ internal static class MaterialsScopedEnterChecks
                 Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource) &&
                     rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].PendingAmountText==Money.Format(36) &&
                     rows[0].PendingPurchaseAmount==Money.Format(9),"same-root joint row must use both actual inputs before ACK");
-                if(returnBeforeLocal)
+                if(returnBeforeLocal && !thirdSummary)
                 {
                     h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
                         ()=>a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+10),
@@ -281,11 +329,13 @@ internal static class MaterialsScopedEnterChecks
                         return;
                     }
                 }
-                else ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                else if(!returnBeforeLocal) ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
                     panel.MatContractPreview.Visibility==Visibility.Visible &&
                     panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"same root Material tile and contract before quantity ACK");
+                OpenThird();
                 ReturnToEstimate();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered same-root price after quantity");
+                OpenThird(afterAck:true);
                 ReturnToEstimate(afterAck:true);
                 Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                     d.Target.Id==rows[0].PositionId && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),

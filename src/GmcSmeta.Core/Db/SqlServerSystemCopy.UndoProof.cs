@@ -53,11 +53,31 @@ internal static partial class SqlKpCopyUndoSql
             " JOIN @systems m ON m.id=TRY_CONVERT(bigint,j.value) WHERE sy.contract_id=@doc AND j.[key]=N'm2_sys'" +
             (allowOwn ? " AND NOT EXISTS(SELECT 1 FROM @expectedPositions own WHERE own.id=d.id AND own.system_id=d.system_id)" : ""));
 
-    internal static string SystemDependencySql(bool removed) => SystemShapesSql +
+    internal static string SystemDependencySql(bool removed) => SystemShapesSql + SystemDependencyProbes(removed);
+
+    private static string SystemDependencyProbes(bool removed) =>
         IncomingSystemCopySql(Side.Position, !removed) + IncomingSystemCopySql(Side.System, !removed) +
         PositionsInCopiedSystemsSql(!removed) + AreaOriginSql(!removed) + (removed ?
             Reject("SELECT 1 FROM @systems m JOIN dbo.systems d" + SystemCopyHint + " ON d.id=m.id") +
             Reject("SELECT 1 FROM @positions m JOIN dbo.positions d" + SystemCopyHint + " ON d.id=m.id") : "");
+
+    // Existing exact removed-edge/PK probes also prove trash-only absence of
+    // old physical stage rows. There is no generated copy map or DML here.
+    internal static string RemovedStageRowsSql=>MapsSql+SystemDependencyProbes(removed:true);
+    internal static void RequireRemovedStageRows(SqlConnection conn,SqlTransaction tx,long oldStage,
+        IReadOnlyList<long> systems,IReadOnlyList<long> positions,CancellationToken token)
+    {
+        if(oldStage<=0 || systems.Count==0 || systems.Count+(long)positions.Count>SqlWriteGeneratedIds.MaxCount ||
+            systems.Any(id=>id<=0)||positions.Any(id=>id<=0)||systems.Distinct().Count()!=systems.Count||
+            positions.Distinct().Count()!=positions.Count||!IsSystemSchemaEligible(conn,tx,token))
+            throw new SqlWriteDependencyException("Не подтверждены адресные связи удалённых строк этапа.");
+        using var cmd=BindTargets(conn,tx,oldStage,systems,positions,RemovedStageRowsSql);
+        cmd.Parameters.Add("@doc",SqlDbType.BigInt).Value=oldStage;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        try { cmd.ExecuteNonQuery(); }
+        catch(SqlException ex) when(ex.Number==51007)
+        { throw new SqlWriteDependencyException("Сохранённые строки этапа используются или уже существуют. Снимок оставлен в корзине."); }
+    }
 
     internal static void RequireSystemEdgesUnoccupied(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,
         IReadOnlyList<Position> positions, IReadOnlyList<Section> copiedSections, long contract, bool removed)

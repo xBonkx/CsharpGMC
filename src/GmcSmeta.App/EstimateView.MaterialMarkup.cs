@@ -215,15 +215,12 @@ public partial class EstimateView
             var nativeOwner=SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,contract,token);
             if(nativeOwner!=advanced.Owner) return null;
             // Every identity command still owns its durable generated-catalog
-            // artifact; do not re-read the same owner and position per receipt.
-            var verified=new List<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)>(values.Count);
-            foreach(var (adapter,own) in sparse.Writes)
-            {
-                if(adapter is not SqlEstimateIdentityCommand ownIdentity ||
-                    ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:own,companyDisplayed:before,companyNative:(advanced,nativeOwner)) is not { } nativeReceipt)
-                    return null;
-                verified.Add((ownIdentity,own,nativeReceipt));
-            }
+            // artifact. Read the ordered payloads together, without relaxing
+            // each command's exact native postimage and receipt proof.
+            if(sparse.Writes.Any(w=>w.Adapter is not SqlEstimateIdentityCommand)) return null;
+            var identityWrites=sparse.Writes.Select(w=>((SqlEstimateIdentityCommand)w.Adapter,w.Receipt)).ToArray();
+            if(SqlEstimateIdentityCommand.ReadCompanyQuantityReceipts(conn,tx,before,advanced,nativeOwner,identityWrites,session,token) is not { } verified)
+                return null;
             var projected=SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantities(before,prior.Original,advanced,floor,page,verified,session,
                 RootsCurrent,TermsCurrent);
             return projected is null ? null : new(document,metadata,advanced,new(cursor,projected),

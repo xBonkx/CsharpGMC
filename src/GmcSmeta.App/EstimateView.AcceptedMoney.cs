@@ -330,24 +330,63 @@ public partial class EstimateView
             SameWarmRootNumbers(kp,cost,first.Id,burst.Cursor.ProtocolEpoch) &&
             burst.Accepted is [var a,var b] && ReferenceEquals(a,first) && ReferenceEquals(b,second) &&
             ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true);
-        ArmWarmPairVisits(tab,firstImage,tab.Mode,Stable);
+        // A third tab is eligible only if it already owns its native snapshot.
+        // No cold opening may be started from this two-write display lease.
+        var third=tab.Mode=="materials"?CaptureWarmThirdSummary(tab,prefix.Source.Source,kp):null;
+        ArmWarmPairVisits(tab,firstImage,tab.Mode,Stable,third);
     }
 
-    private void ArmWarmPairVisits(AcceptedCellTab tab,EstimateDocument firstImage,string costMode,Func<bool> stable)
+    private sealed record WarmThirdCost(string Mode,Func<bool> Owner);
+
+    private WarmThirdCost? CaptureWarmThirdSummary(AcceptedCellTab tab,EstimateRow root,ScopedCells kp)
+    {
+        var burst=tab.Burst;
+        if(SummaryGrid is not {} grid || grid.ItemsSource is not {} rows ||
+            _costSummaryData is not {} data || _summaryPublishedAmounts is not {} amounts ||
+            _summaryAggregateBaseline is not {} baseline || !ReferenceEquals(data,amounts.Data) ||
+            !ReferenceEquals(baseline.AmountSnapshot,amounts) || data.DocumentTotals!=burst.Document.Totals ||
+            data.SmrContract!=burst.Document.Totals.Smr || _scopedSummaryNumbers is not {} numbers ||
+            !SameSummarySalePeer(root,burst,numbers,kp) || !SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch))
+            return null;
+        var supplies=_scopedSummarySuppliers; var cursor=_scopedSummaryCursor; var seen=_summaryFeedObserved;
+        var filter=_summaryTransportFilterVersion;
+        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool Owner()=>_summaryMode=="kp" && ScopedSummaryUnfiltered && !_summaryLoading && !_summaryBusy &&
+            !_summarySearchDirty && !_summaryReadOnlyShape && _summaryDeferredRows is null && !_summarySupplierReadPending &&
+            _summaryMoneyDrafts.Count==0 && !HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null &&
+            filter==_summaryTransportFilterVersion && ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(rows,grid.ItemsSource) &&
+            ReferenceEquals(data,_costSummaryData) && ReferenceEquals(amounts,_summaryPublishedAmounts) &&
+            ReferenceEquals(baseline,_summaryAggregateBaseline) && ReferenceEquals(kp,_scopedCells) &&
+            ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(supplies,_scopedSummarySuppliers) &&
+            SameSummarySalePeer(root,burst,numbers,kp) && SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch) &&
+            ReferenceEquals(burst.Cursor,_scopedSummaryOwner) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
+            ReferenceEquals(cursor,_summaryFeedBasis) && Same(cursor) && ReferenceEquals(seen,_summaryFeedObserved) && Same(seen) &&
+            _summaryRevision==_serverRevision;
+        return Owner()?new("summary",Owner):null;
+    }
+
+    private void ArmWarmPairVisits(AcceptedCellTab tab,EstimateDocument firstImage,string costMode,Func<bool> stable,WarmThirdCost? third=null)
     {
         if (!stable()) return;
         var visits=new AcceptedCostVisits(()=>(_scopedEstimateVisit,_materialsFeedVisit,_summaryFeedVisit),
             page=>page=="estimate"?EstimateTablePanel.IsVisible:page=="materials"?MaterialsPanel.IsVisible:SummaryPanel.IsVisible);
-        var retired=false;
-        bool Owner()=>!retired && visits.Current && stable();
+        var retired=false; var thirdActive=false;
+        bool OwnedVisit()=>stable() && (!thirdActive || third?.Owner()==true);
+        bool Owner()=>!retired && visits.Current && OwnedVisit();
         tab.WarmPairReturn=(firstImage,Owner);
         tab.ImageCurrent=Owner;
         tab.BeginOwnMove=(from,to)=>
         {
-            // A different navigation remains possible, but cannot reuse this
-            // narrowly proved frame or make its old cost editor writable.
-            if(!retired && (from==costMode && to=="estimate" || from=="estimate" && to==costMode) &&
-                visits.Begin(from,to,stable) is {} finish) return finish;
+            // Unsupported and replaced targets remain navigable, but never
+            // borrow this display. The extra witness only covers a warm tab.
+            bool PairPage(string page)=>page=="estimate" || page==costMode;
+            var thirdMove=third is not null && (PairPage(from) && to==third.Mode || from==third.Mode && PairPage(to));
+            if(!retired && (PairPage(from) && PairPage(to) || thirdMove))
+            {
+                thirdActive=thirdMove;
+                if(visits.Begin(from,to,OwnedVisit) is {} finish)
+                    return ()=>{finish(); thirdActive=to==third?.Mode;};
+            }
             retired=true;
             return static ()=>{};
         };
@@ -1192,7 +1231,8 @@ public partial class EstimateView
                         else PaintSummaryTileValues(baselineView,_summaryMissingIndex);
                     });
                     PaintSummaryTileValues(projection.Result, projection.Missing);
-                    if(returning is not null) PaintSummaryContractPreview(image.Totals);
+                    if(returning is not null || tab.Mode=="materials" && tab.WarmPairReturn?.Owner()==true)
+                        PaintSummaryContractPreview(image.Totals);
                     painted = Owns();
                     if(painted && options.Mode=="kp" && ScopedSummaryUnfiltered && ReferenceEquals(prior?.Data,_costSummaryData) &&
                         RootSource(allowSale:true) is {} arrival && targets.FirstOrDefault(r=>r.IsPositionRow && r.PositionId==arrival.Input.Id) is

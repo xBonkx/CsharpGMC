@@ -35,10 +35,77 @@ public sealed class SqlStageForgetTests
         using var root=JsonDocument.Parse(payload);
         if(accepted)
         {
-            Assert.Equal((31L,20L,15L),SqlServerTrash.RequireEmptyStageForgetEnvelope(root.RootElement));
+            var shape=SqlServerTrash.RequireStageForgetEnvelope(root.RootElement);
+            Assert.Equal((31L,20L,15L),(shape.OldId,shape.Parent,shape.ObjectId));
+            Assert.Empty(shape.Systems); Assert.Empty(shape.Positions);
             Assert.Throws<InvalidOperationException>(()=>TrashRestoreSafety.ValidateForget(root.RootElement,"contract"));
         }
-        else Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequireEmptyStageForgetEnvelope(root.RootElement));
+        else Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequireStageForgetEnvelope(root.RootElement));
+    }
+
+    private static string WithRows()=>Snapshot.Replace("\"systems\":[]","""
+        "systems":[{"id":42,"contract_id":31,"parent_id":null,"stage_sys_src":null,"smr_amount":0},
+                   {"id":31,"contract_id":31,"parent_id":null,"stage_sys_src":null,"smr_amount":null}]
+        """).Replace("\"positions\":[]","""
+        "positions":[{"id":42,"system_id":42,"parent_id":null,"stage_src":null,"qty":0,"area_manual":null,
+            "extra_json":"{}","formulas":"","out_of_kp":false,"price":100,"purchase_price":54.375,
+            "work_price":2.5,"work_sell":null,"work_cost":2},
+            {"id":19,"system_id":31,"parent_id":null,"stage_src":null,"qty":null,"area_manual":null,
+            "extra_json":null,"formulas":"{}","out_of_kp":false,"price":null,"purchase_price":null,
+            "work_price":null,"work_sell":null,"work_cost":null}]
+        """);
+
+    [Theory]
+    [InlineData("", "",true)]
+    [InlineData("\"qty\":0","\"qty\":0.000000001",false)]
+    [InlineData("\"stage_src\":null","\"stage_src\":87",false)]
+    [InlineData("\"stage_sys_src\":null","\"stage_sys_src\":83",false)]
+    [InlineData("\"area_manual\":null","\"area_manual\":0",false)]
+    [InlineData("\"out_of_kp\":false","\"out_of_kp\":true",false)]
+    [InlineData("\"formulas\":\"\"","\"formulas\":\"{\\\"qty\\\":\\\"0\\\"}\"",false)]
+    [InlineData("\"work_price\":2.5","\"work_price\":1e309",false)]
+    [InlineData("\"system_id\":42","\"system_id\":83",false)]
+    [InlineData("\"id\":19","\"id\":42",false)]
+    public void ZeroContributionFlatRowsKeepActualIdsWithoutAdmittingLinkedOrNonzeroRows(string from,string to,bool accepted)
+    {
+        var payload=WithRows();
+        if(from.Length!=0) { Assert.Contains(from,payload); payload=payload.Replace(from,to,StringComparison.Ordinal); }
+        using var root=JsonDocument.Parse(payload);
+        if(accepted)
+        {
+            var shape=SqlServerTrash.RequireStageForgetEnvelope(root.RootElement);
+            Assert.Equal(new[]{31L,42L},shape.Systems);
+            Assert.Equal(new[]{19L,42L},shape.Positions);
+            Assert.Equal((31L,20L,15L),(shape.OldId,shape.Parent,shape.ObjectId));
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))),
+                SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,NativeDigest(payload)));
+        }
+        else if(from=="\"id\":19") Assert.Throws<InvalidDataException>(()=>SqlServerTrash.RequireStageForgetEnvelope(root.RootElement));
+        else Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequireStageForgetEnvelope(root.RootElement));
+    }
+
+    [Fact]
+    public void RemovedRowProofUsesAllEstablishedIncomingEdgesAndPhysicalPksWithoutAnyMutationOrFakeMap()
+    {
+        var sql=SqlKpCopyUndoSql.RemovedStageRowsSql;
+        Assert.Contains("INSERT @systems SELECT id FROM OPENJSON(@systemsJson)",sql);
+        Assert.Contains("INSERT @positions SELECT id FROM OPENJSON(@positionsJson)",sql);
+        Assert.Contains("JOIN @systems m ON d.[parent_id]=m.id",sql);
+        Assert.Contains("JOIN @systems m ON d.[stage_sys_src]=m.id",sql);
+        Assert.Contains("JOIN @positions m ON d.[parent_id]=m.id",sql);
+        Assert.Contains("JOIN @positions m ON d.[stage_src]=m.id",sql);
+        Assert.Contains("dbo.act_lines d WITH (ROWLOCK,HOLDLOCK,FORCESEEK)",sql);
+        Assert.Contains("dbo.procurement d WITH (ROWLOCK,HOLDLOCK,FORCESEEK)",sql);
+        Assert.Contains("dbo.shipment_lines d WITH (ROWLOCK,HOLDLOCK,FORCESEEK)",sql);
+        Assert.Contains("dbo.movements d WITH (ROWLOCK,HOLDLOCK,FORCESEEK)",sql);
+        Assert.Contains("JOIN dbo.systems d WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON d.id=m.id",sql);
+        Assert.Contains("JOIN dbo.positions d WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON d.id=m.id",sql);
+        Assert.Contains("m2_sys",sql);
+        Assert.DoesNotContain("@expectedPositions",sql);
+        Assert.DoesNotContain("DELETE ",sql);
+        Assert.DoesNotContain("UPDATE ",sql);
+        var probes=sql[sql.IndexOf("IF EXISTS(",StringComparison.Ordinal)..];
+        Assert.EndsWith(probes,SqlKpCopyUndoSql.SystemDependencySql(removed:true));
     }
 
     [Fact]
@@ -101,6 +168,8 @@ public sealed class SqlStageForgetTests
         Assert.Contains("SqlWriteNotificationCodec.Decode(notification,operation,session,epoch,requestHash,0)",proof);
         Assert.Contains("SqlServerWorkspace.SqlEmptyKpTrashCommand.ShapeSql(forWrite,present:false)",proof);
         Assert.Contains("SqlStageRestoreCommand.Read(conn,tx,record.Entry.Id,record,token,protectWholeGroup:true)",proof);
+        Assert.Contains("SqlKpCopyUndoSql.RequireRemovedStageRows(conn,tx,oldId,shape.Systems,shape.Positions,token)",proof);
+        Assert.Contains("RequireCompleteSnapshotColumns(columns[table],SnapshotRows(root,table,columns[table]))",proof);
         var command=File.ReadAllText(Path.Combine(db,"SqlTrashForgetCommand.cs"));
         Assert.Contains("SqlStageRestoreCommand.LifecycleScopes(stage.Stage, restoring:false)",command);
         Assert.Contains("SqlServerTrash.VerifyStageForgetExternal(conn,tx,stage)",command);
@@ -110,7 +179,7 @@ public sealed class SqlStageForgetTests
         Assert.Contains("DELETE dbo.trash WHERE id=@id",forget);
         Assert.DoesNotContain("DELETE dbo.contracts",forget);
         var ui=File.ReadAllText(Path.Combine(app,"TrashWindow.xaml.cs"));
-        Assert.Contains("row.Entry.EmptyStageForgetCandidate",ui);
+        Assert.Contains("row.Entry.StageForgetCandidate",ui);
         Assert.Contains("SqlTrashForgetCommand.CaptureOwnedEntryAsync",ui);
     }
 }

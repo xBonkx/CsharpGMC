@@ -11,10 +11,10 @@ public static partial class SqlServerTrash
         SqlConnection conn, SqlTransaction tx, JsonElement envelope)
     {
         var columns = LoadColumns(conn, tx, ["contracts"])["contracts"];
-        var row = SnapshotRows(envelope, "contracts", columns).Single();
-        if (!columns.Select(column => column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(row.Keys))
+        var rows=SnapshotRows(envelope,"contracts",columns);
+        if(!HasCompleteSnapshotColumns(columns,rows))
             throw new InvalidDataException("Состав полей пустого документа корзины не соответствует текущей схеме.");
-        return (columns, row);
+        return (columns,rows.Single());
     }
 
     /// <summary>Restores only a verified empty DS to its exact, still-active MAIN and legal card.

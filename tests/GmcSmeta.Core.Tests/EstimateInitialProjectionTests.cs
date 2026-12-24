@@ -38,7 +38,8 @@ public sealed class EstimateInitialProjectionTests
         Assert.Contains("rowHeight: OpeningGridRows.RowHeightBound(EstimateGrid)", code);
         Assert.Contains("source.Count > shown + 4", AppResourceSource.ReadSource("OpeningGridRows.cs"));
         Assert.Contains("ReferenceEquals(offered.Cursor, loaded.ScopedCursor)", code);
-        Assert.Contains("ReferenceEquals(offered.Visible, initialProjection.Visible)", code);
+        Assert.Contains("offered.MatchesProjection(initialProjection)", code);
+        Assert.Contains("ReferenceEquals(Visible, plan.Visible)", code);
         Assert.Contains("ReferenceEquals(opening.Document, document)", code);
         Assert.Contains("ReferenceEquals(opening.Cursor, cursor)", code);
         int ready = code.IndexOf("_publishedEstimateRevision = identityChanged", StringComparison.Ordinal);
@@ -67,6 +68,37 @@ public sealed class EstimateInitialProjectionTests
         Assert.Contains("!readTask.IsFaulted && !readTask.IsCanceled", ui[early..show]);
         Assert.Contains("!ReferenceEquals(preparedDocument, loaded.Estimate)", ui[join..publish]);
         Assert.Contains("IsCompletedContinuationOf(attachFloor)", ui[early..show]);
+    }
+
+    [Fact]
+    public void ColdKpSearchRetainsOnlyTheSameReadOnlyOwnerAndStopsObsoleteTail()
+    {
+        var code = AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var search = code.Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[1]
+            .Split("internal void FocusPositionFromSearch", StringSplitOptions.None)[0];
+        Assert.Contains("ColdEstimateOpeningCurrent(opening)", search);
+        Assert.Contains("opening.ViewChanged = true;", search);
+        Assert.True(search.IndexOf("return;", StringComparison.Ordinal) < search.IndexOf("ClearInitialEstimateViewport();", StringComparison.Ordinal));
+        var opening = code.Split("private bool ColdEstimateOpeningCurrent", StringSplitOptions.None)[1]
+            .Split("internal void CompleteInitialEstimateViewport", StringSplitOptions.None)[0];
+        Assert.Contains("opening.Visit == _scopedEstimateVisit && _estimate is null && _rows.Count == 0", opening);
+        Assert.Contains("ReferenceEquals(opening.Source, EstimateGrid.ItemsSource)", opening);
+        Assert.Contains("EstimateGrid.IsReadOnly && opening.OwnerCurrent()", opening);
+        Assert.Contains("Active() && !opening.ViewChanged && visitCurrent()", opening);
+        Assert.Contains("|| KeepChanged()", opening);
+        Assert.Contains("mounted.SequenceEqual(plan.Visible.Take(mounted.Count)", code);
+        Assert.Contains("ReferenceEquals(changedOpening.Document, loaded.Estimate) && ReferenceEquals(changedOpening.Cursor, loaded.ScopedCursor)", code);
+        Assert.Contains("!loaded.FeedHistoryLost", code);
+        Assert.Contains("ViewportOwnerCurrent(allowSearch: true)", code);
+        Assert.Contains("CanPrepareInitialEstimateProjection(allowSearch: offered.ViewChanged)", code);
+
+        var worker = AppResourceSource.ReadSource("EstimateView.SearchIndex.cs");
+        Assert.Contains("!token.IsCancellationRequested && ColdEstimateOpeningCurrent(opening)", worker);
+        Assert.Contains("index.Match(query, cancel.Token)", worker);
+        Assert.Contains("request.IsCurrent && Current() && string.Equals(query, EstimateSearch.Text", worker);
+        Assert.Contains("_estimateSearchIndex = index;", worker);
+        Assert.Contains("preserveReferenceAnchor: _initialEstimateOpening is { ViewChanged: true }", code);
+        Assert.Contains("RestoreReferenceAnchorDeferred(grid, anchors, canRestore)", AppResourceSource.ReadSource("EstimateGridRowUpdates.cs"));
     }
 
     [Theory]

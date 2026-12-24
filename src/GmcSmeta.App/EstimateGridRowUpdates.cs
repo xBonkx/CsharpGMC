@@ -137,7 +137,7 @@ internal static class EstimateGridRowUpdates
     /// for very large selections to the primary row.</summary>
     internal static bool PublishFull(DataGrid grid, List<EditableEstimateRow> next, bool observable = true,
         bool preserveViewport = false, bool selectNeighbor = false, bool reuseSource = false,
-        bool preserveAllSelection = false)
+        bool preserveAllSelection = false, bool preserveReferenceAnchor = false)
     {
         // A refused delta is not permission to reset a live editor.
         if (GridEditInteraction.HasLayoutBlockingEdit(grid)) return false;
@@ -158,6 +158,8 @@ internal static class EstimateGridRowUpdates
         var previousCell = grid.CurrentCell;
         var current = GridSelectionScope.IsCurrentVisibleCell(grid, previousCell)
             ? previousCell.Item as EditableEstimateRow : null;
+        var anchors = preserveReferenceAnchor && viewport is not null
+            ? GridViewportOffsets.CaptureReferenceAnchors(grid, current) : null;
         var selection = grid.SelectedItems.Count <= (preserveAllSelection ? 10_000 : MaxReplacements)
             ? GridSelectionScope.Rows(grid).OfType<EditableEstimateRow>().ToArray()
             : primary is null ? Array.Empty<EditableEstimateRow>() : new[] { primary };
@@ -177,7 +179,10 @@ internal static class EstimateGridRowUpdates
         else
             grid.ItemsSource = expected;
         if (RestoreDeleteSelection(grid, targets, neighbor, previousCell.Column, canRestore))
-            viewport?.Restore(grid, canRestore);
+        {
+            if (anchors is not null) viewport?.RestoreReferenceAnchorDeferred(grid, anchors, canRestore);
+            else viewport?.Restore(grid, canRestore);
+        }
         // Another publication may supersede this one in a synchronous WPF
         // callback. Its selection and source must not be overwritten.
         return canRestore();

@@ -98,6 +98,12 @@ public partial class ActsEditorView
             row is {LineId:>0,NativeLineBits:{ } bits} &&
             SqlActExtraCommand.IsUnchangedIndependentPayableFormula(row.LineFormula,BitConverter.Int64BitsToDouble(bits.Qty)));
 
+    private static bool IsManualPayableCandidate(SqlServerActs.ActSheetRow row) =>
+        row is {OutOfKp:true,LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m} && bits.WorkPrice==0 &&
+        SqlActExtraCommand.IsUnchangedIndependentPayableFormula(row.LineFormula,BitConverter.Int64BitsToDouble(bits.Qty)) &&
+        (bits.Qty==0L && row.QtyByKp==0m || BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d &&
+            SqlActExtraCommand.IsPrivateRemovalPrice(BitConverter.Int64BitsToDouble(bits.Price)));
+
     private static SqlServerActs.ActSheetRow[] ManualDeleteCandidates(SqlServerActs.ActSheetData sheet,long cents)
     {
         var empty=sheet.Positions.Where(IsSavedEmptyExtra).Take(2).ToArray();
@@ -107,9 +113,7 @@ public partial class ActsEditorView
             .Take(SqlActExtraCommand.MaxOriginalRows+1).ToArray();
         if(extras.Length is 0 or >SqlActExtraCommand.MaxOriginalRows ||
             extras.Length>1 && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) && !NestedPayableGroup(sheet,extras) ||
-            extras.Any(row=>!IsSavedEmptyExtra(row) && (row is not {LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m,LineFormula.Length:0} ||
-                bits.WorkPrice!=0 || !(BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d) ||
-                !SqlActExtraCommand.IsPrivateRemovalPrice(BitConverter.Int64BitsToDouble(bits.Price))))) return legacy;
+            extras.Any(row=>!IsManualPayableCandidate(row))) return legacy;
         return extras;
     }
 
@@ -491,7 +495,7 @@ public partial class ActsEditorView
                 try
                 {
                     // Even a zero-volume row needs the whole financial proof if
-                    // a surviving independently evaluated expression is present.
+                    // the selected or surviving line has an independent expression.
                     var payable=lastPrivateLine || rows.Length>1 || !IsSavedEmptyExtra(first) || hasFormula;
                     if(payable && sheet.NativeOwner!=(contractId,actId))
                         throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");

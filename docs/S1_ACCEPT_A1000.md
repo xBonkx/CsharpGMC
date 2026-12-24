@@ -1405,3 +1405,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1315 · №06 · Окончательное удаление пустого обычного этапа из корзины · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing explicit Forget confirmation and ForgetCore DML delete only Trash record. Requires exact prior S-01 stage-delete immutable receipt + audit old ID/trash ID/native title/object/user marker, UTF8 receipt digest and UTF16 current native payload, notification epoch and exact row/physical absence/externals. Shared live group scopes, StageRestore protected native parent/other unsigned stages, postjournal recheck. Legacy/unproved, nonempty/signed/foreign/company/legal and multi-root remain closed; no Undo or unknown replay.
 
 Общие проверки A1310–A1315: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 697/700 адресных проверок, 0 skipped; 3 прежних source assertions (2 KsExtraAsyncAndStagePermissionSourceTests воспроизведены на базовом коде, 1 SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame), новых нет. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1316"></a>
+
+- [ ] **№A1316 · №05 · Удаление приватной доппозиции с собственной независимой формулой · 24.12.2026 · CODE READY, live acceptance NOT RUN.** A1310 full positive manual payable proof now also allows selected private extra exact stored independent arithmetic matching qty (paid, +0 price or +0 qty). Same parser, old irreversible native delete and user warning/whole line financial terminal proof; no formula DML/Undo change, exact display/current SQL formula. Every @ link anywhere, stale/invalid formula and shared/peer/proc/alloc/signed remain refused.
+
+<a id="s01-accept-a1317"></a>
+
+- [ ] **№A1317 · №04 · Плановая XLSX-книга номерного приложения · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Shared OnlyLegalPlanWorkbookOwner handles exact numbered MAIN Number/Annex+Agreement row version, SummaryLink no base, complete native system set/ordinary roots and NULL fact with native no incoming child DS/stage/acts/links/signed. Existing ReadSummaryPlanBasis + one graph/receipt/own inverse, raw formula unchanged and exact owner stamp, no additional SQL/sale/transport/fact admission. Numbered MAIN actual fact and unnumbered MAIN remain.
+
+<a id="s01-accept-a1318"></a>
+
+- [ ] **№A1318 · №11 · Поиск КП во время холодного показа таблицы · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Actual TextChanged during mounted read-only prefix stops obsolete tail (including synchronous ItemsSource events), preserves exact source/current/selection until same native request/owner/cursor full projection; latest raw match off UI via existing EstimateSearchIndex/GridSearchRequestSlot and common final folds/GridViewportOffsets anchor. A→B→clear and foreign cursor/owner checked; no new query/timer/writer. Before mounted source previous full path, final VM fold remains UI; live separate.
+
+<a id="s01-accept-a1319"></a>
+
+- [ ] **№A1319 · №15 · Пакетная сверка 128 квитанций количества КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** A1314 one owner and per-operation payload read becomes one bounded ordered batch up to 128; shared existing VerifyRootTextBatch SQL/decoder ReadSingleRowProofBatch/DecodeSingleRowProofBatch. Exact version/outcome native session/hash, ordinal bounds/order, duplicate/missing, verified native byte length and per-command DecodeProof/nonce/epoch/ID/receipt bytes; all company payloads required or fallback, text route partial verified set/incoming links unchanged. Receipt-review subroute 129→2 SQL commands (prior 384), native rows/terms/owner/writer unchanged.
+
+<a id="s01-accept-a1320"></a>
+
+- [ ] **№A1320 · №09 · КП → Материалы → Сводная с двумя принятыми правками одной строки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact warm prepared and unchanged Summary aggregate/amount/native originals, vacant supplier, owner/cursor/floor/filter/rows and no edit/draft/busy, both qty/sale orders before or after combined local worker. Shared AcceptedCostVisits/KeepAcceptedMoney/ProjectSummary and already computed canonical contract image; no new query or third writer. Stale checkpoint retires lease, restoring cursor cannot revive preview. Reverse via Summary and cold/linked remain.
+
+<a id="s01-accept-a1321"></a>
+
+- [ ] **№A1321 · №06 · Окончательное удаление этапа с нулевыми независимыми позициями · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same prior durable deletion receipt and exact native frozen stage payload, flat independent ordinary roots qty=0/NULL; no source/parent/formula/manual-area, section/header zero, finite rates, old ID and incoming system/position/stage/act/proc/shipment/movement/m2 exact proof with shared SystemDependencyProbes and reviewed native indexes. Existing explicit irreversible confirmation and ForgetCore delete only trash, current parent/group and external absence proof retained. Nonzero/nested/legal/company/linked/legacy remain.
+
+Общие проверки A1316–A1321: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 779/782 адресных проверок, 0 skipped; 3 прежних source assertions (2 KsExtraAsyncAndStagePermissionSourceTests, 1 SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame), новых нет. Live GUI/SQL/админ подготовка NOT RUN.

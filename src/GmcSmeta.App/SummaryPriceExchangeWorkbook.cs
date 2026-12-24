@@ -29,8 +29,9 @@ internal static class SummaryPriceExchangeWorkbook
     private static string SheetName(SqlSummaryPriceExchange.Source s) => s.IsPlan ? "План закупки" : s.Transport is null ? Sheet : "Транспорт КП";
     private static string[] Metadata(SqlSummaryPriceExchange.Source s)
     {
+        var owner=s.PlanBasis?.Identity.Kind switch {"dop"=>"ДС","main"=>"Приложение",_=>"КП"};
         string[] fields = [s.IsPlan ? "GMC:S01:summary-material-planned-purchase:1" : s.Transport is null ? Format : "GMC:S01:summary-transport:1",
-            $"{(s.PlanBasis?.Identity.Kind=="dop"?"ДС":"КП")}:{s.Contract.ToString(CultureInfo.InvariantCulture)}", $"Объект:{s.Object.ToString(CultureInfo.InvariantCulture)}",
+            $"{owner}:{s.Contract.ToString(CultureInfo.InvariantCulture)}", $"Объект:{s.Object.ToString(CultureInfo.InvariantCulture)}",
             "Форма:" + s.Form, s.Owner, s.Graph];
         // Do not put private supplier/calculator text in a hidden Excel cell.
         // Its exact typed original (including NULL versus "") already participates in s.Graph.

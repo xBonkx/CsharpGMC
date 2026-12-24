@@ -1,3 +1,5 @@
+using Microsoft.Data.SqlClient;
+
 namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
@@ -43,6 +45,41 @@ internal sealed partial class SqlEstimateIdentityCommand
         // includes catalog and the entire native formula map for this literal.
         return row.Catalog.MatchesNative(persisted[row.Id].After) &&
             EvidenceFields(row.Id).All(f=>Value(row,f).Equals(Value(after[row.Id],f)));
+    }
+
+    // The existing owner/position Snapshot and each individual immutable
+    // catalog artifact are still checked. Only the repeated SQL transports of
+    // the small generated-payload rows are collapsed into one ordered reader.
+    internal static IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)>?
+        ReadCompanyQuantityReceipts(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal displayed,
+        SqlEstimateIdentityOriginal native,SqlSectionIdentity currentOwner,
+        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(!SingleRowProofBatchShape(writes) || writes.Any(w=>w.Command.OwnLiteralCompanyQuantity(w.Receipt,session,displayed) is null)) return null;
+        var proofs=ReadSingleRowProofBatch(conn,tx,writes,readIncomingLinks:false,token);
+        return VerifyCompanyQuantityProofs(displayed,native,currentOwner,writes,session,proofs);
+    }
+
+    internal static IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)>?
+        VerifyCompanyQuantityProofs(SqlEstimateIdentityOriginal displayed,SqlEstimateIdentityOriginal native,SqlSectionIdentity currentOwner,
+        (SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)[] writes,Guid session,(byte[] Payload,bool HasReferences)?[]? proofs)
+    {
+        if(!SingleRowProofBatchShape(writes) || proofs is null || proofs.Length!=writes.Length || proofs.Any(p=>p is null)) return null;
+        var result=new List<(SqlEstimateIdentityCommand,SqlWriteReceipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>)>(writes.Length);
+        try
+        {
+            for(var i=0;i<writes.Length;i++)
+            {
+                var (command,receipt)=writes[i];var proof=proofs[i]!.Value;
+                if(proof.HasReferences || receipt.ClientSessionId!=session || writes.Length>1 && command.ForwardQuantityInput is null ||
+                    receipt.GeneratedIdentity is not {} own || !own.AsSpan().SequenceEqual(proof.Payload) ||
+                    !command.MatchesCompanyQuantityNativeReceipt(receipt,displayed,native,currentOwner,command.DecodeProof(proof.Payload,new(command.Intent)))) return null;
+                result.Add((command,receipt,command.Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired)));
+            }
+            return result;
+        }
+        catch(InvalidDataException) { return null; }
     }
 
     internal bool MatchesCompanyQuantityArtifact(SqlWriteReceipt receipt,IReadOnlyDictionary<long,CatalogDelta>? persisted=null)
