@@ -123,6 +123,8 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
     private static IReadOnlyList<SqlMaterialMarkupOriginal> ReadOperands(System.Data.Common.DbDataReader reader,
         IReadOnlyList<long> ids, OperandReader operands, CancellationToken token,bool includeQuantity=false)
     {
+        if(includeQuantity && reader.FieldCount!=OperandColumns+1)
+            throw new SqlWriteDependencyException("Exact native material quantity column required.");
         var result = new List<SqlMaterialMarkupOriginal>(ids.Count);
         while (reader.Read())
         {
@@ -164,7 +166,8 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
 
     // A one-call handoff, never a cross-transaction cache. An unproved or
     // incomplete selection falls back to ReadCurrent for the entire display order.
-    internal sealed class SummarySelection(SqlTransaction tx, long contract, long[] ids, IReadOnlyDictionary<long, long>? procurements = null)
+    internal sealed class SummarySelection(SqlTransaction tx, long contract, long[] ids,
+        IReadOnlyDictionary<long, long>? procurements = null,bool includeQuantity=false)
     {
         private readonly long[] purchased = ids.Where(id => procurements?.ContainsKey(id) == true).ToArray();
         private IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? partial;
@@ -203,7 +206,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         internal void AppendPurchased(SqlCommand command)
         {
             if (purchased.Length == 0) return;
-            command.CommandText += "\n" + MaterialOperandSql(snapshotRead: true);
+            command.CommandText += "\n" + MaterialOperandSql(snapshotRead:true,includeQuantity:includeQuantity);
             BindOperands(command, contract, purchased);
         }
 
@@ -212,7 +215,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         {
             if (purchased.Length == 0) return true;
             if (!reader.NextResult() || found is null) return false;
-            foreach (var row in ReadOperands(reader, purchased, operands, token))
+            foreach (var row in ReadOperands(reader,purchased,operands,token,includeQuantity))
                 if (!found.TryAdd(row.PositionId, row)) return false;
             return true;
         }
@@ -230,6 +233,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             Reset();
             if(found is null || epoch==Guid.Empty || found.Count==0 || found.Count>ids.Length ||
                 !found.All(p=>Wanted.Contains(p.Key) && MatchesRow(p.Key,p.Value,procurements) &&
+                    (!includeQuantity || p.Value.ProcurementId is null || p.Value.Quantity is not null) &&
                     p.Value.Sale.ContractId==contract && p.Value.Plan.ContractId==contract &&
                     p.Value.Sale.ProtocolEpoch==epoch && p.Value.Plan.ProtocolEpoch==epoch)) return;
             captureEpoch=epoch;
@@ -256,7 +260,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             // canonical operands query reads just the missing positions.
             try
             {
-                using var cmd=CreateOperandCommand(connection,current,owner,missing,snapshotRead:true);
+                using var cmd=CreateOperandCommand(connection,current,owner,missing,snapshotRead:true,includeQuantity:includeQuantity);
                 using var cancellation=SqlReadCancellation.Register(cmd,token);
                 using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
                 return DecodeMissing(reader,missing,epoch,token);
@@ -272,7 +276,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             var operands=partialOperands!;
             // One-use handoff: a rejected suffix must not lend its budget again.
             partial=null; partialOperands=null;
-            foreach(var row in ReadOperands(reader,missing,operands,token))
+            foreach(var row in ReadOperands(reader,missing,operands,token,includeQuantity))
             {
                 if(!MatchesRow(row.PositionId,row,procurements) || row.Sale.ContractId!=contract || row.Plan.ContractId!=contract ||
                     row.Sale.ProtocolEpoch!=epoch || row.Plan.ProtocolEpoch!=epoch || !found.TryAdd(row.PositionId,row)) return null;

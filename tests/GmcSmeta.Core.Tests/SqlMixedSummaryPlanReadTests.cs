@@ -11,6 +11,37 @@ public sealed class SqlMixedSummaryPlanReadTests
     private static object?[] Row(Guid epoch, long id, long? purchase, double? fact = null) =>
         [epoch, 2L, 3L, "Деталь", "шт", null, 2d, "КП", "Раздел", "kp", Math.BitIncrement(1d), "{}", purchase, fact, id];
 
+
+    [Fact]
+    public void SummaryRetainedProcurementReadsNativeQuantityFromExistingPurchasedSuffixOnly()
+    {
+        Guid epoch=Guid.NewGuid();long[] shown=[20,10,30];
+        var selection=new SqlMaterialMarkupOriginal.SummarySelection(null!,1,shown,
+            new Dictionary<long,long>{[10]=71},includeQuantity:true);
+        using var cmd=new SqlCommand(SqlFinancialGraphCommand.DirectCompanyQuantitySql(false,selection.IncludesIndependent));
+        var quantity=cmd.CommandText;selection.AppendPurchased(cmd);
+        Assert.Equal(quantity+"\n"+SqlMaterialMarkupOriginal.MaterialOperandSql(true,includeQuantity:true),cmd.CommandText);
+        var selected=XElement.Parse((string)cmd.Parameters["@targets"].Value).Elements("t").ToArray();
+        Assert.Equal(10L,(long)Assert.Single(selected).Attribute("id")!);
+        string[] qtyNames=[..Names,"qty"];
+        object?[] purchased=[..Row(epoch,10,71),Math.BitIncrement(8d)];
+        using var prior=ScriptedReader.Of((Names,[Row(epoch,20,null)]),(qtyNames,[purchased]));
+        var operands=new SqlMaterialMarkupOriginal.OperandReader(1);
+        var found=new Dictionary<long,SqlMaterialMarkupOriginal>();
+        Assert.True(prior.Read());found.Add(20,operands.Read(prior,20));Assert.False(prior.Read());
+        Assert.True(selection.ReadPurchased(prior,found,operands,default));Assert.False(prior.NextResult());
+        selection.Finish(found,epoch,operands);
+        Assert.Null(selection.Complete);Assert.Equal(new[]{30L},selection.MissingPositions(epoch));
+        object?[] missing=[..Row(epoch,30,null),null];
+        using var tail=ScriptedReader.Of((qtyNames,[missing]));
+        var completed=selection.DecodeMissing(tail,[30],epoch,default);Assert.NotNull(completed);
+        Assert.Same(found[10],completed[1]);
+        Assert.Equal(SqlWriteValue.From(Math.BitIncrement(8d)),completed[1].Quantity);
+        Assert.Null(completed[0].Quantity); // existing independent quantity result was not expanded
+        Assert.Equal(SqlWriteValue.From(null),completed[2].Quantity); // SQL NULL, not an uncaptured scalar
+        Assert.Equal(2,prior.MaterialOperandEpochReads);Assert.Equal(1,tail.MaterialOperandEpochReads);
+    }
+
     [Theory]
     [InlineData("ok")]
     [InlineData("wrong-procurement")]
