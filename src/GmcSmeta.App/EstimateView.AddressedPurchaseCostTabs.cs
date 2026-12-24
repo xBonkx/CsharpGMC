@@ -402,7 +402,7 @@ public partial class EstimateView
                 var complete=SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes,money,out var fixedDocument);
                 if(!complete || fixedDocument!=early!.FixedDocument)return null;
                 var key=prepared.Intent.OperationId;
-                var admitted=early with {Inputs=prepared.Intent.Changes,RootWriter:fixedDocument?null:prepared,
+                var admitted=early! with {Inputs=prepared.Intent.Changes,RootWriter=fixedDocument?null:prepared,
                     FinishIdleRow=CaptureSummaryDisplayIdleRow(prepared,aggregate)};
                 if(!_summaryMoneyDrafts.TryAdd(key,admitted))return null;
                 _addressedSummaryBefore.Add(admitted,native);
