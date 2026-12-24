@@ -100,6 +100,128 @@ public partial class EstimateView
             source.Plan,row.CostRaw,"materials",Owns,Project);
     }
 
+    // The existing draft dictionary owns both the early display-only slot and
+    // its actual operation slot. The key before Prepare is NOT a SQL operation.
+    // These weak associations carry only a proven before row and header index.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SummaryMoneyDraft,CostSummaryRow> _addressedSummaryBefore=new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SummaryProjection,AddressedSummaryHeaders> _addressedSummaryHeaders=new();
+    private sealed record AddressedSummaryHeaders(object Items,long Generation,
+        IReadOnlyDictionary<long,SummaryRow> Systems,SummaryRow Total);
+
+    private bool TryPaintAddressedSummaryDrafts(SummaryProjection baseline)
+    {
+        if (_summaryMoneyRequest.IsPending || _summaryRetryFrame is not null || _summaryConfirmedOrder is not null ||
+            _summaryReadOnlyShape || _summaryDeferredRows is not null || _summarySearchDirty || _summaryLoading || _summaryBusy ||
+            _summaryProjection.IsPending || _summarySearchProjection.IsPending ||
+            _visibleEstimateMode!="summary" || _summaryMode!="kp" || _summarySort!="kp" || !ScopedSummaryUnfiltered ||
+            !ReferenceEquals(_summaryAggregateBaseline,baseline) || baseline.Filtered || !baseline.AmountSnapshot.Exact ||
+            _costSummaryData is not {} data || !ReferenceEquals(data,baseline.AmountSnapshot.Data) ||
+            !ReferenceEquals(_summaryPublishedAmounts,baseline.AmountSnapshot) ||
+            _summaryPublishedKpGroups is not {} groups || _summaryPublishedKpMembership is not {} member ||
+            !ReferenceEquals(groups,member.Groups) || SummaryGrid is not {} grid || grid.ItemsSource is not {} items ||
+            _scopedCursor is not {} owner || _scopedSummaryCursor is not {} cursor || !ReferenceEquals(owner,_scopedSummaryOwner) ||
+            !ReferenceEquals(cursor,_summaryFeedBasis) || cursor.Version!=owner.Version || !cursor.IsCompletedContinuationOf(owner) ||
+            _summaryFeedObserved is not {} seen || seen.Version!=cursor.Version || !seen.IsCompletedContinuationOf(cursor) ||
+            _summaryRevision!=_serverRevision || _serverConflict || _scopedUnresolved is not null || _saveError is not null ||
+            baseline.Shown!=data.Rows.Count) return false;
+
+        var options=CaptureSummaryProjectionOptions();
+        if (!member.Matches(MakeSummaryProjectionInput(data,_summarySearchIndex,_summaryLabels,options))) return false;
+        var visit=_summaryFeedVisit;var load=_summaryLoadVersion;var generation=_summaryViewRestoreGeneration;
+        var nonce=_scopedReadNonce;var version=_summaryDraftGeneration;var filter=_summaryTransportFilterVersion;
+        bool Current()=>!_detached && _visibleEstimateMode=="summary" && _summaryMode=="kp" && _summarySort=="kp" &&
+            ScopedSummaryUnfiltered && !_summarySearchDirty && !_summaryReadOnlyShape && _summaryDeferredRows is null &&
+            !_serverConflict && _scopedUnresolved is null && _saveError is null && filter==_summaryTransportFilterVersion &&
+            visit==_summaryFeedVisit && load==_summaryLoadVersion && generation==_summaryViewRestoreGeneration &&
+            version==_summaryDraftGeneration && nonce==_scopedReadNonce && _summaryRevision==_serverRevision &&
+            ReferenceEquals(owner,_scopedCursor) && ReferenceEquals(owner,_scopedSummaryOwner) &&
+            ReferenceEquals(cursor,_scopedSummaryCursor) && ReferenceEquals(seen,_summaryFeedObserved) &&
+            ReferenceEquals(data,_costSummaryData) && ReferenceEquals(baseline,_summaryAggregateBaseline) &&
+            ReferenceEquals(groups,_summaryPublishedKpGroups) && ReferenceEquals(member,_summaryPublishedKpMembership) &&
+            ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(items,grid.ItemsSource);
+
+        // Only one lookup per authoritative view; no scan of every position on
+        // every Enter, no changes to confirmed row values or editor membership.
+        if (!_addressedSummaryHeaders.TryGetValue(baseline,out var headers) ||
+            !ReferenceEquals(headers.Items,items) || headers.Generation!=generation)
+        {
+            var bySystem=new Dictionary<long,SummaryRow>();
+            SummaryRow? total=null;
+            foreach(var r in grid.Items.OfType<SummaryRow>())
+            {
+                if(r.IsSystemHeader && (r.SupplierGroupKey is not null || !bySystem.TryAdd(r.SystemId,r)))return false;
+                if(r.IsTotalRow) {if(total is not null)return false;total=r;}
+            }
+            if(total is null || !groups.Keys.ToHashSet().SetEquals(bySystem.Keys))return false;
+            _addressedSummaryHeaders.Remove(baseline);
+            _addressedSummaryHeaders.Add(baseline,headers=new(items,generation,bySystem,total));
+        }
+
+        // Every draft must be from this exact addressed literal path, with a
+        // distinct physical root and unchanged filter/missing-price flags.
+        // The global exact decimal certificate also proves every group subset.
+        var costs=new Dictionary<long,decimal>();
+        var ids=new HashSet<long>();
+        var amounts=baseline.Amounts;
+        decimal totalCost=amounts.MaterialCost;
+        foreach(var draft in _summaryMoneyDrafts.Values)
+        {
+            if (!draft.Complete || !draft.FixedDocument || draft.Text || draft.PriceOwner is not null ||
+                !_addressedSummaryBefore.TryGetValue(draft,out var old) || draft.Rows.Count!=1 ||
+                draft.Rows.GetValueOrDefault(old.Id) is not {} next || !ids.Add(old.Id) ||
+                draft.Inputs is not {} inputs || !SqlServerCostSummary.CompleteSummaryMoneyScope(inputs,draft.Rows,out var fixedDocument) ||
+                !fixedDocument || old.SystemId!=next.SystemId || old.Qty!=next.Qty ||
+                old.UPrice!=next.UPrice || old.MSell!=next.MSell || old.WCost!=next.WCost || old.WSell!=next.WSell ||
+                CostMissingPriceIndex.FlagsOf(old)!=CostMissingPriceIndex.FlagsOf(next) ||
+                !ExactDecimalSum.Fits(old.MCost) || !ExactDecimalSum.Fits(next.MCost) ||
+                !groups.TryGetValue(old.SystemId,out var group) || !headers.Systems.TryGetValue(old.SystemId,out var header) ||
+                !header.MemberIds.Contains(old.Id) || header.CostUnitRaw.Length!=0 || !GridSelectionScope.IsCurrentRow(grid,header))return false;
+            // Do not change the subject's rounding: both amounts already came
+            // from the canonical Summary finalizer; change only this subtotal.
+            costs[old.SystemId]=costs.GetValueOrDefault(old.SystemId,group.Amounts.MaterialCost)-old.MCost+next.MCost;
+            totalCost-=old.MCost;totalCost+=next.MCost;
+        }
+        if(!GridSelectionScope.IsCurrentRow(grid,headers.Total) || !Current())return false;
+        amounts=amounts with {MaterialCost=totalCost};
+        var labels=new Dictionary<SummaryRow,SummaryRow>(ReferenceEqualityComparer.Instance);
+        foreach(var (system,cost) in costs)
+        {
+            var a=groups[system].Amounts;
+            labels.Add(headers.Systems[system],SetSummaryAmounts(new(),cost,a.MaterialSell,a.WorkCost,a.WorkSell));
+        }
+        if(ids.Count!=0)
+        {
+            var total=SetSummaryAmounts(new(),amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell);
+            total.TotalCostText=SumText(amounts.TotalCost);
+            total.TotalSellText=SumText(amounts.PositionSell);
+            labels.Add(headers.Total,total);
+        }
+        // Invalidate prior idle-frame publication, not SQL or the accepted FIFO.
+        version=++_summaryDraftGeneration;
+        foreach(var old in _summaryPaintedGroups.ToArray())
+        {
+            if(!Current())return false;
+            if(labels.ContainsKey(old))continue;
+            _summaryPaintedGroups.RemoveAll(p=>ReferenceEquals(p,old));
+            SummaryAggregateLabels.Remove(old);
+            old.NotifyAggregateMoney();
+        }
+        foreach(var (r,label) in labels)
+        {
+            if(!Current())return false;
+            if(SummaryAggregateLabels.TryGetValue(r,out var previous) && previous==label)continue;
+            if(!_summaryPaintedGroups.Any(p=>ReferenceEquals(p,r)))_summaryPaintedGroups.Add(r);
+            SummaryAggregateLabels.Remove(r);
+            SummaryAggregateLabels.Add(r,label);
+            r.NotifyAggregateMoney();
+        }
+        if(!Current())return false;
+        _summaryDisplayMissing=_summaryMissingIndex; // flags are proven unchanged
+        return SummaryFillTiles(amounts.MaterialCost,amounts.MaterialSell,amounts.WorkCost,amounts.WorkSell,
+            data,amounts,false,_summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
+            baseline.Shown,data.Rows.Count,publicationCurrent:Current);
+    }
+
     private CostPurchaseEdit? CaptureSummaryPurchase(DataGridBeginningEditEventArgs e)
     {
         if (SummaryColumnKey(e.Column)!="m_ucost" || _summaryMode!="kp" || !ScopedSummaryUnfiltered ||
@@ -130,6 +252,26 @@ public partial class EstimateView
             var money=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],[change]);
             if (money.GetValueOrDefault(id) is not {} post) return null;
             var shown=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
+            SummaryProjection? aggregate=null;
+            SummaryMoneyDraft? early=null;
+            Guid displayKey=Guid.Empty;
+            bool OwnDraft()=>early is not null && _summaryMoneyDrafts.TryGetValue(displayKey,out var own) && ReferenceEquals(own,early);
+            void Settle(PendingCellOutcome outcome)
+            {
+                if(!OwnDraft() || aggregate is null)return;
+                if(outcome==PendingCellOutcome.Rejected)
+                {
+                    _summaryMoneyDrafts.Remove(displayKey);
+                    if(ReferenceEquals(aggregate,_summaryAggregateBaseline) && !TryPaintAddressedSummaryDrafts(aggregate))
+                        RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
+                }
+                else if(outcome==PendingCellOutcome.Uncertain)
+                {
+                    _summaryMoneyDrafts[displayKey]=early! with {Complete=false};
+                    if(ReferenceEquals(aggregate,_summaryAggregateBaseline))RefreshSummaryMoneyDrafts(aggregate,discardPrevious:true);
+                }
+                else ScheduleSummaryDeferredFrame();
+            }
             Action<PendingCellOutcome>? Begin()
             {
                 if (!Owns()) return null;
@@ -139,10 +281,49 @@ public partial class EstimateView
                 var complete=row.BeginSalePricePreview(shown.CostUnitText,"m_ucost",marked:shown.CostMark,money:new(()=>shown));
                 if (!Owns() || !ReferenceEquals(token,_summarySalePreviewOwner)) { complete(PendingCellOutcome.Rejected); return null; }
                 token.Cells.Add(complete);
-                return complete; // only this row's callback consumes its receipt
+                if(_summaryAggregateBaseline is {} baseline && Owns())
+                {
+                    // A provisional display key remains local; SQL creates the
+                    // real operation only after this synchronous paint returns.
+                    aggregate=baseline; displayKey=Guid.NewGuid();
+                    early=new(money,true,true,Inputs:[change]);
+                    _addressedSummaryBefore.Add(early,native);
+                    _summaryMoneyDrafts.Add(displayKey,early);
+                    var paintGeneration=_summaryDraftGeneration;
+                    if(!TryPaintAddressedSummaryDrafts(baseline))
+                    {
+                        if(OwnDraft())_summaryMoneyDrafts.Remove(displayKey);
+                        early=null;
+                        // Normally the fast admission failed before any paint.
+                        // A reentrant view replacement gets the regular recovery.
+                        if((!Owns() || paintGeneration!=_summaryDraftGeneration) && ReferenceEquals(baseline,_summaryAggregateBaseline))
+                            RefreshSummaryMoneyDrafts(baseline,discardPrevious:true);
+                    }
+                    else StartupTrace.Mark("summary_addressed_group_immediate");
+                }
+                return outcome=>{try{complete(outcome);}finally{Settle(outcome);}};
             }
-            return new(Begin, prepared => Owns() && prepared.Adapter is SqlFinancialGraphCommand {IsAddressedPurchase:true} &&
-                prepared.Intent.Changes.Contains(change) ? WithSummaryAggregate(null,prepared,money) : null);
+            return new(Begin, prepared =>
+            {
+                if(!Owns() || prepared.Adapter is not SqlFinancialGraphCommand {IsAddressedPurchase:true} ||
+                    !prepared.Intent.Changes.Contains(change))return null;
+                if(OwnDraft() && aggregate is not null && ReferenceEquals(aggregate,_summaryAggregateBaseline) &&
+                    prepared.Intent.Changes.Count==2 && prepared.Intent.Changes.Any(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") && c.Expected.Equals(c.Desired)))
+                {
+                    // Promote the exact same row image, not another calculation.
+                    var key=prepared.Intent.OperationId;
+                    var admitted=early! with {Inputs=prepared.Intent.Changes,FinishIdleRow=CaptureSummaryDisplayIdleRow(prepared,aggregate)};
+                    if(_summaryMoneyDrafts.TryAdd(key,admitted))
+                    {
+                        _addressedSummaryBefore.Add(admitted,native);
+                        _summaryMoneyDrafts.Remove(displayKey);displayKey=key;early=admitted;
+                        return null; // original paint callback consumes this receipt
+                    }
+                }
+                if(OwnDraft())_summaryMoneyDrafts.Remove(displayKey);
+                early=null;
+                return WithSummaryAggregate(null,prepared,money);
+            });
         }
         return CaptureCostPurchase(row,e.Column,id,row.SystemId,row.Name,row.Unit,native.Qty,native.UPrice,native.Plan,
             row.CostUnitRaw,"summary",Owns,Project);
