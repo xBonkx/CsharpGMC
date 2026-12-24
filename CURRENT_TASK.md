@@ -2,11 +2,11 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 111 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
+24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 117 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
 
 24.12.2026 · [S‑01 · прогресс по сценариям](docs/S1_START.md#как-читать-прогресс). Отмечать законченные подпункты в том же коммите, родительские вопросы остаются открыты.
 
-24.12.2026 · [A1292–A1297](docs/S1_ACCEPT_A1000.md#s01-accept-a1292): ordinary native first paste, Materials hierarchy filtered viewport, XLSX 2500 originals, reverse Materials warm pair, two native leaf catalog merge, repeated derived PNR. Release App/Pilot build 0 ошибок; Core.Tests 521/522, 1 прежний source check. №01–15, 111 переданных/122 открытых шага; live отдельно, без выпуска. По поручению владельца продолжать: после подтверждённого push сразу следующая группа.
+24.12.2026 · [A1298–A1303](docs/S1_ACCEPT_A1000.md#s01-accept-a1298): retained own area expand, bounded catalog merge, reverse Summary warm pair, Materials refilter/anchor, special KS charge readback, DS plan XLSX. Release App/Pilot build 0 ошибок; Core.Tests 450/453, 3 прежних source checks. №01–15, 117 переданных/122 открытых шага; live отдельно, без выпуска. Продолжать после подтверждённого push.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

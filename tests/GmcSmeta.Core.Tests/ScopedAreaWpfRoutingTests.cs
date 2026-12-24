@@ -85,16 +85,51 @@ public sealed class ScopedAreaWpfRoutingTests
     }
 
     [Fact]
-    public void ExpandAllUsesSeparateRemainingActionOnlyAfterASelectiveExpansion()
+    public void ExpandAllRewindsOnlyTheTopOwnCollapseOtherwiseSubmitsANewExplicitAction()
     {
         var route = ReadApp("EstimateView.ScopedArea.cs");
         Assert.Contains("command.HasOwnUnexpandedGroups(previous.Result, _scopedSession)", route);
         Assert.Contains("command.HasOwnSummary(previous.Result, _scopedSession, selected)", route);
         Assert.Contains("CanExpandOwnScopedArea(document, selected.Id)", ReadApp("EstimateView.TemporaryView.cs"));
-        Assert.Contains("if (summaryId is null && previous.Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false })", route);
+        Assert.Contains("if (summaryId is null && previous.Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&", route);
+        Assert.Contains("TopOwnAreaHistoryStep(previous))",route);
         Assert.Contains("await TryRunScopedAreaHistoryAsync(true, previous, owner);", route);
         Assert.Contains(".PrepareOwnExpand(previous.Result, Guid.NewGuid(), session, summaryId);", route);
         Assert.Contains("Разворачивание оставшихся групп м²", route);
+    }
+
+    [Fact]
+    public void ExplicitExpansionCanFindEarlierOwnStepOnlyWithItsExactCurrentReceiptAndOwner()
+    {
+        var route=ReadApp("EstimateView.ScopedArea.cs");
+        var common=ReadApp("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("_scopedUndo.FindLastIndex(item=>item.Command.Adapter is SqlAreaBySystemCommand)",route);
+        Assert.Contains("step=_scopedUndo[index]",route);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result)",route);
+        Assert.Contains("CaptureScopedAreaExpansionProbe()",common);
+        Assert.Contains("areaUndo, areaRedo, areaExpand, literalSession, ct",common);
+        Assert.Contains("!SqlWriteReceipt.IsConfirmed(session,candidate.Intent,recorded)",route);
+        Assert.Contains("command.Intent.ClientSessionId==session",route);
+        Assert.Contains("VerifyHistoryProbe(expand,recheckSource:true)",route);
+        Assert.Contains("ReferenceEquals(expand.Command,undo.Command) && ReferenceEquals(expand.Result,undo.Result)",route);
+        Assert.True(route.IndexOf("!candidate.MatchesReadback(inspection,recorded)",StringComparison.Ordinal) <
+            route.IndexOf("candidate.RequireStoredExpansionSource(conn,tx,recorded,session,token)",StringComparison.Ordinal));
+        Assert.Contains("area.CanExpand==step.Command.Intent.OperationId",route);
+        Assert.Contains("ReferenceEquals(latest.Command,step.Command)",route);
+        Assert.Contains("ReferenceEquals(latest.Result,step.Result)",route);
+        Assert.Contains("OwnAreaExpansionStepCurrent(previous)",route);
+        var explicitExpand=route[route.IndexOf("private async Task ExpandOwnScopedAreaAsync",StringComparison.Ordinal)..
+            route.IndexOf("private async Task<bool> TryRunScopedAreaHistoryAsync",StringComparison.Ordinal)];
+        Assert.Contains("TopOwnAreaHistoryStep(previous)",explicitExpand);
+        Assert.Contains("session != _scopedSession || !Handoff() || !ScopedEstimateReady(snapshot)",explicitExpand);
+        Assert.Contains("ownerBeforeAdmission: Handoff",explicitExpand);
+        Assert.DoesNotContain("_scopedUndo.Remove",explicitExpand);
+        Assert.DoesNotContain("undo ? -1 : 1",explicitExpand);
+        var core=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlAreaBySystemCommand.cs");
+        Assert.Contains("RequireStored(conn,tx,HistoryIds(result,owner),token)",core);
+        Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn, tx, inverse.Source, length, token)",core);
+        Assert.Contains("ReadOwnIds(payload, inverse.Source).SequenceEqual(inverse.Ids)",core);
+        Assert.DoesNotContain("gmc_write_operations",route); // no name/document scan, no new journal access mechanism
     }
 
     [Fact]

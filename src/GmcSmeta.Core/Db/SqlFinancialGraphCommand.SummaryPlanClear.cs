@@ -9,6 +9,8 @@ internal sealed partial class SqlFinancialGraphCommand
     internal sealed record SummaryPlanClearTarget(SummarySaleTarget Row, long? ProcurementId, long? Parent = null)
     {
         internal SqlServerCostSummary.SummarySupplierWitness? SupplierProof { get; init; }
+        // Only the DS workbook needs this additional exact root/area range.
+        internal long? IndependentRootOwner { get; init; }
     }
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
     internal bool IsSummaryAddendumPlanClear => IsSummaryPlanClear && original.Identity.Kind == "dop";
@@ -208,7 +210,10 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyDictionary<long,string> changes, Guid operation, Guid session)
     {
         var (basis,targets)=RequireSummaryPlanExchange(source,changes,includeAll:false);
-        return CreateCellsCore(basis,"purchase_price",changes,operation,session,nullActPriceIsZero:true,summaryPlan:targets);
+        var command=CreateCellsCore(basis,"purchase_price",changes,operation,session,nullActPriceIsZero:true,summaryPlan:targets,
+            preserveLiteralFormulaMap:basis.Identity.Kind=="dop");
+        if (basis.Identity.Kind=="dop") RequireExchangeGraph(command,source);
+        return command;
     }
 
     private static (SqlFinancialGraphOriginal Basis,SummaryPlanClearTarget[] Targets) RequireSummaryPlanExchange(
@@ -216,14 +221,18 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         if (source.PlanBasis is not { } basis || source.Transport is not null ||
             changes.Count > source.ChangeLimit || !includeAll && (changes.Count==0 ||
-                source.Owner.StartsWith("mixed-plan:",StringComparison.Ordinal) || source.Rows.Any(r=>r.SupplierProof is not null)) ||
+                source.Owner.StartsWith("mixed-plan:",StringComparison.Ordinal) || source.Rows.Any(r=>r.SupplierProof is not null || r.DisplayedFact.HasValue)) ||
             source.Rows.Length is < 1 or > SqlSummaryPriceExchange.MaxRows ||
-            basis.Identity is not { Kind:"kp", Locked:false, Schema32Fixture:true, StageOf:null,
-                AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" } owner ||
-            owner.ContractId!=source.Contract || owner.ObjectId!=source.Object || owner.Form!=source.Form ||
-            basis.Graph.OwnerId!=owner.ContractId ||
-            owner.CompanyId.HasValue && (!includeAll || !SqlSummaryPriceExchange.OnlyIndependentCompanyOwner(basis))) throw Invalid();
-        var ids=(includeAll ? source.Rows.Select(r=>r.Id) : changes.Keys).ToHashSet();
+            basis.Identity.ContractId!=source.Contract || basis.Identity.ObjectId!=source.Object ||
+            basis.Identity.Form!=source.Form || basis.Graph.OwnerId!=basis.Identity.ContractId) throw Invalid();
+        var owner=basis.Identity;
+        var addendum=!includeAll && SqlSummaryPriceExchange.OnlyAddendumPlanOwner(basis);
+        if (!addendum && (owner is not { Kind:"kp", Locked:false, Schema32Fixture:true, StageOf:null,
+                AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" } ||
+            owner.CompanyId.HasValue && (!includeAll || !SqlSummaryPriceExchange.OnlyIndependentCompanyOwner(basis))))
+            throw Invalid();
+        var all=includeAll || addendum;
+        var ids=(all ? source.Rows.Select(r=>r.Id) : changes.Keys).ToHashSet();
         if (basis.Graph.Cells.Any(c=>c.Key.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
                 c.Key.Entity==SqlWriteEntity.Contract && c.Key.Id!=owner.ContractId ||
                 c.Key.Entity==SqlWriteEntity.Position && c.Key.Field is ("parent_id" or "stage_src") &&
@@ -241,23 +250,28 @@ internal sealed partial class SqlFinancialGraphCommand
                 !(suppliers.TryAdd(supplier,proof.SupplierName) || suppliers[supplier]==proof.SupplierName)) throw Invalid();
             previous=row.Id;
             var edited=changes.TryGetValue(row.Id,out var input);
-            if (!edited && !includeAll) continue;
+            if (!edited && !all) continue;
             if (edited && (input == string.Empty ? row.Price is null :
                 !decimal.TryParse(input,System.Globalization.NumberStyles.AllowDecimalPoint,
                     System.Globalization.CultureInfo.InvariantCulture,out var amount) || amount>NumberText.MaxNumber ||
                 decimal.Round(amount,6)!=amount || (decimal)(double)amount!=amount || SqlSummaryPriceExchange.PriceText(amount)!=input ||
                 row.Price==amount)) throw Invalid();
             if (edited) seen++;
-            var target=row.PlanProof;
+            var target=WorkbookPlanProof(source,row);
             if (!TryGetSummaryMaterialClearEvidence(basis,target.Row,"purchase_price",out var prior,out var formula) ||
                 !prior.MatchesNative(row.Price is decimal before ? (object)(double)before : null) || formula.Value is not null)
                 throw Invalid();
             targets.Add(target);
         }
-        if (seen!=changes.Count) throw Invalid();
+        if (seen!=changes.Count || addendum && (targets.Count!=source.Rows.Length ||
+            targets.Select(t=>t.Row.System).Distinct().Count()!=1 ||
+            !MatchesLinkedSummaryPlanSystem(basis,targets[0].Row.System,targets))) throw Invalid();
         return (basis,targets.ToArray());
         static SqlWriteDependencyException Invalid() => new("Не подтверждены исходные плановые цены или факты по счёту. Ничего не изменено.");
     }
+
+    private static SummaryPlanClearTarget WorkbookPlanProof(SqlSummaryPriceExchange.Source source,SqlSummaryPriceExchange.Row row) =>
+        row.PlanProof with {IndependentRootOwner=source.PlanBasis?.Identity.Kind=="dop"?source.Contract:null};
 
     internal static void RequireSummaryPlanExchangeSources(SqlConnection conn, SqlTransaction tx,
         SqlSummaryPriceExchange.Source source,CancellationToken token)
@@ -266,7 +280,7 @@ internal sealed partial class SqlFinancialGraphCommand
         if (!source.IsPlan || source.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows)
             throw new SqlWriteDependencyException("Недоступен исходный состав плановых цен.");
         foreach (var rows in source.Rows.Chunk(SqlPurchasePriceKeyCommand.MaxOwnedPositions))
-            if (!ReadSummaryPlanClearFacts(conn,tx,rows.Select(r=>r.PlanProof).ToArray(),token,snapshot:true))
+            if (!ReadSummaryPlanClearFacts(conn,tx,rows.Select(r=>WorkbookPlanProof(source,r)).ToArray(),token,snapshot:true))
                 throw new SqlWriteDependencyException("Изменился состав закупок. Обновите Сводную.");
     }
 
@@ -290,6 +304,8 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             yield return new(new(SqlWriteEntity.Position, target.Row.Position, idExpectation),
                 SqlWriteValue.From(target.ProcurementId));
+            if (target.IndependentRootOwner is long owner)
+                yield return new(new(SqlWriteEntity.Position,target.Row.Position,"summary_plan_independent_root_owner"),SqlWriteValue.From(owner));
             if (target.ProcurementId is long procurement)
             {
                 yield return new(new(SqlWriteEntity.Procurement, procurement, "cost_price"), SqlWriteValue.From(target.SupplierProof?.NativeInvoiceFact));
@@ -320,16 +336,29 @@ internal sealed partial class SqlFinancialGraphCommand
         (includeSupplier ? " LEFT JOIN dbo.suppliers AS sup" + (snapshot ? "" : " WITH(HOLDLOCK)") +
             " ON sup.id=native.supplier_id" : "") + " WHERE native.position_id="+position+") AS pr";
 
-    internal static string SummaryPlanClearFactsSql(bool snapshot,bool includeSupplier=false) =>
-        "SELECT selected.n.value('@id','bigint'), "+SummaryPlanFactColumns(includeSupplier)+
-        "\nFROM @positions.nodes('/p/i') AS selected(n)\n"+
-        SummaryPlanFactApply("selected.n.value('@id','bigint')",snapshot,includeSupplier)+
-        "\nORDER BY selected.n.value('@id','bigint');";
+    internal static string SummaryPlanClearFactsSql(bool snapshot,bool includeSupplier=false,bool independentRoot=false)
+    {
+        var hold=snapshot?"":" WITH(HOLDLOCK)";
+        var position="selected.n.value('@id','bigint')";
+        return "SELECT "+position+", "+SummaryPlanFactColumns(includeSupplier)+(independentRoot?",p.extra_json":"")+
+            "\nFROM @positions.nodes('/p/i') AS selected(n)\n"+
+            (independentRoot?$"JOIN dbo.positions p{hold} ON p.id={position} JOIN dbo.systems sy{hold} ON sy.id=p.system_id " +
+                $"JOIN dbo.contracts c{hold} ON c.id=sy.contract_id\n":"")+
+            SummaryPlanFactApply(position,snapshot,includeSupplier)+
+            (independentRoot?"\nWHERE c.id=@owner AND c.kind=N'dop' AND c.locked=0 AND c.stage_of IS NULL AND p.out_of_kp=0 "+
+                SqlPlainPositionRead.IndependentRootWithoutProcurement(!snapshot):"")+
+            "\nORDER BY "+position+";";
+    }
 
     private static bool ReadSummaryPlanClearFacts(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<SummaryPlanClearTarget> targets, CancellationToken token, bool snapshot)
     {
-        using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot,targets.Any(t=>t.SupplierProof is not null)), conn, tx);
+        var owner=targets.FirstOrDefault()?.IndependentRootOwner;
+        var supplier=targets.Any(t=>t.SupplierProof is not null);
+        if (targets.Any(t=>t.IndependentRootOwner!=owner) || owner.HasValue && (owner.Value<=0 || supplier))
+            throw new SqlWriteDependencyException("Изменился исходный состав обычных строк ДС.");
+        using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot,supplier,owner.HasValue), conn, tx);
+        if (owner.HasValue) command.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner.Value;
         command.Parameters.Add("@positions", SqlDbType.Xml).Value = new XElement("p",
             targets.Select(target => new XElement("i", new XAttribute("id", target.Row.Position))))
             .ToString(SaveOptions.DisableFormatting);
@@ -340,10 +369,13 @@ internal sealed partial class SqlFinancialGraphCommand
 
     internal static bool IsExactSummaryPlanClearFacts(IDataReader reader, IReadOnlyList<SummaryPlanClearTarget> targets)
     {
+        var budget=new SqlFeedProjectionBudget();
         foreach (var target in targets)
         {
             if (!reader.Read() || reader.GetInt64(0) != target.Row.Position ||
-                !MatchesSummaryPlanFact(reader,1,target)) return false;
+                !MatchesSummaryPlanFact(reader,1,target) ||
+                target.IndependentRootOwner.HasValue && (reader.FieldCount!=4 ||
+                    reader is not System.Data.Common.DbDataReader native || !IsOrdinaryQuantityRow(native,budget,3))) return false;
         }
         return !reader.Read() && !reader.NextResult();
     }

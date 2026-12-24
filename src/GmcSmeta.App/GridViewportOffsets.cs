@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -75,6 +76,59 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
     internal static GridViewportOffsets? Capture(DataGrid grid) =>
         FindScrollViewer(grid) is { } scroll
             ? new(scroll.VerticalOffset, scroll.HorizontalOffset) : null;
+
+    internal readonly record struct ReferenceAnchor(object Item, double Y);
+    internal sealed record ReferenceAnchors(ReferenceAnchor? Current, ReferenceAnchor? Top);
+
+    // For a re-filter of the same model rows, exact identity is stronger
+    // than a semantic key. Prefer the visible keyboard anchor, then the
+    // top surviving row. Keep the existing pixel-offset policy.
+    internal static ReferenceAnchors? CaptureReferenceAnchors(DataGrid grid, object? current)
+    {
+        if (!grid.IsVisible || FindScrollViewer(grid) is not { } scroll ||
+            scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
+            FindViewport(scroll) is not { } viewport) return null;
+        ReferenceAnchor? selected = null, top = null;
+        foreach (var row in RealizedRows(viewport))
+        {
+            if (row.Item is not { } item || ReferenceEquals(item, System.Windows.Data.CollectionView.NewItemPlaceholder) ||
+                RowY(row, viewport, requireIntersection: true) is not double y) continue;
+            if (top is null || y < top.Value.Y) top = new(item, y);
+            if (ReferenceEquals(item, current) && y >= 0) selected = new(item, y);
+        }
+        return selected is null && top is null ? null : new(selected, top);
+    }
+
+    internal void RestoreReferenceAnchorDeferred(DataGrid grid, ReferenceAnchors anchors, Func<bool> isCurrent)
+    {
+        var source = grid.ItemsSource;
+        var template = grid.Template;
+        var viewer = FindScrollViewer(grid);
+        bool Owns() => isCurrent() && ReferenceEquals(source, grid.ItemsSource) &&
+            (template is null || ReferenceEquals(template, grid.Template)) && !GridEditInteraction.HasLayoutBlockingEdit(grid);
+        void Restore(bool realize)
+        {
+            if (!Owns() || FindScrollViewer(grid) is not { } scroll ||
+                viewer is not null && !ReferenceEquals(viewer, scroll)) return;
+            scroll.ScrollToHorizontalOffset(Horizontal);
+            if (!Owns() || !ReferenceEquals(scroll, FindScrollViewer(grid))) return;
+            var target = anchors.Current is { } current && GridSelectionScope.IsCurrentRow(grid, current.Item) ? current :
+                anchors.Top is { } top && GridSelectionScope.IsCurrentRow(grid, top.Item) ? top : (ReferenceAnchor?)null;
+            if (target is not { } anchor || scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
+                FindViewport(scroll) is not { } viewport)
+            {
+                scroll.ScrollToVerticalOffset(Vertical);
+                return;
+            }
+            if (grid.ItemContainerGenerator.ContainerFromItem(anchor.Item) is DataGridRow row &&
+                ReferenceEquals(row.Item, anchor.Item) && RowY(row, viewport) is double y)
+                scroll.ScrollToVerticalOffset(SummaryViewportAnchor.Offset(scroll.VerticalOffset, y, anchor.Y, scroll.ScrollableHeight));
+            else if (realize) grid.ScrollIntoView(anchor.Item);
+            else { scroll.ScrollToVerticalOffset(Vertical); return; }
+            if (realize && Owns()) grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Restore(false)));
+        }
+        grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Restore(true)));
+    }
 
     // Only the owning view may publish a deferred offset. A newly active
     // editor must not be scrolled away by an older queued layout callback.

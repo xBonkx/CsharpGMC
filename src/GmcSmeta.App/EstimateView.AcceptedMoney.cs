@@ -250,7 +250,7 @@ public partial class EstimateView
             cost.Prepared=(tab.Burst.Accepted.Count,tab.Burst.Accepted[^1],image,summary);
         tab.SummaryAmounts = summary;
         if(firstImage is not null) CaptureWarmPairReturn(tab,firstImage,image);
-        else if(tab.ReverseMaterials is {} returning) CaptureReverseMaterialsReturn(tab,returning,image,current);
+        else if(tab.ReverseCost is {} returning) CaptureReverseCostReturn(tab,returning,image,current);
         if (tab.Navigated) ShowAcceptedMoney(tab);
     }
 
@@ -330,22 +330,43 @@ public partial class EstimateView
         };
     }
 
-    private sealed record WarmMaterialReturn(WarmEstimateNumber Prefix,MaterialsRow Row,MaterialAggregate First,Func<bool> Source);
+    private abstract record WarmCostReturn(string Mode,WarmEstimateNumber Prefix,Func<bool> Source);
+    private sealed record WarmMaterialReturn(WarmEstimateNumber Prefix,MaterialsRow Row,MaterialAggregate First,Func<bool> Source)
+        :WarmCostReturn("materials",Prefix,Source);
+    private sealed record WarmSummaryReturn(WarmEstimateNumber Prefix,SummaryRow Row,PreparedSummaryProjection First,Func<bool> Source)
+        :WarmCostReturn("summary",Prefix,Source);
 
     // Capture the original cost slot before replacing the one-command display
     // ticket with the accepted opposing КП command. No writer state is carried.
-    private WarmMaterialReturn? CaptureReverseMaterials(AcceptedCellTab prior,WarmEstimateNumber prefix)
+    private WarmCostReturn? CaptureReverseCost(AcceptedCellTab prior,WarmEstimateNumber prefix)
     {
         var burst=prior.Burst;
-        if(prior.Mode!="materials" || _visibleEstimateMode!="estimate" || !ReferenceEquals(prior.InputPrefix,prefix) ||
-            prior.MaterialsPrepared is not {} aggregate || !ReferenceEquals(prior.Image,prefix.Image) ||
-            burst.Accepted is not [var first,var second] || !ReferenceEquals(first,prefix.Input) ||
+        if(prior.Mode is not ("materials" or "summary") || _visibleEstimateMode!="estimate" || !ReferenceEquals(prior.InputPrefix,prefix) ||
+            !ReferenceEquals(prior.Image,prefix.Image) || burst.Accepted is not [var first,var second] || !ReferenceEquals(first,prefix.Input) ||
             !ReferenceEquals(first.NumericSuccessor,second) || first.Id!=second.Id || first.Field==second.Field ||
+            first.Field is not ("qty" or "price") || second.Field is not ("qty" or "price") ||
             second.OtherFieldOriginal is not {} other || first.Command.Adapter is not SqlPurchasePriceKeyCommand predecessor ||
             second.Command.Adapter is not SqlPurchasePriceKeyCommand successor || !successor.FollowsLiteralEstimateField(predecessor,other) ||
+            (prior.Mode=="materials"?_scopedMaterialsCells:_scopedSummaryNumbers) is not {} native || _scopedCells is not {} kp) return null;
+        var identity=_scopedEstimateIdentity; var session=_scopedSession; var queue=_scopedQueue;
+        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool Owner()=>!_serverConflict && _scopedUnresolved is null && _saveError is null &&
+            session==_scopedSession && ReferenceEquals(queue,_scopedQueue) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
+            ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(kp,_scopedCells) &&
+            ReferenceEquals(native,prior.Mode=="materials"?_scopedMaterialsCells:_scopedSummaryNumbers) &&
+            SameWarmRootNumbers(kp,native,first.Id,burst.Cursor.ProtocolEpoch) &&
+            Same(_scopedFeedCursor ?? burst.Cursor) && ReferenceEquals(prior.Rows,prior.Grid.ItemsSource) &&
+            PendingOrConfirmedPrice(first) && (first.ConfirmedReceipt is null || OwnCellReceipt(burst,first));
+        return prior.Mode=="materials"?CaptureReverseMaterials(prior,prefix,first,Same,Owner):
+            CaptureReverseSummary(prior,prefix,first,Same,Owner,kp,native);
+    }
+
+    private WarmMaterialReturn? CaptureReverseMaterials(AcceptedCellTab prior,WarmEstimateNumber prefix,
+        ScopedCellInput first,Func<SqlWriteFeedCursor?,bool> same,Func<bool> owner)
+    {
+        if(prior.MaterialsPrepared is not {} aggregate ||
             prior.Row is not MaterialsRow row || row.PositionId!=first.Id || row.IsGroup || row.HasChildren || row.IsSub ||
             _materialsSalePreviews.Count!=1 || _materialsData is not {} data ||
-            _scopedMaterialsCells is not {} native || _scopedCells is not {} kp ||
             _materialsSalePreviews.GetValueOrDefault((row,first.Field=="price"?(MaterialDisplayCell?)MaterialDisplayCell.Sale:null)) is not {} paint ||
             paint.SettledAfter!=long.MaxValue || paint.Uncertain || paint.SupersededFinancial || !paint.Financial ||
             paint.Batch is not {} batch || !ReferenceEquals(batch.NativeWriter,first.Command) ||
@@ -360,37 +381,77 @@ public partial class EstimateView
                 !slot.OwnsPaint(token.Edit,false)) return null;
             qty=token;
         }
-        else if(first.Field!="price" || !row.OwnsLiteralSaleToken(paint.Token,false)) return null;
+        else if(!row.OwnsLiteralSaleToken(paint.Token,false)) return null;
         var cursor=_scopedMaterialsCursor; var seen=_materialsFeedObserved; var built=_materialsBuilt;
-        var order=_materialsOrderVersion; var sort=_materialsSort; var identity=_scopedEstimateIdentity;
-        var session=_scopedSession; var queue=_scopedQueue;
-        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        var order=_materialsOrderVersion; var sort=_materialsSort;
         bool Source()
         {
             var settled=first.ConfirmedReceipt is not null;
-            return !_serverConflict && _scopedUnresolved is null && _saveError is null &&
-                session==_scopedSession && ReferenceEquals(queue,_scopedQueue) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
-                ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(kp,_scopedCells) &&
-                ReferenceEquals(native,_scopedMaterialsCells) && SameWarmRootNumbers(kp,native,first.Id,burst.Cursor.ProtocolEpoch) &&
-                _materialsMode=="kp" && !_materialsBusy && !_materialsLoading && ReferenceEquals(data,_materialsData) &&
+            return owner() && _materialsMode=="kp" && !_materialsBusy && !_materialsLoading && ReferenceEquals(data,_materialsData) &&
                 ReferenceEquals(data,_materialsKpPublished) && ReferenceEquals(data,paint.Snapshot) && ReferenceEquals(built,_materialsBuilt) &&
                 order==_materialsOrderVersion && sort==_materialsSort && ReferenceEquals(cursor,_scopedMaterialsCursor) &&
-                ReferenceEquals(cursor,_materialsFeedBasis) && Same(cursor) && ReferenceEquals(seen,_materialsFeedObserved) && Same(seen) &&
-                Same(_scopedFeedCursor ?? burst.Cursor) && _materialsRevision==_serverRevision &&
-                ReferenceEquals(prior.Grid,MaterialsGrid) && ReferenceEquals(prior.Rows,prior.Grid.ItemsSource) &&
+                ReferenceEquals(cursor,_materialsFeedBasis) && same(cursor) && ReferenceEquals(seen,_materialsFeedObserved) && same(seen) &&
+                _materialsRevision==_serverRevision && ReferenceEquals(prior.Grid,MaterialsGrid) &&
                 _materialsSalePreviews.Count==1 && ReferenceEquals(paint,_materialsSalePreviews.GetValueOrDefault((row,batch.Scalar))) &&
                 !paint.Uncertain && WarmRootArrival.HoldsSettlement(paint.SettledAfter!=long.MaxValue,settled,carried:true) &&
                 (qty is null ? row.OwnsLiteralSaleToken(paint.Token,settled) || settled && row.OwnsLiteralSaleToken(paint.Token,false) :
                     ReferenceEquals(qty,_costTabPreviews.GetValueOrDefault(qty.Display)) && ReferenceEquals(qty.Edit,qty.Display.Current) &&
-                    WarmRootArrival.HoldsSettlement(qty.Settled,settled,carried:true) && row.PreviewQtyText==qty.Edit.Text) &&
-                (!settled || OwnCellReceipt(burst,first));
+                    WarmRootArrival.HoldsSettlement(qty.Settled,settled,carried:true) && row.PreviewQtyText==qty.Edit.Text);
         }
-        // The retained prefix was already admitted with its actual original
-        // source and native pair. A formatted equal value is not a token.
         return Source()?new(prefix,row,aggregate,Source):null;
     }
 
-    private void CaptureReverseMaterialsReturn(AcceptedCellTab tab,WarmMaterialReturn returning,EstimateDocument image,Func<bool> current)
+    private WarmSummaryReturn? CaptureReverseSummary(AcceptedCellTab prior,WarmEstimateNumber prefix,
+        ScopedCellInput first,Func<SqlWriteFeedCursor?,bool> same,Func<bool> owner,ScopedCells kp,ScopedCells native)
+    {
+        if(prior.SummaryPrepared is not {} aggregate || !ReferenceEquals(prior.SummaryAmounts,aggregate.Result.AmountSnapshot) ||
+            prior.Row is not SummaryRow {IsPositionRow:true,HasKids:false,IsFact:false,IsWork:false,IsTransport:false,
+                MemberIds:[var id]} row || id!=first.Id || !SummarySaleLineMatches(row,prefix.Source.Source) ||
+            _summaryMoneyDrafts.Count!=1 || _summaryMoneyDrafts.GetValueOrDefault(first.Command.Intent.OperationId) is not {Complete:true} draft ||
+            !ReferenceEquals(draft.RootWriter,first.Command) || !ReferenceEquals(draft.Inputs,first.Command.Intent.Changes) ||
+            draft.Rows.GetValueOrDefault(id) is not {ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,
+                Fact:false,Kids:false,Work:false} post || post.Qty!=prefix.After.Qty || post.UPrice!=prefix.After.Price ||
+            post.MSell!=prefix.After.Amount || _summaryAggregateBaseline is not {} baseline ||
+            _summaryPublishedAmounts is not {} amounts || !ReferenceEquals(amounts,baseline.AmountSnapshot) ||
+            !SameSummarySalePeer(prefix.Source.Source,prior.Burst,native,kp)) return null;
+        var money=row.OwnMoney;
+        if(ReferenceEquals(money,row) || money.MSellText!=SumText(post.MSell)) return null;
+        CostTabIdentityPreview? qty=null;
+        PendingCellDisplay.Edit? sale=null;
+        if(first.Field=="qty")
+        {
+            if(!QuantityPreviews.TryGetValue(row,out var slot) || _costTabPreviews.GetValueOrDefault(slot) is not {} token ||
+                !ReferenceEquals(token.Row,row) || token.Settled || !slot.OwnsPaint(token.Edit,false) ||
+                !SummaryQuantityMoney.TryGetValue(token.Edit,out var prepared) || !ReferenceEquals(money,prepared.Value)) return null;
+            qty=token;
+        }
+        else if(!ReferenceEquals(draft.PriceOwner,row) || row.DisplayedPrice(true) is not {} edit || !row.OwnsSalePaint(edit,false)) return null;
+        else sale=edit;
+        var suppliers=_scopedSummarySuppliers; var cursor=_scopedSummaryCursor; var seen=_summaryFeedObserved;
+        var data=_costSummaryData; var version=_summaryDraftGeneration; var filter=_summaryTransportFilterVersion;
+        bool Source()
+        {
+            var settled=first.ConfirmedReceipt is not null;
+            return owner() && _summaryMode=="kp" && ScopedSummaryUnfiltered && !_summaryLoading && !_summaryBusy &&
+                !_summaryReadOnlyShape && _summaryDeferredRows is null && version==_summaryDraftGeneration &&
+                filter==_summaryTransportFilterVersion && SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(),aggregate.Options) &&
+                ReferenceEquals(prior.Grid,SummaryGrid) && ReferenceEquals(baseline,_summaryAggregateBaseline) &&
+                ReferenceEquals(amounts,_summaryPublishedAmounts) && ReferenceEquals(data,_costSummaryData) &&
+                ReferenceEquals(data,amounts.Data) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
+                ReferenceEquals(prior.Burst.Cursor,_scopedSummaryOwner) && ReferenceEquals(cursor,_scopedSummaryCursor) && same(cursor) &&
+                ReferenceEquals(seen,_summaryFeedObserved) && same(seen) && _summaryRevision==_serverRevision &&
+                _summaryMoneyDrafts.Count==1 && ReferenceEquals(draft,_summaryMoneyDrafts.GetValueOrDefault(first.Command.Intent.OperationId)) &&
+                ReferenceEquals(post,draft.Rows.GetValueOrDefault(first.Id)) && ReferenceEquals(money,row.OwnMoney) &&
+                (qty is null ? sale is not null && (row.OwnsSalePaint(sale,settled) || settled && row.OwnsSalePaint(sale,false)) :
+                    ReferenceEquals(qty,_costTabPreviews.GetValueOrDefault(qty.Display)) && ReferenceEquals(qty.Display.Current,qty.Edit) &&
+                    WarmRootArrival.HoldsSettlement(qty.Settled,settled,carried:true) &&
+                    (qty.Display.OwnsPaint(qty.Edit,settled) || settled && qty.Display.OwnsPaint(qty.Edit,false)) &&
+                    row.PreviewQtyText==qty.Edit.Text);
+        }
+        return Source()?new(prefix,row,aggregate,Source):null;
+    }
+
+    private void CaptureReverseCostReturn(AcceptedCellTab tab,WarmCostReturn returning,EstimateDocument image,Func<bool> current)
     {
         var burst=tab.Burst; var prefix=returning.Prefix;
         if(tab.Mode!="estimate" || _visibleEstimateMode!="estimate" || tab.BeginOwnMove is not null ||
@@ -412,7 +473,7 @@ public partial class EstimateView
             ReferenceEquals(index.MountedPosition(row.Id),row) && row.OwnsRootNumberPreview("qty",next.Qty) &&
             row.OwnsRootNumberPreview("price",next.Price) && row.DisplayAmount==next.DisplayAmount &&
             ReferenceEquals(tab.Rows,tab.Grid.ItemsSource);
-        ArmWarmPairVisits(tab,prefix.Image,"materials",Stable);
+        ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable);
     }
 
     // The existing cell-money worker has already painted the accepted A/root
@@ -1047,7 +1108,8 @@ public partial class EstimateView
                     }
                 }
                 else if (mode == "summary" && SummaryCurrent() && _summaryAggregateBaseline is { } baselineView &&
-                    ReferenceEquals(baselineView.AmountSnapshot, prior) && _summaryMoneyDrafts.Count == 0 &&
+                    ReferenceEquals(baselineView.AmountSnapshot, prior) &&
+                    (_summaryMoneyDrafts.Count==0 || tab.ReverseSummary is not null && tab.WarmPairReturn?.Owner()==true) &&
                     SummaryGrid.ItemsSource is IEnumerable<SummaryRow> shown && !HasGridEdit(SummaryGrid))
                 {
                     bool Owns() => Current() && SummaryCurrent() && ReferenceEquals(baselineView, _summaryAggregateBaseline) &&
@@ -1071,6 +1133,11 @@ public partial class EstimateView
                     var touched = delta.Positions.Values.Select(p => (long)(p.Before.ParentPositionId ?? p.Before.Id)).ToHashSet();
                     var targets = shown.Where(row => row.IsTotalRow || delta.HasArticles && row.Kind == "extra" || row.MemberIds.Any(touched.Contains)).ToArray();
                     if (targets.Any(row => !labels.ContainsKey(SummaryRowSequence.Identity(row)))) return;
+                    var returning=tab.WarmPairReturn?.Owner()==true ? tab.ReverseSummary : null;
+                    if(returning is not null && (!returning.Source() ||
+                        !targets.Any(r=>ReferenceEquals(r,returning.Row)) ||
+                        !SummarySaleLineMatches(labels[SummaryRowSequence.Identity(returning.Row)],
+                            image.Rows[returning.Prefix.Source.Source.SortKey]))) return;
                     foreach (var row in targets)
                     {
                         if (!Owns()) return;
@@ -1078,8 +1145,18 @@ public partial class EstimateView
                         row.LinkMoney(labels[SummaryRowSequence.Identity(row)]);
                     }
                     if (!Owns()) return;
-                    undo.Push(() => { if (ReferenceEquals(baselineView, _summaryAggregateBaseline)) PaintSummaryTileValues(baselineView, _summaryMissingIndex); });
+                    undo.Push(() =>
+                    {
+                        if (!ReferenceEquals(baselineView,_summaryAggregateBaseline)) return;
+                        if(returning?.Source()==true)
+                        {
+                            PaintSummaryTileValues(returning.First.Result,returning.First.Missing);
+                            PaintSummaryContractPreview(returning.Prefix.Image.Totals);
+                        }
+                        else PaintSummaryTileValues(baselineView,_summaryMissingIndex);
+                    });
                     PaintSummaryTileValues(projection.Result, projection.Missing);
+                    if(returning is not null) PaintSummaryContractPreview(image.Totals);
                     painted = Owns();
                     if(painted && options.Mode=="kp" && ScopedSummaryUnfiltered && ReferenceEquals(prior?.Data,_costSummaryData) &&
                         RootSource(allowSale:true) is {} arrival && targets.FirstOrDefault(r=>r.IsPositionRow && r.PositionId==arrival.Input.Id) is

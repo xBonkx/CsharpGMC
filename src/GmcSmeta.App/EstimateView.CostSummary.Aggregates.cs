@@ -284,6 +284,14 @@ public partial class EstimateView
             matches ?? (result.FoldedVisible.HasValue ? result.Shown : null));
     }
 
+    private void PaintSummaryContractPreview(ContractTotals contract)
+    {
+        if(SummaryView is not {} panel) return;
+        panel.SummaryTileSellDetail.Text=$"К оплате: {Money.Format(contract.Total)} · предварительно";
+        panel.SummaryTileSell.ToolTip=$"Предварительно до сверки: к оплате {Money.Format(contract.Total)} ₽, " +
+            $"НДС {Money.Format(contract.Vat)} ₽, скидка {Money.Format(contract.DiscountAmount)} ₽, СМР {Money.Format(contract.Smr)} ₽.";
+    }
+
     private void ShowSummaryMissingCaption() => SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(
         CostMissingPrice.None, (mask, key) => mask | SummaryFlag(key)));
 
@@ -413,8 +421,11 @@ public partial class EstimateView
             if (tab is { Mode: "summary" } && SameContractBasis() && computed.View is { } viewForTabs &&
                 (arrival is not null ? ExactArrival() : tab.Burst.Accepted.Count == drafts.Length && tab.Burst.Accepted.All(a =>
                     drafts.Any(d => ReferenceEquals(d.Inputs, a.Command.Intent.Changes)))))
+            {
+                if(tab.Burst.Accepted.Count==1) tab.SummaryPrepared=viewForTabs;
                 KeepAcceptedMoney(tab, image, () => version == _summaryDraftGeneration && SameContractBasis() && ExactArrival() &&
                     ReferenceEquals(data, _costSummaryData), viewForTabs.Result.AmountSnapshot);
+            }
             Apply(afterIdle: false);
             void Apply(bool afterIdle)
             {
@@ -466,12 +477,8 @@ public partial class EstimateView
                 if (showTotal && knownDocument)
                 {
                     PaintSummaryTileValues(computed.View!.Result, missing, computed.View.Result.Shown);
-                    if (Current() && !computed.View.Result.Filtered && computed.Contract is { } contract && SummaryView is { } panel)
-                    {
-                        panel.SummaryTileSellDetail.Text = $"К оплате: {Money.Format(contract.Total)} · предварительно";
-                        panel.SummaryTileSell.ToolTip = $"Предварительно до сверки: к оплате {Money.Format(contract.Total)} ₽, " +
-                            $"НДС {Money.Format(contract.Vat)} ₽, скидка {Money.Format(contract.DiscountAmount)} ₽, СМР {Money.Format(contract.Smr)} ₽.";
-                    }
+                    if (Current() && !computed.View.Result.Filtered && computed.Contract is { } contract)
+                        PaintSummaryContractPreview(contract);
                 }
                 else PaintSummaryTileValues(baseline, _summaryMissingIndex, computed.View?.Result.Shown);
                 if (Current()) ShowSummaryMissingCaption();

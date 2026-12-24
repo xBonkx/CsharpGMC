@@ -24,7 +24,7 @@ public sealed class ProtectedGeneratedJournalTests
         var firstReceipt = File.ReadAllText(Path.Combine(db, "SqlServerProcurement.FirstReceiptWrite.cs"));
         var areaUndo = File.ReadAllText(Path.Combine(db, "SqlAreaBySystemCommand.cs"));
         Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn,tx,source,ProofBytes,ct)", firstReceipt);
-        Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn, tx, inverse.Source, length, default)", areaUndo);
+        Assert.Contains("SqlWriteGeneratedIds.ReadPayload(conn, tx, inverse.Source, length, token)", areaUndo);
         Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayloadSql", firstReceipt);
         Assert.DoesNotContain("SqlWriteGeneratedIds.ReadPayloadSql", areaUndo);
     }

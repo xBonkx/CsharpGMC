@@ -422,4 +422,85 @@ public sealed class SummaryCompanySaleExchangeTests
             plan,plan.Rows.Take(plan.ChangeLimit+1).ToDictionary(r=>r.Id,r=>"5"),Guid.NewGuid(),session));
     }
 
+    [Fact]
+    public void AddendumPlanWorkbookPinsOneCompleteSystemAndItsBaseWithExactLiteralUndo()
+    {
+        var (original,data,cursor)=Sample();
+        var owner=original.Identity with {Kind="dop",AgreementId=24L,AgreementVersion="00000000000000AA",
+            BaseContractId=20L,BaseNumber="Д-20",Number="ДС-1"};
+        var cells=original.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);
+        cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From("dop");
+        cells[new(SqlWriteEntity.Contract,1,"stage_rest")]=SqlWriteValue.From(false);
+        foreach(var row in data.Rows)
+        {
+            cells[new(SqlWriteEntity.Position,row.Id,"purchase_price")]=SqlWriteValue.From(row.Id==10?1.25d:null);
+            cells[new(SqlWriteEntity.Position,row.Id,"formulas")]=SqlWriteValue.From(row.Id==10?" { \"qty\": \"=2\" } ":null);
+        }
+        original=original with {Identity=owner,Graph=new(1,cells),EstimateCells=true,
+            IndependentCompanyQuantities=null,SummaryLink=new("ДС-1","","")};
+        data=data with {Rows=data.Rows.Select(row=>row with {Plan=row.Id==10?1.25m:null,UCost=row.Id==10?1.25m:null,
+            MCost=row.Id==10?2.5m:0m}).ToArray()};
+        var offers=SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null);
+        Assert.Null(offers.Sale); Assert.Null(offers.Mixed);
+        var source=Assert.IsType<SqlSummaryPriceExchange.Source>(offers.Plan);
+        Assert.Equal(data.Rows.Select(r=>r.Id),source.Rows.Select(r=>r.Id));
+        SqlSummaryPriceExchange.Source? Offer(SqlFinancialGraphOriginal basis,CostSummaryData displayed)=>
+            SqlSummaryPriceExchange.CapturePriceOffers(basis,displayed,cursor,"server","db",null).Plan;
+        Assert.Null(Offer(original with {SummaryLink=null},data));
+        Assert.Null(Offer(original with {SummaryLink=new("ДС-1","","A")},data));
+        Assert.Null(Offer(original with {Identity=owner with {Locked=true}},data));
+        Assert.Null(Offer(original,data with {Rows=data.Rows.SkipLast(1).ToArray()}));
+        Assert.Null(Offer(original,data with {Rows=data.Rows.Select(r=>r.Id==14?
+            r with {Fact=true,FactPrice=0m}:r).ToArray()}));
+        var linked=cells.ToDictionary();
+        linked[new(SqlWriteEntity.Contract,40,"stage_of")]=SqlWriteValue.From(1L);
+        Assert.Null(Offer(original with {Graph=new(1,linked)},data));
+        linked=cells.ToDictionary();
+        linked[new(SqlWriteEntity.Act,40,"signed")]=SqlWriteValue.From(true);
+        Assert.Null(Offer(original with {Graph=new(1,linked)},data));
+
+        var session=Guid.NewGuid();
+        var edits=new Dictionary<long,string>{{10,"5"},{11,"0"}};
+        SqlFinancialGraphCommand Create(SqlSummaryPriceExchange.Source s)=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(
+            s,edits,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Rows=source.Rows.SkipLast(1).ToArray()}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Graph="stale"}));
+        var command=Create(source);
+        var intent=SqlWriteExecutor.Prepare(command.Intent,command).Intent;
+        Assert.True(command.IsSummaryAddendumPlanClear);
+        Assert.True(command.RequiresSummaryClearFactProof);
+        Assert.Same(original,command.Original);
+        Assert.Equal(data.Rows.Count,intent.Expectations.Count(e=>e.Target.Field=="summary_plan_independent_root_owner"));
+        Assert.Equal(data.Rows.Count,intent.Expectations.Count(e=>e.Target.Field=="material_plan_procurement_id"));
+        var baseProof=new SqlWriteExpectation(new(SqlWriteEntity.Contract,20,"annex_number"),SqlWriteValue.From(""));
+        var factProof=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,91,"cost_price"),SqlWriteValue.From(null));
+        Assert.Contains(baseProof,intent.Expectations); Assert.Contains(factProof,intent.Expectations);
+        Assert.All(intent.Changes,c=>Assert.True(c.Target.Entity==SqlWriteEntity.Position && c.Target.Id is 10 or 11));
+        Assert.Equal(cells[new(SqlWriteEntity.Position,10,"formulas")],command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,10,"formulas")]);
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var undo=command.CreateInverse(session,ack,Guid.NewGuid());
+        Assert.Contains(baseProof,undo.Intent.Expectations); Assert.Contains(factProof,undo.Intent.Expectations);
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+
+        var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,independentRoot:true);
+        Assert.Contains("c.id=@owner AND c.kind=N'dop' AND c.locked=0",sql);
+        Assert.Contains("dbo.positions ch WITH(HOLDLOCK) WHERE ch.parent_id=p.id OR ch.stage_src=p.id",sql);
+        Assert.Contains("dbo.act_lines al WITH(HOLDLOCK) WHERE al.position_id=p.id",sql);
+        Assert.Contains("WITH (HOLDLOCK,FORCESEEK)",sql);
+        Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,independentRoot:true));
+        var targets=source.Rows.Select(r=>r.PlanProof with {IndependentRootOwner=1}).ToArray();
+        var native=source.Rows.Select(r=>new object?[]{r.Id,r.ProcurementId,null,"{}"}).ToArray();
+        bool Exact()
+        {
+            using var reader=ScriptedReader.Of((["id","proc","fact","extra"],native));
+            return SqlFinancialGraphCommand.IsExactSummaryPlanClearFacts(reader,targets);
+        }
+        Assert.True(Exact());
+        native[^1][2]=0d; Assert.False(Exact()); native[^1][2]=null;
+        native[^1][1]=92L; Assert.False(Exact()); native[^1][1]=91L;
+        native[^1][3]="{\"m2\":{}}"; Assert.False(Exact());
+    }
+
 }

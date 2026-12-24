@@ -1327,3 +1327,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1297 · №12 · Повторный ввод ПНР при СМР по позициям и системам · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Two already-admitted same PNR writes (including net restore), exact linked ordered receipt, reject silent/foreign events; shared Reviewed/verified header and TryReprice, unchanged derived SMR; one terminal header read and no full КП/Итоги reload, basis retained for own inverse. Different header fields remain outside admission.
 
 Общие проверки A1292–A1297: Windows-target Release App.Checks 134 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 521/522 адресных проверок, 0 skipped; 1 прежний source assertion SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame. Первый прогон обнаружил 3 регрессии строгой повторной сверки source map (исправлено), 8 несовпадений Undo из-за мутации тестовой фикстуры (исправлено); повторная общая сборка и проверки прошли без новых сбоев. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1298"></a>
+
+- [ ] **№A1298 · №01 · Разворот более ранней собственной группы в текущем сеансе · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Latest matching own collapse retained in _scopedUndo can be explicitly expanded even below unrelated history, only exact current image, group/created IDs/edges and immutable V2 payload verified by own operation/session/hash in existing Snapshot. No name scan or new journal; reuse existing RequireStored and typed expansion, new ordinary Undo rather than pop unrelated top. Reject later same-named foreign service section and foreign owner. Top Ctrl+Z/Redo unchanged. Restart, foreign and evicted history lack proven locator/stable user/session.
+
+<a id="s01-accept-a1299"></a>
+
+- [ ] **№A1299 · №08 · Объединение каталога с пакетом до 52 независимых листов КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same A1296 ordered exact native leaf route bounded by existing 998-domain scope (9+19*52=997). One owner, one graph batch, explicit reviewed scrollable existing confirmation lists all actual labels/IDs, one CAS and receipt; 53 refused as whole. Different owners, company, history/links and greater count remain blocked.
+
+<a id="s01-accept-a1300"></a>
+
+- [ ] **№A1300 · №09 · Возврат Сводная → КП → Сводная до ответа SQL · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Both qty→sale and sale→qty exact ordinary root, local combined image prepared. One common CaptureReverseCost/CaptureReverseCostReturn/AcceptedCostVisits now serves Materials and Summary, respective real tokens and prepared projection, same canonical money/aggregate renderer, no SQL or new writer/third admission. Retain original slot/Undo and recover on refusal. Pre-image-ready, other tabs and cold/linked series remain.
+
+<a id="s01-accept-a1301"></a>
+
+- [ ] **№A1301 · №11 · Смена фильтра во время открытия Материалов без потери выделения · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Stop old tail but keep latest exact read-only collection/selection and edit fence even synchronous ItemsSource events. Same immutable complete MaterialsVisibleRows refilter off Dispatcher with latest request and native identity; no repeated formatting/index/SQL. Final surviving row references, selected/current cell and pixel anchor via shared GridViewportOffsets+SummaryViewportAnchor.Offset; removed anchor falls back. Navigation/failure cancels lease. Changed filter awaits completed local index, other windows/borrowed source/live remain.
+
+<a id="s01-accept-a1302"></a>
+
+- [ ] **№A1302 · №12 · Точечная сверка одиночного начисления особой формы КС-2 · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Already admitted single special financial ПНР/transport/SMR MAIN/DS reuses exact complete native graph captured by current ReadEditable. Existing MatchLinkedChargeReadback verifies form tag, owner/quantity graph/agreement aggregate and exact receipt; removes five repeat SQL commands fallback, no write admission change. Same own Undo/Redo, changed/unknown/initial/gross-adjusted/plain special without graph and grouped fallback remain.
+
+<a id="s01-accept-a1303"></a>
+
+- [ ] **№A1303 · №04 · Плановая XLSX-книга одного полного раздела ДС · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Legacy unlocked ordinary DS plan field, physical stage excluded. Exact unnumbered MAIN base, one complete native system, unsigned independent root set, no actual fact/children/stages/acts. Reuse ReadSummaryPlanBasis/SummaryLink + MatchesLinkedSummaryPlanSystem, graph owner/base/whole sheet and procurement IDs native proof, existing independent-root predicate and HOLDLOCK dependency ranges before/after/Undo; only purchase_price, no act/stage DML. Existing plan-v1 parser/preview, own receipt/Undo, explicit DS stamp; no sale/transport/supplier. Other forms and groups remain.
+
+Общие проверки A1298–A1303: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 450/453 адресных проверок, 0 skipped; 3 прежних source assertions (EmbeddedCostReadbackProjectionSourceTests ×2, ScopedEstimateTabDraftSourceTests ×1), новых сбоев нет. Live GUI/SQL/админ подготовка NOT RUN.

@@ -13,7 +13,7 @@ public partial class EstimateView
 
     private sealed record ScopedAreaPublication(EstimateDocument Displayed, SqlWriteFeedCursor Cursor, string Nonce,
         SqlAreaBySystemCommand.Original? Original, Guid? CanUndo, Guid? CanRedo, SqlWriteExecutionResult? PendingResult,
-        string? ScopeRefusal = null);
+        string? ScopeRefusal = null, Guid? CanExpand = null);
 
     private ScopedAreaPublication? _scopedPublishedArea;
 
@@ -24,12 +24,25 @@ public partial class EstimateView
             ? new(command, source[^1].Result) : null;
     }
 
+    private bool TryGetLatestOwnAreaHistory(out (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step)
+    {
+        step=default;
+        var index=_scopedUndo.FindLastIndex(item=>item.Command.Adapter is SqlAreaBySystemCommand);
+        if(index<0) return false;
+        // Never skip an invalid newer area step to resurrect an older one.
+        step=_scopedUndo[index];
+        return SqlWriteReceipt.IsConfirmed(_scopedSession,step.Command.Intent,step.Result);
+    }
+
+    private AreaHistoryProbe? CaptureScopedAreaExpansionProbe() =>
+        TryGetLatestOwnAreaHistory(out var step) ? new((SqlAreaBySystemCommand)step.Command.Adapter,step.Result) : null;
+
     // Called inside the very Snapshot which read the estimate, before it can
     // be published. Never assemble command originals from another modal read.
     private static ScopedAreaPublication? ReadScopedAreaProjection(SqlConnection conn, SqlTransaction tx, string nonce,
         EstimateDocument document, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabled, bool ordinaryKp,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
-        AreaHistoryProbe? undo, AreaHistoryProbe? redo, CancellationToken token)
+        AreaHistoryProbe? undo, AreaHistoryProbe? redo, AreaHistoryProbe? expand, Guid session, CancellationToken token)
     {
         if (!ordinaryKp || cursor.IsPartial || document.Locked || document.MoneyFromStages ||
             !enabled.Contains(SqlAreaBySystemCommand.FixtureKind)) return null;
@@ -55,7 +68,8 @@ public partial class EstimateView
 
         SqlWriteExecutionResult? pendingResult = null;
         if (pending is { Command.Adapter: SqlAreaBySystemCommand command } live &&
-            command.FixtureNonce == nonce && command.Intent.ProtocolEpoch == cursor.ProtocolEpoch)
+            command.FixtureNonce == nonce && command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
+            command.Intent.ClientSessionId==session)
         {
             try
             {
@@ -69,21 +83,36 @@ public partial class EstimateView
             catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { /* confirmed but no longer publishable */ }
         }
 
-        Guid? VerifyHistoryProbe(AreaHistoryProbe? probe)
+        Guid? VerifyHistoryProbe(AreaHistoryProbe? probe,bool recheckSource=false)
         {
             if (probe is not { Command: { } candidate, Result: { } recorded } || candidate.FixtureNonce != nonce ||
-                candidate.Intent.ProtocolEpoch != cursor.ProtocolEpoch) return null;
+                candidate.Intent.ProtocolEpoch != cursor.ProtocolEpoch ||
+                !SqlWriteReceipt.IsConfirmed(session,candidate.Intent,recorded)) return null;
             try
             {
                 if (pending?.Command.Intent.OperationId == candidate.Intent.OperationId)
-                    return pendingResult?.Receipt?.OperationId;
+                {
+                    if(pendingResult is null) return null;
+                    if(recheckSource) candidate.RequireStoredExpansionSource(conn,tx,pendingResult,session,token);
+                    return pendingResult.Receipt?.OperationId;
+                }
+                if(!candidate.MatchesReadback(inspection,recorded)) return null;
                 candidate.RequireReadbackEdges(conn, tx, recorded, token);
-                return candidate.MatchesReadback(inspection, recorded) ? candidate.Intent.OperationId : null;
+                if(recheckSource) candidate.RequireStoredExpansionSource(conn,tx,recorded,session,token);
+                return candidate.Intent.OperationId;
             }
             catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return null; }
         }
 
-        return new(document, cursor, nonce, original, VerifyHistoryProbe(undo), VerifyHistoryProbe(redo), pendingResult);
+        var canUndo=VerifyHistoryProbe(undo);
+        var canRedo=VerifyHistoryProbe(redo);
+        // Ordinary Ctrl+Z has already verified the top step in this snapshot.
+        // The extra read-only locator is only for an older, still-current own
+        // area operation, not a document-wide search through the journal.
+        var canExpand=expand is not null && undo is not null &&
+            ReferenceEquals(expand.Command,undo.Command) && ReferenceEquals(expand.Result,undo.Result)
+            ? canUndo : VerifyHistoryProbe(expand,recheckSource:true);
+        return new(document,cursor,nonce,original,canUndo,canRedo,pendingResult,CanExpand:canExpand);
     }
 
     private static bool AreaExpectedOwnerRefusal(Exception ex) =>
@@ -192,10 +221,27 @@ public partial class EstimateView
             SqlWriteReceipt.IsConfirmed(_scopedSession, step.Command.Intent, step.Result);
     }
 
-    private bool CanExpandOwnScopedArea(EstimateDocument snapshot, long? summaryId = null)
+    private bool TopOwnAreaHistoryStep((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step) =>
+        _scopedUndo.Count!=0 && ReferenceEquals(_scopedUndo[^1].Command,step.Command) &&
+        ReferenceEquals(_scopedUndo[^1].Result,step.Result);
+
+    private bool OwnAreaExpansionStepCurrent((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step) =>
+        _estimate is { } snapshot && _scopedPublishedArea is { } area &&
+        ScopedAreaOwnerCurrent(area,snapshot) && area.CanExpand==step.Command.Intent.OperationId &&
+        TryGetLatestOwnAreaHistory(out var latest) && ReferenceEquals(latest.Command,step.Command) &&
+        ReferenceEquals(latest.Result,step.Result);
+
+    private bool CanExpandOwnScopedArea(EstimateDocument snapshot,long? summaryId=null) =>
+        TryGetOwnAreaExpansion(snapshot,summaryId,out _);
+
+    private bool TryGetOwnAreaExpansion(EstimateDocument snapshot,long? summaryId,
+        out (SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) previous)
     {
-        if (!ReferenceEquals(snapshot, _estimate) || !ScopedHistoryReady(undo: true) ||
-            _scopedUndo[^1] is not { Command.Adapter: SqlAreaBySystemCommand command } previous) return false;
+        previous=default;
+        if(!ScopedEstimateReady(snapshot) || !TryGetLatestOwnAreaHistory(out previous) ||
+            !OwnAreaExpansionStepCurrent(previous) ||
+            TopOwnAreaHistoryStep(previous) && !ScopedHistoryReady(undo:true)) return false;
+        var command=(SqlAreaBySystemCommand)previous.Command.Adapter;
         try
         {
             return summaryId is long selected
@@ -244,10 +290,9 @@ public partial class EstimateView
     private async Task ExpandOwnScopedAreaAsync(long? summaryId = null, Func<bool>? selectionCurrent = null)
     {
         if (_estimate is not { } snapshot || _scopedPublishedArea is not { } area ||
-            !CanExpandOwnScopedArea(snapshot, summaryId)) return;
-        var previous = _scopedUndo[^1];
+            !TryGetOwnAreaExpansion(snapshot,summaryId,out var previous)) return;
         var owner = CaptureScopedAreaOwner(area, snapshot);
-        bool Handoff() => owner() && selectionCurrent?.Invoke() != false && OwnAreaHistoryStepCurrent(true, previous);
+        bool Handoff() => owner() && selectionCurrent?.Invoke() != false && OwnAreaExpansionStepCurrent(previous);
         if (!Handoff() || MessageBox.Show(Window.GetWindow(this),
             summaryId is null ? "Развернуть все оставшиеся строки последнего собственного сворачивания? Чужие группы м² не удаляются." :
                 "Развернуть только выбранную строку м²? Остальные группы и цены не изменятся.",
@@ -255,7 +300,8 @@ public partial class EstimateView
             MessageBoxResult.No) != MessageBoxResult.Yes || !Handoff()) return;
         try
         {
-            if (summaryId is null && previous.Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false })
+            if (summaryId is null && previous.Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false } &&
+                TopOwnAreaHistoryStep(previous))
             {
                 await TryRunScopedAreaHistoryAsync(true, previous, owner);
                 return;
@@ -267,7 +313,9 @@ public partial class EstimateView
                     .PrepareOwnExpand(previous.Result, Guid.NewGuid(), session, summaryId);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
-            if (session != _scopedSession || !Handoff() || !ScopedHistoryReady(true)) return;
+            // An older own area operation is a new explicit command. Do
+            // not pop or rewrite a more recent, unrelated Undo entry.
+            if (session != _scopedSession || !Handoff() || !ScopedEstimateReady(snapshot)) return;
             await SubmitScopedEstimateAsync(prepared,
                 summaryId.HasValue ? "Разворачивание выбранной строки м²" : "Разворачивание оставшихся групп м²", "m2_mode",
                 "Исходные строки", ownerBeforeAdmission: Handoff);

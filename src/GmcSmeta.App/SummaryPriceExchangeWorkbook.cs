@@ -30,7 +30,7 @@ internal static class SummaryPriceExchangeWorkbook
     private static string[] Metadata(SqlSummaryPriceExchange.Source s)
     {
         string[] fields = [s.IsPlan ? "GMC:S01:summary-material-planned-purchase:1" : s.Transport is null ? Format : "GMC:S01:summary-transport:1",
-            $"КП:{s.Contract.ToString(CultureInfo.InvariantCulture)}", $"Объект:{s.Object.ToString(CultureInfo.InvariantCulture)}",
+            $"{(s.PlanBasis?.Identity.Kind=="dop"?"ДС":"КП")}:{s.Contract.ToString(CultureInfo.InvariantCulture)}", $"Объект:{s.Object.ToString(CultureInfo.InvariantCulture)}",
             "Форма:" + s.Form, s.Owner, s.Graph];
         // Do not put private supplier/calculator text in a hidden Excel cell.
         // Its exact typed original (including NULL versus "") already participates in s.Graph.

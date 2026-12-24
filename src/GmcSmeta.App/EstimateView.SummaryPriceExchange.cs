@@ -15,20 +15,22 @@ public partial class EstimateView
     private async Task AddScopedPriceExchangeAsync(Button button, Func<bool> menuOwner)
     {
         if (button.ContextMenu is not { IsOpen: true } menu || _estimate is not { Locked: false } estimate ||
-            _doc is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } document ||
+            _doc is not { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false } document ||
             _costSummaryData is not { } data || _scopedReadNonce is not { } nonce || estimate.MoneyFromStages ||
             _scopedSummaryCursor is not { IsPartial:false } cursor || _scopedCursor is not { IsPartial:false } owner ||
             _summaryFeedObserved is not { IsPartial:false } observed || !observed.IsCompletedContinuationOf(cursor) ||
             _summaryFeedKinds is not { } kinds) return;
-        var basis = _scopedSummaryFinancial;
+        var addendum=document.Kind=="dop";
+        var basis = addendum ? _scopedSummaryNumberedPlan : _scopedSummaryFinancial;
         var numbers = _scopedSummaryNumbers;
         var suppliers = _scopedSummarySuppliers;
         var articles = _scopedSummaryArticles;
-        bool SaleAvailable() => kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-            FinancialBasisCurrent(basis,cursor) && basis!.Original.Identity.ObjectId==_objectId && basis.Original.FixtureNonce==nonce;
-        bool TransportAvailable() => kinds.Contains(SqlTotalsArticleCommand.FixtureKind) && articles is not null &&
+        bool PricesAvailable() => kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            FinancialBasisCurrent(basis,cursor) && basis!.Original.Identity.ObjectId==_objectId && basis.Original.FixtureNonce==nonce &&
+            (!addendum || SqlSummaryPriceExchange.OnlyAddendumPlanOwner(basis.Original));
+        bool TransportAvailable() => !addendum && kinds.Contains(SqlTotalsArticleCommand.FixtureKind) && articles is not null &&
             articles.ObjectId==_objectId && articles.ContractId==_contractId && articles.ProtocolEpoch==cursor.ProtocolEpoch;
-        if (!SaleAvailable() && !TransportAvailable()) return;
+        if (!PricesAvailable() && !TransportAvailable()) return;
         var window = Window.GetWindow(this);
         var connection = _sqlConnectionString;
         var session = _scopedSession;
@@ -45,7 +47,7 @@ public partial class EstimateView
             load == _summaryLoadVersion && filter == _summaryTransportFilterVersion &&
             nonce == _scopedReadNonce && session == _scopedSession && connection == _sqlConnectionString &&
             ReferenceEquals(estimate,_estimate) && ReferenceEquals(document,_doc) && ReferenceEquals(data,_costSummaryData) &&
-            ReferenceEquals(basis,_scopedSummaryFinancial) && ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
+            ReferenceEquals(basis,addendum ? _scopedSummaryNumberedPlan : _scopedSummaryFinancial) && ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
             ReferenceEquals(cursor,_summaryFeedBasis) && ReferenceEquals(owner,_scopedCursor) &&
             ReferenceEquals(kinds,_summaryFeedKinds) && _summaryFeedObserved is { } current &&
             current.Version == observed.Version && current.IsCompletedContinuationOf(observed);
@@ -57,12 +59,12 @@ public partial class EstimateView
             void Offer(SqlSummaryPriceExchange.Source? s)
             {
                 if (s is not null && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
-                    SummaryRoundTripUi.AddPriceExchange(menu,() => _ = Exchange(s,false),() => _ = Exchange(s,true),s.Transport is not null,s.IsPlan);
+                    SummaryRoundTripUi.AddPriceExchange(menu,() => _ = Exchange(s,false),() => _ = Exchange(s,true),s.Transport is not null,s.IsPlan,addendum:addendum,changeLimit:s.ChangeLimit);
             }
             // Small contract-only evidence does not require the material graph or any positions.
             if (TransportAvailable())
                 Offer(SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce));
-            if (SaleAvailable())
+            if (PricesAvailable())
             {
                 var offers=await Task.Run(()=>SqlSummaryPriceExchange.CapturePriceOffers(basis!.Original,data,cursor,
                     settings.DataSource,settings.InitialCatalog,numbers?.Numbers,suppliers));
@@ -78,7 +80,7 @@ public partial class EstimateView
                 using var cancel = new CancellationTokenSource();
                 _summaryExcelCancellation = cancel;
                 var ct = cancel.Token;
-                var caption = mixed is not null ? "Цены клиенту и план закупки КП" : source.IsPlan ? "План закупки материалов КП" : source.Transport is null ? "Цены материалов КП" : "Транспорт КП";
+                var caption = mixed is not null ? "Цены клиенту и план закупки КП" : source.IsPlan ? addendum ? "План закупки материалов ДС" : "План закупки материалов КП" : source.Transport is null ? "Цены материалов КП" : "Транспорт КП";
                 bool Current() => !ct.IsCancellationRequested && Ready();
                 SqlWriteFeedCursor? verified = null;
                 bool Verified() => Current() && (verified is null || verified.IsCompletedContinuationOf(_summaryFeedObserved) &&
@@ -90,6 +92,20 @@ public partial class EstimateView
                         verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
                             (conn,tx,ct) => SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,source.Contract,"kp",ct,includeTransportNote:true),
                             fresh => SqlSummaryPriceExchange.MatchesTransportSource(transport,fresh),token);
+                        return;
+                    }
+                    if (addendum)
+                    {
+                        verified=await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
+                            (conn,tx,ct)=>
+                            {
+                                SqlFinancialGraphCommand.RequireSummaryPlanExchangeSources(conn,tx,source,ct);
+                                return SqlFinancialGraphCommand.ReadSummaryPlanBasis(conn,tx,nonce,source.Contract,
+                                    cursor.ProtocolEpoch,null,ct);
+                            },
+                            fresh=>SqlSummaryPriceExchange.OnlyAddendumPlanOwner(fresh) &&
+                                fresh.Identity==basis!.Original.Identity && fresh.SummaryLink==basis.Original.SummaryLink &&
+                                SqlLinkedFinancialGraph.Digest(fresh.Graph)==source.Graph,token,alwaysRead:true);
                         return;
                     }
                     verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,

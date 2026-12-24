@@ -387,13 +387,13 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private static SqlFinancialGraphCommand CreateCellsCore(SqlFinancialGraphOriginal o,string field,
         IReadOnlyDictionary<long,string> inputs,Guid operation,Guid session,bool nullActPriceIsZero,
         SqlMaterialMarkupOriginal? materialsPlan=null, SummaryPlanClearTarget[]? summaryPlan=null, bool summaryMainSaleClear=false,
-        long[]? companySaleRows=null)
+        long[]? companySaleRows=null,bool preserveLiteralFormulaMap=false)
     {
         if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
         if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
         if (o.IsNumberedMain && !o.EstimateCells && (inputs.Count != 1 || !nullActPriceIsZero || !SupportsCell(o,inputs.Keys.Single(),field)))
             throw new SqlWriteDependencyException("Для приложения с номером доступна только цена одной строки.");
-        var (direct,witnesses)=PrepareFinancialCellBatch(o,field,inputs,preserveFormulaMap:companySaleRows is not null);
+        var (direct,witnesses)=PrepareFinancialCellBatch(o,field,inputs,preserveFormulaMap:companySaleRows is not null || preserveLiteralFormulaMap);
         var linkedIds=direct.Where(c=>c.Target.Field=="price" &&
             (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
             (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();

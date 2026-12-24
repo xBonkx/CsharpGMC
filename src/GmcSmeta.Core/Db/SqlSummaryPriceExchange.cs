@@ -118,6 +118,22 @@ internal static class SqlSummaryPriceExchange
         original.SummaryLink is null && original.IndependentCompanyQuantities is not null &&
         !original.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine);
 
+    // Existing legal plan-clear route: an unlocked DS with the exact native
+    // unnumbered MAIN base, no physical stages and no act lines. Its complete
+    // single-system material membership is checked separately, as for clear.
+    internal static bool OnlyAddendumPlanOwner(SqlFinancialGraphOriginal original)
+    {
+        if (!SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(original) ||
+            original.SummaryLink is not { BaseAnnex:"" } link || original.Graph.HasOtherContract ||
+            link.ParentNumber!=original.Identity.Number || link.ParentAnnex!=original.Identity.AnnexNumber ||
+            original.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine)) return false;
+        var owner=original.Identity;
+        bool Header(string field,object? value)=>original.Graph.Cells.TryGetValue(
+            new(SqlWriteEntity.Contract,owner.ContractId,field),out var cell) && cell.MatchesNative(value);
+        return Header("object_id",owner.ObjectId) && Header("kind","dop") && Header("form",owner.Form) &&
+            Header("locked",false) && Header("stage_of",null) && Header("stage_rest",false);
+    }
+
     private static bool OnlyIndependentKp(SqlFinancialGraphOriginal original)
     {
         var owner=original.Identity;
@@ -137,7 +153,7 @@ internal static class SqlSummaryPriceExchange
         var (sale,plan,mixedSale,mixedPlan)=CapturePricesCore(original,data,cursor,server,database,includeMixed:true);
         // Actual-backed plan originals (and company purchased sale/plan originals)
         // are private to the reviewed mixed exchange, not the inline/plan-v1 path.
-        return (sale,original.Identity.CompanyId is null ? plan : null,CaptureMixed(mixedSale,mixedPlan,numbers,suppliers));
+        return (sale,original.Identity.CompanyId is null || original.Identity.Kind=="dop" ? plan : null,CaptureMixed(mixedSale,mixedPlan,numbers,suppliers));
     }
 
     internal static (Source? Sale, Source? Plan) CapturePrices(SqlFinancialGraphOriginal original, CostSummaryData data,
@@ -153,7 +169,8 @@ internal static class SqlSummaryPriceExchange
         var owner=original.Identity;
         var ordinary=OnlyOrdinaryOwner(original);
         var company=OnlyIndependentCompanyOwner(original);
-        if ((!ordinary && !company) || cursor.IsPartial || cursor.ProtocolEpoch != owner.ProtocolEpoch ||
+        var addendum=OnlyAddendumPlanOwner(original);
+        if ((!ordinary && !company && !addendum) || cursor.IsPartial || cursor.ProtocolEpoch != owner.ProtocolEpoch ||
             data.Rows.Count is 0 or > MaxRows || server.Length == 0 || database.Length == 0) return default;
         var cells = original.Graph.Cells;
         if (cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine)) return default;
@@ -167,10 +184,10 @@ internal static class SqlSummaryPriceExchange
         var sameOrigin = data.Origin is { } published && published.ContractId==owner.ContractId &&
             string.Equals(published.Server,server,StringComparison.OrdinalIgnoreCase) &&
             string.Equals(published.Database,database,StringComparison.OrdinalIgnoreCase);
-        var saleCurrent = !company || sameOrigin;
-        var planCurrent = (ordinary || includeMixed && company) && sameOrigin;
+        var saleCurrent = !addendum && (!company || sameOrigin);
+        var planCurrent = (ordinary || addendum || includeMixed && company) && sameOrigin;
         var purchasedCurrent = includeMixed && company && sameOrigin;
-        var factPlanCurrent = includeMixed && sameOrigin;
+        var factPlanCurrent = includeMixed && !addendum && sameOrigin;
         var seen = new HashSet<long>();
         foreach (var r in data.Rows)
         {
@@ -202,7 +219,7 @@ internal static class SqlSummaryPriceExchange
             }
             var independentCompany=company && original.IndependentCompanyQuantities!.Contains(r.Id);
             var clean=r is { ProcurementIdentityKnown:true, NativeProcurementId:not <=0, Fact:false, FactPrice:null, ComponentCost:0m };
-            var actual=includeMixed && r is { ProcurementIdentityKnown:true, NativeProcurementId:>0,
+            var actual=includeMixed && !addendum && r is { ProcurementIdentityKnown:true, NativeProcurementId:>0,
                 Fact:true, FactPrice:>=0m, ComponentCost:0m } && r.FactPrice<=NumberText.MaxNumber;
             var purchasedCompany=includeMixed && company && !independentCompany && !linked.Contains(r.Id) &&
                 r.NativeProcurementId is >0 && (clean || actual);
@@ -217,7 +234,7 @@ internal static class SqlSummaryPriceExchange
             var effective=actual?r.FactPrice:r.Plan;
             if ((clean && planCurrent || actual && factPlanCurrent) &&
                 (!company || r.NativeProcurementId is null && independentCompany || purchasedCompany) &&
-                !linked.Contains(r.Id) && effective==r.UCost && P("unit",r.Unit) && owner.AnnexNumber.Length==0 &&
+                !linked.Contains(r.Id) && effective==r.UCost && P("unit",r.Unit) && (addendum || owner.AnnexNumber.Length==0) &&
                 cells.TryGetValue(new(SqlWriteEntity.Position,r.Id,"qty"),out var qty) &&
                 (qty.Value is null ? r.Qty==0m : qty.Value is double q && double.IsFinite(q) && q>=0 &&
                     q<=(double)NumberText.MaxNumber && Money.FromDouble(q)==r.Qty) &&
@@ -233,12 +250,18 @@ internal static class SqlSummaryPriceExchange
         if (plans.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1)) planCurrent=false;
         if ((!saleCurrent || rows.Count==0) && (!planCurrent || plans.Count==0) &&
             (!factPlanCurrent || factPlans.Count==0)) return default;
+        if (addendum && (!planCurrent || plans.Count!=data.Rows.Count || plans.Select(r=>r.System).Distinct().Count()!=1 ||
+            !SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original,plans[0].System,plans.Select(r=>r.PlanProof).ToArray())))
+            return default;
+        var dependencies=owner.Dependencies();
+        if (addendum) dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,owner.BaseContractId!.Value,"annex_number"),
+            SqlWriteValue.From(original.SummaryLink!.BaseAnnex)));
         var digest=SqlLinkedFinancialGraph.Digest(original.Graph);
         Source Make(IEnumerable<Row> list,bool planned,bool mixedCompanySale=false,bool mixedFactPlan=false) => new(owner.ContractId,owner.ObjectId,owner.Form,
-            OwnerStamp(planned ? mixedFactPlan ? "s01-summary-mixed-plan-fact-1" :
+            OwnerStamp(planned ? addendum ? "s01-summary-dop-plan-system-1" : mixedFactPlan ? "s01-summary-mixed-plan-fact-1" :
                 company ? "s01-summary-company-mixed-plan-1" : "s01-summary-plan-1" :
                 mixedCompanySale ? "s01-summary-company-mixed-sale-1" : company ? "s01-summary-company-price-1" : "s01-summary-price-1",
-                server,database,original.FixtureNonce,cursor,owner.Dependencies(), planned ? list : null),
+                server,database,original.FixtureNonce,cursor,dependencies, planned ? list : null),
             digest,list.OrderBy(r=>r.Id).ToArray())
             { PlanBasis=planned ? original : null, CompanySaleBasis=company && !planned ? original : null };
         var saleSource=saleCurrent && rows.Count!=0 ? Make(rows,false) : null;

@@ -31,6 +31,10 @@ public partial class EstimateView
     private static bool CanOfferMaterialsPrefix(MaterialsProjectionOptions options, MaterialsFilterOptions? filter) =>
         filter is not null && options.Mode is "kp" or "sup" or "same" or "sup_same";
 
+    private static MaterialsFilterOptions OpeningMaterialsFilter(CostMaterialsData data, MaterialsFilterOptions filter) =>
+        filter is { SystemId: long selected } && !data.Systems.Any(s => s.Id == selected)
+            ? filter with { SystemId = null } : filter;
+
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
         MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null,
         MaterialsPreparationCounts? previousCounts = null,
@@ -42,8 +46,7 @@ public partial class EstimateView
         var (top, byId, topIndices) = MaterialsProjection.BuildLookup(data.Positions, token, bands);
         var labels = MaterialsProjection.SystemLabels(data.Systems);
         // The confirmed picker resets an obsolete single system to "Все системы".
-        if (initialFilter is { SystemId: long selected } captured && !data.Systems.Any(s => s.Id == selected))
-            initialFilter = captured with { SystemId = null };
+        if (initialFilter is { } captured) initialFilter = OpeningMaterialsFilter(data, captured);
         var plain = initialFilter is { NoCost: false, NoPrice: false, SystemId: null } unfiltered &&
             string.IsNullOrWhiteSpace(unfiltered.Query);
         // The native section bands and ordered groups can prove qualifying
@@ -90,6 +93,38 @@ public partial class EstimateView
     }
 
     private readonly GridSearchRequestSlot _materialsViewProjection = new();
+
+    // The full canonical hierarchy already exists. Rapid changes while its
+    // native read is pending supersede only the cold filter, not the table.
+    private async Task<bool> PrepareLatestOpeningMaterialsFilterAsync(MaterialsPreparedProjection prepared,
+        Func<bool> ownerAndEditorIdle, CancellationToken token)
+    {
+        if (prepared.InitialVisibility is not { } index) return true;
+        var grid = MaterialsGrid;
+        var opening = _checkedMaterialsOpening;
+        var source = grid?.ItemsSource;
+        bool Current() => ownerAndEditorIdle() && !token.IsCancellationRequested && !_detached &&
+            _materialsData is null && _materialsBuilt.Count == 0 &&
+            ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(opening, _checkedMaterialsOpening) &&
+            ReferenceEquals(source, grid?.ItemsSource);
+        while (Current())
+        {
+            var filter = OpeningMaterialsFilter(prepared.Data, CaptureMaterialsFilter());
+            if (index.PreparedFilterMatches(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId)) return true;
+            using var request = _materialsSearchProjection.Begin();
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token, request.Token);
+            try
+            {
+                await Task.Run(() => index.PrepareOpeningFilter(filter.Query, filter.NoCost, filter.NoPrice,
+                    filter.SystemId, cancel.Token), cancel.Token);
+                if (request.IsCurrent && Current() && filter == OpeningMaterialsFilter(prepared.Data, CaptureMaterialsFilter()))
+                    return true;
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        }
+        return false;
+    }
+
 
     private void CancelMaterialsViewProjection()
     {

@@ -140,7 +140,8 @@ public partial class EstimateView
         private sealed record PreviewField(PendingCellDisplay Display, string? Markup, bool? Marked, Lazy<SummaryRow?>? Money);
         private PriceSlots? Prices => SalePreviews.TryGetValue(this, out var fields) ? fields : null;
         private static readonly ConditionalWeakTable<SummaryRow, SummaryRow> LinkedMoney = new();
-        private SummaryRow? VisibleBurst => Prices?.Burst ?? (LinkedMoney.TryGetValue(this, out var next) ? next : null);
+        private SummaryRow? SharedMoney => LinkedMoney.TryGetValue(this,out var next)?next:null;
+        private SummaryRow? VisibleBurst => SharedMoney ?? Prices?.Burst;
         internal void LinkMoney(SummaryRow? next)
         {
             LinkedMoney.Remove(this);
@@ -156,11 +157,14 @@ public partial class EstimateView
         public string PreviewMarkupText => VisibleBurst?.MarkupText ??
             Prices?.Values.FirstOrDefault(k => k.Markup is not null)?.Markup ?? MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
-        public SummaryMoneySource ShownMoney => new(VisibleBurst is { } joint ? joint :
+        // Inspect the retained originating token's own projection independently of the
+        // read-only linked return frame. The link can never supply an editor original.
+        internal SummaryRow OwnMoney => Prices?.Burst is {} joint ? joint :
             SummaryAggregateLabels.TryGetValue(this, out var group) ? group :
             QuantityPreviews.TryGetValue(this, out var qty) && qty.Current is { } edit &&
             SummaryQuantityMoney.TryGetValue(edit, out var amounts) ? amounts.Value ?? this :
-            Prices?.Values.FirstOrDefault(k => k.Money is not null)?.Money?.Value ?? this);
+            Prices?.Values.FirstOrDefault(k => k.Money is not null)?.Money?.Value ?? this;
+        public SummaryMoneySource ShownMoney => new(SharedMoney ?? OwnMoney);
         public string PreviewTotalCostText => PreviewText("t_cost", ShownMoney.Value.TotalCostText);
         public string PreviewTotalSellText => PreviewText("t_sell", ShownMoney.Value.TotalSellText);
         private bool PreviewUnitMark(string field, bool fallback) => Prices?.GetValueOrDefault(field)?.Marked ?? fallback;

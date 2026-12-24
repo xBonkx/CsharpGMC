@@ -1361,6 +1361,9 @@ public partial class EstimateView
                     catch (OperationCanceledException) { return; }
                 }
                 if (ScopedLoadInvalid()) return;
+                if (initialFilter is not null && _materialsData is null &&
+                    !await PrepareLatestOpeningMaterialsFilterAsync(prepared, () => !ScopedLoadInvalid(), token)) return;
+                if (ScopedLoadInvalid()) return;
                 if (_checkedMaterialsOpening?.Version != version) HideMaterialsOpeningViewport(version);
                 PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,
                     pricePreviewReadback, prewarm, identityReadback);
@@ -1403,6 +1406,9 @@ public partial class EstimateView
             var checkedProjection = await PrepareCheckedMaterialsGridAsync(snapshot.data, options, initialFilter, version,
                 () => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(MaterialsGrid), token);
             if (!LegacyOwner() || (_detached && !_materialsBusy)) return;
+            if (initialFilter is not null && _materialsData is null && !await PrepareLatestOpeningMaterialsFilterAsync(checkedProjection,
+                () => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(MaterialsGrid), token)) return;
+            if (!LegacyOwner() || (_detached && !_materialsBusy)) return;
             using var bind = StartupTrace.Measure("embedded_materials_bind");
             _materialsData = snapshot.data;
             _materialsPreparedProjection = checkedProjection;
@@ -1423,7 +1429,7 @@ public partial class EstimateView
         }
         finally
         {
-            if (_checkedMaterialsOpening is { Complete: true } visit && visit.Version == version)
+            if (_checkedMaterialsOpening is { } visit && (visit.Complete || visit.ViewChanged) && visit.Version == version)
                 visit.Retain = request.IsCurrent && ReferenceEquals(_materialsData, visit.Data) &&
                     _materialsRevision.Length != 0 && _materialsRevision == _serverRevision;
             HideMaterialsOpeningViewport(version);
@@ -1528,8 +1534,8 @@ public partial class EstimateView
         }
         else built = MaterialsBuildView(data);
         var initialVisibility = _materialsBuilt.Count == 0 &&
-            (MaterialsGrid.ItemsSource is null || _checkedMaterialsOpening is { Complete: true } opening &&
-             ReferenceEquals(opening.Data, data) && ReferenceEquals(opening.Source, MaterialsGrid.ItemsSource))
+            (MaterialsGrid.ItemsSource is null || _checkedMaterialsOpening is { } opening &&
+             (opening.Complete || opening.ViewChanged) && ReferenceEquals(opening.Data, data) && ReferenceEquals(opening.Source, MaterialsGrid.ItemsSource))
             ? prepared?.InitialVisibility : null;
         // No live rows exist in this branch, so the detached list is exactly
         // the one indexed by the worker. Refreshes retain the old reuse path.
@@ -2106,6 +2112,8 @@ public partial class EstimateView
         var current = grid.CurrentCell;
         var currentItem = GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as MaterialsRow : null;
         var viewport = GridViewportOffsets.Capture(grid);
+        var anchor = _checkedMaterialsOpening is { ViewChanged: true } opening &&
+            ReferenceEquals(opening.Source, grid.ItemsSource) ? GridViewportOffsets.CaptureReferenceAnchors(grid, currentItem) : null;
         // The shared restore checks only the captured live references.
         // No full-result hash set is needed, even for large projections.
         var contract = _contractId;
@@ -2115,7 +2123,10 @@ public partial class EstimateView
             ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
         DataGridCellInfo? currentCell = currentItem is not null ? current : null;
         if (!GridSelectionScope.RestoreResolvedCells(grid, selected, IsCurrent, currentCell)) return;
-        viewport?.Restore(grid, IsCurrent);
+        if (anchor is not null)
+            viewport?.RestoreReferenceAnchorDeferred(grid, anchor, () => IsCurrent() && grid.IsVisible &&
+                _visibleEstimateMode == "materials" && ReferenceEquals(grid, MaterialsGrid));
+        else viewport?.Restore(grid, IsCurrent);
     }
 
     private void MaterialsSyncFilters((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts)
@@ -2442,6 +2453,7 @@ public partial class EstimateView
     private void MaterialsRefreshExplicitFilter()
     {
         if (MaterialsGrid is null || _materialsUpdatingSystemFilter) return;
+        if (DeferColdMaterialsFilter()) return;
         HideMaterialsOpeningViewport(_materialsLoadVersion);
         if (_materialsBuilt.Count >= BackgroundSearchRowThreshold &&
             !_materialsViewProjection.IsPending && !_materialsProjection.IsPending &&
@@ -2465,6 +2477,7 @@ public partial class EstimateView
 
     private void MaterialsSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
+        if (DeferColdMaterialsFilter()) return;
         HideMaterialsOpeningViewport(_materialsLoadVersion);
         if (_materialsData is null || _detached) return;
         CancelMaterialsSearchProjection();

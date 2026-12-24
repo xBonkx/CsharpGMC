@@ -117,14 +117,29 @@ internal sealed class MaterialsVisibleRows
         bool missing, bool noPrice, long? system, System.Threading.CancellationToken token, bool linked = false)
     {
         var index = new MaterialsVisibleRows(rows, token, linked);
-        var expansion = index.CaptureExpansion(query);
-        var words = GridSearchQuery.Words(query);
-        var eligible = index.BuildEligibility(words, missing, noPrice, system, token);
-        var visible = index.RenderVisible(eligible, expansion, words.Length != 0, false, token);
-        index._lastUiFilter = new(query, missing, noPrice, system, expansion, visible, eligible);
-        token.ThrowIfCancellationRequested();
+        index.PrepareOpeningFilter(query, missing, noPrice, system, token);
         return index;
     }
+
+    // Only the unpublished cold index is owned by this worker. Changing the
+    // filter never creates new rows, re-runs money or rebuilds the hierarchy.
+    internal void PrepareOpeningFilter(string query, bool missing, bool noPrice, long? system,
+        System.Threading.CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var expansion = CaptureExpansion(query);
+        var words = GridSearchQuery.Words(query);
+        var eligible = BuildEligibility(words, missing, noPrice, system, token);
+        var visible = RenderVisible(eligible, expansion, words.Length != 0, false, token);
+        token.ThrowIfCancellationRequested();
+        _lastUiFilter = new(query, missing, noPrice, system, expansion, visible, eligible);
+    }
+
+    internal bool PreparedFilterMatches(string query, bool missing, bool noPrice, long? system,
+        IReadOnlySet<Row>? searchCollapsed = null) =>
+        _lastUiFilter is { } cached && cached.Missing == missing && cached.NoPrice == noPrice &&
+        cached.System == system && GridSearchQuery.EquivalentQueries(cached.Query, query) &&
+        MatchesExpansion(cached.Expansion, query, searchCollapsed);
 
     internal IReadOnlyList<Row> PreparedVisibleRows => _lastUiFilter!.Rows;
 
@@ -217,11 +232,9 @@ internal sealed class MaterialsVisibleRows
         IReadOnlySet<Row>? searchCollapsed = null)
     {
         query ??= "";
-        if (_lastUiFilter is { } cached &&
-            cached.Missing == missing && cached.NoPrice == noPrice && cached.System == system &&
-            GridSearchQuery.EquivalentQueries(cached.Query, query) &&
-            MatchesExpansion(cached.Expansion, query, searchCollapsed))
+        if (PreparedFilterMatches(query, missing, noPrice, system, searchCollapsed))
         {
+            var cached = _lastUiFilter!;
             // Remember the exact spelling for repeated calls; disclosure still
             // belongs to the current query, not the cached query's old state.
             if (cached.Query != query) _lastUiFilter = cached with { Query = query };

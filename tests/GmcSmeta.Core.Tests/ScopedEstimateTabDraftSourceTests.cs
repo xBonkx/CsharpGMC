@@ -322,22 +322,37 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
-    public void ReverseMaterialsReturnOwnsOriginalTokenAndThePreparedOpposingPair()
+    public void ReverseCostReturnsShareActualFifoAndPreparedPairWithoutAnotherWriter()
     {
         var money=Read("EstimateView.AcceptedMoney.cs");
-        var capture=money.Split("private WarmMaterialReturn? CaptureReverseMaterials(")[1].Split("private void CaptureReverseMaterialsReturn(")[0];
+        var capture=money.Split("private WarmCostReturn? CaptureReverseCost(")[1].Split("private WarmMaterialReturn? CaptureReverseMaterials(")[0];
         foreach(var guard in new[]{"ReferenceEquals(prior.InputPrefix,prefix)", "ReferenceEquals(first.NumericSuccessor,second)",
             "successor.FollowsLiteralEstimateField(predecessor,other)", "SameWarmRootNumbers(kp,native,first.Id,burst.Cursor.ProtocolEpoch)",
-            "ReferenceEquals(batch.NativeWriter,first.Command)", "OwnsLiteralSaleToken", "OwnCellReceipt(burst,first)"})
+            "OwnCellReceipt(burst,first)"})
             Assert.Contains(guard,capture);
-        var frame=money.Split("private void CaptureReverseMaterialsReturn(")[1].Split("private async Task OfferRetainedMixedRootAsync(")[0];
+        var materials=money.Split("private WarmMaterialReturn? CaptureReverseMaterials(")[1].Split("private WarmSummaryReturn? CaptureReverseSummary(")[0];
+        Assert.Contains("ReferenceEquals(batch.NativeWriter,first.Command)",materials);
+        Assert.Contains("OwnsLiteralSaleToken",materials);
+        Assert.Contains("owner() && _materialsMode",materials);
+        var summary=money.Split("private WarmSummaryReturn? CaptureReverseSummary(")[1].Split("private void CaptureReverseCostReturn(")[0];
+        foreach(var guard in new[]{"ReferenceEquals(prior.SummaryAmounts,aggregate.Result.AmountSnapshot)","ReferenceEquals(draft.RootWriter,first.Command)",
+            "ReferenceEquals(draft.Inputs,first.Command.Intent.Changes)","SameSummarySalePeer(prefix.Source.Source,prior.Burst,native,kp)",
+            "ReferenceEquals(money,row.OwnMoney)","OwnsSalePaint","OwnsPaint(qty.Edit",
+            "owner() && _summaryMode","SameSummaryProjectionOptions"})
+            Assert.Contains(guard,summary);
+        var frame=money.Split("private void CaptureReverseCostReturn(")[1].Split("private async Task OfferRetainedMixedRootAsync(")[0];
         foreach(var guard in new[]{"ReferenceEquals(_bulkMoneyBasis,prefix.Image)", "ReferenceEquals(tab.Image,image)",
             "PendingOrConfirmedPrice(second)", "OwnCellReceipt(burst,second)", "row.OwnsRootNumberPreview(\"qty\",next.Qty)",
-            "row.OwnsRootNumberPreview(\"price\",next.Price)", "ArmWarmPairVisits(tab,prefix.Image,\"materials\",Stable)"})
+            "row.OwnsRootNumberPreview(\"price\",next.Price)", "ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable)"})
             Assert.Contains(guard,frame);
         Assert.DoesNotContain("Enqueue",frame);
         Assert.Contains("retained?.First.Tiles ?? baseline.Value",money);
         Assert.Contains("PaintMaterialsContractPreview(image.Totals,image)",money);
+        Assert.Contains("PaintSummaryTileValues(returning.First.Result,returning.First.Missing)",money);
+        Assert.Contains("PaintSummaryContractPreview(image.Totals)",money);
+        var prices=Read("EstimateView.CostSummary.SalePreview.cs");
+        Assert.Contains("ShownMoney => new(SharedMoney ?? OwnMoney)",prices);
+        Assert.Contains("internal SummaryRow OwnMoney => Prices?.Burst",prices);
     }
 
     [Fact]

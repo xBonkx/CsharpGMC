@@ -20,13 +20,15 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,sameRoot:true); Scenario("kp",true,true,sameRoot:true);
         Scenario("kp",false,true,saleFirst:true); Scenario("kp",true,true,saleFirst:true);
         Scenario("kp",false,true,sameRoot:true,returnToKp:true); Scenario("kp",false,true,saleFirst:true,returnToKp:true);
+        Scenario("kp",false,sameRoot:true,returnToSummary:true);
+        Scenario("kp",true,quantityFirst:true,returnToSummary:true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -294,6 +296,21 @@ internal static class SummaryEnterChecks
                 Console.WriteLine($"PASS warm КП qty → Summary prices: joint row/section/contract money, FIFO and own Undo; tickets={count}, continueAt={continueAt}, unknown={unknown}, rejectPending={rejectPending}");
                 return;
             }
+            void ReturnToSummary(bool afterAck=false)
+            {
+                if(!returnToSummary) return;
+                if(!afterAck) ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
+                ScopedEnterHarness.Wait(()=>rows[0].PreviewQtyText==NumberText.QtyText(3) &&
+                    rows[0].PreviewSalePriceText==Money.Format(12) && rows[0].ShownMoney.Value.MSellText==Money.Format(36) &&
+                    group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
+                    panel.SummaryTileSellValue.Text==Money.Format(start+16) &&
+                    panel.SummaryTileSellDetail.Text.Contains(Money.Format(start+16)),
+                    "return Summary retains same-root opposing values, group and contract");
+                Check(h.Submitted.Length==(afterAck?2:1) && ReferenceEquals(source,grid.ItemsSource),
+                    "return Summary waited for SQL or changed its owner");
+                Check(rows[0].QtyRaw==NumberText.QtyText(2) && rows[0].OwnMoney.MSellText!=Money.Format(36) &&
+                    Begin(rows[0],"m_uprice") is null,"return Summary cannot replace its original token or enable another editor");
+            }
             if(quantityFirst)
             {
                 Edit(0,"qty","3");
@@ -313,7 +330,9 @@ internal static class SummaryEnterChecks
                 Check(h.Submitted.Length==1 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) && a.DisplayAmount==36,
                     "same root quantity and price must paint before first ACK");
                 ScopedEnterHarness.Wait(()=>estimateFooter.Text==EstimateVisualPolicy.AmountText(start+16),"same root contract before quantity ACK");
+                ReturnToSummary();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП price after Summary qty");
+                ReturnToSummary(afterAck:true);
                 Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                     d.Target.Id==a.Id && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
                     "quantity overlay must not replace the exact native price original");
@@ -340,7 +359,9 @@ internal static class SummaryEnterChecks
                 a.DisplayAmount==(sameRoot?36m:24m) && b.DisplayAmount==(sameRoot?20m:30m),
                 "both native scalars and joint line amount must be visible while A is held");
             ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(sameRoot?96m:94m),"A+B contract before Summary ACK");
+            ReturnToSummary();
             h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП B after Summary A");
+            ReturnToSummary(afterAck:true);
             Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                 d.Target.Id==target.Id && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),"wrong native owner/original");
             h.FinishCrossTab(2,unknown,false);

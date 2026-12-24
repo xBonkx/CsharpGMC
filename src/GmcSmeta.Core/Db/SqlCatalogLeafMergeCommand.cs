@@ -34,7 +34,11 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             yield return new(new(SqlWriteEntity.System,Row.System,"name"),SqlWriteValue.From(SystemName));
         }
     }
-    internal const int MaxLeaves=2;
+    // Keep every existing exact field/identity fence. Ordinary commands
+    // have 998 domain scopes: 9 shared owner/catalog scopes plus 19 per leaf
+    // (14 read fields, the changed link, and 4 position identity scopes).
+    // This also fits the existing 128-row graph batch and 256-link proof.
+    internal const int MaxLeaves=(SqlWriteScopeLocks.MaxDomainRequests-9)/19;
     internal static bool Supports(long count)=>count is >=1 and <=MaxLeaves;
     internal sealed record Review(SqlCatalogRenameCommand.Row Target,IReadOnlyList<NativeLeaf> Leaves,SqlWriteFeedCursor Cursor);
     internal static bool EligiblePacket(IReadOnlyList<NativeLeaf> leaves,long catalog,long count)

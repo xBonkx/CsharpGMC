@@ -126,6 +126,7 @@ public partial class EstimateView
         var pending = pendingReadback?.Command;
         var areaUndo = CaptureScopedAreaHistoryProbe(undo: true);
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
+        var areaExpand = CaptureScopedAreaExpansionProbe();
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
         var materialNoteTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})
@@ -631,7 +632,7 @@ public partial class EstimateView
                     ? purchasePair.Operation : null,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
-                    pendingReadback, areaUndo, areaRedo, ct));
+                    pendingReadback, areaUndo, areaRedo, areaExpand, literalSession, ct));
         }, token);
     }
 

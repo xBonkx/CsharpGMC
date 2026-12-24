@@ -48,6 +48,19 @@ internal static class SqlPlainPositionRead
         """ + " " + NoProcurement;
     private const string PlainEligibility = PlainOwnerEligibility + " " + PlainPositionEligibility;
 
+    // The legal plan workbook has its own exact owner and proves the
+    // procurement row (or absence) separately in the same XML statement.
+    internal static string IndependentRootWithoutProcurement(bool lockAbsence)
+    {
+        var predicate=PlainPositionEligibility.Replace(NoProcurement,"",StringComparison.Ordinal);
+        if (!lockAbsence) return predicate;
+        foreach(var alias in new[]{"dbo.contracts d","dbo.positions ch","dbo.act_lines al",
+            "dbo.shipment_lines sl","dbo.movements m"})
+            predicate=predicate.Replace(alias+" WHERE",alias+" WITH(HOLDLOCK) WHERE",StringComparison.Ordinal);
+        return predicate;
+    }
+
+
     // The reviewed schema has a unique procurement.position_id key. Hold
     // its missing-key range through COMMIT without locking unrelated rows.
     internal const string MaterialPlanMarkupProcurementAbsent =

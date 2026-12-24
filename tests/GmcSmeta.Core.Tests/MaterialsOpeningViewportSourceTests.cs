@@ -122,7 +122,8 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("ReferenceEquals(opening.Data, data) && ReferenceEquals(opening.Source, MaterialsGrid.ItemsSource)", route);
 
         var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
-        Assert.Contains("ReferenceEquals(visit, _checkedMaterialsOpening) && Visible() && Eligible()", handoff);
+        Assert.Contains("ReferenceEquals(visit, _checkedMaterialsOpening)", handoff);
+        Assert.Contains("!visit.ViewChanged && Visible() && Eligible()", handoff);
         Assert.Contains("BindOpeningRows(grid, prefix, Live", handoff);
         Assert.Contains("OpeningGridRows.MeasuredViewportBudget(grid)", handoff);
         Assert.Contains("OpeningGridRows.RowHeightBound(grid)", handoff);
@@ -130,7 +131,7 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.DoesNotContain("OpeningViewportRowBudget(grid.ActualHeight, 64)", handoff);
         // The shared binder checks its owner on each tail Add. Both scoped producers use
         // ScopedLoadInvalid's editor check; the legacy producer must supply the same fence.
-        Assert.Contains("bool Eligible() => ownerAndEditorIdle()", handoff);
+        Assert.Contains("bool Current() => ownerAndEditorIdle()", handoff);
         Assert.DoesNotContain("HasGridEdit(", handoff);
         Assert.Contains("Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)", route);
         Assert.Contains("() => LegacyOwner() && Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(MaterialsGrid)", route);
@@ -142,6 +143,35 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("while (visible.Count < end && (stillOwned is null ? Owns()", grid);
         Assert.Contains("stillOwned() && ReferenceEquals(grid.ItemsSource, visible))) visible.Add", grid);
         Assert.Contains("ReferenceEquals(grid.ItemsSource, visible) && retained?.Invoke() != true", grid);
+    }
+
+    [Fact]
+    public void RapidColdFilterRetainsExactRowsAndReusesTheUnpublishedIndex()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        Assert.Contains("if (DeferColdMaterialsFilter()) return;\n        HideMaterialsOpeningViewport", route);
+        Assert.Contains("(opening.Complete || opening.ViewChanged) && ReferenceEquals(opening.Data, data)", route);
+        Assert.Contains("PrepareLatestOpeningMaterialsFilterAsync(prepared, () => !ScopedLoadInvalid(), token)", route);
+        Assert.Contains("GridViewportOffsets.CaptureReferenceAnchors(grid, currentItem)", route);
+        Assert.Contains("RestoreReferenceAnchorDeferred(grid, anchor", route);
+        var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
+        Assert.Contains("opening.ViewChanged = true", handoff);
+        Assert.Contains("visit.Source = mounted; // before synchronous ItemsSource notifications", handoff);
+        Assert.Contains("visit.ViewChanged && visit.Source is not null", handoff);
+        Assert.Contains("!confirmed || !visit.Complete && !interrupted", handoff);
+        var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");
+        var refresh = preparation.Split("private async Task<bool> PrepareLatestOpeningMaterialsFilterAsync")[1]
+            .Split("private void CancelMaterialsViewProjection")[0];
+        Assert.Contains("prepared.InitialVisibility is not { } index", refresh);
+        Assert.Contains("index.PrepareOpeningFilter", refresh);
+        Assert.Contains("request.IsCurrent && Current()", refresh);
+        Assert.Contains("ReferenceEquals(source, grid?.ItemsSource)", refresh);
+        Assert.DoesNotContain("PrepareMaterialsProjection(", refresh);
+        Assert.DoesNotContain("MaterialsVisibleRows.PrepareDetached", refresh);
+        var offsets = AppResourceSource.ReadSource("GridViewportOffsets.cs");
+        Assert.Contains("GridSelectionScope.IsCurrentRow(grid, current.Item)", offsets);
+        Assert.Contains("GridEditInteraction.HasLayoutBlockingEdit(grid)", offsets);
+        Assert.Contains("SummaryViewportAnchor.Offset(scroll.VerticalOffset, y, anchor.Y, scroll.ScrollableHeight)", offsets);
     }
 
     [Fact]

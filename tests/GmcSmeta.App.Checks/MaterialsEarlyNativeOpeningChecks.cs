@@ -25,6 +25,8 @@ internal static class MaterialsEarlyNativeOpeningChecks
         var loading = type.GetField("_materialsLoading", flags)!;
         var group = type.GetField("_materialsMode", flags)!;
         var sort = type.GetField("_materialsSort", flags)!;
+        var dirty = type.GetField("_materialsSearchDirty", flags)!;
+        var visibleIndex = type.GetField("_materialsVisibleRows", flags)!;
         var pending = type.GetField("_prewarmedMaterialsOpening", flags)!;
         var generation = (int)type.GetField("_materialsLoadVersion", flags)!.GetValue(page)!;
         var previousChild = panel.Child;
@@ -32,6 +34,8 @@ internal static class MaterialsEarlyNativeOpeningChecks
         var previousLoading = loading.GetValue(page);
         var previousGroup = group.GetValue(page);
         var previousSort = sort.GetValue(page);
+        var previousDirty = dirty.GetValue(page);
+        var previousIndex = visibleIndex.GetValue(page);
         var previousVisibility = panel.Visibility;
         var previousContext = SynchronizationContext.Current;
         var dispatcher = page.Dispatcher;
@@ -57,10 +61,13 @@ internal static class MaterialsEarlyNativeOpeningChecks
                 new CostMaterialsPosition(i, 1, null, $"P{i}", "шт", 2m, 5m, 3m, null, "", "", "", false)).ToArray();
             var data = new CostMaterialsData([(1L, "Система", false, null)], raw, 0m, null, false);
             var labels = MaterialsProjection.SystemLabels(data.Systems);
-            foreach (var (grouping, sorting, query, fail) in new[] {
-                ("kp", "kp", "", false), ("kp", "kp", "", true),
-                ("sup", "name", "P2", false), ("kp", "name", "P2", false), ("kp", "kp", "P2", false) })
+            foreach (var (grouping, sorting, query, fail, changeFilter) in new[] {
+                ("kp", "kp", "", false, false), ("kp", "kp", "", true, false),
+                ("sup", "name", "P2", false, false), ("kp", "name", "P2", false, false), ("kp", "kp", "P2", false, false),
+                ("kp", "kp", "", false, true) })
             {
+                loading.SetValue(page, false);
+                dirty.SetValue(page, false);
                 group.SetValue(page, grouping);
                 sort.SetValue(page, sorting);
                 view.MaterialsSearch.Text = query;
@@ -120,6 +127,25 @@ internal static class MaterialsEarlyNativeOpeningChecks
                             throw new Exception($"Automatic-height Materials must use real visible rows + 4: {mounted}/{shown}.");
                     }
                     var first = source[1];
+                    DataGridCellInfo held = default;
+                    var retainedCount = source.Count;
+                    if (changeFilter)
+                    {
+                        var row = source[Math.Min(6, source.Count - 1)];
+                        held = new DataGridCellInfo(row, grid.Columns.First(c => c.Visibility == Visibility.Visible));
+                        grid.CurrentCell = held;
+                        if (!grid.SelectedCells.Contains(held)) grid.SelectedCells.Add(held);
+                        grid.ScrollIntoView(row);
+                        page.UpdateLayout();
+                        retainedCount = source.Count;
+                        if (grid.BeginEdit()) throw new Exception("Read-only first frame admitted an edit.");
+                        view.MaterialsSearch.Text = row.Name;
+                        view.MaterialsSearch.Text = "нет такой детали";
+                        view.MaterialsSearch.Text = row.Name;
+                        if (!ReferenceEquals(grid.ItemsSource, source) || !grid.SelectedCells.Contains(held) ||
+                            !ReferenceEquals(grid.CurrentCell.Item, row))
+                            throw new Exception("Changing the cold filter discarded real rows or the selected cell.");
+                    }
                     if (fail) native.SetException(new InvalidOperationException("Synthetic read failure"));
                     else native.SetResult(true);
                     Until(() => projection.IsCompleted);
@@ -127,6 +153,26 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     {
                         if (projection.Exception?.GetBaseException().Message != "Synthetic read failure" || grid.ItemsSource is not null)
                             throw new Exception("Failed evidence retained the early collection");
+                    }
+                    else if (changeFilter)
+                    {
+                        projection.GetAwaiter().GetResult();
+                        if (!ReferenceEquals(grid.ItemsSource, source) || source.Count != retainedCount)
+                            throw new Exception("Obsolete cold filter appended more rows or discarded its prefix.");
+                        var prepared = projection.GetType().GetProperty("Result")!.GetValue(projection)!;
+                        var refilter = (Task<bool>)Call("PrepareLatestOpeningMaterialsFilterAsync", prepared,
+                            (Func<bool>)(() => true), stop.Token)!;
+                        Until(() => refilter.IsCompleted);
+                        var index = (MaterialsVisibleRows)prepared.GetType().GetProperty("InitialVisibility")!.GetValue(prepared)!;
+                        if (!refilter.GetAwaiter().GetResult() || !index.PreparedVisibleRows.Any(row => ReferenceEquals(row, held.Item)))
+                            throw new Exception("Latest filter did not reuse the selected actual row.");
+                        visibleIndex.SetValue(page, index);
+                        Call("PublishMaterialsFilter", index.PreparedVisibleRows.ToList(), true);
+                        page.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                        page.UpdateLayout();
+                        if (!ReferenceEquals(grid.CurrentCell.Item, held.Item) || !grid.SelectedCells.Contains(held) ||
+                            !GridViewportOffsets.VisibleItems(grid).Any(row => ReferenceEquals(row, held.Item)))
+                            throw new Exception("Confirmed filter lost the surviving cell or viewport anchor.");
                     }
                     else
                     {
@@ -142,6 +188,11 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     descriptor.RemoveValueChanged(grid, Observe);
                     if(source is not null) source.CollectionChanged -= ObserveRows;
                     Call("HideMaterialsOpeningViewport", generation);
+                    if (changeFilter)
+                    {
+                        visibleIndex.SetValue(page, previousIndex);
+                        grid.ItemsSource = null;
+                    }
                 }
             }
         }
@@ -151,6 +202,8 @@ internal static class MaterialsEarlyNativeOpeningChecks
             loading.SetValue(page, previousLoading);
             group.SetValue(page, previousGroup);
             sort.SetValue(page, previousSort);
+            dirty.SetValue(page, previousDirty);
+            visibleIndex.SetValue(page, previousIndex);
             panel.Visibility = previousVisibility;
             panel.Child = previousChild;
             SynchronizationContext.SetSynchronizationContext(previousContext);

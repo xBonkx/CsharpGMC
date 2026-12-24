@@ -80,14 +80,14 @@ public sealed partial class CatalogWindow
                         // Snapshot, not only the catalog usage count.
                         var positions=string.Join("\n",review.Leaves.Select(leaf=>
                             $"Раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}."));
-                        var message=$"Объединить «{entry.Name}» с «{review.Target.Name}»?\n"+
+                        var message=$"Объединить «{entry.Name}» ({entry.Unit}) с «{review.Target.Name}» ({review.Target.Unit})?\n"+
                             $"Объект: {first.ObjectName} (ID {first.Owner.ObjectId}), КП: {first.DocumentName} (ID {first.Owner.ContractId}).\n"+
-                            positions+"\nБудет изменена только привязка показанных позиций к справочнику. Наименования, количества и цены в КП останутся прежними. "+
-                            "Исходная карточка будет удалена; отмены нет.";
-                        if(MessageBox.Show(this,message,"Справочник",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                            $"Позиций: {review.Leaves.Count}. Будет изменена только их привязка к справочнику. Наименования, количества и цены в КП останутся прежними. "+
+                            "Исходная карточка будет удалена; отмены нет.\n\n"+positions;
+                        var mergeLeaf=new SqlCatalogLeafMergeCommand(basis,review,edit.Desired.Key,Guid.NewGuid(),_renameSession);
+                        if(!WorkspaceDeletionDialog.Confirm(this,"Объединение карточек справочника",message)) return;
                         if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor) ||
                             !review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
-                        var mergeLeaf=new SqlCatalogLeafMergeCommand(basis,review,edit.Desired.Key,Guid.NewGuid(),_renameSession);
                         await WriteOrResolveRenameAsync(null,false,leaf:mergeLeaf);
                         return;
                     }

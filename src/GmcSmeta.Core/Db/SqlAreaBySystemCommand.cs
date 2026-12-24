@@ -223,7 +223,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Не подтверждена схема связей для собственного служебного раздела м².");
         if (renewalSource is not null)
         {
-            RequireStored(renewalSource);
+            RequireStored(conn,tx,renewalSource,default);
             VerifyWholeEdges(conn,tx,renewalSource.Ids,ExpansionResult(),default);
         }
         var affected = AffectedGroups();
@@ -276,7 +276,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         }
         else
         {
-            RequireStored(inverse);
+            RequireStored(conn,tx,inverse,default);
             logicalIds = inverse.Ids;
             if (CreatesWhole)
             {
@@ -308,15 +308,22 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Журнал не подтвердил точные ID м².");
         }
         return receipt;
-
-        void RequireStored(Inverse inverse)
-        {
-            var length = protectedOriginal.PayloadSize(inverse.Ids.Length);
-            var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, inverse.Source, length, default);
-            if (!ReadOwnIds(payload, inverse.Source).SequenceEqual(inverse.Ids))
-                throw new SqlWriteDependencyException("Состав собственной свёртки м² не подтверждён журналом.");
-        }
     }
+
+    private void RequireStored(SqlConnection conn,SqlTransaction tx,Inverse inverse,CancellationToken token)
+    {
+        var length = protectedOriginal.PayloadSize(inverse.Ids.Length);
+        var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, inverse.Source, length, token);
+        if (!ReadOwnIds(payload, inverse.Source).SequenceEqual(inverse.Ids))
+            throw new SqlWriteDependencyException("Состав собственной свёртки м² не подтверждён журналом.");
+    }
+
+    // Explicit Expand can use an older step still held by this same local
+    // session. Re-read its exact operation locator; never search by section name,
+    // a visible summary ID or another user's journal session.
+    internal void RequireStoredExpansionSource(SqlConnection conn,SqlTransaction tx,
+        SqlWriteExecutionResult result,Guid owner,CancellationToken token) =>
+        RequireStored(conn,tx,HistoryIds(result,owner),token);
 
     internal void RequireReadbackEdges(SqlConnection conn, SqlTransaction tx, SqlWriteExecutionResult result, CancellationToken token)
     {

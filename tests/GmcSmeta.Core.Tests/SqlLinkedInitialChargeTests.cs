@@ -86,6 +86,67 @@ public sealed class SqlLinkedInitialChargeTests
     }
 
     [Theory]
+    [InlineData("sum", "Smr",true)]
+    [InlineData("percent","Smr",false)]
+    [InlineData("systems","Smr",true)]
+    [InlineData("pos","Transport",false)]
+    [InlineData("sum","Transport",true)]
+    [InlineData("pos","Pnr",true)]
+    public void SpecialFinancialChargeReadbackReusesExactPublishedGraphAndTag(string mode,string fieldName,bool main)
+    {
+        var field=Enum.Parse<SqlActChargeField>(fieldName);
+        var graph=new SqlActChargeCommand.LinkedInitialNativeGraph("legal headers","native act lines","peer lines and headers","storage digest");
+        var basis=FinancialOriginal(mode,field,graph,main);
+        var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        SqlActChargeCommand Prepare()=>SqlActChargeCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,12.25m);
+        SqlWriteReceipt Receipt(SqlActChargeCommand cmd)=>new(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var command=Prepare();var own=Receipt(command);var scope=command.PrepareScope(command.Intent);
+        var after=basis.Advance(SqlWriteValue.From(12.25d));
+        bool? Proof(SqlActChargeOriginal observed,SqlWriteReceipt? evidence=null,SqlWriteScopePlan? plan=null)=>
+            command.MatchLinkedChargeReadback(2,10,plan??scope,evidence??own,[observed]);
+        SqlActChargeOriginal Observed(SqlActChargeCommand.LinkedInitialNativeGraph? witness,
+            Func<SqlActChargeOriginal.Scope,SqlActChargeOriginal.Scope>? change=null,bool financial=true)=>
+            FinancialOriginal(mode,field,witness,main,transform:change,financial:financial).Advance(after.Value);
+        // The postimage is the actual ReadEditable original, not a reconstruction
+        // from the rounded charge shown in the grid. No separate SQL is needed.
+        Assert.Null(command.MatchPlainChargeReadback(2,10,own,[after]));
+        Assert.True(Proof(after));
+        Assert.False(Proof(basis));
+        Assert.False(Proof(after.Advance(SqlWriteValue.From(Math.BitIncrement(12.25d)))));
+        Assert.Null(Proof(after,Receipt(Prepare())));
+        Assert.Null(command.MatchLinkedChargeReadback(2,10,scope,own,null));
+        Assert.Null(command.MatchLinkedChargeReadback(2,10,scope,own,[after,after]));
+        foreach(var changed in new[]{graph with {LocalFinancialHeaders="new"},graph with {OwnLines="new"},
+            graph with {PeerLinesAndHeaders="new"},graph with {FinancialStorage="new"},graph with {FinancialStorage=null}})
+            Assert.Null(Proof(Observed(changed)));
+        Assert.Null(Proof(Observed(null)));
+        Assert.Null(Proof(Observed(null,financial:false)));
+        foreach(var modify in new Func<SqlActChargeOriginal.Scope,SqlActChargeOriginal.Scope>[] {
+            h=>h with {Signed=true},h=>h with {BaseContractId=5},h=>h with {AgreementId=5},
+            h=>h with {ObjectId=5},h=>h with {Epoch=Guid.NewGuid()},
+            h=>h with {SpecialForm=h.SpecialForm! with {Id=6}},h=>h with {SpecialForm=h.SpecialForm! with {Rules="{\"round_rows\":true}"}},
+            h=>h with {SpecialForm=h.SpecialForm! with {RowsExact=false}},h=>h with {SpecialForm=h.SpecialForm! with {VatRateBits=0}},
+            h=>h with {GroupFingerprint="other"},h=>h with {GrossAdjustmentCents=1},h=>h with {LinkedInitialNet="{}"}})
+            Assert.Null(Proof(Observed(graph,modify)));
+        var fences=new List<SqlWriteScopeKey>{new(SqlWriteEntity.Tag,5,SqlWriteScopeRole.Identity),
+            new(SqlWriteEntity.Agreement,3,SqlWriteScopeRole.Aggregate),new(SqlWriteEntity.Act,10,SqlWriteScopeRole.Aggregate,"quantity_graph")};
+        if(!main) fences.Add(new(SqlWriteEntity.Contract,4,SqlWriteScopeRole.State));
+        foreach(var fence in fences)
+            Assert.Null(Proof(after,plan:new(scope.Requests.Where(request=>request.Key!=fence))));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
+        Assert.True(undo.MatchLinkedChargeReadback(2,10,undo.PrepareScope(undo.Intent),Receipt(undo),[basis]));
+        Assert.Null(undo.MatchLinkedChargeReadback(2,10,undo.PrepareScope(undo.Intent),own,[basis]));
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
+        Assert.True(redo.MatchLinkedChargeReadback(2,10,redo.PrepareScope(redo.Intent),Receipt(redo),[after]));
+
+        // Without exact financial storage/graph this special-form proof must
+        // stay on the existing SQL readback, not settle based on the scalar.
+        var plain=FinancialOriginal(mode,field,null,main,financial:false);
+        var plainCommand=SqlActChargeCommand.CreateOwnedSchema32(nonce,plain,Guid.NewGuid(),session,12.25m);
+        Assert.Null(plainCommand.MatchLinkedChargeReadback(2,10,plainCommand.PrepareScope(plainCommand.Intent),Receipt(plainCommand),[plain.Advance(after.Value)]));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void LinkedManualAllocationPreservesTheExistingIndependentPnrAndExactSectionEvidence(bool financial)
@@ -211,7 +272,11 @@ public sealed class SqlLinkedInitialChargeTests
         Assert.Contains("if(original.SpecialFinancialCharge)",charge);
         Assert.Contains("FinancialStorage",charge);
         Assert.Contains("CASE WHEN @financial=0 AND @field<>N'transport_amount' THEN transport_amount END",charge);
-        Assert.Contains("MatchesFinancialReadback",File.ReadAllText(Path.Combine(db,"SqlActReceiptReadback.cs")));
+        var readback=File.ReadAllText(Path.Combine(db,"SqlActReceiptReadback.cs"));
+        Assert.Contains("MatchesFinancialReadback",readback); // full fallback if evidence missing
+        Assert.Contains("chargeReadback.MatchLinkedChargeReadback(contractId,actId,command.DomainScope,receipt,freshCharges)) is bool match)",readback);
+        Assert.True(readback.IndexOf("chargeReadback.MatchLinkedChargeReadback",StringComparison.Ordinal)<
+            readback.IndexOf("var positions = new Dictionary",StringComparison.Ordinal));
     }
 
     [Fact]

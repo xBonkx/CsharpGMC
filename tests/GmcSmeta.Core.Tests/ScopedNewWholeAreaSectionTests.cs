@@ -129,6 +129,36 @@ public sealed class ScopedNewWholeAreaSectionTests
         Assert.False(forward.MatchesReadback(new(basis.Identity,collapsed),ack));
     }
 
+    [Fact]
+    public void EarlierOwnWholeOperationOnlyMatchesItsExactGeneratedSectionNotALaterSameNamedSection()
+    {
+        var basis=Assert.IsType<SqlAreaBySystemCommand.Original>(Basis().WholeVariant);
+        var owner=Guid.NewGuid();
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),owner);
+        var receipt=Ack(collapse,80,90,91);
+        var collapsed=basis.ProjectCollapsed([90,91,80]);
+        var changedTables=collapsed.Snapshot.TableNames.ToDictionary(t=>t,t=>collapsed.Snapshot.Rows(t)
+            .Select(r=>new Dictionary<string,object?>(r,StringComparer.Ordinal)).ToList());
+        // A later peer creates a distinct, same-name service section; it is
+        // never the section owned by our earlier immutable operation.
+        changedTables["systems"].Add(new(changedTables["systems"].Single(r=>Equals(r["id"],80L)),StringComparer.Ordinal)
+            {["id"]=81L,["order"]=6});
+        var withPeer=new CellWriteBaseline(new UndoSnapshot(1,changedTables),collapsed.Context);
+        Assert.False(collapse.MatchesReadback(new(basis.Identity,withPeer),receipt));
+        Assert.False(collapse.MatchesReadback(new(basis.Identity,basis.ProjectCollapsed([90,91,81])),receipt));
+        Assert.Throws<InvalidOperationException>(()=>collapse.PrepareOwnExpand(receipt,Guid.NewGuid(),Guid.NewGuid()));
+        // A later local edit followed by exact restoration leaves the older
+        // operation eligible; explicit expansion owns its own new intent,
+        // not an unrelated newer Undo entry.
+        var restored=basis.ProjectCollapsed([90,91,80]);
+        Assert.True(collapse.MatchesReadback(new(basis.Identity,restored),receipt));
+        var expand=collapse.PrepareOwnExpand(receipt,Guid.NewGuid(),owner);
+        Assert.NotEqual(collapse.Intent.OperationId,expand.Intent.OperationId);
+        Assert.Contains(expand.Intent.Expectations,e=>e.Target.Field=="m2_source_operation" &&
+            Equals(e.Expected.Value,collapse.Intent.OperationId));
+        Assert.True(expand.MatchesReadback(new(basis.Identity,basis.Image),Ack(expand,80,90,91)));
+    }
+
     [Theory]
     [InlineData(false,0)]
     [InlineData(false,1)]
