@@ -2296,6 +2296,8 @@ public partial class EstimateView
     private void MaterialsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _scopedMaterialsEditor = null;
+        _addressedMaterialsPurchase = _scopedReadNonce is null ? null : CaptureMaterialsPurchase(e);
+        if (_addressedMaterialsPurchase is not null && _scopedCellBurst is not null) return;
         if (_scopedReadNonce is { } nonce)
         {
             if (_inputReadback is not null && e.Row.Item is MaterialsRow candidate &&
@@ -2319,7 +2321,7 @@ public partial class EstimateView
                     ScopedMaterialsCompanyQuantityBasis(scopedRow, field, financialCursor) is not null))) ||
                 _scopedMaterialsCursor is not { } cursor)
             {
-                e.Cancel = true;
+                e.Cancel = _addressedMaterialsPurchase is null;
                 return;
             }
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
@@ -2434,10 +2436,17 @@ public partial class EstimateView
         var scoped = _scopedMaterialsEditor;
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            _addressedMaterialsPurchase = null;
             _scopedMaterialsEditor = null;
             return;
         }
-        if (scoped is not null || _scopedReadNonce is not null)
+        if (_addressedMaterialsPurchase is {} purchase && EndCostPurchase(purchase,e) is bool submitted)
+        {
+            e.Cancel = !submitted;
+            if (submitted) { _addressedMaterialsPurchase = null; _scopedMaterialsEditor = null; }
+            return;
+        }
+        if (scoped is not null || _scopedReadNonce is not null || _addressedMaterialsPurchase is not null)
         {
             e.Cancel = scoped is null || e.Row.Item is not MaterialsRow scopedRow ||
                 GridEditInteraction.FindTextEditor(e.EditingElement) is not { } scopedEditor ||
@@ -2445,7 +2454,7 @@ public partial class EstimateView
             // WPF keeps the same editor alive after a canceled commit. Keep
             // its original intent context too, so correction of invalid input
             // needs no new baseline. A stale context still fails every guard.
-            if (!e.Cancel) _scopedMaterialsEditor = null;
+            if (!e.Cancel) { _scopedMaterialsEditor = null; _addressedMaterialsPurchase = null; }
             return;
         }
         _scopedMaterialsEditor = null;

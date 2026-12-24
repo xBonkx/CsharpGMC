@@ -1910,6 +1910,8 @@ public partial class EstimateView
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _scopedSummaryInlineEdit = null;
+        _addressedSummaryPurchase = _scopedReadNonce is null ? null : CaptureSummaryPurchase(e);
+        if (_addressedSummaryPurchase is not null && _scopedCellBurst is not null) return;
         var column = SummaryColumnKey(e.Column);
         if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidate && _estimate is { Locked: false } &&
@@ -1925,6 +1927,7 @@ public partial class EstimateView
         }
         if (e.Row.Item is not SummaryRow row || !SummaryCellAllowed(row, column))
         {
+            if (_addressedSummaryPurchase is not null) return;
             e.Cancel = true;
             SetStatus(SummaryUnavailableEditReason(e.Row.Item as SummaryRow, column), true);
             return;
@@ -2004,8 +2007,20 @@ public partial class EstimateView
         }
         if (e.EditAction != DataGridEditAction.Commit)
         {
+            _addressedSummaryPurchase = null;
             _scopedSummaryInlineEdit = null;
             return;
+        }
+        if (_addressedSummaryPurchase is {} purchase)
+        {
+            if (EndCostPurchase(purchase,e) is bool submitted)
+            {
+                e.Cancel = !submitted;
+                if (submitted) { _addressedSummaryPurchase = null; _scopedSummaryInlineEdit = null; }
+                return;
+            }
+            if (_scopedSummaryInlineEdit is null) { e.Cancel = true; return; }
+            _addressedSummaryPurchase = null; // the original scoped editor owns its formula/clear fallback
         }
         if (e.Row.Item is not SummaryRow row ||
             !SummarySnapshotReady && !SummaryBurstScalarReady(row, SummaryColumnKey(e.Column)))
