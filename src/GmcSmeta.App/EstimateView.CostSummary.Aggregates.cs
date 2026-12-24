@@ -337,7 +337,7 @@ public partial class EstimateView
         {
             var drafts = _summaryMoneyDrafts.Values.ToArray();
             var tab = _acceptedCellTab;
-            var arrival = _scopedCellBurst?.Arrival as WarmSummaryQty;
+            var arrival = _scopedCellBurst?.Arrival as WarmSummaryRoot;
             bool ExactArrival() => arrival is null || tab is not null && ReferenceEquals(tab,NavigableCellTab) &&
                 ReferenceEquals(WarmPaintPrefix(tab,"summary",_scopedCellReadbacks.Count),arrival);
             var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival();

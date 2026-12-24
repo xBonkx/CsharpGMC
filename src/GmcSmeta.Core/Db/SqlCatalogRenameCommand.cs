@@ -9,8 +9,14 @@ namespace GmcSmeta.Core.Db;
 internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_catalog_rename";
-    internal sealed record Row(long Id, string Key, string Name, string Unit, long Uses, string Links);
-    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item)
+    internal sealed record Row(long Id, string Key, string Name, string Unit, long Uses, string Links)
+    {
+        internal bool UnusedWithoutHistory=>Uses==0 && Links==EmptyLinksDigest;
+    }
+    private static string DigestLinks(IReadOnlyList<object?[]> positions,IReadOnlyList<object?[]> prices)=>
+        SqlActSignatureCommand.Digest(new {positions,prices});
+    internal static readonly string EmptyLinksDigest=DigestLinks([],[]);
+    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item,bool MergeReady=false)
     {
         // ForSelection counted the complete physical position set, not just priced rows.
         // Without any positions the management page's latest-price OUTER APPLY has no donor.
@@ -25,7 +31,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
     private const int MaxLinks = 256;
 
-    private static bool Reversible(Row row) => row.Id>0 && row.Uses is >=0 and <=MaxLinks && row.Links.Length==64 &&
+    internal static bool Reversible(Row row) => row.Id>0 && row.Uses is >=0 and <=MaxLinks && row.Links.Length==64 &&
         row.Name.Length is >0 and <=2000 && !string.IsNullOrWhiteSpace(row.Name) && row.Name.Trim(' ')==row.Name.Trim() &&
         row.Unit.Length<=32 && (row.Unit.Length==0 || !string.IsNullOrWhiteSpace(row.Unit)) &&
         row.Unit.Trim(' ')==row.Unit.Trim() && row.Key.Length<=600 && row.Key==Catalog.Key(row.Name,row.Unit);
@@ -131,13 +137,23 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
     internal static Basis? ForSelection(SqlConnection conn,SqlTransaction tx,string nonce,SqlWriteFeedCursor cursor,
         SqlServerWorkspaceNavigation.CatalogEntry entry,CancellationToken ct)
     {
-        if (entry.Uses>MaxLinks || !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(FixtureKind)) return null;
+        if(entry.Uses>MaxLinks) return null;
+        var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct);
+        if(!kinds.Contains(FixtureKind)) return null;
         try
         {
             _=SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx);
             var row=Read(conn,tx,entry.Id,false,ct);
-            return row is not null && Reversible(row) && row.Name==entry.Name && row.Unit==entry.Unit &&
-                row.Uses==entry.Uses ? new(nonce,cursor,row) : null;
+            if(row is null || !Reversible(row) || row.Name!=entry.Name || row.Unit!=entry.Unit || row.Uses!=entry.Uses)
+                return null;
+            var mergeReady=false;
+            if(kinds.Contains(SqlCatalogUnusedMergeCommand.FixtureKind) && row.UnusedWithoutHistory)
+            {
+                // Optional merge evidence must not hide an ordinary rename.
+                try { mergeReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx); }
+                catch(SqlException) when(!ct.IsCancellationRequested) { }
+            }
+            return new(nonce,cursor,row,mergeReady);
         }
         // The extra proof is optional: missing metadata rights, a changed index or an unavailable
         // witness table must not turn a successfully readable history into an editable one.
@@ -250,7 +266,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
         if (positions is null || !r.NextResult()) return null;
         var prices=Rows(r,ct);
         if (prices is null || r.NextResult()) return null;
-        return new(id,key,name,unit,positions.Count,SqlActSignatureCommand.Digest(new {positions,prices}));
+        return new(id,key,name,unit,positions.Count,DigestLinks(positions,prices));
     }
 
     private static List<object?[]>? Rows(DbDataReader r,CancellationToken ct)

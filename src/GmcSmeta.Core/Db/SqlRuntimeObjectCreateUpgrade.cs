@@ -48,6 +48,16 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCompanyContactCommand.FixtureKind,SqlCompanyContactCommand.ReviewedShape);
 
+    internal static bool EnableCatalogUnusedMerge(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch)
+    {
+        // Merge lives in the existing rename form. Reuse its exact idle
+        // administrative preparation instead of a second range installer.
+        var rename=EnableCatalogRename(conn,tx,target,deployment,epoch);
+        return EnableKind(conn,tx,target,deployment,epoch,SqlCatalogUnusedMergeCommand.FixtureKind,
+            SqlCatalogUnusedMergeCommand.ReviewedShape)||rename;
+    }
+
     internal static bool EnableCatalogRename(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
         string deployment,Guid epoch) =>
         EnableKind(conn,tx,target,deployment,epoch,SqlCatalogRenameCommand.FixtureKind,

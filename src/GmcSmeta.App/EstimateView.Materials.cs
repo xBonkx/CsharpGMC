@@ -536,7 +536,7 @@ public partial class EstimateView
             WarmSalePeer(series,source.Id,cell) is {} other &&
             other.Source.Qty==source.Qty && other.Source.Price==source.Price && other.Source.SystemId==source.SystemId &&
             (!frozen.Contains(source.Id) && CostRowPriceInputReady(series,cell) ||
-                ReferenceEquals(frozen.Row,row) && WarmOpposingSale(series,frozen,source.Id,cell));
+                ReferenceEquals(frozen.Row,row) && WarmOpposingNumber(series,frozen,source.Id,cell));
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
             (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && WarmMaterialSale(held,adopted) &&
@@ -590,7 +590,7 @@ public partial class EstimateView
             if (dependent)
             {
                 if (!ReferenceEquals(prefix.Row,row) || editor.Originals?.Numbers.GetValueOrDefault((id,"price")) is not {} nativePrice ||
-                    !WarmOpposingSale(burst,prefix,id,nativePrice) || prefix.First.Command.Adapter is not SqlPurchasePriceKeyCommand firstQty ||
+                    !WarmOpposingNumber(burst,prefix,id,nativePrice) || prefix.First.Command.Adapter is not SqlPurchasePriceKeyCommand firstQty ||
                     prepared.Adapter is not SqlPurchasePriceKeyCommand nextSale || !nextSale.FollowsLiteralEstimateField(firstQty,nativePrice)) return false;
                 sameField=incoming.OtherFieldOriginal=nativePrice;
                 quantityBatch=prefix.Batch with { Scalar=MaterialDisplayCell.Quantity };
@@ -1277,7 +1277,7 @@ public partial class EstimateView
             EnsureMaterialsView();
             var options = CaptureMaterialsProjectionOptions();
             // Only a cold view has no live rows to reuse or disclosure to preserve.
-            var initialFilter = _materialsBuilt.Count == 0 && MaterialsGrid?.ItemsSource is null
+            MaterialsFilterOptions? initialFilter = _materialsBuilt.Count == 0 && MaterialsGrid?.ItemsSource is null
                 ? CaptureMaterialsFilter() : null;
             if (readNonce is { } nonce)
             {
@@ -1303,8 +1303,7 @@ public partial class EstimateView
                     !ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||
                     (supplierPublication is not null && _scopedConfirmedReadback?.Receipt.OperationId == supplierPublication.Receipt.OperationId) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid);
-                var canOpenGrid = supplierPublication is null && initialFilter is { NoCost: false, NoPrice: false, SystemId: null } filter &&
-                    string.IsNullOrWhiteSpace(filter.Query) && _materialsData is null && options is { Mode: "kp", Sort: "kp" };
+                var canOpenGrid = supplierPublication is null && CanOfferMaterialsPrefix(options, initialFilter) && _materialsData is null;
                 var source = canOpenGrid ? new TaskCompletionSource<CostMaterialsData>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
                 using var earlyCancel = canOpenGrid ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
                 void OfferSource(CostMaterialsData data) => source!.TrySetResult(data);
@@ -1742,19 +1741,40 @@ public partial class EstimateView
     }
 
     internal static List<MaterialsRow> MaterialsBuildOrderedRows(List<CostMaterialsPosition> top,
-        Dictionary<long, string> labels, string mode, CancellationToken token, bool regroupPublished = false)
+        Dictionary<long, string> labels, string mode, CancellationToken token, bool regroupPublished = false,
+        int openingRows = 0, Action<MaterialsRow[]>? gridOpening = null, Predicate<MaterialsRow>? openingLeafFilter = null)
     {
         token.ThrowIfCancellationRequested();
         var rows = new List<MaterialsRow>();
+        List<MaterialsRow>? first = gridOpening is not null && openingRows > 0 ? new(openingRows) : null;
+        void Add(MaterialsRow row)
+        {
+            rows.Add(row);
+            if (first is null ||
+                !(openingLeafFilter?.Invoke(row) ?? MaterialsVisibleRows.OpeningUnfilteredVisible(row))) return;
+            first.Add(row);
+            if (first.Count == openingRows)
+            {
+                token.ThrowIfCancellationRequested();
+                gridOpening!(first.ToArray());
+                first = null;
+            }
+        }
+        List<MaterialsRow> Finish()
+        {
+            token.ThrowIfCancellationRequested();
+            if (first is { Count: > 0 }) gridOpening!(first.ToArray());
+            return rows;
+        }
         if (mode == "kp")
         {
             var number = 1;
             foreach (var p in top)
             {
                 token.ThrowIfCancellationRequested();
-                rows.Add(MaterialsPositionRow(p, (number++).ToString(Ru), labels.GetValueOrDefault(p.SystemId)));
+                Add(MaterialsPositionRow(p, (number++).ToString(Ru), labels.GetValueOrDefault(p.SystemId)));
             }
-            return rows;
+            return Finish();
         }
         if (mode is "sup" or "sup_same")
         {
@@ -1763,29 +1783,32 @@ public partial class EstimateView
                 token.ThrowIfCancellationRequested();
                 var members = g.Members;
                 var header = MaterialsSupplierHeader(g.Supplier, members, g.Cost);
-                rows.Add(header);
+                if (gridOpening is not null) header.HasChildren = members.Count != 0;
+                Add(header);
                 if (mode == "sup")
                 {
                     foreach (var p in members)
                     {
                         token.ThrowIfCancellationRequested();
-                        rows.Add(MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), header));
+                        Add(MaterialsPositionRow(p, "", labels.GetValueOrDefault(p.SystemId), header));
                     }
                 }
                 else
                 {
-                    rows.AddRange(MaterialsMergedRows(members, labels, token, header, regroupPublished));
+                    foreach (var row in MaterialsMergedRows(members, labels, token, header, regroupPublished, prelink: gridOpening is not null))
+                        Add(row);
                 }
             }
-            return rows;
+            return Finish();
         }
         // «Одинаковые вместе» (same): имя+ед. на одной строке, сумма количеств.
-        rows.AddRange(MaterialsMergedRows(top, labels, token, regroupPublished: regroupPublished));
-        return rows;
+        foreach (var row in MaterialsMergedRows(top, labels, token, regroupPublished: regroupPublished, prelink: gridOpening is not null))
+            Add(row);
+        return Finish();
     }
 
     private static IEnumerable<MaterialsRow> MaterialsMergedRows(List<CostMaterialsPosition> top,
-        Dictionary<long, string> labels, CancellationToken token, MaterialsRow? parent = null, bool regroupPublished = false)
+        Dictionary<long, string> labels, CancellationToken token, MaterialsRow? parent = null, bool regroupPublished = false, bool prelink = false)
     {
         foreach (var ps in GmcSmeta.Core.Domain.MaterialsMerge.Groups(top))
         {
@@ -1796,6 +1819,7 @@ public partial class EstimateView
                 continue;
             }
             var group = MaterialsMergedHeader(ps, labels, parent);
+            if (prelink) group.HasChildren = true;
             yield return group;
             foreach (var p in ps)
             {

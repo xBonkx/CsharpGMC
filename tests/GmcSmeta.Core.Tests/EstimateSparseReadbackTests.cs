@@ -177,6 +177,28 @@ public sealed class EstimateSparseReadbackTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true,"1.01")]
+    [InlineData(false,"1.00")]
+    public void StrictMixedLiteralUsesTheSameCurrentSummaryMapping(bool roundRows,string saleCents)
+    {
+        Database.Exec(_conn,$"UPDATE positions SET qty=1,price=1.00500049,purchase_price=3.005,work_cost=2.345678912,work_sell=5.005,work_price=0.25,cost_color='#123456',cost_note='test' WHERE id={_otherSystemRow}");
+        using var cmd=_conn.CreateCommand();
+        cmd.CommandText="SELECT NULL,p.system_id,3,p.name,p.unit,p.catalog_item_id,p.note,'КП','Раздел','tst',0"+
+            SqlPlainPositionRead.LiteralFinancialDisplayExtra+
+            $" FROM positions p CROSS JOIN (SELECT {(int)SqlPositionFeedFields.SalePrice} AS mask) requested WHERE p.id={_otherSystemRow}";
+        using var r=cmd.ExecuteReader(); Assert.True(r.Read()); Assert.Equal(29,r.FieldCount);
+        _ = new EstimateReader.LiteralDisplayRow(r,_contract,_otherSystemRow);
+        var mapped=EstimateReader.LiteralDisplayRow.DecodeFinancialDisplay(r,(int)_otherSystemRow,(int)_sub,r.GetString(3),r.GetString(4),r.GetString(27));
+        var row=SqlServerCostSummary.FinalizeRow(mapped,roundClientRows:roundRows);
+        Assert.Equal(decimal.Parse(saleCents,System.Globalization.CultureInfo.InvariantCulture),row.MSell);
+        Assert.Equal(3m,row.MCost); Assert.Equal(2.35m,row.WCost); Assert.Equal(5m,row.WSell);
+        Assert.Equal(2.345678912m,row.MarkupCostOverride); Assert.Equal(2.345679m,row.UWcost);
+        Assert.Equal("test",row.CostNote); Assert.Equal("#123456",row.CostColor);
+        Assert.True(row.ProcurementIdentityKnown); Assert.Null(row.NativeProcurementId); Assert.Null(row.FactPrice); Assert.False(row.Kids);
+        Assert.False(SqlServerCostSummary.CanPatchPlanningRow(row,row with { CostNote="peer" },SqlPositionFeedFields.SalePrice));
+    }
+
+    [Theory]
     [InlineData(SqlPositionFeedFields.SalePrice)]
     [InlineData(SqlPositionFeedFields.Quantity)]
     public void SecondOwnedLiteralUsesCanonicalDeltaWithoutReadingPositionsAgain(SqlPositionFeedFields changed)

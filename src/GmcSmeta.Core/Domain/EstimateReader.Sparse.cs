@@ -123,18 +123,41 @@ public static partial class EstimateReader
         private static readonly PositionColumns Columns = new(19,1,20,21,3,4,12,13,11,22,6,23,14,24,25,26,15,27);
         private readonly PositionRow row;
         private readonly Totals.NativeClientValues? native;
+        private readonly CostSummaryRow? financial;
         private readonly long contract, objectId;
         private readonly SqlPositionFeedFields mask;
         private readonly SqlTransaction? capture;
         internal LiteralDisplayRow(DbDataReader r, long contractId, long position, SqlTransaction? snapshot = null)
         {
             contract = contractId; capture = snapshot;
-            if (r.FieldCount != 28 || SqlInteger.ReadInt64(r,19) != position || !r.IsDBNull(20) ||
+            if (r.FieldCount is not (28 or 29) || SqlInteger.ReadInt64(r,19) != position || !r.IsDBNull(20) ||
                 (SqlPositionFeedFields)r.GetInt32(16) is not (SqlPositionFeedFields.SalePrice or SqlPositionFeedFields.Quantity))
                 throw new InvalidDataException("Unexpected literal estimate row or owner.");
             mask = (SqlPositionFeedFields)r.GetInt32(16); objectId = SqlInteger.ReadInt64(r,2);
             row = ReadPositionCurrent(r,Columns,-1, snapshot is not null);
             native=Totals.NativeClientValues.Read(r.GetValue(Columns.Qty),r.GetValue(Columns.Price),r.GetValue(Columns.Work));
+            if (r.FieldCount==29) financial=DecodeFinancialDisplay(r,row.Id,row.SystemId,row.Name,row.Unit,row.CostColor);
+        }
+
+        // Pure display decoder; transaction/receipt authority stays with TryFinancialReadback.
+        internal static CostSummaryRow DecodeFinancialDisplay(DbDataReader r,int id,int system,string name,string unit,string color) =>
+            r.FieldCount==29 ? SqlServerCostSummary.MapNativeSummaryPosition(id,system,name,unit,
+                r.GetValue(Columns.Qty),r.GetValue(Columns.Price),r.GetValue(Columns.Purchase),r.GetValue(17),r.GetValue(18),null,
+                "",color,Str(r,28),true,null) : throw new InvalidDataException("Missing mixed financial projection.");
+
+        // The extra cost fields came from the exact strict plain-root reader,
+        // never from a previous projected row. Only the same active Snapshot,
+        // owner and addressed receipt mask may reuse this current row.
+        internal bool TryFinancialReadback(SqlTransaction tx,long contractId,long objectOwner,long positionId,SqlPositionFeedFields fields,
+            out CostSummaryRow summary,out Totals.ClientRow client)
+        {
+            summary=null!; client=default;
+            if (!ReferenceEquals(capture,tx) || tx.Connection is null || contract!=contractId || objectId!=objectOwner ||
+                row.Id!=positionId || row.OutOfKp || row.ParentId is not null || row.AreaManual.HasValue || Area.IsSummary(row.ExtraJson) ||
+                mask!=fields || native is null || financial is null) return false;
+            summary=financial;
+            client=new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m) { Native=native };
+            return true;
         }
 
         private bool Matches(EstimateDocument current,IReadOnlyCollection<long> ids) =>

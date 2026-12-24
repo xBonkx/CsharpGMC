@@ -166,7 +166,18 @@ internal static class SummaryPriceExchangeChecks
         var companyMixed=companyMixedOffers.Mixed??throw new Exception("Missing ordinary company mixed source.");
         Require(companyMixedOffers.Plan is null && companyMixed.Sale.Owner!=mixedSource.Sale.Owner,
             "Company mixed workbook incorrectly offered standalone plan or reused ordinary owner stamp.");
-        foreach(var (mixedBasis,currentSource) in new[]{(mixedOriginal,mixedSource),(companyMixedOriginal,companyMixed)})
+        var purchasedMixedData=mixedData with {Rows=mixedData.Rows.Select(r=>r.Id==10?
+            r with {NativeProcurementId=91L,Supplier="Поставщик"}:r).ToArray()};
+        var purchasedProof=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>
+        {
+            [10]=new(91,17,"manual","Поставщик",2,9,purchasedMixedData.Rows.Single(r=>r.Id==10).Name,"м","",null)
+        };
+        var purchasedMixed=SqlSummaryPriceExchange.CapturePriceOffers(mixedOriginal,purchasedMixedData,cursor,"server","db",
+            mixedNumbers,purchasedProof).Mixed??throw new Exception("Missing existing clean procurement mixed source.");
+        Require(purchasedMixed.Plan.Rows.Single(r=>r.Id==10).ProcurementId==91 &&
+            purchasedMixed.Plan.Owner!=mixedSource.Plan.Owner,"Existing procurement is not bound to the mixed workbook.");
+        foreach(var (mixedBasis,currentSource) in new[]{(mixedOriginal,mixedSource),(companyMixedOriginal,companyMixed),
+            (mixedOriginal,purchasedMixed)})
         using(var mixedBook=SummaryPriceExchangeWorkbook.CreateMixed(currentSource))
         {
             var untouched=SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,currentSource);

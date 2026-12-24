@@ -1392,12 +1392,12 @@ public partial class EstimateView
             // КП supplies only the row identity for planning fields; the editable
             // native planning value is the one frozen by this Summary publication.
             !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
-        if (_scopedCellBurst is {} transfer && (transfer.CostTabOwner is null || transfer.Arrival is WarmSummaryQty))
-            return field=="price" && WarmSiblingInput(transfer,"summary",resumingRead) is WarmSummaryQty warm &&
+        if (_scopedCellBurst is {} transfer && (transfer.CostTabOwner is null || transfer.Arrival is WarmSummaryRoot))
+            return field is ("price" or "qty") && WarmSiblingInput(transfer,"summary",resumingRead) is WarmSummaryRoot warm &&
                 WarmSalePeer(transfer,id,source) is {} target && SummarySaleLineMatches(row,target.Source) &&
                 SameSummarySalePeer(target.Source,transfer,originals,estimateCells) &&
-                (!warm.Contains(id) && CostRowPriceInputReady(transfer,source) ||
-                 ReferenceEquals(warm.Row,row) && WarmOpposingSale(transfer,warm,id,source));
+                (field=="price" && warm.First.Field=="qty" && !warm.Contains(id) && CostRowPriceInputReady(transfer,source) ||
+                 ReferenceEquals(warm.Row,row) && WarmOpposingNumber(transfer,warm,id,source));
         return _scopedCellBurst is { } burst
             ? (resumingRead || ScopedCellBurstCurrent(burst, "summary")) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 CostRowPriceInputReady(burst, source)
@@ -1432,29 +1432,32 @@ public partial class EstimateView
             CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
-        if(burst.CostTabOwner is null || burst.Arrival is WarmSummaryQty)
+        if(burst.CostTabOwner is null || burst.Arrival is WarmSummaryRoot)
         {
-            if(field!="price" || WarmSiblingInput(burst,"summary") is not WarmSummaryQty warm ||
-                SqlServerCostSummary.LiteralRootPrice(prepared) is not {Target.Field:"price"} literal || literal.Target.Id!=id ||
+            if(field is not ("price" or "qty") || WarmSiblingInput(burst,"summary") is not WarmSummaryRoot warm ||
                 edit.Data is null || !RowViewIndex.ByPositionId.TryGetValue((int)id,out var other)) return false;
             var dependent=warm.First.Id==id;
-            SqlScopedNumericCell? sameField=null; // the new editor's untouched price, not the borrowed quantity
+            if (field=="price" && (SqlServerCostSummary.LiteralRootPrice(prepared) is not {Target.Field:"price"} literal || literal.Target.Id!=id) ||
+                field=="qty" && (!dependent || prepared.Adapter is not SqlPurchasePriceKeyCommand qty ||
+                    qty.ProjectLiteralEstimateNumber() is not {Field:SqlPositionNumericField.Quantity} projected || projected.PositionId!=id)) return false;
+            SqlScopedNumericCell? sameField=null; // the other untouched native key, never the borrowed number
             if (dependent)
             {
                 if (!ReferenceEquals(warm.Row,edit.Row) || other.Source.SortKey<0 || other.Source.SortKey>=warm.Image.Rows.Count ||
-                    warm.Image.Rows[other.Source.SortKey].Id!=id || _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,"price")) is not {} nativePrice ||
-                    !WarmOpposingSale(burst,warm,id,nativePrice) || warm.First.Command.Adapter is not SqlPurchasePriceKeyCommand firstQty ||
-                    prepared.Adapter is not SqlPurchasePriceKeyCommand nextSale || !nextSale.FollowsLiteralEstimateField(firstQty,nativePrice))
+                    warm.Image.Rows[other.Source.SortKey].Id!=id || _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id,field)) is not {} native ||
+                    !WarmOpposingNumber(burst,warm,id,native) || warm.First.Command.Adapter is not SqlPurchasePriceKeyCommand firstScalar ||
+                    prepared.Adapter is not SqlPurchasePriceKeyCommand nextScalar || !nextScalar.FollowsLiteralEstimateField(firstScalar,native))
                     return false;
-                sameField=nativePrice;
+                sameField=native;
             }
-            else if (warm.Contains(id)) return false;
-            // Do not calculate from the previous quantity: the shared prefix has
-            // already prepared canonical native row and contract amounts.
+            else if (field!="price" || warm.First.Field!="qty" || warm.Contains(id)) return false;
+            // The one shared prefix has prepared its canonical row and contract
+            // already. Change only the successor key on that exact warm image.
             var money=SqlServerCostSummary.PreparedMoneyRows(dependent?warm.Amounts.Data:edit.Data,[id],prepared.Intent.Changes);
+            var priorRow=dependent?warm.Image.Rows[other.Source.SortKey]:other.Source;
             if(money.GetValueOrDefault(id) is not {ProcurementIdentityKnown:true,NativeProcurementId:null,Fact:false,Kids:false,Work:false,FactPrice:null} post ||
                 post.SystemId!=other.Source.SystemId || post.Name!=other.Source.Name || post.Unit!=other.Source.Unit ||
-                post.Qty!=(dependent?warm.Image.Rows[other.Source.SortKey].Qty:other.Source.Qty)) return false;
+                (field=="price" ? post.Qty!=priorRow.Qty : post.UPrice!=priorRow.Price)) return false;
             bool Owns() => warm.Basis() && filter==_summaryTransportFilterVersion && ReferenceEquals(source,SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit);
             var adopt=burst.Arrival is null;
@@ -1463,8 +1466,28 @@ public partial class EstimateView
                 if(!Owns()) return null;
                 if(adopt)
                 {
-                    warm.First.PricePreview+=BeginCostTabIdentityPreview(warm.Row,"qty",warm.Money.QtyText,new(()=>warm.Money));
-                    warm.RetainQuantity(this);
+                    if(warm.First.Field=="qty")
+                    {
+                        warm.First.PricePreview+=BeginCostTabIdentityPreview(warm.Row,"qty",warm.Money.QtyText,new(()=>warm.Money));
+                        warm.RetainQuantity(this);
+                    }
+                    else
+                    {
+                        var firstPaint=BeginSummaryDisplay([warm.Row],row=>row.BeginSalePricePreview(warm.Money.PriceUnitText,"m_uprice",
+                            money:new(()=>warm.Money)),Owns);
+                        if(firstPaint is null || _summarySalePreviewOwner is not {} firstOwner) return null;
+                        burst.SummaryPrices=firstOwner;
+                        warm.First.PricePreview+=firstPaint;
+                        warm.RetainFirstSale();
+                    }
+                }
+                if(field=="qty")
+                {
+                    var joint=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),edit.Row.IsOdd,edit.Row.IsIndented);
+                    var completion=WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,"qty",joint.QtyText,new(()=>joint)),
+                        prepared,money,deferRefresh:true);
+                    if(completion is not null) warm.RetainQuantity(this,burst.Accepted[^1]);
+                    return completion;
                 }
                 var settle=BeginSummaryBurstPrice(burst,edit,prepared,null,money);
                 if(settle is not null) warm.RetainSale(this,edit.Row,prepared);

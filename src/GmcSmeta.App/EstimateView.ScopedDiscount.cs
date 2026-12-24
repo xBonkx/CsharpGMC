@@ -217,9 +217,9 @@ public partial class EstimateView
                         if (native.Identity.ObjectId==mixedPrior.ObjectId && native.Identity.ContractId==_contractId &&
                             rootProofs.Any(root=>root.Position==native.Identity.PositionId && root.Field==native.Field))
                             rows[native.Identity.PositionId]=line;
-                    });
+                    },literalFinancial:true);
                 if (verifiedCells is not null && rows.Count==rootProofs.Length && ids.SetEquals(rows.Keys) &&
-                    SqlServerCostTotals.TryReadMixedRoot(conn,tx,nonce,source,checkpoint,rootProofs.Select(r=>(r.Position,r.Field)).ToArray(),articleProofs.Select(p=>p.Kind).ToArray(),ct) is
+                    SqlServerCostTotals.TryReadMixedRoot(conn,tx,nonce,source,checkpoint,rootProofs.Select(r=>(r.Position,r.Field)).ToArray(),articleProofs.Select(p=>p.Kind).ToArray(),rows,ct) is
                         { Original:{ } mixedArticle, Document:{ } mixedTotals } mixedRead &&
                     articleProofs.All(p=>p.Command.MatchesIndependentArticle(p.Receipt,mixedArticle)) &&
                     (articleProofs is [{Kind:SqlTotalsArticle.SmrPercent} percent] ? (sparse.HeaderOriginal ?? mixedPrior).ProjectPercentHeader(

@@ -240,7 +240,7 @@ public partial class EstimateView
         tab.ImageCurrent = current;
         if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)
             warm.Prepared=(tab.Burst.Accepted.Count,image,current);
-        if(tab.Mode=="summary" && tab.Burst.Arrival is WarmSummaryQty cost && summary is not null)
+        if(tab.Mode=="summary" && tab.Burst.Arrival is WarmSummaryRoot cost && summary is not null)
             cost.Prepared=(tab.Burst.Accepted.Count,tab.Burst.Accepted[^1],image,summary);
         tab.SummaryAmounts = summary;
         if (tab.Navigated) ShowAcceptedMoney(tab);
@@ -514,8 +514,8 @@ public partial class EstimateView
                 }
                 return (roots,kp);
             }
-            (ScopedCellInput Input,EditableEstimateRow Source,ScopedCells Cells)? RootSource() =>
-                RootSources(false) is {} source ? (source.Roots[0].Input,source.Roots[0].Source,source.Cells) : null;
+            (ScopedCellInput Input,EditableEstimateRow Source,ScopedCells Cells)? RootSource(bool allowSale=false) =>
+                RootSources(allowSale) is {} source ? (source.Roots[0].Input,source.Roots[0].Source,source.Cells) : null;
 
             var adopted=burst.AdoptedPrefix;
             var rootPrefix=burst.ArticleAfterRoot;
@@ -870,7 +870,7 @@ public partial class EstimateView
                     PaintSummaryTileValues(projection.Result, projection.Missing);
                     painted = Owns();
                     if(painted && options.Mode=="kp" && ScopedSummaryUnfiltered && ReferenceEquals(prior?.Data,_costSummaryData) &&
-                        RootSource() is {} arrival && targets.FirstOrDefault(r=>r.IsPositionRow && r.PositionId==arrival.Input.Id) is
+                        RootSource(allowSale:true) is {} arrival && targets.FirstOrDefault(r=>r.IsPositionRow && r.PositionId==arrival.Input.Id) is
                             {MemberIds:[var root],IsWork:false,IsFact:false,HasKids:false} rowA && root==arrival.Input.Id && SummarySaleLineMatches(rowA,arrival.Source.Source) &&
                         SameSummarySalePeer(arrival.Source.Source,burst,_scopedSummaryNumbers,arrival.Cells))
                     {
@@ -883,8 +883,9 @@ public partial class EstimateView
                             ReferenceEquals(arrival.Cells,_scopedCells) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
                             ReferenceEquals(cells,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
                             ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(tab.Grid.ItemsSource,tab.Rows) && Same(_scopedFeedCursor ?? burst.Cursor);
-                        tab.InputPrefix=new WarmSummaryQty(arrival.Input,arrival.Source,Basis,()=>Current() && _summaryMoneyDrafts.Count==0 &&
-                            ReferenceEquals(rowA.ShownMoney.Value,money) && rowA.PreviewQtyText==money.QtyText,rowA,money,image,totals);
+                        tab.InputPrefix=new WarmSummaryRoot(arrival.Input,arrival.Source,Basis,()=>Current() && _summaryMoneyDrafts.Count==0 &&
+                            ReferenceEquals(rowA.ShownMoney.Value,money) && rowA.PreviewQtyText==money.QtyText &&
+                            rowA.PreviewSalePriceText==money.PriceUnitText,rowA,money,image,totals);
                     }
                 }
             }

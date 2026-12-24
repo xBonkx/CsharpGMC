@@ -15,7 +15,8 @@ internal sealed partial class SqlFinancialGraphCommand
             !sale.Owner.StartsWith("mixed-sale:",StringComparison.Ordinal) || sale.Owner.Length!=75 ||
             plan.Owner!="mixed-plan:"+sale.Owner["mixed-sale:".Length..] ||
             sale.Rows.Length is <1 or >SqlSummaryPriceExchange.MaxRows || sale.Rows.Length!=plan.Rows.Length ||
-            !sale.Rows.Zip(plan.Rows).All(pair=>SqlSummaryPriceExchange.SameMixedRow(pair.First,pair.Second)) ||
+            !sale.Rows.Zip(plan.Rows).All(pair=>SqlSummaryPriceExchange.SameMixedRow(pair.First,pair.Second) &&
+                SqlSummaryPriceExchange.MixedPlanFactMatches(basis,pair.Second)) ||
             basis.Identity.CompanyId is >0 && !SupportsDirectCompanyQuantities(basis,sale.Rows.Select(r=>r.Id)))
             throw InvalidMixed();
         return basis;
@@ -27,8 +28,10 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlSummaryPriceExchange.MixedSource source,CancellationToken token)
     {
         var basis=RequireMixedBasis(source);
+        var (_,targets)=RequireSummaryPlanExchange(source.Plan,new Dictionary<long,string>(),includeAll:true);
         RequireIndependentExchangeRows(conn,tx,basis.Identity,source.Plan.Rows.Select(r=>r.Id).ToArray(),
-            standalone:basis.Identity.CompanyId is null,token,snapshot:true);
+            standalone:basis.Identity.CompanyId is null,token,snapshot:true,
+            planFacts:targets.Any(t=>t.SupplierProof is not null)?targets:null);
     }
 
     internal static SqlFinancialGraphCommand CreateSummaryMixedExchange(SqlSummaryPriceExchange.MixedSource source,
@@ -48,6 +51,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var expected=SqlLinkedFinancialGraph.ProjectPlanned(basis.Graph,direct,true,false);
         var standalone=basis.Identity.CompanyId is null;
         var dependencies=SummaryPlanClearDependencies(targets);
+        var planFacts=targets.Any(t=>t.SupplierProof is not null)?targets:null;
         if (!standalone) dependencies=dependencies.Append(CompanySaleExchangeProof(basis.Identity.ContractId,rows));
         var command=new SqlFinancialGraphCommand(basis,expected,operation,session,(conn,tx,_) =>
         {
@@ -55,7 +59,7 @@ internal sealed partial class SqlFinancialGraphCommand
                 "price",sale.Direct,basis.Graph,expected);
             SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,basis.Identity.ContractId,basis.Identity.ObjectId,
                 "purchase_price",plan.Direct,basis.Graph,expected);
-        },externalGuard:(conn,tx)=>RequireIndependentExchangeRows(conn,tx,basis.Identity,rows,standalone),
+        },externalGuard:(conn,tx)=>RequireIndependentExchangeRows(conn,tx,basis.Identity,rows,standalone,planFacts:planFacts),
             extraDependencies:dependencies,witnesses:witnesses,summaryPlanClear:targets,
             independentWorkbookGuard:true);
         // One original graph digest and one native absence proof, reused

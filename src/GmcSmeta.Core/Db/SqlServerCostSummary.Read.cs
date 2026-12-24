@@ -334,45 +334,41 @@ public static partial class SqlServerCostSummary
     {
         string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
         object? Raw(int i) => r.IsDBNull(i) ? null : r.GetValue(i);
-        static decimal? Dec(object? raw) => raw is null ? null : Money.FromDouble(Convert.ToDouble(raw, CultureInfo.InvariantCulture));
         var name = Text(2);
         var id = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
         var qty = Raw(4); var sale = Raw(5); var rawPlan = Raw(6);
-        var rawWorkCost = Raw(7); var workSell = Raw(8);
-        var plan = Dec(rawPlan); var rawFact=Raw(11); var fact = Dec(rawFact);
+        var rawWorkCost = Raw(7); var workSell = Raw(8); var rawFact=Raw(11);
+        var row=MapNativeSummaryPosition(id,Convert.ToInt64(r.GetValue(1),CultureInfo.InvariantCulture),name,Text(3),
+            qty,sale,rawPlan,rawWorkCost,workSell,rawFact,Text(12),Text(14),Text(15),r.FieldCount>16,
+            r.FieldCount>16 && !r.IsDBNull(16) ? SqlInteger.ReadInt64(r,16) : null);
         if (plainProbe is not null)
         {
             if(r.FieldCount <= 16 || r.IsDBNull(16))
             {
-                if(fact is null) plainProbe.Capture(id, qty, sale, rawPlan, rawWorkCost, workSell, saleOperands && r.GetBoolean(r.FieldCount-1));
+                if(!row.Fact) plainProbe.Capture(id, qty, sale, rawPlan, rawWorkCost, workSell, saleOperands && r.GetBoolean(r.FieldCount-1));
             }
             else if (!r.IsDBNull(12))
                 plainProbe.CaptureSupplierWork(id,SqlInteger.ReadInt64(r,16),rawWorkCost,workSell,rawFact);
         }
-        // Keep both the displayed Money value and the writer's native conversion
-        // from one read of the same column.
-        var workCost = Dec(rawWorkCost);
-        var markupCost = rawWorkCost is null ? null : (decimal?)Convert.ToDecimal(rawWorkCost, CultureInfo.InvariantCulture);
-        return new CostSummaryRow(
-            id,
-            Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture),
-            name, Text(3),
-            Dec(qty) ?? 0m,
-            Text(12),
-            0m, 0m, 0m, 0m,
-            false, false, false, false,
-            EffectiveUnitCost(fact, plan),
-            Dec(sale) ?? 0m,
-            workCost, Dec(workSell),
-            fact.HasValue,
-            plan,
-            false,
-            EstimateStatistics.IsWorkName(name), Text(14), Text(15),
-            fact)
+        return row;
+    }
+
+    // Both the full Summary reader and a strict literal mixed ACK supply the
+    // identical native values here. FinalizeRow remains the single amount rule.
+    internal static CostSummaryRow MapNativeSummaryPosition(long id,long system,string name,string unit,
+        object? qty,object? sale,object? rawPlan,object? rawWorkCost,object? workSell,object? rawFact,
+        string supplier,string color,string note,bool procurementKnown,long? procurement)
+    {
+        static decimal? Dec(object? raw) => raw is null or DBNull ? null : Money.FromDouble(Convert.ToDouble(raw, CultureInfo.InvariantCulture));
+        var plan=Dec(rawPlan); var fact=Dec(rawFact);
+        var workCost=Dec(rawWorkCost);
+        var markupCost=rawWorkCost is null or DBNull ? null : (decimal?)Convert.ToDecimal(rawWorkCost,CultureInfo.InvariantCulture);
+        return new CostSummaryRow(id,system,name,unit,Dec(qty) ?? 0m,supplier,
+            0m,0m,0m,0m,false,false,false,false,EffectiveUnitCost(fact,plan),Dec(sale) ?? 0m,workCost,Dec(workSell),
+            fact.HasValue,plan,false,EstimateStatistics.IsWorkName(name),color,note,fact)
         {
-            MarkupCostOverride = markupCost == workCost ? null : markupCost,
-            ProcurementIdentityKnown = r.FieldCount > 16,
-            NativeProcurementId = r.FieldCount > 16 && !r.IsDBNull(16) ? SqlInteger.ReadInt64(r, 16) : null
+            MarkupCostOverride=markupCost==workCost ? null : markupCost,
+            ProcurementIdentityKnown=procurementKnown,NativeProcurementId=procurement
         };
     }
 

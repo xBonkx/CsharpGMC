@@ -122,8 +122,8 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.Contains("SqlWriteReceiptStore.Record(conn,tx,intent,receipt);\n        externalGuard?.Invoke(conn,tx);",writer);
         Assert.Contains("externalGuard:externalGuard,extraDependencies:extraDependencies",writer);
         var native=File.ReadAllText(Path.Combine(db,"SqlFinancialGraphCommand.CompanyQuantity.cs"));
-        Assert.Contains("CompanyQuantityCommand(conn,tx,owner,null,lockedPositions:batch,standaloneWorkbook:standalone)",native);
-        Assert.Contains("ReadExactIndependentCompanyRows(cmd,batch,token,budget)",native);
+        Assert.Contains("CompanyQuantityCommand(conn,tx,owner,null,lockedPositions:batch,standaloneWorkbook:standalone,workbookPlanFacts:proof is not null)",native);
+        Assert.Contains("ReadExactIndependentCompanyRows(cmd,batch,token,budget,proof)",native);
         var app=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"EstimateView.SummaryPriceExchange.cs"));
         Assert.Contains("MatchesCompanySaleSource(source,fresh)",app);
         Assert.Contains("CreateSummaryCompanySaleExchange(source,changes,Guid.NewGuid(),session)",app);
@@ -226,6 +226,88 @@ public sealed class SummaryCompanySaleExchangeTests
         var mixedSql=SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,lockedPositionsCount:2,standaloneWorkbook:true);
         Assert.Equal(companySql.Replace("c.company_id=@company","c.company_id IS NULL",StringComparison.Ordinal),mixedSql);
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,standaloneWorkbook:true));
+    }
+
+    [Fact]
+    public void MixedStandaloneBookRetainsExactExistingNullFactProcurementAndSupplierInOneInverse()
+    {
+        var (company,data,cursor)=Sample();
+        var original=company with {Identity=company.Identity with {CompanyId=null},IndependentCompanyQuantities=null};
+        var cells=company.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);
+        foreach(var row in data.Rows)
+        {
+            cells[new(SqlWriteEntity.Position,row.Id,"purchase_price")]=SqlWriteValue.From(row.Id==10?1.25d:null);
+            cells[new(SqlWriteEntity.Position,row.Id,"formulas")]=SqlWriteValue.From(row.Id==10?" { \"qty\": \"=2\" } ":null);
+        }
+        original=original with {Graph=new(1,cells)};
+        data=data with {Rows=data.Rows.Select(row=>row with {Plan=row.Id==10?1.25m:null,UCost=row.Id==10?1.25m:null,
+            MCost=row.Id==10?2.5m:0m,NativeProcurementId=row.Id==10?92L:row.NativeProcurementId,
+            Supplier=row.Id is 10 or 14?"Поставщик":""}).ToArray()};
+        var witnesses=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>();
+        foreach(var row in data.Rows.Where(r=>r.NativeProcurementId.HasValue))
+            witnesses[row.Id]=new(row.NativeProcurementId!.Value,17L,"manual",row.Supplier,row.SystemId,9,
+                row.Name,row.Unit,"",row.Id==14?29L:null);
+        SqlSummaryPriceExchange.MixedSource? Offer()=>SqlSummaryPriceExchange.CapturePriceOffers(
+            original,data,cursor,"server","db",null,witnesses).Mixed;
+        var source=Assert.IsType<SqlSummaryPriceExchange.MixedSource>(Offer());
+        Assert.Equal(new long[]{10,14},source.Plan.Rows.Select(r=>r.Id));
+        Assert.Null(SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null).Mixed);
+        var witness=witnesses[10];
+        witnesses[10]=witness with {NativeInvoiceFact=0d};
+        Assert.Single(Offer()!.Plan.Rows);
+        witnesses[10]=witness with {Source="changed"};
+        Assert.NotEqual(source.Plan.Owner,Offer()!.Plan.Owner);
+        witnesses[10]=witness;
+
+        var session=Guid.NewGuid();
+        var sales=new Dictionary<long,string>{{10,"15.75"}};
+        var plans=new Dictionary<long,string>{{10,""}};
+        SqlFinancialGraphCommand Create(SqlSummaryPriceExchange.MixedSource value)=>SqlFinancialGraphCommand.CreateSummaryMixedExchange(
+            value,sales,plans,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(source with
+            {Plan=source.Plan with {Rows=[source.Plan.Rows[0] with {SupplierProof=null},source.Plan.Rows[1]]}}));
+        var command=Create(source);
+        var intent=SqlWriteExecutor.Prepare(command.Intent,command).Intent;
+        Assert.All(intent.Changes,c=>Assert.True(c.Target.Entity==SqlWriteEntity.Position && c.Target.Id==10));
+        Assert.Equal(3,intent.Changes.Count);
+        Assert.Contains(intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,92,"cost_price") && e.Expected.Value is null);
+        Assert.Contains(intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,91,"supplier_id") && e.Expected.MatchesNative(17L));
+        Assert.Contains(intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,92,"source") && e.Expected.MatchesNative("manual"));
+        Assert.Single(intent.Expectations.Where(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Supplier,17,"name")));
+        var paint=SqlServerCostSummary.PreparedMoneyRows(data,[10],intent.Changes)[10];
+        Assert.Equal("Поставщик",paint.Supplier); Assert.Equal(92L,paint.NativeProcurementId);
+        Assert.Equal(31.5m,paint.MSell); Assert.Null(paint.Plan);
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
+        foreach(var e in intent.Expectations.Where(e=>e.Target.Entity is SqlWriteEntity.Procurement or SqlWriteEntity.Supplier))
+            Assert.Contains(e,undo.Intent.Expectations);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(
+            source.Plan,plans,Guid.NewGuid(),session));
+
+        var targets=source.Plan.Rows.ToDictionary(r=>r.Id,r=>r.PlanProof);
+        var sql=SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,lockedPositionsCount:2,
+            standaloneWorkbook:true,workbookPlanFacts:true);
+        Assert.Contains("OUTER APPLY (SELECT TOP(2) native.id,native.cost_price",sql);
+        Assert.Contains("native.position_id=p.id",sql);
+        Assert.Contains("WITH (HOLDLOCK,FORCESEEK)",sql);
+        Assert.Contains("c.company_id IS NULL",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.act_lines al",sql);
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(true,lockedPositionsCount:2,workbookPlanFacts:true));
+        List<object?[]> native=[[14L,"{}",29L,91L,null,17L,"manual","Поставщик"],[10L,null,null,92L,null,17L,"manual","Поставщик"]];
+        bool Exact()
+        {
+            using var reader=ScriptedReader.Of((["id","extra","catalog","proc","fact","supplier","source","name"],native.ToArray()));
+            return SqlFinancialGraphCommand.DecodeExactIndependentCompanyRows(reader,[10,14],planFacts:targets);
+        }
+        Assert.True(Exact());
+        native[0][4]=0d; Assert.False(Exact()); native[0][4]=null;
+        native[0][3]=93L; Assert.False(Exact()); native[0][3]=91L;
+        native[0][5]=18L; Assert.False(Exact()); native[0][5]=17L;
+        native[0][6]="other"; Assert.False(Exact()); native[0][6]="manual";
+        native[0][7]="Другой"; Assert.False(Exact()); native[0][7]="Поставщик";
+        native[0][2]=30L; Assert.False(Exact()); native[0][2]=29L;
+        native.Add(native[0]); Assert.False(Exact());
     }
 
 }

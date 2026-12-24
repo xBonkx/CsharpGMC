@@ -435,12 +435,17 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
-    [InlineData("applied")]
-    [InlineData("rejected")]
-    [InlineData("unknown")]
-    [InlineData("foreign")]
-    [InlineData("wrong-native")]
-    public async Task WarmCostSaleThenQuantityOfSameRootUsesExactForeignTabOriginalAndOwnAck(string fault)
+    [InlineData("applied",false)]
+    [InlineData("rejected",false)]
+    [InlineData("unknown",false)]
+    [InlineData("foreign",false)]
+    [InlineData("wrong-native",false)]
+    [InlineData("applied",true)]
+    [InlineData("rejected",true)]
+    [InlineData("unknown",true)]
+    [InlineData("foreign",true)]
+    [InlineData("wrong-native",true)]
+    public async Task WarmSaleThenOpposingQuantityOfSameRootUsesExactForeignTabOriginalAndOwnAck(string fault,bool estimateFirst)
     {
         var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var nonce=Guid.NewGuid().ToString("N");
         SqlScopedNumericCell Cell(SqlPositionNumericField field,double value,long id=10,string? formula=null) =>
@@ -449,14 +454,18 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
         var quantity=Cell(SqlPositionNumericField.Quantity,2d);
         var wrong=Cell(SqlPositionNumericField.Quantity,Math.BitIncrement(2d));
         SqlPurchasePriceKeyCommand Sale(SqlScopedNumericCell cell,string value) =>
-            SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,Guid.NewGuid(),session,value);
+            estimateFirst ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,value,
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true) :
+                SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,Guid.NewGuid(),session,value);
         SqlPurchasePriceKeyCommand Qty(SqlScopedNumericCell cell,string value) =>
             SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,value,
-                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+                requireInEstimate:true,formulaCreationFromEstimateEditor:!estimateFirst,protectCostTabQuantity:estimateFirst);
         static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand c) => new(SqlWriteExecutionState.ConfirmedApplied,
             new(c.Intent,c.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired))));
         var first=Sale(sold,"12"); var second=Qty(quantity,"3");
-        Assert.Null(first.ProjectLiteralEstimateNumber()); // its own cost-tab journal contract is not an estimate formula ACK
+        if(estimateFirst) Assert.NotNull(first.ProjectLiteralEstimateNumber());
+        else Assert.Null(first.ProjectLiteralEstimateNumber()); // a cost sale has its own terminal journal contract
+        Assert.True(second.RequiresOwnedFormulaCreationJournalProof);
         Assert.True(second.FollowsLiteralEstimateField(first,quantity));
         Assert.False(second.FollowsLiteralEstimateField(first,wrong));
         Assert.False(second.FollowsLiteralEstimateField(first,Cell(SqlPositionNumericField.Quantity,2d,11)));

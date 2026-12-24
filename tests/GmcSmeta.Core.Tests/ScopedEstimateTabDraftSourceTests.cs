@@ -206,10 +206,10 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("prefix.Paints.TryGetValue((entry.Id,entry.Field),out var own)",cells);
         Assert.Contains("ReferenceEquals(First.NumericSuccessor?.Command,cmd)",cells);
         Assert.Contains("ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money)",cells);
-        Assert.Contains("requiredPrefix is WarmQtyArrival quantity && ReferenceEquals(quantity.First,a)",cells);
+        Assert.Contains("requiredPrefix is WarmRootArrival quantity && ReferenceEquals(quantity.First,a)",cells);
         var summary=Read("EstimateView.CostSummary.cs");
-        Assert.Contains("ReferenceEquals(warm.Row,row) && WarmOpposingSale(transfer,warm,id,source)",summary);
-        Assert.Contains("!nextSale.FollowsLiteralEstimateField(firstQty,nativePrice)",summary);
+        Assert.Contains("ReferenceEquals(warm.Row,row) && WarmOpposingNumber(transfer,warm,id,source)",summary);
+        Assert.Contains("!nextScalar.FollowsLiteralEstimateField(firstScalar,native)",summary);
         Assert.Contains("PreparedMoneyRows(dependent?warm.Amounts.Data:edit.Data",summary);
         Assert.Contains("predecessor:dependent?warm.First:null,otherFieldOriginal:sameField",summary);
     }
@@ -218,11 +218,11 @@ public sealed class ScopedEstimateTabDraftSourceTests
     public void WarmMaterialSameRootUsesTheCanonicalJointOperandsAndRetainedQuantitySnapshot()
     {
         var cells=Read("EstimateView.ScopedCells.cs");
-        Assert.Contains("ReferenceEquals(native?.Numbers.GetValueOrDefault((id,\"price\")),other)",cells);
+        Assert.Contains("ReferenceEquals(native?.Numbers.GetValueOrDefault((id,field)),other)",cells);
         Assert.Contains("kp.Value.Equals(cost.Value)",cells);
         Assert.Contains("cell is null or MaterialDisplayCell.Quantity?\"qty\":\"price\"",cells);
         var material=Read("EstimateView.Materials.cs");
-        Assert.Contains("ReferenceEquals(frozen.Row,row) && WarmOpposingSale(series,frozen,source.Id,cell)",material);
+        Assert.Contains("ReferenceEquals(frozen.Row,row) && WarmOpposingNumber(series,frozen,source.Id,cell)",material);
         Assert.Contains("!nextSale.FollowsLiteralEstimateField(firstQty,nativePrice)",material);
         Assert.Contains("quantityBatch=prefix.Batch with { Scalar=MaterialDisplayCell.Quantity }",material);
         Assert.Contains("combined=row.ComposeScalarPrice(quantityBatch,incoming)",material);
@@ -254,6 +254,25 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var cell=Read("EstimateView.ScopedCells.cs");
         Assert.Contains("BeginScopedPricePreview(scalarPrefix.Source,scalarPrefix.Input.Field",cell);
         Assert.Contains("_bulkMoneyBasis=scalarPrefix.Image",cell);
+    }
+
+    [Fact]
+    public void WarmEstimateSaleThenSummaryQuantityUsesTheSameRootNativeKeysAndAcceptedMoney()
+    {
+        var gate=Read("EstimateView.ScopedCells.cs");
+        Assert.Contains("field is (\"qty\" or \"price\") && field!=prefix.First.Field",gate);
+        Assert.Contains("scalar.CanFollowLiteralEstimateField(other)",gate);
+        Assert.Contains("CanProjectIndependentLeaf(prefix.Source.Source,field,kp)",gate);
+        Assert.Contains("Row.OwnsSalePaint(paint,settled) && ReferenceEquals(Row.ShownMoney.Value,_joint ?? Money)",gate);
+        Assert.Contains("prefix.First.Field==\"price\" && (burst.Accepted.Count!=2 || entry.Id!=prefix.First.Id)",gate);
+        Assert.Contains("RootSource(allowSale:true)",Read("EstimateView.AcceptedMoney.cs"));
+        var summary=Read("EstimateView.CostSummary.cs");
+        Assert.Contains("qty.ProjectLiteralEstimateNumber() is not {Field:SqlPositionNumericField.Quantity}",summary);
+        Assert.Contains("post.UPrice!=priorRow.Price",summary);
+        Assert.Contains("warm.First.PricePreview+=firstPaint",summary);
+        Assert.Contains("warm.RetainFirstSale()",summary);
+        Assert.Contains("warm.RetainQuantity(this,burst.Accepted[^1])",summary);
+        Assert.Contains("WithSummaryAggregate(BeginCostTabIdentityPreview(edit.Row,\"qty\",joint.QtyText,new(()=>joint))",summary);
     }
 
     [Fact]

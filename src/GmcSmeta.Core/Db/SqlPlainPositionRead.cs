@@ -1123,8 +1123,12 @@ internal static class SqlPlainPositionRead
     // Reader-local mask bit, not a notification/admission field.
     // Existing native projection ordinals 0..18 stay stable. These additional
     // columns are used solely to build the complete passive literal readback.
-    internal const string LiteralDisplayExtra = ",p.purchase_price,p.qty,p.price,p.work_price,p.formulas,requested.mask," +
-        "NULL,NULL,p.id,p.parent_id,p.num,p.out_of_kp,p.[order],p.area_manual,p.basis,p.extra_json,p.cost_color";
+    private const string LiteralDisplayPrefix = ",p.purchase_price,p.qty,p.price,p.work_price,p.formulas,requested.mask,";
+    private const string LiteralDisplayTail = ",p.id,p.parent_id,p.num,p.out_of_kp,p.[order],p.area_manual,p.basis,p.extra_json,p.cost_color";
+    internal const string LiteralDisplayExtra = LiteralDisplayPrefix + "NULL,NULL" + LiteralDisplayTail;
+    // Strict plain-root eligibility already proves absence of children and procurement.
+    // A mixed financial ACK needs only these extra current fields, not another root query.
+    internal const string LiteralFinancialDisplayExtra = LiteralDisplayPrefix + "p.work_cost,p.work_sell" + LiteralDisplayTail + ",p.cost_note";
 
     internal const int ManualAreaProjectionMask = 1 << 30;
 
@@ -1132,9 +1136,10 @@ internal static class SqlPlainPositionRead
         IReadOnlyList<(long ContractId, long PositionId, SqlPositionFeedFields Fields)> targets,
         Func<SqlDataReader, long, long, T> project, CancellationToken token = default, bool schema32Fixture = false,
         bool includeEstimateFields = false, bool includeCostNote = false, IReadOnlySet<long>? manualAreaIds = null,
-        OwnedRootProjection ownedRoots = OwnedRootProjection.Strict, bool literalDisplay = false)
+        OwnedRootProjection ownedRoots = OwnedRootProjection.Strict, bool literalDisplay = false, bool literalFinancial = false)
     {
         token.ThrowIfCancellationRequested();
+        if (literalFinancial && !literalDisplay) throw new ArgumentException("Financial row requires a literal display proof.");
         if (literalDisplay && (!schema32Fixture || includeEstimateFields || includeCostNote || manualAreaIds is not null ||
             ownedRoots != OwnedRootProjection.Strict || targets.Count is <1 or >2 ||
             targets.Any(t=>t.ContractId!=targets[0].ContractId ||
@@ -1176,7 +1181,7 @@ internal static class SqlPlainPositionRead
             throw new InvalidOperationException("Projection read requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         var template = CandidateSql.Replace("{{value}}", literalDisplay ? "p.note" : "CASE WHEN (requested.mask & 1)<>0 THEN p.note END")
-            .Replace("{{extra}}", literalDisplay ? LiteralDisplayExtra : """
+            .Replace("{{extra}}", literalDisplay ? (literalFinancial ? LiteralFinancialDisplayExtra : LiteralDisplayExtra) : """
                 ,CASE WHEN (requested.mask & 2)<>0 THEN p.purchase_price END
                 ,CASE WHEN (requested.mask & 4)<>0 THEN p.qty END
                 ,CASE WHEN (requested.mask & 8)<>0 THEN p.price END

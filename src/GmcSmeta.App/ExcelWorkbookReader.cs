@@ -41,11 +41,42 @@ internal static class ExcelWorkbookReader
         };
     }
 
+    // Both workbook formats bind unusable cached results to the same physical
+    // sheet/row spans consumed by the ordinary import preview.
+    private sealed class FormulaCacheIssues
+    {
+        private int count;
+        private readonly Dictionary<string,HashSet<int>> invalidFormulaRows=new(StringComparer.Ordinal);
+
+        internal void Record(string sheet,int row)
+        {
+            count++;
+            if(!invalidFormulaRows.TryGetValue(sheet,out var rows))
+                invalidFormulaRows[sheet]=rows=new();
+            rows.Add(row);
+        }
+
+        internal ExcelImportResult Annotate(ExcelImportResult result)
+        {
+            if(count==0)return result;
+            result.Notes.Add($"Формулы без сохранённого результата или с ошибкой расчёта или ссылки: {count}. " +
+                "Откройте файл в Excel, исправьте ошибки, пересчитайте и сохраните его перед повторным импортом.");
+            foreach(var block in result.Blocks)
+                if(invalidFormulaRows.TryGetValue(block.Sheet,out var rows) &&
+                    rows.Any(row => row >= block.FirstRow && row <= block.LastRow))
+                {
+                    block.HasUnusableFormulaCache=true;
+                    block.Checks.Add(new(false,"В строках КП есть формулы без сохранённого результата или с ошибкой расчёта или ссылки. " +
+                        "Исправьте ошибки, пересчитайте и сохраните файл в Excel перед импортом."));
+                }
+            return result;
+        }
+    }
+
     private static ExcelImportResult ReadOpenXml(string path, Stream stream, CancellationToken ct)
     {
         using var workbook = new XLWorkbook(stream);
-        var invalidFormulaCache = 0;
-        var invalidFormulaRows = new Dictionary<string, HashSet<int>>();
+        var issues=new FormulaCacheIssues();
         IEnumerable<(string Sheet, IReadOnlyList<IReadOnlyList<object?>> Rows)> Sheets()
         {
             foreach (var sheet in workbook.Worksheets)
@@ -73,12 +104,7 @@ internal static class ExcelWorkbookReader
                         // reference proves the source quantity. Never evaluate it here.
                         if (formula && (value.IsBlank || value.IsError ||
                             cell.FormulaA1.Contains("#REF!",StringComparison.OrdinalIgnoreCase)))
-                        {
-                            invalidFormulaCache++;
-                            if (!invalidFormulaRows.TryGetValue(sheet.Name, out var missing))
-                                invalidFormulaRows[sheet.Name] = missing = new();
-                            missing.Add(r);
-                        }
+                            issues.Record(sheet.Name,r);
                         if (value.IsBlank) continue;
                         values[c - 1] = value.IsNumber ? value.GetNumber() :
                             value.IsDateTime ? value.GetDateTime() :
@@ -89,27 +115,14 @@ internal static class ExcelWorkbookReader
                 yield return (sheet.Name, rows);
             }
         }
-        var result = ExcelImportParser.ParseWorkbook(path, Sheets(), ct);
-        if (invalidFormulaCache > 0)
-        {
-            result.Notes.Add($"Формулы без сохранённого результата или с ошибкой расчёта или ссылки: {invalidFormulaCache}. " +
-                "Откройте файл в Excel, исправьте ссылки, пересчитайте и сохраните его перед повторным импортом.");
-            foreach (var block in result.Blocks)
-                if (invalidFormulaRows.TryGetValue(block.Sheet, out var rows) &&
-                    rows.Any(row => row >= block.FirstRow && row <= block.LastRow))
-                {
-                    block.HasUnusableFormulaCache=true;
-                    block.Checks.Add(new(false, "В строках КП есть формулы без сохранённого результата или с ошибкой расчёта или ссылки. " +
-                        "Исправьте ссылки, пересчитайте и сохраните файл в Excel перед импортом."));
-                }
-        }
-        return result;
+        return issues.Annotate(ExcelImportParser.ParseWorkbook(path, Sheets(), ct));
     }
 
     private static ExcelImportResult ReadLegacy(string path, Stream stream, CancellationToken ct)
     {
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
         using var reader = ExcelReaderFactory.CreateBinaryReader(stream);
+        var issues=new FormulaCacheIssues();
         IEnumerable<(string Sheet, IReadOnlyList<IReadOnlyList<object?>> Rows)> Sheets()
         {
             do
@@ -122,12 +135,19 @@ internal static class ExcelWorkbookReader
                     if (count > 200_000 || reader.FieldCount > 300)
                         throw new InvalidDataException("Лист .xls превышает ограничение размера.");
                     var values = new object?[reader.FieldCount];
-                    for (var c = 0; c < values.Length; c++) values[c] = reader.GetValue(c);
+                    for (var c = 0; c < values.Length; c++)
+                    {
+                        values[c] = reader.GetValue(c);
+                        // ExcelDataReader 3.7 exposes BIFF error caches separately
+                        // from GetValue (which is null for both errors and blanks).
+                        if(values[c] is null && reader.GetCellError(c) is not null)
+                            issues.Record(reader.Name,count);
+                    }
                     rows.Add(values);
                 }
                 yield return (reader.Name, rows);
             } while (reader.NextResult());
         }
-        return ExcelImportParser.ParseWorkbook(path, Sheets(), ct);
+        return issues.Annotate(ExcelImportParser.ParseWorkbook(path, Sheets(), ct));
     }
 }

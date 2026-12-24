@@ -48,13 +48,10 @@ public partial class EstimateView
             !_materialsBusy && !_serverConflict && _costTabSavingMode is null && !_saveAwaitingReadback &&
             !_materialsSearchDirty && _materialsData is null && ReferenceEquals(grid, MaterialsGrid) &&
             _materialsBuilt.Count == 0 && _materialsOrderVersion == options.OrderVersion &&
-            _materialsMode == options.Mode && _materialsSort == options.Sort && string.IsNullOrWhiteSpace(MaterialsSearch.Text) &&
-            MaterialsNoCostToggle.IsChecked != true && MaterialsNoPriceToggle.IsChecked != true &&
-            MaterialsSystemFilter.SelectedItem is not MatSystemOption { Id: not null };
+            _materialsMode == options.Mode && _materialsSort == options.Sort && filter == ExportFilter();
         bool Visible() => _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible && grid is { IsVisible: true };
         bool HiddenPrewarm() => prewarm && _visibleEstimateMode == "estimate";
-        if (grid.ItemsSource is not null || budget <= 0 || options is not { Mode: "kp", Sort: "kp" } ||
-            filter is not { NoCost: false, NoPrice: false, SystemId: null } || !string.IsNullOrWhiteSpace(filter.Query) ||
+        if (grid.ItemsSource is not null || budget <= 0 || !CanOfferMaterialsPrefix(options, filter) ||
             !(Visible() || HiddenPrewarm()) || !Eligible())
             return await Task.Run(() => PrepareMaterialsProjection(data, options, token, filter), token);
 

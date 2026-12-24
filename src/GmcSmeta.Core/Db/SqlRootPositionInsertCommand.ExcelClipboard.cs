@@ -107,7 +107,7 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     // Holding the exact unique key gap prevents a different operation claiming
     // the same new catalog key before the legacy set-based INSERT.
-    internal static string ExcelCatalogKeySeek(SqlConnection conn, SqlTransaction tx)
+    internal static string ExcelCatalogKeySeek(SqlConnection conn, SqlTransaction tx,bool pin=true)
     {
         using var command = new SqlCommand("""
             SELECT TOP(1) i.name
@@ -126,7 +126,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         var name = command.ExecuteScalar() as string;
         if (string.IsNullOrEmpty(name) || name.Length > 128)
             throw new SqlWriteDependencyException("Структура справочника не позволяет безопасно зарегистрировать новые позиции.");
-        return "WITH (UPDLOCK,HOLDLOCK,FORCESEEK ([" + name.Replace("]", "]]", StringComparison.Ordinal) + "] ([key]))) ";
+        return "WITH ("+(pin?"UPDLOCK,HOLDLOCK,":"")+"FORCESEEK ([" + name.Replace("]", "]]", StringComparison.Ordinal) + "] ([key]))) ";
     }
 
     private void VerifyNewExcelCatalogRows(SqlConnection conn, SqlTransaction tx, long[] catalog)

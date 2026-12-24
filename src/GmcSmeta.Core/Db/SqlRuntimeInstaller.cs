@@ -93,6 +93,7 @@ internal static class SqlRuntimeInstaller
         SqlWriteSchemaReview.RequireRuntimeInstallShape(review, runtimeOptionsReady: true);
         SqlCatalogPurchaseIndexes.Ensure(conn, tx);
         var catalogRenameReady=SqlCatalogRenameCommand.EnsureRequiredRanges(conn,tx);
+        var catalogMergeReady=catalogRenameReady && SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx);
         var companyContactReady=SqlCompanyContactCommand.ReviewedShape(conn,tx);
         var companyCreateReady=companyContactReady && SqlCompanyCreateCommand.EnsureRequiredRanges(conn,tx,contactShapeProven:true);
         var companyDeleteReady=companyContactReady && SqlCompanyDeleteCommand.EnsureRequiredRanges(conn,tx,contactShapeProven:true);
@@ -115,6 +116,7 @@ internal static class SqlRuntimeInstaller
         }
         var kinds = SqlWriteProtocolAdmission.RuntimeInstallKinds
             .Where(kind=>kind!=SqlCatalogRenameCommand.FixtureKind || catalogRenameReady)
+            .Where(kind=>kind!=SqlCatalogUnusedMergeCommand.FixtureKind || catalogMergeReady)
             .Where(kind=>kind!=SqlCompanyContactCommand.FixtureKind || companyContactReady)
             .Where(kind=>kind!=SqlCompanyCreateCommand.FixtureKind || companyCreateReady)
             .Where(kind=>kind!=SqlCompanyDeleteCommand.FixtureKind || companyDeleteReady)

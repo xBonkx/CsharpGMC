@@ -123,7 +123,7 @@ internal static class SqlPositionFeedProjection
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null,
         bool schema32Fixture = false, bool includeEstimateFields = false, bool includeCostNote = false,
-        IReadOnlySet<long>? manualAreaIds = null, OwnedRootProjection ownedRoots = OwnedRootProjection.Strict, bool literalDisplay = false)
+        IReadOnlySet<long>? manualAreaIds = null, OwnedRootProjection ownedRoots = OwnedRootProjection.Strict, bool literalDisplay = false, bool literalFinancial = false)
     {
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlPurchasePriceOriginal>();
@@ -133,7 +133,7 @@ internal static class SqlPositionFeedProjection
         int projectedRows = 0;
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
             targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token,
-            schema32Fixture, includeEstimateFields, includeCostNote, manualAreaIds, ownedRoots, literalDisplay);
+            schema32Fixture, includeEstimateFields, includeCostNote, manualAreaIds, ownedRoots, literalDisplay, literalFinancial);
         return new(notes.AsReadOnly(), numbers.AsReadOnly()) { AdditionalText = additionalText.AsReadOnly(), LiteralDisplays = displays, ProjectedRows = projectedRows };
 
         bool Project(SqlDataReader reader, long contract, long position)
@@ -148,6 +148,7 @@ internal static class SqlPositionFeedProjection
             {
                 textBudget.Charge(reader,21); textBudget.Charge(reader,25);
                 textBudget.Charge(reader,26); textBudget.Charge(reader,27);
+                if (literalFinancial) textBudget.Charge(reader,28);
                 displays!.Add(position,new(reader,contract,position,tx));
             }
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);

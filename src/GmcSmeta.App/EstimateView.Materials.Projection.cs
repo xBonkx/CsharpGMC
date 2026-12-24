@@ -28,6 +28,9 @@ public partial class EstimateView
         new(_materialsKpContract == _contractId ? _materialsKpCounts : null,
             _materialsOrderedPublished is { } ordered && ordered.Contract == _contractId ? ordered.Counts : null);
 
+    private static bool CanOfferMaterialsPrefix(MaterialsProjectionOptions options, MaterialsFilterOptions? filter) =>
+        filter is not null && options.Mode is "kp" or "sup" or "same" or "sup_same";
+
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
         MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null,
         MaterialsPreparationCounts? previousCounts = null,
@@ -38,15 +41,31 @@ public partial class EstimateView
         var bands = options.Mode == "kp" && options.Sort == "kp" ? new MaterialsProjection.KpBands() : null;
         var (top, byId, topIndices) = MaterialsProjection.BuildLookup(data.Positions, token, bands);
         var labels = MaterialsProjection.SystemLabels(data.Systems);
-        MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows) => initialFilter is { } filter
-            ? MaterialsVisibleRows.PrepareDetached(rows, filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, token, linked: gridOpening is not null)
-            : null;
+        // The confirmed picker resets an obsolete single system to "Все системы".
+        if (initialFilter is { SystemId: long selected } captured && !data.Systems.Any(s => s.Id == selected))
+            initialFilter = captured with { SystemId = null };
+        var plain = initialFilter is { NoCost: false, NoPrice: false, SystemId: null } unfiltered &&
+            string.IsNullOrWhiteSpace(unfiltered.Query);
+        // Only a flat ordered view can match each leaf independently.
+        // Hierarchical filters need exact descendant eligibility first.
+        var flat = bands is null && options.Mode == "kp";
+        var stream = gridOpening is not null && initialFilter is not null && (plain || flat);
+        var leafFilter = stream && !plain && initialFilter is { } active
+            ? MaterialsVisibleRows.OpeningLeafFilter(active.Query, active.NoCost, active.NoPrice, active.SystemId) : null;
+        MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows)
+        {
+            if (initialFilter is not { } filter) return null;
+            var visible = MaterialsVisibleRows.PrepareDetached(rows, filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, token, linked: stream);
+            if (!stream && gridOpening is not null && openingRows > 0 && visible.PreparedVisibleRows.Count > 0)
+                gridOpening(visible.PreparedVisibleRows.Take(openingRows).ToArray());
+            return visible;
+        }
         if (bands is not null)
         {
             var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token);
             MaterialsTileTotals.GroupedCounts ExactCounts() =>
                 grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token);
-            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingRows, bands, gridOpening);
+            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingRows, bands, stream ? gridOpening : null);
             var exact = ExactCounts();
             return new(data, top, byId, topIndices, labels, exact.Total, rows, options, exact,
                 InitialVisibility: PrepareVisibility(rows));
@@ -56,7 +75,8 @@ public partial class EstimateView
             MaterialsTileTotals.CountSnapshot(data.Positions, token);
         var ordered = options.Order.Order(options.Contract, options.Mode, options.Sort, top, MatRowColors, token);
         var built = MaterialsBuildOrderedRows(ordered, labels, options.Mode, token,
-            regroupPublished: regroupPublished && initialFilter is null && gridOpening is null);
+            regroupPublished: regroupPublished && initialFilter is null && gridOpening is null,
+            openingRows: openingRows, gridOpening: stream ? gridOpening : null, openingLeafFilter: leafFilter);
         token.ThrowIfCancellationRequested();
         return new(data, top, byId, topIndices, labels, counts.Total, built, options, OrderedCounts: counts,
             InitialVisibility: PrepareVisibility(built));
@@ -156,7 +176,7 @@ public partial class EstimateView
     }
 
     private readonly GridSearchRequestSlot _materialsSearchProjection = new();
-    private sealed record MaterialsFilterOptions(string Query, bool NoCost, bool NoPrice, long? SystemId);
+    private readonly record struct MaterialsFilterOptions(string Query, bool NoCost, bool NoPrice, long? SystemId);
 
     private MaterialsFilterOptions CaptureMaterialsFilter()
     {

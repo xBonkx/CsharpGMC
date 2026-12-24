@@ -109,7 +109,7 @@ public sealed class ScopedCatalogRenameTests
         Assert.Contains("SqlCatalogRenameCommand.ReviewedShape",upgrade);
         Assert.Contains("SqlCatalogRenameCommand.EnsureRequiredRanges(c,t)",upgrade);
         var program=Source("tools/runtime-setup/GmcSmeta.RuntimeSetup/Program.cs");
-        var status=program.Split("if (catalogRenameStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus)")[1].Split("if (args[0]")[0];
+        var status=program.Split("if (catalogRenameStatus || catalogMergeStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus)")[1].Split("if (args[0]")[0];
         Assert.Contains("IsolationLevel.Snapshot",status);
         Assert.Contains("HasExactInstallation",status);
         Assert.Contains("SqlCatalogRenameCommand.ReviewedShape",status);

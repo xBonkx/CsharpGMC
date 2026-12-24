@@ -6,7 +6,10 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
-    internal sealed record SummaryPlanClearTarget(SummarySaleTarget Row, long? ProcurementId, long? Parent = null);
+    internal sealed record SummaryPlanClearTarget(SummarySaleTarget Row, long? ProcurementId, long? Parent = null)
+    {
+        internal SqlServerCostSummary.SummarySupplierWitness? SupplierProof { get; init; }
+    }
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
     internal bool IsSummaryAddendumPlanClear => IsSummaryPlanClear && original.Identity.Kind == "dop";
     internal bool RequiresSummaryClearFactProof => summaryPlanClear is not null;
@@ -212,7 +215,8 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlSummaryPriceExchange.Source source,IReadOnlyDictionary<long,string> changes,bool includeAll)
     {
         if (source.PlanBasis is not { } basis || source.Transport is not null ||
-            changes.Count > SqlSummaryPriceExchange.MaxPlanChanges || !includeAll && changes.Count==0 ||
+            changes.Count > SqlSummaryPriceExchange.MaxPlanChanges || !includeAll && (changes.Count==0 ||
+                source.Owner.StartsWith("mixed-plan:",StringComparison.Ordinal) || source.Rows.Any(r=>r.SupplierProof is not null)) ||
             source.Rows.Length is < 1 or > SqlSummaryPriceExchange.MaxRows ||
             basis.Identity is not { Kind:"kp", Locked:false, Schema32Fixture:true, StageOf:null,
                 AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" } owner ||
@@ -227,12 +231,15 @@ internal sealed partial class SqlFinancialGraphCommand
                 c.Value.Value is long linked && ids.Contains(linked))) throw Invalid();
 
         var targets=new List<SummaryPlanClearTarget>(changes.Count);
-        var procurements=new HashSet<long>();var seen=0;
+        var procurements=new HashSet<long>();var suppliers=new Dictionary<long,string?>();var seen=0;
         long previous=0;
         foreach (var row in source.Rows)
         {
             // The very same order is consumed by the HOLDLOCK/receipt range reader.
-            if (row.Id<=previous || row.ProcurementId is long pr && (pr<=0 || !procurements.Add(pr))) throw Invalid();
+            if (row.Id<=previous || row.ProcurementId is long pr && (pr<=0 || !procurements.Add(pr)) ||
+                includeAll && !SqlSummaryPriceExchange.MixedPlanFactMatches(basis,row)) throw Invalid();
+            if (row.SupplierProof is {SupplierId:long supplier} proof &&
+                !(suppliers.TryAdd(supplier,proof.SupplierName) || suppliers[supplier]==proof.SupplierName)) throw Invalid();
             previous=row.Id;
             var edited=changes.TryGetValue(row.Id,out var input);
             if (!edited && !includeAll) continue;
@@ -279,29 +286,51 @@ internal sealed partial class SqlFinancialGraphCommand
         }
         if (unnumberedBase is long baseId)
             yield return new(new(SqlWriteEntity.Contract, baseId, "annex_number"), SqlWriteValue.From(""));
+        var suppliers=new HashSet<long>();
         foreach (var target in targets)
         {
             yield return new(new(SqlWriteEntity.Position, target.Row.Position, idExpectation),
                 SqlWriteValue.From(target.ProcurementId));
             if (target.ProcurementId is long procurement)
+            {
                 yield return new(new(SqlWriteEntity.Procurement, procurement, "cost_price"), SqlWriteValue.From(null));
+                if (target.SupplierProof is { } proof)
+                {
+                    yield return new(new(SqlWriteEntity.Procurement,procurement,"supplier_id"),SqlWriteValue.From(proof.SupplierId));
+                    yield return new(new(SqlWriteEntity.Procurement,procurement,"source"),SqlWriteValue.From(proof.Source));
+                    yield return new(new(SqlWriteEntity.Position,target.Row.Position,"catalog_item_id"),SqlWriteValue.From(proof.CatalogId));
+                    if (proof.SupplierId is long supplier && suppliers.Add(supplier))
+                        yield return new(new(SqlWriteEntity.Supplier,supplier,"name"),SqlWriteValue.From(proof.SupplierName));
+                }
+            }
         }
     }
 
     // One typed batch probes each indexed key, including absent procurement.
     // TOP(2) makes an ambiguous existing row fail the same exact sequence check.
-    internal static string SummaryPlanClearFactsSql(bool snapshot) => """
-        SELECT selected.n.value('@id','bigint'), pr.id, pr.cost_price
-        FROM @positions.nodes('/p/i') AS selected(n)
-        OUTER APPLY (SELECT TOP(2) native.id,native.cost_price FROM dbo.procurement AS native {{lock}}
-            WHERE native.position_id=selected.n.value('@id','bigint')) AS pr
-        ORDER BY selected.n.value('@id','bigint');
-        """.Replace("{{lock}}", snapshot ? "" : "WITH (HOLDLOCK,FORCESEEK)", StringComparison.Ordinal);
+    private static string SummaryPlanFactColumns(bool includeSupplier) => "pr.id, pr.cost_price" +
+        (includeSupplier ? ", pr.supplier_id, pr.source, pr.supplier_name" : "");
+
+    // Shared range and exact duplicate protection for clear, single-plan
+    // workbook and mixed root+procurement proof. Supplier names are read
+    // only when the mixed book actually freezes existing procurement.
+    private static string SummaryPlanFactApply(string position,bool snapshot,bool includeSupplier) =>
+        "OUTER APPLY (SELECT TOP(2) native.id,native.cost_price" +
+        (includeSupplier ? ",native.supplier_id,native.source,sup.name AS supplier_name" : "") +
+        " FROM dbo.procurement AS native " + (snapshot ? "" : "WITH (HOLDLOCK,FORCESEEK)") +
+        (includeSupplier ? " LEFT JOIN dbo.suppliers AS sup" + (snapshot ? "" : " WITH(HOLDLOCK)") +
+            " ON sup.id=native.supplier_id" : "") + " WHERE native.position_id="+position+") AS pr";
+
+    internal static string SummaryPlanClearFactsSql(bool snapshot,bool includeSupplier=false) =>
+        "SELECT selected.n.value('@id','bigint'), "+SummaryPlanFactColumns(includeSupplier)+
+        "\nFROM @positions.nodes('/p/i') AS selected(n)\n"+
+        SummaryPlanFactApply("selected.n.value('@id','bigint')",snapshot,includeSupplier)+
+        "\nORDER BY selected.n.value('@id','bigint');";
 
     private static bool ReadSummaryPlanClearFacts(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<SummaryPlanClearTarget> targets, CancellationToken token, bool snapshot)
     {
-        using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot), conn, tx);
+        using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot,targets.Any(t=>t.SupplierProof is not null)), conn, tx);
         command.Parameters.Add("@positions", SqlDbType.Xml).Value = new XElement("p",
             targets.Select(target => new XElement("i", new XAttribute("id", target.Row.Position))))
             .ToString(SaveOptions.DisableFormatting);
@@ -314,11 +343,22 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         foreach (var target in targets)
         {
-            if (!reader.Read() || reader.GetInt64(0) != target.Row.Position || !reader.IsDBNull(2) ||
-                (reader.IsDBNull(1) ? (long?)null : SqlInteger.ReadInt64(reader, 1)) != target.ProcurementId)
-                return false;
+            if (!reader.Read() || reader.GetInt64(0) != target.Row.Position ||
+                !MatchesSummaryPlanFact(reader,1,target)) return false;
         }
         return !reader.Read() && !reader.NextResult();
+    }
+
+    private static bool MatchesSummaryPlanFact(IDataRecord reader,int ordinal,SummaryPlanClearTarget target)
+    {
+        if (!reader.IsDBNull(ordinal+1) ||
+            (reader.IsDBNull(ordinal)?(long?)null:SqlInteger.ReadInt64(reader,ordinal))!=target.ProcurementId) return false;
+        if (target.SupplierProof is not { } proof) return true;
+        if (reader.FieldCount<ordinal+5 || reader.IsDBNull(ordinal) || reader.IsDBNull(ordinal+3)) return false;
+        return proof.MatchesProcurement(SqlInteger.ReadInt64(reader,ordinal),
+            SqlWriteValue.From(reader.IsDBNull(ordinal+2)?null:SqlInteger.ReadInt64(reader,ordinal+2)),
+            SqlWriteValue.From(reader.GetString(ordinal+3)),
+            reader.IsDBNull(ordinal+4)?null:reader.GetString(ordinal+4));
     }
 
     private static void RequireSummaryPlanClearFacts(SqlConnection conn, SqlTransaction tx, SummaryPlanClearTarget[] targets)
@@ -360,6 +400,7 @@ internal sealed partial class SqlFinancialGraphCommand
             ? children[target.Row.Position].Take(2).ToArray() is [{ Fact: false } child] &&
                 child.Parent == parent && child.System == target.Row.System && child.Procurement == target.ProcurementId
             : rows[target.Row.Position].Take(2).ToArray() is
-            [{ ProcurementIdentityKnown: true, Fact: false } row] && row.NativeProcurementId == target.ProcurementId);
+            [{ ProcurementIdentityKnown: true, Fact: false } row] && row.NativeProcurementId == target.ProcurementId &&
+                (target.SupplierProof is null || row.Supplier==(target.SupplierProof.SupplierName??"")));
     }
 }

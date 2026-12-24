@@ -86,7 +86,8 @@ public sealed class SqlFinancialArticleSnapshot
     }
 
     internal SqlFinancialArticleRefresh? ReadMixedRootWindow(SqlConnection conn, SqlTransaction tx,
-        string nonce, SqlWriteFeedPage page,IReadOnlyList<(long Id,SqlPositionNumericField Field)> positions,IReadOnlyList<SqlTotalsArticle> articles,CancellationToken token)
+        string nonce, SqlWriteFeedPage page,IReadOnlyList<(long Id,SqlPositionNumericField Field)> positions,IReadOnlyList<SqlTotalsArticle> articles,
+        IReadOnlyDictionary<long,EstimateReader.LiteralDisplayRow> literalRows,CancellationToken token)
     {
         if (!SqlTotalsArticlePolicy.FitsMixedRootSeries(positions.Count,articles.Count) ||
             positions.Select(p=>p.Id).Distinct().Count()!=positions.Count || articles.Distinct().Count()!=articles.Count ||
@@ -97,9 +98,18 @@ public sealed class SqlFinancialArticleSnapshot
                 p.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
                 View.FinancialRows?.Contains(p.Id)!=true || purchased.ContainsKey(p.Id)) || !page.HasValidContinuationFrom(Cursor)) return null;
         var rootFields=positions.ToDictionary(p=>p.Id,p=>SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(p.Field)));
+        if (literalRows.Count!=rootFields.Count) return null;
+        var native=new Dictionary<long,(CostSummaryRow Summary,DomainTotals.ClientRow Client)>(rootFields.Count);
+        foreach(var (id,fields) in rootFields)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!literalRows.TryGetValue(id,out var literal) || !literal.TryFinancialReadback(tx,Original.ContractId,
+                Original.ObjectId,id,fields,out var summary,out var client)) return null;
+            native.Add(id,(summary,client));
+        }
         var articleFields=articles.Aggregate((SqlPositionFeedFields)0,(mask,a)=>mask | SqlTotalsArticleFeed.GroupFor(a));
         var ticket = new SqlNoteFeedReadTicket(View,Cursor,FrozenSet<(long,SqlPositionFeedFields)>.Empty);
-        return ReadNextCore(conn,tx,ticket,token,SqlWriteNotificationFeed.MaxCompleteOperations,true,page,(rootFields,articleFields));
+        return ReadNextCore(conn,tx,ticket,token,SqlWriteNotificationFeed.MaxCompleteOperations,true,page,(rootFields,articleFields,native));
     }
 
     private SqlFinancialArticleSnapshot(SqlTotalsArticleOriginal original, SqlNoteFeedView view,
@@ -236,7 +246,8 @@ public sealed class SqlFinancialArticleSnapshot
     }
 
     private SqlFinancialArticleRefresh ReadNextCore(SqlConnection conn, SqlTransaction tx, SqlNoteFeedReadTicket ticket,
-        CancellationToken token, int pageSize, bool schema32Fixture, SqlWriteFeedPage? capturedPage = null, (IReadOnlyDictionary<long,SqlPositionFeedFields> Rows,SqlPositionFeedFields Article)? mixedRoot = null)
+        CancellationToken token, int pageSize, bool schema32Fixture, SqlWriteFeedPage? capturedPage = null, (IReadOnlyDictionary<long,SqlPositionFeedFields> Rows,SqlPositionFeedFields Article,
+            IReadOnlyDictionary<long,(CostSummaryRow Summary,DomainTotals.ClientRow Client)> Native)? mixedRoot = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (!ReferenceEquals(ticket.View, View) || !ReferenceEquals(ticket.Cursor, Cursor) ||
@@ -304,7 +315,20 @@ public sealed class SqlFinancialArticleSnapshot
         {
             try
             {
-                var observedRows = SqlServerCostSummary.ReadFinancialRootRows(conn, tx, View,
+                IReadOnlyList<CostSummaryRow> observedRows;
+                if (mixedRoot is { } exact)
+                {
+                    if (clientRows is null || exact.Native.Count!=rows.Count) return Resync("MixedNativeProjectionMissing");
+                    var current=new List<CostSummaryRow>(rows.Count);
+                    foreach(var id in rows.Keys.Order())
+                    {
+                        if (!exact.Native.TryGetValue(id,out var observed) || !clientRows.TryAdd(id,observed.Client))
+                            return Resync("MixedNativeProjectionChanged");
+                        current.Add(SqlServerCostSummary.FinalizeRow(observed.Summary,roundClientRows:summary.RoundClientRows));
+                    }
+                    observedRows=current;
+                }
+                else observedRows = SqlServerCostSummary.ReadFinancialRootRows(conn, tx, View,
                     rows.Keys.OrderBy(id => id), token, clientRows, summary.RoundClientRows);
                 var patched = SqlServerCostSummary.TryPatchPlanningRows(summary, rows, observedRows,
                     out missingCostDelta, token);

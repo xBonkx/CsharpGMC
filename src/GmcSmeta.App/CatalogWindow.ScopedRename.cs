@@ -10,7 +10,15 @@ public sealed partial class CatalogWindow
     private readonly Guid _renameSession = Guid.NewGuid();
     private readonly OrderedWriteGate _renameOrder = new();
     private SqlCatalogRenameCommand.Basis? _renameBasis;
-    private sealed record RenameAttempt(SqlCatalogRenameCommand Command, bool IsUndo, SqlWriteExecutionResult? Ack = null);
+    private sealed record RenameAttempt(SqlCatalogRenameCommand? Command,SqlCatalogUnusedMergeCommand? Merge,
+        bool IsUndo,SqlWriteExecutionResult? Ack=null)
+    {
+        internal ISqlWriteAdapter Adapter=>Command is not null?Command:Merge!;
+        internal SqlCatalogRenameCommand.Basis Original=>Command?.Original??Merge!.Original;
+        internal SqlWriteIntent Intent=>Command?.Intent??Merge!.Intent;
+        internal string FixtureNonce=>Original.Nonce;
+        internal SqlWriteFeedCursor ReviewedAt=>Merge?.Confirmed.Cursor??Original.Cursor;
+    }
     private RenameAttempt? _pendingRename, _undoRename;
 
     private void AddOwnedRenameActions(DockPanel bar)
@@ -26,7 +34,7 @@ public sealed partial class CatalogWindow
 
     private bool OwnsSelectedRename(SqlServerWorkspaceNavigation.CatalogEntry entry,
         SqlServerWorkspaceNavigation.CatalogPageBasis page, SqlWriteFeedCursor cursor) =>
-        !_closed && !_writing && _pendingRename is null && _catalogRouteCurrent() &&
+        !_closed && !_writing && !_previewing && _pendingRename is null && _catalogRouteCurrent() &&
         ReferenceEquals(entry,Selected) && ReferenceEquals(page,_catalogPage) &&
         ReferenceEquals(cursor,_catalogObservedCursor) && cursor.IsCompletedContinuationOf(_liveCatalogCursor?.Invoke());
 
@@ -35,8 +43,8 @@ public sealed partial class CatalogWindow
         _renameBasis = basis;
         if (_renameButton is null || _undoRenameButton is null) return;
         _renameButton.Visibility = basis is null ? Visibility.Collapsed : Visibility.Visible;
-        _undoRenameButton.Visibility = basis is not null && _undoRename is { } own &&
-            own.Command.Matches(basis) ? Visibility.Visible : Visibility.Collapsed;
+        _undoRenameButton.Visibility = basis is not null && _undoRename is { Command: { } own } &&
+            own.Matches(basis) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task PrepareRenameAsync(bool undo)
@@ -48,8 +56,8 @@ public sealed partial class CatalogWindow
             SqlCatalogRenameCommand command;
             if (undo)
             {
-                if (_undoRename is not { Ack: { } receipt } own) return;
-                command = own.Command.Inverse(_renameSession,receipt,basis);
+                if (_undoRename is not { Ack: { } receipt, Command: { } own }) return;
+                command = own.Inverse(_renameSession,receipt,basis);
             }
             else
             {
@@ -57,6 +65,29 @@ public sealed partial class CatalogWindow
                 if (values is not { } pair ||
                     SqlCatalogRenameCommand.FromEditor(basis,pair.Name,pair.Unit,Guid.NewGuid(),_renameSession) is not { } edit) return;
                 command = edit;
+                if(basis.MergeReady && edit.Desired.Key!=basis.Item.Key)
+                {
+                    SqlCatalogUnusedMergeCommand.Review? review;
+                    _previewing=true;
+                    try { review=await SqlCatalogUnusedMergeCommand.PreviewAsync(_connectionString,basis,edit.Desired.Key); }
+                    finally { _previewing=false; }
+                    if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor)) return;
+                    if(review is not null)
+                    {
+                        if(!review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
+                        var target=review.Target;
+                        if(MessageBox.Show(this,$"Объединить «{entry.Name}» ({entry.Unit}) с «{target.Name}» ({target.Unit})? "+
+                            "Обе карточки не используются, история цен пуста. Исходная карточка будет удалена; отмены нет.",
+                            "Справочник",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                        if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor) ||
+                            !review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
+                        // The explicit approved pair, never a rename that turns
+                        // into a merge due to a late duplicate key.
+                        var merge=new SqlCatalogUnusedMergeCommand(basis,review,edit.Desired.Key,Guid.NewGuid(),_renameSession);
+                        await WriteOrResolveRenameAsync(null,false,merge);
+                        return;
+                    }
+                }
             }
             if (!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor)) return;
             await WriteOrResolveRenameAsync(command,undo);
@@ -64,27 +95,28 @@ public sealed partial class CatalogWindow
         catch (Exception ex) { if (!_closed) WorkspaceWindowUi.Error(this,ex,"Справочник"); }
     }
 
-    private async Task WriteOrResolveRenameAsync(SqlCatalogRenameCommand? command, bool undo)
+    private async Task WriteOrResolveRenameAsync(SqlCatalogRenameCommand? command, bool undo,SqlCatalogUnusedMergeCommand? merge=null)
     {
         if (_closed || _writing || !_catalogRouteCurrent()) return;
         _writing = true;
         string? status = null;
         try
         {
-            if (command is not null)
+            if(command is not null || merge is not null)
             {
-                if (_pendingRename is not null || !ReferenceEquals(command.Original,_renameBasis)) return;
-                var prepared = SqlWriteExecutor.Prepare(command.Intent,command);
-                var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_renameSession, command.Original.Cursor.ProtocolEpoch,
+                var attempt=new RenameAttempt(command,merge,undo);
+                if (_pendingRename is not null || !ReferenceEquals(attempt.Original,_renameBasis)) return;
+                var prepared = SqlWriteExecutor.Prepare(attempt.Intent,attempt.Adapter);
+                var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_renameSession,attempt.Original.Cursor.ProtocolEpoch,
                     c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,c))));
                 var ticket = _renameOrder.Reserve();
-                _pendingRename = new(command,undo);
+                _pendingRename = attempt;
                 try
                 {
-                    if (!_catalogRouteCurrent() || !command.Original.Cursor.IsCompletedContinuationOf(_liveCatalogCursor?.Invoke()))
+                    if (!_catalogRouteCurrent() || !attempt.ReviewedAt.IsCompletedContinuationOf(_liveCatalogCursor?.Invoke()))
                         throw new SqlWriteDependencyException("Изменился владелец справочника.");
                     var result = await queue.EnqueueScoped(prepared,ticket);
-                    if (!result.RequiresScopedReconciliation(_renameSession,command.Intent))
+                    if (!result.RequiresScopedReconciliation(_renameSession,attempt.Intent))
                     {
                         if (!result.Saved) { _pendingRename = null; throw new InvalidOperationException(result.Error ?? "Запись отклонена."); }
                         _pendingRename = _pendingRename with { Ack = result.ScopedResult };
@@ -100,26 +132,34 @@ public sealed partial class CatalogWindow
             }
             var pending = _pendingRename;
             if (pending is null || !_catalogRouteCurrent()) return;
-            command = pending.Command;
-            var floor = RequireCatalogReadFloor(command.Original.Cursor);
+            var floor = RequireCatalogReadFloor(pending.ReviewedAt);
             var ack = pending.Ack ?? await Task.Run(() =>
-                SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,command.FixtureNonce,command.Intent));
+                SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,pending.FixtureNonce,pending.Intent));
             if (!ReferenceEquals(pending,_pendingRename) || !_catalogRouteCurrent()) return;
-            if (SqlWriteReceipt.IsConfirmedNonApplication(_renameSession,command.Intent,ack,journalOnly:true))
+            if (SqlWriteReceipt.IsConfirmedNonApplication(_renameSession,pending.Intent,ack,journalOnly:true))
             {
                 _pendingRename = null;
                 status = "Запись не выполнена. Данные обновлены.";
                 return;
             }
-            SqlWriteReceipt.RequireConfirmed(_renameSession,command.Intent,ack);
+            SqlWriteReceipt.RequireConfirmed(_renameSession,pending.Intent,ack);
             _pendingRename = pending = pending with { Ack = ack };
-            var read = await command.ReadbackAsync(_connectionString,floor);
+            bool matches;
+            SqlWriteFeedCursor cursor;
+            if(pending.Merge is { } combined)
+                (matches,cursor)=await combined.ReadbackAsync(_connectionString,floor);
+            else
+            {
+                command=pending.Command!;
+                var read=await command.ReadbackAsync(_connectionString,floor);
+                cursor=read.Cursor;
+                matches=read.Item is not null && command.Matches(new(command.FixtureNonce,read.Cursor,read.Item));
+            }
             if (!ReferenceEquals(pending,_pendingRename) || !_catalogRouteCurrent() ||
-                !read.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor))) return;
-            var matches = read.Item is not null && command.Matches(new(command.FixtureNonce,read.Cursor,read.Item));
-            _undoRename = matches && !pending.IsUndo ? pending : null;
+                !cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor))) return;
+            _undoRename = matches && !pending.IsUndo && pending.Command is not null ? pending : null;
             _pendingRename = null;
-            status = matches ? pending.IsUndo ? "Переименование отменено." : "Переименование сохранено." :
+            status = matches ? pending.Merge is not null?"Карточки объединены.":pending.IsUndo ? "Переименование отменено." : "Переименование сохранено." :
                 "Запись подтверждена журналом, но текущая позиция уже отличается.";
         }
         catch (Exception ex) { if (!_closed) WorkspaceWindowUi.Error(this,ex,"Переименование номенклатуры"); }

@@ -133,7 +133,7 @@ internal static class SqlWriteProtocolAdmission
         if (intent.Kind == SqlMaterialComponentUnitCommand.FixtureKind) command.CommandText += SqlWriteGeneratedIds.RequireFixtureColumnSql;
         var standardGeneratedIdentity = IsStandardGeneratedIdentityKind(intent.Kind);
         if (standardGeneratedIdentity) command.CommandText += SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql;
-        var exactLinkedNoteKind = standardGeneratedIdentity || intent.Kind is SqlOwnedAgreementSubjectCommand.AddressKind or SqlAgreementCompanyCommand.FixtureKind or SqlCatalogRenameCommand.FixtureKind or SqlCompanyContactCommand.FixtureKind or SqlCompanyDeleteCommand.FixtureKind or SqlCompanyMetadataCommand.FixtureKind or StandardRateTransferKind or SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlKsCustomerSignerCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind or SqlServerShipments.OwnedShipmentDelete.FixtureKind or SqlServerShipments.OwnedShipmentHeader.FixtureKind
+        var exactLinkedNoteKind = standardGeneratedIdentity || intent.Kind is SqlOwnedAgreementSubjectCommand.AddressKind or SqlAgreementCompanyCommand.FixtureKind or SqlCatalogRenameCommand.FixtureKind or SqlCatalogUnusedMergeCommand.FixtureKind or SqlCompanyContactCommand.FixtureKind or SqlCompanyDeleteCommand.FixtureKind or SqlCompanyMetadataCommand.FixtureKind or StandardRateTransferKind or SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlKsCustomerSignerCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind or SqlServerShipments.OwnedShipmentDelete.FixtureKind or SqlServerShipments.OwnedShipmentHeader.FixtureKind
             ? " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)"
             : "";
         command.CommandText +=
@@ -243,12 +243,12 @@ internal static class SqlWriteProtocolAdmission
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
-        kind is StandardRateTransferKind or SqlCatalogRenameCommand.FixtureKind or SqlCompanyContactCommand.FixtureKind or SqlCompanyDeleteCommand.FixtureKind or SqlCompanyMetadataCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.AddressKind or SqlAgreementCompanyCommand.FixtureKind or SqlOrderIssueCommand.FixtureKind;
+        kind is StandardRateTransferKind or SqlCatalogRenameCommand.FixtureKind or SqlCatalogUnusedMergeCommand.FixtureKind or SqlCompanyContactCommand.FixtureKind or SqlCompanyDeleteCommand.FixtureKind or SqlCompanyMetadataCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.AddressKind or SqlAgreementCompanyCommand.FixtureKind or SqlOrderIssueCommand.FixtureKind;
     // Ordinary administrative deployment uses this same closed adapter registry.
     internal static string[] RuntimeInstallKinds => Fixture32.Keys.Append(SqlSystemCopyCommand.FixtureKind)
         .Append(SqlPositionToSectionCommand.FixtureKind).Append(SqlOrderIssueCommand.FixtureKind)
         .Append(SqlAgreementCompanyCommand.FixtureKind)
-        .Append(SqlCatalogRenameCommand.FixtureKind)
+        .Append(SqlCatalogRenameCommand.FixtureKind).Append(SqlCatalogUnusedMergeCommand.FixtureKind)
         .Append(SqlCompanyContactCommand.FixtureKind).Append(SqlCompanyCreateCommand.FixtureKind).Append(SqlCompanyDeleteCommand.FixtureKind).Append(SqlCompanyMetadataCommand.FixtureKind)
         .Order(StringComparer.Ordinal).ToArray();
 
@@ -325,6 +325,7 @@ internal static class SqlWriteProtocolAdmission
             var objectArchive = BindExtension("@manifestObjectArchiveKind", SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind);
             var unit = BindExtension("@manifestMaterialUnitKind", SqlMaterialComponentUnitCommand.FixtureKind);
             var catalogRename = BindExtension("@manifestCatalogRenameKind", SqlCatalogRenameCommand.FixtureKind);
+            var catalogMerge = BindExtension("@manifestCatalogMergeKind",SqlCatalogUnusedMergeCommand.FixtureKind);
             var companyContact = BindExtension("@manifestCompanyContactKind",SqlCompanyContactCommand.FixtureKind);
             var companyCreate = BindExtension("@manifestCompanyCreateKind",SqlCompanyCreateCommand.FixtureKind);
             var companyDelete = BindExtension("@manifestCompanyDeleteKind",SqlCompanyDeleteCommand.FixtureKind);
@@ -349,6 +350,7 @@ internal static class SqlWriteProtocolAdmission
                 " + CASE WHEN " + legalCompany + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + customerAddress + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + catalogRename + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + catalogMerge + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + companyContact + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + companyCreate + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + companyDelete + " THEN 1 ELSE 0 END" +
@@ -379,6 +381,7 @@ internal static class SqlWriteProtocolAdmission
         if (kind == SqlAgreementCompanyCommand.FixtureKind) nonce = (adapter as SqlAgreementCompanyCommand)?.FixtureNonce;
         else if (kind == SqlOwnedAgreementSubjectCommand.AddressKind) nonce = adapter is SqlOwnedAgreementSubjectCommand { IsAddress:true } address ? address.FixtureNonce : null;
         else if (kind == SqlCatalogRenameCommand.FixtureKind) nonce = (adapter as SqlCatalogRenameCommand)?.FixtureNonce;
+        else if (kind == SqlCatalogUnusedMergeCommand.FixtureKind) nonce = (adapter as SqlCatalogUnusedMergeCommand)?.FixtureNonce;
         else if (kind == SqlCompanyContactCommand.FixtureKind) nonce = (adapter as SqlCompanyContactCommand)?.FixtureNonce;
         else if (kind == SqlCompanyDeleteCommand.FixtureKind) nonce = (adapter as SqlCompanyDeleteCommand)?.FixtureNonce;
         else if (kind == SqlCompanyMetadataCommand.FixtureKind) nonce = (adapter as SqlCompanyMetadataCommand)?.FixtureNonce;

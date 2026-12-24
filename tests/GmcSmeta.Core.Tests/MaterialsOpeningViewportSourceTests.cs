@@ -17,6 +17,31 @@ public sealed class MaterialsOpeningViewportSourceTests
     }
 
     [Fact]
+    public void OrderedAndFilteredOpeningsUseActualMembersAndTheCanonicalFilter()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        Assert.Contains("supplierPublication is null && CanOfferMaterialsPrefix(options, initialFilter)", route);
+        var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
+        Assert.Contains("filter == ExportFilter()", handoff);
+        Assert.Contains("!CanOfferMaterialsPrefix(options, filter)", handoff);
+        var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");
+        Assert.Contains("!data.Systems.Any(s => s.Id == selected)", preparation);
+        Assert.Contains("var flat = bands is null && options.Mode == \"kp\";", preparation);
+        Assert.Contains("MaterialsVisibleRows.OpeningLeafFilter", preparation);
+        Assert.Contains("linked: stream", preparation);
+        Assert.Contains("!stream && gridOpening is not null", preparation);
+        Assert.Contains("gridOpening(visible.PreparedVisibleRows.Take(openingRows).ToArray())", preparation);
+        var order = preparation.IndexOf("options.Order.Order(", StringComparison.Ordinal);
+        Assert.True(order >= 0 && preparation.IndexOf("MaterialsBuildOrderedRows(ordered", order, StringComparison.Ordinal) > order);
+        Assert.Contains("if (gridOpening is not null) header.HasChildren = members.Count != 0", route);
+        Assert.Contains("if (prelink) group.HasChildren = true", route);
+        var visible = AppResourceSource.ReadSource("MaterialsVisibleRows.cs");
+        Assert.Contains("PositionMatches(CaptureEntry(row, -1), words", visible);
+        Assert.Contains("eligible[i] |= PositionMatches(e, words", visible);
+        Assert.Contains("EffectiveExpanded(parent, false, null)", visible);
+    }
+
+    [Fact]
     public void CheckedColdRowsStayInTheRealGridUntilAuthoritativeHandoff()
     {
         var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");

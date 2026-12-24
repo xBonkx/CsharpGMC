@@ -12,6 +12,7 @@ internal static class MaterialsCheckedOpeningChecks
 {
     internal static void Run(EstimateView owner)
     {
+        CheckedOrderedOpening();
         CostMaterialsPosition Position(long id, long? parent = null, bool area = false) =>
             new(id, 1, parent, "P" + id, "шт", 2m, 5m, 3m, null, "", "", "", false) { IsAreaSummary = area };
         var all = new List<CostMaterialsPosition> { Position(1, area: true) };
@@ -88,4 +89,60 @@ internal static class MaterialsCheckedOpeningChecks
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
     }
+    private static void CheckedOrderedOpening()
+    {
+        var top = Enumerable.Range(1, 3300).Select(i =>
+            new CostMaterialsPosition(i, i % 2 + 1, null, "Деталь " + (i % 201), "шт",
+                2m, i % 7 == 0 ? 0m : 5m, i % 5 == 0 ? null : 3m, null,
+                i % 3 == 0 ? "" : i % 3 == 1 ? "А" : "Б", "", "", false)).ToList();
+        var labels = new Dictionary<long, string> { [1] = "Первый", [2] = "Второй" };
+        const int budget = 24;
+        static string Signature(Row r) => $"{r.PositionId}|{r.SystemId}|{r.Parent?.Name}|{r.IsSystemHeader}|{r.IsGroup}|" +
+            $"{r.HasChildren}|{r.IsExpanded}|{r.Name}|{r.Num}|{r.QtyText}|{r.AmountText}|{r.CostSumText}|{r.MarginText}|" +
+            string.Join(",", r.MemberIds);
+        foreach (var mode in new[] { "kp", "sup", "same", "sup_same" })
+        foreach (var sort in new[] { "kp", "name", "cost_down", "costsum", "markup", "color" })
+        {
+            var ordered = new MaterialsOrder().Order(1, mode, sort, top, RowColorPalette.Colors);
+            var baseline = EstimateView.MaterialsBuildOrderedRows(ordered, labels, mode, default);
+            var plain = MaterialsVisibleRows.PrepareDetached(baseline, "", false, false, null, default).PreparedVisibleRows;
+            // Each actual header already has its complete member list and exact
+            // sums. Hidden merged members do not consume the visible budget.
+            Row[]? first = null;
+            var built = EstimateView.MaterialsBuildOrderedRows(ordered, labels, mode, default, openingRows: budget,
+                gridOpening: part =>
+                {
+                    if (first is not null || part.Length != budget || !part.Select(Signature).SequenceEqual(plain.Take(budget).Select(Signature)))
+                        throw new Exception($"Wrong ordered first frame: {mode}/{sort}.");
+                    first = part;
+                });
+            var complete = MaterialsVisibleRows.PrepareDetached(built, "", false, false, null, default, linked: true).PreparedVisibleRows;
+            if (first is null || !first.SequenceEqual(complete.Take(budget), ReferenceEqualityComparer.Instance) ||
+                !complete.Select(Signature).SequenceEqual(plain.Select(Signature)))
+                throw new Exception("Ordered opening changed disclosure, identity or amounts.");
+            using var cancel = new CancellationTokenSource();
+            try
+            {
+                EstimateView.MaterialsBuildOrderedRows(ordered, labels, mode, cancel.Token, openingRows: budget,
+                    gridOpening: _ => cancel.Cancel());
+                throw new Exception("Ordered first frame did not precede the remaining formatting.");
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        }
+        foreach (var (query, missing, noPrice, system) in new (string, bool, bool, long?)[] {
+            ("Деталь 2", false, false, 1), ("", true, false, null), ("", false, true, null), ("Второй", false, false, 2) })
+        {
+            var ordered = new MaterialsOrder().Order(1, "kp", "name", top, RowColorPalette.Colors);
+            var baseline = EstimateView.MaterialsBuildOrderedRows(ordered, labels, "kp", default);
+            var visible = MaterialsVisibleRows.PrepareDetached(baseline, query, missing, noPrice, system, default).PreparedVisibleRows;
+            Row[]? first = null;
+            var built = EstimateView.MaterialsBuildOrderedRows(ordered, labels, "kp", default, openingRows: budget,
+                gridOpening: part => first = part, openingLeafFilter: MaterialsVisibleRows.OpeningLeafFilter(query, missing, noPrice, system));
+            var complete = MaterialsVisibleRows.PrepareDetached(built, query, missing, noPrice, system, default, linked: true).PreparedVisibleRows;
+            if (first is not { Length: budget } || !first.SequenceEqual(complete.Take(budget), ReferenceEqualityComparer.Instance) ||
+                !visible.Select(Signature).SequenceEqual(complete.Select(Signature)))
+                throw new Exception("Flat filtered opening published incorrect matching rows.");
+        }
+    }
+
 }

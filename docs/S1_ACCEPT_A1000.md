@@ -1223,3 +1223,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1273 · №15.1 · Единый точный native свидетель количества и цен в общей базе расчёта · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Totals.ClientBasis retains native nullable FLOAT bits of qty/price/work_price, NULL distinct from ±0. Full Totals, Summary opening/readback and KP LiteralDisplayRow feed same witness from existing SQL; no additional query. MatchesChanges rejects unaddressed raw changes even equal six-decimal 2.675 (2.67499951→2.67500049). Typed accepted KP/Materials/Summary mixed aggregate verifies expected→desired native scalar and carries witness. Existing legal/legacy/signed amount policy unchanged; common false/unknown row display and aggregate policy not activated piecemeal.
 
 Общие проверки A1268–A1273: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2590/2614 PASS, 0 skipped; 24 прежних сбоя (23 из A1262–A1267, один добавленный ExcelPreviewVisualTests.ExistingUpdateKeepsAllApprovalGuards также воспроизведён на ea89db8). Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
+
+<a id="s01-accept-a1274"></a>
+
+- [ ] **№A1274 · №03 · Сохранённые ошибки формул старых XLS · 24.12.2026 · CODE READY, live acceptance NOT RUN.** ExcelDataReader 3.7.0 public GetCellError on null GetValue detects BIFF cached errors, ordinary blanks unaffected. Shared FormulaCacheIssues marks physical block rows in both .xls/.xlsx without extra scan, refuses typed append/qty/review, preserves valid cached numeric values. Embedded synthetic BIFF8 valid 6.0 and error #REF fixture, no real workbook. Hidden stale numeric cache/uncached blank vs intentional blank not distinguishable by current API; dynamic formulas not imported.
+
+<a id="s01-accept-a1275"></a>
+
+- [ ] **№A1275 · №09 · Цена КП → количество той же строки Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact ordinary unsigned warm native source, actual price token and untouched qty original, common WarmRootArrival/WarmSummaryRoot/WarmOpposingNumber. Retained canonical Amounts.Data/Image yields immediate row/section/contract both values; existing private FIFO/predecessor exact ACK, native physical formula lock/CAS unchanged, ordered receipts/own inverses, refusal/unknown no dependent SQL. КП sale→Материалы qty, third switch and long dependent chain remain.
+
+<a id="s01-accept-a1276"></a>
+
+- [ ] **№A1276 · №04 · Смешанная XLSX-книга с существующей чистой закупочной записью · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Standalone ordinary exact Summary Snapshot SupplierWitness native procurement ID, NULL fact, supplier_id/source/name, catalog; same graph prices/formulas, mixed stamp binds procurement/supplier. Reused plan-v1 TOP(2) indexed HOLDLOCK/FORCESEEK inside bounded standalone root SELECT (one query per batch), exact all originals before DML/after journal/own Undo; no procurement/supplier mutation. One workbook and preview, one receipt. Company purchased, fact even zero, links/stages/complex formulas/large caps remain.
+
+<a id="s01-accept-a1277"></a>
+
+- [ ] **№A1277 · №11 · Материалы: холодный экран с группировками и фильтрами · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact complete global order for КП sorting, supplier, same, supplier+same; prelinked headers with complete membership/sums, collapsed children no viewport. Flat sorted text/missing cost/missing price/system uses same PositionMatches, visible real prefix before remaining VM. Hierarchical active filter computes full exact VM/index first, prefix before remaining SQL proofs/tail UI. Stale system→all as picker; shared OpeningGridRows, identity/lease/version/owner/editor; no SQL or permission changes. Hierarchical VM prep and live speed remain.
+
+<a id="s01-accept-a1278"></a>
+
+- [ ] **№A1278 · №08 · Слияние двух неиспользуемых записей номенклатуры · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing Rename duplicate key prompts on fresh exact destination and explicit confirmation; both full native cards exact, all four reviewed fields, no unknown inbound FK, both positions and price_history empty held parameterized FORCESEEK/HOLDLOCK/ROWLOCK ranges. Reuse shared rename digest/ranges, legacy merge log + DeleteRoot, common one queue/receipt/reconcile, target unchanged source gone, no actual link/history DML, no invented Undo. Existing exact admin range setup optional kind; no DB/DDL run. Merge with links/history remains; old catalog prices derived from linked positions, no independent price editor.
+
+<a id="s01-accept-a1279"></a>
+
+- [ ] **№A1279 · №15.1 · Единая нативная строка для подтверждения смешанной правки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Verified own qty/sale + direct header FIFO 1–2 ordinary roots: existing strict receipt read adds work_cost/work_sell in formerly NULL slots + cost_note in same budget only mixed mode. Strict SQL already excludes procurement/components/acts/stages; shared same transaction owner/mask/raw qty/price/work witness feeds KP and Summary native mapper→FinalizeRow→TryPatchPlanningRows→ClientBasis/Totals. Eliminates duplicated Summary root/components 2 SELECTs/1 command→0; fallback missing/ineligible, existing receipt/Undo preserved. No arithmetic flip; coherent false/absent row display policy remains.
+
+Общие проверки A1274–A1279: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests адресный фильтр 534/547 PASS, 0 skipped; 13 прежних сбоев (11 ранее подтверждённых и два MaterialsViewMenuSourceTests воспроизведены с исходным src/tools 65b18b0), новых нет. Production hash сохранён. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.

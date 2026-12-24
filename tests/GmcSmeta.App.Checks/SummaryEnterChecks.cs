@@ -18,13 +18,14 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,quantityFirst:true); Scenario("kp",true,quantityFirst:true);
         Scenario("kp",false,true); Scenario("kp",true,true);
         Scenario("kp",false,true,sameRoot:true); Scenario("kp",true,true,sameRoot:true);
+        Scenario("kp",false,true,saleFirst:true); Scenario("kp",true,true,saleFirst:true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -101,6 +102,35 @@ internal static class SummaryEnterChecks
             if(fromEstimate)
             {
                 h.Set("_estimate",null); ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true; h.Set("_estimate",doc);
+                if(saleFirst)
+                {
+                    var saleColumn=kp.Columns.Single(c=>c.SortMemberPath=="price");
+                    var saleEditor=ScopedEnterHarness.Begin(kp,a,saleColumn)??throw new InvalidOperationException("КП price A unavailable");
+                    saleEditor.Text="12"; ScopedEnterHarness.Enter(kp);
+                    ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==24 &&
+                        ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+4),"held КП price row and contract");
+                    ((RadioButton)h.Page.FindName("SummaryModeTab")).IsChecked=true;
+                    ScopedEnterHarness.Wait(()=>rows[0].PreviewSalePriceText==Money.Format(12) &&
+                        rows[0].ShownMoney.Value.MSellText==Money.Format(24) && panel.SummaryTileSellValue.Text==Money.Format(start+4),
+                        "borrowed price on warm Summary before receipt");
+                    Check(Begin(rows[1],"qty") is null,"price prefix cannot authorize another root");
+                    var observed=h.Get("_summaryFeedObserved"); h.Set("_summaryFeedObserved",null);
+                    Check(Begin(rows[0],"qty") is null,"foreign feed acquired the price prefix");
+                    h.Set("_summaryFeedObserved",observed);
+                    Edit(0,"qty","3");
+                    Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) &&
+                        rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].PreviewSalePriceText==Money.Format(12) &&
+                        rows[0].ShownMoney.Value.MSellText==Money.Format(36),"same root price and quantity must paint before first ACK");
+                    ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
+                        panel.SummaryTileSellValue.Text==Money.Format(start+16),"same root section and contract before price ACK");
+                    h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered Summary quantity after КП sale");
+                    Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                        d.Target.Id==rows[0].PositionId && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),
+                        "same root quantity must use untouched native original");
+                    h.FinishCrossTab(2,unknown,false);
+                    Console.WriteLine($"PASS warm КП sale → Summary same-root qty, own ACK and joint amount before SQL; unknown={unknown}");
+                    return;
+                }
                 var qtyEdit=ScopedEnterHarness.Begin(kp,a,qty)??throw new InvalidOperationException("КП qty A unavailable");
                 qtyEdit.Text="3"; ScopedEnterHarness.Enter(kp);
                 ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && a.DisplayAmount==30 &&

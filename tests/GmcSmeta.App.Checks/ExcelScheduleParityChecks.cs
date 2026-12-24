@@ -20,6 +20,7 @@ internal static class ExcelScheduleParityChecks
     {
         CheckEquipmentTotalsAndWarnings();
         CheckSpecificationFormulaReferences();
+        CheckLegacySpecificationFormulaReferences();
         CheckReferenceFiles();
         var file = Path.Combine(Path.GetTempPath(), "gmc-synthetic-schedule-" + Guid.NewGuid().ToString("N") + ".xlsx");
         var owner = new Window { Width = 400, Height = 200, ShowInTaskbar = false };
@@ -158,17 +159,7 @@ internal static class ExcelScheduleParityChecks
             }
             var valid=ExcelWorkbookReader.Read(path,CancellationToken.None);
             var block=valid.Blocks.Single();
-            var positions=block.Sections.SelectMany(s=>s.Positions).ToArray();
-            Check(!block.HasUnusableFormulaCache && positions.Select(p=>p.Quantity).SequenceEqual(new[]{6m,3m}) &&
-                positions.Select(p=>p.SourceRow).SequenceEqual(new[]{3,4}),
-                "Valid cached formula lost its exact source row or referenced quantity");
-            var source=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Flatten([block]);
-            var old=new GmcSmeta.Core.Db.ExcelExistingDbRow(120,14,null,"П1","","1","Труба","м",6m,10m,null,null,"","",3,
-                GmcSmeta.Core.Db.ExcelSourceIdentity.Initial("{}","Труба",6m),false,false,true);
-            var plan=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],source,["П1"]);
-            var append=GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)]);
-            Check(append is not null && append.Added.PositionCount==1 && append.Kept.Single().Existing.Id==old.Id,
-                "Valid cached formula reference prevented exact independent append");
+            CheckCachedReferenceAppend(block);
             var pristine=File.ReadAllBytes(path);
             foreach(bool staleNumber in new[]{true,false})
             {
@@ -199,6 +190,70 @@ internal static class ExcelScheduleParityChecks
                     invalid.Checks.Any(c=>!c.Passed && c.Description.Contains("ошибкой расчёта или ссылки")),
                     "A broken reference with "+(staleNumber?"numeric cache":"error cache")+" was not detected");
             }
+        }
+        finally{File.Delete(path);}
+    }
+
+    private static void CheckCachedReferenceAppend(ExcelImportBlock block)
+    {
+        var positions=block.Sections.SelectMany(s=>s.Positions).ToArray();
+        Check(!block.HasUnusableFormulaCache && positions.Select(p=>p.Quantity).SequenceEqual(new[]{6m,3m}) &&
+            positions.Select(p=>p.SourceRow).SequenceEqual(new[]{3,4}),
+            "Valid cached formula lost its exact source row or referenced quantity");
+        var source=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Flatten([block]);
+        var old=new GmcSmeta.Core.Db.ExcelExistingDbRow(120,14,null,"П1","","1","Труба","м",6m,10m,null,null,"","",3,
+            GmcSmeta.Core.Db.ExcelSourceIdentity.Initial("{}","Труба",6m),false,false,true);
+        var plan=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],source,["П1"]);
+        var append=GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)]);
+        Check(append is not null && append.Added.PositionCount==1 && append.Kept.Single().Existing.Id==old.Id,
+            "Valid cached formula reference prevented exact independent append");
+    }
+
+    // Synthetic Excel 97 BIFF8 fixture, exported as .xls (not a renamed .xlsx).
+    // Both sheets have ordinary rows 3/4, one valid D3=D4*2 with cache 6,
+    // the other D3=#REF!*2 with native cached CellError.Ref (0x1D).
+    private const string LegacyReferenceFixture="""
+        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
+        """;
+
+    private static void CheckLegacySpecificationFormulaReferences()
+    {
+        var path=Path.Combine(Path.GetTempPath(),"gmc-spec-legacy-formula-"+Guid.NewGuid().ToString("N")+".xls");
+        try
+        {
+            using(var packed=new MemoryStream(Convert.FromBase64String(LegacyReferenceFixture)))
+            using(var gzip=new System.IO.Compression.GZipStream(packed,System.IO.Compression.CompressionMode.Decompress))
+            using(var output=File.Create(path))gzip.CopyTo(output);
+            var parsed=ExcelWorkbookReader.Read(path,CancellationToken.None);
+            CheckCachedReferenceAppend(parsed.Blocks.Single(b=>b.Sheet=="Valid"));
+            var broken=parsed.Blocks.Single(b=>b.Sheet=="Broken");
+            Check(broken.HasUnusableFormulaCache && broken.Checks.Any(c=>!c.Passed && c.Description.Contains("ошибкой расчёта или ссылки")) &&
+                parsed.Notes.Any(n=>n.Contains("ошибкой расчёта или ссылки")),
+                "BIFF8 native error cache was treated as a blank/zero rather than a blocked source reference");
+            // Ordinary blank cells in the valid sheet must never be treated as errors.
+            Check(!parsed.Blocks.Single(b=>b.Sheet=="Valid").HasUnusableFormulaCache,
+                "A legacy error in another sheet leaked to a valid source block");
         }
         finally{File.Delete(path);}
     }

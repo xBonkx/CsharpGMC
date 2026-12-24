@@ -145,6 +145,15 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.True(proof>=0 && native>proof && financial>native && parent>financial && ready>parent);
         Assert.DoesNotContain("ReadCompleteWindow(",source[proof..ready]);
         Assert.DoesNotContain("CaptureOwnedTotalsAsync(",source[proof..ready]);
+        Assert.Contains("literalFinancial:true",source[native..financial]);
+        Assert.Contains("rows,ct)",source[financial..parent]);
+        var graph=Read("../GmcSmeta.Core/Db/SqlFinancialArticleSnapshot.cs");
+        var shared=graph.IndexOf("if (mixedRoot is { } exact)",StringComparison.Ordinal);
+        var fallback=graph.IndexOf("else observedRows = SqlServerCostSummary.ReadFinancialRootRows(",shared,StringComparison.Ordinal);
+        var patch=graph.IndexOf("TryPatchPlanningRows(",fallback,StringComparison.Ordinal);
+        Assert.True(shared>=0 && fallback>shared && patch>fallback);
+        Assert.Contains("FinalizeRow(observed.Summary",graph[shared..fallback]);
+        Assert.DoesNotContain("ReadFinancialRootRows(",graph[shared..fallback]);
     }
 
     [Fact]

@@ -109,6 +109,10 @@ public static class SqlWriteExecutor
             (adapter is not SqlCatalogRenameCommand catalog || catalog.FixtureNonce != prepared.FixtureNonce ||
              catalog.Intent.RequestFingerprint != intent.RequestFingerprint))
             throw new InvalidOperationException("Переименование требует своей команды и допуска справочника.");
+        if(intent.Kind==SqlCatalogUnusedMergeCommand.FixtureKind &&
+            (adapter is not SqlCatalogUnusedMergeCommand catalogMerge || catalogMerge.FixtureNonce!=prepared.FixtureNonce ||
+             !ReferenceEquals(catalogMerge.Intent,intent)))
+            throw new InvalidOperationException("Объединение требует своей точной команды справочника.");
         if(intent.Kind==SqlCompanyContactCommand.FixtureKind &&
             (adapter is not SqlCompanyContactCommand contacts || contacts.FixtureNonce!=prepared.FixtureNonce ||
              !ReferenceEquals(contacts.Intent,intent)))
@@ -282,6 +286,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(sectionOrder.ApplyAndRecordOwned(conn, tx, intent)), false);
             if (adapter is SqlStandaloneTrashRestoreCommand standaloneRestore)
                 return (SqlWriteJournalResult.Recorded(standaloneRestore.ApplyAndRecord(conn, tx, intent)), false);
+            if(adapter is SqlCatalogUnusedMergeCommand mergeCatalog)
+                return (SqlWriteJournalResult.Recorded(mergeCatalog.ApplyAndRecord(conn,tx,intent)),false);
             if (adapter is SqlCatalogRenameCommand catalogRename)
                 return (SqlWriteJournalResult.Recorded(catalogRename.ApplyAndRecord(conn, tx, intent)), false);
             if(adapter is SqlCompanyCreateCommand companyCreate)

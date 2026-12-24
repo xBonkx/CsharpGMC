@@ -47,6 +47,8 @@ internal static class SqlWritePreparation
                     SqlWriteProtocolAdmission.AppendAddressRecoveryFence(command);
                 else if (intent.Kind == SqlCatalogRenameCommand.FixtureKind)
                     SqlWriteProtocolAdmission.AppendCatalogRenameRecoveryFence(command);
+                else if (intent.Kind==SqlCatalogUnusedMergeCommand.FixtureKind)
+                    SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command,intent.Kind);
                 else if (intent.Kind is SqlCompanyContactCommand.FixtureKind or SqlCompanyDeleteCommand.FixtureKind or SqlCompanyMetadataCommand.FixtureKind)
                     SqlWriteProtocolAdmission.AppendOptionalRecoveryFence(command,intent.Kind);
             }

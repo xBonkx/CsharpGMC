@@ -22,6 +22,7 @@ public partial class EstimateView
             _summaryFeedKinds is not { } kinds) return;
         var basis = _scopedSummaryFinancial;
         var numbers = _scopedSummaryNumbers;
+        var suppliers = _scopedSummarySuppliers;
         var articles = _scopedSummaryArticles;
         bool SaleAvailable() => kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             FinancialBasisCurrent(basis,cursor) && basis!.Original.Identity.ObjectId==_objectId && basis.Original.FixtureNonce==nonce;
@@ -44,7 +45,7 @@ public partial class EstimateView
             load == _summaryLoadVersion && filter == _summaryTransportFilterVersion &&
             nonce == _scopedReadNonce && session == _scopedSession && connection == _sqlConnectionString &&
             ReferenceEquals(estimate,_estimate) && ReferenceEquals(document,_doc) && ReferenceEquals(data,_costSummaryData) &&
-            ReferenceEquals(basis,_scopedSummaryFinancial) && ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
+            ReferenceEquals(basis,_scopedSummaryFinancial) && ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
             ReferenceEquals(cursor,_summaryFeedBasis) && ReferenceEquals(owner,_scopedCursor) &&
             ReferenceEquals(kinds,_summaryFeedKinds) && _summaryFeedObserved is { } current &&
             current.Version == observed.Version && current.IsCompletedContinuationOf(observed);
@@ -64,7 +65,7 @@ public partial class EstimateView
             if (SaleAvailable())
             {
                 var offers=await Task.Run(()=>SqlSummaryPriceExchange.CapturePriceOffers(basis!.Original,data,cursor,
-                    settings.DataSource,settings.InitialCatalog,numbers?.Numbers));
+                    settings.DataSource,settings.InitialCatalog,numbers?.Numbers,suppliers));
                 Offer(offers.Sale); Offer(offers.Plan);
                 if (offers.Mixed is { } mixed && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
                     SummaryRoundTripUi.AddPriceExchange(menu,()=>_ = Exchange(mixed.Plan,false,mixed),

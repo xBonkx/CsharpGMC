@@ -156,6 +156,10 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("cell.FormulaA1.Contains(\"#REF!\",StringComparison.OrdinalIgnoreCase)",reader);
         Assert.Contains("rows.Any(row => row >= block.FirstRow && row <= block.LastRow)",reader);
         Assert.Contains("block.HasUnusableFormulaCache=true",reader);
+        Assert.Contains("values[c] = reader.GetValue(c);",reader);
+        Assert.Contains("values[c] is null && reader.GetCellError(c) is not null",reader);
+        Assert.Contains("issues.Record(reader.Name,count)",reader);
+        Assert.Equal(2,reader.Split("issues.Annotate(ExcelImportParser.ParseWorkbook(",StringSplitOptions.None).Length-1);
         var compare=Source("GmcSmeta.Core", Path.Combine("Db","SqlServerExcelExistingUpdate.ScopedPreview.cs"));
         int gate=compare.IndexOf("if(block.HasUnusableFormulaCache)",StringComparison.Ordinal);
         int resolve=compare.IndexOf("plan=plan.ResolveScopedQuantityMapping(actual,choices,ct)",StringComparison.Ordinal);

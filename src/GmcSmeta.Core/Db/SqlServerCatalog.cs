@@ -121,8 +121,7 @@ public static class SqlServerCatalog
                 if (expectedUses is long uses && redirected != uses)
                     throw new DBConcurrencyException("Состав связанных позиций изменился при объединении.");
             }
-            LogCatalog(conn, tx, itemId, "merge", $"«{oldName}» → «{otherName}»");
-            DeleteRoot(conn, tx, itemId);
+            MergeRoot(conn,tx,itemId,oldName,otherName);
             SqlServerWorkspace.BumpRevision(conn, tx);
             RequireCatalogLinks(conn, tx, itemId, mergeInto);
             tx.Commit();
@@ -476,6 +475,14 @@ public static class SqlServerCatalog
             row.GetString(0) != key || row.GetString(1) != name || row.GetString(2) != unit ||
             row.Read() || row.NextResult())
             throw new DBConcurrencyException("Сохранённые реквизиты каталога не совпадают с изменением.");
+    }
+
+    // Existing merge lifecycle. Scoped empty-card merge holds exact absent
+    // link/history ranges and therefore needs no redirect of business rows.
+    internal static void MergeRoot(SqlConnection conn,SqlTransaction tx,long itemId,string oldName,string otherName)
+    {
+        LogCatalog(conn, tx, itemId, "merge", $"«{oldName}» → «{otherName}»");
+        DeleteRoot(conn, tx, itemId);
     }
 
     private static void DeleteRoot(SqlConnection conn, SqlTransaction tx, long itemId)

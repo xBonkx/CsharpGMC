@@ -22,6 +22,32 @@ internal sealed class MaterialsVisibleRows
     // so a cancelled worker cannot observe a partly updated WPF row.
     private readonly record struct Entry(Row Row, string Name, string SystemLabel, string Supplier, int Parent, long SystemId,
         bool IsSystemHeader, bool IsGroup, bool NoCost, bool NoPrice);
+    private static Entry CaptureEntry(Row row, int parent) => new(row, row.Name, row.SystemLabel, row.Supplier,
+        parent, row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag);
+
+    private static bool PositionMatches(Entry entry, string[] words, bool missing, bool noPrice, long? system) =>
+        (!missing || entry.NoCost) && (!noPrice || entry.NoPrice) &&
+        (system is null || entry.SystemId == system) &&
+        GridSearchQuery.MatchesAll(words, entry.Name, entry.SystemLabel, entry.Supplier);
+
+    // Flat ordered views have no descendants. Use exactly the indexed leaf
+    // predicate, without formatting the remaining ordered rows before first paint.
+    internal static Predicate<Row> OpeningLeafFilter(string? query, bool missing, bool noPrice, long? system)
+    {
+        var words = GridSearchQuery.Words(query);
+        return row => PositionMatches(CaptureEntry(row, -1), words, missing, noPrice, system);
+    }
+
+    // Only the prelinked, complete ordered groups call this without a leaf
+    // predicate. Their headers all have actual children and default disclosure.
+    internal static bool OpeningUnfilteredVisible(Row row)
+    {
+        if (row.IsSystemHeader && !row.HasChildren) return false;
+        for (var parent = row.Parent; parent is not null; parent = parent.Parent)
+            if (!EffectiveExpanded(parent, false, null)) return false;
+        return true;
+    }
+
     private sealed record FilterCache(string Query, bool Missing, bool NoPrice, long? System,
         bool[] Expansion, List<Row> Rows, bool[]? Eligible = null);
     private FilterCache? _lastUiFilter;
@@ -48,8 +74,7 @@ internal sealed class MaterialsVisibleRows
                 parents.Add(parent);
             }
             indexes.Add(row, i);
-            _entries[i] = new Entry(row, row.Name, row.SystemLabel, row.Supplier, parent,
-                row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag);
+            _entries[i] = CaptureEntry(row, parent);
         }
         _parentIndices = parents.ToArray();
         _sourceRows = rows;
@@ -209,15 +234,15 @@ internal sealed class MaterialsVisibleRows
         if (expansion.Length != _entries.Length) return false;
         var searching = GridSearchDisclosure.IsSearching(query);
         foreach (var i in _parentIndices)
-            if (EffectiveExpanded(_entries[i], searching, searchCollapsed) != expansion[i]) return false;
+            if (EffectiveExpanded(_entries[i].Row, searching, searchCollapsed) != expansion[i]) return false;
         return true;
     }
 
-    private static bool EffectiveExpanded(Entry entry, bool searching, IReadOnlySet<Row>? searchCollapsed) =>
-        entry.IsSystemHeader
-            ? !GridSearchDisclosure.SectionCollapsed(searching, !entry.Row.IsExpanded,
-                searchCollapsed?.Contains(entry.Row) == true)
-            : entry.Row.IsExpanded;
+    private static bool EffectiveExpanded(Row row, bool searching, IReadOnlySet<Row>? searchCollapsed) =>
+        row.IsSystemHeader
+            ? !GridSearchDisclosure.SectionCollapsed(searching, !row.IsExpanded,
+                searchCollapsed?.Contains(row) == true)
+            : row.IsExpanded;
 
     // Publish only the section chevrons. Nested groups retain their saved state.
     internal void UpdateDisplayedExpansion(string? query, IReadOnlySet<Row>? searchCollapsed)
@@ -227,7 +252,7 @@ internal sealed class MaterialsVisibleRows
         {
             var entry = _entries[i];
             if (entry.IsSystemHeader)
-                entry.Row.SetSearchExpansion(searching ? EffectiveExpanded(entry, true, searchCollapsed) : null);
+                entry.Row.SetSearchExpansion(searching ? EffectiveExpanded(entry.Row, true, searchCollapsed) : null);
         }
     }
 
@@ -247,7 +272,7 @@ internal sealed class MaterialsVisibleRows
         var expansion = new bool[_entries.Length];
         var searching = GridSearchDisclosure.IsSearching(query);
         // Leaf flags cannot affect visibility; avoid reading every live row.
-        foreach (var i in _parentIndices) expansion[i] = EffectiveExpanded(_entries[i], searching, searchCollapsed);
+        foreach (var i in _parentIndices) expansion[i] = EffectiveExpanded(_entries[i].Row, searching, searchCollapsed);
         return expansion;
     }
 
@@ -270,11 +295,6 @@ internal sealed class MaterialsVisibleRows
 
         bool Matches(string text) => GridSearchQuery.MatchesAll(words, text);
 
-        bool PositionOk(Entry e) =>
-            (!onlyMissing || e.NoCost) && (!onlyNoPrice || e.NoPrice) &&
-            (allowedId is null || e.SystemId == allowedId) &&
-            GridSearchQuery.MatchesAll(words, e.Name, e.SystemLabel, e.Supplier);
-
         var eligible = new bool[_entries.Length];
         // Propagate qualifying descendants before applying disclosure. A collapsed
         // merged group remains discoverable by its members, not just its first system.
@@ -287,7 +307,7 @@ internal sealed class MaterialsVisibleRows
             else if (e.IsGroup)
                 eligible[i] |= !onlyMissing && !onlyNoPrice && allowedId is null && Matches(e.Name);
             else
-                eligible[i] |= PositionOk(e);
+                eligible[i] |= PositionMatches(e, words, onlyMissing, onlyNoPrice, allowedId);
             if (eligible[i] && e.Parent >= 0)
                 eligible[e.Parent] = true;
         }
@@ -311,7 +331,7 @@ internal sealed class MaterialsVisibleRows
                 // The old material report contains the aggregate once, not its
                 // newly inspectable members. The normal view respects disclosure.
                 if (export ? parent.IsGroup && !parent.IsSystemHeader :
-                    !(expanded is null ? EffectiveExpanded(parent, searching, null) : expanded[e.Parent]))
+                    !(expanded is null ? EffectiveExpanded(parent.Row, searching, null) : expanded[e.Parent]))
                     continue;
             }
             visible[i] = true;

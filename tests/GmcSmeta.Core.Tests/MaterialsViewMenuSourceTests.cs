@@ -155,19 +155,19 @@ public sealed class MaterialsViewMenuSourceTests
         Assert.Contains("Items.Contains(row)", hierarchy);
         Assert.DoesNotContain("SqlServer", hierarchy);
         var view = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.cs"));
-        Assert.Contains("MaterialsMergedRows(members, labels, token, header, regroupPublished)", view);
+        Assert.Contains("MaterialsMergedRows(members, labels, token, header, regroupPublished, prelink:", view);
         Assert.Contains("MaterialsPositionRow(p, \"\", labels.GetValueOrDefault(p.SystemId), group)", view);
         Assert.Contains("export: true", view);
         Assert.Contains("if (row.IsSystemHeader) { e.Cancel = true; return; }", view);
         var projection = File.ReadAllText(Path.Combine(app, "MaterialsVisibleRows.cs"));
         Assert.Contains("_entries = new Entry[rows.Count];", projection);
-        Assert.Contains("_entries[i] = new Entry(row", projection);
+        Assert.Contains("_entries[i] = CaptureEntry(row, parent)", projection);
         Assert.DoesNotContain("var entries = new List<Entry>()", projection);
         Assert.DoesNotContain("_entries = entries.ToArray()", projection);
         Assert.Contains("eligible[e.Parent] = true", projection);
         Assert.Contains("if (export ? parent.IsGroup && !parent.IsSystemHeader :", projection);
-        Assert.Contains("!(expanded is null ? EffectiveExpanded(parent, searching, null) : expanded[e.Parent]))", projection);
-        Assert.Contains("? !GridSearchDisclosure.SectionCollapsed(searching, !entry.Row.IsExpanded,", projection);
-        Assert.Contains(": entry.Row.IsExpanded;", projection);
+        Assert.Contains("!(expanded is null ? EffectiveExpanded(parent.Row, searching, null) : expanded[e.Parent]))", projection);
+        Assert.Contains("? !GridSearchDisclosure.SectionCollapsed(searching, !row.IsExpanded,", projection);
+        Assert.Contains(": row.IsExpanded;", projection);
     }
 }
