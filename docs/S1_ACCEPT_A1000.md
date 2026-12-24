@@ -1720,3 +1720,43 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1389"></a>
 
 - [ ] **A1389 — №01.6 — отдельные квитанции и собственная отмена последовательности одной строки — 24.12.2026 — CODE DONE (узкий own history).** Два прогона × три вкладки × Undo/Redo =12/12, последнее поле из actual receipt.Before/After, остальные 29 правок и raw map exact. Каждая из 180 квитанций persisted exact, ordered typed FollowsConfirmedPrefix. 119/120 Begin=Commit, 0 rollback, 0 XE loss. Full peer refusal/unknown and foreign history остаются открыты.
+
+<a id="s01-accept-a1390"></a>
+
+- [ ] **A1390 — №01.3/01.5 — КП: повтор одного числового поля A→B→A — 24.12.2026 — CODE DONE (узкий сценарий).** 30/30 реальных WPF вводов 10 roots×3 (qty/sale/plan), exact predecessor per-root token, actual receipt.Before/After, final native/raw map, immediate canonical line amount и own Undo/Redo 2/2. Strict no-trace 27/30, next p95 50,7ms, visible response excluding cold first p95 42,4ms, settle3215,8ms. Первый editor и scroll/все другие поля ещё открыты.
+
+<a id="s01-accept-a1391"></a>
+
+- [ ] **A1391 — №01.3/01.5 — Материалы: повтор одного числового поля A→B→A — 24.12.2026 — CODE DONE (узкий сценарий).** 30/30 real WPF, старые квитанции не стирают latest token, exact native/receipt/journal и canonical cumulative row money, 2/2 own Undo/Redo. No trace 30/30 strict, next p95 47,1ms, settle804,7ms. Changed raw formula maps preserve terminal fallback; grouped/cross-tab not claimed.
+
+<a id="s01-accept-a1392"></a>
+
+- [ ] **A1392 — №01.3/01.5 — Сводная ordinary: повтор одного числового поля A→B→A — 24.12.2026 — CODE DONE (узкий сценарий).** 30/30 WPF, exact ordered shared queue and separate receipt per operation, canonical amounts/margin immediate, 2/2 own Undo/Redo. No trace strict29/30, next p95 48,2ms, settle728,2ms. Other modes/fields and total strict budget remain.
+
+<a id="s01-accept-a1393"></a>
+
+- [ ] **A1393 — №01.4 — КП: единая точечная qty/sale проекция включая повторный root — 24.12.2026 — CODE DONE (узкий сценарий).** 8 differential round_rows×СМР combinations and exact native token rejection; real qty→sale→purchase 30/30, 20 production root_sale_sparse_publish, 0 legacy full preview. Same canonical Contribution/Finish, only affected root/section/parent and header; purchase does not recalculate header. Trace settle3439→2792ms, next69,8→62,3ms, strict21/30, no overall speed claim.
+
+<a id="s01-accept-a1394"></a>
+
+- [ ] **A1394 — №01.4 — Сводная: exact mixed root child publication без второго полного чтения — 24.12.2026 — CODE DONE (узкий сценарий).** Real same-root mixed 30/30, native owner/cursor/Graph and exact ordinary NumberedPlan private menu role rebound. Markers summary_financial_root_numbered_plan_role_exact, financial_root_cost_prepared_exact, summary_scoped_financial_root_mixed_sparse. Parent/child canonical sums, invoice/supplier guards, own history exact. Trace settle1052,1→703,8ms; strict28/30 under trace. Linked/legal/ambiguous roles fall back.
+
+<a id="s01-accept-a1395"></a>
+
+- [ ] **A1395 — №01.3 — пассивный переход КП→прогретые Материалы/Сводная во время своего writer — 24.12.2026 — CODE DONE (узкий сценарий).** Real KP20066 two warm destination selections 13,0/4,1ms, original accepted FIFO remains, opaque hit-test cover and disabled target panel, no stale rows below cover; target editor does not receive input. Authoritative target publication native price and canonical money exact, 2/2 own receipt/journal + 4/4 Undo/Redo, exit0. Direct routed gate probe not possible because target cell not rendered; UI cover proof only. New independent edit before prior writer/readback remains prohibited until joint image proof.
+
+<a id="s01-accept-a1396"></a>
+
+- [ ] **A1396 — №01.1/01.2 — убран повторный поиск stage owner из общей identity проверки — 24.12.2026 — CODE DONE (узкий сценарий).** Actual owner packet 10190→4598 reads (−55%), 32–38→27–37ms measured; same unique PK LEFT JOIN exact NULL-safe, no schema/hints or guard weakening. Six real roots complete three resultsets equal; 53 documents×6 policies and 17 positive/negative SQL cases equal, DMV old/new lock inventory exactly equal. A U row56948/B independent56949 76ms, same row protected (3076ms timeout), rollback no DML.
+
+<a id="s01-accept-a1397"></a>
+
+- [ ] **A1397 — №01.1/01.2 — runtime admission: точное сокращение чтений guard/registry — 24.12.2026 — CODE DONE (узкий сценарий).** Same SERIALIZABLE predicate: 2020→1284 logical reads event guard; original total/inserts+non-null distinct extrema exact, 13,122 derived event cases 0 mismatch. Registry 38 flags + count one aggregate 188→110 reads, 236 derived missing/alias/disabled/wrong/extra/duplicate cases 0 mismatch (112 accepted/124 rejected equal). No cross-write caching, schema, security or Tx change. Actual WPF writer still verified registry, receipts and authorizations.
+
+<a id="s01-accept-a1398"></a>
+
+- [ ] **A1398 — №01.1/01.2/01.4 — связанный КП13: доказан narrow zero-copy sale factory — 24.12.2026 — CODE DONE (узкий сценарий).** Actual graph 79255 Cells, physical roots6361/6378 fixed/locked-only; full vs narrow expected graph+complete receipt exact and native postimage/inverse equal. Logical scope104795→104 both; prepare459,9→2,4ms /178,9→6,2ms; full forward6877,9→472,3 /5316,8→126,9ms; full undo5606,8→151,8 /5377→161ms. Legacy blank raw map normalized exact {} and restored; typed formula-key differential separate, no claim real formula key. Existing narrow factory dormant in linked UI until next integration.
+
+<a id="s01-accept-a1399"></a>
+
+- [ ] **A1399 — №01.6 — связанный narrow sale: две реальные независимые writer sessions и собственная отмена — 24.12.2026 — CODE DONE (узкий сценарий).** Actual two native sessions same linked KP13, disjoint roots scope104/104, 193,1/144,2ms total193,2ms, combined full canonical graph exact. Stale overlap and foreign Undo denied, unknown ACK recovered by existing durable operation fingerprint without replay, independent peer preserved, missing operation fenced. This is native factory proof, not full linked WPF or all-field two-client acceptance.
