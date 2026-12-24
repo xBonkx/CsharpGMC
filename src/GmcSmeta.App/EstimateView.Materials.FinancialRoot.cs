@@ -9,7 +9,8 @@ public partial class EstimateView
     // One ordinary physical root with the SAME existing procurement row and
     // an actual SQL NULL invoice cost. Actual zero, component/group, signed
     // and linked stage rows retain their established admissions.
-    private (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original)?
+    private (ScopedFinancialBasis Financial, ScopedMaterialsMarkupBasis Snapshot, SqlMaterialMarkupOriginal Original,
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)?
         MaterialsFinancialRootOperand(MaterialsRow row,string field,SqlWriteFeedCursor cursor)
     {
         if(field is not ("purchase_price" or "price" or "qty") || _materialsMode!="kp" || _visibleEstimateMode!="materials" ||
@@ -35,9 +36,9 @@ public partial class EstimateView
               qty.Value is null && source.Qty==0m)) return null;
         if(field=="purchase_price" && ScopedMaterialsFinancialPlan(row,field,cursor) is null) return null;
         if(!TryFinancialRootProjection(basis,source.Id,field,out _,out _,out var latest) ||
-            FinancialRootDisplayChain(latest) is not {} chain || chain.Any(r=>r.Field==field) ||
+            FinancialRootDisplayChain(latest) is null ||
             !MaterialsFinancialRootPaintCurrent(row,latest))return null;
-        return (basis,snapshot,operand);
+        return (basis,snapshot,operand,latest);
     }
 
     private bool MaterialsFinancialRootPaintCurrent(MaterialsRow row,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
@@ -52,6 +53,46 @@ public partial class EstimateView
             row.OwnsFinancialRootPaint(cell,p.Value.Token,p.Value.SettledAfter!=long.MaxValue,combined));
     }
 
+    private static MaterialsRow? ProjectFinancialRootMaterialMoney(IReadOnlyList<SqlWriteChange> changes,string field,
+        CostMaterialsPosition source,MaterialsRow row)
+    {
+        if(changes.Count==0)return null;
+        var sources=new Dictionary<long,CostMaterialsPosition>{{source.Id,source}};
+        if(ProjectMaterialsMoney(changes,field,sources,[row]).GetValueOrDefault(row) is {} projected)return projected;
+        // A later actual ticket can return every field to the authoritative
+        // source. The money remains that exact original, not an empty draft.
+        if(!changes.All(c=>c.Expected.Equals(c.Desired)))return null;
+        var unchanged=MaterialsPositionRow(source,"");
+        unchanged.PreparedMoneyBatch=new(sources,sources){Inputs=changes};
+        return unchanged;
+    }
+
+    private void RetireDependentMaterialsRootPaint(MaterialsRow row,SqlFinancialGraphCommand.FinancialRootSeries.Reservation failed,
+        CostMaterialsData snapshot,PendingCellOutcome outcome)
+    {
+        if(outcome==PendingCellOutcome.Confirmed || !ReferenceEquals(snapshot,_materialsData))return;
+        var affected=_materialsSalePreviews.Where(p=>ReferenceEquals(p.Key.Row,row) &&
+            ReferenceEquals(p.Value.Snapshot,snapshot) && p.Value.Batch?.RootReservation is {} latest &&
+            FinancialRootDisplayChain(latest)?.Any(token=>ReferenceEquals(token,failed))==true).ToArray();
+        foreach(var (key,preview) in affected)
+        {
+            if(!_materialsSalePreviews.TryGetValue(key,out var current) || !ReferenceEquals(current,preview))continue;
+            // Only a newer dependent token on a failed native prefix can be
+            // retired. An older successful receipt never clears the newer edit.
+            if(outcome==PendingCellOutcome.Rejected)_materialsSalePreviews.Remove(key);
+            else preview.Uncertain=true;
+            row.CompleteSalePreview(preview.Token,outcome);
+            if(key.Scalar==MaterialDisplayCell.Quantity && QuantityPreviews.TryGetValue(row,out var display) &&
+                _costTabPreviews.TryGetValue(display,out var pending) && ReferenceEquals(pending.Row,row))
+                ClearCostTabIdentityPreview(pending);
+        }
+        if(affected.Length!=0)
+        {
+            if(outcome==PendingCellOutcome.Uncertain)row.InvalidateFinancialRootPaint();
+            QueueMaterialsAggregate();
+        }
+    }
+
     // A null offer means the original (idle) formula/graph editor may handle
     // the input. Never fall into it while a prior independent series owns FIFO.
     private bool? TryQueueMaterialsFinancialRoot(ScopedMaterialsEditor editor,string input)
@@ -60,23 +101,24 @@ public partial class EstimateView
         if(editor.FinancialRoot is not {} plan) return _scopedCellBurst?.FinancialRootBasis is not null?false:null;
         if(MaterialsFinancialRootOperand(row,field,editor.Cursor) is not {} current ||
             !ReferenceEquals(plan.Financial,current.Financial) || !ReferenceEquals(plan.Snapshot,current.Snapshot) ||
-            !ReferenceEquals(plan.Original,current.Original)) return false;
+            !ReferenceEquals(plan.Original,current.Original) || !ReferenceEquals(plan.Previous,current.Previous)) return false;
         // Materials has historically treated an empty quantity edit as zero.
         var literal=field=="qty" && string.IsNullOrWhiteSpace(input)?"0":input;
         if(!TryFinancialRootReservation(plan.Financial,row.PositionId,field,literal,out var reservation) || reservation is null)
             return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty" ? false : null;
         if(row.Source is not {} source || MaterialsGrid is not {} grid ||
-            FinancialRootDisplayChain(reservation) is not {} chain || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return false;
-        // Independent scalar slots retain their exact outcome; the one
-        // canonical combined row is computed from all reserved native operands.
+            !ReferenceEquals(plan.Previous,reservation.Previous) || FinancialRootDisplayChain(reservation) is not {} chain ||
+            FinancialRootDisplayChanges(chain) is not {} folded || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return false;
+        // The latest field token renders its own terminal value relative to
+        // the immutable row; the combined image folds all native reservations.
         var price=reservation.Change;
-        var sources=new Dictionary<long,CostMaterialsPosition>{{source.Id,source}};
         var cell=field switch {"qty"=>MaterialDisplayCell.Quantity,"price"=>MaterialDisplayCell.Sale,_=>MaterialDisplayCell.Cost};
-        var painted=ProjectMaterialsMoney([price],field,sources,[row]).GetValueOrDefault(row);
+        var fieldChange=folded.Single(c=>c.Target==price.Target);
+        var painted=ProjectFinancialRootMaterialMoney([fieldChange],field,source,row);
         if(painted?.PreparedMoneyBatch is not {} single) return false;
-        var combined=chain.Length==1?painted:ProjectMaterialsMoney(chain.Select(r=>r.Change).ToArray(),field,sources,[row]).GetValueOrDefault(row);
+        var combined=folded.Length==1?painted:ProjectFinancialRootMaterialMoney(folded,field,source,row);
         if(combined?.PreparedMoneyBatch?.After.GetValueOrDefault(source.Id) is not {} final)return false;
-        var batch=single with {Scalar=cell,RootReservation=reservation,RootCombined=final,RootDisplay=combined};
+        var batch=single with {Inputs=[price],Scalar=cell,RootReservation=reservation,RootCombined=final,RootDisplay=combined};
         painted.PreparedMoneyBatch=batch;
 
         var owner=_scopedCursor;var observed=_materialsFeedObserved;var kinds=_materialsFeedKinds;
@@ -116,11 +158,22 @@ public partial class EstimateView
             if(!Admitting() || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return null;
             var money=BeginMaterialsCellDisplay(editor,text,cell,painted,combined);
             if(money is null)return null;
-            if(field!="qty")return money;
-            if(!Owns()){money(PendingCellOutcome.Rejected);return null;}
-            var quantity=BeginCostTabIdentityPreview(row,"qty",painted.QtyText);
-            if(Owns())return outcome=>{try{quantity(outcome);}finally{money(outcome);}};
-            quantity(PendingCellOutcome.Rejected);money(PendingCellOutcome.Rejected);return null;
+            Action<PendingCellOutcome>? quantity=null;
+            if(field=="qty")
+            {
+                if(!Owns()){money(PendingCellOutcome.Rejected);return null;}
+                quantity=BeginCostTabIdentityPreview(row,"qty",painted.QtyText);
+            }
+            if(Owns())return outcome=>
+            {
+                try{quantity?.Invoke(outcome);}
+                finally
+                {
+                    try{money(outcome);}
+                    finally{RetireDependentMaterialsRootPaint(row,reservation,editor.Snapshot,outcome);}
+                }
+            };
+            quantity?.Invoke(PendingCellOutcome.Rejected);money(PendingCellOutcome.Rejected);return null;
         }
         Action<PendingCellOutcome>? Prepared(SqlWritePreparedCommand prepared)
         {

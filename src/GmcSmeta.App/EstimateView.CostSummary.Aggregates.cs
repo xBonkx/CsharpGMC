@@ -165,7 +165,7 @@ public partial class EstimateView
 
     private static SummaryMoneyDraft? FinancialRootSummaryDraft(IReadOnlyCollection<SummaryMoneyDraft> drafts)
     {
-        if(drafts.Count is <1 or >3 || drafts.Any(d=>!d.Complete || d.RootReservation is null))return null;
+        if(drafts.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || drafts.Any(d=>!d.Complete || d.RootReservation is null))return null;
         var heads=drafts.Where(d=>!drafts.Any(other=>ReferenceEquals(other.RootReservation?.Previous,d.RootReservation))).Take(2).ToArray();
         if(heads is not [var last] || last.RootReservation is not {} latest ||
             FinancialRootDisplayChain(latest) is not {} chain || chain.Length!=drafts.Count ||
@@ -414,7 +414,12 @@ public partial class EstimateView
             var singles = financial.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner)).ToArray();
             var combined = _summaryCombinedPrices.Values.ToArray();
             var stableDocument = drafts.All(d => d.FixedDocument);
-            var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null);
+            var repeatedRoot=financialRootDrafts && drafts.Where(d=>d.RootReservation is not null)
+                .GroupBy(d=>(d.RootReservation!.Position,d.RootReservation.Field)).Any(g=>g.Count()>1);
+            var rootContract=repeatedRoot && exactFinancialOrder && _scopedCellBurst is {} exactRoot
+                ? FinancialRootLiteralContractInputs(exactRoot) : null;
+            var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null) &&
+                (!repeatedRoot || rootContract is not null);
             var series = PendingRootMoneySeries("summary",drafts.Length,out var seriesCurrent);
             var writer = CurrentMoneyWriter(financial is [var one] ? one.RootWriter : null, summaryCursor);
             if (arrival is null && projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
@@ -444,6 +449,12 @@ public partial class EstimateView
                 if(projectContract)
                 {
                     if(frozen.HasValue && financial.Length==0) { Capture(projectDocument!); contract=projectDocument!.Totals; }
+                    else if(rootContract is not null)
+                    {
+                        if(rootContract.SelectMany(op=>op).Where(c=>c.Target.Field is "qty" or "price").All(c=>c.Expected.Equals(c.Desired)))
+                        { Capture(projectDocument!);contract=projectDocument!.Totals; }
+                        else contract=SqlServerCostSummary.PreviewContract(projectDocument!,projectData,rootContract,token,share:Capture);
+                    }
                     else contract=SqlServerCostSummary.PreviewContract(projectDocument!,projectData,financial.Select(d=>d.Inputs!),
                         token,writer,fifo:series,share:Capture);
                 }

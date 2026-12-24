@@ -1992,6 +1992,8 @@ public partial class EstimateView
                     ScopedSummarySingleWorkBasis(row, column, estimate) : null, singlePlan, costTabIdentity)
         {
             FinancialRoot = root,
+            NativeLiteral = ScopedSummaryNumericField(column) is {} rootField
+                ? PreviousFinancialRootField(root?.Previous,rootField)?.Input : null,
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,
             SingleWorkSupplier = SingleSummaryWorkSupplier(row, column),
             ScalarSupplier = SummarySupplierScalarLeaf(row, column)
@@ -2006,6 +2008,12 @@ public partial class EstimateView
             SupplierCompletion.AttachDeferredNames(e.EditingElement, supplierNames, 32, CancellationToken.None, _sqlConnectionString);
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
+        if(_scopedSummaryInlineEdit is {FinancialRoot:not null,NativeLiteral:{} repeatText} repeat &&
+            ReferenceEquals(repeat.Row,e.Row.Item) && ReferenceEquals(repeat.Column,e.Column))
+        {
+            OpenFinancialRootRepeatLiteral(e,repeatText);
+            return;
+        }
         if (_scopedSummaryInlineEdit is { Mode:"kp", Field:"m_uprice" or "qty", MemberIds:[var id] } edit &&
             ReferenceEquals(edit.Row,e.Row.Item) && ReferenceEquals(edit.Column,e.Column) &&
             edit.Row is { Kind:"pos", IsFact:false, IsWork:false, HasKids:false, SupplierRaw.Length:0 } row &&
@@ -2066,6 +2074,11 @@ public partial class EstimateView
         }
         if (!SummaryCellAllowed(row, column)) { e.Cancel = true; return; }
         var text = editor.Text;
+        if(originalEdit?.FinancialRoot is {} root &&
+            (ScopedSummaryNumericField(column) is not {} rootField ||
+             !TryFinancialRootProjection(root.Basis,row.PositionId,rootField,out _,out _,out var latest) ||
+             !ReferenceEquals(root.Previous,latest)))
+        { e.Cancel=true;return; }
         if (CostEditorUnchanged(originalEdit?.NativeLiteral,SummaryInlineText(row,column),text))
         {
             _scopedSummaryInlineEdit = null;

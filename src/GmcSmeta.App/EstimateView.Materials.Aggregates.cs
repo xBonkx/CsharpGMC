@@ -101,15 +101,18 @@ public partial class EstimateView
     private static MaterialMoneyBatch? FinancialRootMaterialBatch(IReadOnlyCollection<MaterialMoneyBatch> items)
     {
         if(items.Count is <1 or >3)return null;
-        var heads=items.Where(b=>b.RootReservation is {} token &&
-            !items.Any(other=>ReferenceEquals(other.RootReservation?.Previous,token))).Take(2).ToArray();
-        if(heads is not [var last] || last.RootReservation is not {} latest || last.RootCombined is not {} combined ||
-            FinancialRootDisplayChain(latest) is not {} chain || chain.Length!=items.Count ||
+        var last=items.MaxBy(b=>b.RootReservation?.Depth??0);
+        if(last?.RootReservation is not {} latest || last.RootCombined is not {} combined ||
+            FinancialRootDisplayChain(latest) is not {} chain ||
             !last.Before.TryGetValue(latest.Position,out var source) || combined.Id!=source.Id ||
             items.Any(b=>b.RootReservation is null || b.Before.Count!=1 || b.After.Count!=1 ||
-                !ReferenceEquals(b.Before.GetValueOrDefault(source.Id),source) ||
-                !chain.Any(token=>ReferenceEquals(token,b.RootReservation))))return null;
-        return chain.All(token=>items.Count(b=>ReferenceEquals(token,b.RootReservation))==1)?last:null;
+                !ReferenceEquals(b.Before.GetValueOrDefault(source.Id),source)))return null;
+        // A replaced field slot retains only the latest native reservation
+        // for its field. Earlier reservations remain in the common FIFO and
+        // the immutable per-root chain, not as duplicate display slots.
+        var terminal=chain.GroupBy(r=>r.Field).Select(g=>g.Last()).ToArray();
+        return terminal.Length==items.Count &&
+            terminal.All(token=>items.Count(b=>ReferenceEquals(token,b.RootReservation))==1)?last:null;
     }
 
     internal static MaterialAggregate? ProjectMaterialsAggregate(CostMaterialsData data, string mode, IReadOnlyList<MaterialsRow> built,
@@ -333,12 +336,27 @@ public partial class EstimateView
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
             var rootDocument=batches.Any(b=>b.RootReservation is {Field:"qty" or "price"});
-            var exactRootOrder=!rootDocument || _scopedCellBurst is {FinancialRootBasis:not null} root &&
-                root.Accepted.Count==batches.Length && root.Accepted.All(a=>batches.Any(b=>
-                    ReferenceEquals(b.NativeWriter,a.Command) && ReferenceEquals(b.Inputs,a.Command.Intent.Changes)));
-            var projectContract = (warm || AllPending()) && SameContractBasis() && batches.All(b => b.Inputs is not null) && exactRootOrder;
+            var exactRootOrder=!rootDocument;
+            var repeatedRoot=false;
+            IReadOnlyList<SqlWriteChange>[]? rootContract=null;
+            if(rootDocument && _scopedCellBurst is {FinancialRootBasis:not null,FinancialReservations:{} tickets} root &&
+                root.Accepted.Count==tickets.Count)
+            {
+                // Latest per-field paint slots are not the operation count.
+                // Match them to the terminal reservation of each key and the
+                // corresponding actual prepared command, in FIFO order.
+                var terminal=tickets.Select((ticket,i)=>(ticket,command:root.Accepted[i].Command))
+                    .GroupBy(pair=>(pair.ticket.Position,pair.ticket.Field)).Select(group=>group.Last()).ToArray();
+                exactRootOrder=terminal.Length==batches.Length && terminal.All(pair=>batches.Count(b=>
+                    ReferenceEquals(b.RootReservation,pair.ticket) && ReferenceEquals(b.NativeWriter,pair.command) &&
+                    ReferenceEquals(b.Inputs,pair.command.Intent.Changes))==1);
+                repeatedRoot=tickets.Count!=batches.Length;
+                if(exactRootOrder && repeatedRoot)rootContract=FinancialRootLiteralContractInputs(root);
+            }
+            var projectContract = (warm || AllPending()) && SameContractBasis() && batches.All(b => b.Inputs is not null) &&
+                exactRootOrder && (!repeatedRoot || rootContract is not null);
             var series = PendingRootMoneySeries("materials",batches.Length,out var seriesCurrent);
-            var sale = pending is [{ Batch: { Before.Count: 1, After.Count: 1, Scalar: MaterialDisplayCell.Sale, NativeWriter: {} writerForSale } } onePrice] &&
+            var sale = !repeatedRoot && pending is [{ Batch: { Before.Count: 1, After.Count: 1, Scalar: MaterialDisplayCell.Sale, NativeWriter: {} writerForSale } } onePrice] &&
                 SqlServerCostSummary.LiteralRootPrice(writerForSale) is { Target.Field: "price" } ? onePrice : null;
             if (sale is not null && projectContract)
                 sale.EstimateSale = (ready = BeginSaleCalculation(estimate!, sale.Batch!.Before.Keys.Single()))?.Result;
@@ -378,6 +396,12 @@ public partial class EstimateView
                         price.Before.Values.Single() is { } original && price.After.TryGetValue(original.Id,out var next) &&
                         SqlServerCostSummary.MatchesRootPriceSnapshot(writer,original,next))
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer,Capture);
+                    else if(rootContract is not null)
+                    {
+                        if(rootContract.SelectMany(op=>op).Where(c=>c.Target.Field is "qty" or "price").All(c=>c.Expected.Equals(c.Desired)))
+                        { Capture(estimate!);total=estimate!.Totals; }
+                        else total=SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,rootContract,request.Token,share:Capture);
+                    }
                     else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token,
                         rootWriter: CurrentMoneyWriter(batches is [var one] ? one.NativeWriter : null, cursor), fifo: series,
                         share: Capture);

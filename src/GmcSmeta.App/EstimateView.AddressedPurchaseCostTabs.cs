@@ -16,22 +16,90 @@ public partial class EstimateView
     private CostPurchaseEdit? _addressedMaterialsPurchase, _addressedSummaryPurchase;
 
     // Use the common dispatcher reservation chain as the only source of new
-    // raw operands. Distinct fields make the untouched scalar before-images
-    // match the immutable cost row; the canonical renderers apply the changes.
+    // raw operands. Fold only the display before/after of each numeric target;
+    // every native command, formula map and receipt remains a separate ticket.
     private static SqlFinancialGraphCommand.FinancialRootSeries.Reservation[]? FinancialRootDisplayChain(
         SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
     {
         if(latest is null)return [];
-        var chain=new List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation>(3);
-        var fields=new HashSet<string>();
+        var chain=new List<SqlFinancialGraphCommand.FinancialRootSeries.Reservation>(latest.Depth);
         for(var next=latest;next is not null;next=next.Previous)
         {
             if(next.Position!=latest.Position || next.Field is not ("qty" or "price" or "purchase_price") ||
-                !fields.Add(next.Field) || chain.Count==3)return null;
+                next.Depth!=latest.Depth-chain.Count || chain.Count==SqlWriteQueueMode.MaxPendingCommands)return null;
             chain.Add(next);
         }
+        if(chain.Count!=latest.Depth)return null;
         chain.Reverse();
         return chain.ToArray();
+    }
+
+    private static SqlWriteChange[]? FinancialRootDisplayChanges(
+        IReadOnlyList<SqlFinancialGraphCommand.FinancialRootSeries.Reservation> chain)
+    {
+        var fields=new Dictionary<SqlWriteTarget,SqlWriteChange>(3);
+        foreach(var ticket in chain)
+        {
+            var change=ticket.Change;
+            if(change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,ticket.Position,ticket.Field))return null;
+            if(fields.TryGetValue(change.Target,out var previous))
+            {
+                if(!previous.Desired.Equals(change.Expected))return null;
+                change=new(change.Target,previous.Expected,change.Desired);
+            }
+            fields[change.Target]=change;
+        }
+        return fields.Values.ToArray();
+    }
+
+    // The existing contract preview accepts one scalar per key. A repeat can
+    // use its terminal display fold only when every actual command proves
+    // an unchanged raw formula map; otherwise retain the authoritative
+    // full/readback calculation. These are display inputs, never receipts.
+    private static IReadOnlyList<SqlWriteChange>[]? FinancialRootLiteralContractInputs(ScopedCellBurst burst)
+    {
+        if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
+            burst.FinancialReservations is not {} tickets || tickets.Count!=burst.Accepted.Count ||
+            tickets.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands)return null;
+        for(int i=0;i<tickets.Count;i++)
+        {
+            var token=tickets[i];var accepted=burst.Accepted[i];
+            if(accepted.Id!=token.Position || accepted.Field!=token.Field ||
+                accepted.Command.Adapter is not SqlFinancialGraphCommand command ||
+                !series.OwnsCommand(command,basis.Original,token.Position,token.Field,token) ||
+                !accepted.Command.Intent.Changes.Contains(token.Change) ||
+                accepted.Command.Intent.Changes.Any(c=>c.Target!=token.Change.Target &&
+                    (c.Target!=new SqlWriteTarget(SqlWriteEntity.Position,token.Position,"formulas") || !c.Expected.Equals(c.Desired))))
+                return null;
+        }
+        var result=new List<IReadOnlyList<SqlWriteChange>>();
+        foreach(var root in tickets.GroupBy(t=>t.Position))
+        {
+            if(FinancialRootDisplayChain(root.Last()) is not {} chain || !chain.SequenceEqual(root,ReferenceEqualityComparer.Instance) ||
+                FinancialRootDisplayChanges(chain) is not {} folded)return null;
+            result.Add(folded);
+        }
+        return result.ToArray();
+    }
+
+    private static SqlFinancialGraphCommand.FinancialRootSeries.Reservation? PreviousFinancialRootField(
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? previous,string field)
+    {
+        for(var item=previous;item is not null;item=item.Previous)
+            if(item.Field==field)return item;
+        return null;
+    }
+
+    // The WPF editor still binds its confirmed raw value. A repeat opens the
+    // exact *own projected* literal instead, so a return to the confirmed
+    // value is a real write, and an unchanged repeat is not. Preserve the
+    // first physical text composition as the established editor helper does.
+    private static void OpenFinancialRootRepeatLiteral(DataGridPreparingCellForEditEventArgs e,string text)
+    {
+        if(e.EditingEventArgs is System.Windows.Input.TextCompositionEventArgs ||
+            GridEditInteraction.FindTextEditor(e.EditingElement) is not {} box)return;
+        box.SetCurrentValue(TextBox.TextProperty,text);
+        if(ReferenceEquals(GridEditInteraction.FindTextEditor(e.EditingElement),box))box.SelectAll();
     }
 
     private CostPurchaseEdit? CaptureCostPurchase(object row, DataGridColumn column, long id, long system,
@@ -297,33 +365,53 @@ public partial class EstimateView
         var field=change.Target.Field;
         var column=field switch {"purchase_price"=>"m_ucost","price"=>"m_uprice","qty"=>"qty",_=>null};
         if(column is null || change.Target!=new SqlWriteTarget(SqlWriteEntity.Position,id,field))return null;
-        // Use the reader's rounding and fact/plan rules, on one already proven row.
-        var money=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],[change]);
+        // Use the reader's rounding and fact/plan rules, on one already
+        // proven row. A repeat folds to the initial native before-image, not
+        // the newer formatted cell; its actual receipt input stays unchanged.
+        SqlWriteChange[] folded=[change];
+        if(reservation is not null)
+        {
+            if(FinancialRootDisplayChain(reservation) is not {} chain ||
+                FinancialRootDisplayChanges(chain) is not {} projection ||
+                !SummaryFinancialRootPaintCurrent(row,reservation.Previous))return null;
+            folded=projection;
+        }
+        var originalField=folded.Single(c=>c.Target==change.Target);
+        var money=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],[originalField]);
         if (money.GetValueOrDefault(id) is not {} post) return null;
         var shown=SummaryRowFromRec(ToRec(post),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
         IReadOnlyDictionary<long,CostSummaryRow> combined=money;
         var combinedLabel=shown;
-        if(reservation is not null)
+        if(folded.Length>1)
         {
-            if(FinancialRootDisplayChain(reservation) is not {} chain || !SummaryFinancialRootPaintCurrent(row,reservation.Previous))return null;
-            if(chain.Length>1)
-            {
-                combined=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],chain.Select(r=>r.Change).ToArray());
-                if(combined.GetValueOrDefault(id) is not {} joint)return null;
-                combinedLabel=SummaryRowFromRec(ToRec(joint),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
-            }
+            combined=SqlServerCostSummary.PreparedMoneyRows(data with {Rows=[native]},[id],folded);
+            if(combined.GetValueOrDefault(id) is not {} joint)return null;
+            combinedLabel=SummaryRowFromRec(ToRec(joint),SummaryMissingSelected(),row.IsOdd,row.IsIndented);
         }
         SummaryProjection? aggregate=null;
         SummaryMoneyDraft? early=null;
         Guid displayKey=Guid.Empty;
         bool paintedEarly=false;
         bool OwnDraft()=>early is not null && _summaryMoneyDrafts.TryGetValue(displayKey,out var own) && ReferenceEquals(own,early);
+        void RetireDependentQuantity()
+        {
+            // The newer slot may be on the very same field. Only a failed
+            // predecessor in that exact reservation chain may retire it.
+            if(reservation is null || !ReferenceEquals(data,_costSummaryData) ||
+                !_summaryMoneyDrafts.Values.Any(d=>ReferenceEquals(d.PriceOwner,row) &&
+                    d.RootReservation is {Field:"qty"} ticket &&
+                    FinancialRootDisplayChain(ticket)?.Any(r=>ReferenceEquals(r,reservation))==true) ||
+                !QuantityPreviews.TryGetValue(row,out var display) ||
+                !_costTabPreviews.TryGetValue(display,out var pending) || !ReferenceEquals(pending.Row,row))return;
+            ClearCostTabIdentityPreview(pending);
+        }
         void Settle(PendingCellOutcome outcome)
         {
             if(!OwnDraft() || aggregate is null)return;
             if(outcome==PendingCellOutcome.Rejected)
             {
                 _summaryMoneyDrafts.Remove(displayKey);
+                RetireDependentQuantity();
                 if(ReferenceEquals(aggregate,_summaryAggregateBaseline))
                 {
                     if(reservation is not null)UpdateSummaryCombinedPrice(row,data);
@@ -333,6 +421,7 @@ public partial class EstimateView
             else if(outcome==PendingCellOutcome.Uncertain)
             {
                 _summaryMoneyDrafts[displayKey]=early! with {Complete=false};
+                RetireDependentQuantity();
                 if(ReferenceEquals(aggregate,_summaryAggregateBaseline))
                 {
                     if(reservation is not null)UpdateSummaryCombinedPrice(row,data);

@@ -8,7 +8,7 @@ public partial class EstimateView
 {
     private sealed record SummaryFinancialRootOffer(ScopedFinancialBasis Basis,
         IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Plans,SqlMaterialMarkupOriginal Operand,
-        CostSummaryData Data,CostSummaryRow Native);
+        CostSummaryData Data,CostSummaryRow Native,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous);
 
     // One ordinary physical row, an existing procurement ID and SQL NULL fact.
     // The financial graph, typed plan operand and displayed cost row must all
@@ -49,9 +49,9 @@ public partial class EstimateView
             !Match("unit",operand.Plan.Identity.Unit.Value) || !Number("qty",native.Qty) || !Number("price",native.UPrice))
             return null;
         if(!TryFinancialRootProjection(basis,id,field,out _,out _,out var latest) ||
-            FinancialRootDisplayChain(latest) is not {} chain || chain.Any(r=>r.Field==field) ||
+            FinancialRootDisplayChain(latest) is null ||
             !SummaryFinancialRootPaintCurrent(row,latest))return null;
-        return new(basis,plans,operand,data,native);
+        return new(basis,plans,operand,data,native,latest);
     }
 
     private bool SummaryFinancialRootPaintCurrent(SummaryRow row,SqlFinancialGraphCommand.FinancialRootSeries.Reservation? latest)
@@ -69,12 +69,14 @@ public partial class EstimateView
         if(_estimate is not {} document || SummaryFinancialRoot(row,edit.Field,document) is not {} current ||
             !ReferenceEquals(offer.Basis,current.Basis) || !ReferenceEquals(offer.Plans,current.Plans) ||
             !ReferenceEquals(offer.Operand,current.Operand) || !ReferenceEquals(offer.Data,current.Data) ||
-            !ReferenceEquals(offer.Native,current.Native) || ScopedSummaryNumericField(edit.Field) is not {} field ||
+            !ReferenceEquals(offer.Native,current.Native) || !ReferenceEquals(offer.Previous,current.Previous) ||
+            ScopedSummaryNumericField(edit.Field) is not {} field ||
             !ScopedSummaryInlineAdmissionCurrent(edit))return false;
         // An unsupported literal may still go through the established single
         // price route while idle, never while an independent series owns FIFO.
         if(!TryFinancialRootReservation(offer.Basis,row.PositionId,field,input,out var reservation) || reservation is null)
             return _scopedCellBurst?.FinancialRootBasis is not null || field=="qty"?false:null;
+        if(!ReferenceEquals(offer.Previous,reservation.Previous))return false;
         var change=reservation.Change;
 
         var basis=offer.Basis;var native=offer.Native;var data=offer.Data;var grid=SummaryGrid;

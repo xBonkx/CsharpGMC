@@ -174,7 +174,8 @@ public partial class EstimateView
         internal DiscountNoteOffer? DiscountNote { get; init; }
         internal CostMaterialsPosition? OpenedSale { get; init; }
         internal ScopedFinancialBasis? CompanyQuantityBasis { get; init; }
-        internal (ScopedFinancialBasis Financial,ScopedMaterialsMarkupBasis Snapshot,SqlMaterialMarkupOriginal Original)? FinancialRoot { get; init; }
+        internal (ScopedFinancialBasis Financial,ScopedMaterialsMarkupBasis Snapshot,SqlMaterialMarkupOriginal Original,
+            SqlFinancialGraphCommand.FinancialRootSeries.Reservation? Previous)? FinancialRoot { get; init; }
     }
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
 
@@ -795,6 +796,11 @@ public partial class EstimateView
         var field = editor.Field;
         var nonce = editor.Nonce;
         var originals = editor.Originals;
+        // A repeat is pinned to the same own projected input, not the
+        // confirmed raw cell which the WPF row intentionally retains.
+        if(editor.FinancialRoot is {} root &&
+            (MaterialsFinancialRootOperand(row,field,editor.Cursor) is not {} rootCurrent ||
+             !ReferenceEquals(root.Previous,rootCurrent.Previous)))return false;
         // The visible numeric editor has the same no-op rule as the legacy
         // grid, including a formatted zero or empty plan and retained formula.
         if (CostEditorUnchanged(editor.NativeLiteral,editor.Input,input) || field == "cost_price" && input.Trim() == editor.Input ||
@@ -2354,12 +2360,13 @@ public partial class EstimateView
                 e.Cancel = _addressedMaterialsPurchase is null;
                 return;
             }
+            var financialRootOffer=MaterialsFinancialRootOperand(scopedRow,field,cursor);
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
                 ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
                 _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor),
                 ScopedMaterialsFinancialPlan(scopedRow, field, cursor), MaterialsCostTabIdentity(scopedRow, field, cursor))
             { CompanyQuantityBasis = ScopedMaterialsCompanyQuantityBasis(scopedRow, field, cursor),
-                FinancialRoot = MaterialsFinancialRootOperand(scopedRow,field,cursor),
+                FinancialRoot = financialRootOffer, NativeLiteral = PreviousFinancialRootField(financialRootOffer?.Previous,field)?.Input,
                 DiscountNote = MaterialNoteAfterDiscount(scopedRow,field), OpenedSale = field=="cost_note" ? scopedRow.LinkedSaleSource : null };
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
@@ -2435,6 +2442,12 @@ public partial class EstimateView
             }
         }
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
+        if(_scopedMaterialsEditor is {FinancialRoot:not null,NativeLiteral:{} repeatText} repeat &&
+            ReferenceEquals(repeat.Row,e.Row.Item) && ReferenceEquals(repeat.Column,e.Column))
+        {
+            OpenFinancialRootRepeatLiteral(e,repeatText);
+            return;
+        }
         if (_scopedMaterialsEditor is { Field:"price" or "qty", Ids:[var id] } edit &&
             ReferenceEquals(edit.Row,e.Row.Item) && ReferenceEquals(edit.Column,e.Column) &&
             edit.Row is { IsGroup:false, IsSub:false, HasChildren:false,

@@ -78,6 +78,13 @@ public partial class EstimateView
             _linkedMoney is null && ReferenceEquals(_scalarMoney,combined) &&
             _scalarSlots?.GetValueOrDefault(cell).State?.OwnsPaint(token,confirmed)==true;
 
+        internal void InvalidateFinancialRootPaint()
+        {
+            _scalarMoney=null;
+            _moneyChanged=true;
+            NotifySalePreview();
+        }
+
         internal bool OwnsLiteralSaleToken(PendingCellDisplay.Edit edit,bool confirmed) =>
             (_scalarSlots?.GetValueOrDefault(MaterialDisplayCell.Sale).State ?? (_displayCell==MaterialDisplayCell.Sale ? _salePreview : null))
                 ?.OwnsPaint(edit,confirmed)==true;
@@ -367,8 +374,12 @@ public partial class EstimateView
         var key = (row, scalar);
         var token = scalar is not null ? row.BeginScalarPrice(text, cell, markup!, combined) : row.BeginSalePreview(text, cell, markup);
         var wasFinancial = _materialsSalePreviews.TryGetValue(key, out var previous) && previous.Financial;
+        var ownReplacement=wasFinancial && previous is {Uncertain:false,SupersededFinancial:false,Batch.RootReservation:{} prior} &&
+            markup?.PreparedMoneyBatch?.RootReservation is {} incoming && previous.Visit==owner.Visit &&
+            ReferenceEquals(previous.Snapshot,owner.Snapshot) &&
+            ReferenceEquals(PreviousFinancialRootField(incoming.Previous,incoming.Field),prior);
         var preview = new MaterialsSalePreview(token, owner.Visit) { Snapshot = owner.Snapshot, Batch = markup?.PreparedMoneyBatch,
-            SupersededFinancial = wasFinancial, Financial = wasFinancial || cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or
+            SupersededFinancial = wasFinancial && !ownReplacement, Financial = wasFinancial || cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or
                 MaterialDisplayCell.Fact or MaterialDisplayCell.Markup or MaterialDisplayCell.Quantity };
         _materialsSalePreviews[key] = preview;
         if (wasFinancial || preview.Financial) QueueMaterialsAggregate();

@@ -170,8 +170,18 @@ public partial class EstimateView
         private bool PreviewUnitMark(string field, bool fallback) => Prices?.GetValueOrDefault(field)?.Marked ?? fallback;
         internal void SetBurstPriceMoney(SummaryRow? exact)
         {
-            if (Prices is not { } fields) return;
+            // A quantity-only financial prefix also owns a joint image. Keep
+            // it in the existing row slots so a refused/unknown predecessor
+            // can mask a newer quantity projection until true readback.
+            var fields=Prices;
+            if(fields is null)
+            {
+                if(exact is null)return;
+                fields=SalePreviews.GetValue(this,static _=>new());
+            }
+            if(ReferenceEquals(fields.Burst,exact))return;
             fields.Burst = exact;
+            NotifyIdentityPreview(nameof(PreviewQtyText));
             NotifyBurstColumns();
         }
 
