@@ -37,7 +37,7 @@ public sealed class SqlStageForgetTests
         {
             var shape=SqlServerTrash.RequireStageForgetEnvelope(root.RootElement);
             Assert.Equal((31L,20L,15L),(shape.OldId,shape.Parent,shape.ObjectId));
-            Assert.Empty(shape.Systems); Assert.Empty(shape.Positions);
+            Assert.Empty(shape.Systems); Assert.Empty(shape.Positions); Assert.False(shape.HasNonzeroQuantity);
             Assert.Throws<InvalidOperationException>(()=>TrashRestoreSafety.ValidateForget(root.RootElement,"contract"));
         }
         else Assert.ThrowsAny<InvalidOperationException>(()=>SqlServerTrash.RequireStageForgetEnvelope(root.RootElement));
@@ -57,7 +57,9 @@ public sealed class SqlStageForgetTests
 
     [Theory]
     [InlineData("", "",true)]
-    [InlineData("\"qty\":0","\"qty\":0.000000001",false)]
+    [InlineData("\"qty\":0","\"qty\":0.000000001",true)]
+    [InlineData("\"qty\":0","\"qty\":-1",false)]
+    [InlineData("\"qty\":0","\"qty\":1e309",false)]
     [InlineData("\"stage_src\":null","\"stage_src\":87",false)]
     [InlineData("\"stage_sys_src\":null","\"stage_sys_src\":83",false)]
     [InlineData("\"area_manual\":null","\"area_manual\":0",false)]
@@ -66,7 +68,7 @@ public sealed class SqlStageForgetTests
     [InlineData("\"work_price\":2.5","\"work_price\":1e309",false)]
     [InlineData("\"system_id\":42","\"system_id\":83",false)]
     [InlineData("\"id\":19","\"id\":42",false)]
-    public void ZeroContributionFlatRowsKeepActualIdsWithoutAdmittingLinkedOrNonzeroRows(string from,string to,bool accepted)
+    public void IndependentFlatRowsKeepActualIdsAndDistinguishLiteralNonzeroQuantities(string from,string to,bool accepted)
     {
         var payload=WithRows();
         if(from.Length!=0) { Assert.Contains(from,payload); payload=payload.Replace(from,to,StringComparison.Ordinal); }
@@ -77,6 +79,7 @@ public sealed class SqlStageForgetTests
             Assert.Equal(new[]{31L,42L},shape.Systems);
             Assert.Equal(new[]{19L,42L},shape.Positions);
             Assert.Equal((31L,20L,15L),(shape.OldId,shape.Parent,shape.ObjectId));
+            Assert.Equal(from=="\"qty\":0",shape.HasNonzeroQuantity);
             Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))),
                 SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,NativeDigest(payload)));
         }
@@ -141,13 +144,56 @@ public sealed class SqlStageForgetTests
     }
 
     [Fact]
+    public void NonzeroIndependentStageRequiresImmutableLastStageDeletionWithoutAnyParentMoneyWrite()
+    {
+        var payload=WithRows().Replace("\"qty\":0","\"qty\":2.67543249",StringComparison.Ordinal);
+        using var root=JsonDocument.Parse(payload);
+        var shape=SqlServerTrash.RequireStageForgetEnvelope(root.RootElement);
+        Assert.True(shape.HasNonzeroQuantity);
+        var digest=SqlServerTrash.RequireStageForgetSourceDigest(root.RootElement,NativeDigest(payload));
+        var old=new SqlWriteIntent(operation,session,SqlStageDeleteCommand.FixtureKind,[
+            new(new(SqlWriteEntity.Contract,31,"stage_exists"),V(true),V(false)),
+            new(new(SqlWriteEntity.Contract,31,"stage_trash_snapshot"),V(null),V(digest)),
+            new(new(SqlWriteEntity.Contract,20,"stage_membership"),V(SqlStageDeleteCommand.MembershipIds([31])),V(SqlStageDeleteCommand.MembershipIds([])))
+        ],[new(new(SqlWriteEntity.Contract,20,"stage_delete_snapshot"),V("unavailable previous full graph"))],protocolEpoch:epoch);
+        var ack=new SqlWriteReceipt(old,old.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var deletion=SqlServerTrash.RequireStageForgetReceipt(SqlWriteReceiptCodec.Encode(ack),SqlWriteNotificationCodec.Encode(ack,epoch),
+            operation,session,epoch,old.RequestFingerprint,31,20,digest);
+        var snapshot=new SqlStageRestoreCommand.Snapshot(17,31,20,15,1,"Этап","sum",0m,0m,new string('D',64),null);
+        var group=new SqlStageCreationCommand.Original(epoch,20,15,null,"КП","header",[],false,null);
+        // Current independent parent amounts need not be zero. Their exact
+        // current image is retained; no historical amounts are fabricated.
+        var current=new SqlStageRestoreCommand.Original(snapshot,group,new(V("sum"),V(125.25d),V(75.5d),[],false),[],"distribution",0,0,[],[]);
+        SqlServerTrash.RequireLastIndependentStageDeletion(shape,deletion,current);
+        var proof=new SqlServerTrash.StageForgetBasis(current,NativeDigest(payload),operation,session,old.RequestFingerprint,root.RootElement,deletion);
+        SqlServerTrash.RequireSameStageForget(proof,proof);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireSameStageForget(proof,
+            proof with { Stage=current with { Money=current.Money with { Smr=V(125.26d) } } }));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireSameStageForget(proof,
+            proof with { Stage=current with { Money=current.Money with { ParentPnr=V(0.01d) } } }));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireLastIndependentStageDeletion(shape,
+            deletion with { RecomputedParent=true },current));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireLastIndependentStageDeletion(shape,
+            deletion with { BeforeMembership=SqlStageDeleteCommand.MembershipIds([31,32]) },current));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireLastIndependentStageDeletion(shape,
+            deletion with { AfterMembership=SqlStageDeleteCommand.MembershipIds([32]) },current));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireLastIndependentStageDeletion(shape,deletion,
+            current with { Group=group with { Members=[new(32,2,true,false,"Остаток",false)] } }));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireLastIndependentStageDeletion(shape,deletion,
+            current with { Parts=[new SqlServerStages.ParentMoneyPart(32,0,0)] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlServerTrash.RequireLastIndependentStageDeletion(shape,deletion,
+            current with { Money=current.Money with { HasProtectedDocuments=true } }));
+    }
+
+    [Fact]
     public void ForgetWritesOnlyExactTrashRowAndSharesLiveGroupFences()
     {
         using var root=JsonDocument.Parse(Snapshot);
         var snapshot=new SqlStageRestoreCommand.Snapshot(17,31,20,15,1,"Этап","sum",0m,0m,new string('D',64),null);
         var group=new SqlStageCreationCommand.Original(epoch,20,15,null,"КП","header",[],false,null);
         var stage=new SqlStageRestoreCommand.Original(snapshot,group,new(V("sum"),V(0d),V(0d),[],false),[],"distribution",0,0,[],[]);
-        var proof=new SqlServerTrash.StageForgetBasis(stage,NativeDigest(Snapshot),operation,session,new string('A',64),root.RootElement);
+        var proof=new SqlServerTrash.StageForgetBasis(stage,NativeDigest(Snapshot),operation,session,new string('A',64),root.RootElement,
+            new(SqlStageDeleteCommand.MembershipIds([31]),SqlStageDeleteCommand.MembershipIds([]),false));
         var entry=new SqlServerTrash.TrashEntry(17,"contract","Этап","Объект",0,DateTime.Today,"user") { StageOf=20 };
         var source=new SqlTrashForgetCommand.Original(entry,snapshot.Digest,epoch,Stage:proof);
         var command=SqlTrashForgetCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),source,Guid.NewGuid(),Guid.NewGuid());
@@ -169,6 +215,7 @@ public sealed class SqlStageForgetTests
         Assert.Contains("SqlServerWorkspace.SqlEmptyKpTrashCommand.ShapeSql(forWrite,present:false)",proof);
         Assert.Contains("SqlStageRestoreCommand.Read(conn,tx,record.Entry.Id,record,token,protectWholeGroup:true)",proof);
         Assert.Contains("SqlKpCopyUndoSql.RequireRemovedStageRows(conn,tx,oldId,shape.Systems,shape.Positions,token)",proof);
+        Assert.Contains("RequireLastIndependentStageDeletion(shape,deletion,stage)",proof);
         Assert.Contains("RequireCompleteSnapshotColumns(columns[table],SnapshotRows(root,table,columns[table]))",proof);
         var command=File.ReadAllText(Path.Combine(db,"SqlTrashForgetCommand.cs"));
         Assert.Contains("SqlStageRestoreCommand.LifecycleScopes(stage.Stage, restoring:false)",command);
@@ -177,6 +224,7 @@ public sealed class SqlStageForgetTests
         var forget=core[core.IndexOf("internal static bool ForgetCore",StringComparison.Ordinal)..core.IndexOf("public static int Purge",StringComparison.Ordinal)];
         Assert.Contains("TrashRestoreSafety.ValidateForget(root, kind)",forget);
         Assert.Contains("DELETE dbo.trash WHERE id=@id",forget);
+        Assert.Contains("RequireLastIndependentStageDeletion(shape,stage.Deletion,stage.Stage)",forget);
         Assert.DoesNotContain("DELETE dbo.contracts",forget);
         var ui=File.ReadAllText(Path.Combine(app,"TrashWindow.xaml.cs"));
         Assert.Contains("row.Entry.StageForgetCandidate",ui);

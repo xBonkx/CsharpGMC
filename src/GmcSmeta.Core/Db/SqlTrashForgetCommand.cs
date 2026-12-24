@@ -40,7 +40,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
                 stage.DeleteOperation == operation) throw new ArgumentException("Exact neutral stage trash original required.");
             var proof = new SqlWriteExpectation(new(SqlWriteEntity.Trash, original.Entry.Id, "stage_forget_basis"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(new { stage.NativeDigest, stage.DeleteOperation,
-                    stage.DeleteSession, stage.RequestHash, stage.FamilyDigest, stage.Stage.Money.ParentPnr,
+                    stage.DeleteSession, stage.RequestHash, stage.Deletion, stage.FamilyDigest, stage.Stage.Money.ParentPnr,
                     stage.Stage.Money.ParentPercent })));
             dependencies = [proof];
             requests = SqlStageRestoreCommand.LifecycleScopes(stage.Stage, restoring:false)

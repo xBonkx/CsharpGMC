@@ -85,10 +85,18 @@ public sealed class MaterialsViewMenuSourceTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.Projection.cs"));
         var guard = source.IndexOf("!ReferenceEquals(index, _materialsVisibleRows)", StringComparison.Ordinal);
         var cache = source.IndexOf("index.TryRememberFilter(", StringComparison.Ordinal);
-        var publish = source.IndexOf("PublishMaterialsFilter(result);", StringComparison.Ordinal);
+        var publish = source.IndexOf("PublishMaterialsFilter(prepared.Rows);", StringComparison.Ordinal);
         Assert.True(guard >= 0 && cache > guard && publish > cache);
         Assert.Contains("revision != _materialsRevision", source[Math.Max(0, guard - 200)..cache]);
         Assert.Contains("options != CaptureMaterialsFilter()", source[guard..cache]);
+        Assert.Contains("var work = index.CaptureFilterWork(", source[..guard]);
+        Assert.Contains("Task.Run(() => work(token), token)", source[..guard]);
+        var index = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MaterialsVisibleRows.cs"));
+        Assert.Contains("!ReferenceEquals(result.Owner, _filterOwner)", index);
+        Assert.Contains("!MatchesExpansion(result.Expansion, result.Query, searchCollapsed)", index);
+        Assert.Contains("previous?.Eligible", index);
+        Assert.Contains("knownEligibility ?? BuildEligibility", index);
+        Assert.Contains("_lastUiFilter = result;", index);
     }
 
     [Fact]

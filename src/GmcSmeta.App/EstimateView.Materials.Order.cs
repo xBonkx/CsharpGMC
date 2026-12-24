@@ -20,8 +20,10 @@ public partial class EstimateView
         _scopedFeedKinds?.Contains(SqlPositionOrderCommand.FixtureKind) == true &&
         _materialsFeedKinds?.Contains(SqlPositionOrderCommand.FixtureKind) == true &&
         (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id is null &&
-        _scopedStructureIdentity is { Kind: "kp", Locked: false, StageOf: null, AgreementId: null,
-            BaseContractId: null, AnnexNumber: "", Schema32Fixture: true };
+        _scopedStructureIdentity is { } identity && SqlPositionOrderOriginal.SupportsMaterialsOrderOwner(identity) &&
+        (identity.StageOf is null || _scopedArticleOriginal is
+            { StageGroup: true, StageHasTarget: false, LegalHasActs: false, Locked.Value: false } stage &&
+            stage.LegalOwner == identity);
 
     private bool ScopedMaterialsOrderReady => MaterialsOrderEnabled && ScopedMaterialsDragReady && !_materialsBusy &&
         _materialsPendingOrder is not { IsDisplayed: true };
@@ -179,9 +181,7 @@ public partial class EstimateView
             var prepared = await Task.Run(() =>
             {
                 var original = SqlPositionOrderOriginal.FromDisplayed(basis.Identity, basis.Estimate, system);
-                if (original.SystemStageSource is not null || original.Entries.Any(e => e.ParentId is not null ||
-                        e.StageSource is not null || e.Outside == true) ||
-                    !original.Entries.OrderBy(e => e.Order).ThenBy(e => e.Id).Select(e => e.Id).SequenceEqual(shown))
+                if (!original.MatchesMaterialsOrder(shown))
                     throw new SqlWriteDependencyException("Изменился исходный порядок или состав раздела.");
                 var command = SqlPositionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session,
                     Guid.NewGuid(), requested);

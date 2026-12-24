@@ -73,6 +73,8 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         "\nIF @@ROWCOUNT <> 1 RETURN;\nDECLARE @owner bigint=@id;\n" + statements;
     private static string WithSnapshotGraph(string identitySql) => WithSnapshotStatements(identitySql,SqlLinkedFinancialGraph.Sql);
     internal static readonly string UnchangedCompanySummaryTermsSql=WithSnapshotStatements(IdentitySql,SqlLinkedFinancialGraph.LiteralTermsSql);
+    internal static readonly string UnchangedNumberedMainSummaryPlanTermsSql=WithSnapshotStatements(
+        SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';') + " AND pm.epoch=@epoch;",SqlLinkedFinancialGraph.LiteralTermsSql);
     internal static readonly string SnapshotBasisSql = WithSnapshotGraph(IdentitySql);
     internal static readonly string EstimateCellSnapshotBasisSql = WithSnapshotGraph(SqlSectionOrderOriginal.EstimateCellIdentitySql);
     // Match the existing epoch check on the server as well: a stale cursor must not
@@ -102,24 +104,57 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     // A one-opening handoff of the already authoritative parent graph, not
     // a cache or a new transaction provenance. The native Summary authority,
     // terms and independent company/plan operands are still read here.
-    internal sealed record UnchangedCompanySummarySource(SqlFinancialGraphOriginal Original,SqlWriteFeedCursor Cursor,
+    internal sealed record UnchangedSummarySource(SqlFinancialGraphOriginal Original,SqlWriteFeedCursor Cursor,
         IReadOnlySet<string> EnabledKinds)
     {
-        internal bool Matches(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+        private bool MatchesOwner(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
             !current.HistoryLost && current.Cursor.IsCompletedContinuationOf(Cursor) && current.Cursor.Version==Cursor.Version &&
             EnabledKinds.SetEquals(current.EnabledKinds) && current.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             Original.EstimateCells && Original.SummaryLink is null && Original.FixtureNonce==nonce &&
             SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) &&
             Original.Identity.ContractId==contract && Original.Identity.ProtocolEpoch==Cursor.ProtocolEpoch &&
-            SqlFinancialGraphCommand.MaterialsPlanOwner(Original.Identity) && Original.Identity.Form is "" or "kp" &&
-            Original.Graph.OwnerId==contract && Original.IndependentCompanyQuantities is not null &&
-            SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(Original.Graph,Original.Identity) &&
+            Original.Graph.OwnerId==contract && SqlLinkedFinancialGraph.HasOwnLeafTermsBasis(Original.Graph,Original.Identity) &&
             !Original.Graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"stage_src") or
                 (SqlWriteEntity.System,"stage_sys_src") && p.Value.Value is not null);
+
+        internal bool Matches(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+            SqlFinancialGraphCommand.MaterialsPlanOwner(Original.Identity) && Original.Identity.Form is "" or "kp" &&
+            Original.IndependentCompanyQuantities is not null && MatchesOwner(nonce,contract,current);
+
+        internal bool MatchesNumberedMainPlan(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+            Original.IndependentCompanyQuantities is null && SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(Original) &&
+            MatchesOwner(nonce,contract,current);
+    }
+
+    // Numbered MAIN is excluded by the general Summary financial identity.
+    // Its existing plan-only admission has a separate native owner/link read.
+    // Borrow only that route's graph, after the same terms check as ordinary KP.
+    internal static SqlFinancialGraphOriginal? TryCaptureUnchangedNumberedMainSummaryPlan(SqlConnection conn,SqlTransaction tx,string nonce,
+        long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current,UnchangedSummarySource source,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(!source.MatchesNumberedMainPlan(nonce,contract,current)) return null;
+        using var cmd=new SqlCommand(UnchangedNumberedMainSummaryPlanTermsSql,conn,tx);
+        cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=contract;
+        cmd.Parameters.Add("@epoch",System.Data.SqlDbType.UniqueIdentifier).Value=current.Cursor.ProtocolEpoch;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        return DecodeUnchangedNumberedMainSummaryPlan(reader,source.Original,token);
+    }
+
+    internal static SqlFinancialGraphOriginal? DecodeUnchangedNumberedMainSummaryPlan(System.Data.Common.DbDataReader reader,
+        SqlFinancialGraphOriginal retained,CancellationToken token)
+    {
+        var (identity,link)=DecodeSummaryPlanOwner(reader,retained.Identity.ContractId);
+        if(identity!=retained.Identity || link.ParentNumber!=identity.Number || link.ParentAnnex!=identity.AnnexNumber ||
+            link.BaseAnnex is not null || !reader.NextResult() || !SqlLinkedFinancialGraph.DecodeLiteralTermsCurrent(reader,retained.Graph,token)) return null;
+        // Same role as DecodeSummaryPlanBasis; never the general Summary
+        // financial basis, and never a graph recertified to another transaction.
+        return new(retained.FixtureNonce,identity,retained.Graph){EstimateCells=true,SummaryLink=link};
     }
 
     internal static SqlFinancialGraphOriginal? TryCaptureUnchangedCompanySummary(SqlConnection conn,SqlTransaction tx,string nonce,
-        long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current,UnchangedCompanySummarySource source,
+        long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current,UnchangedSummarySource source,
         SqlMaterialMarkupOriginal.SummarySelection? summaryPlans,CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);

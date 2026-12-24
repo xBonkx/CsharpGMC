@@ -255,10 +255,10 @@ public partial class EstimateView
         try
         {
             UpdateUndoButtons();
-            var expansion = index.CaptureExpansion(options.Query, _materialsSearchDisclosure.SearchCollapsed);
+            var work = index.CaptureFilterWork(options.Query, options.NoCost, options.NoPrice,
+                options.SystemId, _materialsSearchDisclosure.SearchCollapsed);
             using var timing = StartupTrace.MeasureElapsed("embedded_materials_search_projection");
-            var result = await Task.Run(() => index.Filter(options.Query, options.NoCost, options.NoPrice,
-                options.SystemId, expanded: expansion, token: token), token);
+            var prepared = await Task.Run(() => work(token), token);
             if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                 _detached || _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
                 revision != _materialsRevision ||
@@ -267,8 +267,7 @@ public partial class EstimateView
                 (explicitView && (serverRevision != _serverRevision || _materialsViewProjection.IsPending ||
                     _materialsProjection.IsPending ||
                     !CanPrepareCostViewInBackground("materials", _materialsLoading, _materialsBusy, HasGridEdit(MaterialsGrid))))) return;
-            if (!index.TryRememberFilter(options.Query, options.NoCost, options.NoPrice,
-                    options.SystemId, expansion, result, _materialsSearchDisclosure.SearchCollapsed))
+            if (!index.TryRememberFilter(prepared, _materialsSearchDisclosure.SearchCollapsed))
             {
                 // A disclosure change superseded this worker. Re-run only
                 // the still-dirty search, never publish its obsolete rows.
@@ -279,7 +278,7 @@ public partial class EstimateView
                 }
                 return;
             }
-            PublishMaterialsFilter(result);
+            PublishMaterialsFilter(prepared.Rows);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)

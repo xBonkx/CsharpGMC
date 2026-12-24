@@ -63,6 +63,30 @@ public sealed class SqlSectionOrderTerminalTests
     }
 
     [Fact]
+    public void PhysicalStagePositionOrderUsesTheSharedAllocationReadAfterItsOnlyJournal()
+    {
+        var source=Source("SqlPositionOrderCommand.cs");
+        var core=source[source.IndexOf("private SqlWriteReceipt ApplyCore",StringComparison.Ordinal)..];
+        var write=core.IndexOf("SqlScopedOrderWrite.Apply(",StringComparison.Ordinal);
+        var journal=core.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        var terminal=core.IndexOf("var terminal=ReadCurrent()",StringComparison.Ordinal);
+        Assert.True(write>=0 && journal>write && terminal>journal);
+        Assert.Contains("original.Identity.StageOf.HasValue ? original.Identity : null",core);
+        Assert.Contains("before.StageAllocationDigest is null || before.StageAllocationDigest!=terminal.StageAllocationDigest",core);
+        Assert.Contains("SqlSystemCopyCommand.AppendAllocationsRead(cmd,stageAllocationOwner,selectedStageOnly:true)",source);
+        Assert.Contains("SqlStageCreationCommand.ReadRestDigestResults(reader,token)",source);
+        Assert.Contains("IsPlainColorOrder || original.Identity.StageOf.HasValue",source);
+        var allocations=Source("SqlSystemCopyCommand.Allocations.cs");
+        Assert.Contains("AppendAllocationsRead(cmd, owner, destination)",allocations);
+        Assert.Contains("selectedStageOnly ? \" AND id=@stage\" : \"\"",allocations);
+        Assert.Contains("p.stage_src,p.qty,p.out_of_kp",allocations);
+        Assert.Contains("src.system_id,src.parent_id,src.qty,src.out_of_kp",allocations);
+        var executor=Source("SqlWriteExecutor.cs");
+        var dispatch=executor.IndexOf("positionOrder.ApplyAndRecordOwned(conn, tx, intent)",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && dispatch<executor.IndexOf("var receipt = adapter.Apply(",StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void NativeOrderCollateralDistinguishesNamesNullsTextAndFloatBits()
     {
         static SqlSectionOrderOriginal.CollateralEntry Read(long id, string? name, double? smr,

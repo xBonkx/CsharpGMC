@@ -1431,3 +1431,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1321 · №06 · Окончательное удаление этапа с нулевыми независимыми позициями · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same prior durable deletion receipt and exact native frozen stage payload, flat independent ordinary roots qty=0/NULL; no source/parent/formula/manual-area, section/header zero, finite rates, old ID and incoming system/position/stage/act/proc/shipment/movement/m2 exact proof with shared SystemDependencyProbes and reviewed native indexes. Existing explicit irreversible confirmation and ForgetCore delete only trash, current parent/group and external absence proof retained. Nonzero/nested/legal/company/linked/legacy remain.
 
 Общие проверки A1316–A1321: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 779/782 адресных проверок, 0 skipped; 3 прежних source assertions (2 KsExtraAsyncAndStagePermissionSourceTests, 1 SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame), новых нет. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1322"></a>
+
+- [ ] **№A1322 · №04 · Плановая XLSX-цена номерного приложения при факте · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Reuse same legal workbook fact capture+owner-specific stamp, existing independent-root native supplier/catalog and exact actual fact bits (incl zero), before/after journal/own inverse. DS unchanged, legal main marker distinct, read-only fact column; plan-only DML/one receipt/Undo. No extra SQL. Unnumbered MAIN, signed/acts/families/formulas/sale/transport and supplier mutation remain.
+
+<a id="s01-accept-a1323"></a>
+
+- [ ] **№A1323 · №09 · КП → Сводная → Материалы с двумя принятыми правками одной строки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Both same-root qty/sale orders before or after combined local worker, exact warm prepared Materials aggregate/amount/native originals, no busy/draft/edit, unchanged row owner/cursor/floor/filter. Shared CaptureWarmThird/AcceptedCostVisits and canonical MaterialAggregate/contract image (other third route A1320); no new SQL/third writer. Wrong checkpoint retires lease, no resurrection. Reverse cost→KP→other cost and cold/linked remain.
+
+<a id="s01-accept-a1324"></a>
+
+- [ ] **№A1324 · №11 · Повторный поиск и раскрытие Материалов без повторного сопоставления · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Shared CaptureFilterWork/PrepareFilter retains immutable exact owner-tagged membership and visible rows result. After accepted search, fold renders once without re-matching text/missing/system predicates; equivalent query/options/disclosure reuses exact visible list (zero membership/render passes). Same request/load/version/revision/index/options/edit guards, predicate mutation invalidates, foreign rejected. No SQL or writer change; changed options still match once.
+
+<a id="s01-accept-a1325"></a>
+
+- [ ] **№A1325 · №06 · Окончательное удаление последнего обычного ненулевого этапа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact literal flat independent positive native qty, no stage_src/formulas/area/children; finite rates and zero stage/system charges. Durable original 3-target stage-delete receipt has before membership hash([oldId]), after hash([]), no parent money targets; current group/Money/parts empty. Thus original ordinary deletion preserved parent native amounts, no historical reconstruction. Same removed native IDs/probes and ForgetCore; only Trash DML, current exact parent pre/post. Nonzero sibling/rest/recomputed/opaque or signed remain refused.
+
+<a id="s01-accept-a1326"></a>
+
+- [ ] **№A1326 · №15 · Тёплый номерной MAIN → Сводная без повторного финансового графа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing common UnchangedSummarySource proof for exact numbered legal MAIN no acts/stages, same owner/epoch/complete cursor/kinds/nonce and immutable graph. Fresh SummaryPlanIdentity+link+LiteralTerms in same Snapshot one batch, plan-only role EstimateCells/SummaryLink, generic financial remains null; no transaction re-certification or new rights. After passive display 2→1 SQL commands, full identity+7 graph sets→identity+2 terms sets. Cold/changed/signed/stage/DS/linked remain fallback.
+
+<a id="s01-accept-a1327"></a>
+
+- [ ] **№A1327 · №13 · Перестановка позиций Материалов внутри физического этапа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing MaterialsSectionOrder.Plan→SqlPositionOrderOriginal→SqlScopedOrderWrite for 1+ flat rows within same section, exact visible membership/order. Native stage_src all distinct positive or all NULL independent, no hidden/child/area/foreign, target/manual fixed sum/local acts excluded by same-owner native article source. Existing terminal dispatch + AppendAllocationsRead pre/post journal within same SQL reads, exact stage/source qty/allocation qty/parent/out flags invariant, existing scoped receipt/Undo, no extra RTT or peer-stage lock. Mixed/nonflat/cross-system/cross-stage remain closed.
+
+Общие проверки A1322–A1327: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 586/594 адресных проверок, 0 skipped; 8 прежних source assertions (MaterialsViewMenu ×2, ScopedSummaryFeed ×3, EmbeddedCostReadbackProjection ×2, ScopedEstimateTabDraft ×1), новых нет. Live GUI/SQL/админ подготовка NOT RUN.

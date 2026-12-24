@@ -23,10 +23,26 @@ internal sealed partial class SqlSystemCopyCommand
             if (!SqlSectionCreateCommand.Supports(parent) || parent.ObjectId != owner.ObjectId ||
                 parent.ProtocolEpoch != owner.ProtocolEpoch || parent.CompanyId != owner.CompanyId) throw Changed();
         }
-        var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : "WITH (HOLDLOCK)";
-        using var cmd = new SqlCommand($"""
+        using var cmd = new SqlCommand { Connection=conn, Transaction=tx };
+        AppendAllocationsRead(cmd, owner, destination);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return SqlStageCreationCommand.ReadRestDigestResults(reader, token);
+    }
+
+    // Same native allocation projection as system copy. A position reorder
+    // owns only its selected physical stage, not its independent siblings.
+    // Append it to the caller's existing before/terminal reader.
+    internal static void AppendAllocationsRead(SqlCommand cmd, SqlSectionIdentity owner,
+        long? destination = null, bool selectedStageOnly = false)
+    {
+        if (selectedStageOnly && (owner.StageOf is not > 0 || destination is not null))
+            throw new ArgumentException("Expected one physical stage.");
+        var full = owner.StageOf ?? owner.ContractId;
+        var hint = cmd.Transaction!.IsolationLevel == IsolationLevel.Snapshot ? "" : "WITH (HOLDLOCK)";
+        cmd.CommandText += "\n" + $"""
             DECLARE @stages TABLE(id bigint PRIMARY KEY,full_id bigint NOT NULL);
-            INSERT @stages SELECT id,stage_of FROM dbo.contracts {hint} WHERE stage_of IN (@full,@other);
+            INSERT @stages SELECT id,stage_of FROM dbo.contracts {hint} WHERE stage_of IN (@full,@other){(selectedStageOnly ? " AND id=@stage" : "")};
             IF @stage IS NOT NULL AND NOT EXISTS(SELECT 1 FROM @stages WHERE id=@stage AND full_id=@full)
                 THROW 51007,N'Изменился родитель этапа',1;
             SELECT c.id,c.stage_of,c.object_id,c.locked,c.stage_rest,c.stage_sum
@@ -38,12 +54,9 @@ internal sealed partial class SqlSystemCopyCommand
                 FROM @stages g JOIN dbo.systems s {hint} ON s.contract_id=g.id
                 JOIN dbo.positions p {hint} ON p.system_id=s.id
                 LEFT JOIN dbo.positions src {hint} ON src.id=p.stage_src ORDER BY p.id;
-            """, conn, tx);
+            """;
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = full;
         cmd.Parameters.Add("@other", SqlDbType.BigInt).Value = destination ?? full;
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = (object?)owner.StageOf ?? DBNull.Value;
-        using var cancel = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        return SqlStageCreationCommand.ReadRestDigestResults(reader, token);
     }
 }

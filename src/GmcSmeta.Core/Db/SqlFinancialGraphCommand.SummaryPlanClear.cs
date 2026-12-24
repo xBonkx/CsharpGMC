@@ -236,7 +236,7 @@ internal sealed partial class SqlFinancialGraphCommand
             basis.Identity.Form!=source.Form || basis.Graph.OwnerId!=basis.Identity.ContractId) throw Invalid();
         var owner=basis.Identity;
         var legalPlan=!includeAll && SqlSummaryPriceExchange.OnlyLegalPlanWorkbookOwner(basis);
-        var factPlan=legalPlan && owner.Kind=="dop" && source.Owner.StartsWith("dop-fact-plan:",StringComparison.Ordinal);
+        var factPlan=legalPlan && source.Owner.StartsWith(SqlSummaryPriceExchange.LegalFactPlanPrefix(owner.Kind),StringComparison.Ordinal);
         if (factPlan ? !source.Rows.Any(r=>r.DisplayedFact.HasValue) :
             !includeAll && source.Rows.Any(r=>r.SupplierProof is not null || r.DisplayedFact.HasValue)) throw Invalid();
         if (!legalPlan && (owner is not { Kind:"kp", Locked:false, Schema32Fixture:true, StageOf:null,
@@ -372,7 +372,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var supplier=targets.Any(t=>t.SupplierProof is not null);
         var numbered=targets.FirstOrDefault()?.NumberedMainIndependentRoot==true;
         if (targets.Any(t=>t.IndependentRootOwner!=owner || t.NumberedMainIndependentRoot!=numbered) ||
-            owner is <=0 || numbered && (!owner.HasValue || supplier))
+            owner is <=0 || numbered && !owner.HasValue)
             throw new SqlWriteDependencyException("Изменился исходный состав обычных строк приложения или ДС.");
         using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot,supplier,owner.HasValue,numbered), conn, tx);
         if (owner.HasValue) command.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner.Value;

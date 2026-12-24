@@ -71,7 +71,9 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
 
     private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
     private static string Membership(IEnumerable<SqlStageTargetCommand.StageMoney> stages) =>
-        SqlActSignatureCommand.Digest(stages.Select(s => s.Id).OrderBy(id => id).ToArray());
+        MembershipIds(stages.Select(s=>s.Id));
+    internal static string MembershipIds(IEnumerable<long> ids)=>
+        SqlActSignatureCommand.Digest(ids.OrderBy(id=>id).ToArray());
 
     private static Context ReadContext(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
         CancellationToken token = default)

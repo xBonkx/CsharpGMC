@@ -76,6 +76,8 @@ internal static class SqlSummaryPriceExchange
             cell.Value.MatchesNative(row.Price is decimal p ? (object)(double)p : null);
     }
 
+    internal static string LegalFactPlanPrefix(string kind) => kind+"-fact-plan:";
+
     private static string PlanProcurementStamp(string stamp,IReadOnlyList<Row> rows)
     {
         if (rows.Any(p=>p.SupplierProof is not null))
@@ -161,8 +163,8 @@ internal static class SqlSummaryPriceExchange
     {
         var (sale,plan,mixedSale,mixedPlan)=CapturePricesCore(original,data,cursor,server,database,includeMixed:true,suppliers:suppliers);
         // KP actual-backed plan originals (and company purchased sale/plan originals)
-        // stay private to the reviewed mixed exchange. A DS has its own complete-
-        // system plan workbook, never the inline effective-cost editor.
+        // stay private to the reviewed mixed exchange. The legal complete-system
+        // plan workbook is separate from the inline effective-cost editor.
         return (sale,original.Identity.CompanyId is null || original.Identity.Kind is "dop" or "main" ? plan : null,CaptureMixed(mixedSale,mixedPlan,numbers,suppliers));
     }
 
@@ -230,7 +232,7 @@ internal static class SqlSummaryPriceExchange
             }
             var independentCompany=company && original.IndependentCompanyQuantities!.Contains(r.Id);
             var clean=r is { ProcurementIdentityKnown:true, NativeProcurementId:not <=0, Fact:false, FactPrice:null, ComponentCost:0m };
-            var actual=includeMixed && (!legalPlan || owner.Kind=="dop") && r is { ProcurementIdentityKnown:true, NativeProcurementId:>0,
+            var actual=includeMixed && r is { ProcurementIdentityKnown:true, NativeProcurementId:>0,
                 Fact:true, FactPrice:>=0m, ComponentCost:0m } && r.FactPrice<=NumberText.MaxNumber;
             var purchasedCompany=includeMixed && company && !independentCompany && !linked.Contains(r.Id) &&
                 r.NativeProcurementId is >0 && (clean || actual);
@@ -292,7 +294,7 @@ internal static class SqlSummaryPriceExchange
             Make(rows.Concat(purchasedSales),false,mixedCompanySale:true) : saleSource;
         var planSource=planCurrent && plans.Count!=0 ? Make(plans,true) : null;
         if (legalPlan && planSource is not null && plans.Any(r=>r.DisplayedFact.HasValue))
-            planSource=planSource with {Owner="dop-fact-plan:"+PlanProcurementStamp(planSource.Owner,planSource.Rows)};
+            planSource=planSource with {Owner=LegalFactPlanPrefix(owner.Kind)+PlanProcurementStamp(planSource.Owner,planSource.Rows)};
         var allPlan=plans.Concat(factPlans);
         var mixedPlan=planCurrent && factPlanCurrent && factPlans.Count!=0 &&
             !allPlan.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1) ?

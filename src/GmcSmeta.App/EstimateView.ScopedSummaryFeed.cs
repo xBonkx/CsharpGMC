@@ -40,7 +40,7 @@ public partial class EstimateView
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token,
         Action<CostSummaryData>? displayReady = null, SqlServerCostTotals.OwnedTotals? retained = null,
-        SqlFinancialGraphOriginal.UnchangedCompanySummarySource? retainedFinancial = null)
+        SqlFinancialGraphOriginal.UnchangedSummarySource? retainedFinancial = null)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -156,20 +156,26 @@ public partial class EstimateView
             ? new SqlMaterialMarkupOriginal.SummarySelection(tx, contract, planCandidates.Select(row => row.Id).ToArray(),
                 planCandidates.Where(row => row.NativeProcurementId.HasValue)
                     .ToDictionary(row => row.Id, row => row.NativeProcurementId!.Value)) : null;
-        ScopedFinancialBasis? financial=null;
-        if(!locked && document.Kind=="kp" && retainedFinancial is not null)
+        ScopedFinancialBasis? financial=null,numberedPlan=null;
+        if(!locked && retainedFinancial is not null)
             try
             {
-                if(SqlFinancialGraphOriginal.TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,checkpoint,retainedFinancial,sharedPlans,token) is { } reused)
+                if(document.Kind=="kp" && SqlFinancialGraphOriginal.TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,checkpoint,retainedFinancial,sharedPlans,token) is { } reused)
                     financial=new(cursor,reused);
+                else if(document.Kind=="main" && SqlFinancialGraphOriginal.TryCaptureUnchangedNumberedMainSummaryPlan(
+                    conn,tx,nonce,contract,checkpoint,retainedFinancial,token) is { } reusedPlan)
+                    numberedPlan=new(cursor,reusedPlan);
             }
             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
             { /* use the same complete current financial reader */ }
-        financial ??= ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
+        // Only a freshly proved numbered MAIN can skip the general reader:
+        // its exact un-staged numbered identity is excluded there anyway.
+        // Keep the plan-only route separate; never attach it to financial.
+        if(numberedPlan is null)
+            financial ??= ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
         // A private menu basis can extend the legal proof without broadening
         // admission for other financial commands or rereading the same graph.
-        ScopedFinancialBasis? numberedPlan = null;
-        if (!locked && !cursor.IsPartial && !checkpoint.HistoryLost &&
+        if (numberedPlan is null && !locked && !cursor.IsPartial && !checkpoint.HistoryLost &&
             enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
             (document.Kind is "main" or "dop" || financial?.Original.Identity.StageOf is not null ||
              financial is null || summary.PlanComponents.Count > 0 ||

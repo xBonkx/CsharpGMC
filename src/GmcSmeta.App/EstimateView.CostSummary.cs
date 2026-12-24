@@ -313,7 +313,7 @@ public partial class EstimateView
         var cachedSummary = !force && TotalsSnapshotReady ? _totalsSourceSummary : null;
         var cachedRevision = cachedSummary is null ? "" : _totalsRevision;
         var retainedTotals = !force && summaryBasis is null && observed is null ? CaptureTotalsForFirstSummary(document, displayed) : null;
-        var retainedFinancial = !force ? CaptureCompanySummarySource(document, displayed) : null;
+        var retainedFinancial = !force ? CaptureWarmSummarySource(document, displayed) : null;
         CancelSummarySearchProjection();
         _summaryLoading = true;
         _summaryRevision = "";

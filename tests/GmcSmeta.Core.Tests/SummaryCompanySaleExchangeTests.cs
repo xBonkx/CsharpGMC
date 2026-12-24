@@ -546,12 +546,23 @@ public sealed class SummaryCompanySaleExchangeTests
         native[^1][3]="{\"m2\":{}}"; Assert.False(Exact());
     }
 
+    private static SqlFinancialGraphOriginal NumberedMainSample(SqlFinancialGraphOriginal original)
+    {
+        var owner=original.Identity with {Kind="main",BaseContractId=null,BaseNumber=null,Number="Д-20",AnnexNumber="7"};
+        var cells=original.Graph.Cells.ToDictionary();
+        cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From("main");
+        return original with {Identity=owner,Graph=new(1,cells),SummaryLink=new("Д-20","7",null)};
+    }
+
     [Theory]
-    [InlineData(0d)]
-    [InlineData(4.25000001d)]
-    public void AddendumPlanWorkbookChangesHiddenPlanAndKeepsEveryNativeInvoiceAndSupplier(double fact)
+    [InlineData(false,0d)]
+    [InlineData(false,4.25000001d)]
+    [InlineData(true,0d)]
+    [InlineData(true,4.25000001d)]
+    public void LegalPlanWorkbookChangesHiddenPlanAndKeepsEveryNativeInvoiceAndSupplier(bool numberedMain,double fact)
     {
         var (original,data,cursor)=AddendumSample(true);
+        if (numberedMain) original=NumberedMainSample(original);
         var shown=Money.FromDouble(fact);
         var witnesses=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>
         {
@@ -563,7 +574,7 @@ public sealed class SummaryCompanySaleExchangeTests
             row.Id==14?row with {Supplier="Поставщик"}:row).ToArray()};
         SqlSummaryPriceExchange.Source? Offer()=>SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null,witnesses).Plan;
         var source=Assert.IsType<SqlSummaryPriceExchange.Source>(Offer());
-        Assert.StartsWith("dop-fact-plan:",source.Owner);
+        Assert.StartsWith(numberedMain?"main-fact-plan:":"dop-fact-plan:",source.Owner);
         Assert.Equal(data.Rows.Count,source.Rows.Length);
         Assert.Equal(shown,source.Rows[0].DisplayedFact);
         Assert.Equal(fact,source.Rows[0].SupplierProof!.NativeInvoiceFact);
@@ -581,6 +592,8 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Owner="old-plan"}));
         Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Rows=source.Rows.Select(r=>r.Id==14?r with {SupplierProof=null}:r).ToArray()}));
         var command=Create(source);
+        Assert.Equal(numberedMain,command.Original.IsNumberedMain);
+        Assert.True(command.IsSummaryPlanClear);
         var intent=SqlWriteExecutor.Prepare(command.Intent,command).Intent;
         var factProof=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,92,"cost_price"),SqlWriteValue.From(fact));
         var cleanProof=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,91,"cost_price"),SqlWriteValue.From(null));
@@ -588,6 +601,8 @@ public sealed class SummaryCompanySaleExchangeTests
         var catalogProof=new SqlWriteExpectation(new(SqlWriteEntity.Position,10,"catalog_item_id"),SqlWriteValue.From(32L));
         Assert.Contains(factProof,intent.Expectations); Assert.Contains(cleanProof,intent.Expectations);
         Assert.Contains(sourceProof,intent.Expectations); Assert.Contains(catalogProof,intent.Expectations);
+        if (numberedMain)
+            Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,1,"annex_number"),SqlWriteValue.From("7")),intent.Expectations);
         Assert.Single(intent.Expectations.Where(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Supplier,17,"name")));
         Assert.All(intent.Changes,c=>Assert.True(c.Target.Entity==SqlWriteEntity.Position && c.Target.Id is 10 or 11 &&
             c.Target.Field is "purchase_price" or "formulas"));
@@ -602,12 +617,14 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
         foreach(var proof in new[]{factProof,cleanProof,sourceProof,catalogProof}) Assert.Contains(proof,undo.Intent.Expectations);
 
-        var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,includeSupplier:true,independentRoot:true);
+        var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,includeSupplier:true,independentRoot:true,numberedMain:numberedMain);
         Assert.Contains("p.extra_json,p.catalog_item_id",sql);
         Assert.Contains("LEFT JOIN dbo.suppliers AS sup WITH(HOLDLOCK)",sql);
-        Assert.Contains("c.id=@owner AND c.kind=N'dop' AND c.locked=0",sql);
-        Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,includeSupplier:true,independentRoot:true));
-        var targets=source.Rows.Select(r=>r.PlanProof with {IndependentRootOwner=1}).ToArray();
+        Assert.Contains(numberedMain?"c.id=@owner AND c.kind=N'main' AND c.locked=0":"c.id=@owner AND c.kind=N'dop' AND c.locked=0",sql);
+        if (numberedMain)
+            Assert.Contains("dbo.contracts d WITH(HOLDLOCK) WHERE d.stage_of=c.id OR d.base_contract_id=c.id",sql);
+        Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,includeSupplier:true,independentRoot:true,numberedMain:numberedMain));
+        var targets=source.Rows.Select(r=>r.PlanProof with {IndependentRootOwner=1,NumberedMainIndependentRoot=numberedMain}).ToArray();
         var native=source.Rows.Select(r=>new object?[]{r.Id,r.ProcurementId,r.SupplierProof?.NativeInvoiceFact,
             r.SupplierProof?.SupplierId,r.SupplierProof?.Source,r.SupplierProof?.SupplierName,"{}",r.SupplierProof?.CatalogId}).ToArray();
         bool Exact()
@@ -629,10 +646,9 @@ public sealed class SummaryCompanySaleExchangeTests
     public void NumberedMainPlanWorkbookPinsItsNativeAnnexAndEveryOrdinaryRootInOneReceipt()
     {
         var (original,data,cursor)=AddendumSample(true);
-        var owner=original.Identity with {Kind="main",BaseContractId=null,BaseNumber=null,Number="Д-20",AnnexNumber="7"};
+        original=NumberedMainSample(original);
+        var owner=original.Identity;
         var cells=original.Graph.Cells.ToDictionary();
-        cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From("main");
-        original=original with {Identity=owner,Graph=new(1,cells),SummaryLink=new("Д-20","7",null)};
         var offered=SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null);
         Assert.Null(offered.Sale); Assert.Null(offered.Mixed);
         var source=Assert.IsType<SqlSummaryPriceExchange.Source>(offered.Plan);

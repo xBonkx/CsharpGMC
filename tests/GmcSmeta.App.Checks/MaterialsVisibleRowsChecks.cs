@@ -32,6 +32,23 @@ internal static class MaterialsVisibleRowsChecks
             if (!MaterialsVisibleRows.SameReferences(expected, actual))
                 throw new Exception("Materials filter changed visibility/order for " + query);
         }
+        // Real 25k material hierarchy: after accepted background search, a
+        // section fold keeps the identical eligibility array, and equivalent
+        // words keep the identical visible list too. A changed filter must miss.
+        const string warmQuery = "труба сталь";
+        var warm = index.CaptureFilterWork(warmQuery, true, true, null)(default);
+        var fold = new HashSet<Row> { rows[0] };
+        if (!index.TryRememberFilter(warm))
+            throw new Exception("Large warm search was not accepted.");
+        var folded = index.CaptureFilterWork(warmQuery, true, true, null, fold)(default);
+        if (!ReferenceEquals(warm.Eligible, folded.Eligible) || folded.Rows.Count >= warm.Rows.Count ||
+            !folded.Rows.SequenceEqual(index.Filter(warmQuery, true, true, null, expanded: index.CaptureExpansion(warmQuery, fold))) ||
+            !index.TryRememberFilter(folded, fold))
+            throw new Exception("Large disclosure changes rematched the full hierarchy or altered the visible list.");
+        var repeated = index.CaptureFilterWork("СТАЛЬ труба сталь", true, true, null, fold)(default);
+        if (!ReferenceEquals(repeated.Rows, folded.Rows) || !ReferenceEquals(repeated.Eligible, folded.Eligible) ||
+            ReferenceEquals(index.CaptureFilterWork(warmQuery, true, false, null, fold)(default).Eligible, folded.Eligible))
+            throw new Exception("Large equivalent query was rebuilt or different filter reused its eligibility.");
         var original = index.Filter("", false, false, null);
         var same = index.Filter("  ", false, false, null);
         if (!MaterialsVisibleRows.SameReferences(original, same))
@@ -221,20 +238,35 @@ internal static class MaterialsVisibleRowsChecks
         var emptyGroup = new Row { IsGroup = true, Name = "Пустая группа" };
         var rows = new List<Row> { header, group, child, empty, emptyGroup };
         var index = new MaterialsVisibleRows(rows);
-        var expansion = index.CaptureExpansion();
-        var result = index.Filter("клапан", true, false, 1, expanded: expansion);
-        if (!index.TryRememberFilter("клапан", true, false, 1, expansion, result) ||
-            !ReferenceEquals(result, index.FilterCurrent("клапан", true, false, 1)))
+        var work = index.CaptureFilterWork("клапан", true, false, 1);
+        var result = Task.Run(() => work(default)).GetAwaiter().GetResult();
+        if (!index.TryRememberFilter(result) ||
+            !ReferenceEquals(result.Rows, index.FilterCurrent("клапан", true, false, 1)))
             throw new Exception("Accepted background search must seed the Dispatcher cache.");
         child.ApplyPresentation(new Row { Parent = group, PositionId = 1, Name = "Клапан",
             SystemId = 1, NoCostFlag = true, Price = 100m });
         var refreshed = index.RefreshPatchedRows(rows, [child]);
-        if (!ReferenceEquals(result, refreshed.FilterCurrent("клапан", true, false, 1)))
+        if (!ReferenceEquals(result.Rows, refreshed.FilterCurrent("клапан", true, false, 1)))
             throw new Exception("Unrelated price change must reuse accepted search.");
+        var equivalent = refreshed.CaptureFilterWork("КЛАПАН клапан", true, false, 1)(default);
+        if (!ReferenceEquals(equivalent.Rows, result.Rows) || !ReferenceEquals(equivalent.Eligible, result.Eligible))
+            throw new Exception("Equivalent warm search unnecessarily matched and rendered the entire hierarchy again.");
         group.IsExpanded = true;
-        if (refreshed.TryRememberFilter("клапан", true, false, 1, expansion, result) ||
-            refreshed.FilterCurrent("клапан", true, false, 1).Count != 3)
-            throw new Exception("Stale disclosure must not seed or publish an accepted search.");
+        var expanded = refreshed.CaptureFilterWork("клапан", true, false, 1)(default);
+        if (refreshed.TryRememberFilter(result) || !refreshed.TryRememberFilter(expanded) ||
+            !ReferenceEquals(expanded.Eligible, result.Eligible) ||
+            !ReferenceEquals(expanded.Rows, refreshed.FilterCurrent("клапан", true, false, 1)) ||
+            expanded.Rows.Count != 3)
+            throw new Exception("Changed disclosure must rerender only, never rematch the query or publish the old fold.");
+        // Same live references and disclosure do not establish another index's
+        // predicates. A real search-field mutation must invalidate eligibility.
+        child.ApplyPresentation(new Row { Parent = group, PositionId = 1, Name = "Вентиль",
+            SystemId = 1, NoCostFlag = true, Price = 100m });
+        var changed = refreshed.RefreshPatchedRows(rows, [child]);
+        var changedMatch = changed.CaptureFilterWork("клапан", true, false, 1)(default);
+        if (changed.TryRememberFilter(expanded) || ReferenceEquals(changedMatch.Eligible, expanded.Eligible) ||
+            changedMatch.Rows.Count != 0 || !changed.TryRememberFilter(changedMatch))
+            throw new Exception("A stale background filter must not seed an updated predicate image.");
         if (!refreshed.Filter("", false, false, null).SequenceEqual(new[] { header, group, child, emptyGroup }))
             throw new Exception("Unfiltered eligibility must hide empty system headers, not merged groups.");
         group.IsExpanded = false;
@@ -330,15 +362,18 @@ internal static class MaterialsVisibleRowsChecks
         var disclosure = new GridSearchSectionDisclosure<Row>();
         const string query = "воздуховоды";
         disclosure.UpdateQuery(query);
-        var expansion = index.CaptureExpansion(query, disclosure.SearchCollapsed);
+        var old = index.CaptureFilterWork(query, false, false, null, disclosure.SearchCollapsed)(default);
+        if (!index.TryRememberFilter(old, disclosure.SearchCollapsed))
+            throw new Exception("Opening filter did not seed the same hierarchy.");
         var found = index.FilterCurrent(query, false, false, null, disclosure.SearchCollapsed);
         index.UpdateDisplayedExpansion(query, disclosure.SearchCollapsed);
         if (!found.SequenceEqual(new[] { section, area }) || !section.IsDisplayedExpanded ||
             section.IsExpanded || area.IsDisplayedExpanded)
             throw new Exception("Search must reveal sections, not nested components or stored folds.");
         disclosure.TryToggleSearch(section);
-        if (index.TryRememberFilter(query, false, false, null, expansion, found, disclosure.SearchCollapsed) ||
-            !index.FilterCurrent(query, false, false, null, disclosure.SearchCollapsed).SequenceEqual(new[] { section }))
+        if (index.TryRememberFilter(old, disclosure.SearchCollapsed) ||
+            !index.FilterCurrent(query, false, false, null, disclosure.SearchCollapsed).SequenceEqual(new[] { section }) ||
+            !ReferenceEquals(old.Eligible, index.CaptureFilterWork(query, false, false, null, disclosure.SearchCollapsed)(default).Eligible))
             throw new Exception("Manual search fold must reject the old worker result.");
         index.UpdateDisplayedExpansion(query, disclosure.SearchCollapsed);
         if (section.IsDisplayedExpanded) throw new Exception("Search fold chevron must reflect visible rows.");

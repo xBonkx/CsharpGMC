@@ -332,37 +332,69 @@ public partial class EstimateView
             ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true);
         // A third tab is eligible only if it already owns its native snapshot.
         // No cold opening may be started from this two-write display lease.
-        var third=tab.Mode=="materials"?CaptureWarmThirdSummary(tab,prefix.Source.Source,kp):null;
+        var third=CaptureWarmThird(tab,prefix.Source.Source,kp);
         ArmWarmPairVisits(tab,firstImage,tab.Mode,Stable,third);
     }
 
     private sealed record WarmThirdCost(string Mode,Func<bool> Owner);
 
-    private WarmThirdCost? CaptureWarmThirdSummary(AcceptedCellTab tab,EstimateRow root,ScopedCells kp)
+    private WarmThirdCost? CaptureWarmThird(AcceptedCellTab tab,EstimateRow root,ScopedCells kp)
     {
         var burst=tab.Burst;
-        if(SummaryGrid is not {} grid || grid.ItemsSource is not {} rows ||
-            _costSummaryData is not {} data || _summaryPublishedAmounts is not {} amounts ||
+        var summary=tab.Mode=="materials";
+        if((summary?SummaryGrid:MaterialsGrid) is not {} grid || grid.ItemsSource is not {} rows ||
+            (summary?_scopedSummaryNumbers:_scopedMaterialsCells) is not {} numbers) return null;
+        var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
+        var seen=summary?_summaryFeedObserved:_materialsFeedObserved;
+        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        bool Owner()=>!HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null &&
+            ReferenceEquals(grid,summary?SummaryGrid:MaterialsGrid) && ReferenceEquals(rows,grid.ItemsSource) &&
+            ReferenceEquals(kp,_scopedCells) && ReferenceEquals(numbers,summary?_scopedSummaryNumbers:_scopedMaterialsCells) &&
+            SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch) &&
+            ReferenceEquals(cursor,summary?_scopedSummaryCursor:_scopedMaterialsCursor) &&
+            ReferenceEquals(cursor,summary?_summaryFeedBasis:_materialsFeedBasis) && Same(cursor) &&
+            ReferenceEquals(seen,summary?_summaryFeedObserved:_materialsFeedObserved) && Same(seen) &&
+            (summary?_summaryRevision:_materialsRevision)==_serverRevision;
+        if(!Owner()) return null;
+        return summary?CaptureWarmThirdSummary(burst,root,kp,numbers,Owner):CaptureWarmThirdMaterials(burst,root,Owner);
+    }
+
+    private WarmThirdCost? CaptureWarmThirdSummary(ScopedCellBurst burst,EstimateRow root,ScopedCells kp,ScopedCells numbers,Func<bool> owner)
+    {
+        if(_costSummaryData is not {} data || _summaryPublishedAmounts is not {} amounts ||
             _summaryAggregateBaseline is not {} baseline || !ReferenceEquals(data,amounts.Data) ||
             !ReferenceEquals(baseline.AmountSnapshot,amounts) || data.DocumentTotals!=burst.Document.Totals ||
-            data.SmrContract!=burst.Document.Totals.Smr || _scopedSummaryNumbers is not {} numbers ||
-            !SameSummarySalePeer(root,burst,numbers,kp) || !SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch))
-            return null;
-        var supplies=_scopedSummarySuppliers; var cursor=_scopedSummaryCursor; var seen=_summaryFeedObserved;
-        var filter=_summaryTransportFilterVersion;
-        bool Same(SqlWriteFeedCursor? c)=>c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
-        bool Owner()=>_summaryMode=="kp" && ScopedSummaryUnfiltered && !_summaryLoading && !_summaryBusy &&
+            data.SmrContract!=burst.Document.Totals.Smr || !SameSummarySalePeer(root,burst,numbers,kp)) return null;
+        var supplies=_scopedSummarySuppliers; var filter=_summaryTransportFilterVersion;
+        bool Owner()=>owner() && _summaryMode=="kp" && ScopedSummaryUnfiltered && !_summaryLoading && !_summaryBusy &&
             !_summarySearchDirty && !_summaryReadOnlyShape && _summaryDeferredRows is null && !_summarySupplierReadPending &&
-            _summaryMoneyDrafts.Count==0 && !HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null &&
-            filter==_summaryTransportFilterVersion && ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(rows,grid.ItemsSource) &&
+            _summaryMoneyDrafts.Count==0 && filter==_summaryTransportFilterVersion &&
             ReferenceEquals(data,_costSummaryData) && ReferenceEquals(amounts,_summaryPublishedAmounts) &&
-            ReferenceEquals(baseline,_summaryAggregateBaseline) && ReferenceEquals(kp,_scopedCells) &&
-            ReferenceEquals(numbers,_scopedSummaryNumbers) && ReferenceEquals(supplies,_scopedSummarySuppliers) &&
-            SameSummarySalePeer(root,burst,numbers,kp) && SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch) &&
-            ReferenceEquals(burst.Cursor,_scopedSummaryOwner) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
-            ReferenceEquals(cursor,_summaryFeedBasis) && Same(cursor) && ReferenceEquals(seen,_summaryFeedObserved) && Same(seen) &&
-            _summaryRevision==_serverRevision;
+            ReferenceEquals(baseline,_summaryAggregateBaseline) && ReferenceEquals(supplies,_scopedSummarySuppliers) &&
+            SameSummarySalePeer(root,burst,numbers,kp) && ReferenceEquals(burst.Cursor,_scopedSummaryOwner);
         return Owner()?new("summary",Owner):null;
+    }
+
+    private WarmThirdCost? CaptureWarmThirdMaterials(ScopedCellBurst burst,EstimateRow root,Func<bool> owner)
+    {
+        if(_materialsData is not {Locked:false} data || data.TransportAmount!=burst.Document.Totals.Transport ||
+            !ReferenceEquals(data,_materialsKpPublished) || _materialsKpCounts is not {} counts ||
+            _materialsById.GetValueOrDefault(root.Id) is not {ParentId:null,NativeProcurementId:null,Fact:null,
+                Work:false,IsAreaSummary:false} position || position.SystemId!=root.SystemId ||
+            position.Name!=root.Name || position.Unit!=root.Unit || position.Qty!=root.Qty || position.Price!=root.Price ||
+            position.Plan!=root.PurchasePrice) return null;
+        var built=_materialsBuilt; var order=_materialsOrderVersion; var sort=_materialsSort;
+        var filter=CaptureMaterialsFilter();
+        if(filter is not {Query.Length:0,NoCost:false,NoPrice:false,SystemId:null}) return null;
+        bool Owner()=>owner() && _materialsMode=="kp" && _materialsKpContract==_contractId &&
+            !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsFilterDeferred &&
+            !_materialsViewProjection.IsPending && !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
+            !_materialsAggregatePainted && !_materialsAggregateQueued && _materialsSalePreviews.Count==0 &&
+            order==_materialsOrderVersion && sort==_materialsSort && filter==CaptureMaterialsFilter() &&
+            ReferenceEquals(data,_materialsData) && ReferenceEquals(data,_materialsKpPublished) &&
+            ReferenceEquals(counts,_materialsKpCounts) && ReferenceEquals(built,_materialsBuilt) &&
+            ReferenceEquals(position,_materialsById.GetValueOrDefault(root.Id));
+        return Owner()?new("materials",Owner):null;
     }
 
     private void ArmWarmPairVisits(AcceptedCellTab tab,EstimateDocument firstImage,string costMode,Func<bool> stable,WarmThirdCost? third=null)
@@ -943,6 +975,7 @@ public partial class EstimateView
                 }
                 var checkedMaterials=tab.DiscountMaterials;
                 var returning=tab.WarmPairReturn?.Owner()==true ? tab.ReverseMaterials : null;
+                var thirdPair=tab.Mode=="summary" && tab.WarmPairReturn?.Owner()==true;
                 MaterialMoneyBatch? discountBatch=null;
                 CostMaterialsData? nativeImage=null;
                 var patch = await Task.Run(() =>
@@ -986,10 +1019,10 @@ public partial class EstimateView
                     var retained=returning?.Source()==true ? returning : null;
                     MaterialsFillTiles(retained?.First.Tiles ?? baseline.Value);
                     if(retained is not null) PaintMaterialsContractPreview(retained.Prefix.Image.Totals,retained.Prefix.Image);
-                    else if(returning is not null) HideMaterialsContractPreview();
+                    else if(returning is not null || thirdPair) HideMaterialsContractPreview();
                 });
                 MaterialsFillTiles(patch.Tiles);
-                if(returning is not null) PaintMaterialsContractPreview(image.Totals,image);
+                if(returning is not null || thirdPair) PaintMaterialsContractPreview(image.Totals,image);
                 painted = Owns();
                 if (painted && grouping=="kp" && RootSource(allowSale:true) is {} warm && discountBatch is {} firstBatch && nativeImage is {} firstImage &&
                     patch.Headers.FirstOrDefault(p=>!p.Key.IsGroup && !p.Key.IsSystemHeader && p.Key.PositionId==warm.Input.Id)

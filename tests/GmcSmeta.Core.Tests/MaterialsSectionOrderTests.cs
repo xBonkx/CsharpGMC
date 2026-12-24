@@ -47,7 +47,9 @@ public sealed class MaterialsSectionOrderTests
         Assert.Null(MaterialsSectionOrder.Plan(oversized, [2L], null));
         var route = AppResourceSource.ReadSource("EstimateView.Materials.Order.cs");
         Assert.Contains("MaxMaterialsOrderPreviewRows = EstimateDragPlan.MaxPositions", route);
-        Assert.Contains("SequenceEqual(shown)", route);
+        Assert.Contains("original.MatchesMaterialsOrder(shown)", route);
+        var guard = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "../GmcSmeta.Core/Db/SqlPositionOrderCommand.cs"));
+        Assert.Contains("SequenceEqual(shown)", guard);
     }
 
     [Fact]
@@ -61,6 +63,20 @@ public sealed class MaterialsSectionOrderTests
     }
 
     [Fact]
+    public void PhysicalStageReusesTheExistingMaterialsOrderAndRejectsCrossSectionTransfer()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.Order.cs");
+        Assert.Contains("SqlPositionOrderOriginal.SupportsMaterialsOrderOwner(identity)", route);
+        Assert.Contains("StageHasTarget: false, LegalHasActs: false, Locked.Value: false", route);
+        Assert.Contains("stage.LegalOwner == identity", route);
+        Assert.Contains("original.MatchesMaterialsOrder(shown)", route);
+        Assert.Contains("SqlPositionOrderCommand.CreateOwnedSchema32", route);
+        var drag = AppResourceSource.ReadSource("EstimateView.Materials.DragDrop.cs");
+        Assert.Contains("if (_doc.IsStage && (source.SourceSystems.Count != 1 || !source.SourceSystems.Contains(system))) return false;", drag);
+        Assert.Contains("sameSystem ? source.Order?.DragCurrent() != true : source.Scoped?.Current() != true", drag);
+    }
+
+    [Fact]
     public void PreviewCannotBecomeNativeOrderOrOverwriteANewerPublication()
     {
         var app = AppResourceSource.AppDirectory();
@@ -70,7 +86,7 @@ public sealed class MaterialsSectionOrderTests
         var native = route.IndexOf("SqlPositionOrderOriginal.FromDisplayed(basis.Identity, basis.Estimate, system)", StringComparison.Ordinal);
         var submit = route.IndexOf("await SubmitScopedEstimateAsync", StringComparison.Ordinal);
         Assert.True(publish >= 0 && prepare > publish && native > prepare && submit > native);
-        Assert.Contains("SequenceEqual(shown)", route);
+        Assert.Contains("original.MatchesMaterialsOrder(shown)", route);
         Assert.Contains("ownerBeforeAdmission: () => Current()", route);
         Assert.Contains("cellOutcome: Complete", route);
         Assert.Contains("if (outcome != PendingCellOutcome.Rejected", route);

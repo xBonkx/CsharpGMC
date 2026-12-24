@@ -258,6 +258,73 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         Assert.Throws<InvalidOperationException>(()=>forward.CreateInverse(Guid.NewGuid(),Confirm(forward),Guid.NewGuid()));
     }
 
+    [Fact]
+    public void PhysicalStageMaterialsOrderRetainsExactSourceMembershipAndOwnInverse()
+    {
+        var owner=Owner with { StageOf=91, ParentKind="kp" };
+        var seed=Document(false,manual:true);
+        var rows=seed.Rows.Select(r=>r.IsSystem ? r : r with { IsSub=false, ParentPositionId=null, Level=1 }).ToArray();
+        var before=seed with { Rows=rows, PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray(),
+            NativeSectionSources=new Dictionary<int,long?> { [7]=456,[8]=null },
+            NativePositionOrders=seed.NativePositionOrders!.ToDictionary(p=>p.Key,p=>(p.Value.SystemId,
+                (int?)null,p.Value.Order,p.Value.SystemId==7 ? (long?)(p.Key+1000) : null,p.Value.Outside)) };
+        var original=SqlPositionOrderOriginal.FromDisplayed(owner,before,7);
+        Assert.True(original.MatchesMaterialsOrder([10,20,21]));
+        Assert.False(original.MatchesMaterialsOrder([10,21,20]));
+        Assert.False(original.MatchesMaterialsOrder([10,20]));
+        Assert.False(SqlPositionTransferOriginal.SupportsOwner(owner)); // stage cannot transfer between sections
+        foreach (var foreign in new[] { owner with {StageOf=owner.ContractId},owner with {ParentKind="dop"},
+            owner with {ParentBaseId=999},owner with {AgreementId=3},owner with {Locked=true} })
+            Assert.False(SqlPositionOrderOriginal.SupportsMaterialsOrderOwner(foreign));
+        var native=before.NativePositionOrders!;
+        foreach(var badSource in new long?[]{null,1010,0})
+        {
+            var changed=native.ToDictionary(p=>p.Key,p=>p.Value);
+            changed[20]=(7,null,22,badSource,false);
+            var modified=SqlPositionOrderOriginal.FromDisplayed(owner,before with {NativePositionOrders=changed},7);
+            Assert.False(modified.MatchesMaterialsOrder([10,20,21]));
+            Assert.False(original.MatchesReadbackScope(modified));
+        }
+        var outside=native.ToDictionary(p=>p.Key,p=>p.Value);
+        outside[20]=(7,null,22,1020,true);
+        Assert.False(SqlPositionOrderOriginal.FromDisplayed(owner,before with {NativePositionOrders=outside},7)
+            .MatchesMaterialsOrder([10,20,21]));
+        Assert.False(SqlPositionOrderOriginal.FromDisplayed(owner,before with {
+            NativeSectionSources=new Dictionary<int,long?>{[7]=null,[8]=null}},7).MatchesMaterialsOrder([10,20,21]));
+
+        var order=MaterialsSectionOrder.Plan([10,20,21],[20,21],null)!;
+        Assert.Equal(new long[]{20,21,10},order);
+        var plan=SqlPositionOrderCommand.CreateOwnedSchema32(Nonce,original,Guid.NewGuid(),Session,Guid.NewGuid(),order);
+        Assert.True(plan.RequiresTerminalJournalProof);
+        Assert.All(plan.Intent.Changes,c=>Assert.Equal("order",c.Target.Field));
+        Assert.DoesNotContain(plan.Intent.Changes,c=>c.Target.Id==30);
+        Assert.Contains(plan.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.System,7,"stage_sys_src") &&
+            e.Expected.Equals(SqlWriteValue.From(456L)));
+        Assert.Contains(plan.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Position,20,"stage_src") &&
+            e.Expected.Equals(SqlWriteValue.From(1020L)));
+        var projected=Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreatePositionOrder(before,7,order));
+        var persisted=projected with { NativePositionOrders=native.ToDictionary(p=>p.Key,p=>p.Value.SystemId==7
+            ? (p.Value.SystemId,p.Value.ParentId,(int?)Array.IndexOf(order,(long)p.Key),p.Value.StageSource,p.Value.Outside)
+            : p.Value) };
+        var inverse=plan.CreateInverse(Session,Confirm(plan),Guid.NewGuid());
+        var restored=Assert.IsType<EstimateDocument>(inverse.PreviewOrder(persisted,owner));
+        Assert.Equal(new[]{10,20,21,30},restored.PositionsInOrder.Select(r=>r.Id));
+        Assert.Same(before.Totals,restored.Totals);
+        Assert.Same(projected.Rows[^1],restored.Rows[^1]);
+        Assert.Equal(plan.Intent.Expectations.Where(e=>e.Target.Field!="order").ToArray(),
+            inverse.Intent.Expectations.Where(e=>e.Target.Field!="order").ToArray());
+        Assert.True(inverse.RequiresTerminalJournalProof);
+        var redo=inverse.CreateInverse(Session,Confirm(inverse),Guid.NewGuid());
+        Assert.Equal(new[]{20,21,10,30},Assert.IsType<EstimateDocument>(redo.PreviewOrder(before,owner))
+            .PositionsInOrder.Select(r=>r.Id));
+        Assert.Throws<InvalidOperationException>(()=>plan.CreateInverse(Guid.NewGuid(),Confirm(plan),Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>plan.CreateInverse(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        var stale=persisted.NativePositionOrders!.ToDictionary(p=>p.Key,p=>p.Value);
+        stale[20]=(7,null,0,9999,false);
+        Assert.Null(inverse.PreviewOrder(persisted with {NativePositionOrders=stale},owner));
+        Assert.Null(inverse.PreviewOrder(persisted,owner with {StageOf=92}));
+    }
+
     private sealed class CountedRows(IReadOnlyList<EstimateRow> rows) : IReadOnlyList<EstimateRow>
     {
         internal int Walks { get; private set; }

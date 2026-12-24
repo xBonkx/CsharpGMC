@@ -244,6 +244,7 @@ internal static class SummaryPriceExchangeChecks
         CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true);
         CheckLegalPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof);
         CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true,numberedMain:true);
+        CheckLegalPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof,numberedMain:true);
         SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
         var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
         Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&

@@ -18,6 +18,7 @@ internal sealed class SqlPositionOrderOriginal
     // Transaction-local proof only. It is not a newer writer original and
     // must not be used to overwrite a colleague's independent numeric edit.
     internal string? ColorFormulaDigest { get; private init; }
+    internal string? StageAllocationDigest { get; private init; }
     internal long ContractId=>Identity.ContractId;
     internal Guid ProtocolEpoch=>Identity.ProtocolEpoch;
 
@@ -65,6 +66,24 @@ internal sealed class SqlPositionOrderOriginal
         owner is { Kind:"kp", Schema32Fixture:true, Locked:false, StageOf:null, CompanyId:null or >0,
             AgreementId:null, BaseContractId:null, AnnexNumber:"", Form:"" or "kp" };
 
+    internal static bool SupportsMaterialsOrderOwner(SqlSectionIdentity owner) =>
+        owner is { Kind:"kp", Locked:false, AgreementId:null, BaseContractId:null, AnnexNumber:"",
+            Schema32Fixture:true } &&
+        (owner.StageOf is null || owner.StageOf > 0 && owner.StageOf != owner.ContractId &&
+            owner.ParentKind=="kp" && owner.ParentBaseId is null);
+
+    // Flat visible Materials only. A physical linked section must retain an
+    // exact distinct source for each row; a stage-only section has no links.
+    // Neither route can move a row to a different physical allocation owner.
+    internal bool MatchesMaterialsOrder(IReadOnlyList<long> shown) =>
+        SupportsMaterialsOrderOwner(Identity) &&
+        Entries.All(e=>e.ParentId is null && e.Outside!=true) &&
+        (SystemStageSource is null ? Entries.All(e=>e.StageSource is null) :
+            Identity.StageOf.HasValue && SystemStageSource>0 &&
+            Entries.All(e=>e.StageSource>0 && e.Outside==false) &&
+            Entries.Select(e=>e.StageSource).Distinct().Count()==Entries.Count) &&
+        Entries.OrderBy(e=>e.Order).ThenBy(e=>e.Id).Select(e=>e.Id).SequenceEqual(shown);
+
     // Saving a displayed sorted order is structural; unlike a temporary sort it
     // must not change the meaning of a formula, area summary or linked record.
     // Reuse the same native plain root eligibility as the scalar writer; no
@@ -109,7 +128,8 @@ internal sealed class SqlPositionOrderOriginal
         });
 
     internal static SqlPositionOrderOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,long systemId,
-        CancellationToken token=default,bool plainColorOrder=false,bool colorFormulaOrder=false)
+        CancellationToken token=default,bool plainColorOrder=false,bool colorFormulaOrder=false,
+        SqlSectionIdentity? stageAllocationOwner=null)
     {
         if (colorFormulaOrder && !plainColorOrder) throw new ArgumentException("Local arithmetic requires the saved color order.");
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
@@ -132,6 +152,12 @@ internal sealed class SqlPositionOrderOriginal
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=systemId;
         cmd.Parameters.Add("@limit",SqlDbType.Int).Value=MaxPositions+1;
+        if (stageAllocationOwner is not null)
+        {
+            if (stageAllocationOwner.ContractId!=contractId)
+                throw new SqlWriteDependencyException("Stage allocation owner changed.");
+            SqlSystemCopyCommand.AppendAllocationsRead(cmd,stageAllocationOwner,selectedStageOnly:true);
+        }
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
         var identity=SqlSectionIdentity.ReadOwned(reader,contractId,token);
@@ -144,10 +170,17 @@ internal sealed class SqlPositionOrderOriginal
             throw new SqlWriteDependencyException("Ambiguous or linked section.");
         var formulas=colorFormulaOrder ? new List<ColorFormulaNative>() : null;
         var entries=ReadMembers(reader,token,formulas);
-        if(reader.NextResult()) throw new InvalidDataException("Unexpected position order result.");
+        string? allocations=null;
+        if(stageAllocationOwner is not null)
+        {
+            if(identity!=stageAllocationOwner || !reader.NextResult())
+                throw new SqlWriteDependencyException("Stage allocation owner changed.");
+            allocations=SqlStageCreationCommand.ReadRestDigestResults(reader,token);
+        }
+        else if(reader.NextResult()) throw new InvalidDataException("Unexpected position order result.");
         token.ThrowIfCancellationRequested();
         return new(identity,systemId,parent,source,entries)
-            { ColorFormulaDigest=formulas is null ? null : ColorFormulaEvidence(formulas) };
+            { ColorFormulaDigest=formulas is null ? null : ColorFormulaEvidence(formulas), StageAllocationDigest=allocations };
     }
 
     internal static IReadOnlyList<SqlSectionOrderOriginal.Entry> ReadMembers(SqlDataReader reader, CancellationToken token,
@@ -245,6 +278,7 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
 
     internal bool IsPlainColorOrder { get; }
     internal bool HasColorFormulaProof { get; }
+    internal bool RequiresTerminalJournalProof => IsPlainColorOrder || original.Identity.StageOf.HasValue;
     internal bool RequiresColorOrderNativeProof => IsPlainColorOrder &&
         RequiresColorOrderNativeProofFor(original.Identity,HasColorFormulaProof,original.Entries.Any(e=>e.ParentId.HasValue));
 
@@ -431,13 +465,13 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
-        if (IsPlainColorOrder) throw new InvalidOperationException("Saved color order requires terminal journal proof.");
+        if (RequiresTerminalJournalProof) throw new InvalidOperationException("Position order requires terminal journal proof.");
         return ApplyCore(conn,tx,intent,record:false);
     }
 
-    internal SqlWriteReceipt ApplyAndRecordColorOrder(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    internal SqlWriteReceipt ApplyAndRecordOwned(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
-        if (!IsPlainColorOrder) throw new InvalidOperationException("Expected saved color order.");
+        if (!RequiresTerminalJournalProof) throw new InvalidOperationException("Expected terminal position order.");
         return ApplyCore(conn,tx,intent,record:true);
     }
 
@@ -445,7 +479,8 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         SqlPositionOrderOriginal ReadCurrent()=>SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,
-            plainColorOrder:IsPlainColorOrder,colorFormulaOrder:HasColorFormulaProof);
+            plainColorOrder:IsPlainColorOrder,colorFormulaOrder:HasColorFormulaProof,
+            stageAllocationOwner:original.Identity.StageOf.HasValue ? original.Identity : null);
         var before=ReadCurrent();
         if(!original.SameScope(before))
             throw new SqlWriteDependencyException("Position membership, parent or order changed.");
@@ -458,8 +493,10 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         {
             var terminal=ReadCurrent();
             if (!original.Advance(receipt).SameScope(terminal) ||
-                HasColorFormulaProof && (before.ColorFormulaDigest is null || before.ColorFormulaDigest!=terminal.ColorFormulaDigest))
-                throw new SqlWriteDependencyException("Exact position order or unchanged formula readback failed.");
+                HasColorFormulaProof && (before.ColorFormulaDigest is null || before.ColorFormulaDigest!=terminal.ColorFormulaDigest) ||
+                original.Identity.StageOf.HasValue &&
+                    (before.StageAllocationDigest is null || before.StageAllocationDigest!=terminal.StageAllocationDigest))
+                throw new SqlWriteDependencyException("Exact position order or unchanged formula/allocation readback failed.");
         }
         return receipt;
     }

@@ -9,18 +9,18 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerTrash
 {
-    // Only the ordinary neutral stage produced by the existing S-01 stage
+    // Only an ordinary independent stage produced by the existing S-01 stage
     // deletion route. The durable old receipt is read, not reconstructed.
     internal sealed record StageForgetBasis(SqlStageRestoreCommand.Original Stage, string NativeDigest,
-        Guid DeleteOperation, Guid DeleteSession, string RequestHash, JsonElement Envelope)
+        Guid DeleteOperation, Guid DeleteSession, string RequestHash, JsonElement Envelope, StageForgetDeletionWitness Deletion)
     {
         internal string FamilyDigest=>SqlActSignatureCommand.Digest(Stage);
     }
 
     private static SqlWriteDependencyException InvalidStageForget()=>
-        new("Не подтверждён неподписанный этап с нулевыми объёмами и его исходное удаление. Снимок оставлен в корзине.");
+        new("Не подтверждён обычный неподписанный этап и его исходное удаление. Снимок оставлен в корзине.");
 
-    internal sealed record StageForgetShape(long OldId,long Parent,long ObjectId,long[] Systems,long[] Positions);
+    internal sealed record StageForgetShape(long OldId,long Parent,long ObjectId,long[] Systems,long[] Positions,bool HasNonzeroQuantity);
 
     internal static StageForgetShape RequireStageForgetEnvelope(JsonElement root)
     {
@@ -53,18 +53,21 @@ public static partial class SqlServerTrash
             systems.Add(Key(section,"id"));
         }
         var ids=new List<long>(positions.GetArrayLength());
+        bool nonzero=false;
         foreach(var position in positions.EnumerateArray())
         {
-            // Quantity is the literal native zero, not an amount rounded to
-            // zero. The ordinary rate fields can be finite and nonzero: with
-            // no formula, allocated source, area or component they add zero.
-            if(!IsNull(position,"parent_id")||!IsNull(position,"stage_src")||!IsZero(position,"qty")||
+            // Keep the literal native volume (even a tiny positive number),
+            // not an amount rounded to zero. A nonzero independent root can
+            // enter Forget only after the separate last-stage receipt proof.
+            if(!IsNull(position,"parent_id")||!IsNull(position,"stage_src")||!Finite(position,"qty")||
+                (!IsNull(position,"qty")&&position.GetProperty("qty").GetDouble()<0)||
                 !IsNull(position,"area_manual")||!EmptyJson(position,"extra_json")||!EmptyJson(position,"formulas")||
                 position.GetProperty("out_of_kp").ValueKind!=JsonValueKind.False ||
                 new[]{"price","purchase_price","work_price","work_sell","work_cost"}.Any(field=>!Finite(position,field))) throw InvalidStageForget();
+            nonzero|=!IsZero(position,"qty");
             ids.Add(Key(position,"id"));
         }
-        return new(oldId,parent,Key(row,"object_id"),systems.Order().ToArray(),ids.Order().ToArray());
+        return new(oldId,parent,Key(row,"object_id"),systems.Order().ToArray(),ids.Order().ToArray(),nonzero);
     }
 
     internal static string RequireStageForgetSourceDigest(JsonElement envelope,string nativeDigest)
@@ -93,7 +96,9 @@ public static partial class SqlServerTrash
     private static bool DigestValue(SqlWriteValue value)=>value.Value is string text && text.Length==64 &&
         text.All(c=>c is >= '0' and <= '9' or >= 'A' and <= 'F');
 
-    internal static void RequireStageForgetReceipt(byte[] receipt,byte[] notification,Guid operation,Guid session,Guid epoch,
+    internal sealed record StageForgetDeletionWitness(string BeforeMembership,string AfterMembership,bool RecomputedParent);
+
+    internal static StageForgetDeletionWitness RequireStageForgetReceipt(byte[] receipt,byte[] notification,Guid operation,Guid session,Guid epoch,
         string requestHash,long oldId,long parent,string exactDigest)
     {
         // This narrow consumer inspects only the existing immutable stage
@@ -126,6 +131,26 @@ public static partial class SqlServerTrash
         }
         var feed=SqlWriteNotificationCodec.Decode(notification,operation,session,epoch,requestHash,0);
         if(!feed.Targets.SequenceEqual(changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target))) throw InvalidStageForget();
+        return new((string)membership.Before.Value!,(string)membership.After.Value!,count==6);
+    }
+
+    internal static void RequireLastIndependentStageDeletion(StageForgetShape shape,StageForgetDeletionWitness deletion,
+        SqlStageRestoreCommand.Original current)
+    {
+        if(!shape.HasNonzeroQuantity) return;
+        // The immutable stage-delete receipt proves one old child -> none,
+        // with no parent money targets. That child had no stage_sum, Rest or
+        // allocated source in the exact native dump. The original Delete
+        // therefore had no derived remainder or signed group to recompute:
+        // SyncParentMoney cannot write, and Delete's terminal proof retained
+        // the parent's native amounts. Do not invent historical amounts from
+        // the current document. If an old or current sibling exists, refuse.
+        if(deletion.RecomputedParent || deletion.BeforeMembership!=SqlStageDeleteCommand.MembershipIds([shape.OldId]) ||
+            deletion.AfterMembership!=SqlStageDeleteCommand.MembershipIds(Array.Empty<long>()) ||
+            current.Snapshot.OldId!=shape.OldId || current.Snapshot.FullId!=shape.Parent || current.Snapshot.ObjectId!=shape.ObjectId ||
+            current.Group.Members.Count!=0 || current.Money.Stages.Count!=0 || current.Money.HasProtectedDocuments ||
+            current.Parts.Count!=0 || current.ExpectedParts.Count!=0)
+            throw new SqlWriteDependencyException("Не подтверждено удаление последнего самостоятельного этапа без пересчёта сумм полного КП. Снимок оставлен в корзине.");
     }
 
     internal static StageForgetBasis ReadStageForget(SqlConnection conn,SqlTransaction tx,StageRestoreRecord record,
@@ -156,7 +181,7 @@ public static partial class SqlServerTrash
             operation=StageForgetOperation(r.GetString(0),record.Entry.Id,$"{record.Entry.ObjectName}: {record.Entry.Title}");
             if(r.Read()||r.NextResult()) throw InvalidStageForget();
         }
-        Guid session; string hash;
+        Guid session; string hash; StageForgetDeletionWitness deletion;
         using(var journal=new SqlCommand("""
             SELECT client_session_id,request_hash,receipt_version,outcome,
                 CASE WHEN DATALENGTH(receipt) BETWEEN 1 AND 4096 THEN receipt END,
@@ -170,7 +195,7 @@ public static partial class SqlServerTrash
             if(!r.Read()||r.GetInt32(2)!=SqlWriteReceiptCodec.Version||r.GetByte(3)!=1||r.IsDBNull(4)||r.IsDBNull(5))
                 throw InvalidStageForget();
             session=r.GetGuid(0); hash=Convert.ToHexString((byte[])r.GetValue(1));
-            RequireStageForgetReceipt((byte[])r.GetValue(4),(byte[])r.GetValue(5),operation,session,epoch,hash,oldId,parent,sourceDigest);
+            deletion=RequireStageForgetReceipt((byte[])r.GetValue(4),(byte[])r.GetValue(5),operation,session,epoch,hash,oldId,parent,sourceDigest);
             if(r.Read()||r.NextResult()) throw InvalidStageForget();
         }
         // Reuse the empty-document exact absence/referencing range guard and
@@ -195,8 +220,9 @@ public static partial class SqlServerTrash
         if(stage.Group.Epoch!=epoch||stage.Snapshot.OldId!=oldId||stage.Snapshot.FullId!=parent||stage.Snapshot.ObjectId!=objectId||
             stage.Snapshot.AgreementId is not null||stage.Money.Stages.Any(s=>!s.Rest && (s.Locked||s.Target.Value is not null)))
             throw InvalidStageForget();
+        RequireLastIndependentStageDeletion(shape,deletion,stage);
         if(!forWrite) _=RequireNoExternalDependencies(conn,tx,root);
-        return new(stage,record.PayloadDigest,operation,session,hash,root.Clone());
+        return new(stage,record.PayloadDigest,operation,session,hash,root.Clone(),deletion);
     }
 
     internal static void VerifyStageForgetExternal(SqlConnection conn,SqlTransaction tx,StageForgetBasis source)=>
@@ -205,7 +231,8 @@ public static partial class SqlServerTrash
     internal static void RequireSameStageForget(StageForgetBasis before,StageForgetBasis current)
     {
         if(current.NativeDigest!=before.NativeDigest||current.DeleteOperation!=before.DeleteOperation||
-            current.DeleteSession!=before.DeleteSession||current.RequestHash!=before.RequestHash||current.FamilyDigest!=before.FamilyDigest||
+            current.DeleteSession!=before.DeleteSession||current.RequestHash!=before.RequestHash||current.Deletion!=before.Deletion||
+            current.FamilyDigest!=before.FamilyDigest||
             !current.Stage.Money.PreservesIndependentParentMoney(before.Stage.Money)) throw InvalidStageForget();
     }
 }

@@ -313,14 +313,20 @@ public sealed class ScopedEstimateTabDraftSourceTests
             Assert.Contains(part,capture);
         Assert.Contains("tab.WarmPairReturn=(firstImage,Owner)",capture);
         Assert.Contains("tab.ImageCurrent=Owner",capture);
-        Assert.Contains("CaptureWarmThirdSummary(tab,prefix.Source.Source,kp)",capture);
+        Assert.Contains("CaptureWarmThird(tab,prefix.Source.Source,kp)",capture);
+        var common=capture.Split("private WarmThirdCost? CaptureWarmThird(")[1].Split("private WarmThirdCost? CaptureWarmThirdSummary(")[0];
+        foreach(var guard in new[]{"SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch)",
+            "ReferenceEquals(cursor,summary?_summaryFeedBasis:_materialsFeedBasis)", "Same(seen)", "!HasGridEdit(grid)",
+            "CaptureWarmThirdSummary(burst,root,kp,numbers,Owner):CaptureWarmThirdMaterials(burst,root,Owner)"})
+            Assert.Contains(guard,common);
         var third=capture.Split("private WarmThirdCost? CaptureWarmThirdSummary(")[1].Split("private void ArmWarmPairVisits(")[0];
         foreach(var guard in new[]{"ReferenceEquals(baseline.AmountSnapshot,amounts)", "data.DocumentTotals!=burst.Document.Totals",
-            "SameSummarySalePeer(root,burst,numbers,kp)", "SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch)",
-            "_summaryMoneyDrafts.Count==0", "ReferenceEquals(cursor,_summaryFeedBasis)", "Same(seen)"})
+            "SameSummarySalePeer(root,burst,numbers,kp)", "_summaryMoneyDrafts.Count==0", "position.Plan!=root.PurchasePrice",
+            "ReferenceEquals(counts,_materialsKpCounts)", "_materialsSalePreviews.Count==0", "filter==CaptureMaterialsFilter()",
+            "!_materialsAggregatePainted", "!_materialsViewProjection.IsPending"})
             Assert.Contains(guard,third);
         Assert.Contains("!thirdActive || third?.Owner()==true",capture);
-        Assert.DoesNotContain("SqlFeedSnapshot",third);
+        Assert.DoesNotContain("SqlFeedSnapshot",common+third);
 
         Assert.Contains("row.ShareCostPrice(null,Owns,next)",money);
         Assert.Contains("row.DisplayAmount!=next.DisplayAmount",money);

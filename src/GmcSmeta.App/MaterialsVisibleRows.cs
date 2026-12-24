@@ -69,9 +69,13 @@ internal sealed class MaterialsVisibleRows
         return true;
     }
 
-    private sealed record FilterCache(string Query, bool Missing, bool NoPrice, long? System,
-        bool[] Expansion, List<Row> Rows, bool[]? Eligible = null);
-    private FilterCache? _lastUiFilter;
+    // A prepared result belongs to one immutable predicate hierarchy. Retain
+    // eligibility as well as visible rows: changing disclosure must not match
+    // every name, supplier and missing-price flag for the same query again.
+    internal sealed record PreparedFilter(object Owner, string Query, bool Missing, bool NoPrice, long? System,
+        bool[] Expansion, List<Row> Rows, bool[] Eligible);
+    private readonly object _filterOwner = new();
+    private PreparedFilter? _lastUiFilter;
 
     internal MaterialsVisibleRows(IReadOnlyList<Row> rows, System.Threading.CancellationToken token = default, bool linked = false)
     {
@@ -127,25 +131,23 @@ internal sealed class MaterialsVisibleRows
         System.Threading.CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var expansion = CaptureExpansion(query);
-        var words = GridSearchQuery.Words(query);
-        var eligible = BuildEligibility(words, missing, noPrice, system, token);
-        var visible = RenderVisible(eligible, expansion, words.Length != 0, false, token);
-        token.ThrowIfCancellationRequested();
-        _lastUiFilter = new(query, missing, noPrice, system, expansion, visible, eligible);
+        _lastUiFilter = CaptureFilterWork(query, missing, noPrice, system)(token);
     }
 
     internal bool PreparedFilterMatches(string query, bool missing, bool noPrice, long? system,
         IReadOnlySet<Row>? searchCollapsed = null) =>
-        _lastUiFilter is { } cached && cached.Missing == missing && cached.NoPrice == noPrice &&
-        cached.System == system && GridSearchQuery.EquivalentQueries(cached.Query, query) &&
+        MatchingFilter(query, missing, noPrice, system) is { } cached &&
         MatchesExpansion(cached.Expansion, query, searchCollapsed);
+
+    private PreparedFilter? MatchingFilter(string? query, bool missing, bool noPrice, long? system) =>
+        _lastUiFilter is { } cached && cached.Missing == missing && cached.NoPrice == noPrice &&
+        cached.System == system && GridSearchQuery.EquivalentQueries(cached.Query, query) ? cached : null;
 
     internal IReadOnlyList<Row> PreparedVisibleRows => _lastUiFilter!.Rows;
 
     private MaterialsVisibleRows(Entry[] entries, int[] parentIndices,
         IReadOnlyList<Row> sourceRows, Dictionary<Row, int> indexes,
-        bool[] unfilteredEligible, FilterCache? cache)
+        bool[] unfilteredEligible, PreparedFilter? cache)
     {
         _entries = entries;
         _parentIndices = parentIndices;
@@ -190,11 +192,11 @@ internal sealed class MaterialsVisibleRows
         return FinishRefresh(rows, updated, cache);
     }
 
-    private MaterialsVisibleRows FinishRefresh(IReadOnlyList<Row> rows, Entry[]? updated, FilterCache? cache) =>
+    private MaterialsVisibleRows FinishRefresh(IReadOnlyList<Row> rows, Entry[]? updated, PreparedFilter? cache) =>
         updated is null && ReferenceEquals(rows, _sourceRows) ? this :
             new(updated ?? _entries, _parentIndices, rows, _indexes, _unfilteredEligible, cache);
 
-    private bool TryRefreshEntry(int i, Row r, ref Entry[]? updated, ref FilterCache? cache)
+    private bool TryRefreshEntry(int i, Row r, ref Entry[]? updated, ref PreparedFilter? cache)
     {
         var e = _entries[i];
         if (!ReferenceEquals(e.Row, r) ||
@@ -225,41 +227,59 @@ internal sealed class MaterialsVisibleRows
         return true;
     }
 
-    // Dispatcher-only memo after publication. PrepareDetached initializes it
-    // while the worker exclusively owns the new rows; background searches and
-    // exports of published rows use Filter and never mutate this cache.
+    // Capture only immutable entries, matching eligibility and current disclosure
+    // on Dispatcher (or while the cold hierarchy is still unpublished). Worker
+    // execution never reads another live row or writes the UI memo.
+    internal Func<CancellationToken, PreparedFilter> CaptureFilterWork(string? query, bool missing, bool noPrice, long? system,
+        IReadOnlySet<Row>? searchCollapsed = null)
+    {
+        query ??= "";
+        var previous = MatchingFilter(query, missing, noPrice, system);
+        if (ReuseVisible(previous, query, searchCollapsed) is { } cached)
+            return token => { token.ThrowIfCancellationRequested(); return cached; };
+        var expansion = CaptureExpansion(query, searchCollapsed);
+        return token => PrepareFilter(query, missing, noPrice, system, expansion, previous?.Eligible, token);
+    }
+
+    private PreparedFilter? ReuseVisible(PreparedFilter? previous, string query, IReadOnlySet<Row>? searchCollapsed)
+    {
+        // Equivalent query + same disclosure: no membership/render pass.
+        if (previous is null || !MatchesExpansion(previous.Expansion, query, searchCollapsed)) return null;
+        return ReferenceEquals(previous.Owner, _filterOwner) && previous.Query == query
+            ? previous : previous with { Owner = _filterOwner, Query = query };
+    }
+
+    private PreparedFilter PrepareFilter(string query, bool missing, bool noPrice, long? system,
+        bool[] expansion, bool[]? knownEligibility, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var words = GridSearchQuery.Words(query);
+        var eligible = knownEligibility ?? BuildEligibility(words, missing, noPrice, system, token);
+        var visible = RenderVisible(eligible, expansion, words.Length != 0, false, token);
+        token.ThrowIfCancellationRequested();
+        return new(_filterOwner, query, missing, noPrice, system, expansion, visible, eligible);
+    }
+
+    // Dispatcher-only memo. Every ordinary filter and background search uses
+    // the same preparation; detached opening also calls it on its own index.
     internal List<Row> FilterCurrent(string? query, bool missing, bool noPrice, long? system,
         IReadOnlySet<Row>? searchCollapsed = null)
     {
         query ??= "";
-        if (PreparedFilterMatches(query, missing, noPrice, system, searchCollapsed))
-        {
-            var cached = _lastUiFilter!;
-            // Remember the exact spelling for repeated calls; disclosure still
-            // belongs to the current query, not the cached query's old state.
-            if (cached.Query != query) _lastUiFilter = cached with { Query = query };
-            return cached.Rows;
-        }
-        var sameOptions = _lastUiFilter is { } previous && previous.Missing == missing &&
-            previous.NoPrice == noPrice && previous.System == system &&
-            GridSearchQuery.EquivalentQueries(previous.Query, query);
-        var words = GridSearchQuery.Words(query);
-        var eligible = sameOptions && _lastUiFilter!.Eligible is { } known
-            ? known : BuildEligibility(words, missing, noPrice, system, default);
-        var expansion = CaptureExpansion(query, searchCollapsed);
-        var rows = RenderVisible(eligible, expansion, words.Length != 0, false, default);
-        _lastUiFilter = new(query, missing, noPrice, system, expansion, rows, eligible);
-        return rows;
+        var previous = MatchingFilter(query, missing, noPrice, system);
+        _lastUiFilter = ReuseVisible(previous, query, searchCollapsed) ??
+            PrepareFilter(query, missing, noPrice, system, CaptureExpansion(query, searchCollapsed), previous?.Eligible, default);
+        return _lastUiFilter.Rows;
     }
 
-    // Call only on the Dispatcher after the request owner has verified
-    // index identity, revision and filter options. Disclosure is checked
-    // here as well; a stale result must never seed the UI memo.
-    internal bool TryRememberFilter(string? query, bool missing, bool noPrice, long? system,
-        bool[] expansion, List<Row> result, IReadOnlySet<Row>? searchCollapsed = null)
+    // Call only on Dispatcher after request/owner/revision/options checks.
+    // A result from another immutable predicate image or disclosure cannot
+    // seed this memo, even if its displayed row references happen to match.
+    internal bool TryRememberFilter(PreparedFilter result, IReadOnlySet<Row>? searchCollapsed = null)
     {
-        if (!MatchesExpansion(expansion, query, searchCollapsed)) return false;
-        _lastUiFilter = new(query ?? "", missing, noPrice, system, expansion, result);
+        if (!ReferenceEquals(result.Owner, _filterOwner) || !MatchesExpansion(result.Expansion, result.Query, searchCollapsed))
+            return false;
+        _lastUiFilter = result;
         return true;
     }
 

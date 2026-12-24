@@ -46,8 +46,8 @@ internal static class SummaryRoundTripUi
 
     internal static void AddPriceExchange(ContextMenu menu, Action export, Action import, bool transport = false, bool plan = false, bool mixed=false,string documentKind="kp",int? changeLimit=null)
     {
-        var planScope=documentKind switch {"dop"=>"полных систем ДС без комплектующих. Факт по счёту сохраняется.",
-            "main"=>"полных систем приложения без факта и комплектующих.",_=>"без факта и комплектующих."};
+        var planScope=documentKind is "dop" or "main"? $"полных систем {PlanOwnerTitle(documentKind)} без комплектующих. Факт по счёту сохраняется.":
+            "без факта и комплектующих.";
         var group = new MenuItem { Header = mixed ? "Цены клиенту + план закупки КП (обмен S-01)" : plan ? $"План закупки материалов {PlanOwnerTitle(documentKind)} (обмен S-01)" : transport ? "Транспорт КП (обмен S-01)" : "Цены обычных материалов КП (обмен S-01)",
             ToolTip = mixed ? "Одна книга, два листа, одна запись и отмена. Самостоятельные строки без связей и формул изменяемых цен; факт по счёту сохраняется." : plan ? $"Можно изменить до {changeLimit??SqlSummaryPriceExchange.MaxPlanChanges} плановых цен обычных позиций {planScope} Пустая ячейка удаляет плановую цену; 0 сохраняет нулевую цену." : transport ? "Закуп и сумма клиенту вместе. Пустая ячейка закупа удаляет стоимость, пустая сумма клиенту — 0. Смена закупа очищает прежний расчёт." : "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
         var download = new MenuItem { Header = mixed ? "Выгрузить цены клиенту и план для правки…" : plan ? "Выгрузить плановые цены для правки…" : transport ? "Выгрузить суммы транспорта для правки…" : "Выгрузить цены клиенту для правки…" };

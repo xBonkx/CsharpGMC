@@ -147,7 +147,8 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
         var index = Source("MaterialsVisibleRows.cs");
         Assert.Contains("updated ??= (Entry[])_entries.Clone();", index);
         Assert.Contains("MatchesExpansion(cached.Expansion, query, searchCollapsed)", index);
-        Assert.Contains("sameOptions && _lastUiFilter!.Eligible is { } known", index);
+        Assert.Contains("knownEligibility ?? BuildEligibility", index);
+        Assert.Contains("previous?.Eligible", index);
         Assert.Contains("cache.Missing && next.NoCost != e.NoCost", index);
         Assert.Contains("cache.NoPrice && next.NoPrice != e.NoPrice", index);
         Assert.Contains("!ReferenceEquals(r.Parent, e.Parent < 0 ? null : _entries[e.Parent].Row)", index);

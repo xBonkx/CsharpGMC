@@ -743,6 +743,7 @@ public static partial class SqlServerTrash
                 stage.Stage.Snapshot.TrashId != trashId || (shape.OldId,shape.Parent,shape.ObjectId) !=
                     (stage.Stage.Snapshot.OldId,stage.Stage.Snapshot.FullId,stage.Stage.Snapshot.ObjectId))
                 throw InvalidStageForget();
+            RequireLastIndependentStageDeletion(shape,stage.Deletion,stage.Stage);
             // NativeDigest was verified against the immutable stage-deletion
             // receipt under this same trash-row lock immediately before DML.
             _ = RequireStageForgetSourceDigest(root,stage.NativeDigest);

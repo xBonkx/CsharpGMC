@@ -187,7 +187,7 @@ public sealed class FinancialSnapshotBasisTests
         }
         var held=new SqlWriteFeedCursor(Epoch,10,1,7);
         var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
-        var source=new SqlFinancialGraphOriginal.UnchangedCompanySummarySource(graph,held,kinds);
+        var source=new SqlFinancialGraphOriginal.UnchangedSummarySource(graph,held,kinds);
         var current=new SqlFeedSnapshot.OwnedProjectionCheckpoint(new(mode=="generation"?Guid.NewGuid():Epoch,mode=="cursor"?11:10,1,7),
             mode=="kinds"?new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind,"other"}:kinds,false,mode=="history");
         Assert.Equal(expected,source.Matches(mode=="nonce"?Guid.NewGuid().ToString("N"):original.FixtureNonce,
@@ -226,6 +226,107 @@ public sealed class FinancialSnapshotBasisTests
         Assert.DoesNotContain("SELECT s.id,s.name,s.contract_id",sql);
     }
 
+    private static SqlFinancialGraphOriginal BorrowedNumberedMainGraph()
+    {
+        var kp=BorrowedCompanyGraph();var cells=kp.Graph.Cells.ToDictionary();
+        cells[new(SqlWriteEntity.Contract,Owner,"kind")]=SqlWriteValue.From("main");
+        return kp with {Graph=new(Owner,cells),IndependentCompanyQuantities=null,Identity=kp.Identity with
+            {Kind="main",AgreementId=4,AgreementVersion="0123456789ABCDEF",AnnexNumber="Прил. 1"}};
+    }
+
+    [Theory]
+    [InlineData("ok",true)]
+    [InlineData("old-cursor",false)]
+    [InlineData("history",false)]
+    [InlineData("unnumbered",false)]
+    [InlineData("locked",false)]
+    [InlineData("stage",false)]
+    [InlineData("act",false)]
+    [InlineData("other-contract",false)]
+    [InlineData("stage-link",false)]
+    [InlineData("role",false)]
+    [InlineData("plan-role",false)]
+    [InlineData("membership",false)]
+    public void WarmNumberedMainPlanRetainsOnlyTheSameCompleteUnstagedAuthoritativeSource(string mode,bool expected)
+    {
+        var source=BorrowedNumberedMainGraph();
+        source=mode switch
+        {
+            "unnumbered"=>source with {Identity=source.Identity with {AnnexNumber=""}},
+            "locked"=>source with {Identity=source.Identity with {Locked=true}},
+            "stage"=>source with {Identity=source.Identity with {StageOf=99}},
+            "role"=>source with {EstimateCells=false},
+            "plan-role"=>source with {SummaryLink=new("17","Прил. 1",null)},
+            "membership"=>source with {IndependentCompanyQuantities=new HashSet<long>{11}},
+            _=>source
+        };
+        if(mode is "act" or "other-contract" or "stage-link")
+        {
+            var cells=source.Graph.Cells.ToDictionary();
+            if(mode=="act") cells[new(SqlWriteEntity.Act,1,"signed")]=SqlWriteValue.From(false);
+            else if(mode=="other-contract") cells[new(SqlWriteEntity.Contract,Owner+1,"kind")]=SqlWriteValue.From("kp");
+            else cells[new(SqlWriteEntity.Position,11,"stage_src")]=SqlWriteValue.From(12L);
+            source=source with {Graph=new(Owner,cells)};
+        }
+        var cursor=new SqlWriteFeedCursor(Epoch,10,1,7);var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
+        var retained=new SqlFinancialGraphOriginal.UnchangedSummarySource(source,cursor,kinds);
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(new(Epoch,mode=="old-cursor"?11:10,1,7),kinds,false,mode=="history");
+        Assert.Equal(expected,retained.MatchesNumberedMainPlan(source.FixtureNonce,Owner,checkpoint));
+        Assert.False(retained.Matches(source.FixtureNonce,Owner,checkpoint));
+        Assert.False(retained.MatchesNumberedMainPlan(Guid.NewGuid().ToString("N"),Owner,checkpoint));
+        Assert.False(retained.MatchesNumberedMainPlan(source.FixtureNonce,Owner+1,checkpoint));
+    }
+
+    [Theory]
+    [InlineData("ok",true)]
+    [InlineData("owner",false)]
+    [InlineData("agreement",false)]
+    [InlineData("annex",false)]
+    [InlineData("parent-number",false)]
+    [InlineData("parent-annex",false)]
+    [InlineData("base",false)]
+    [InlineData("terms",false)]
+    [InlineData("tag",false)]
+    [InlineData("missing-tag",false)]
+    [InlineData("extra",false)]
+    public void WarmNumberedMainReadsExactPlanOwnerLinkAndTermsWithoutRepublishingGeneralAdmission(string mode,bool expected)
+    {
+        var retained=BorrowedNumberedMainGraph();
+        object?[] identity=[Epoch,9L,"kp","main",3L,4L,null,"Прил. 1","0123456789ABCDEF","17",null,false,null,null,null,"17","Прил. 1",null];
+        if(mode=="owner") identity[1]=7L;
+        if(mode=="agreement") identity[8]="1123456789ABCDEF";
+        if(mode=="annex") identity[7]="Прил. 2";
+        if(mode=="parent-number") identity[15]="18";
+        if(mode=="parent-annex") identity[16]="Прил. 2";
+        if(mode=="base") identity[17]="Прил. 1";
+        var terms=CompanyTerms();terms[3]="main";
+        if(mode=="terms") terms[11]=12d;
+        object?[][] tags=mode=="missing-tag" ? [] : [[23L,"kp",mode=="tag"?"{ }":"{}"]];
+        var sets=new List<(string[] Names,object?[][] Rows)>{
+            (Enumerable.Range(0,identity.Length).Select(i=>"f"+i).ToArray(),[identity]),(CompanyTermsNames,[terms]),
+            (["id","key","rules"],tags)};
+        if(mode=="extra") sets.Add((["unexpected"],[[1]]));
+        using var r=ScriptedReader.Of(sets.ToArray());
+        var actual=SqlFinancialGraphOriginal.DecodeUnchangedNumberedMainSummaryPlan(r,retained,default);
+        Assert.Equal(expected,actual is not null);
+        if(actual is not null)
+        {
+            Assert.Same(retained.Graph,actual.Graph);Assert.Equal(retained.Identity,actual.Identity);
+            Assert.Equal(new SqlFinancialGraphOriginal.PlanLink("17","Прил. 1",null),actual.SummaryLink);
+            Assert.True(actual.EstimateCells);Assert.Null(actual.IndependentCompanyQuantities);
+            Assert.True(SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(actual));
+            Assert.False(SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(actual));
+            Assert.True(actual.Graph.Cells[new(SqlWriteEntity.Position,11,"price")].MatchesNative(Math.BitIncrement(12.5d)));
+        }
+        var sql=SqlFinancialGraphOriginal.UnchangedNumberedMainSummaryPlanTermsSql;
+        Assert.StartsWith(SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';')+" AND pm.epoch=@epoch;",sql);
+        Assert.EndsWith(SqlLinkedFinancialGraph.LiteralTermsSql,sql);
+        Assert.DoesNotContain("SELECT p.id,p.name,p.unit",sql);
+        Assert.DoesNotContain("SELECT a.id,a.contract_id",sql);
+        Assert.DoesNotContain("SELECT l.id,l.act_id",sql);
+        Assert.DoesNotContain("SELECT s.id,s.name,s.contract_id",sql);
+    }
+
     [Fact]
     public void WarmSummaryGraphHandoffIsAfterPassiveFirstPaintAndRetainsFreshWriterProof()
     {
@@ -238,7 +339,13 @@ public sealed class FinancialSnapshotBasisTests
         int warm=summary.IndexOf("TryCaptureUnchangedCompanySummary(conn,tx,nonce,contract,checkpoint,retainedFinancial,sharedPlans,token)",StringComparison.Ordinal);
         int cold=summary.IndexOf("financial ??= ReadScopedFinancialBasis",StringComparison.Ordinal);
         Assert.True(paint>=0 && warm>paint && cold>warm);
-        Assert.Contains("!force ? CaptureCompanySummarySource(document, displayed) : null",App("EstimateView.CostSummary.cs"));
+        int plan=summary.IndexOf("TryCaptureUnchangedNumberedMainSummaryPlan(",StringComparison.Ordinal);
+        Assert.True(plan>warm && cold>plan);
+        Assert.Contains("numberedPlan=new(cursor,reusedPlan)",summary);
+        Assert.DoesNotContain("financial=new(cursor,reusedPlan)",summary);
+        Assert.Contains("if(numberedPlan is null)",summary);
+        Assert.Contains("if (numberedPlan is null && !locked",summary);
+        Assert.Contains("!force ? CaptureWarmSummarySource(document, displayed) : null",App("EstimateView.CostSummary.cs"));
         Assert.Contains("canPreview ? StartProjection : null, retainedTotals, retainedFinancial",App("EstimateView.CostSummary.cs"));
         var gate=App("EstimateView.FinancialGraph.cs");
         Assert.Contains("ScopedEstimateReady(document)",gate);
