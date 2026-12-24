@@ -104,11 +104,28 @@ public sealed class ExcelLargeImportTerminalSourceTests
         var append = Source("SqlExcelAppendCommand.cs");
         var existing = append[append.IndexOf("private static string ExistingDigest", StringComparison.Ordinal)..
             append.IndexOf("private static string ImportedDigest", StringComparison.Ordinal)];
-        Assert.Contains("return DigestRows(cmd, token);", existing);
-        // The conventional and already-verified snapshot routes must both hash the
-        // full existing rows for the contract whose native identity is stored.
         static string Compact(string code) => string.Concat(code.Where(c=>!char.IsWhiteSpace(c)));
         static void ContainsCode(string body,string expected) => Assert.Contains(Compact(expected),Compact(body));
+        ContainsCode(existing,"return DigestRows(cmd,token,shifts,restored);");
+        var digest=append[append.IndexOf("private static string DigestRows",StringComparison.Ordinal)..
+            append.IndexOf("private void RequireIntent",StringComparison.Ordinal)];
+        // Non-tail child insertion may normalize the exact proved original rank,
+        // never other fields or result sets, after validating native current order.
+        ContainsCode(digest,"bool orderResult=pending is not null && result==2;");
+        ContainsCode(digest, """
+            if(orderResult && pending!.Remove(SqlInteger.ReadInt64(reader,idIndex),out var shift))
+            {
+                if(fields[orderIndex] is not int order || order!=(restored ? shift.Before : shift.After))throw Stale();
+                fields[orderIndex]=shift.Before;
+            }
+            """);
+        ContainsCode(digest,"if(pending is {Count:>0})throw Stale();");
+        ContainsCode(digest,"try { _ = StrictUtf8.GetByteCount(value); }");
+        ContainsCode(digest,"JsonSerializer.Serialize(stream, fields);");
+        ContainsCode(Source("SqlExcelAppendCommand.Specification.cs"),
+            "spec?.ChildParent?.Shifts,restored:absent)!=original.Digest");
+        // The conventional and already-verified snapshot routes must both hash the
+        // full existing rows for the contract whose native identity is stored.
         ContainsCode(append, """
             var identity = ReadIndependentIdentity(conn, tx, contractId, token, out var protectedGraph);
             return OriginalWithDigest(conn, tx, identity, protectedGraph, token);

@@ -200,6 +200,46 @@ public sealed class ScopedExcelReplaceTests
         Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(unlinked:true,nested:true,extraChild:true));
     }
 
+    private static string RetainedPlanDigest(int id=42,int position=12,int clean=1,long touchTicks=0,
+        string? supplierName="Поставщик",string user="Коллега",bool missing=false,bool extra=false,int linkedSet=-1)
+    {
+        var touch=new DateTime(2026,1,2).AddTicks(touchTicks);
+        var plans=new List<object?[]>();
+        if(!missing) plans.Add([id,position,touch,user,7L,supplierName,clean]);
+        if(extra) plans.Add([43,11,touch,user,7L,"Поставщик",1]);
+        // Unlike SqlDataReader, DataTableReader.GetChars expects char[], not
+        // string. Reuse the scripted SQL reader for the native text contract.
+        var sets=new List<(string[] Names,object?[][] Rows)>
+        {
+            (["id","system_id","parent_id"],[[11,17,10],[12,17,11]]),
+            (["id","position_id","updated_at","updated_by","supplier_id","supplier_name","clean_plan"],plans.ToArray())
+        };
+        for(var i=1;i<4;i++) sets.Add((["id","position_id","allowed"],i==linkedSet?[[80,12,1]]:[]));
+        using var reader=ScriptedReader.Of(sets.ToArray());
+        return SqlEstimateIdentityCommand.ExcelFamilyDigest(reader,[Row(11,17,10),Row(12,17,11)],default,
+            unlinked:true,retainedPlans:new Dictionary<long,long>{{12,42}});
+    }
+
+    [Fact]
+    public void CostTabNestedPlanRetainsExactNativeIdCleanTupleSupplierAndTouch()
+    {
+        var digest=RetainedPlanDigest();
+        Assert.Equal(digest,RetainedPlanDigest());
+        Assert.NotEqual(digest,RetainedPlanDigest(touchTicks:1));
+        Assert.NotEqual(digest,RetainedPlanDigest(user:"Другой"));
+        Assert.NotEqual(digest,RetainedPlanDigest(supplierName:"Другой"));
+        Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(id:43));
+        Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(position:11));
+        Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(clean:0));
+        Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(missing:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(extra:true));
+        for(var i=1;i<4;i++) Assert.Throws<SqlWriteDependencyException>(()=>RetainedPlanDigest(linkedSet:i));
+        var proof=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
+        Assert.Contains("CASE WHEN {SqlServerRateTransfer.CanonicalRetainedBuyPlan} THEN 1 ELSE 0 END AS clean_plan",proof);
+        Assert.Contains("SELECT pr.*,sp.name AS supplier_name",proof);
+        Assert.Contains("retainedPlans:family.RetainedPlans",proof);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

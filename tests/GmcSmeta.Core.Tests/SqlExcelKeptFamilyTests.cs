@@ -118,11 +118,14 @@ public sealed class SqlExcelKeptFamilyTests
             SqlServerExcelAppend.ValidateInput("файл.xlsx",[selected.Added],default).Single());
 
         List<(long Id,long? Parent,int Order,bool OutOfKp)> old=[(17,null,0,false),(101,null,4,false),(102,101,5,false)];
-        Assert.Equal(6,SqlExcelAppendCommand.ChildTailOrder(old,parent,2));
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([..old,(19,null,6,false)],parent,2));
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([(17,null,0,false),(101,null,4,false),(102,101,5,true)],parent,2));
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([(101,null,0,false),(102,101,int.MaxValue,false)],parent,2));
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([(101,null,0,false)],parent,2));
+        var tail=SqlExcelAppendCommand.PlanChildOrder(old,parent,2);
+        Assert.Equal(6,tail.Order);Assert.Empty(tail.Shifts);
+        var later=SqlExcelAppendCommand.PlanChildOrder([..old,(19,null,6,false)],parent,2);
+        Assert.Equal(6,later.Order);
+        Assert.Equal(new[]{new SqlExcelAppendCommand.ChildOrderShift(19,6,8)},later.Shifts);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanChildOrder([(17,null,0,false),(101,null,4,false),(102,101,5,true)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanChildOrder([(101,null,0,false),(102,101,int.MaxValue,false)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanChildOrder([(101,null,0,false)],parent,2));
 
         using var stage=SqlServerExcelPositionBatch.NewTable();
         int index=0;long chars=0;
@@ -166,10 +169,13 @@ public sealed class SqlExcelKeptFamilyTests
         Assert.Equal(new[]{("Регулятор",4),("Датчик",5)},Assert.Single(selected.Added.Sections).Positions.Select(p=>(p.Name,p.SourceRow)));
 
         List<(long Id,long? Parent,int Order,bool OutOfKp)> old=[(17,null,0,false),(101,null,4,false)];
-        Assert.Equal(5,SqlExcelAppendCommand.ChildTailOrder(old,parent,2));
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([..old,(19,null,5,false)],parent,2));
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([..old,(102,101,5,false)],parent,2));
-        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([(101,null,4,true)],parent,2));
+        var tail=SqlExcelAppendCommand.PlanChildOrder(old,parent,2);
+        Assert.Equal(5,tail.Order);Assert.Empty(tail.Shifts);
+        var later=SqlExcelAppendCommand.PlanChildOrder([..old,(19,null,5,false)],parent,2);
+        Assert.Equal(5,later.Order);
+        Assert.Equal(new[]{new SqlExcelAppendCommand.ChildOrderShift(19,5,7)},later.Shifts);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanChildOrder([..old,(102,101,5,false)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanChildOrder([(101,null,4,true)],parent,2));
         var owned=SqlKpCopyUndoSql.AppendedChildrenShape(new(14,5),parent.Id,[14,73]);
         Assert.Equal(new[]{(14L,(long?)101,5),(73L,(long?)101,6)},owned.Select(p=>(p.Id,p.ParentId,p.Order)));
         Assert.DoesNotContain(owned,p=>p.Id==101); // parent is never an owned generated row
@@ -183,6 +189,52 @@ public sealed class SqlExcelKeptFamilyTests
             Assert.Null(Select(block,blocked).Selection);
         Assert.Null(Select(block,standalone,Member).Selection);
         Assert.Null(Select(block,standalone,standalone with {Id=111,Unit="компл",Name=standalone.Name}).Selection);
+    }
+
+    [Fact]
+    public void NonTailChildAppendShiftsOnlyExactLegacySuffixAndAuthenticatesEveryPreservedField()
+    {
+        var parent=new SqlExcelAppendCommand.ChildAppendTarget(101,"Установка",1);
+        List<(long Id,long? Parent,int Order,bool OutOfKp)> old=[
+            (17,null,0,false),(101,null,4,false),(102,101,5,false),
+            (19,null,7,false),(20,19,8,false),(30,null,12,false)];
+        var plan=SqlExcelAppendCommand.PlanChildOrder(old,parent,2);
+        Assert.Equal(6,plan.Order);
+        Assert.Equal(new[]{
+            new SqlExcelAppendCommand.ChildOrderShift(19,7,9),new SqlExcelAppendCommand.ChildOrderShift(20,8,10),
+            new SqlExcelAppendCommand.ChildOrderShift(30,12,14)},plan.Shifts);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanChildOrder(
+            [(17,null,0,false),(101,null,4,false),(19,null,5,false),(102,101,6,false)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanChildOrder(
+            [..old.Take(5),(30,null,int.MaxValue-1,false)],parent,2));
+
+        string Digest(bool shifted,bool restored=false,bool wrongRank=false,bool changedName=false,bool missing=false,bool otherRank=false)
+        {
+            using var contracts=new System.Data.DataTable();
+            contracts.Columns.Add("id",typeof(long));contracts.Rows.Add(42L);
+            using var systems=new System.Data.DataTable();
+            systems.Columns.Add("id",typeof(long));systems.Rows.Add(14L);
+            using var positions=new System.Data.DataTable();
+            positions.Columns.Add("id",typeof(long));positions.Columns.Add("order",typeof(int));positions.Columns.Add("name",typeof(string));
+            foreach(var row in old.OrderBy(row=>row.Id))
+            {
+                if(missing && row.Id==20)continue;
+                int order=shifted ? (plan.Shifts.SingleOrDefault(shift=>shift.Id==row.Id)?.After??row.Order) : row.Order;
+                if(wrongRank && row.Id==20 || otherRank && row.Id==17)order++;
+                positions.Rows.Add(row.Id,order,changedName&&row.Id==20 ? "чужая правка" : "native "+row.Id);
+            }
+            using var rd=new System.Data.DataTableReader([contracts,systems,positions]);
+            return SqlExcelAppendCommand.DigestRows(rd,default,shifted||restored ? plan.Shifts : null,restored);
+        }
+        var original=Digest(false);
+        Assert.Equal(original,Digest(true));
+        Assert.Equal(original,Digest(false,restored:true));
+        Assert.Null(parent.Shifts); // tail/unplanned envelope remains byte-compatible
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(true,wrongRank:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(true,missing:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(true,restored:true));
+        Assert.NotEqual(original,Digest(true,changedName:true));
+        Assert.NotEqual(original,Digest(true,otherRank:true));
     }
 
     [Fact]

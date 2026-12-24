@@ -310,7 +310,7 @@ internal static partial class SqlLinkedFinancialGraph
         }
     });
 
-    internal static bool Same(Snapshot expected, Snapshot actual) => expected.OwnerId == actual.OwnerId &&
+    internal static bool Same(Snapshot expected, Snapshot actual) => ReferenceEquals(expected,actual) || expected.OwnerId == actual.OwnerId &&
         expected.Cells.Count == actual.Cells.Count && expected.Cells.All(p => actual.Cells.TryGetValue(p.Key, out var v) && p.Value.Equals(v));
 
     private static bool OwnLeafGraphOwner(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor, bool companyNote = false) =>
@@ -332,7 +332,7 @@ internal static partial class SqlLinkedFinancialGraph
             IsGraphValue(graph, SqlWriteEntity.System, native.SystemId, "contract_id", graph.OwnerId);
     }
 
-    private static bool OwnLeafTermsCurrent(Snapshot graph, SqlSectionIdentity owner, Func<bool> termsCurrent) =>
+    internal static bool OwnLeafTermsCurrent(Snapshot graph, SqlSectionIdentity owner, Func<bool> termsCurrent) =>
         IsGraphValue(graph, SqlWriteEntity.Object, owner.ObjectId, "archived", false) &&
         !graph.Cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
             k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId) && termsCurrent();

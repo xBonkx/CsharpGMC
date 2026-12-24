@@ -137,7 +137,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.NotNull(root);
         var app = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.MaterialMarkup.cs"));
         var note = app.Split("private static ScopedFinancialBasis? TryReadOwnCellFinancial(")[1]
-            .Split("else if (original.IndependentCompanyQuantities is null")[0];
+            .Split("else if (pending is null && readIdentity is not null && sparse.Writes is [(SqlFinancialGraphCommand")[0];
         Assert.Contains("verifiedCells is not null",note);
         Assert.Contains("readIdentity.Owner == original.Identity",note);
         Assert.Contains("verifiedCells.MatchesEstimateTextReceipt(note,ownNote)",note);
@@ -149,7 +149,11 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("includeEstimateFields: companyNotes is not null, expectedEpoch: epoch, estimateNoteIds: companyNotes",nativeRead);
         Assert.Contains("!basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))",nativeRead);
         var parent = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedDiscount.cs"));
-        Assert.Contains("sparseCells is not null && identityCells?.Owner == structureIdentity ? identityCells : null, pairNative, literalSession, sparseCells",parent);
+        Assert.Contains("identityCells?.Owner == structureIdentity && (sparseCells is not null ||",parent);
+        Assert.Contains("!retainedLiteralStructure && companyGraphs.Length == 1 && !checkpoint.HistoryLost",parent);
+        Assert.Contains("probeKinds is not null && enabled.SetEquals(probeKinds)) ? identityCells : null, pairNative, literalSession, sparseCells",parent);
+        Assert.Contains("company.AfterOwnCompanyQuantity(original,readIdentity,floor,page,companyReceipt,session,RootCurrent,TermsCurrent)",app);
+        Assert.Contains("RequireIndependentCompanyRow(connection,transaction,readIdentity.Owner,id,token)",app);
         var publication = app.Split("private static ScopedFinancialBasis? ReadScopedFinancialBasisForMarkupPublication(")[1];
         Assert.True(publication.IndexOf("tryOwnCell() is { } own",StringComparison.Ordinal) <
             publication.IndexOf("var basis = ReadScopedFinancialBasis(",StringComparison.Ordinal));

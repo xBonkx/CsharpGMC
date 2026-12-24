@@ -825,3 +825,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1183 · №15.4 · Сверка примечания КП с компанией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing positive company note uses same estimateNoteIds sparse native readback, exact single receipt, owner, own-only journal; prior unchanged financial graph and eligible company quantities retained. 8→2 SELECT in finance subroute (contract/tag), no company quantity reprobe. Full fallback on mismatch. Company cost_note and literal qty/sale separately.
 
 Общие проверки A1178–A1183: Windows-target Release App.Checks 142 warnings / 0 errors; Core.Tests 939/947 PASS, 0 skipped. Восемь прежних failures как в A1172–A1177; дополнительно четыре старых сбоя воспроизведены повторной сборкой fdb63a5 и исправлены в тестах без изменения защит: marker numeric-only branch; три обычных clipboard fixture теперь используют literal rows, explicit rejection неподтверждённых formulas проверяется отдельно. Hash production после тестовых поправок совпадает со сборкой. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1184"></a>
+
+- [ ] **№A1184 · №03 · Новые комплектующие к родителю в середине раздела · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact previously imported parent contiguous native family, legacy PlanAddPosition slot, immutable suffix IDs/native ranks, typed order changes in same receipt. SqlScopedOrderWrite.Apply CAS+audit before insert/reverse after own child deletion, old fields digest except exact accounted shifts. Peer/missing/rank mismatch fail; old tail JSON/receipt unchanged. Mixed child-only + other edits, noncontiguous, actual qty+append, nested/formulas отдельно.
+
+<a id="s01-accept-a1185"></a>
+
+- [ ] **№A1185 · №05 · Удаление частных доппозиций с ценой, округляющейся до нуля · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Native positive qty+price, including last row or one among proved packet/ordinary paid rows; common NativeSum/PrivateRemovalMaterials/ReplaceMaterials; after may equal before or decrease by cent, never increase; last after=0. Native +0 separate, exact bits/receipt/terminal/manual gross unchanged. Shared/formula/alloc/linked/signed/noncanonical separately.
+
+<a id="s01-accept-a1186"></a>
+
+- [ ] **№A1186 · №09/15.3 · СМР по позициям и системам: семь статей ↔ qty/price · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Pos/system modes with same seven independent articles both directions; exact native mode/derived SmrEdit, shared SqlFinancialArticleSnapshot.MatchesRootImage using unrounded ClientBasis.TryAdvance + Totals.WithClientArticles. Pos qty×work_price, systems same system amount. Same ordered two receipts/own inverse, no SQL/parallel formula. Changes to SMR itself, longer/cold/linked separately.
+
+<a id="s01-accept-a1187"></a>
+
+- [ ] **№A1187 · №10 · Редактирование корня с плановой закупкой комплектующих · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Root without procurement, direct/nested children with existing canonical clean plan no invoice/fact/act/stage/movement/issuance. Exact child procurement id projection + shared R38 PlannedPurchaseEligibility + complete native pr.* supplier name/touch digest, common root-only SaveCellCore/receipt/Undo. Child buy_name/price/supplier/timestamp unchanged. Root with procurement, dirty/fact remains.
+
+<a id="s01-accept-a1188"></a>
+
+- [ ] **№A1188 · №13 · Ctrl+V и Ctrl+D пакета отдельных строк с локальными формулами · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Two or more complete ordinary roots (plain/local formula), same/cross document paste and same/cross section live Ctrl+D. Shared FirstFormulaOriginal/OpeningPositions exact count0 and ClipboardFamilyStamp/FreezeClipboardGraph. Existing source pin before/after insert, generated receipt/Undo, exact preview/history; raw unproved formulas rejected. Nested/linked/partial separately.
+
+<a id="s01-accept-a1189"></a>
+
+- [ ] **№A1189 · №15.4 · Количество Материалов/Сводной КП с организацией: повторное использование графа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** One own literal qty via SqlFinancialGraphCommand, raw formula map unchanged, exact displayed preimage graph, native identity and own-only receipt/journal; same single root eligibility range + current terms, existing ExpectedGraph reused and eligible set retained. Finance 9→3 SELECT, full KP display/identity/totals remain; fallback on mismatch, linked/foreign/partial/multi.
+
+Общие проверки A1184–A1189: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 1050/1058 PASS, 0 skipped. Восемь прежних failures как в A1172–A1183. Исправлены два адресных теста (exact digest source contract и synthetic reader GetChars), hash production неизменен после общей сборки. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

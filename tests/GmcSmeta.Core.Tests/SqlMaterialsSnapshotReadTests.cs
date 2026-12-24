@@ -672,5 +672,5 @@ internal sealed class ScriptedReader((string[] Names, object?[][] Rows)[] sets) 
     public override float GetFloat(int ordinal) => throw new NotSupportedException();
     public override short GetInt16(int ordinal) => throw new NotSupportedException();
     public override Stream GetStream(int ordinal) => throw new NotSupportedException();
-    public override TextReader GetTextReader(int ordinal) => throw new NotSupportedException();
+    public override TextReader GetTextReader(int ordinal) => new StringReader(GetString(ordinal));
 }

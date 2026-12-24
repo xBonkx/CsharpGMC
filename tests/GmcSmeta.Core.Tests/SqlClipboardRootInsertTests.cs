@@ -65,7 +65,9 @@ public sealed class SqlClipboardRootInsertTests
         var foreign=target with { SystemId=9, Members=[new(21,null,0,null,false)] };
         var sections=new Dictionary<long,SqlRootPositionInsertCommand.Original> { [3]=target,[9]=foreign };
         SqlRootPositionInsertCommand.ClipboardDuplicateRoot[] roots=[new(21,9),new(13,3)];
-        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardCrossSectionDuplicate(Nonce,target,sections,[Source,Source],roots,
+        var literal=Source with {Formulas=""};
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,[Source,Source],roots,13));
+        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardCrossSectionDuplicate(Nonce,target,sections,[literal,literal],roots,
             [23,23],13,Guid.NewGuid(),Session);
         Assert.True(forward.IsClipboardInsert);
         Assert.DoesNotContain(forward.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_parent_ordinal",StringComparison.Ordinal));
@@ -227,7 +229,9 @@ public sealed class SqlClipboardRootInsertTests
     [Fact]
     public void BatchBindsOrdinalsAndAllCellsIncludingRepeatedCatalogAndOwnInverse()
     {
-        var section=Section(); var operation=Guid.NewGuid(); var rows=new[]{ Source, Source with {Price=0,PurchasePrice=0} };
+        var section=Section(); var operation=Guid.NewGuid();
+        var literal=Source with {Formulas=""};
+        var rows=new[]{ literal, literal with {Price=0,PurchasePrice=0} };
         SqlRootPositionInsertCommand Make(params CopiedRow[] ordered) =>
             SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(Nonce,section,ordered,[23,23],11,operation,Session);
         var forward=Make(rows);
@@ -236,7 +240,8 @@ public sealed class SqlClipboardRootInsertTests
         Assert.NotEqual(forward.Intent.RequestFingerprint,Make(rows.Reverse().ToArray()).Intent.RequestFingerprint);
         var moved=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");
         Assert.True(moved.Expected.MatchesNative(2)); Assert.True(moved.Desired.MatchesNative(4));
-        Assert.Throws<SqlWriteDependencyException>(()=>Make(Source,Source with { Children=[new("child","m",1,"")] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(Source,Source));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(literal,literal with { Children=[new("child","m",1,"")] }));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(
             Nonce,section,rows,[23],11,operation,Session));
         SqlWriteExecutionResult Confirm(SqlRootPositionInsertCommand c,byte[]? ids)=>new(SqlWriteExecutionState.ConfirmedApplied,
@@ -309,7 +314,8 @@ public sealed class SqlClipboardRootInsertTests
         var section=Section();
         var later=new SqlSectionOrderOriginal.Entry(14,null,3,null,false);
         section=section with {Members=[..section.Members!,later]};
-        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(Nonce,section,[Source,Source with {Price=3}],
+        var literal=Source with {Formulas=""};
+        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(Nonce,section,[literal,literal with {Price=3}],
             [23,23],13,Guid.NewGuid(),Session);
         Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="root_creation_after" && e.Expected.MatchesNative(13L));
         var order=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");

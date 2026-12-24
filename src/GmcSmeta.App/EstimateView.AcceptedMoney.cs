@@ -233,7 +233,7 @@ public partial class EstimateView
         if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted is [_,var number])
         {
             var terminal=image;
-            tab.Delta=Task.Run(()=>article.Articles.WithRootLiteral(terminal,number.Command,CancellationToken.None));
+            tab.Delta=Task.Run(()=>article.Articles.WithRootLiteral(terminal,number.Command,CancellationToken.None,article.Read.MixedFinancial));
         }
         tab.ImageCurrent = current;
         if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)
@@ -440,8 +440,12 @@ public partial class EstimateView
                     tab.InputPrefix=new WarmEstimateArticle(articleInput,delta,read,Basis,()=>Owns() && Basis() &&
                         PnrEdit.Text==(image.Totals.Pnr==0m ? "0" : N2(image.Totals.Pnr)) &&
                         TransportEdit.Text==(image.Totals.Transport==0m ? "0" : N2(image.Totals.Transport)) &&
-                        (image.SmrMode=="percent" ? SmrEdit.Text==GmcSmeta.Core.NumberText.QtyText(image.SmrPercent) :
-                            articleInput.Field!="smr_amount" || SmrEdit.Text==N2(image.Statistics.Smr)) && TotalText.Text==N2(image.Totals.Total),
+                        (image.SmrMode switch
+                        {
+                            "percent"=>SmrEdit.Text==GmcSmeta.Core.NumberText.QtyText(image.SmrPercent),
+                            "pos" or "systems"=>SmrEdit.Text==N2(image.Totals.Smr),
+                            _=>articleInput.Field!="smr_amount" || SmrEdit.Text==N2(image.Statistics.Smr)
+                        }) && TotalText.Text==N2(image.Totals.Total),
                         financial.MatchesMixedRoot);
                 }
             }
@@ -673,7 +677,8 @@ public partial class EstimateView
                         delta.Positions.TryGetValue(warm.Input.Id,out var rootImage) && RootPaint(warm.Input,warm.Source,rootImage.After) &&
                         SqlTotalsArticlePolicy.Articles.Any(a=>AcceptedMoneyImage.MatchesMixedMode(delta.Document,native,a) &&
                             PlainTotalsCell(SqlTotalsArticlePolicy.Column(a)) is {} cell &&
-                            projection.MatchesShownArticle(cell.Key,cell.Column,native.Value(a))))
+                            projection.MatchesShownArticle(cell.Key,cell.Column,native.Value(a))) &&
+                        delta.WithVerifiedMixedRoot(financial,token) is {} verifiedRoot)
                     {
                         var visit=_totalsFeedVisit; var items=totalsGrid.ItemsSource;
                         bool Basis() => ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(native,_scopedTotalsGridOriginal) &&
@@ -685,7 +690,7 @@ public partial class EstimateView
                             Same(_totalsFeedObserved) && Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() &&
                             warm.Source.Source==rootImage.Before && RootPaint(warm.Input,warm.Source,rootImage.After) &&
                             ReferenceEquals(totalsGrid,TotalsGrid) && ReferenceEquals(items,totalsGrid.ItemsSource);
-                        tab.InputPrefix=new WarmTotalsRoot(warm.Input,warm.Source,delta,read,projection,warm.Cells,Basis,
+                        tab.InputPrefix=new WarmTotalsRoot(warm.Input,warm.Source,verifiedRoot,read,projection,warm.Cells,Basis,
                             ()=>Current() && Basis() && TotalsCurrent() && visit==_totalsFeedVisit);
                         SyncTotalsEditAvailability();
                     }

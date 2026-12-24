@@ -18,7 +18,21 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         (source.SmrMode!="percent" || Decode(native.Value(SqlTotalsArticle.SmrPercent),out var percent) &&
             (percent ?? 0m)==source.SmrPercent && source.Totals.Smr==Totals.PercentSmr(source.Totals.Materials,source.SmrPercent));
 
-    internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token)
+    // Only the exact immutable image may retain the sparse positional/system proof.
+    // A header continuation must not calculate the same proof again or borrow a stale snapshot.
+    private (SqlFinancialArticleSnapshot Source,EstimateDocument Basis,EstimateDocument Document,
+        IReadOnlyDictionary<long,(EstimateRow Before,EstimateRow After)> Positions,SqlWriteChange[] Changes)? MixedRootProof { get; init; }
+    private bool RequiresDerivedRootProof => Document.SmrMode is ("pos" or "systems");
+    internal AcceptedMoneyImage? WithVerifiedMixedRoot(SqlFinancialArticleSnapshot? source,CancellationToken token) =>
+        !RequiresDerivedRootProof ? this : source is {} financial && financial.MatchesRootImage(this,Prefix?.Document.Totals ?? Basis.Totals,token)
+            ? this with {MixedRootProof=(financial,Basis,Document,Positions,Changes)} : null;
+    private bool HasMixedRootProof(SqlTotalsArticleOriginal original) => !RequiresDerivedRootProof ||
+        MixedRootProof is {} proof && ReferenceEquals(proof.Source.Original,original) &&
+        ReferenceEquals(proof.Basis,Basis) && ReferenceEquals(proof.Document,Document) &&
+        ReferenceEquals(proof.Positions,Positions) && ReferenceEquals(proof.Changes,Changes);
+
+    internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token,
+        SqlFinancialArticleSnapshot? financial=null)
     {
         if (Changes is not [{ Target:{Entity:SqlWriteEntity.Contract} header }] ||
             !SqlTotalsArticlePolicy.TryFindMixedRootArticle(header.Field,out var kind) ||
@@ -30,10 +44,12 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) ||
             result.Totals.Pnr!=Document.Totals.Pnr || result.Totals.Transport!=Document.Totals.Transport ||
             result.SmrMode!=Document.SmrMode || result.SmrPercent!=Document.SmrPercent ||
-            (Document.SmrMode=="percent" ? !MatchesMixedMode(result,native,kind) : result.Totals.Smr!=Document.Totals.Smr) ||
+            (Document.SmrMode=="percent" && !MatchesMixedMode(result,native,kind) ||
+                Document.SmrMode is ("sum" or "systems") && result.Totals.Smr!=Document.Totals.Smr) ||
             Create(Document,result,[input.Intent.Changes],token) is not {} rows || rows.Positions.Count!=1 ||
             !rows.Positions.ContainsKey(scalar.PositionId)) return null;
-        return rows with {Prefix=this,Basis=this.Basis};
+        var composed=rows with {Prefix=this,Basis=this.Basis};
+        return composed.WithVerifiedMixedRoot(ReferenceEquals(financial?.Original,native) ? financial : null,token);
     }
 
     // The opposite arrival: the already prepared root image remains the first
@@ -45,7 +61,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
             input.Intent.Changes is not [var change] ||
             !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) || !article.IsIndependentArticle(change.Target.Field) ||
-            !MatchesMixedMode(Document,native,kind) ||
+            !MatchesMixedMode(Document,native,kind) || !HasMixedRootProof(native) ||
             change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired) ||
             FromArticles(Document,native,input.Intent.Changes) is not {} header) return null;
         return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};

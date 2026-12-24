@@ -70,8 +70,8 @@ public sealed class OwnPnrQuantityWindowTests
         {
             Assert.Equal(SqlTotalsArticlePolicy.IsMixedRootArticle(a),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"sum"));
             Assert.Equal(SqlTotalsArticlePolicy.IsMixedRootArticle(a) && a!=SqlTotalsArticle.SmrAmount,SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"percent"));
-            Assert.False(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"pos"));
-            Assert.False(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"systems"));
+            Assert.Equal(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"percent"),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"pos"));
+            Assert.Equal(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"percent"),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"systems"));
         }
     }
 

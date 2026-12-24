@@ -15,7 +15,7 @@ internal static class SqlConcurrencyBaselineChecks
         double Ms, long AllocatedBytes);
 
     // Before installation of any writer, in the explicitly requested new, empty private instance only.
-    private static void SeedMixedPnrQuantity(SqlConnection connection, SqlTransaction transaction,bool expenseClear,bool percent)
+    private static void SeedMixedPnrQuantity(SqlConnection connection, SqlTransaction transaction,bool expenseClear,string mode)
     {
         using var seed = new SqlCommand("""
             IF NOT EXISTS(SELECT 1 FROM dbo.tags WHERE [key]=N'kp')
@@ -23,8 +23,8 @@ internal static class SqlConcurrencyBaselineChecks
             ELSE UPDATE dbo.tags SET rules=N'{"round_rows":true}' WHERE [key]=N'kp';
             IF (SELECT COUNT(*) FROM dbo.tags WHERE [key]=N'kp' AND rules=N'{"round_rows":true}')<>1
                 THROW 51007,'Missing exact ordinary KP rounding tag',1;
-            UPDATE dbo.contracts SET form=N'kp',smr_mode=CASE WHEN @percent=1 THEN N'percent' ELSE N'sum' END,vat_rate=0,
-                smr_percent=CASE WHEN @percent=1 THEN 10 ELSE smr_percent END,
+            UPDATE dbo.contracts SET form=N'kp',smr_mode=@mode,vat_rate=0,
+                smr_percent=CASE WHEN @mode=N'percent' THEN 10 ELSE smr_percent END,
                 pnr_cost=CASE WHEN @expenseClear=1 THEN 11 ELSE pnr_cost END,
                 transport_cost=CASE WHEN @expenseClear=1 THEN 12 ELSE transport_cost END,
                 consumables_cost=CASE WHEN @expenseClear=1 THEN 13 ELSE consumables_cost END,
@@ -32,9 +32,22 @@ internal static class SqlConcurrencyBaselineChecks
                 reserve_cost=CASE WHEN @expenseClear=1 THEN 15 ELSE reserve_cost END
             WHERE number=N'R66 isolated draft 0' AND kind=N'kp' AND stage_of IS NULL AND agreement_id IS NULL AND locked=0;
             IF @@ROWCOUNT<>1 THROW 51007,'Missing exact standalone mixed target',1;
+            IF @mode=N'pos'
+            BEGIN
+                UPDATE p SET work_price=1.25 FROM dbo.positions p JOIN dbo.systems s ON p.system_id=s.id
+                JOIN dbo.contracts c ON c.id=s.contract_id
+                WHERE c.number=N'R66 isolated draft 0' AND p.name=N'Row 1' AND p.parent_id IS NULL;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing exact position-work target',1;
+            END;
+            IF @mode=N'systems'
+            BEGIN
+                UPDATE s SET smr_amount=12.34 FROM dbo.systems s JOIN dbo.contracts c ON c.id=s.contract_id
+                WHERE c.number=N'R66 isolated draft 0';
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing exact system-work target',1;
+            END;
             """,connection,transaction);
         seed.Parameters.Add("@expenseClear",SqlDbType.Bit).Value=expenseClear;
-        seed.Parameters.Add("@percent",SqlDbType.Bit).Value=percent;
+        seed.Parameters.Add("@mode",SqlDbType.NVarChar,8).Value=mode;
         seed.ExecuteNonQuery();
     }
 
@@ -107,10 +120,10 @@ internal static class SqlConcurrencyBaselineChecks
                 phase = "strict_fixture_setup";
                 var profile=Environment.GetEnvironmentVariable("GMC_S01_MIXED_FIXTURE");
                 var expenseClear=strictFixtureOnly && profile=="EXPENSE_CLEAR";
-                var percent=strictFixtureOnly && profile=="PERCENT_QTY";
-                var mixed = strictFixtureOnly && (profile=="PNR_QTY" || expenseClear || percent);
+                var mode=profile switch {"PERCENT_QTY"=>"percent","POS_QTY"=>"pos","SYSTEMS_QTY"=>"systems",_=>"sum"};
+                var mixed = strictFixtureOnly && (profile=="PNR_QTY" || expenseClear || mode!="sum");
                 var targets = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true,
-                    prepareExtra: mixed ? (connection,tx)=>SeedMixedPnrQuantity(connection,tx,expenseClear,percent)
+                    prepareExtra: mixed ? (connection,tx)=>SeedMixedPnrQuantity(connection,tx,expenseClear,mode)
                         : financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null);
                 using var proof = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME)", seed);
                 var identity = proof.ExecuteScalar() as string;
@@ -118,7 +131,7 @@ internal static class SqlConcurrencyBaselineChecks
                     throw new InvalidOperationException("Incomplete synthetic fixture proof.");
                 var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
                     Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity,
-                    FixtureProfile = expenseClear ? "strict-expense-clear-v1" : percent ? "strict-percent-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
+                    FixtureProfile = expenseClear ? "strict-expense-clear-v1" : mixed && mode!="sum" ? $"strict-{mode}-root-v1" : mixed ? "strict-pnr-quantity-v1" : "strict-full-v2" };
                 File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
                     new JsonSerializerOptions { WriteIndented = true }));
                 if (financialGraphOnly)

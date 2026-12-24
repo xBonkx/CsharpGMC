@@ -164,6 +164,8 @@ public sealed class RetainedProcurementRateTests
     public void CleanPlanShapeIncludesEveryNativeColumnAndIndexedNegativeWindows()
     {
         var sql=SqlServerRateTransfer.PlannedPurchaseEligibility;
+        Assert.Contains(SqlServerRateTransfer.CanonicalRetainedBuyPlan,sql);
+        Assert.DoesNotContain("p.parent_id IS NULL",SqlServerRateTransfer.CanonicalRetainedBuyPlan);
         foreach (var field in new[]{"pr.source","pr.stage","pr.order_ref","pr.invoice_ref","pr.paid_date","pr.due_date","pr.cost_price",
             "pr.responsible","pr.replacement","pr.direct_to_site","pr.note","pr.buy_name","pr.updated_at","pr.updated_by","pr.supplier_id",
             "sp.name","child.parent_id=p.id","allocated.stage_src=p.id","al.position_id=p.id","m.position_id=p.id","sl.position_id=p.id"})

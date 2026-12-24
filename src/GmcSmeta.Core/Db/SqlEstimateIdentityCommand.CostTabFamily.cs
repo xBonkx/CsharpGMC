@@ -16,10 +16,12 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal static bool SupportsCostTabFamilyText(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,string field) =>
-        CostTabFamily(original,id,field) is { } children && MatchesCostTabFamily(original,data,id,children);
+        CostTabFamily(original,id,field) is { } children && MatchesCostTabFamily(original,data,id,children,out _);
 
-    private static bool MatchesCostTabFamily(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,Row[] children)
+    private static bool MatchesCostTabFamily(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,IReadOnlyList<Row> children,
+        out IReadOnlyDictionary<long,long>? retainedPlans)
     {
+        retainedPlans=null;
         if(data is null ||
             data.DocumentTotals is not { Kind:"kp" } totals || totals.Id!=original.Owner.ContractId ||
             totals.Form!=original.Owner.Form || data.Origin?.ContractId!=totals.Id || totals.Smr!=data.SmrContract ||
@@ -33,10 +35,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         var family=children.Select(child=>child.Id).ToHashSet();
         family.Add(id);
         var shown=data.PlanComponents.Where(c=>family.Contains(c.Parent) || family.Contains(c.Id))
-            .Take(children.Length+1).OrderBy(c=>c.Id).ToArray();
-        return shown.Length==children.Length && shown.Zip(children).All(pair=>pair.First.Id==pair.Second.Id &&
+            .Take(children.Count+1).OrderBy(c=>c.Id).ToArray();
+        if(shown.Length!=children.Count || !shown.Zip(children).All(pair=>pair.First.Id==pair.Second.Id &&
             pair.First.Parent==pair.Second.Parent && pair.First.System==pair.Second.System &&
-            pair.First.Procurement is null && !pair.First.Fact);
+            pair.First.Procurement is (null or >0) && !pair.First.Fact)) return false;
+        var plans=shown.Where(c=>c.Procurement.HasValue).ToDictionary(c=>c.Id,c=>c.Procurement!.Value);
+        if(plans.Values.Distinct().Count()!=plans.Count) return false;
+        retainedPlans=plans.Count==0?null:plans;
+        return true;
     }
 
     internal static Task<SqlWritePreparedCommand> PrepareCostTabFamilyTextAsync(string connection,
@@ -47,10 +53,10 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || checkpoint.Cursor.Version!=shown.Version ||
                 !checkpoint.EnabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) || original.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
                 !CostSummaryOrigin.Matches(data,conn,checked((int)original.Owner.ContractId)) ||
-                CostTabFamily(original,id,field) is not { } children || !MatchesCostTabFamily(original,data,id,children))
+                CostTabFamily(original,id,field) is not { } children || !MatchesCostTabFamily(original,data,id,children,out var retainedPlans))
                 throw new SqlWriteDependencyException("Изменился исходный снимок комплектующих КП.");
             var family=new ExcelReplacementFamily(Array.AsReadOnly(children),
-                ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true));
+                ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true,retainedPlans:retainedPlans),retainedPlans);
             var command=CreateCore(original,field,[id],input,Guid.NewGuid(),session,null,costTabRootText:true,family:family);
             command.RequireCostTabFamilyRoot(conn,tx,ct,pin:false);
             return SqlWriteExecutor.Prepare(command.Intent,command);
@@ -69,5 +75,8 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal bool MatchesCostTabFamilyRenamePreview(CostSummaryData data,long id) =>
-        IsCostTabFamilyText && selected[0]==id && SupportsCostTabFamilyText(original,data,id,field);
+        IsCostTabFamilyText && selected[0]==id && excelReplacementFamily is { } family &&
+        MatchesCostTabFamily(original,data,id,family.Children,out var plans) &&
+        (family.RetainedPlans is null ? plans is null : plans is not null &&
+            plans.Count==family.RetainedPlans.Count && plans.All(pair=>family.RetainedPlans.TryGetValue(pair.Key,out var expected) && expected==pair.Value));
 }

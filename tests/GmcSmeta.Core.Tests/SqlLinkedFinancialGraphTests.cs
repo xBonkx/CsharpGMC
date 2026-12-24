@@ -222,6 +222,56 @@ public sealed class SqlLinkedFinancialGraphTests
             final with {IndependentCompanyQuantities=new HashSet<long>{4}}));
     }
 
+    [Theory]
+    [InlineData("ok",1,1)]
+    [InlineData("terms",1,0)]
+    [InlineData("range",1,1)]
+    [InlineData("foreign",0,0)]
+    [InlineData("partial",0,0)]
+    [InlineData("session",0,0)]
+    [InlineData("owner",0,0)]
+    [InlineData("membership",0,0)]
+    [InlineData("previous",0,0)]
+    [InlineData("qty",0,0)]
+    [InlineData("map",0,0)]
+    [InlineData("formula",0,0)]
+    [InlineData("link",0,0)]
+    [InlineData("act",0,0)]
+    public void SingleOwnLiteralCompanyQuantityReusesExactTerminalGraphAndRetainsParentMembership(string mode,int termReads,int rootReads)
+    {
+        var source = CompanyRootQuantity();
+        var cells = source.Graph.Cells.ToDictionary();
+        SqlWriteValue V(object? value) => SqlWriteValue.From(value);
+        cells[P("formulas")]=V("{}");
+        cells[P("name")]=V("Кран"); cells[P("unit")]=V("шт");
+        cells[new(SqlWriteEntity.Object,source.Identity.ObjectId,"archived")]=V(false);
+        if(mode=="link") cells[new(SqlWriteEntity.Contract,8,"stage_of")]=V(18L);
+        if(mode=="act") cells[new(SqlWriteEntity.Act,8,"signed")]=V(true);
+        source = source with { Graph=new(1,cells) };
+        var parent = source with { EstimateCells=true };
+        if(mode=="membership") parent=parent with { IndependentCompanyQuantities=new HashSet<long>{3L,4L} };
+        if(mode=="previous") parent=WithCompanyQuantityCell(parent,P("qty"),5d);
+        var session=Guid.NewGuid();var command=SqlFinancialGraphCommand.CreateDirectCompanyQuantity(source,3,
+            mode=="formula" ? "3*4" : "12",Guid.NewGuid(),session);
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+        var epoch=source.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var page=new SqlWriteFeedPage(new(epoch,11,1,7),[new(mode=="foreign" ? Guid.NewGuid() : receipt.OperationId,
+            receipt.ClientSessionId,epoch,receipt.RequestFingerprint,11,receipt.Changes.Where(d=>!d.Before.Equals(d.After)).Select(d=>d.Target).ToArray())],
+            more:mode=="partial");
+        var row=new SqlEstimateIdentityOriginal.Row(3,2,null,null,false,V("Кран"),V("шт"),V(null),
+            V(mode=="qty" ? Math.BitIncrement(12d) : 12d),V(null),V("{}"),mode=="map" ? V("{} ") : command.ExpectedGraph.Cells[P("formulas")]);
+        var native=new SqlEstimateIdentityOriginal(source.FixtureNonce,mode=="owner" ? source.Identity with { CompanyId=29L } : source.Identity,[row]) { EstimateCells=true };
+        int terms=0,roots=0;
+        var projected=command.AfterOwnCompanyQuantity(parent,native,floor,page,receipt,mode=="session" ? Guid.NewGuid() : session,
+            id=>{Assert.Equal(3L,id);roots++;return mode!="range";},()=>{terms++;return mode!="terms";});
+        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);
+        if(mode!="ok"){Assert.Null(projected);return;}
+        Assert.NotNull(projected);Assert.Same(command.ExpectedGraph,projected.Graph);
+        Assert.True(projected.EstimateCells);Assert.Same(parent.IndependentCompanyQuantities,projected.IndependentCompanyQuantities);
+        Assert.True(SqlFinancialGraphCommand.MatchesCompanyQuantities([(command,receipt)],projected));
+        Assert.Equal(V(6d),parent.Graph.Cells[P("qty")]); // all retained and own Undo bases remain immutable
+    }
+
     [Fact]
     public void CompanyQuantityRefusesMissingWitnessOrProtectedOrDependentRow()
     {
@@ -302,7 +352,7 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,knownChildrenCount:SqlEstimateIdentityCommand.MaxProvenFamilyComponents+1));
         var familyRoute=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.CostTabFamily.cs");
         Assert.Contains("knownChildren:excelReplacementFamily!.Children.Select(child=>child.Id).ToArray()",familyRoute);
-        Assert.Contains("ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true)",familyRoute);
+        Assert.Contains("ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false,unlinked:true,retainedPlans:retainedPlans)",familyRoute);
         var guard=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
         Assert.Contains("RequireCostTabFamilyRoot(conn,tx,token,pin:writing);",guard);
         Assert.Contains("RequireExcelReplacementFamily(conn,tx,token,pin:writing);",guard);

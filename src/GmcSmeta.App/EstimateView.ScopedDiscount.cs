@@ -202,7 +202,7 @@ public partial class EstimateView
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(article.Kind) && enabled.Contains(number.Kind) &&
                 article.FixtureNonce==nonce && number.FixtureNonce==nonce && !article.RequiresParentSeriesProof && !article.IsDirectOwnInverse &&
                 articleReceipt.Changes is [var articleChange] && SqlTotalsArticlePolicy.TryFindMixedRootArticle(articleChange.Target.Field,out var articleKind) &&
-                article.CanPrecedeArticle(articleKind,mixedPrior,literalSession) &&
+                article.CanPrecedeArticle(articleKind,mixedPrior,literalSession,mixedRoot:true) &&
                 article.Intent.ProtocolEpoch==cursor.ProtocolEpoch && number.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
                 article.Intent.OperationId==articleReceipt.OperationId && article.Intent.RequestFingerprint==articleReceipt.RequestFingerprint &&
                 number.Intent.OperationId==rootReceipt.OperationId && number.Intent.RequestFingerprint==rootReceipt.RequestFingerprint &&
@@ -561,7 +561,9 @@ public partial class EstimateView
             var financialBasis = ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
                 () => TryReadOwnCellFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
                     requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
-                    sparseCells is not null && identityCells?.Owner == structureIdentity ? identityCells : null, pairNative, literalSession, sparseCells));
+                    identityCells?.Owner == structureIdentity && (sparseCells is not null ||
+                        !retainedLiteralStructure && companyGraphs.Length == 1 && !checkpoint.HistoryLost &&
+                        probeKinds is not null && enabled.SetEquals(probeKinds)) ? identityCells : null, pairNative, literalSession, sparseCells));
             IReadOnlySet<Guid>? identityBurstProof = identityReceipts.Length != 0 && identityCells is not null
                 ? identityReceipts.All(w => w.Receipt.Changes.Any(c => c.Target.Field == "qty"))
                     ? identityReceipts.Where(w => w.Item1.ReadReceiptValues(conn,tx,_contractId,ct) is { } values &&

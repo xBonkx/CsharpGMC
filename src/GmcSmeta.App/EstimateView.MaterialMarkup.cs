@@ -154,6 +154,19 @@ public partial class EstimateView
             // unchanged. The typed graph and native company owner still match.
             graph = fresh is null ? null : SqlLinkedFinancialGraph.AfterOwnNote(original.Graph,readIdentity.Owner,floor,page,fresh,ownNote,TermsCurrent);
         }
+        else if (pending is null && readIdentity is not null && sparse.Writes is [(SqlFinancialGraphCommand company,var companyReceipt)])
+        {
+            // Same native company/root range as the write and Undo guard, in
+            // this Snapshot. The fresh estimate identity already carries the
+            // actual quantity and formula map (no separate wide graph read).
+            bool RootCurrent(long id)
+            {
+                try { SqlFinancialGraphCommand.RequireIndependentCompanyRow(connection,transaction,readIdentity.Owner,id,token); return true; }
+                catch (SqlWriteDependencyException) { return false; }
+            }
+            var confirmed = company.AfterOwnCompanyQuantity(original,readIdentity,floor,page,companyReceipt,session,RootCurrent,TermsCurrent);
+            return confirmed is null ? null : new(cursor,confirmed);
+        }
         else if (original.IndependentCompanyQuantities is null && native is not null && owner is not null &&
             original.Identity == owner && sparse.Structure is { } structure &&
             ReferenceEquals(structure.Cursor, floor) && structure.Identity.Owner == owner &&

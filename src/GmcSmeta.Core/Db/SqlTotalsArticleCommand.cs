@@ -36,11 +36,11 @@ internal static class SqlTotalsArticlePolicy
 
     // Direct contract expenses and PNR/transport/fixed SMR client amounts
     // are separate from root numeric edits. Fixed SMR only in sum mode;
-    // percent-derived SMR keeps its native percentage and canonical row calculation.
+    // percent/position/system SMR keep their own unchanged terms and canonical calculation.
     internal static bool IsMixedRootArticle(SqlTotalsArticle article) =>
         article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount || ExpenseLine(article) is not null;
     internal static bool AllowsMixedRootMode(SqlTotalsArticle article,object? mode) =>
-        IsMixedRootArticle(article) && (mode is "sum" || mode is "percent" && article!=SqlTotalsArticle.SmrAmount);
+        IsMixedRootArticle(article) && (mode is "sum" || mode is ("percent" or "pos" or "systems") && article!=SqlTotalsArticle.SmrAmount);
     internal static bool TryFindMixedRootArticle(string field,out SqlTotalsArticle article) =>
         TryFind(field,out article) && IsMixedRootArticle(article);
 
@@ -627,10 +627,11 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     internal bool RequiresParentSeriesProof => Predecessor.HasValue;
     internal bool IsDirectOwnInverse { get; private init; }
     internal bool BindsRepeatToMode => Predecessor is { } p && (p.Article != SqlTotalsArticle.PnrAmount || p.GuardPnrMode);
-    internal bool CanPrecedeArticle(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session) =>
+    internal bool CanPrecedeArticle(SqlTotalsArticle a, SqlTotalsArticleOriginal displayed, Guid session,bool mixedRoot=false) =>
         SqlTotalsArticlePolicy.RepeatLink(a) is not null && IsIndependentArticle(SqlTotalsArticlePolicy.Column(a)) &&
         ReferenceEquals(Predecessor?.Publication ?? original, displayed) &&
-        (a == SqlTotalsArticle.PnrAmount && Predecessor is null || SqlTotalsArticlePolicy.DirectFifoMode(displayed.SmrMode.Value)) &&
+        (mixedRoot ? Predecessor is null && SqlTotalsArticlePolicy.AllowsMixedRootMode(a,displayed.SmrMode.Value) :
+            a == SqlTotalsArticle.PnrAmount && Predecessor is null || SqlTotalsArticlePolicy.DirectFifoMode(displayed.SmrMode.Value)) &&
         Intent.ClientSessionId == session && Intent.Changes is [var change] && !change.Expected.Equals(change.Desired);
 
     internal static SqlTotalsArticleCommand FollowingArticle(string nonce, SqlTotalsArticleOriginal displayed, SqlTotalsArticle a,

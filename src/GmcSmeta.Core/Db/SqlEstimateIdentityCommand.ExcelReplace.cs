@@ -13,7 +13,8 @@ internal sealed partial class SqlEstimateIdentityCommand
 {
     private const string ExcelReplaceKind = "excel_replace";
     internal const int MaxProvenFamilyComponents = 128;
-    private sealed record ExcelReplacementFamily(IReadOnlyList<Row> Children, string Digest);
+    private sealed record ExcelReplacementFamily(IReadOnlyList<Row> Children, string Digest,
+        IReadOnlyDictionary<long,long>? RetainedPlans=null);
     private static readonly string[] ExcelReplaceFields = ["name","unit","qty","price","purchase_price","formulas","catalog_item_id"];
     internal sealed record ExcelReplacement(SqlServerDatabase.ReplaceUpdate Input, int Order);
 
@@ -201,20 +202,31 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static string ReadExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        IReadOnlyList<Row> children,CancellationToken ct,bool pin,bool unlinked=false)
+        IReadOnlyList<Row> children,CancellationToken ct,bool pin,bool unlinked=false,IReadOnlyDictionary<long,long>? retainedPlans=null)
     {
         using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=owner.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=owner.ObjectId;
         var ids=BindExcelReplacementIds(cmd,children.Select(r=>r.Id).ToArray());
         var hold=pin?" WITH(ROWLOCK,HOLDLOCK,FORCESEEK)":"";
+        // Identity-only edits do not mutate a descendant's procurement. For
+        // retained plans, include the canonical plan predicate and the exact
+        // supplier directory row in the same full native digest. Do not filter
+        // dirty/extra procurements out: the reader must reject any such row.
+        var procurement=retainedPlans is null ? $"SELECT q.* FROM dbo.procurement q{hold} WHERE q.position_id IN ({ids}) ORDER BY q.id;" : $"""
+            SELECT pr.*,sp.name AS supplier_name,
+                CASE WHEN {SqlServerRateTransfer.CanonicalRetainedBuyPlan} THEN 1 ELSE 0 END AS clean_plan
+            FROM dbo.procurement pr{hold} JOIN dbo.positions p{hold} ON p.id=pr.position_id
+            LEFT JOIN dbo.suppliers sp{hold} ON sp.id=pr.supplier_id
+            WHERE pr.position_id IN ({ids}) ORDER BY pr.id;
+            """;
         cmd.CommandText=$"""
             SELECT p.* FROM dbo.positions p{hold} JOIN dbo.systems sy{hold} ON sy.id=p.system_id
             WHERE sy.contract_id=@contract AND p.id IN ({ids}) AND p.out_of_kp=0 AND p.stage_src IS NULL
               AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.parent_id=p.id AND c.id NOT IN ({ids}))
               AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.stage_src=p.id)
             ORDER BY p.id;
-            SELECT q.* FROM dbo.procurement q{hold} WHERE q.position_id IN ({ids}) ORDER BY q.id;
+            {procurement}
             SELECT m.*,CASE WHEN m.shipment_id IS NULL OR (h.object_id=@object AND h.fixed=0) THEN 1 ELSE 0 END AS allowed
             FROM dbo.movements m{hold} LEFT JOIN dbo.shipments h{hold} ON h.id=m.shipment_id
             WHERE m.position_id IN ({ids}) ORDER BY m.id;
@@ -227,12 +239,13 @@ internal sealed partial class SqlEstimateIdentityCommand
             """;
         using var cancel=SqlReadCancellation.Register(cmd,ct);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
-        return ExcelFamilyDigest(reader,children,ct,unlinked);
+        return ExcelFamilyDigest(reader,children,ct,unlinked,retainedPlans);
     }
 
     internal static string ExcelFamilyDigest(System.Data.Common.DbDataReader reader,
-        IReadOnlyList<Row> children,CancellationToken ct,bool unlinked=false)
+        IReadOnlyList<Row> children,CancellationToken ct,bool unlinked=false,IReadOnlyDictionary<long,long>? retainedPlans=null)
     {
+        if(retainedPlans is not null && !unlinked) throw new ArgumentException("Retained clean plans require identity-only proof.");
         using var hash=SHA256.Create();
         using var stream=new CryptoStream(Stream.Null,hash,CryptoStreamMode.Write);
         using var writer=new BinaryWriter(stream);
@@ -274,15 +287,22 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(!reader.NextResult()) throw new SqlWriteDependencyException("Нет снимка связей комплектующих.");
             Header();
             var count=0;
+            var plans=set==0 && retainedPlans is not null ? new HashSet<long>() : null;
             while(reader.Read())
             {
                 ct.ThrowIfCancellationRequested();
-                if(unlinked) throw new SqlWriteDependencyException("Комплектующая связана с закупкой, движением, выдачей или актом.");
+                if(unlinked && (plans is null ||
+                    !retainedPlans!.TryGetValue(SqlInteger.ReadInt64(reader,reader.GetOrdinal("position_id")),out var expected) ||
+                    SqlInteger.ReadInt64(reader,reader.GetOrdinal("id"))!=expected ||
+                    !plans.Add(expected) || reader.GetInt32(reader.GetOrdinal("clean_plan"))!=1))
+                    throw new SqlWriteDependencyException("Комплектующая связана с изменённой закупкой, движением, выдачей или актом.");
                 if(set!=0 && reader.GetInt32(reader.FieldCount-1)!=1)
                     throw new SqlWriteDependencyException("Комплектующая связана с чужим, подписанным или закреплённым документом.");
                 writer.Write(++count);
                 WriteRow();
             }
+            if(plans is not null && plans.Count!=retainedPlans!.Count)
+                throw new SqlWriteDependencyException("Изменился исходный состав закупок комплектующих.");
             writer.Write(0);
         }
         if(reader.NextResult()) throw new SqlWriteDependencyException("Лишний снимок связей комплектующих.");
@@ -294,7 +314,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     private void RequireExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,CancellationToken ct,bool pin)
     {
         if(excelReplacementFamily is { } family &&
-            ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,ct,pin,unlinked:IsCostTabFamilyText)!=family.Digest)
+            ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,ct,pin,unlinked:IsCostTabFamilyText,retainedPlans:family.RetainedPlans)!=family.Digest)
             throw new SqlWriteDependencyException("Данные комплектующих изменились; замена отменена.");
     }
 

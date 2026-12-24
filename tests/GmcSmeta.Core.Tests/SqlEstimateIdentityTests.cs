@@ -52,7 +52,11 @@ public sealed class SqlEstimateIdentityTests
         var preview=SqlServerCostSummary.PreparedSummaryTextRows(data,[unit]);
         Assert.Equal(row with { Unit="м" },Assert.Single(preview!).Value);
         Assert.False(Allows(original,data with { PlanComponents=[] }));
-        Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,88,false)] }));
+        // The displayed ID selects a possible retained plan. The native family
+        // digest must still prove the canonical plan, supplier and touch values.
+        Assert.True(Allows(original,data with { PlanComponents=[new(2,1,11,88,false)] }));
+        Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,0,false)] }));
+        Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,88,true)] }));
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,null,true)] }));
         Assert.False(Allows(original,data with { Rows=[row with { NativeProcurementId=25 }] }));
         Assert.False(Allows(original,data with { Rows=[row with { Qty=6m }] }));
@@ -66,7 +70,10 @@ public sealed class SqlEstimateIdentityTests
         Assert.False(Allows(deep,data)); // a shallow displayed proof cannot authorize a deep edit
         Assert.False(Allows(original,complete)); // unexpected incoming descendant
         Assert.False(Allows(deep,complete with { PlanComponents=[new(2,1,11,null,false),new(3,1,11,null,false),new(4,3,11,null,false)] }));
-        Assert.False(Allows(deep,complete with { PlanComponents=[new(2,1,11,null,false),new(3,2,11,null,false),new(4,3,11,99,false)] }));
+        var planned=complete with { PlanComponents=[new(2,1,11,88,false),new(3,2,11,null,false),new(4,3,11,99,false)] };
+        Assert.True(Allows(deep,planned));
+        Assert.True(Allows(deep,planned,"unit"));
+        Assert.False(Allows(deep,planned with { PlanComponents=[new(2,1,11,99,false),new(3,2,11,null,false),new(4,3,11,99,false)] }));
         Assert.False(Allows(deep,complete with { PlanComponents=[..complete.PlanComponents,new(4,90,11,null,false)] }));
         Assert.False(Allows(deep,complete with { PlanComponents=[..complete.PlanComponents,new(9,4,11,null,false)] }));
         Assert.False(Allows(new(Nonce,owner,[root,child,grandchild,greatGrandchild with { System=12 }]),complete));

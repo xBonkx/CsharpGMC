@@ -97,7 +97,7 @@ public partial class EstimateView
             _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages && sourceOwner.ObjectId==_doc.ObjectId &&
             _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
             return (root,copy)=>SqlRootPositionInsertCommand.FirstFormulaOriginal.Capture(nonce,sourceOwner,root.Id,root.Source.SystemId,copy,
-                cells.Numbers,familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source,liveSections?.GetValueOrDefault(root.Source.SystemId),bindPlainFamily);
+                cells.Numbers,bindPlainFamily || familyShape==EstimateClipboardProjection.FamilyShape.Complete ? document : null,root.Source,liveSections?.GetValueOrDefault(root.Source.SystemId),bindPlainFamily);
         return null;
     }
 
@@ -140,7 +140,7 @@ public partial class EstimateView
                         picked[i]=picked[i] with {Children=Array.AsReadOnly(children.ToArray())};
             // Capture the exact native cells at Ctrl+C, not at paste time. Parse/evaluate on
             // the paste worker. A partial selection or child projected as a root cannot opt in.
-            if (CaptureFormulaSource(document,familyShape,bindPlainFamily:needsNativeProof && familyShape==EstimateClipboardProjection.FamilyShape.Complete) is { } capture)
+            if (CaptureFormulaSource(document,familyShape,bindPlainFamily:needsNativeProof) is { } capture)
                 for (int i=0;i<ordered.Length;i++)
                 {
                     if (capture(ordered[i],picked[i]) is not { } native) continue;
@@ -181,8 +181,8 @@ public partial class EstimateView
             ClipboardTextAtCopy = exported;
             ClipboardTokenAtCopy = token;
             ClipboardSequenceAtCopy = sequence;
-            ClipboardFamilyAtCopy=familyShape==EstimateClipboardProjection.FamilyShape.None ? null :
-                new ClipboardFamilyStamp(Array.AsReadOnly(picked.ToArray()),token,sequence,familyShape==EstimateClipboardProjection.FamilyShape.Complete,
+            ClipboardFamilyAtCopy=familyShape==EstimateClipboardProjection.FamilyShape.None && !needsNativeProof ? null :
+                new ClipboardFamilyStamp(Array.AsReadOnly(picked.ToArray()),token,sequence,familyShape!=EstimateClipboardProjection.FamilyShape.Unproven,
                     needsNativeProof,formulas?.Count==picked.Count &&
                     picked.All(SqlRootPositionInsertCommand.HasMaterialClipboardRootShape));
             ClipboardIsOurs = true;
@@ -300,7 +300,7 @@ public partial class EstimateView
                 // actually read from the same Windows object as the text too.
                 if (family.Token!=clipboardToken || !IsCurrentClipboardFamily(family)) return;
                 await InsertScopedClipboardRootAsync(clipboardAnchor,family.Rows[0],
-                    family.Rows.Count==1 ? "Вставка строки с комплектующими" : $"Вставка строк с комплектующими: {family.Rows.Count}",
+                    family.Rows.Count==1 ? "Вставка строки" : $"Вставка строк: {family.Rows.Count}",
                     sequence:expectedClipboardSequence,pastedFamily:family);
             }
             else if (ClipboardRows.Count==1) await PasteScopedClipboardRootAsync(clipboardAnchor,ClipboardRows[0]);

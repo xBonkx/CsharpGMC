@@ -592,15 +592,22 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal static bool IsExactZeroMaterialValue(double qty,double price) =>
         SameFloat(qty,0d) || ValidQuantity(qty) && qty>0.000001d && SameFloat(price,0d);
 
-    // A positive displayed material sum is only a candidate: the full
-    // native aggregate must still match it before removing the last line.
+    private static bool IsPositiveNativeMaterialValue(double qty,double price) =>
+        ValidQuantity(qty) && qty>0.000001d && ValidNativePrice(price) && price>0d;
+
+    // A positive native line can have zero rounded materials. The complete
+    // native aggregate must still match the displayed sum before deletion.
     internal static bool IsLastPrivateMaterialValue(double qty,double price,decimal materials) =>
         IsExactZeroMaterialValue(qty,price) ? materials==0m :
-            materials>0m && ValidQuantity(qty) && qty>0.000001d && ValidNativePrice(price) && price>0d;
+            materials>=0m && IsPositiveNativeMaterialValue(qty,price);
 
+    // Both callers calculate the complete old/new native aggregate through
+    // KsQuantityPreview. A positive term may round away; its removal cannot
+    // increase materials. Native zero remains a separate exact-value case.
     private static bool MatchesRemovalDelta(Line own,SqlServerActs.ActInfo act,decimal after) =>
         (act.Lines!=1 || after==0m) &&
-        (IsExactZeroMaterialValue(own.Qty,own.Price) ? after==act.Materials : after<act.Materials);
+        (IsExactZeroMaterialValue(own.Qty,own.Price) ? after==act.Materials :
+            IsPositiveNativeMaterialValue(own.Qty,own.Price) && after<=act.Materials);
 
     internal static KsFinancialPolicy.Amounts? PrivatePayableAfter(Original o,long id)
     {

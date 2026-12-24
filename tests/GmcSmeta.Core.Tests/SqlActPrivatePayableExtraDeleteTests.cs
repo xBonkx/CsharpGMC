@@ -7,17 +7,17 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActPrivatePayableExtraDeleteTests
 {
-    private static SqlActExtraCommand.Original Basis(bool top=false)
+    private static SqlActExtraCommand.Original Basis(bool top=false,bool rowsExact=true)
     {
         const BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
         var date=new DateTime(2026,12,22);
         var key=top ? "dns" : "";
         var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C",key,"1",date,date,date,"sum","main",
             null,"",null,false,DiscountOverride:true,ManualTotalCents:12345,
-            SpecialForm:top ? SqlActChargeOriginal.RequireSpecialForm(key,9,key,"{}",20d,true) : null);
+            SpecialForm:top ? SqlActChargeOriginal.RequireSpecialForm(key,9,key,"{}",20d,rowsExact) : null);
         var h=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(hidden).Single().Invoke([
             scope,4L,SqlActChargeField.Pnr,SqlWriteValue.From(7d),true,new[]{SqlWriteValue.From(5d),SqlWriteValue.From(3d)},
-            null,((long?)BitConverter.DoubleToInt64Bits(20d),(bool?)true)]);
+            null,((long?)BitConverter.DoubleToInt64Bits(20d),(bool?)rowsExact)]);
         typeof(SqlActChargeOriginal).GetProperty("NativeRequisites",hidden)!.SetValue(h,new byte[]?[]{null,[],[65,0]});
         var p=new SqlActExtraCommand.Position(7,1,"Доп","шт",3,10.005,true,true,false,true,false,"",false,0,"",false,SystemId:5);
         var line=new SqlActExtraCommand.Line(8,p.Id,3,"",10.005,0);
@@ -25,7 +25,7 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         var a=KsFinancialPolicy.Calculate(81m,3m,5m,7m,20m,top,manualTotalCents:12345);
         var act=new SqlServerActs.ActInfo(4,"1",date,date,date,false,2,a.Gross,ContractId:2,Ks3Net:a.Ks3Net,
             Vat:a.Vat,Materials:a.Materials,Smr:3m,Transport:5m,Pnr:7m,VatRate:20m,VatOnTop:top,
-            RowsExact:true,DiscountOverride:true,ManualTotalCents:12345);
+            RowsExact:rowsExact,DiscountOverride:true,ManualTotalCents:12345);
         return new(h,5,"system",3,5,[p,other],[line,line with {Id=12,PositionId=11,Qty=1,Price=50.985}],[],
             LinkedDeletionTarget:7,ProtectedDeletion:new(0,"empty"))
         {
@@ -446,6 +446,81 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
     }
 
     [Theory]
+    [InlineData(false,true,false)]
+    [InlineData(true,true,true)]
+    [InlineData(true,false,false)]
+    [InlineData(false,false,true)]
+    public void LastPositiveNativeTinyPriceCanRoundToZeroWithoutPretendingPriceIsZero(bool top,bool exact,bool nested)
+    {
+        const double tiny=.00001d;
+        var o=Basis(top,exact); var p=o.Positions[0] with {Price=tiny};
+        var l=o.Lines[0] with {Price=tiny};
+        var money=KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345);
+        o=o with {Positions=[p],Lines=[l],FlatPayableSystem=!nested,
+            PayableAct=o.PayableAct! with {Lines=1,Materials=0,Vat=money.Vat,Ks3Net=money.Ks3Net,Total=money.Gross},
+            PayableHierarchy=nested ? [(4L,"Корень",0L),(5L,"Подраздел",4L)] : null,
+            PayableSystems=nested ? new HashSet<long>{4,5} : null,PayablePositionSystems=nested ? new HashSet<long>{5} : null};
+        Assert.False(SqlActExtraCommand.IsExactZeroMaterialValue(l.Qty,l.Price));
+        var command=Delete(Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value);
+        Assert.Equal(money,command.PayableAfter);
+        Assert.True(command.MatchesPayableAfter(o.PayableAct! with {Lines=0}));
+        Assert.False(command.SupportsStructuralHistory);
+        Assert.Equal(2,command.Intent.Changes.Count);
+        Assert.Contains(command.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.ActLine,l.Id,"extra_exists"));
+        Assert.Contains(command.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,p.Id,"extra_exists"));
+        var row=new SqlServerActs.ActSheetRow(p.Id,p.SystemId,".1",p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,true,"",
+            l.Id,(decimal)l.Qty,"",(decimal)l.Price,0,0,0,false)
+            {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),0)};
+        var sheet=new SqlServerActs.ActSheetData(nested ? SqlServerActs.ProjectActSystems(o.PayableHierarchy!) : [new(5,"Раздел",false,0)],
+            [row],new Dictionary<long,string>(),new Dictionary<long,string>(),false,top ? "dns" : "") {NativeOwner=(2,4)};
+        Assert.Empty(command.PrivatePayableSheetAfter(sheet).Positions);
+        Assert.Throws<SqlWriteDependencyException>(()=>command.PrivatePayableSheetAfter(sheet with {
+            Positions=[row with {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),0L,0L)}]}));
+        foreach(var changed in new[]{o with {Lines=[l with {Price=.01d}],Positions=[p with {Price=.01d}]},
+            o with {PayableAct=o.PayableAct! with {Materials=.01m}},o with {ProtectedDeletion=new(1,"procurement")}})
+        {
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(changed,7));
+            Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(changed,[7],default));
+        }
+    }
+
+    [Theory]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    [InlineData(false,true)]
+    public void PositiveTinyNativePriceUsesActualAggregateDeltaNotDisplayedZero(bool exact,bool boundary)
+    {
+        const double tiny=.00001d;
+        var o=Basis(top:true,rowsExact:exact);
+        var ordinaryPrice=boundary ? 50.98499d : 50d;
+        var p=o.Positions[0] with {Price=tiny}; var other=o.Positions[1] with {Price=ordinaryPrice};
+        var before=KsFinancialPolicy.Calculate(boundary ? (exact ? 50.99m : 50.98m) : 50m,3,5,7,20,true,manualTotalCents:12345);
+        o=o with {Positions=[p,other],Lines=[o.Lines[0] with {Price=tiny},o.Lines[1] with {Price=ordinaryPrice}],
+            PayableAct=o.PayableAct! with {Materials=before.Materials,Vat=before.Vat,Ks3Net=before.Ks3Net,Total=before.Gross}};
+        var expected=KsFinancialPolicy.Calculate(boundary ? 50.98m : 50m,3,5,7,20,true,manualTotalCents:12345);
+        var command=Delete(Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value);
+        Assert.Equal(expected,command.PayableAfter);
+        Assert.Equal(exact && boundary ? .01m : 0m,before.Materials-expected.Materials);
+        Assert.Equal(before.Gross,expected.Gross);
+        Assert.True(command.MatchesPayableAfter(o.PayableAct! with {Lines=1,Materials=expected.Materials,Vat=expected.Vat,Ks3Net=expected.Ks3Net}));
+    }
+
+    [Fact]
+    public void TinyPricedLineInPrivateGroupKeepsTheExactManualMoney()
+    {
+        var o=Mixed(top:true,unpriced:true);
+        var p=o.Positions[0] with {Price=.00001d}; var l=o.Lines[0] with {Price=.00001d};
+        o=o with {Positions=[p,o.Positions[1]],Lines=[l,o.Lines[1]]};
+        var admitted=SqlActExtraCommand.AdmitPrivatePayables(o,[7,13],default);
+        Assert.Equal(2,admitted.Count);
+        var command=Delete(admitted[7]);
+        var old=o.PayableAct!;
+        Assert.Equal(KsFinancialPolicy.Calculate(old.Materials,old.Smr,old.Transport,old.Pnr,old.VatRate,true,
+            manualTotalCents:old.ManualTotalCents),command.PayableAfter);
+        Assert.True(command.MatchesPayableAfter(old with {Lines=1}));
+    }
+
+    [Theory]
     [InlineData(false,false,false,false)]
     [InlineData(true,false,false,false)]
     [InlineData(true,true,false,false)]
@@ -581,7 +656,7 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             Assert.Throws<SqlWriteDependencyException>(()=>Delete(changed));
         }
         if(unpriced)
-            foreach(var price in new[]{.00001d,BitConverter.Int64BitsToDouble(long.MinValue),-1d})
+            foreach(var price in new[]{.01d,BitConverter.Int64BitsToDouble(long.MinValue),-1d})
             {
                 var changed=o with {Positions=[p with {Price=price}],Lines=[l with {Price=price}]};
                 Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(changed,[7],default));

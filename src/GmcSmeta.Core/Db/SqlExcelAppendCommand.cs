@@ -49,8 +49,11 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         payloadDigest = SqlActSignatureCommand.Digest(new { Keys = keys, Blocks = blocks });
         var id = original.Identity.ContractId;
         var target = new SqlWriteTarget(SqlWriteEntity.Contract, id, "excel_append_operation");
+        var shifts=step?.ChildParent?.Shifts??[];
+        var orders=shifts.Select(shift=>new SqlWriteChange(new(SqlWriteEntity.Position,shift.Id,"order"),
+            SqlWriteValue.From(step!.Removing ? shift.After : shift.Before),SqlWriteValue.From(step.Removing ? shift.Before : shift.After)));
         Intent = new(operation, owner, FixtureKind,
-            [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
+            new[]{new SqlWriteChange(target,SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")))}.Concat(orders),
             original.Identity.Dependencies().Concat([
                 new(new(SqlWriteEntity.Contract, id, "excel_append_original"), SqlWriteValue.From(original.Digest)),
                 new(new(SqlWriteEntity.Contract, id, "excel_append_payload"), SqlWriteValue.From(payloadDigest))
@@ -64,6 +67,9 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         ]).Concat(step is null ? [] : new SqlWriteScopeRequest[] {
             new(new(SqlWriteEntity.Contract,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Contract,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
+        }).Concat(shifts.Length==0 ? [] : new SqlWriteScopeRequest[]{
+            new(new(SqlWriteEntity.System,step!.ExistingSection!.Value,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.System,step.ExistingSection.Value,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)
         }));
     }
 
@@ -176,7 +182,8 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
     }
 
     private static string ExistingDigest(SqlConnection conn, SqlTransaction tx, long id,
-        bool excludeAdded, CancellationToken token, string? retainedSections = null, string? retainedRoots = null)
+        bool excludeAdded, CancellationToken token, string? retainedSections = null, string? retainedRoots = null,
+        ChildOrderShift[]? shifts=null,bool restored=false)
     {
         var exclude = excludeAdded ? " AND NOT EXISTS(SELECT 1 FROM #excel_sections n WHERE n.id=s.id)" :
             retainedSections is not null ? " AND NOT EXISTS(SELECT 1 FROM @skip n WHERE n.id=s.id)" : "";
@@ -200,7 +207,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         if (retainedRoots is not null) cmd.Parameters.Add("@retainedRoots",SqlDbType.NVarChar,-1).Value=retainedRoots;
         // The same witness checks the originals before DML and after the journal.
         // Do not let JSON replacement hide a change to an existing SQL text value.
-        return DigestRows(cmd, token);
+        return DigestRows(cmd,token,shifts,restored);
     }
 
     private static string ImportedDigest(SqlConnection conn, SqlTransaction tx, long id,
@@ -225,28 +232,41 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
 
     // Same streaming row framing as the existing stage-rest digest, without
     // retaining a second full Undo snapshot or workbook-sized JSON string.
-    private static string DigestRows(SqlCommand cmd, CancellationToken token)
+    private static string DigestRows(SqlCommand cmd,CancellationToken token,ChildOrderShift[]? shifts=null,bool restored=false)
     {
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        return DigestRows(reader, token);
+        return DigestRows(reader,token,shifts,restored);
     }
 
-    internal static string DigestRows(DbDataReader reader, CancellationToken token)
+    internal static string DigestRows(DbDataReader reader,CancellationToken token,ChildOrderShift[]? shifts=null,bool restored=false)
     {
         using var sha = SHA256.Create();
         using var stream = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
         var count = 0;
+        var pending=shifts?.ToDictionary(shift=>shift.Id);
+        int result=0;
         do
         {
             stream.WriteByte(0x1e);
             var fields = new object[reader.FieldCount];
+            // ExistingDigest's third result is the complete position graph.
+            // Normalize only the exactly witnessed shifted ranks, never other
+            // values or an unproved row; all original field bytes still hash.
+            bool orderResult=pending is not null && result==2;
+            int idIndex=orderResult ? reader.GetOrdinal("id") : -1;
+            int orderIndex=orderResult ? reader.GetOrdinal("order") : -1;
             while (reader.Read())
             {
                 token.ThrowIfCancellationRequested();
                 if (++count > MaxRows + MaxSections + 1)
                     throw new SqlWriteDependencyException("Исходный состав КП превышает проверенный предел импорта.");
                 reader.GetValues(fields);
+                if(orderResult && pending!.Remove(SqlInteger.ReadInt64(reader,idIndex),out var shift))
+                {
+                    if(fields[orderIndex] is not int order || order!=(restored ? shift.Before : shift.After))throw Stale();
+                    fields[orderIndex]=shift.Before;
+                }
                 for (var i = 0; i < fields.Length; i++)
                 {
                     if (fields[i] is DBNull) fields[i] = null!;
@@ -262,7 +282,9 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
                 JsonSerializer.Serialize(stream, fields);
                 stream.WriteByte(0x0a);
             }
+            result++;
         } while (reader.NextResult());
+        if(pending is {Count:>0})throw Stale();
         stream.FlushFinalBlock();
         return Convert.ToHexString(sha.Hash!);
     }

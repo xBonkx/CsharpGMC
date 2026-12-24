@@ -119,7 +119,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         var ordinal=0;
         // Only the new non-first multi-formula shape carries origin ordinals. Keep all older
         // request bytes unchanged. The origin is frozen evidence, not a row to update/lock.
-        bool origins=original.SystemId>0 && batch is {Length:>2} && batch[0].Row is FirstFormulaCopy {Origin:not null} &&
+        bool origins=original.SystemId>0 && batch is {Length:>1} && batch[0].Row is FirstFormulaCopy {Origin:not null} &&
             batch.Skip(1).Any(r=>r.ParentOrdinal is null && r.Row is FirstFormulaCopy {Origin:not null});
         SourceFamily? donor=null;
         int local=0;

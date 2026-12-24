@@ -31,6 +31,25 @@ public sealed class SqlFinancialArticleSnapshot
         View.FinancialRows?.Contains(row.Id) == true && View.FinancialProcurementsByRow is { } purchased &&
         !purchased.ContainsKey(row.Id) && clientBasis?.MatchesRow(new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m)) == true;
 
+    // Prove the existing one-root display against the exact, unrounded client basis.
+    // Position work contributions cannot be inferred by adding to rounded displayed SMR.
+    // System SMR also comes from this same frozen snapshot; no repeated database scan.
+    internal bool MatchesRootImage(AcceptedMoneyImage image,ContractTotals header,CancellationToken token)
+    {
+        if (clientBasis is not {} basis || Summary.DocumentTotals!=image.Basis.Totals || basis.Document!=image.Basis.Totals ||
+            image.Basis.VatTop!=Totals.VatTop || image.Document.VatTop!=image.Basis.VatTop ||
+            !Original.SmrMode.MatchesNative(image.Basis.SmrMode) || image.Document.SmrMode!=image.Basis.SmrMode ||
+            image.Changes is not [{Target:{Entity:SqlWriteEntity.Position,Field:"qty" or "price"} target}] ||
+            image.Positions.Count!=1 || !image.Positions.TryGetValue(target.Id,out var row) || row.Before.Id!=target.Id || !MatchesMixedRoot(row.Before) ||
+            row.After.Id!=target.Id || image.Document.Totals.Transport!=header.Transport || image.Document.Totals.Pnr!=header.Pnr) return false;
+        var mask=SqlPositionFeedProjection.GroupFor(target.Field);
+        var next=basis.TryAdvance(new Dictionary<long,SqlPositionFeedFields>{{target.Id,mask}},
+            new Dictionary<long,DomainTotals.ClientRow>{{target.Id,new(row.After.Id,row.After.SystemId,
+                row.After.Qty,row.After.Price,row.After.WorkPrice ?? 0m)}},token);
+        return next is not null && DomainTotals.WithClientArticles(next.Document,image.Basis.VatTop,
+            header.Transport,header.Pnr)==image.Document.Totals;
+    }
+
     // The full native header/rows/terms were already read for this one cold Totals
     // publication. Reject unsupported provenance or precision; do not capture again.
     internal static SqlFinancialArticleSnapshot? FromOpening(SqlServerCostTotals.OwnedTotals read,

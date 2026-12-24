@@ -20,7 +20,8 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     internal static bool PlainDisplayRows(IReadOnlyList<CopiedRow> rows) => rows.Count > 0 &&
         (rows.Count != 1 || !EstimateStatistics.IsWorkName(rows[0].Name)) &&
-        rows.All(r => r.Children is not { Count: > 0 } && PlainDisplayRoot(r));
+        rows.All(r => r.Children is not { Count: > 0 }) &&
+        (rows.All(PlainDisplayRoot) || ProvenComponentFormulaFamilies(rows));
 
     // No component sale/SMR. A proved internal family may carry the native planned purchase.
     internal static bool DisplayFamilies(IReadOnlyList<CopiedRow> rows) =>
@@ -41,7 +42,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             if(row.Children is {Count:>0}) hasFamily=true; else hasLeaf=true;
             if(string.IsNullOrWhiteSpace(row.Formulas) || row.Formulas.Trim()=="{}") plain=true; else map=true;
         }
-        return hasFamily && map && (plain || hasLeaf);
+        return map && (hasFamily ? plain || hasLeaf : rows.Count>1);
     }
 
     private static bool ProvenComponentFormulaFamilies(IReadOnlyList<CopiedRow> rows,string? nonce=null,Guid? epoch=null,HashSet<long>? donors=null)
@@ -67,7 +68,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             foreach(var id in origin.Ids) if(id<=0 || !donors.Add(id)) return false;
             previous=origin; nonce??=proof.Nonce; epoch??=proof.Epoch;
         }
-        return hasFamily && (hasComponentMap || hasFormula && (hasPlain || hasLeaf));
+        return hasFamily ? hasComponentMap || hasFormula && (hasPlain || hasLeaf) : rows.Count>1 && hasFormula;
     }
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
@@ -163,7 +164,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         try
         {
             var ids = DecodeClipboardBatchIdentity(payload, new(Intent)).Ids;
-            if(IsClipboardFamily && !PastedFamilyMoneyBasis(document,rows,RemovesRoot ? null : ids)) return null;
+            bool verifiedMoney=IsClipboardFamily || rows[0] is FirstFormulaCopy;
+            if(verifiedMoney && !PastedFamilyMoneyBasis(document,rows,RemovesRoot ? null : ids)) return null;
             // A null native result permits preparation only. The caller must join the SQL journal
             // and compare this protected first ID before publishing or admitting the inverse.
             if (resolvedFirstId.HasValue && ids[0] != resolvedFirstId.Value) return null;
@@ -187,7 +189,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             for (int i=0; i<ids.Length; i++)
                 if (displayed[i].Id!=ids[i] || !MatchesDisplayRow(displayed[i],entries[i].Row,system,ExpectedClipboardParent(ids,i)))
                     return null;
-            return new(ids, rows,FamilyMoneyVerified:IsClipboardFamily);
+            return new(ids, rows,FamilyMoneyVerified:verifiedMoney);
         }
         catch (InvalidDataException) { return null; }
         catch (SqlWriteDependencyException) { return null; }
@@ -196,7 +198,7 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     internal static bool SupportsClipboardBatch(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
         rows.Count>=2 && rows.Count<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
-        rows.All(row=>row.Children is not {Count:>0}) && SqlServerDatabase.ValidateCopiedRows(rows) is null &&
+        !NeedsNativeFamilyProof(rows) && rows.All(row=>row.Children is not {Count:>0}) && SqlServerDatabase.ValidateCopiedRows(rows) is null &&
         SupportsClipboardRoot(section,rows[0],anchor);
 
     internal static SqlRootPositionInsertCommand CreateOwnedClipboardBatch(string nonce,Original section,
@@ -215,15 +217,14 @@ internal sealed partial class SqlRootPositionInsertCommand
         SupportsClipboardFamiliesTarget(section,[row],anchor);
 
     internal static bool SupportsClipboardFamiliesTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
-        !NeedsNativeFamilyProof(rows) && OrdinaryFamilyTarget(section,rows,anchor);
+        !NeedsNativeFamilyProof(rows) && rows.Any(r=>r.Children is {Count:>0}) && ClipboardGraphTarget(section,rows,anchor);
 
     internal static bool SupportsPastedClipboardFamilies(string nonce,Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
         !rows.Any(r=>r is FirstFormulaCopy) ? SupportsClipboardFamiliesTarget(section,rows,anchor) :
         ProvenComponentFormulaFamilies(rows,nonce,section.Identity.ProtocolEpoch) &&
-        OrdinaryFamilyTarget(section,rows,anchor);
+        ClipboardGraphTarget(section,rows,anchor);
 
-    private static bool OrdinaryFamilyTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
-        rows.Any(r=>r.Children is {Count:>0}) &&
+    private static bool ClipboardGraphTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
         SqlServerDatabase.ValidateCopiedRows(rows) is null &&
         rows.Sum(r=>1+(r.Children?.Count??0))<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
         SupportsClipboardRoot(section,rows[0] with {Children=null},anchor);

@@ -120,7 +120,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             !TryClipboardCrossSectionSources(target,sections,rows,roots,anchor,null,out var sources) ||
             catalog.Count!=rows.Sum(r=>1+(r.Children?.Count??0)) || catalog.Any(id=>id<=0))
             throw new SqlWriteDependencyException("Изменились исходные разделы или состав копии. Копирование отменено.");
-        if(rows.Any(r=>r.Children is {Count:>0}))
+        if(rows[0] is FirstFormulaCopy || rows.Any(r=>r.Children is {Count:>0}))
             return CreateOwnedClipboardGraph(nonce,target,rows,catalog,anchor,operation,owner,sources,pasted:rows[0] is FirstFormulaCopy);
         return new(nonce,target with {Members=Array.AsReadOnly(Members(target).ToArray())},operation,owner,
             afterId:anchor,batch:rows.Select((r,i)=>new ClipboardRoot(r with {Children=null},catalog[i])).ToArray(),

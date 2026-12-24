@@ -153,7 +153,8 @@ public partial class EstimateView
             _scopedPositionInsertOriginals is not { } originals || !originals.TryGetValue(last.Source.SystemId,out var section) ||
             !section.RequiresProtectedIdentity) return null;
         bool cross=ordered.Any(r=>r.Source.SystemId!=last.Source.SystemId);
-        if(!cross && !picked.Any(r=>r.Children is {Count:>0}))
+        bool needsNativeProof=SqlRootPositionInsertCommand.NeedsNativeFamilyProof(picked);
+        if(!needsNativeProof && !cross && !picked.Any(r=>r.Children is {Count:>0}))
             return IsOrdinaryClipboardBundle(selected,picked.Length,source)?(last,picked,null,null,null):null;
         var roots=ordered.Select(r=>r.Id).ToArray();
         var ids=roots.ToHashSet();
@@ -161,7 +162,7 @@ public partial class EstimateView
             .ToLookup(r=>r.Source.ParentPositionId!.Value,r=>r.Id);
         // Duplicate copies only the selected complete families, in document order; any
         // intervening rows remain where they are. Native donor orders are proved separately.
-        if(SqlRootPositionInsertCommand.NeedsNativeFamilyProof(picked))
+        if(needsNativeProof)
         {
             if(ordered.Length!=picked.Length || !selected.All(r=>r.Source.ParentPositionId is null) ||
                 !picked.All(SqlRootPositionInsertCommand.HasMaterialClipboardRootShape) ||
@@ -170,7 +171,7 @@ public partial class EstimateView
             var shape=EstimateClipboardProjection.ClassifyFamilies(ordered.Select((r,i)=>
                 new EstimateClipboardProjection.FamilySource(r.Id,r.Source.SystemId,picked[i].Children?.Count??0,displayedChildrenByRoot[r.Id].ToArray())).ToArray(),
                 source.Positions,source.NativePositionOrders);
-            if(shape!=EstimateClipboardProjection.FamilyShape.Complete || CaptureFormulaSource(source,shape,liveSections:cross ? originals : null,bindPlainFamily:true) is not { } capture) return null;
+            if(shape==EstimateClipboardProjection.FamilyShape.Unproven || CaptureFormulaSource(source,shape,liveSections:cross ? originals : null,bindPlainFamily:true) is not { } capture) return null;
             var proofs=new SqlRootPositionInsertCommand.FirstFormulaOriginal[picked.Length];
             for(int i=0;i<proofs.Length;i++)
             {

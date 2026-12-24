@@ -166,11 +166,12 @@ public partial class EstimateView
                 return ((IReadOnlyList<PastedPosition>?)parsed,PastedPositions.AsOrdinaryCopyRows(parsed));
             });
             if (!BeforeAdmission()) return;
+            bool hasChildren=rows.Any(r=>r.Children is {Count:>0});
             var catalogRows=await Task.Run(() =>
             {
-                if (family is not null && SqlRootPositionInsertCommand.SupportsFirstClipboardFamilies(empty,rows))
+                if (family is not null && hasChildren && SqlRootPositionInsertCommand.SupportsFirstClipboardFamilies(empty,rows))
                     return SqlRootPositionInsertCommand.FlattenClipboardGraph(rows);
-                if (family is null && SqlRootPositionInsertCommand.SupportsFirstClipboard(empty,rows)) return rows;
+                if (!hasChildren && SqlRootPositionInsertCommand.SupportsFirstClipboard(empty,rows)) return rows;
                 throw new SqlWriteDependencyException("Для первого раздела скопируйте строки со всеми комплектующими. Формулы должны быть локальными и совпадать с исходными значениями.");
             });
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
@@ -184,7 +185,7 @@ public partial class EstimateView
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
             var prepared=await Task.Run(() =>
             {
-                var command=family is not null
+                var command=hasChildren
                     ? SqlRootPositionInsertCommand.CreateOwnedFirstClipboardFamilies(nonce,empty,rows,ids,Guid.NewGuid(),owner)
                     : SqlRootPositionInsertCommand.CreateOwnedFirstClipboard(nonce,empty,rows,ids,Guid.NewGuid(),owner);
                 return SqlWriteExecutor.Prepare(command.Intent,command);

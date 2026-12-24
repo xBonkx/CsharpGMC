@@ -74,14 +74,16 @@ public sealed class AcceptedWarmArticleTotalsTests
     }
     public static IEnumerable<object[]> MixedModeCases =>
         new[]{SqlPositionNumericField.Quantity,SqlPositionNumericField.SalePrice}
-            .SelectMany(numericField=>SqlTotalsArticlePolicy.Articles.Where(SqlTotalsArticlePolicy.IsMixedRootArticle)
-                .Select(kind=>new object[]{numericField,kind,kind!=SqlTotalsArticle.SmrAmount}));
+            .SelectMany(numericField=>new[]{"sum","percent","pos","systems"}.SelectMany(mode=>
+                SqlTotalsArticlePolicy.Articles.Where(kind=>SqlTotalsArticlePolicy.AllowsMixedRootMode(kind,mode) &&
+                    (mode!="sum" || kind==SqlTotalsArticle.SmrAmount))
+                .Select(kind=>new object[]{numericField,kind,mode})));
 
     [Theory]
     [MemberData(nameof(MixedModeCases))]
-    public void MixedDirectArticleAndLiteralRootShareBothPreviewOrders(SqlPositionNumericField field,SqlTotalsArticle kind,bool percent)
+    public void MixedDirectArticleAndLiteralRootShareBothPreviewOrders(SqlPositionNumericField field,SqlTotalsArticle kind,string mode)
     {
-        var mode=percent ? "percent" : "sum";
+        var percent=mode=="percent"; var derived=mode is ("pos" or "systems");
         var f=OwnTotalsBothClientReadbackTests.Publish(true,mode,2);
         var values=f.Before.ToArray(); values[(int)SqlTotalsArticle.SmrAmount]=SqlWriteValue.From(11d);
         var original=f.Capture(values);
@@ -90,8 +92,9 @@ public sealed class AcceptedWarmArticleTotalsTests
         var header=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),f.Session,
             new Dictionary<SqlTotalsArticle,decimal?>{{kind,27.12m}});
         var preparedHeader=SqlWriteExecutor.Prepare(header.Intent,header);
-        Assert.True(header.CanPrecedeArticle(kind,original,f.Session));
-        if (!percent) Assert.Contains(header.Intent.Expectations,e=>e.Target.Field=="smr_mode" && e.Expected.MatchesNative("sum"));
+        Assert.True(header.CanPrecedeArticle(kind,original,f.Session,mixedRoot:true));
+        if (derived && kind!=SqlTotalsArticle.PnrAmount) Assert.False(header.CanPrecedeArticle(kind,original,f.Session));
+        if (mode=="sum") Assert.Contains(header.Intent.Expectations,e=>e.Target.Field=="smr_mode" && e.Expected.MatchesNative("sum"));
         var a=new EstimateRow(RowKind.Position,1,1,42,false,"1","Клапан","шт",3m,25.225m,Money.Amount(3m,25.225m),null,false,"")
             {SystemId=5,WorkPrice=1.53m};
         var b=a with {Id=43,SortKey=2,Qty=2.5m,Price=15.125m,Amount=Money.Amount(2.5m,15.125m),WorkPrice=2.337m};
@@ -99,6 +102,26 @@ public sealed class AcceptedWarmArticleTotalsTests
         var doc=new EstimateDocument(before.Id,"КП","КП","","",before.Form,before.VatRate,true,false,"",1,2,[section,a,b],[a,b],before)
             {SmrMode=mode,SmrPercent=4.015m,RoundRows=true,Statistics=EstimateReader.Statistics(before)};
         Assert.True(AcceptedMoneyImage.MatchesMixedMode(doc,original,kind));
+        SqlFinancialArticleSnapshot? financial=null;
+        if (derived)
+        {
+            // The same exact client basis as a real warm Totals opening. No database.
+            decimal V(SqlTotalsArticle article)=>Money.FromDouble((double)values[(int)article].Value!);
+            var terms=new TotalsContract(doc.ContractId,"kp",doc.Form,doc.VatRate,mode,V(SqlTotalsArticle.SmrAmount),doc.SmrPercent,
+                V(SqlTotalsArticle.TransportAmount),V(SqlTotalsArticle.PnrAmount),before.DiscountPercent);
+            var basis=Assert.IsType<Totals.ClientBasis>(Totals.ClientBasis.TryCreate(terms,true,true,23.385m,2,
+                doc.PositionsInOrder.Select(r=>new Totals.ClientRow(r.Id,r.SystemId,r.Qty,r.Price,r.WorkPrice ?? 0m)),before));
+            var source=new CostSummaryData([(5L,"П1",false)],doc.PositionsInOrder.Select(r=>
+                new CostSummaryRow(r.Id,r.SystemId,r.Name,r.Unit,r.Qty,"",0m,r.Amount,0m,0m,true,false,false,true,
+                    null,r.Price,null,null,false,null,false,false){ProcurementIdentityKnown=true}).ToArray(),[],[],before.Smr)
+                {DocumentTotals=before,RoundClientRows=true};
+            var view=SqlNoteFeedView.ForFinancialRows(doc.ContractId,source.Rows.Select(r=>r.Id),new Dictionary<long,long>(),true);
+            financial=(SqlFinancialArticleSnapshot)typeof(SqlFinancialArticleSnapshot).GetConstructors(
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Single().Invoke(
+                [original,view,new SqlWriteFeedCursor(original.ProtocolEpoch,10,1,7),CostSummaryAmounts.PrepareSnapshot(source),
+                    grid,basis,nonce,null]);
+            Assert.True(financial.MatchesMixedRoot(a));
+        }
         using var native=new DataTable();
         foreach(var type in new[]{typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
                     typeof(string),typeof(string),typeof(string),typeof(string)})
@@ -118,17 +141,33 @@ public sealed class AcceptedWarmArticleTotalsTests
         var rootOnly=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,[edit]));
         var both=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(articleImage.Document,[edit]));
         var rootImage=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(doc,rootOnly,[number.Intent.Changes],default));
-        var firstSmr=Assert.IsType<AcceptedMoneyImage>(articleImage.WithRootLiteral(both,root,default));
-        var firstRoot=Assert.IsType<AcceptedMoneyImage>(rootImage.WithMixedArticle(original,preparedHeader));
+        var verified=Assert.IsType<AcceptedMoneyImage>(rootImage.WithVerifiedMixedRoot(financial,default));
+        var firstSmr=Assert.IsType<AcceptedMoneyImage>(articleImage.WithRootLiteral(both,root,default,financial));
+        var firstRoot=Assert.IsType<AcceptedMoneyImage>(verified.WithMixedArticle(original,preparedHeader));
         Assert.Equal(firstRoot.Document.Totals,firstSmr.Document.Totals);
-        Assert.Equal(percent ? Totals.PercentSmr(rootOnly.Totals.Materials,doc.SmrPercent) : 27.12m,firstRoot.Document.Totals.Smr);
-        Assert.NotEqual(before.Smr,firstRoot.Document.Totals.Smr);
+        Assert.Equal(mode switch
+        {
+            "percent"=>Totals.PercentSmr(rootOnly.Totals.Materials,doc.SmrPercent),
+            "pos" when field==SqlPositionNumericField.Quantity=>Money.Round2(5.5m*1.53m+2.5m*2.337m),
+            "pos" or "systems"=>before.Smr,
+            _=>27.12m
+        },firstRoot.Document.Totals.Smr);
         Assert.Equal(rootOnly.Totals.Materials,firstRoot.Document.Totals.Materials);
         Assert.Equal(kind==SqlTotalsArticle.PnrAmount ? 27.12m : rootOnly.Totals.Pnr,firstRoot.Document.Totals.Pnr);
         Assert.Equal(kind==SqlTotalsArticle.TransportAmount ? 27.12m : rootOnly.Totals.Transport,firstRoot.Document.Totals.Transport);
         Assert.Equal(firstRoot.Positions[a.Id],firstSmr.Positions[a.Id]);
         Assert.Same(doc,firstRoot.Basis); Assert.Same(doc,firstSmr.Basis);
-        Assert.Null(articleImage.WithRootLiteral(both with {Totals=both.Totals with {Smr=before.Smr}},root,default));
+        var wrong=both with {Totals=both.Totals with {Smr=both.Totals.Smr+.01m}};
+        Assert.Null(articleImage.WithRootLiteral(wrong,root,default,financial));
+        if (derived)
+        {
+            Assert.Null(rootImage.WithMixedArticle(original,preparedHeader)); // unverified projection
+            Assert.Null(articleImage.WithRootLiteral(both,root,default)); // lost exact finance owner
+            Assert.Null(verified.WithMixedArticle(f.Capture(values),preparedHeader)); // reconstructed native source
+            Assert.Null((verified with {Document=rootOnly with {}}).WithMixedArticle(original,preparedHeader));
+            Assert.Null((rootImage with {Document=rootOnly with {Totals=rootOnly.Totals with {Smr=rootOnly.Totals.Smr+.01m}}})
+                .WithVerifiedMixedRoot(financial,default));
+        }
         var read=new SqlServerCostTotals.OwnedTotals(grid,original,new(original.ProtocolEpoch,10,1,7),
             new HashSet<string>{SqlTotalsArticleCommand.FixtureKind},false){Document=before};
         var after=values.ToArray(); after[(int)kind]=SqlWriteValue.From(27.12d);
@@ -139,9 +178,9 @@ public sealed class AcceptedWarmArticleTotalsTests
         var changedMode=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Single().Invoke(
             [original.ContractId,original.ObjectId,original.ProtocolEpoch,original.Form,after,original.Locked,
-                SqlWriteValue.From(percent ? "sum" : "percent"),true,null,null,false,false,false,false]);
+                SqlWriteValue.From(mode=="sum" ? "percent" : "sum"),true,null,null,false,false,false,false]);
         Assert.True(original.SameIdentity(changedMode));
-        if (!percent) Assert.False(header.MatchesIndependentArticle(receipt,changedMode));
+        if (mode=="sum") Assert.False(header.MatchesIndependentArticle(receipt,changedMode));
         Assert.False(AcceptedMoneyImage.MatchesMixedMode(doc,changedMode,kind));
         if (percent)
         {
