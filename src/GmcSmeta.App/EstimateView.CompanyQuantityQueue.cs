@@ -1,4 +1,6 @@
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -14,8 +16,10 @@ public partial class EstimateView
             _scopedCellBurst is { CompanyRows: { } rows } burst && burst.AddressedPurchaseLane==addressed &&
             ReferenceEquals(burst.LinkedPriceSeries,linkedPrice) && ReferenceEquals(burst.FinancialRootBasis,financialRoot) &&
             (burst.Running || _saveAwaitingReadback && burst.Next == burst.Accepted.Count &&
-                burst.Preparation.IsCompletedSuccessfully && burst.Accepted.All(a => OwnCellReceipt(burst,a))) &&
-            rows.Count < SqlWriteQueueMode.MaxPendingCommands && !rows.Contains(id) &&
+                burst.Preparation.IsCompletedSuccessfully &&
+                (financialRoot is null ? burst.Accepted.All(a => OwnCellReceipt(burst,a)) : _refreshing || ExactFinancialRootPrefix(burst))) &&
+            (financialRoot is null ? rows.Count < SqlWriteQueueMode.MaxPendingCommands && !rows.Contains(id) :
+                FinancialRootReservationSlot(burst,id)) &&
             (ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) ||
                 addressed && CanBeginAddressedPurchaseReadback(burst,id,mode) ||
                 financialRoot is not null && CanBeginFinancialRootReadback(burst,id,mode)));
@@ -90,7 +94,7 @@ public partial class EstimateView
         QueueCompanyRow(row,id,name,input,basis,null);
     private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed,Func<bool>? costOwner=null,Func<Action<PendingCellOutcome>?>? costPreview=null,Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? costPreparedPreview=null,
         SqlNoteWriteBaseline? addressedNote=null, SqlFinancialGraphCommand.LinkedLiteralPriceSeries? linkedPrice=null,
-        string? financialField=null, Func<bool>? financialEditorCurrent=null)
+        string? financialField=null, Func<bool>? financialEditorCurrent=null, FinancialReservation? financialReservation=null)
     {
         var mode = _visibleEstimateMode;
         bool addressedLane=addressed is not null || addressedNote is not null;
@@ -98,7 +102,9 @@ public partial class EstimateView
         var field=financialField ?? (linkedPrice is not null ? "price" : addressedNote is not null ? "note" : addressed is null ? "qty" : "purchase_price");
         if(financialRoot && (basis is null || addressedLane || linkedPrice is not null ||
             !FinancialRootAvailable(id,mode,basis,field) || _refreshing || financialEditorCurrent?.Invoke()==false ||
-            !TryFinancialRootLiteral(basis,id,field,input,out _) ||
+            !(financialReservation is not null
+                ? FinancialRootReservationCurrent(basis,id,field,input,financialReservation)
+                : TryFinancialRootReservation(basis,id,field,input,out financialReservation)) ||
             mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()))) return false;
         if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? basis : null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
             _scopedReadNonce is not { } nonce || !addressedLane && string.IsNullOrWhiteSpace(input) ||
@@ -126,9 +132,12 @@ public partial class EstimateView
                 ReferenceEquals(linkedRow,((EditableEstimateRow)row).Source) && linkedPrice.CanReserve(basis!.Original,doc,linkedRow!) :
              addressedLane ? ReferenceEquals(basis,_scopedEstimateFinancial) && (mode=="estimate" || costOwner?.Invoke()==true) :
                 ReferenceEquals(basis, mode == "summary" ? _scopedSummaryFinancial : mode == "materials" ? _scopedMaterialsFinancial : null));
-        var burst = _scopedCellBurst ?? new ScopedCellBurst(doc, cursor, nonce, _sqlConnectionString, null)
+        var heldBurst=_scopedCellBurst;
+        var burst = heldBurst ?? new ScopedCellBurst(doc, cursor, nonce, _sqlConnectionString, null)
             { CompanyRows = new(), AddressedPurchaseLane=addressedLane, LinkedPriceSeries=linkedPrice,
-                FinancialRootBasis=financialRoot ? basis : null, CostTabOwner = mode=="estimate" ? null : Owner };
+                FinancialRootBasis=financialRoot ? basis : null, CostTabOwner = mode=="estimate" ? null : Owner,
+                FinancialReservations=financialRoot ? new() : null, LastFinancialReservation=financialRoot ? new() : null };
+        int reservedBefore=burst.FinancialReservations?.Count??0;
         var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
         // The existing TwoWay WPF note binding publishes the text at Enter. Keep
         // its exact original for a definitive refusal; unknown COMMIT still reconciles.
@@ -138,17 +147,35 @@ public partial class EstimateView
                 if(outcome==PendingCellOutcome.Rejected && ReferenceEquals(doc,_estimate) &&
                     Owner() && _rows.Contains(kp) && kp.Note==input)
                     kp.Note=addressedNote.OriginalNote.Value as string??"";
-            } : BeginScopedPricePreview(kp,field,input)
+            } : BeginScopedPricePreview(kp,field,input,preparedPrice:financialReservation?.Change.Desired.Value is double native ?
+                Money.FromDouble(native) : null)
             : addressed is not null || financialRoot ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
         if((addressedLane || linkedPrice is not null || financialRoot) && preview is null)return false;
-        if(financialRoot && (!Owner() || !FinancialRootAvailable(id,mode,basis!,field) || financialEditorCurrent?.Invoke()==false))
+        if(financialRoot && (!ReferenceEquals(heldBurst,_scopedCellBurst) || burst.FinancialReservations!.Count!=reservedBefore ||
+            !Owner() || !FinancialRootAvailable(id,mode,basis!,field) ||
+            !FinancialRootReservationCurrent(basis!,id,field,input,financialReservation!) || financialEditorCurrent?.Invoke()==false))
         {
+            // Reentrant loss after overwriting a previously painted root must
+            // reconcile the authentic prior receipts, not restore a guessed slot.
+            if(financialReservation!.Previous is not null && ReferenceEquals(burst,_scopedCellBurst))
+            {
+                _serverConflict=true;
+                _saveError??="Financial root editor changed before reservation.";
+                InvalidateScopedBurstMoney(burst);
+                RequestRefresh();
+            }
             NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected);
             return false;
         }
         var recovery = _cellRecovery.Begin([id],field,input,name);
         _scopedCellBurst = burst;
         burst.CompanyRows!.Add(id);
+        if(financialRoot)
+        {
+            burst.FinancialReservations!.Add(financialReservation!);
+            burst.LastFinancialReservation![id]=financialReservation!;
+            burst.Pending.Add((id,field));
+        }
         if(financialRoot && row is EditableEstimateRow financialKp && EstimateEditPreview.AffectsMoney(field))
             TrackCellMoneyEdit(financialKp.Id,field,input);
         if(linkedPrice is not null)
@@ -197,7 +224,7 @@ public partial class EstimateView
                 {
                     if(financialRoot)
                     {
-                        var root=basis!.FinancialRoots!.Prepare(original!,id,field,input,Guid.NewGuid(),session,predecessor,confirmation);
+                        var root=basis!.FinancialRoots!.Prepare(original!,financialReservation!,Guid.NewGuid(),session,predecessor,confirmation);
                         return SqlWriteExecutor.Prepare(root.Intent,root);
                     }
                     if(linkedPrice is not null)
@@ -238,6 +265,12 @@ public partial class EstimateView
             }
             catch (Exception ex)
             {
+                if(financialRoot)
+                {
+                    _serverConflict=true; // no reentrant dependent admission after a refused preparation
+                    _saveError??=ex.Message;
+                    burst.Pending.Remove((id,field));
+                }
                 NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected);
                 _cellRecovery.RecordFailure(recovery,false,ex.Message);
                 _saveError ??= ex.Message;

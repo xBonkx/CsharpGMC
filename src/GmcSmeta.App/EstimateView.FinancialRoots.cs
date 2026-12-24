@@ -1,5 +1,6 @@
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -120,27 +121,110 @@ public partial class EstimateView
             });
     }
 
-    private static bool TryFinancialRootLiteral(ScopedFinancialBasis basis,long id,string field,string input,out SqlWriteChange? change)
+    private static bool FinancialRootReservationSlot(ScopedCellBurst burst,long id) =>
+        burst.CompanyRows is {} rows && burst.FinancialReservations is {Count:<SqlWriteQueueMode.MaxPendingCommands} &&
+        burst.LastFinancialReservation is {} latest && rows.Contains(id)==latest.ContainsKey(id);
+
+    private bool TryFinancialRootLatest(ScopedFinancialBasis basis,long id,out FinancialReservation? latest)
+    {
+        latest=null;
+        if(!FinancialRootBasisCurrent(basis,_visibleEstimateMode) ||
+            basis.FinancialRoots?.Operands.ContainsKey(id)!=true)return false;
+        if(_scopedCellBurst is not {} burst)return true;
+        if(!ReferenceEquals(burst.FinancialRootBasis,basis) || burst.CompanyRows is not {} rows ||
+            burst.LastFinancialReservation is not {} reserved)return false;
+        latest=reserved.GetValueOrDefault(id);
+        return rows.Contains(id)==(latest is not null);
+    }
+
+    // Existing editor and cost draft consumers read the same immutable
+    // per-root projected native operand. This is display evidence only.
+    private bool TryFinancialRootProjection(ScopedFinancialBasis basis,long id,string field,
+        out SqlWriteValue value,out SqlWriteValue formulas,out FinancialReservation? latest)
+    {
+        latest=null;
+        value=formulas=SqlWriteValue.From(null);
+        if(basis.FinancialRoots is not {} series || !series.CanReserve(basis.Original,id,field) ||
+            !TryFinancialRootLatest(basis,id,out latest))return false;
+        var row=latest?.After ?? series.Operands[id];
+        var amount=field switch
+        {
+            "qty"=>row.Quantity,
+            "price"=>row.Sale.Price,
+            "purchase_price"=>row.Plan.Price,
+            _=>null
+        };
+        if(amount is null)return false;
+        value=amount;formulas=row.Sale.Formulas;
+        return true;
+    }
+
+    private bool TryFinancialRootReservation(ScopedFinancialBasis basis,long id,string field,string input,
+        out FinancialReservation? reservation)
+    {
+        reservation=null;
+        return FinancialRootAvailable(id,_visibleEstimateMode,basis,field) &&
+            TryFinancialRootLatest(basis,id,out var prior) &&
+            basis.FinancialRoots!.TryProject(basis.Original,id,field,input,prior,out reservation);
+    }
+
+    private bool FinancialRootReservationCurrent(ScopedFinancialBasis basis,long id,string field,string input,
+        FinancialReservation reservation) =>
+        reservation.Position==id && reservation.Field==field && reservation.Input==input &&
+        TryFinancialRootLatest(basis,id,out var prior) &&
+        basis.FinancialRoots?.OwnsReservation(basis.Original,reservation,prior)==true;
+
+    private bool TryFinancialRootLiteral(ScopedFinancialBasis basis,long id,string field,string input,out SqlWriteChange? change)
     {
         change=null;
-        return basis.FinancialRoots?.TryLiteral(basis.Original,id,field,input,out change)==true;
+        if(!TryFinancialRootReservation(basis,id,field,input,out var reservation))return false;
+        change=reservation!.Change;
+        return true;
     }
 
     // Only the actual owner may reserve the physical input. The existing
     // CompanyRows/Preparation owns its place in FIFO before the CPU/SQL work.
     private bool QueueFinancialRoot(object row,long id,string mode,string field,string input,string caption,
         ScopedFinancialBasis basis,Func<bool> owner,Func<Action<PendingCellOutcome>?> preview,
-        Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? preparedPreview=null) =>
+        Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? preparedPreview=null,FinancialReservation? reservation=null) =>
         mode==_visibleEstimateMode && owner() &&
-        QueueCompanyRow(row,id,caption,input,basis,null,owner,preview,preparedPreview,financialField:field);
+        QueueCompanyRow(row,id,caption,input,basis,null,owner,preview,preparedPreview,
+            financialField:field,financialReservation:reservation);
 
     private bool TrySubmitFinancialRoot(EditableEstimateRow row,string field,string input,Func<bool>? ownerBeforeAdmission,out bool accepted)
     {
         accepted=false;
-        if(!FinancialRootEditorReady(row,field,out var basis) || !TryFinancialRootLiteral(basis!,row.Id,field,input,out _))
+        if(!FinancialRootEditorReady(row,field,out var basis))
             return _scopedCellBurst?.FinancialRootBasis is not null;
+        if(!TryFinancialRootReservation(basis!,row.Id,field,input,out var reservation))
+        {
+            // A plain reformat of the exact native value is a no-op, not
+            // another write. A saved formula (including qty) is NOT a no-op.
+            if(TryFinancialRootProjection(basis!,row.Id,field,out var old,out var map,out _) &&
+                old.Value is double native && double.IsFinite(native) && native>=0d && native<=(double)NumberText.MaxNumber &&
+                SqlFormulaKeyEvidence.Read(map,field).Value is null &&
+                NumberText.SamePlainLiteral(SqlScopedNumericCell.DisplayEvidence(old,SqlWriteValue.From(null)),input))
+            {
+                accepted=ownerBeforeAdmission?.Invoke()!=false;
+                return true;
+            }
+            return _scopedCellBurst?.FinancialRootBasis is not null;
+        }
         accepted=QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,null,
-            financialField:field,financialEditorCurrent:ownerBeforeAdmission);
+            financialField:field,financialEditorCurrent:ownerBeforeAdmission,financialReservation:reservation);
+        return true;
+    }
+
+    private bool OwnFinancialRootReceipt(ScopedCellBurst burst,ScopedCellInput a,bool recorded,out SqlWriteReceipt? own)
+    {
+        own=null;
+        if(a.Command.FixtureNonce!=burst.Nonce ||
+            !ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) ||
+            !a.Completion.IsCompletedSuccessfully ||
+            !SqlWriteReceipt.IsConfirmed(_scopedSession,a.Command.Intent,a.Completion.Result.ScopedResult) ||
+            a.Completion.Result.ScopedResult?.Receipt is not {} receipt ||
+            recorded && !ReferenceEquals(receipt,a.ConfirmedReceipt))return false;
+        own=receipt;
         return true;
     }
 
@@ -149,37 +233,64 @@ public partial class EstimateView
         if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
             !FinancialRootBasisCurrent(basis,_visibleEstimateMode) || burst.Arrival is not null ||
             !burst.Preparation.IsCompletedSuccessfully || burst.CompanyRows is not {} ids || burst.Pending.Count!=0 ||
-            ids.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || ids.Count!=burst.Accepted.Count ||
-            ids.Count!=_scopedCellReadbacks.Count || burst.Next!=ids.Count || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch)
-            return false;
-        var seen=new HashSet<long>();
-        return burst.Accepted.All(a=>ids.Contains(a.Id) && seen.Add(a.Id) && OwnCellReceipt(burst,a) &&
-            a.Command.Adapter is SqlFinancialGraphCommand graph && series.OwnsCommand(graph,basis.Original,a.Id,a.Field) &&
-            series.OwnsReceipt(graph,a.ConfirmedReceipt!,_scopedSession));
+            burst.FinancialReservations is not {} reservations || burst.LastFinancialReservation is not {} latest ||
+            reservations.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || reservations.Count!=burst.Accepted.Count ||
+            burst.Next!=reservations.Count || _scopedCellReadbackEpoch!=burst.Cursor.ProtocolEpoch ||
+            !ids.SetEquals(latest.Keys) || !ids.SetEquals(burst.Accepted.Select(a=>a.Id)))return false;
+
+        // RecordScopedFinancialHistory indexes only the FIRST target of each
+        // receipt. Same-root formula witnesses can replace that slot. Prove
+        // every ordered own completion then match only the terminal index.
+        var terminal=new Dictionary<SqlWriteTarget,(ISqlWriteAdapter Adapter,SqlWriteReceipt Receipt)>();
+        for(int i=0;i<reservations.Count;i++)
+        {
+            var a=burst.Accepted[i];
+            if(a.Command.Adapter is not SqlFinancialGraphCommand graph ||
+                !series.OwnsCommand(graph,basis.Original,a.Id,a.Field,reservations[i]) ||
+                !OwnFinancialRootReceipt(burst,a,recorded:true,out var own) ||
+                !series.OwnsReceipt(graph,own!,_scopedSession))return false;
+            terminal[own!.Changes[0].Target]=(graph,own);
+        }
+        return reservations.GroupBy(r=>r.Position).All(g=>ReferenceEquals(g.Last(),latest.GetValueOrDefault(g.Key))) &&
+            terminal.Count==_scopedCellReadbacks.Count && terminal.All(p=>
+                _scopedCellReadbacks.TryGetValue(p.Key,out var held) &&
+                ReferenceEquals(p.Value.Adapter,held.Adapter) && ReferenceEquals(p.Value.Receipt,held.Receipt));
     }
 
     private bool CanBeginFinancialRootReadback(ScopedCellBurst burst,long id,string mode) =>
         burst.FinancialRootBasis is {} basis && FinancialRootBasisCurrent(basis,mode) &&
-        burst.CompanyRows is {} ids && !ids.Contains(id) &&
+        FinancialRootReservationSlot(burst,id) &&
         (basis.FinancialRoots!.CanReserve(basis.Original,id,"price") ||
             basis.FinancialRoots.CanReserve(basis.Original,id,"purchase_price") || basis.FinancialRoots.CanReserve(basis.Original,id,"qty")) &&
         _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
-        lease.Count==ids.Count && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst);
+        lease.Count==burst.FinancialReservations!.Count && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst);
 
-    private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next,long id,string field) =>
-        burst.FinancialRootBasis is {} basis && basis.FinancialRoots is {} series &&
-        FinancialRootBasisCurrent(basis,_visibleEstimateMode) && burst.Arrival is null &&
-        burst.CompanyRows?.Contains(id)==true && next.Adapter is SqlFinancialGraphCommand command &&
-        series.OwnsCommand(command,basis.Original,id,field) &&
-        ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
-        burst.Accepted.All(a=>a.Id!=id && a.Command.Intent.OperationId!=next.Intent.OperationId &&
-            a.Command.Adapter is SqlFinancialGraphCommand previous && series.OwnsCommand(previous,basis.Original,a.Id,a.Field) &&
-            a.Completion.IsCompletedSuccessfully && SqlWriteReceipt.IsConfirmed(_scopedSession,a.Command.Intent,a.Completion.Result.ScopedResult) &&
-            series.OwnsReceipt(previous,a.Completion.Result.ScopedResult!.Receipt!,_scopedSession) &&
-            !a.Command.DomainScope.ConflictsWith(next.DomainScope)) &&
-        (burst.SupersededOwnRead is not {} lease ||
+    private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next,long id,string field)
+    {
+        if(burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
+            !FinancialRootBasisCurrent(basis,_visibleEstimateMode) || burst.Arrival is not null ||
+            burst.CompanyRows?.Contains(id)!=true || burst.FinancialReservations is not {} reservations ||
+            reservations.Count<=burst.Accepted.Count || next.Adapter is not SqlFinancialGraphCommand command ||
+            !series.OwnsCommand(command,basis.Original,id,field,reservations[burst.Accepted.Count]) ||
+            !ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch))return false;
+        var prior=new List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>(burst.Accepted.Count);
+        for(int i=0;i<burst.Accepted.Count;i++)
+        {
+            var a=burst.Accepted[i];
+            if(a.Command.Intent.OperationId==next.Intent.OperationId || a.Command.Adapter is not SqlFinancialGraphCommand previous ||
+                !series.OwnsCommand(previous,basis.Original,a.Id,a.Field,reservations[i]) ||
+                !OwnFinancialRootReceipt(burst,a,recorded:false,out var receipt) ||
+                !series.OwnsReceipt(previous,receipt!,_scopedSession) ||
+                a.Id!=id && a.Command.DomainScope.ConflictsWith(next.DomainScope))return false;
+            prior.Add((previous,receipt!));
+        }
+        // Overlap of this same physical root is serialized by the actual
+        // confirmed chain; no different-root scope conflict is waived.
+        if(prior.Count!=0 && !series.FollowsConfirmedPrefix(command,prior,_scopedSession))return false;
+        return burst.SupersededOwnRead is not {} lease ||
             InputVisitCurrent(lease) && lease.Count>0 && burst.Accepted.Count>=lease.Count &&
-            burst.Accepted.Take(lease.Count).All(a=>OwnCellReceipt(burst,a)));
+            burst.Accepted.Take(lease.Count).All(a=>OwnFinancialRootReceipt(burst,a,recorded:true,out _));
+    }
 
     private bool CanAppendFinancialRootInputs(ScopedCellBurst burst,SqlWritePreparedCommand next)
     {

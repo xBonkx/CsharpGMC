@@ -4,6 +4,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -62,6 +63,15 @@ public partial class EstimateView
         out ScopedFormulaOriginal original)
     {
         original = default;
+        // A later editor on the same physical root sees the exact latest
+        // projected native value/key, and pins that reservation identity.
+        // SQL still rebases only through the own confirmed predecessor.
+        if(financial is not null &&
+            TryFinancialRootProjection(financial,id,field,out var value,out var map,out var latest) && latest is not null)
+        {
+            original=new(latest,SqlScopedNumericCell.DisplayEvidence(value,SqlFormulaKeyEvidence.Read(map,field)));
+            return true;
+        }
         if (field == "qty" && NeedsIdentityQuantity(id) && _scopedEstimateIdentity is { } identity &&
             identity.Rows.TryGetValue(id, out var identityRow))
         {
@@ -351,7 +361,8 @@ public partial class EstimateView
         number.FormulaEvidence.Value is null &&
         number.Value.Value is double native && native >= 0d && native <= (double)NumberText.MaxNumber &&
         string.Equals(edit.InitialInput, nativeInput, StringComparison.Ordinal) &&
-        NumberText.SamePlainLiteral(nativeInput, edit.Editor.Text)) || SameFinancialRootQuantityLiteral(edit));
+        NumberText.SamePlainLiteral(nativeInput, edit.Editor.Text)) || SameFinancialRootQuantityLiteral(edit) ||
+        SameFinancialRootProjectedLiteral(edit));
 
     // Merely reformatting the same native quantity must not reserve a root.
     // Replacing an actual qty formula by its evaluated numeric value is a real
@@ -364,6 +375,14 @@ public partial class EstimateView
         SqlFormulaKeyEvidence.Read(row.Formulas,"qty").Value is null &&
         row.Quantity.Value is double native && native>=0d && native<=(double)NumberText.MaxNumber &&
         edit.InitialInput==nativeInput && NumberText.SamePlainLiteral(nativeInput,edit.Editor.Text);
+
+    private bool SameFinancialRootProjectedLiteral(ScopedFormulaEdit edit) =>
+        Field(edit.Column) is string field && field is ("price" or "purchase_price" or "qty") && edit.Financial is {} basis &&
+        edit.Ids is [var id] && edit.Originals is [{Owner:FinancialReservation pinned,InputText:var nativeInput}] &&
+        TryFinancialRootProjection(basis,id,field,out var value,out var map,out var latest) && ReferenceEquals(pinned,latest) &&
+        SqlFormulaKeyEvidence.Read(map,field).Value is null && value.Value is double native &&
+        native>=0d && native<=(double)NumberText.MaxNumber && edit.InitialInput==nativeInput &&
+        NumberText.SamePlainLiteral(nativeInput,edit.Editor.Text);
 
     private bool ResolveEstimateFormulaEdit(DataGridCellEditEndingEventArgs e, out bool unchanged, out string? scopedInput)
     {

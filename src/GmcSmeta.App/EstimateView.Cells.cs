@@ -249,6 +249,21 @@ public partial class EstimateView
             EndEstimateFormulaEdit();
             if (_scopedReadNonce is not null && !_inlineStageColumns.Contains(e.Column))
             {
+                // Financial numeric TextBoxes bind Explicit. Escape on a
+                // previously reserved root must discard only this editor, not
+                // clear row-wide previews belonging to earlier own receipts.
+                if (e.EditAction==DataGridEditAction.Cancel && !_refreshing && !_detached && !_serverConflict &&
+                    e.Row.Item is EditableEstimateRow reserved && Field(e.Column) is string reservedField && reservedField is ("price" or "purchase_price" or "qty") &&
+                    FinancialRootEditorReady(reserved,reservedField,out var reservedBasis) &&
+                    TryFinancialRootProjection(reservedBasis!,reserved.Id,reservedField,out _,out _,out var latest) && latest is not null &&
+                    GridEditInteraction.FindTextEditor(e.EditingElement) is {} reservedBox &&
+                    ReferenceEquals(reservedBox.DataContext,reserved) &&
+                    reservedBox.GetBindingExpression(TextBox.TextProperty) is {} reservedBinding &&
+                    reservedBinding.ParentBinding.UpdateSourceTrigger==System.Windows.Data.UpdateSourceTrigger.Explicit)
+                {
+                    reservedBinding.UpdateTarget();
+                    return;
+                }
                 // CellEditEnding precedes WPF rollback. Only reset a clean,
                 // published model whose editor cannot update the source again.
                 if (e.EditAction == DataGridEditAction.Cancel && !_refreshing && !_detached &&
@@ -261,6 +276,7 @@ public partial class EstimateView
                     e.Row.Item is EditableEstimateRow { IsSystem: false, IsVirtual: false } cancelled &&
                     Field(e.Column) is ("price" or "qty" or "purchase_price" or "work_price" or "note" or "basis") &&
                     _rows.Contains(cancelled) &&
+                    _scopedCellBurst?.LastFinancialReservation?.ContainsKey(cancelled.Id)!=true &&
                     GridEditInteraction.FindTextEditor(e.EditingElement) is { } box &&
                     ReferenceEquals(box.DataContext, cancelled) &&
                     box.GetBindingExpression(TextBox.TextProperty) is { } binding &&

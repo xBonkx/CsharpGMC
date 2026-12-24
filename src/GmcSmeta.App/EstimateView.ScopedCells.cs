@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using GmcSmeta.Core.Db;
+using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 using System.Windows.Controls;
@@ -117,6 +118,10 @@ public partial class EstimateView
         internal HashSet<long>? CompanyRows;
         internal SqlFinancialGraphCommand.LinkedLiteralPriceSeries? LinkedPriceSeries;
         internal ScopedFinancialBasis? FinancialRootBasis;
+        // Exact immutable input evidence, NOT another worker/writer queue.
+        // Preparation preserves physical Enter order; Accepted owns actual SQL.
+        internal List<FinancialReservation>? FinancialReservations;
+        internal Dictionary<long,FinancialReservation>? LastFinancialReservation;
         internal bool AddressedPurchaseLane;
         internal Task Preparation = Task.CompletedTask;
         internal HashSet<(long Id, string Field)> Pending { get; } = new();
@@ -852,7 +857,8 @@ public partial class EstimateView
         _scopedConfirmedReadback is null && _scopedStageReadbacks.Count==0 && !_stageReadbackRequired && !_inlineStagesOn &&
         _scopedCells is not null && _estimate is { Locked:false } && burst is { Running:false, PurchasePair:null } &&
         burst.Next==burst.Accepted.Count && burst.Pending.Count==0 && burst.Accepted.Count is >0 and <SqlWriteQueueMode.MaxPendingCommands &&
-        _scopedCellReadbackEpoch==burst.Cursor.ProtocolEpoch && _scopedCellReadbacks.Count==burst.Accepted.Count &&
+        _scopedCellReadbackEpoch==burst.Cursor.ProtocolEpoch &&
+        (burst.FinancialRootBasis is not null || _scopedCellReadbacks.Count==burst.Accepted.Count) &&
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
@@ -1451,7 +1457,14 @@ public partial class EstimateView
                     // Do not leave a rejected/uncertain series displayed as a monetary prediction.
                     if (_serverConflict) InvalidateScopedBurstMoney(burst);
                     // Definite skipped/rejected receipts are not lost COMMITs.
-                    if (item.NumericSuccessor?.Field != item.Field && !burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))
+                    if (burst.FinancialReservations is {} reservations)
+                    {
+                        // A successor may already own the same key before its
+                        // command is prepared. Only the last reserved key settles it.
+                        if(!reservations.Skip(burst.Next).Any(a=>a.Position==item.Id && a.Field==item.Field))
+                            burst.Pending.Remove((item.Id,item.Field));
+                    }
+                    else if (item.NumericSuccessor?.Field != item.Field && !burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))
                         burst.Pending.Remove((item.Id, item.Field));
                     NotifyPendingCellOutcome(item.PricePreview, unknown ? PendingCellOutcome.Uncertain :
                         saved ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
