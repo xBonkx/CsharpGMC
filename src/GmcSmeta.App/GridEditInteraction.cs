@@ -55,7 +55,13 @@ internal static class GridEditInteraction
     private sealed class InputPhaseTiming(InputPhaseObservation observation,string phase):IDisposable
     {
         private readonly long started=Stopwatch.GetTimestamp();
-        public void Dispose()=>observation.Record(phase,Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        private bool disposed;
+        public void Dispose()
+        {
+            if(disposed)return;
+            disposed=true;
+            observation.Record(phase,Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
     }
 
     private static InputPhaseObservation? InputObservation(DataGrid grid)=>
@@ -63,6 +69,12 @@ internal static class GridEditInteraction
 
     internal static IDisposable? MeasureInputPhase(DataGrid grid,string phase)=>
         InputObservation(grid) is {} observation?new InputPhaseTiming(observation,phase):null;
+
+    // Row presentation is called synchronously within this measured Enter.
+    // Record nested work on the observed EstimateGrid's dispatcher; a row
+    // model does not itself know the grid. No observer means no clock/scope.
+    internal static IDisposable? MeasureEstimateRowInputPhase(string phase)=>
+        _inputPhaseObservation is {Grid.Name:"EstimateGrid"} observation?new InputPhaseTiming(observation,phase):null;
 
     private static void ApplyInputTemplate(DataGrid grid,ContentPresenter presenter,string applied,string current)
     {
@@ -79,9 +91,26 @@ internal static class GridEditInteraction
         grid?.Name is ("EstimateGrid" or "MaterialsGrid" or "SummaryGrid" or "TotalsGrid" or "ActGrid")
         ? $"ui_input_{grid.Name}_{phase}" : null;
 
-    internal static IDisposable? MeasureCellCommit(object? sender, DataGridCellEditEndingEventArgs e) =>
-        e.EditAction == DataGridEditAction.Commit && CellInputPhase(sender as DataGrid, "commit") is { } phase
-            ? StartupTrace.MeasureElapsed(phase) : null;
+    internal static IDisposable? MeasureCellCommit(object? sender, DataGridCellEditEndingEventArgs e)
+    {
+        if(e.EditAction!=DataGridEditAction.Commit||sender is not DataGrid grid)return null;
+        // Observe the actual application CellEditEnding callback in the same
+        // buffered native Enter sample, even with the CSV trace disabled.
+        var buffered=MeasureInputPhase(grid,"cell_commit_total");
+        var traced=CellInputPhase(grid,"commit") is {} phase?StartupTrace.MeasureElapsed(phase):null;
+        if(buffered is null)return traced;
+        if(traced is null)return buffered;
+        return new PairedCommitTiming(buffered,traced);
+    }
+
+    private sealed class PairedCommitTiming(IDisposable buffered,IDisposable traced):IDisposable
+    {
+        public void Dispose()
+        {
+            // Buffered duration excludes the synchronous diagnostic CSV write.
+            buffered.Dispose();traced.Dispose();
+        }
+    }
 
     private static void TraceCellInput(DataGrid? grid, string phase)
     {

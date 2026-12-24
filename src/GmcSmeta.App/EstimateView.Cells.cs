@@ -292,6 +292,7 @@ public partial class EstimateView
             }
             return;
         }
+        using var ownerTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_owner_checks");
         var row = e.Row.Item as EditableEstimateRow;
         var field = Field(e.Column);
         var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
@@ -352,7 +353,12 @@ public partial class EstimateView
              formulaCommit.Nonce == _scopedReadNonce && formulaCommit.Connection == _sqlConnectionString &&
              formulaCommit.Contract == _contractId && formulaCommit.Session == _scopedSession &&
              ReferenceEquals(formulaCommit.Cursor, _scopedCursor));
-        if (!ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)) { e.Cancel = true; return; }
+        ownerTiming?.Dispose();
+        bool resolved,formulaUnchanged;
+        string? scopedFormulaInput;
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_formula"))
+            resolved=ResolveEstimateFormulaEdit(e,out formulaUnchanged,out scopedFormulaInput);
+        if (!resolved) { e.Cancel = true; return; }
         // Restoring an untouched formula's display text can synchronously close
         // or replace the editor. Do not let the old event enter another route.
         if (formulaCommit is not null && !FormulaCommitCurrent()) { e.Cancel = true; return; }
@@ -375,7 +381,10 @@ public partial class EstimateView
                 editor.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
             return;
         }
-        if (!CanEditEstimateCell(row, field))
+        bool admitted;
+        using(GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_admission"))
+            admitted=CanEditEstimateCell(row,field);
+        if (!admitted)
         {
             e.Cancel = true;
             return;
@@ -405,6 +414,7 @@ public partial class EstimateView
                 EndEstimateFormulaEdit();
                 return;
             }
+            using var submitTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_submit");
             if (field == "area_manual" && (ordinaryRootArea || string.IsNullOrWhiteSpace(input)))
             {
                 // The shared handoff invokes this guard synchronously, after
@@ -425,6 +435,8 @@ public partial class EstimateView
                     ? () => TextCommitCurrent() && FormulaCommitCurrent() &&
                         (field != "area_manual" || AreaCommitCurrent()) : null,
                     financialEditorCurrent:() => TextCommitCurrent() && FormulaCommitCurrent());
+            submitTiming?.Dispose();
+            using var cleanupTiming=GridEditInteraction.MeasureInputPhase(EstimateGrid,"estimate_commit_cleanup");
             // The writer already admitted this intent. Reentrant UI updates
             // may replace the editor; do not touch the new edit or retry.
             if (!e.Cancel && scopedFormulaInput is not null)

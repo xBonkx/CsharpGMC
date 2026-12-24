@@ -417,11 +417,16 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     internal Action<PendingCellOutcome> BeginNumericPreview(string field, string text, decimal? number = null)
     {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_row_numeric_preview");
         if (field == "price") return BeginPricePreview(text, number);
         _numericPreviews ??= new();
         if (!_numericPreviews.TryGetValue(field, out var slot)) _numericPreviews[field] = slot = new();
         var token = slot.Begin(text, number);
-        try { NotifyNumericPreviews(field); }
+        try
+        {
+            using var notify=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_row_numeric_notify");
+            NotifyNumericPreviews(field);
+        }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         return outcome => { if (slot.Complete(token, outcome)) NotifyNumericPreviews(field); };
     }
@@ -456,9 +461,14 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     internal Action<PendingCellOutcome> BeginPricePreview(string text, decimal? number = null)
     {
+        using var timing=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_row_price_preview");
         var preview = _pricePreview ??= new PendingCellDisplay();
         var edit = preview.Begin(text, number);
-        try { NotifyPricePreview(); }
+        try
+        {
+            using var notify=GridEditInteraction.MeasureEstimateRowInputPhase("estimate_row_price_notify");
+            NotifyPricePreview();
+        }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         return outcome =>
         {
