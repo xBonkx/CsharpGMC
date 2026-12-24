@@ -1,0 +1,52 @@
+# Explicit destructive-to-copy diagnostic: runs real WPF edits and captures real SQL counts.
+# Usage: see docs/S1_INPUT_BURST.md. Never use a working database.
+param(
+    [Parameter(Mandatory)][string]$ApprovedTargetJson,
+    [Parameter(Mandatory)][string]$Deployment,
+    [Parameter(Mandatory)][guid]$Epoch,
+    [Parameter(Mandatory)][int]$Document,
+    [Parameter(Mandatory)][string]$OutDir,
+    [Parameter(Mandatory)][switch]$DisposableCopy
+)
+$ErrorActionPreference='Stop'
+if(!$DisposableCopy -or $Deployment -notmatch '^[0-9a-f]{32}$' -or $Epoch -eq [guid]::Empty -or $Document -lt 1){throw 'Explicit disposable copy, deployment, epoch and document required'}
+$config=Get-Content -LiteralPath $ApprovedTargetJson -Raw|ConvertFrom-Json
+$db=[string]$config.Database; $guid=[guid]$config.DatabaseGuid
+if($db -notmatch '^GmcSmetaPilot_(TxMeasure|Test)_[A-Za-z0-9_]+$' -or $config.Server -cne $env:COMPUTERNAME -or $guid -eq [guid]::Empty){throw 'Exact local test database required'}
+$identity="SET NOCOUNT ON; IF NOT EXISTS(SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID(N'$db') AND database_guid='$guid') THROW 51000,'Wrong test database',1; SELECT DB_ID(N'$db');"
+$dbIdText=(& sqlcmd -S localhost -E -N -b -h -1 -W -Q $identity|Out-String).Trim()
+if($LASTEXITCODE -ne 0 -or $dbIdText -notmatch '^\d+$'){throw 'Verified SQL identity failed'}
+$dbId=[int]$dbIdText
+if($dbId -lt 5){throw 'System database refused'}
+$stamp=[guid]::NewGuid().ToString('N'); $session='GMC_Input_'+$stamp
+$backup=(& sqlcmd -S localhost -E -N -b -h -1 -W -Q "SET NOCOUNT ON; SELECT CONVERT(nvarchar(4000),SERVERPROPERTY('InstanceDefaultBackupPath'));"|Out-String).Trim()
+if($LASTEXITCODE -ne 0 -or !$backup){throw 'SQL backup path missing'}
+$target=(Join-Path $backup ($session+'.xel')).Replace("'","''")
+$path=[IO.Path]::GetFullPath($OutDir); if(Test-Path -LiteralPath $path){throw 'Choose a new evidence directory'}; New-Item -ItemType Directory -Path $path|Out-Null
+$repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$exe=Join-Path $repo 'tests\GmcSmeta.App.Checks\bin\Release\net10.0-windows\GmcSmeta.App.Checks.exe'
+if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Build GmcSmeta.App.Checks Release first'}
+$variables=@{GMC_SMETA_SQL_CONNECTION=$config.ConnectionString;GMC_INPUT_DISPOSABLE_COPY='YES';GMC_INPUT_DATABASE_GUID=$guid.ToString();GMC_COST_DEPLOYMENT=$Deployment;GMC_COST_EPOCH=$Epoch.ToString();GMC_COST_DOCUMENT=$Document.ToString()}
+$saved=@{}; foreach($name in $variables.Keys){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
+$start="CREATE EVENT SESSION [$session] ON SERVER ADD EVENT sqlserver.sql_transaction(ACTION(sqlserver.client_pid,sqlserver.session_id,sqlserver.database_id) WHERE ([sqlserver].[database_id]=($dbId) AND [transaction_type]=(1))),ADD EVENT sqlserver.rpc_completed(ACTION(sqlserver.client_pid,sqlserver.session_id,sqlserver.database_id) WHERE ([sqlserver].[database_id]=($dbId))),ADD EVENT sqlserver.sql_batch_completed(ACTION(sqlserver.client_pid,sqlserver.session_id,sqlserver.database_id) WHERE ([sqlserver].[database_id]=($dbId))) ADD TARGET package0.event_file(SET filename=N'$target',max_file_size=(30),max_rollover_files=(4)) WITH(MAX_DISPATCH_LATENCY=1 SECONDS); ALTER EVENT SESSION [$session] ON SERVER STATE=START;"
+$started=$false; $proc=$null
+try {
+    & sqlcmd -S localhost -E -N -b -Q $start; if($LASTEXITCODE){throw 'Extended Events start failed'}; $started=$true
+    foreach($name in $variables.Keys){[Environment]::SetEnvironmentVariable($name,$variables[$name],'Process')}
+    $proc=Start-Process -FilePath $exe -ArgumentList '--runtime-input-burst-check' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -RedirectStandardOutput (Join-Path $path 'runtime.log') -RedirectStandardError (Join-Path $path 'runtime.err') -PassThru
+    @{Pid=$proc.Id; Database=$db; DatabaseGuid=$guid; Document=$Document; Session=$session; EventFile=$target; StartedUtc=[DateTime]::UtcNow.ToString('O')}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $path 'run.json') -Encoding utf8
+    $proc.WaitForExit(); $exitCode=$proc.ExitCode
+} finally {
+    foreach($name in $variables.Keys){[Environment]::SetEnvironmentVariable($name,$saved[$name],'Process')}
+    if($started){& sqlcmd -S localhost -E -N -b -Q "SET NOCOUNT ON; SELECT name,dropped_event_count FROM sys.dm_xe_sessions WHERE name='$session'; ALTER EVENT SESSION [$session] ON SERVER STATE=STOP;" | Set-Content -LiteralPath (Join-Path $path 'xe-health.txt'); if($LASTEXITCODE){Write-Warning 'Inspect exact XE session manually; stop failed'}}
+}
+if(!$proc){throw 'Test did not start'}
+$glob=$target.Replace('.xel','*.xel'); $query=@"
+SET NOCOUNT ON;
+WITH x AS (SELECT object_name,CAST(event_data AS xml) e FROM sys.fn_xe_file_target_read_file(N'$glob',NULL,NULL,NULL)), a AS (SELECT object_name,e.value('(/event/@timestamp)[1]','datetime2(7)') utc,e.value('(/event/data[@name="transaction_state"]/text)[1]','varchar(20)') state,e.value('(/event/data[@name="transaction_id"]/value)[1]','bigint') tx,e.value('(/event/action[@name="client_pid"]/value)[1]','int') pid FROM x) SELECT utc,object_name,state,tx FROM a WHERE pid=$($proc.Id) ORDER BY utc;
+"@
+$query|Set-Content -LiteralPath (Join-Path $path 'events.sql') -Encoding utf8
+& sqlcmd -S localhost -E -N -I -b -W -s '|' -i (Join-Path $path 'events.sql') | Set-Content -LiteralPath (Join-Path $path 'events.txt') -Encoding utf8
+if($LASTEXITCODE){throw 'Extended Events extraction failed'}
+Write-Host "Evidence: $path; real runtime exit=$exitCode. Inspect BLOCKED, SQL verified, SETTLE and xe-health (zero dropped)."
+exit $exitCode

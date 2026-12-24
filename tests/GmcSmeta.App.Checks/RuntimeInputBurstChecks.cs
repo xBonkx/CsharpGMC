@@ -1,0 +1,126 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+// Real SQL / real WPF, explicitly disposable local restored database only.
+// This diagnostic drives routed Enter off-screen; no SQL executor, document or edit simulation.
+internal static class RuntimeInputBurstChecks
+{
+    const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+    const double Budget=50;
+    sealed record Edit(long Id,string Field,string? NativeField,string Text,double EnterMs,double NextMs,int Attempts,string Before,string Result);
+    internal static int Run()
+    {
+        Console.OutputEncoding=System.Text.Encoding.UTF8;
+        Application? app=null; MainWindow? window=null;
+        try
+        {
+            string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new InvalidOperationException("Missing "+n);
+            if(Env("GMC_INPUT_DISPOSABLE_COPY")!="YES") throw new InvalidOperationException("Explicit disposable test copy required");
+            var cs=Env("GMC_SMETA_SQL_CONNECTION"); var builder=new SqlConnectionStringBuilder(cs);
+            if(!builder.InitialCatalog.StartsWith("GmcSmetaPilot_TxMeasure_",StringComparison.Ordinal) &&
+               !builder.InitialCatalog.StartsWith("GmcSmetaPilot_Test_",StringComparison.Ordinal)) throw new InvalidOperationException("Use a disposable local measurement database");
+            var target=new SqlRuntimeInstallTarget(cs,Environment.MachineName,builder.InitialCatalog,Guid.Parse(Env("GMC_INPUT_DATABASE_GUID")));
+            using(var check=new SqlConnection(target.ConnectionString)){check.Open();target.RequireIdentity(check);}
+            var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));
+            using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
+            if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.IsStage && !d.StageRest)) throw new InvalidOperationException("Exact ordinary KP required");
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            app=Program.CreateApplication(); GridEditInteraction.Install();
+            window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
+            window.InitializeWorkspaceNavigation(); window.Show();
+            var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
+            if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
+            var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=2500,"real large KP");
+            var page=(EstimateView)host.Content;
+            Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
+            object? Field(string n)=>typeof(EstimateView).GetField(n,Private)!.GetValue(page);
+            bool Idle()=>!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites && !page.NestedCacheAsyncInProgress;
+            bool failed=false;
+            foreach(var tab in new[]{"Estimate","Materials","Summary"})
+            {
+                var t0=DateTime.UtcNow; var timer=Stopwatch.StartNew(); ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
+                Program.PumpUntil(()=>tab=="Estimate" || (tab=="Materials"?Field("_materialsLoading") is false && Field("_materialsData") is not null:Field("_summaryLoading") is false && Field("_costSummaryData") is not null),tab);
+                page.UpdateLayout();
+                var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):(DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
+                Console.WriteLine($"TAB {tab} start={t0:O} ready={DateTime.UtcNow:O} ms={timer.Elapsed.TotalMilliseconds:F1}");
+                if(tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled) {purchase.IsChecked=true;page.UpdateLayout();}
+                long Id(object r)=>r switch {EditableEstimateRow x when !x.IsSystem=>x.Id,EstimateView.MaterialsRow {IsSystemHeader:false,IsGroup:false,IsSub:false,HasChildren:false} m=>m.PositionId,EstimateView.SummaryRow {Kind:"pos",HasKids:false} s=>s.PositionId,_=>0};
+                var ids=grid.Items.Cast<object>().Select(Id).Where(i=>i>0).Distinct().Take(100).ToArray();
+                object Row(long id)=>grid.Items.Cast<object>().First(r=>Id(r)==id);
+                var columns=grid.Columns.Where(c=>!c.IsReadOnly && c.Visibility==Visibility.Visible).OrderBy(c=>c.DisplayIndex).ToArray();
+                string Key(DataGridColumn c)=>string.IsNullOrWhiteSpace(c.SortMemberPath)?c.Header?.ToString()??"?":c.SortMemberPath;
+                // The set is discovered from the actual mounted grid, not a hard-coded synthetic fixture.
+                Console.WriteLine($"COLUMNS {tab} editable_candidates={string.Join('|',columns.Select(Key))} hidden={string.Join('|',grid.Columns.Where(c=>!c.IsReadOnly&&c.Visibility!=Visibility.Visible).Select(Key))}");
+                var edits=new List<Edit>(); var allowed=columns;
+                if(allowed.Length==0 || ids.Length<40){failed=true;continue;}
+                Stopwatch? previousEnter=null;
+                for(int i=0;i<30;i++)
+                {
+                    var col=allowed[i%allowed.Length]; var id=ids[i+10]; var key=Key(col);
+                    var begin=Stopwatch.StartNew(); int attempts=0; TextBox? editor=null;
+                    do
+                    {
+                        attempts++; editor=ScopedEnterHarness.Begin(grid,Row(id),col);
+                        if(editor!=null) break;
+                        grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);
+                        // Real message-pump turn allows outstanding SQL and readback to progress;
+                        // no fixed sleep is inserted into the measured successful path.
+                        var frame=new DispatcherFrame(); var retry=new DispatcherTimer(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(10)}; retry.Tick+=(_,_)=>{retry.Stop();frame.Continue=false;};retry.Start();Dispatcher.PushFrame(frame);
+                    }while(begin.ElapsedMilliseconds<2000 && !Idle());
+                    double nextMs=previousEnter?.Elapsed.TotalMilliseconds??begin.Elapsed.TotalMilliseconds;
+                    if(editor is null){ Console.WriteLine($"BLOCKED {tab} field={key} row={id} ms={nextMs:F1} attempts={attempts} idle={Idle()}"); failed=true; previousEnter=null; continue; }
+                    var old=editor.Text; var field=NativeField(tab,key); var text=TextFor(tab,key,field,old,i);
+                    editor.Text=text;
+                    var enter=Stopwatch.StartNew(); previousEnter=enter; var utc=DateTime.UtcNow;
+                    ScopedEnterHarness.Enter(grid); double enterMs=enter.Elapsed.TotalMilliseconds;
+                    edits.Add(new(id,key,field,text,enterMs,nextMs,attempts,old,"submitted"));
+                    var visible=Row(id) switch {EditableEstimateRow r=>Convert.ToString(r.DisplayAmount,CultureInfo.InvariantCulture),EstimateView.MaterialsRow r=>r.PendingAmountText,EstimateView.SummaryRow r=>r.ShownMoney.Value.MSellText,_=>"?"};
+                    Console.WriteLine($"EDIT {tab} row={id} field={key} utc={utc:O} enter_ms={enterMs:F1} next_ms={nextMs:F1} attempts={attempts} visible_sale={visible}");
+                    if(nextMs>Budget||enterMs>Budget) failed=true;
+                }
+                var settle=Stopwatch.StartNew(); Program.PumpUntil(Idle,tab+" SQL/readback settle");
+                Console.WriteLine($"SETTLE {tab} utc={DateTime.UtcNow:O} ms={settle.Elapsed.TotalMilliseconds:F1} submitted={edits.Count}");
+                using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
+                foreach(var e in edits)
+                {
+                    if(e.NativeField is null){Console.WriteLine($"UNVERIFIED {tab} field={e.Field} row={e.Id} (non-position storage)");failed=true;continue;}
+                    using var command=new SqlCommand("SELECT ["+e.NativeField+"] FROM dbo.positions WHERE id=@id",conn);
+                    command.Parameters.AddWithValue("@id",e.Id); var actual=command.ExecuteScalar();
+                    var match=actual is string s ? s==e.Text : double.TryParse(e.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out double n) && actual is not null and not DBNull && Math.Abs(Convert.ToDouble(actual)-n)<.00001;
+                    Console.WriteLine($"SQL {tab} field={e.Field} row={e.Id} verified={match}"); if(!match)failed=true;
+                }
+                var lat=edits.Skip(1).Select(e=>e.NextMs).Order().ToArray();
+                if(lat.Length>0) Console.WriteLine($"RESULT {tab} edits={edits.Count}/30 p95_ms={lat[(int)Math.Ceiling(lat.Length*.95)-1]:F1} max_ms={lat[^1]:F1} enter_max_ms={edits.Max(e=>e.EnterMs):F1}");
+            }
+            return failed?1:0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        finally {window?.Close();app?.Shutdown();}
+    }
+    static string? NativeField(string tab,string key)=>tab switch
+    {
+        "Estimate"=>key switch {"name"=>"name","unit"=>"unit","basis"=>"basis","qty"=>"qty","price"=>"price","purchase"=>"purchase_price","work"=>"work_price","note"=>"note","areaUnit"=>"area_manual",_=>null},
+        "Materials"=>key switch {"Наименование"=>"name","Ед."=>"unit","Кол-во"=>"qty","Цена клиенту"=>"price","Закуп за ед."=>"purchase_price","Пометки"=>"cost_note",_=>null},
+        _=>key switch {"name"=>"name","unit"=>"unit","qty"=>"qty","m_ucost"=>"purchase_price","m_uprice"=>"price","w_ucost"=>"work_cost","w_usell"=>"work_sell",_=>null}
+    };
+    static string TextFor(string tab,string key,string? field,string old,int i)
+    {
+        if(field is "name" or "note" or "cost_note" or "basis") return "S01 measurement "+DateTime.UtcNow.ToString("HHmmss",CultureInfo.InvariantCulture)+"-"+(i+1).ToString(CultureInfo.InvariantCulture);
+        if(field=="unit") return old=="шт"?"м":"шт";
+        if(key=="supplier" || key=="Поставщик") return "S01 test supplier";
+        if(double.TryParse(old,NumberStyles.Float|NumberStyles.AllowThousands,CultureInfo.GetCultureInfo("ru-RU"),out var n) ||
+            double.TryParse(old,NumberStyles.Float|NumberStyles.AllowThousands,CultureInfo.InvariantCulture,out n))
+            return (n+1.25).ToString("0.#####",CultureInfo.InvariantCulture);
+        return (i+11).ToString(CultureInfo.InvariantCulture);
+    }
+}

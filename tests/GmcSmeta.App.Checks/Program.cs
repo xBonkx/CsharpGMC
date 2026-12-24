@@ -88,6 +88,7 @@ internal static class Program
             Console.WriteLine("PASS equal Materials Snapshot ownership");
             return 0;
         }
+        if (args is ["--runtime-input-burst-check"]) return RuntimeInputBurstChecks.Run();
         if (args is ["--runtime-cost-cells"]) return RuntimeCostCellChecks.Run();
         if (args is ["--s01-order-issue-document-check"]) return S01OrderIssueDocumentChecks.Run();
         if (args is ["--s01-runtime-admission-contract"]) return S01RuntimeAdmissionChecks.Run();
@@ -255,6 +256,13 @@ internal static class Program
                 var visitsApp = CreateApplication();
                 try { AcceptedCostVisitsChecks.Run(); }
                 finally { visitsApp.Shutdown(); }
+                return 0;
+            }
+            if (args is ["--instant-input-burst-check"])
+            {
+                var burstApp = CreateApplication();
+                try { GridEditInteraction.Install(); InstantInputBurstChecks.Run(); }
+                finally { burstApp.Shutdown(); }
                 return 0;
             }
             if (args is ["--scoped-enter-check"] or ["--scoped-enter-check", "kp" or "materials" or "summary" or "totals" or "ks"])
