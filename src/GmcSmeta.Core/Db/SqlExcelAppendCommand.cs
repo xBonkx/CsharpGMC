@@ -325,7 +325,7 @@ internal sealed partial class SqlExcelAppendCommand : ISqlWriteAdapter
         return ids.ToArray();
     }
 
-    private string MarkerPrefix(Guid? operation = null) => (MixedAppend ? "ExcelMixedAppendV2|" : AddsExistingRoot ? "ExcelRootAppendV2|" : "ExcelAppendV2|") +
+    private string MarkerPrefix(Guid? operation = null) => (ChildOnly ? "ExcelChildAppendV2|" : MixedAppend ? "ExcelMixedAppendV2|" : AddsExistingRoot ? "ExcelRootAppendV2|" : "ExcelAppendV2|") +
         (operation ?? Intent.OperationId).ToString("N") + "|" + payloadDigest + "|";
 
     private void WriteMarker(SqlConnection conn, SqlTransaction tx, string sectionIds, string digest)

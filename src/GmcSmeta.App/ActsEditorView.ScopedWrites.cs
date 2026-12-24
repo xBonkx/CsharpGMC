@@ -1551,10 +1551,14 @@ public partial class ActsEditorView
         }
         try
         {
-            // At most the selected row, its child header and root header.
-            // Use row identity: collection notifications may move selection.
+            // Remove only the selected row and headers that became empty
+            // along its confirmed ancestor chain. In the unchanged collection
+            // the reverse-order indices are exact; notifications may move rows.
             foreach(var item in removed.Reverse())
-                if(!rows.Remove(item.Row)) { Restore(); return null; }
+            {
+                if(item.Index<rows.Count && ReferenceEquals(rows[item.Index],item.Row)) rows.RemoveAt(item.Index);
+                else if(!rows.Remove(item.Row)) { Restore(); return null; }
+            }
             foreach(var (row,n) in numbers) row.Num=n.After;
             if(change.Section is not null) section.Row.Amount=change.Section;
             return Restore;

@@ -292,6 +292,11 @@ public sealed class SqlLinkedFinancialGraphTests
         // legal/group and archival fences, procurement/act/movement/issue absence,
         // and the lock policy, is identical to the already admitted leaf writer.
         Assert.Equal(leaf,family.Replace(known,"child.parent_id=p.id",StringComparison.Ordinal));
+        var vacant=SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,knownChildrenCount:2,companyFreeFamily:true);
+        Assert.Contains("c.company_id IS NULL",vacant);
+        Assert.Equal(family,vacant.Replace("c.company_id IS NULL","c.company_id=@company",StringComparison.Ordinal));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,companyFreeFamily:true));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,knownChildrenCount:2,companyFreeFamily:true));
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,knownChildrenCount:2));
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,summaryOperands:true,exactPosition:true,knownChildrenCount:2));
         Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,knownChildrenCount:SqlEstimateIdentityCommand.MaxProvenFamilyComponents+1));

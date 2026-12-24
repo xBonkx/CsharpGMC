@@ -7,7 +7,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     IReadOnlyDictionary<long, (EstimateRow Before, EstimateRow After)> Positions,
     IReadOnlyList<(EstimateRow Before, EstimateRow After)> Sections, SqlWriteChange[] Changes)
 {
-    // Composition retains the actual first postimage. Project the seven header fields once and
+    // Composition retains the actual first postimage. Project the direct header fields once and
     // the addressed row once: do not infer a mixed change from equal display decimals.
     private AcceptedMoneyImage? Prefix { get; init; }
     internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token)
@@ -21,6 +21,7 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
             change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) ||
             result.Totals.Pnr!=Document.Totals.Pnr || result.Totals.Transport!=Document.Totals.Transport ||
+            result.Totals.Smr!=Document.Totals.Smr ||
             Create(Document,result,[input.Intent.Changes],token) is not {} rows || rows.Positions.Count!=1 ||
             !rows.Positions.ContainsKey(scalar.PositionId)) return null;
         return rows with {Prefix=this,Basis=this.Basis};

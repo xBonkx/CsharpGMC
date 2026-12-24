@@ -95,6 +95,53 @@ public sealed class SqlExcelKeptFamilyTests
     }
 
     [Fact]
+    public void ExactExistingTailFamilyAddsOnlyNewLeavesAndOwnChildShape()
+    {
+        IReadOnlyList<IReadOnlyList<object?>> rows=[
+            ["№","Наименование","Ед.","Кол-во","Цена","Всего","Обоснование"],
+            [null,"П1",null,null,null,null,null],
+            [1,"Установка","шт",1,100,100,"СП-1"],
+            [null,"Крепёж","компл",2,null,null,"ТУ-1"],
+            [null,"Регулятор","шт",3,null,null,"ТУ-2"],
+            [null,"Датчик","шт",4,null,null,"ТУ-3"],
+            [null,"Итого",null,null,null,100,null]];
+        var block=Assert.Single(ExcelImportParser.ParseWorkbook("спецификация.xlsx",[("Лист1",rows)]).Blocks);
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(block,Root,Member).Selection);
+        Assert.Equal(new[]{14L},selected.ExistingSections);
+        var parent=Assert.IsType<SqlExcelAppendCommand.ChildAppendTarget>(selected.ChildParent);
+        Assert.Equal((101L,"Установка",1),(parent.Id,parent.Name,parent.ExistingChildren));
+        Assert.Equal(new[]{101L,102L},selected.Kept.Select(x=>x.Existing.Id));
+        var added=Assert.Single(selected.Added.Sections);
+        Assert.Equal(new[]{("Регулятор",5),("Датчик",6)},added.Positions.Select(p=>(p.Name,p.SourceRow)));
+        Assert.All(added.Positions,p=>Assert.Empty(p.Children));
+        Assert.Equal(SqlServerExcelAppend.ValidateInput("файл.xlsx",[block],default).Single(),
+            SqlServerExcelAppend.ValidateInput("файл.xlsx",[selected.Added],default).Single());
+
+        List<(long Id,long? Parent,int Order,bool OutOfKp)> old=[(17,null,0,false),(101,null,4,false),(102,101,5,false)];
+        Assert.Equal(6,SqlExcelAppendCommand.ChildTailOrder(old,parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([..old,(19,null,6,false)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([(17,null,0,false),(101,null,4,false),(102,101,5,true)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([(101,null,0,false),(102,101,int.MaxValue,false)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([(101,null,0,false)],parent,2));
+
+        using var stage=SqlServerExcelPositionBatch.NewTable();
+        int index=0;long chars=0;
+        SqlServerExcelPositionBatch.AddSectionRows(stage,14,added,ref index,ref chars,_=>throw new InvalidOperationException(),default,6,"hash",externalChildren:true);
+        Assert.Equal(new[]{(0,-1,6),(1,-1,7)},stage.Rows.Cast<System.Data.DataRow>().Select(r=>((int)r["idx"],(int)r["parent_idx"],(int)r["row_order"])));
+        var shape=SqlKpCopyUndoSql.AppendedChildrenShape(new(14,6),parent.Id,[14,73]);
+        Assert.Equal(new[]{(14L,14L,(long?)101,6),(73L,14L,(long?)101,7)},shape.Select(p=>(p.Id,p.SystemId,p.ParentId,p.Order)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedChildrenShape(new(14,6),parent.Id,[101,73]));
+        Assert.Contains("WHERE m.parent_id IS NOT NULL",SqlKpCopyUndoSql.OwnChildRemovalSql);
+        Assert.DoesNotContain("DELETE sy",SqlKpCopyUndoSql.OwnChildRemovalSql);
+
+        Assert.Null(Select(block,Root,Member with {Quantity=9}).Selection);
+        Assert.Null(Select(block,Root,Member,Member with {Id=108,Name="Не указано в Excel",SourceRow=12}).Selection);
+        Assert.Null(Select(block,Root with {HasSignedAct=true},Member).Selection);
+        block.Sections[0].Positions[0].Children[2].Name="РЕГУЛЯТОР";
+        Assert.Null(Select(block,Root,Member).Selection);
+    }
+
+    [Fact]
     public void ExternalDependenciesPhysicalFamilySourceIdentityAndExactValuesCannotBeSubstituted()
     {
         var block=Parse();

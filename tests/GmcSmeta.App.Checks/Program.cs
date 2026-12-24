@@ -94,13 +94,16 @@ internal static class Program
         if (args is [var mixed, var manifest, var outcome] && mixed is ("--s01-owned-pnr-quantity-check" or "--s01-owned-pnr-sale-check" or
             "--s01-owned-quantity-pnr-check" or "--s01-owned-sale-pnr-check" or "--s01-owned-transport-quantity-check" or
             "--s01-owned-transport-sale-check" or "--s01-owned-quantity-transport-check" or "--s01-owned-sale-transport-check" or
+            "--s01-owned-smr-quantity-check" or "--s01-owned-smr-sale-check" or
+            "--s01-owned-quantity-smr-check" or "--s01-owned-sale-smr-check" or
             "--s01-owned-expense-quantity-check" or "--s01-owned-expense-sale-check" or
             "--s01-owned-quantity-expense-check" or "--s01-owned-sale-expense-check") &&
             outcome is ("confirm" or "refuse"))
             return OwnedPnrQuantityChecks.Run(manifest, outcome=="refuse",sale:mixed.Contains("sale",StringComparison.Ordinal),
                 reverse:mixed.StartsWith("--s01-owned-quantity-",StringComparison.Ordinal) || mixed.StartsWith("--s01-owned-sale-",StringComparison.Ordinal),
                 transport:mixed.Contains("transport",StringComparison.Ordinal),
-                expenseKind:mixed.Contains("expense",StringComparison.Ordinal) ? SqlTotalsArticle.TransportCost : null);
+                expenseKind:mixed.Contains("expense",StringComparison.Ordinal) ? SqlTotalsArticle.TransportCost : null,
+                smr:mixed.Contains("smr",StringComparison.Ordinal));
         if (args is [var expenseCheck,var expenseManifest,var expenseOutcome,var expenseField,var rootField,var order] &&
             expenseCheck is ("--s01-owned-mixed-expense-check" or "--s01-owned-mixed-expense-clear-check") &&
             expenseOutcome is ("confirm" or "refuse") && rootField is ("qty" or "price") && order is ("expense" or "root") &&

@@ -7,10 +7,10 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlEstimateIdentityCommand
 {
     // The existing Excel replacement proof knows every native child and its
-    // incoming ranges. Reuse it for a root-only name edit, not a bulk rewrite.
+    // incoming ranges. Reuse it for root-only name/unit edits, not a bulk rewrite.
     private static Row[]? CostTabFamily(SqlEstimateIdentityOriginal original,long id,string field)
     {
-        if(field!="name" || original.Owner is not ({ CompanyId:null, Form:"" } or { CompanyId:>0, Form:"" or "kp" }) ||
+        if(field is not ("name" or "unit") || original.Owner is not { CompanyId:null or >0, Form:"" or "kp" } ||
             !SupportsCostTabRootText(original,id,field)) return null;
         return ReplacementFamily(original,[id]) is { Length:>0 } children && children.All(child=>child.Parent==id)
             ? children : null;
@@ -27,7 +27,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             !CostRowPreview.TryGetUniqueById(data.Rows,id,SqlServerCostSummary.PreviewRowId,out var row) ||
             row is not { ProcurementIdentityKnown:true,NativeProcurementId:null,Fact:false,FactPrice:null,Supplier.Length:0 } ||
             row.SystemId!=original.Rows[id].System || row.Name!=(string?)original.Rows[id].Name.Value ||
-            row.Unit!=(string?)original.Rows[id].Unit.Value || row.Qty!=(original.Rows[id].Quantity.Value is double q?Money.FromDouble(q):0m)) return false;
+            row.Unit!=((string?)original.Rows[id].Unit.Value??"") || row.Qty!=(original.Rows[id].Quantity.Value is double q?Money.FromDouble(q):0m)) return false;
         var shown=data.PlanComponents.Where(c=>c.Parent==id).OrderBy(c=>c.Id).ToArray();
         return shown.Length==children.Length && shown.Zip(children).All(pair=>pair.First.Id==pair.Second.Id &&
             pair.First.System==pair.Second.System && pair.First.Procurement is null && !pair.First.Fact);
@@ -53,7 +53,10 @@ internal sealed partial class SqlEstimateIdentityCommand
     private void RequireCostTabFamilyRoot(SqlConnection conn,SqlTransaction tx,
         CancellationToken token,bool pin)
     {
-        if(original.Owner.CompanyId is >0)
+        // Preserve the admitted unlabelled ordinary family route. A KP-tagged
+        // family (even without a company) gets the same strict owner/range
+        // proof as the company-backed one.
+        if(original.Owner.CompanyId is >0 || original.Owner.Form=="kp")
             SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,selected.Single(),token,
                 knownChildren:excelReplacementFamily!.Children.Select(child=>child.Id).ToArray());
         else _=ReadExcelReplacementLeafEvidence(conn,tx,token,pin);

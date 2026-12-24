@@ -61,10 +61,10 @@ public sealed class OwnPnrQuantityWindowTests
     }
 
     [Fact]
-    public void MixedArticlesIncludeExactlyFiveExpensesAndTwoIndependentClientAmounts()
+    public void MixedArticlesIncludeExactlyFiveExpensesAndThreeDirectClientAmounts()
     {
         Assert.Equal(new[]{SqlTotalsArticle.PnrCost,SqlTotalsArticle.TransportCost,SqlTotalsArticle.ConsumablesCost,
-            SqlTotalsArticle.OtherCost,SqlTotalsArticle.ReserveCost,SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount},
+            SqlTotalsArticle.OtherCost,SqlTotalsArticle.ReserveCost,SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount,SqlTotalsArticle.SmrAmount},
             SqlTotalsArticlePolicy.Articles.Where(SqlTotalsArticlePolicy.IsMixedRootArticle));
     }
 
@@ -85,7 +85,7 @@ public sealed class OwnPnrQuantityWindowTests
         Assert.True(Exact(page));
         var wrongArticle=kind==SqlTotalsArticle.PnrAmount ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount;
         Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,field,wrongArticle,articleFirst));
-        Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,field,SqlTotalsArticle.SmrAmount,articleFirst));
+        Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,field,SqlTotalsArticle.SmrPercent,articleFirst));
         Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,field,kind,!articleFirst));
         var other=field==SqlPositionNumericField.Quantity ? SqlPositionNumericField.SalePrice : SqlPositionNumericField.Quantity;
         Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,other,kind,articleFirst));

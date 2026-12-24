@@ -438,7 +438,8 @@ public partial class EstimateView
                         OwnsMixedArticlePublication(burst,read);
                     tab.InputPrefix=new WarmEstimateArticle(articleInput,delta,read,Basis,()=>Owns() && Basis() &&
                         PnrEdit.Text==(image.Totals.Pnr==0m ? "0" : N2(image.Totals.Pnr)) &&
-                        TransportEdit.Text==(image.Totals.Transport==0m ? "0" : N2(image.Totals.Transport)) && TotalText.Text==N2(image.Totals.Total),
+                        TransportEdit.Text==(image.Totals.Transport==0m ? "0" : N2(image.Totals.Transport)) &&
+                        (articleInput.Field!="smr_amount" || SmrEdit.Text==N2(image.Statistics.Smr)) && TotalText.Text==N2(image.Totals.Total),
                         financial.MatchesMixedRoot);
                 }
             }

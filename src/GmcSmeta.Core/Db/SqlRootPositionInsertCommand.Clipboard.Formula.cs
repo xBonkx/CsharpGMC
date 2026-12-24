@@ -58,10 +58,14 @@ internal sealed partial class SqlRootPositionInsertCommand
             EstimateDocument? source=null,EstimateRow? root=null,Original? liveSection=null,bool bindPlainFamily=false)
         {
             bool plain=PlainDisplayRoot(row);
-            if (row.GetType()!=typeof(CopiedRow) || plain && (!bindPlainFamily || row.Children is not {Count:>0}) ||
+            if (row.GetType()!=typeof(CopiedRow) || plain && !bindPlainFamily ||
                 !Admitted(owner) || !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || id<=0 || system<=0) return null;
-            if(row.Children is {Count:>0} parts)
+            // A mixed stamped paste can include a complete leaf in the same
+            // native publication. Its zero-child proof is issued by the same
+            // opening reader, not inferred from a missing clipboard DTO.
+            if(row.Children is {Count:>0} || bindPlainFamily && source is not null)
             {
+                var parts=row.Children??[];
                 if(source is not {Locked:false,MoneyFromStages:false,PositionsInOrder:EstimateReader.OpeningPositions pub} ||
                     source.ContractId!=owner.ContractId || source.Form!=owner.Form || source.NativePositionOrders?.Count!=source.Positions || root is null || root.Id!=id || root.SystemId!=system ||
                     root.SortKey<0 || parts.Count>=source.Rows.Count-root.SortKey ||
@@ -76,7 +80,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                         child.Qty!=copy.Qty || child.Price!=0 || child.WorkPrice.HasValue || child.PurchasePrice!=copy.FormulaPurchasePrice || child.Note!=copy.Note ||
                         (string.IsNullOrWhiteSpace(child.Formulas) || child.Formulas.Trim()=="{}" ? "" : child.Formulas)!=copy.Formulas) return null;
                 }
-                if(plain)
+                if(plain || parts.Count==0)
                 {
                     int n=0;
                     foreach(var (input,parentOrdinal) in FlattenClipboardFamilies([row]))
@@ -110,10 +114,11 @@ internal sealed partial class SqlRootPositionInsertCommand
                     }
                     sectionParent=(int?)parent;
                 }
-                return new(row with {Children=Array.AsReadOnly(parts.ToArray())},nonce,owner,null,
+                return new(row with {Children=parts.Count==0 ? null : Array.AsReadOnly(parts.ToArray())},nonce,owner,null,
                     new(owner.ContractId,system,Enumerable.Range(start,1+parts.Count).Select(i=>pub[i].Id).ToArray(),ClipboardImages.GetOrCreateValue(pub),start,source.NativeSectionOrders?.GetValueOrDefault(system),sectionParent,
                         sectionParent is int p ? source.NativeSectionOrders?.GetValueOrDefault(p) : null,liveSection is not null,plain));
             }
+            if (plain || bindPlainFamily) return null;
             if (!numbers.TryGetValue((id,"qty"),out var qty) || !numbers.TryGetValue((id,"price"),out var sale) ||
                 !numbers.TryGetValue((id,"purchase_price"),out var purchase) || !numbers.TryGetValue((id,"work_price"),out var work))
                 return null;
@@ -147,7 +152,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         if(!roots.Any(r=>r is FirstFormulaCopy)) return !liveDuplicate && BatchMoneyBasis(document);
         var donors=new HashSet<long>();
-        if(!ProvenComponentFormulaFamilies(roots,donors:donors) || created is not null &&
+        if(liveDuplicate && !roots.All(HasMaterialFamilyShape) || !ProvenComponentFormulaFamilies(roots,donors:donors) || created is not null &&
             (created.Length!=donors.Count || created.Any(donors.Contains))) return false;
         var maps=new Dictionary<long,string>();
         // Index only the requested roots, in one pass over the fresh publication. Inserting a

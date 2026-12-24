@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -71,4 +72,74 @@ public sealed class AcceptedWarmArticleTotalsTests
         Assert.Null(image.WarmArticleTotals(read with {Totals=f.Grid.WithExpense(key,99m)},expense.Published));
         Assert.Null(image.WarmArticleTotals(read with {HistoryLost=true},expense.Published));
     }
+    [Theory]
+    [InlineData(SqlPositionNumericField.Quantity)]
+    [InlineData(SqlPositionNumericField.SalePrice)]
+    public void FixedSmrAndLiteralRootShareOneNativeCutAndBothPreviewOrders(SqlPositionNumericField field)
+    {
+        const SqlTotalsArticle kind=SqlTotalsArticle.SmrAmount;
+        var f=OwnTotalsBothClientReadbackTests.Publish(true,"sum",2);
+        var values=f.Before.ToArray(); values[(int)kind]=SqlWriteValue.From(11d);
+        var original=f.Capture(values);
+        var (before,grid)=f.Full(values);
+        var nonce=f.Write(kind,27.12m).Command.FixtureNonce!;
+        var header=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),f.Session,
+            new Dictionary<SqlTotalsArticle,decimal?>{{kind,27.12m}});
+        var preparedHeader=SqlWriteExecutor.Prepare(header.Intent,header);
+        Assert.True(header.CanPrecedeArticle(kind,original,f.Session));
+        Assert.Contains(header.Intent.Expectations,e=>e.Target.Field=="smr_mode" && e.Expected.MatchesNative("sum"));
+        var a=new EstimateRow(RowKind.Position,1,1,42,false,"1","Клапан","шт",3m,25.225m,Money.Amount(3m,25.225m),null,false,"")
+            {SystemId=5,WorkPrice=1.53m};
+        var b=a with {Id=43,SortKey=2,Qty=2.5m,Price=15.125m,Amount=Money.Amount(2.5m,15.125m),WorkPrice=2.337m};
+        var section=new EstimateRow(RowKind.System,0,0,0,false,"","П1","",0,0,a.Amount+b.Amount,null,false,""){SystemId=5};
+        var doc=new EstimateDocument(before.Id,"КП","КП","","",before.Form,before.VatRate,true,false,"",1,2,[section,a,b],[a,b],before)
+            {SmrMode="sum",RoundRows=true,Statistics=EstimateReader.Statistics(before)};
+        using var native=new DataTable();
+        foreach(var type in new[]{typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
+                    typeof(string),typeof(string),typeof(string),typeof(string)})
+            native.Columns.Add("c"+native.Columns.Count,type);
+        native.Rows.Add(original.ProtocolEpoch,5L,original.ObjectId,a.Name,a.Unit,DBNull.Value,DBNull.Value,"КП","П1",before.Form);
+        using var reader=native.CreateDataReader(); Assert.True(reader.Read());
+        var leaf=new SqlNoteWriteBaseline(reader,before.Id,a.Id,true);
+        var number=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,
+            new SqlScopedNumericCell(leaf,field,SqlWriteValue.From((double)(field==SqlPositionNumericField.Quantity ? a.Qty : a.Price)),SqlWriteValue.From(null)),
+            Guid.NewGuid(),f.Session,"5.5",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var root=SqlWriteExecutor.Prepare(number.Intent,number);
+        Assert.NotNull(number.ProjectLiteralEstimateNumber());
+        Assert.False(root.DomainScope.ConflictsWith(preparedHeader.DomainScope));
+
+        var articleImage=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,original,header.Intent.Changes));
+        var edit=new EstimateEditPreview.Edit(a.Id,SqlPositionNumericPolicy.Column(field),"5.5");
+        var rootOnly=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,[edit]));
+        var both=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(articleImage.Document,[edit]));
+        var rootImage=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.Create(doc,rootOnly,[number.Intent.Changes],default));
+        var firstSmr=Assert.IsType<AcceptedMoneyImage>(articleImage.WithRootLiteral(both,root,default));
+        var firstRoot=Assert.IsType<AcceptedMoneyImage>(rootImage.WithMixedArticle(original,preparedHeader));
+        Assert.Equal(firstRoot.Document.Totals,firstSmr.Document.Totals);
+        Assert.Equal(27.12m,firstRoot.Document.Totals.Smr);
+        Assert.Equal(rootOnly.Totals.Materials,firstRoot.Document.Totals.Materials);
+        Assert.Equal(rootOnly.Totals.Pnr,firstRoot.Document.Totals.Pnr);
+        Assert.Equal(rootOnly.Totals.Transport,firstRoot.Document.Totals.Transport);
+        Assert.Equal(firstRoot.Positions[a.Id],firstSmr.Positions[a.Id]);
+        Assert.Same(doc,firstRoot.Basis); Assert.Same(doc,firstSmr.Basis);
+        Assert.Null(articleImage.WithRootLiteral(both with {Totals=both.Totals with {Smr=before.Smr}},root,default));
+        var read=new SqlServerCostTotals.OwnedTotals(grid,original,new(original.ProtocolEpoch,10,1,7),
+            new HashSet<string>{SqlTotalsArticleCommand.FixtureKind},false){Document=before};
+        var after=values.ToArray(); after[(int)kind]=SqlWriteValue.From(27.12d);
+        Assert.True(f.Full(after).Grid.SameTotals(articleImage.WarmArticleTotals(read,read.Cursor)));
+        var c=header.Intent.Changes.Single();
+        var receipt=new SqlWriteReceipt(header.Intent,[new(c.Target,c.Expected,c.Desired)]);
+        Assert.True(header.MatchesIndependentArticle(receipt,f.Capture(after)));
+        var changedMode=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Single().Invoke(
+            [original.ContractId,original.ObjectId,original.ProtocolEpoch,original.Form,after,original.Locked,
+                SqlWriteValue.From("percent"),true,null,null,false,false,false,false]);
+        Assert.True(original.SameIdentity(changedMode));
+        Assert.False(header.MatchesIndependentArticle(receipt,changedMode));
+        Assert.Null(articleImage.WarmArticleTotals(read with {Original=changedMode},read.Cursor));
+        var inverse=header.CreateInverse(f.Session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.Equal(c.Desired,inverse.Intent.Changes.Single().Expected);
+        Assert.Equal(c.Expected,inverse.Intent.Changes.Single().Desired);
+    }
+
 }

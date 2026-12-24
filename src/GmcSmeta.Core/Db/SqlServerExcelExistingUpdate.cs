@@ -760,21 +760,24 @@ public static partial class SqlServerExcelExistingUpdate
         }
     }
 
-    internal static void VerifyNewOrdinaryRoots(SqlConnection conn,SqlTransaction tx,bool protectedCatalog,bool mixedStage=false)
+    internal static void VerifyNewOrdinaryRoots(SqlConnection conn,SqlTransaction tx,bool protectedCatalog,bool mixedStage=false,long? externalParent=null)
     {
         // The mixed stage includes genuinely new sections too; only existing-section
         // roots need the collision check against the pre-existing names.
         var table=mixedStage ? "#excel_rows" : "#excel_new";
         var section=mixedStage ? "system_id" : "sy";
-        var existing=mixedStage ? "n.parent_idx IS NULL AND NOT EXISTS(SELECT 1 FROM #excel_sections sy WHERE sy.id=n.system_id) AND " : "";
+        var existing=mixedStage ? (externalParent is null ? "n.parent_idx IS NULL" : "n.parent_idx=-1")+
+            " AND NOT EXISTS(SELECT 1 FROM #excel_sections sy WHERE sy.id=n.system_id) AND " : "";
+        var parentFilter=externalParent is null ? "p.parent_id IS NULL" : "p.parent_id=@externalParent";
         using var duplicates=new SqlCommand($"""
             SELECT (SELECT COUNT_BIG(*) FROM {table} n WHERE {existing}EXISTS(
                 SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
-                WHERE p.system_id=n.{section} AND p.parent_id IS NULL AND p.name=n.name AND p.unit=n.unit))
+                WHERE p.system_id=n.{section} AND {parentFilter} AND p.name=n.name AND p.unit=n.unit))
             """+(protectedCatalog ? $"""
               + (SELECT COUNT_BIG(*) FROM (SELECT n.{section},CONVERT(nvarchar(2000),n.name) name,n.unit FROM {table} n
                  WHERE {existing}1=1 GROUP BY n.{section},CONVERT(nvarchar(2000),n.name),n.unit HAVING COUNT_BIG(*)>1) duplicates)
               """ : ""),conn,tx);
+        if(externalParent is long parent)duplicates.Parameters.Add("@externalParent",SqlDbType.BigInt).Value=parent;
         if(SqlInteger.RequireInt64(duplicates.ExecuteScalar())!=0)
             throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");
     }

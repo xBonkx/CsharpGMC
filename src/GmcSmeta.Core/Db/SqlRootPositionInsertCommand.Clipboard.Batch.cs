@@ -30,18 +30,21 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     // Shape only: the worker still verifies the local map and all native source cells for every root.
     internal static bool HasMaterialFamilyShape(CopiedRow row) =>
-        row.Children is {Count:>0} && !EstimateStatistics.IsWorkName(row.Name);
+        row.Children is {Count:>0} && HasMaterialClipboardRootShape(row);
+
+    internal static bool HasMaterialClipboardRootShape(CopiedRow row) =>
+        !EstimateStatistics.IsWorkName(row.Name);
 
     internal static bool NeedsNativeFamilyProof(IReadOnlyList<CopiedRow> rows)
     {
-        bool map=false,plain=false,allFamilies=true;
+        bool map=false,plain=false,hasFamily=false,hasLeaf=false;
         foreach(var row in rows)
         {
             if(row.Children?.Any(c=>c.Formulas.Length!=0)==true) return true;
-            allFamilies&=row.Children is {Count:>0};
+            if(row.Children is {Count:>0}) hasFamily=true; else hasLeaf=true;
             if(string.IsNullOrWhiteSpace(row.Formulas) || row.Formulas.Trim()=="{}") plain=true; else map=true;
         }
-        return allFamilies && plain && map;
+        return hasFamily && map && (plain || hasLeaf);
     }
 
     private static bool ProvenComponentFormulaFamilies(IReadOnlyList<CopiedRow> rows,string? nonce=null,Guid? epoch=null,HashSet<long>? donors=null)
@@ -49,23 +52,25 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(rows.Count is 0 or > PastedPositions.MaxRows) return false;
         donors??=[];
         SourceFamily? previous=null;
-        bool hasComponentMap=false,hasPlain=false,hasFormula=false;
+        bool hasComponentMap=false,hasPlain=false,hasFormula=false,hasFamily=false,hasLeaf=false;
         foreach(var row in rows)
         {
-            if(row is not FirstFormulaCopy {Origin:{ } origin,Children:{ } parts} proof ||
-                !proof.Unchanged || !HasMaterialFamilyShape(proof) ||
+            var parts=row.Children??[];
+            if(row is not FirstFormulaCopy {Origin:{ } origin} proof ||
+                !proof.Unchanged || !HasMaterialClipboardRootShape(proof) ||
                 origin.Ids.Length!=parts.Count+1 || origin.Ids.Length>PastedPositions.MaxRows-donors.Count ||
                 nonce is not null && proof.Nonce!=nonce || epoch.HasValue && proof.Epoch!=epoch ||
                 previous is not null && (!ReferenceEquals(previous.Image,origin.Image) || previous.Contract!=origin.Contract ||
                     origin.At<previous.At+previous.Ids.Length)) return false;
             // Ordinary and formula stamps are both issued only from the same native publication.
+            if(parts.Count>0) hasFamily=true; else hasLeaf=true;
             if(origin.Plain) hasPlain=true;
             else {hasFormula=true; hasComponentMap=hasComponentMap || parts.Any(c=>c.Formulas.Length!=0);}
 
             foreach(var id in origin.Ids) if(id<=0 || !donors.Add(id)) return false;
             previous=origin; nonce??=proof.Nonce; epoch??=proof.Epoch;
         }
-        return hasComponentMap || hasPlain && hasFormula;
+        return hasFamily && (hasComponentMap || hasFormula && (hasPlain || hasLeaf));
     }
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
@@ -238,6 +243,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         bool formula=rows.Any(r=>r is FirstFormulaCopy);
         if(sourceRoots.Count<2 || sourceRoots.Count!=rows.Count || anchor!=sourceRoots[^1] ||
+            formula && !rows.All(HasMaterialFamilyShape) ||
             !(formula ? rows[0] is FirstFormulaCopy f && SupportsPastedClipboardFamilies(f.Nonce,section,rows,anchor) :
                 SupportsClipboardFamiliesTarget(section,rows,anchor))) return false;
         var native=Members(section).ToDictionary(m=>m.Id);

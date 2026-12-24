@@ -118,12 +118,12 @@ public partial class EstimateView
 
     // The #956 native/display route already checked the complete journal window,
     // the terminal row, structural identity and the displayed totals in this Snapshot.
-    private static ScopedFinancialBasis? TryReadOwnLiteralFinancial(SqlConnection connection, SqlTransaction transaction,
+    private static ScopedFinancialBasis? TryReadOwnCellFinancial(SqlConnection connection, SqlTransaction transaction,
         string nonce, int contract, SqlWriteFeedCursor cursor, CancellationToken token,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
         ScopedFinancialBasis? displayed, SqlWriteFeedCursor? floor, SqlWriteFeedPage? page,
         SqlSectionIdentity? owner, SqlPurchasePriceOriginal? native, CellReadback? sparse, EstimateDocument document,
-        SqlEstimateIdentityOriginal? readIdentity, LiteralSeriesNatives? pairNative, Guid session)
+        SqlEstimateIdentityOriginal? readIdentity, LiteralSeriesNatives? pairNative, Guid session, ScopedCells? verifiedCells)
     {
         if (floor is null || page is null || displayed is null || !ReferenceEquals(displayed.Cursor, floor) ||
             !ReferenceEquals(page.Cursor, cursor) || sparse is not { Journal: null } ||
@@ -134,7 +134,24 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         bool TermsCurrent() => SqlLinkedFinancialGraph.LiteralTermsCurrent(connection, transaction, original.Graph, token);
         SqlLinkedFinancialGraph.Snapshot? graph;
-        if (native is not null && owner is not null && original.Identity == owner && sparse.Structure is { } structure &&
+        if (verifiedCells is not null && readIdentity is { EstimateCells: true } && readIdentity.Nonce == nonce &&
+            readIdentity.Owner == original.Identity && sparse.Writes is [(SqlSchema32NoteCommand note, var ownNote)] &&
+            note.Nonce == nonce && note.Intent.ProtocolEpoch == floor.ProtocolEpoch && note.Intent.ClientSessionId == session &&
+            (pending is null || ReferenceEquals(pending.Value.Command.Adapter,note) && ReferenceEquals(pending.Value.Receipt,ownNote)) &&
+            ownNote.Changes is [{ Target: { Entity: SqlWriteEntity.Position } target }])
+        {
+            // Only reuse a native original already reconciled by ReadCellOriginals;
+            // a note-shaped receipt or an unchanged rounded display is not enough.
+            var fresh = target.Field switch
+            {
+                "note" when verifiedCells.MatchesEstimateTextReceipt(note,ownNote) => verifiedCells.Notes.GetValueOrDefault(target.Id),
+                "cost_note" when note.MatchesSingleMaterialNoteReadback(ownNote,verifiedCells.AdditionalText) =>
+                    verifiedCells.AdditionalText.GetValueOrDefault((target.Id,target.Field)),
+                _ => null
+            };
+            graph = fresh is null ? null : SqlLinkedFinancialGraph.AfterOwnNote(original.Graph,readIdentity.Owner,floor,page,fresh,ownNote,TermsCurrent);
+        }
+        else if (native is not null && owner is not null && original.Identity == owner && sparse.Structure is { } structure &&
             ReferenceEquals(structure.Cursor, floor) && structure.Identity.Owner == owner &&
             sparse.Writes is [(SqlPurchasePriceKeyCommand number, var own)] && number.FixtureNonce == nonce &&
             (pending is null || ReferenceEquals(pending.Value.Command.Adapter, number) && ReferenceEquals(pending.Value.Receipt, own)))
@@ -183,10 +200,11 @@ public partial class EstimateView
         SqlTransaction transaction, string nonce, int contract, SqlWriteFeedCursor cursor,
         IReadOnlySet<string> enabledKinds, CancellationToken token,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
-        Func<ScopedFinancialBasis?> tryOwnLiteral)
+        Func<ScopedFinancialBasis?> tryOwnCell)
     {
         if (!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-            (pending is null || pending.Value.Command.Adapter is SqlPurchasePriceKeyCommand) && tryOwnLiteral() is { } own) return own;
+            (pending is null || pending.Value.Command.Adapter is SqlPurchasePriceKeyCommand or SqlSchema32NoteCommand) &&
+            tryOwnCell() is { } own) return own;
         if (pending is { Command.Adapter: SqlFinancialGraphCommand { Original.SummaryLink: not null } family })
         {
             if (cursor.IsPartial || !enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;

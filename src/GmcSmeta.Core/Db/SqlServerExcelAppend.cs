@@ -103,7 +103,7 @@ public static class SqlServerExcelAppend
     // Both the legacy revision wrapper and the scoped adapter verify the staged
     // graph once after their last write (revision or scoped journal), before COMMIT.
     internal static long ApplyInTransaction(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken, long? retainedAuditId = null, bool captureAudit = false, string? newCatalogSeek = null,RootTarget[]? targets=null,string? existingSourceHash=null)
+        IReadOnlyList<ExcelImportBlock> blocks, IReadOnlyList<string> keys, CancellationToken cancellationToken, long? retainedAuditId = null, bool captureAudit = false, string? newCatalogSeek = null,RootTarget[]? targets=null,string? existingSourceHash=null,long? externalParent=null)
     {
         if (!ReferenceEquals(tx.Connection, conn) || blocks.Count != keys.Count || blocks.Count == 0)
             throw new InvalidOperationException("Exact append payload and active caller transaction required.");
@@ -123,8 +123,8 @@ public static class SqlServerExcelAppend
         // contract-level financial settings are never overwritten.
         foreach (var b in blocks)
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
-                conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken,targets,existingSourceHash));
-        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken, newCatalogSeek,mixedExisting:targets is not null);
+                conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken,targets,existingSourceHash,externalParent));
+        SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, externalParent is null ? addedRoots : 0, cancellationToken, newCatalogSeek,mixedExisting:targets is not null,externalParent:externalParent);
         RecordAudit(conn,tx,contractId,objectId,keys,cancellationToken,retainedAuditId,captureAudit);
         return objectId;
     }

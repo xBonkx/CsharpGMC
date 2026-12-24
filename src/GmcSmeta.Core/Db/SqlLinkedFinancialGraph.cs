@@ -313,6 +313,47 @@ internal static partial class SqlLinkedFinancialGraph
     internal static bool Same(Snapshot expected, Snapshot actual) => expected.OwnerId == actual.OwnerId &&
         expected.Cells.Count == actual.Cells.Count && expected.Cells.All(p => actual.Cells.TryGetValue(p.Key, out var v) && p.Value.Equals(v));
 
+    private static bool OwnLeafGraphOwner(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor) =>
+        owner is { Schema32Fixture: true, Kind: "kp", Locked: false, StageOf: null, AgreementId: null,
+                BaseContractId: null, CompanyId: null } && owner.ProtocolEpoch == floor.ProtocolEpoch &&
+        graph.OwnerId == owner.ContractId;
+
+    private static bool IsGraphValue(Snapshot graph, SqlWriteEntity entity, long id, string field, object? value) =>
+        graph.Cells.TryGetValue(new(entity, id, field), out var old) && old.MatchesNative(value);
+
+    private static bool MatchesOwnLeaf(Snapshot graph, SqlSectionIdentity owner, SqlNoteWriteBaseline native)
+    {
+        bool Row(string field, object? value) => IsGraphValue(graph, SqlWriteEntity.Position, native.PositionId, field, value);
+        return native is { Schema32Fixture: true, ParentId: null, StageSourceId: null, ComponentNumeric: false } &&
+            native.ProtocolEpoch == owner.ProtocolEpoch && native.ContractId == graph.OwnerId &&
+            native.ObjectId == owner.ObjectId && native.Form.MatchesNative(owner.Form) &&
+            Row("system_id", native.SystemId) && Row("parent_id", null) && Row("stage_src", null) &&
+            Row("out_of_kp", false) && Row("name", native.Name.Value) && Row("unit", native.Unit.Value) &&
+            IsGraphValue(graph, SqlWriteEntity.System, native.SystemId, "contract_id", graph.OwnerId);
+    }
+
+    private static bool OwnLeafTermsCurrent(Snapshot graph, SqlSectionIdentity owner, Func<bool> termsCurrent) =>
+        IsGraphValue(graph, SqlWriteEntity.Object, owner.ObjectId, "archived", false) &&
+        !graph.Cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
+            k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId) && termsCurrent();
+
+    // A verified literal text change outside the financial graph cannot alter its
+    // native cells. The caller already reread the exact own note/identity in this
+    // Snapshot. Recheck the journal and the same terms as the quantity/price path;
+    // keep the graph object (and its transaction provenance) unchanged.
+    internal static Snapshot? AfterOwnNote(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor,
+        SqlWriteFeedPage page, SqlNoteWriteBaseline native, SqlWriteReceipt own, Func<bool> termsCurrent)
+    {
+        if (!OwnLeafGraphOwner(graph,owner,floor) || native.Field is not ("note" or "cost_note") ||
+            native.NoteOwner is { } noteOwner && noteOwner != owner || own.GeneratedIdentity is not null ||
+            own.Changes is not [var delta] || delta.Target != new SqlWriteTarget(SqlWriteEntity.Position, native.PositionId, native.Field) ||
+            delta.Before.Value is not (null or string) || delta.After.Value is not (null or string) ||
+            delta.Before.Equals(delta.After) || !delta.After.Equals(native.OriginalNote) || graph.Cells.ContainsKey(delta.Target) ||
+            !page.ProvesCellWrites(floor, [own], singleMaterialNote: native.Field == "cost_note") ||
+            !MatchesOwnLeaf(graph, owner, native) || !OwnLeafTermsCurrent(graph, owner, termsCurrent)) return null;
+        return graph;
+    }
+
     // Direct unformulated native scalar on a leaf, not a financial graph writer.
     // The full guarded journal fences every other cell, but neither a cursor nor
     // a rounded display value is a native pre/postimage. Keep the old snapshot immutable.
@@ -323,39 +364,28 @@ internal static partial class SqlLinkedFinancialGraph
     internal static Snapshot? AfterOwnLiterals(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor,
         SqlWriteFeedPage page, (SqlPurchasePriceOriginal Native, SqlWriteReceipt Own)[] edits, Func<bool> termsCurrent)
     {
-        if (owner is not { Schema32Fixture: true, Kind: "kp", Locked: false, StageOf: null, AgreementId: null,
-                BaseContractId: null, CompanyId: null } || owner.ProtocolEpoch != floor.ProtocolEpoch ||
-            graph.OwnerId != owner.ContractId || edits.Length is < 1 or > SqlWriteQueueMode.MaxPendingCommands ||
+        if (!OwnLeafGraphOwner(graph,owner,floor) || edits.Length is < 1 or > SqlWriteQueueMode.MaxPendingCommands ||
             !page.ProvesCellWrites(floor, Array.ConvertAll(edits, e => e.Own))) return null;
 
-        bool Is(SqlWriteEntity entity, long id, string field, object? value) =>
-            graph.Cells.TryGetValue(new(entity, id, field), out var old) && old.MatchesNative(value);
         var changes = new SqlWriteChange[edits.Length];
         var roots = edits.Length > 1 ? new HashSet<long>() : null;
         for (var i = 0; i < edits.Length; i++)
         {
             var (native, own) = edits[i];
-            bool Row(string field, object? value) => Is(SqlWriteEntity.Position, native.PositionId, field, value);
+            bool Row(string field, object? value) => IsGraphValue(graph, SqlWriteEntity.Position, native.PositionId, field, value);
             if (roots is not null && (!roots.Add(native.PositionId) || own.ClientSessionId != edits[0].Own.ClientSessionId ||
                     page.Notifications[i].OperationId != own.OperationId ||
                     i > 0 && page.Notifications[i-1].CommitVersion >= page.Notifications[i].CommitVersion) ||
-                native.ProtocolEpoch != floor.ProtocolEpoch || native.ContractId != graph.OwnerId ||
-                native.Identity is not { Schema32Fixture: true, ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
-                native.Identity.ObjectId != owner.ObjectId || !native.Identity.Form.MatchesNative(owner.Form) ||
+                !MatchesOwnLeaf(graph,owner,native.Identity) ||
                 native.Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.Quantity) ||
                 own.Changes is not [var formula, var amount] || amount.Target != native.Target(SqlPositionNumericPolicy.Column(native.Field)) ||
                 formula.Target != native.Target("formula_" + amount.Target.Field) || formula.Before.Value is not null ||
                 formula.After.Value is not null || amount.Before.Value is not double || amount.After.Value is not double ||
                 amount.Before.Equals(amount.After) || !amount.After.Equals(native.Price) ||
-                !Row(amount.Target.Field, amount.Before.Value) || !Row("formulas", native.Formulas.Value) ||
-                !Row("system_id", native.Identity.SystemId) || !Row("parent_id", null) || !Row("stage_src", null) ||
-                !Row("out_of_kp", false) || !Row("name", native.Identity.Name.Value) || !Row("unit", native.Identity.Unit.Value) ||
-                !Is(SqlWriteEntity.System, native.Identity.SystemId, "contract_id", graph.OwnerId)) return null;
+                !Row(amount.Target.Field, amount.Before.Value) || !Row("formulas", native.Formulas.Value)) return null;
             changes[i] = new(amount.Target, amount.Before, amount.After);
         }
-        if (!Is(SqlWriteEntity.Object, owner.ObjectId, "archived", false) ||
-            graph.Cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
-                k.Entity == SqlWriteEntity.Contract && k.Id != graph.OwnerId) || !termsCurrent()) return null;
+        if (!OwnLeafTermsCurrent(graph,owner,termsCurrent)) return null;
 
         return Project(graph, changes, false, false, []);
     }

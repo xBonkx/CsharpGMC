@@ -34,10 +34,11 @@ internal static class SqlTotalsArticlePolicy
         return article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent;
     }
 
-    // These direct contract expenses and PNR/transport client amounts are
-    // separate from row procurement. SMR keeps its mode-dependent routes.
+    // Direct contract expenses and PNR/transport/fixed SMR client amounts
+    // are separate from root numeric edits. The mixed owner pins sum mode;
+    // the percentage editor keeps its own mode-dependent route.
     internal static bool IsMixedRootArticle(SqlTotalsArticle article) =>
-        article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount || ExpenseLine(article) is not null;
+        article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount || ExpenseLine(article) is not null;
     internal static bool TryFindMixedRootArticle(string field,out SqlTotalsArticle article) =>
         TryFind(field,out article) && IsMixedRootArticle(article);
 

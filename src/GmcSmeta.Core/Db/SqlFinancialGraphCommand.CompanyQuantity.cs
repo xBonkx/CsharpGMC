@@ -6,25 +6,30 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
-    private static bool IsIndependentCompanyQuantityOwner(SqlSectionIdentity identity) =>
+    private static bool IsIndependentOrdinaryQuantityOwner(SqlSectionIdentity identity) =>
         identity is { Kind: "kp", Locked: false, StageOf: null, Schema32Fixture: true,
-            AgreementId: null, BaseContractId: null, CompanyId: > 0, Form: "" or "kp", AnnexNumber: "" };
+            AgreementId: null, BaseContractId: null, Form: "" or "kp", AnnexNumber: "" };
+
+    private static bool IsIndependentCompanyQuantityOwner(SqlSectionIdentity identity) =>
+        identity.CompanyId is >0 && IsIndependentOrdinaryQuantityOwner(identity);
 
     // Do not widen the existing stage-quantity or plain-position writer.
     // Review only independent KP material rows with a company in their exact
     // native owner. The same absence predicates run under locks before the
     // write and after the journal (including inverse and no-op).
     internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
-        int knownChildrenCount = 0)
+        int knownChildrenCount = 0, bool companyFreeFamily = false)
     {
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         var position = lockAbsence || exactPosition ? "AND p.id=@position" : "";
-        if(knownChildrenCount is <0 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildrenCount!=0 && (!exactPosition || summaryOperands))
+        if(knownChildrenCount is <0 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildrenCount!=0 && (!exactPosition || summaryOperands) ||
+            companyFreeFamily && knownChildrenCount==0)
             throw new ArgumentException("Known children require one exact root and its protected family proof.");
         var excludeKnown = knownChildrenCount==0 ? "" : " AND child.id NOT IN ("+
             string.Join(",",Enumerable.Range(0,knownChildrenCount).Select(i=>"@child"+i))+")";
         var parentMatch = knownChildrenCount==0 ? "child.parent_id=p.id" : "(child.parent_id=p.id"+excludeKnown+")";
+        var ownerCompany = companyFreeFamily ? "c.company_id IS NULL" : "c.company_id=@company";
         // The snapshot can seek each link separately. Keep the existing
         // write-time predicate and its absence locks exactly as reviewed.
         var childAbsence = lockAbsence
@@ -41,7 +46,7 @@ internal sealed partial class SqlFinancialGraphCommand
             JOIN dbo.systems sy{hold} ON sy.id=p.system_id
             JOIN dbo.contracts c{hold} ON c.id=sy.contract_id
             JOIN dbo.objects o{hold} ON o.id=c.object_id
-            WHERE c.id=@owner AND c.object_id=@object AND c.company_id=@company {position}
+            WHERE c.id=@owner AND c.object_id=@object AND {ownerCompany} {position}
               AND c.kind=N'kp' AND c.form IN(N'',N'kp') AND c.locked=0 AND o.archived=0
               AND c.stage_of IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL
               AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
@@ -64,11 +69,13 @@ internal sealed partial class SqlFinancialGraphCommand
         if(knownChildren is not null && (knownChildren.Count is <1 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Any(child=>child<=0 || child==position) ||
             knownChildren.Distinct().Count()!=knownChildren.Count))
             throw new SqlWriteDependencyException("Не подтверждены ID комплектующих КП.");
+        var companyFreeFamily=knownChildren is not null && identity.CompanyId is null;
         var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null && tx.IsolationLevel!=IsolationLevel.Snapshot,
-            summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0),conn,tx);
+            summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0,
+            companyFreeFamily:companyFreeFamily),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
-        cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
+        if(!companyFreeFamily) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
         if (summaryOperands) cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = identity.ProtocolEpoch;
         if(position is long id) cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
         if(knownChildren is not null)
@@ -182,11 +189,14 @@ internal sealed partial class SqlFinancialGraphCommand
     // kind-changing name edits. Repeat under the writer's locks and on readback.
     // The knownChildren exception is only for a caller proving the entire
     // native family (including incoming ranges) in this same transaction;
-    // quantity and every other root-only caller retain the old empty range.
+    // quantity and every other root-only caller retain the old empty range
+    // and positive native company requirement. A proven family without a
+    // company must match SQL NULL, never an omitted company condition.
     internal static void RequireIndependentCompanyRow(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
         long position,CancellationToken token=default,IReadOnlyList<long>? knownChildren=null)
     {
-        if(!IsIndependentCompanyQuantityOwner(owner) || position<=0)
+        var companyFreeFamily=knownChildren is not null && owner.CompanyId is null && IsIndependentOrdinaryQuantityOwner(owner);
+        if((!IsIndependentCompanyQuantityOwner(owner) && !companyFreeFamily) || position<=0)
             throw new SqlWriteDependencyException("Недоступна самостоятельная строка КП.");
         using var cmd=CompanyQuantityCommand(conn,tx,owner,position,knownChildren:knownChildren);
         using var cancellation=SqlReadCancellation.Register(cmd,token);

@@ -19,7 +19,7 @@ namespace GmcSmeta.App.Checks;
 // Hold only the first physical writer; no fabricated native originals, ACK, cursor or screen data.
 internal static class OwnedPnrQuantityChecks
 {
-    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false)
+    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false)
     {
         using var manifest = JsonDocument.Parse(File.ReadAllText(path));
         string Get(string name) => manifest.RootElement.GetProperty(name).GetString() ?? "";
@@ -39,11 +39,11 @@ internal static class OwnedPnrQuantityChecks
         Set("GMC_S01_STRICT_META_REV","1"); Set("GMC_SMETA_NO_UPDATE","1"); Set("GMC_SMETA_AUTO_RESTART","0");
         Set("GMC_SMETA_STARTUP_TRACE_DIR",output); Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
         var old=EstimateUiSettings.CheckProfileDirectory;
-        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense)); }
+        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr)); }
         finally { EstimateUiSettings.CheckProfileDirectory=old; }
     }
 
-    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense)
+    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr)
     {
         const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
         object? Field(string key)=>typeof(EstimateView).GetField(key,priv)!.GetValue(page);
@@ -52,10 +52,10 @@ internal static class OwnedPnrQuantityChecks
         var field=sale ? "price" : "qty";
         var expense=expenseKind.HasValue;
         if(clearExpense && !expense) throw new InvalidOperationException("Only a direct expense can be cleared.");
-        var kind=expenseKind ?? (transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount);
+        var kind=expenseKind ?? (smr ? SqlTotalsArticle.SmrAmount : transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount);
         var articleField=SqlTotalsArticlePolicy.Column(kind);
         var rowKey=expense ? SqlTotalsArticlePolicy.ExpenseLine(kind) ?? throw new InvalidOperationException("Not a direct expense") :
-            transport ? "trans" : "pnr";
+            smr ? "smr" : transport ? "trans" : "pnr";
         var column=expense ? "cost" : "sell";
         decimal articleSale=expense ? 87500m : 87513m, mixedSale=expense ? 87535m : 87548m;
         double initial=sale ? 17.5 : 2, next=sale ? 35 : 4;
@@ -65,8 +65,8 @@ internal static class OwnedPnrQuantityChecks
         var doc=(EstimateDocument)Field("_estimate")!;
         var target=doc.PositionsInOrder.Single(r=>r.Name=="Row 1"); // not a row number in the rendered table
         Check(doc.PositionsInOrder.Count==2500 && doc.RoundRows==true && !doc.Locked && doc.SmrMode=="sum" &&
-            doc.Totals.Total==87500m && doc.Totals.Pnr==0m && doc.Totals.Transport==0m && target.Qty==2m && target.Price==17.5m,
-            "fixture is not exact 2500 ordinary rows, both client articles 0, total 87500");
+            doc.Totals.Total==87500m && doc.Totals.Pnr==0m && doc.Totals.Transport==0m && doc.Totals.Smr==0m && target.Qty==2m && target.Price==17.5m,
+            "fixture is not exact 2500 ordinary rows, all client articles 0, total 87500");
         Check(read?.Opening?.Nonce==nonce && read.MixedFinancial is {HasExactClientBasis:true} f &&
             ReferenceEquals(f.Cursor,read.Cursor) && f.MatchesMixedRoot(target), "production cold opening has no exact client basis for B");
         // This fixture root has no purchase/work cost; changing its quantity or
@@ -100,8 +100,9 @@ internal static class OwnedPnrQuantityChecks
             editor.Text=value; ScopedEnterHarness.Enter(g);
         }
         bool Shown(string text,decimal wanted)=>decimal.TryParse(text,NumberStyles.Number,CultureInfo.GetCultureInfo("ru-RU"),out var value) && value==wanted;
-        bool Footer(decimal client,decimal total)=>Shown(Control<TextBox>("PnrEdit").Text,transport || expense ? 0m : client) &&
-            Shown(Control<TextBox>("TransportEdit").Text,transport && !expense ? client : 0m) && Shown(Control<TextBlock>("TotalText").Text,total);
+        bool Footer(decimal client,decimal total)=>Shown(Control<TextBox>("PnrEdit").Text,transport || expense || smr ? 0m : client) &&
+            Shown(Control<TextBox>("TransportEdit").Text,transport && !expense ? client : 0m) &&
+            (!smr || Shown(Control<TextBox>("SmrEdit").Text,client)) && Shown(Control<TextBlock>("TotalText").Text,total);
         decimal RootValue()=>sale ? Row().Source.Price : Row().Source.Qty;
         void Native(double client,double root,Guid? operation=null,bool cleared=false)
         {
@@ -261,7 +262,7 @@ internal static class OwnedPnrQuantityChecks
                 {
                     throw new InvalidOperationException($"Undo remaining={remaining}; history={History()}; redo={redo.Count}; " +
                         $"pending={Field("_saveAwaitingReadback")}; conflict={Field("_serverConflict")}; saveError={Field("_saveError")}; " +
-                        $"article={Control<TextBox>(transport ? "TransportEdit" : "PnrEdit").Text}; total={Control<TextBlock>("TotalText").Text}; {field}={RootValue()}; " +
+                        $"article={Control<TextBox>(smr ? "SmrEdit" : transport ? "TransportEdit" : "PnrEdit").Text}; total={Control<TextBlock>("TotalText").Text}; {field}={RootValue()}; " +
                         $"nested={page.HasNestedCacheActivity}; busy={page.CacheReadOrWriteInProgress}; editor={ActiveEditor()}",ex);
                 }
                 var inverse=redo[^1];

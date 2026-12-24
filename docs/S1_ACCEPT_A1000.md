@@ -771,3 +771,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1171 · №15.2 · Сводная: все выбранные плановые позиции уже с закупкой · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Independent company КП, весь выбранный plan set имеет native закупку без факта. Узкая quantity id/extra_json и exact plan SELECT в одном ExecuteReader через shared SummarySelection/AppendPurchased. 2→1 SQL roundtrip, число SELECT/объём прежние, first paint до доказательства, owner/epoch/ID/ordering/filter/fallback unchanged.
 
 Общие проверки A1166–A1171: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 637/643 PASS, 0 skipped. Все шесть source-сбоев воспроизведены на прежнем 1848325 (три из A1160–A1165 и ScopedSummaryFeedSourceTests.ExplicitSummaryRecoveryRetainsRevokedDisplayFloorAndRechecksBothObservations, SameSummaryCanRecoverOwnPriceHistoryOnlyAfterItsReadPublishes, SummaryPollingUsesSharedCheckpointAndNeverPublishesAnUnprovedDelta); восстановлен exact hash сборки. Live WPF/SQL, скорость и двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1172"></a>
+
+- [ ] **№A1172 · №03 · Повторный импорт новых комплектующих к существующему родителю · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Один exact matched parent в конце физического раздела, все прежние direct children подтверждены 1:1, новые уникальные unmatched leaves. Legacy PlanAddPosition next=max+1 без сдвига, typed SpecStep ChildParent, общий stage catalog/child MERGE, receipt/audit/ordinal digest. Undo удаляет только свои новые children common OwnChildRemovalSql, родитель/прежние children остаются. Non-tail, zero-child preimage, mixed qty/roots и nested/formulas отдельно.
+
+<a id="s01-accept-a1173"></a>
+
+- [ ] **№A1173 · №05 · Частные доппозиции с непричастным подразделом и глубоким деревом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact native parent-before-child tree любой подтверждённой глубины; root-only с unrelated child, последний private zero-material при manual total. Общий ValidPayableHierarchy/ProjectActSystems/NumberRows/ancestor projection, удаляются только UI headers и выбранная строка, native systems сохраняются, confirmation irreversible. Cycle/orphan/order/ref/shared/formula/last paid nonzero исключены.
+
+<a id="s01-accept-a1174"></a>
+
+- [ ] **№A1174 · №09/15.3 · Фиксированная СМР ↔ цена/количество КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** В ordinary sum mode восемь direct articles с общим FIFO; фиксированная СМР ↔ независимые literal qty/sale в обоих направлениях, те же AcceptedMoneyImage/ordered receipts/native financial Snapshot/own inverse. Fixed sum unchanged by root literal, percent/pos/system, longer/cold отдельно.
+
+<a id="s01-accept-a1175"></a>
+
+- [ ] **№A1175 · №10 · Единица измерения корня с комплектующими · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary family root name/kind в standalone Form kp и unit во всех уже доказанных ordinary company/noncompany families. Exact c.company_id IS NULL/positive company, same owner/child digest/range protection, прежний SaveCellCore root unit+catalog_id, receipt/Undo, сохранены деньги и child fields. Deep/linked/procurement отдельно.
+
+<a id="s01-accept-a1176"></a>
+
+- [ ] **№A1176 · №13 · Ctrl+V смешанного пакета обычной строки с формульным семейством · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Обычный material leaf (literal или local formula) + complete direct family local arithmetic. Shared opening stamp count=0 for exact leaf, exact source publication/order/parents, existing FirstFormulaOriginal Verify/FreezeClipboardGraph, one generated receipt/Undo/Redo. Mixed live Ctrl+D, nested/partial/foreign refs/new catalog отдельно.
+
+<a id="s01-accept-a1177"></a>
+
+- [ ] **№A1177 · №15.4 · Сверка примечания КП без повторного финансового графа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Own single note/cost_note ordinary independent unsigned КП: exact receipt/postimage/own-only journal/native owner+structure, common LiteralTermsCurrent; original immutable graph remains exact, 8→2 SELECT в финансовом подмаршруте (только contract/tag). Full graph fallback on mismatch/linked/foreign/signed. Live latency отдельно.
+
+Общие проверки A1172–A1177: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 846/854 PASS, 0 skipped. Восемь прежних failures воспроизведены повторной сборкой исходного a002cba: шесть из A1166–A1171 и SqlSchema32NoteAdmissionTests.LogicalNumericGroupRequiresExplicitIdentityAndBoundsBeforeSql, FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork. Возвращён точный hash проверенных исходников. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

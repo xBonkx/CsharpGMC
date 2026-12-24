@@ -372,7 +372,7 @@ public static partial class EstimateReader
         internal int ExactFamilyIndex(EstimateRow row,int count,bool plain=false,int at=-1)
         {
             if(!plain) return exactFamilies is not null && exactFamilies.TryGetValue(row,out var f) && f.Count==count ? f.Index : -1;
-            if(plainFamilies is null || plainFamilies.Length!=Count || count<=0) return -1;
+            if(plainFamilies is null || plainFamilies.Length!=Count || count<0) return -1;
             if(at<0)
             {
                 int lo=0,hi=Count;
@@ -383,7 +383,9 @@ public static partial class EstimateReader
             // another document's equal decimal row. The next root/header cannot be swallowed.
             if(at>=Count || !ReferenceEquals(this[at],row) || !plainFamilies[at] || count>=Count-at) return -1;
             int last=at+count;
-            return this[last].ParentPositionId==row.Id && this[last].SystemId==row.SystemId &&
+            // A stamped leaf is a complete family with zero components.
+            return (count==0 ? row.ParentPositionId is null :
+                this[last].ParentPositionId==row.Id && this[last].SystemId==row.SystemId) &&
                 (last+1==Count || this[last+1].ParentPositionId!=row.Id) ? at : -1;
         }
     }
@@ -497,8 +499,20 @@ public static partial class EstimateReader
                 rows.Add(row);
                 inOrder.Add(row);
                 hasRootPurchase |= row.PurchasePrice.HasValue;
-                if (!siblings.TryGetValue((system.Id, p.Id), out var children)) continue;
+                void MarkFamily(int count,bool formulas)
+                {
+                    int at=inOrder.Count-count-1;
+                    if(formulas) (exactFamilies??=new(ReferenceEqualityComparer.Instance)).Add(row,(at,count));
+                    else if(clipboardFormulaCandidate && at<positions.Count)
+                        (plainFamilies??=new(positions.Count))[at]=true;
+                }
                 var exactFamily=openingBounds && p.ClipboardExact && !row.IsAreaSummary;
+                if (!siblings.TryGetValue((system.Id, p.Id), out var children))
+                {
+                    if (exactFamily && clipboardFormulaCandidate)
+                        MarkFamily(0,!string.IsNullOrWhiteSpace(p.Formulas) && p.Formulas.Trim()!="{}");
+                    continue;
+                }
                 bool formulaFamily=!string.IsNullOrWhiteSpace(p.Formulas) && p.Formulas.Trim()!="{}";
                 foreach (var s in children)
                 {
@@ -509,12 +523,7 @@ public static partial class EstimateReader
                     exactFamily &= s.ClipboardExact && !child.IsAreaSummary;
                     formulaFamily |= !string.IsNullOrWhiteSpace(s.Formulas) && s.Formulas.Trim()!="{}";
                 }
-                if(exactFamily)
-                {
-                    int at=inOrder.Count-children.Count-1;
-                    if(formulaFamily) (exactFamilies??=new(ReferenceEqualityComparer.Instance)).Add(row,(at,children.Count));
-                    else if(clipboardFormulaCandidate && at<positions.Count) (plainFamilies??=new(positions.Count))[at]=true;
-                }
+                if(exactFamily) MarkFamily(children.Count,formulaFamily);
                 bounds?.FinishBranch(row.SortKey);
             }
         }

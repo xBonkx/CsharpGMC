@@ -604,22 +604,21 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return PayableAmounts(act,next);
     }
 
-    // The complete native order is deterministic (order,id), with selected
-    // roots and direct children in the same legal document. Deeper, orphaned
-    // or out-of-order hierarchies are not admitted by this private group.
+    // The complete native order is deterministic (order,id). Every parent
+    // must have already appeared in the same legal document: no self links,
+    // cycles, or orphaned/differently ordered branches. A root-only selection
+    // still requires this proof whenever the document contains child sections.
     internal static bool ValidPayableHierarchy(IReadOnlyList<(long Id,string Name,long Parent)> hierarchy,
         IReadOnlySet<long> expected,IReadOnlySet<long> selected)
     {
         if(hierarchy.Count is <2 or >MaxOriginalRows || hierarchy.Count!=expected.Count || selected.Count==0) return false;
-        var roots=new HashSet<long>(); var ids=new HashSet<long>(); var children=new HashSet<long>();
+        var ids=new HashSet<long>(); var hierarchical=false;
         foreach(var row in hierarchy)
         {
-            if(row.Id<=0 || !ids.Add(row.Id)) return false;
-            if(row.Parent==0) roots.Add(row.Id);
-            else if(!roots.Contains(row.Parent)) return false;
-            else children.Add(row.Id);
+            if(row.Id<=0 || row.Parent!=0 && !ids.Contains(row.Parent) || !ids.Add(row.Id)) return false;
+            hierarchical|=row.Parent!=0;
         }
-        return selected.IsSubsetOf(ids) && selected.Overlaps(children) && expected.SetEquals(ids);
+        return hierarchical && selected.IsSubsetOf(ids) && expected.SetEquals(ids);
     }
 
     private sealed class PayableIndex
@@ -642,7 +641,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             // owned group retains another line. A displayed zero or a rounded aggregate is not proof.
             if(o.PrivatePayableOwners is not {Count:>1} owners || o.ProtectedDeletion is not {Count:0} || HasFormula) return;
             // The complete hierarchy is independent of the selected position
-            // scope; the owners are exact roots/direct children in that tree.
+            // scope; each selected owner is an exact member of that tree.
             if(o.PayableHierarchy is { } tree && (o.PayableSystems is null || o.PayablePositionSystems is not { } scopedSystems ||
                 !scopedSystems.Contains(o.SystemId) || !scopedSystems.SetEquals(owners.Values) ||
                 !ValidPayableHierarchy(tree,o.PayableSystems,scopedSystems))) return;
@@ -686,8 +685,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static bool LeavesProvedEmptyAct(Original o,Line own) =>
         o.PrivatePayableOwners is null &&
         (o.FlatPayableSystem && o.PayableHierarchy is null && o.PayableSystems is null && o.PayablePositionSystems is null ||
-         o.PayableHierarchy is { } tree && o.PayableSystems is { } systems && o.PayablePositionSystems is {Count:1} child &&
-            child.Contains(o.SystemId) && ValidPayableHierarchy(tree,systems,child)) &&
+         o.PayableHierarchy is { } tree && o.PayableSystems is { } systems && o.PayablePositionSystems is {Count:1} section &&
+            section.Contains(o.SystemId) && ValidPayableHierarchy(tree,systems,section)) &&
         o.PayableAct is {Signed:false,Lines:1,Materials:0m,ManualTotalCents:>0} &&
         o.Lines is [var only] && SameNative(only,own) && o.LinkedDeletionTarget==own.PositionId &&
         IsExactZeroMaterialValue(own.Qty,own.Price);

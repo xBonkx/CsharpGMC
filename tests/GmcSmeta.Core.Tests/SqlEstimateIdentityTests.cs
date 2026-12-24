@@ -24,6 +24,7 @@ public sealed class SqlEstimateIdentityTests
 
     [Theory]
     [InlineData("",null)]
+    [InlineData("kp",null)]
     [InlineData("",55L)]
     [InlineData("kp",55L)]
     public void SummaryFamilyRenameRequiresExactOrdinaryDisplayedChildren(string form,long? company)
@@ -42,7 +43,14 @@ public sealed class SqlEstimateIdentityTests
         bool Allows(SqlEstimateIdentityOriginal native, CostSummaryData image, string field="name") =>
             SqlEstimateIdentityCommand.SupportsCostTabFamilyText(native,image,1,field);
         Assert.True(Allows(original,data));
-        Assert.False(Allows(original,data,"unit"));
+        Assert.True(Allows(original,data,"unit"));
+        Assert.False(Allows(original,data,"qty"));
+        var nullUnit=new SqlEstimateIdentityOriginal(Nonce,owner,[root with { Unit=V(null) },child]);
+        Assert.True(Allows(nullUnit,data with { Rows=[row with { Unit="" }] },"unit"));
+        Assert.False(Allows(nullUnit,data,"unit"));
+        var unit=new SqlWriteChange(new(SqlWriteEntity.Position,1,"unit"), V("шт"), V("м"));
+        var preview=SqlServerCostSummary.PreparedSummaryTextRows(data,[unit]);
+        Assert.Equal(row with { Unit="м" },Assert.Single(preview!).Value);
         Assert.False(Allows(original,data with { PlanComponents=[] }));
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,88,false)] }));
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,null,true)] }));
@@ -61,6 +69,8 @@ public sealed class SqlEstimateIdentityTests
         // accept a linked family; only the full protected proof may do so.
         Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateCostTabRootText(
             original,1,"name","Монтаж",Guid.NewGuid(),Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateCostTabRootText(
+            original,1,"unit","м",Guid.NewGuid(),Guid.NewGuid()));
     }
 
     [Theory]
