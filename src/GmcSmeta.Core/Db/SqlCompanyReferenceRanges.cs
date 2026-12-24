@@ -121,8 +121,9 @@ internal static class SqlCompanyReferenceRanges
             "Новый ID организации уже используется документом. Создание отменено.");
     internal static void RequireDeletionAbsence(SqlConnection conn,SqlTransaction tx,
         IReadOnlyDictionary<int,string> proof,long id)=>
-        RequireAbsence(conn,tx,id,PresenceSql(DeletionPresencePredicate(proof)),
-            "Организация используется документами. Удаление запрещено.");
+        RequireUnused(conn,tx,proof,id,"Организация используется документами. Удаление запрещено.");
+    internal static void RequireUnused(SqlConnection conn,SqlTransaction tx,IReadOnlyDictionary<int,string> proof,long id,string failure)=>
+        RequireAbsence(conn,tx,id,PresenceSql(DeletionPresencePredicate(proof)),failure);
 
     private static void RequireAbsence(SqlConnection conn,SqlTransaction tx,long id,string? sql,string failure)
     {

@@ -53,7 +53,7 @@ internal static class SummaryWideProjectionChecks
             0m, 0m, 0m, 0m, false, false, false, false, 1m, i % 7, 0m, 2m, false, 1m, false, false);
         var members = Enumerable.Range(1, 3300).Select(i => Position(i, i <= 1050 ? 1 : i <= 2100 ? 2 : 3)).ToList();
         var systems = new SummaryRetailMenuChecks.Observed<(long Id, string Label, bool IsSub)>(
-            [(8, "Пусто", false), (2, "Дочерний", true), (3, "Другой", false), (1, "Родитель", false)]);
+            [(8, "Пусто", false), (9, "Без системы", false), (2, "Дочерний", true), (3, "Другой", false), (1, "Родитель", false)]);
         var raw = new CostSummaryData(systems, members, [("Доставка", 4m, 7m, "trans")], [], 0m) { SystemParents = new Dictionary<long, long> { [2] = 1 } };
         var data = SqlServerCostSummary.FinalizePrivateSummaryRows(members, default, openingBounds: true)!.Attach(raw);
         var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
@@ -62,30 +62,31 @@ internal static class SummaryWideProjectionChecks
         var subtree = SummarySystemSelection.Expand([1], data.SystemParents);
         var input = new EstimateView.SummaryProjectionInput(data, null, labels, null, "", "kp", "sell", false,
             CostMissingPrice.None, new(), new() { 1 }, new());
-        foreach (var selection in new HashSet<long>?[] { null, subtree, [1, 2, 3, 8] })
+        foreach (var chosen in new HashSet<long>[] { [], [1], [1, 99, 9], [1, 2, 3, 8], [99, 9] })
         {
             // No search index: the selected members and shown count must come from the
             // exact native system ranges, without enumerating the normal Filter/ToLookup route.
-            var route = input with { SystemIds = selection };
+            var selection = SummarySystemSelection.Expand(SummarySystemSelection.ReconcilePicker(data, chosen), data.SystemParents);
+            var route = input with { SystemIds = selection, CheckedOpeningPicker = true };
             var budget = EstimateRowViewIndex.OpeningViewportRowBudget(20 * 27, chrome: 0);
             EstimateView.SummaryRow[]? first = null;
             var actual = EstimateView.BuildSummaryProjection(route, default,
                 rows => { if (first is not null) throw new Exception("Duplicate retail prefix."); first = rows; }, budget);
             var expected = EstimateView.BuildSummaryProjection(route with { Data = detached, SearchIndex = index }, default,
                 _ => throw new Exception("A copied financial snapshot must not publish the sorted prefix."), budget);
-            var exactPrefix = selection is null ? first is { Length: 24 } &&
-                first.SequenceEqual(actual.Rows.Take(budget), ReferenceEqualityComparer.Instance) : first is null;
+            var exactPrefix = first is { Length: 24 } &&
+                first.SequenceEqual(actual.Rows.Take(budget), ReferenceEqualityComparer.Instance);
             if (!exactPrefix || !SummaryRowSequence.Same(actual.Rows, expected.Rows) || actual.Amounts != expected.Amounts ||
                 actual.MCost != expected.MCost || actual.MSell != expected.MSell || actual.WCost != expected.WCost ||
                 actual.WSell != expected.WSell || actual.Filtered != expected.Filtered || actual.Shown != expected.Shown ||
-                actual.FoldedVisible != expected.FoldedVisible || actual.Shown != (ReferenceEquals(selection, subtree) ? 2100 : 3300) ||
+                actual.FoldedVisible != expected.FoldedVisible || actual.Shown != (selection?.SetEquals(subtree!) == true ? 2100 : 3300) ||
                 actual.Rows.Any(r => r.IsExtraRow) == actual.Filtered)
                 throw new Exception("Exact range retail sorting changed totals, group targets, stripes, selection or extras.");
             // Equal-price ties preserve source order, even when system header order differs from source storage.
             var firstSystem = data.Rows.Where(r => r.SystemId == 2).OrderByDescending(r => r.MSell + r.WSell).Select(r => r.Id);
             if (!actual.Rows[0].MemberIds.SequenceEqual(firstSystem) || !actual.Rows[0].IsSystemHeader)
                 throw new Exception("The first retail header is provisional or its targets are reordered.");
-            if (selection is null) warmMenu?.Invoke(data, expected);
+            if (chosen.Count == 0) warmMenu?.Invoke(data, expected);
         }
 
         // These views used to wait for every row VM, even after their
@@ -131,8 +132,10 @@ internal static class SummaryWideProjectionChecks
             input with { Search = "Позиция 2", MissingOnly = true, MissingMask = CostMissingPrice.MaterialPrice, SearchIndex = index },
             input with { Search = "Позиция", SearchIndex = index } })
         foreach (var mode in new[] { "kp", "sup", "same" })
+        foreach (var chosen in new HashSet<long>[] { [], [2, 3, 99, 9], [99, 9] })
         {
-            var route = filter with { Mode = mode };
+            var selected = SummarySystemSelection.Expand(SummarySystemSelection.ReconcilePicker(data, chosen), data.SystemParents);
+            var route = filter with { Mode = mode, SystemIds = selected, CheckedOpeningPicker = true };
             EstimateView.SummaryRow[]? first = null;
             const int budget = 24;
             var result = EstimateView.BuildSummaryProjection(route, default,

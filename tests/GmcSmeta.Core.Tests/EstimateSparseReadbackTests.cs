@@ -197,13 +197,21 @@ public sealed class EstimateSparseReadbackTests : IDisposable
             return new(r,_contract,_top);
         }
         var original=EstimateReader.Load(_conn,_contract);
-        Database.Exec(_conn,$"UPDATE positions SET price=102.025 WHERE id={_top}");
+        Database.Exec(_conn,$"UPDATE positions SET price=2.67499951 WHERE id={_top}");
         var first=Assert.IsType<EstimateDocument>(Capture(SqlPositionFeedFields.SalePrice)
             .CompleteTotals(_conn,null,original,owner,At(1),At(2),default));
         AssertDocumentsEqual(EstimateReader.Load(_conn,_contract),first);
 
         var field=changed==SqlPositionFeedFields.SalePrice ? "price" : "qty";
         Database.Exec(_conn,$"UPDATE positions SET {field}=2.125 WHERE id={_top}");
+        if (changed==SqlPositionFeedFields.Quantity)
+        {
+            // Same six-decimal price, different source FLOAT. A qty-only ACK
+            // cannot silently advance the unaddressed price witness.
+            Database.Exec(_conn,$"UPDATE positions SET price=2.67500049 WHERE id={_top}");
+            Assert.Null(Capture(changed).CompleteTotals(_conn,null,first,owner,At(2),At(3),default));
+            Database.Exec(_conn,$"UPDATE positions SET price=2.67499951 WHERE id={_top}");
+        }
         var expected=EstimateReader.Load(_conn,_contract);
         var terminal=Capture(changed);
         // Any whole numeric requery now fails. Rules/contract still come from SQL;

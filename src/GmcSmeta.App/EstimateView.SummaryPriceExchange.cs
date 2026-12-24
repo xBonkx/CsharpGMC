@@ -63,11 +63,8 @@ public partial class EstimateView
                 Offer(SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce));
             if (SaleAvailable())
             {
-                var offers=await Task.Run(() =>
-                {
-                    var (sale,plan)=SqlSummaryPriceExchange.CapturePrices(basis!.Original,data,cursor,settings.DataSource,settings.InitialCatalog);
-                    return (Sale:sale,Plan:plan,Mixed:SqlSummaryPriceExchange.CaptureMixed(sale,plan,numbers?.Numbers));
-                });
+                var offers=await Task.Run(()=>SqlSummaryPriceExchange.CapturePriceOffers(basis!.Original,data,cursor,
+                    settings.DataSource,settings.InitialCatalog,numbers?.Numbers));
                 Offer(offers.Sale); Offer(offers.Plan);
                 if (offers.Mixed is { } mixed && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
                     SummaryRoundTripUi.AddPriceExchange(menu,()=>_ = Exchange(mixed.Plan,false,mixed),
@@ -103,7 +100,9 @@ public partial class EstimateView
                         },
                         fresh => fresh.Identity == basis!.Original.Identity &&
                             SqlLinkedFinancialGraph.Digest(fresh.Graph) == source.Graph &&
-                            (source.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesCompanySaleSource(source,fresh)),token,
+                            (source.CompanySaleBasis is null || SqlSummaryPriceExchange.MatchesCompanySaleSource(source,fresh)) &&
+                            (mixed?.Sale is not {CompanySaleBasis:not null} companySale ||
+                                SqlSummaryPriceExchange.MatchesCompanySaleSource(companySale,fresh)),token,
                         alwaysRead:mixed is not null);
                 }
                 try

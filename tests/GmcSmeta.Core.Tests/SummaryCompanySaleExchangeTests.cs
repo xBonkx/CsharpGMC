@@ -129,12 +129,15 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.Contains("CreateSummaryCompanySaleExchange(source,changes,Guid.NewGuid(),session)",app);
     }
 
-    [Fact]
-    public void MixedOrdinaryBookUsesBothNativePriceFieldsAndOneExactReceiptIncludingSameRow()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MixedOrdinaryBookUsesBothNativePriceFieldsAndOneExactReceiptIncludingSameRow(bool companyOwner)
     {
         var (company,data,cursor)=Sample();
         var cells=company.Graph.Cells.ToDictionary(c=>c.Key,c=>c.Value);
-        var original=company with {Identity=company.Identity with {CompanyId=null},IndependentCompanyQuantities=null};
+        var original=companyOwner ? company :
+            company with {Identity=company.Identity with {CompanyId=null},IndependentCompanyQuantities=null};
         var nums=new Dictionary<(long,string),SqlScopedNumericCell>();
         foreach(var row in data.Rows)
         {
@@ -153,14 +156,32 @@ public sealed class SummaryCompanySaleExchangeTests
         original=original with {Graph=new(1,cells)};
         data=data with {Rows=data.Rows.Select(row=>row with {Plan=row.Id==10?1.25m:null,UCost=row.Id==10?1.25m:null,
             MCost=row.Id==10?2.5m:0m}).ToArray()};
-        var offers=SqlSummaryPriceExchange.CapturePrices(original,data,cursor,"server","db");
-        var source=Assert.IsType<SqlSummaryPriceExchange.MixedSource>(SqlSummaryPriceExchange.CaptureMixed(offers.Sale,offers.Plan,nums));
+        var offers=SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",companyOwner?null:nums);
+        var source=Assert.IsType<SqlSummaryPriceExchange.MixedSource>(offers.Mixed);
         Assert.Equal(new long[]{10,11,12},source.Sale.Rows.Select(r=>r.Id));
         Assert.Equal(source.Sale.Rows.Select(r=>r.Id),source.Plan.Rows.Select(r=>r.Id));
         Assert.NotEqual(offers.Sale!.Owner,source.Sale.Owner);
-        Assert.NotEqual(offers.Plan!.Owner,source.Plan.Owner);
-        Assert.DoesNotContain(SqlSummaryPriceExchange.CaptureMixed(offers.Sale,offers.Plan,
-            nums.Where(p=>p.Key!=(10L,"price")).ToDictionary())!.Sale.Rows,r=>r.Id==10);
+        if (companyOwner)
+        {
+            Assert.Null(offers.Plan); // no standalone company plan writer exposed
+            Assert.Same(original,source.Sale.CompanySaleBasis);
+            Assert.Same(original,source.Plan.PlanBasis);
+            Assert.Null(SqlSummaryPriceExchange.CapturePriceOffers(original with {IndependentCompanyQuantities=null},
+                data,cursor,"server","db",null).Mixed);
+            Assert.DoesNotContain(SqlSummaryPriceExchange.CapturePriceOffers(original with
+                {IndependentCompanyQuantities=new HashSet<long>{11,12,13}},data,cursor,"server","db",null).Mixed!.Plan.Rows,r=>r.Id==10);
+            Assert.Null(SqlSummaryPriceExchange.CapturePriceOffers(original,data with {Origin=null},cursor,"server","db",null).Mixed);
+            Assert.Null(SqlSummaryPriceExchange.CapturePriceOffers(original,data with
+                {Rows=data.Rows.Select(r=>r.Id==10?r with {Fact=true,FactPrice=0m}:r).ToArray()},cursor,"server","db",null).Mixed);
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(
+                source.Plan,new Dictionary<long,string>{{10,"5"}},Guid.NewGuid(),Guid.NewGuid()));
+        }
+        else
+        {
+            Assert.NotEqual(offers.Plan!.Owner,source.Plan.Owner);
+            Assert.DoesNotContain(SqlSummaryPriceExchange.CaptureMixed(offers.Sale,offers.Plan,
+                nums.Where(p=>p.Key!=(10L,"price")).ToDictionary())!.Sale.Rows,r=>r.Id==10);
+        }
         var session=Guid.NewGuid();
         var sales=new Dictionary<long,string>{{10,"15.75"}};
         var plans=new Dictionary<long,string>{{10,""},{11,"0"}};
@@ -184,6 +205,13 @@ public sealed class SummaryCompanySaleExchangeTests
         var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
         var undo=command.CreateInverse(session,ack,Guid.NewGuid());
         Assert.True(undo.RequiresSummaryClearFactProof);
+        if (companyOwner)
+        {
+            var proof=Assert.Single(intent.Expectations.Where(e=>e.Target.Field=="company_sale_exchange_roots"));
+            Assert.Contains(proof,undo.Intent.Expectations);
+            Assert.Throws<SqlWriteDependencyException>(()=>Create(source with
+                {Sale=source.Sale with {CompanySaleBasis=original with {Identity=original.Identity with {CompanyId=99}}}}));
+        }
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
         var inverseReceipt=new SqlWriteReceipt(undo.Intent,undo.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         Assert.True(SqlLinkedFinancialGraph.Same(command.ExpectedGraph,

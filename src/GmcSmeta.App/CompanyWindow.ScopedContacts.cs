@@ -9,7 +9,7 @@ public sealed partial class CompanyWindow
 {
     private readonly Guid _contactSession=Guid.NewGuid();
     private readonly OrderedWriteGate _contactOrder=new();
-    private bool _contactCapability,_createCapability,_deleteCapability,_creatingCompany;
+    private bool _contactCapability,_createCapability,_deleteCapability,_metadataCapability,_creatingCompany;
     private Button? _newCompanyButton,_deleteCompanyButton,_chooseCompanyLogo,_clearCompanyLogo;
     private Button? _contactSave,_contactUndoButton,_contactRefresh;
     private TextBlock? _contactHint;
@@ -19,6 +19,7 @@ public sealed partial class CompanyWindow
         internal SqlCompanyContactCommand? Command=>Adapter as SqlCompanyContactCommand;
         internal SqlCompanyCreateCommand? Creation=>Adapter as SqlCompanyCreateCommand;
         internal SqlCompanyDeleteCommand? Deletion=>Adapter as SqlCompanyDeleteCommand;
+        internal SqlCompanyMetadataCommand? Metadata=>Adapter as SqlCompanyMetadataCommand;
     }
     private ContactAttempt? _pendingContact,_contactUndo;
 
@@ -38,6 +39,12 @@ public sealed partial class CompanyWindow
         !_deleteCapability || _dirty ||
         _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry { Uses:0,AgreementUses:0 }
             ?null:SelectedCompanyBasis();
+
+    private SqlCompanyContactCommand.Basis? SelectedMetadataBasis()=>
+        !_metadataCapability || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry { Uses:0,AgreementUses:0,
+            NativeContacts: { Form: not null } }?null:SelectedCompanyBasis();
+
+    private bool CanEditCompanyLogo()=>CanEditNewCompany() || SelectedMetadataBasis() is not null;
 
     private SqlCompanyContactCommand.Basis? SelectedCompanyBasis()
     {
@@ -61,19 +68,21 @@ public sealed partial class CompanyWindow
         var basis=SelectedContactBasis();
         var editable=basis is not null;
         var creating=CanEditNewCompany();
-        foreach(var field in _fields.Values) field.IsReadOnly=!creating;
-        phone.IsReadOnly=email.IsReadOnly=!(editable||creating);
+        var metadata=SelectedMetadataBasis() is not null;
+        foreach(var field in _fields.Values) field.IsReadOnly=!(creating||metadata);
+        phone.IsReadOnly=email.IsReadOnly=!(editable||creating||metadata);
         if(_newCompanyButton is not null) _newCompanyButton.IsEnabled=CanStartCompanyCreation()&&!_dirty;
         if(_deleteCompanyButton is not null) _deleteCompanyButton.IsEnabled=SelectedDeletionBasis() is not null;
-        if(_chooseCompanyLogo is not null) _chooseCompanyLogo.IsEnabled=creating;
-        if(_clearCompanyLogo is not null) _clearCompanyLogo.IsEnabled=creating;
-        _contactSave.IsEnabled=(editable||creating) && _dirty;
+        if(_chooseCompanyLogo is not null) _chooseCompanyLogo.IsEnabled=creating||metadata;
+        if(_clearCompanyLogo is not null) _clearCompanyLogo.IsEnabled=creating||metadata;
+        _contactSave.IsEnabled=(editable||creating||metadata) && _dirty;
         _contactUndoButton.IsEnabled=editable && !_dirty && _contactUndo is { Ack: not null, Command: { } own } && own.Matches(basis!);
         _list.IsEnabled=_pendingContact is null;
         _contactRefresh.Content=_pendingContact is null?"Обновить":"Сверить запись…";
         _contactHint.Text=_pendingContact is not null
             ? "Исход записи требует сверки. Нажмите «Сверить запись…»: повторной отправки не будет."
             : creating ? "Заполните реквизиты новой организации."
+            : metadata ? "Неиспользуемая организация: можно изменить реквизиты."
             : editable ? "Телефон и E-mail можно изменить. Остальные реквизиты остаются без изменений."
             : "Только просмотр: точный исходный снимок контактов недоступен.";
     }
@@ -83,7 +92,8 @@ public sealed partial class CompanyWindow
         using var operation=_operation.TryEnter(this);
         if(operation is null || _closed || _ownedCompanies is not { } owned ||
             !OwnedCompanyOwnerCurrent(owned) || _companiesCursor is not { } cursor) return;
-        var basis=delete?SelectedDeletionBasis():SelectedContactBasis();
+        var metadataBasis=!undo&&!delete?SelectedMetadataBasis():null;
+        var basis=delete?SelectedDeletionBasis():metadataBasis??SelectedContactBasis();
         var creating=!undo && !delete && CanEditNewCompany();
         if(!creating && basis is null) return;
         try
@@ -114,6 +124,32 @@ public sealed partial class CompanyWindow
                 if(!CanEditNewCompany() || !ReferenceEquals(_companiesCursor,cursor))
                     throw new SqlWriteDependencyException("Изменилась форма новой организации.");
                 attempt=new(creation,creation.Intent,cursor,false);
+            }
+            else if(metadataBasis is not null)
+            {
+                if(_list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry entry ||
+                    CaptureCompanyEditor(entry,preserveDisplayedName:true) is not { } input) return;
+                SqlCompanyMetadataCommand? metadata;
+                try { metadata=SqlCompanyMetadataCommand.FromEditor(metadataBasis,input,Guid.NewGuid(),_contactSession); }
+                catch(ArgumentException ex)
+                {
+                    WorkspaceWindowUi.Error(this,ex,"Реквизиты организации");
+                    return;
+                }
+                if(metadata is null) { _dirty=false; return; }
+                var current=SelectedMetadataBasis();
+                if(current is null || !ReferenceEquals(current.Cursor,metadataBasis.Cursor) ||
+                    !ReferenceEquals(current.Item,metadataBasis.Item) || !ReferenceEquals(_list.SelectedItem,entry))
+                    throw new SqlWriteDependencyException("Изменился исходный снимок организации.");
+                if(metadata.Desired.OwnerDigest==metadataBasis.Item.OwnerDigest && SelectedContactBasis() is { } contactBasis)
+                {
+                    // Contact-only changes keep the independent field CAS and
+                    // own Undo even on an unused organization.
+                    var contact=SqlCompanyContactCommand.FromEditor(contactBasis,input.Phone,input.Email,Guid.NewGuid(),_contactSession);
+                    if(contact is null) { _dirty=false; return; }
+                    attempt=new(contact,contact.Intent,cursor,false);
+                }
+                else attempt=new(metadata,metadata.Intent,cursor,false);
             }
             else
             {
@@ -171,7 +207,7 @@ public sealed partial class CompanyWindow
         }
         catch(Exception ex)
         {
-            if(_pendingContact is null) { _contactCapability=false; _createCapability=false; _deleteCapability=false; } // require a new authoritative basis after refusal
+            if(_pendingContact is null) { _contactCapability=false; _createCapability=false; _deleteCapability=false; _metadataCapability=false; } // require a new authoritative basis after refusal
             if(!_closed) WorkspaceWindowUi.Error(this,ex,"Контакты организации");
         }
         finally { UpdateContactActions(); }
@@ -207,6 +243,14 @@ public sealed partial class CompanyWindow
             var row=displayed?.NativeContacts;
             matches=row is not null && command.Matches(new(owned.Nonce,fresh.Cursor,row));
             _editingId=command.Original.Item.Id;
+        }
+        else if(pending.Metadata is { } metadata)
+        {
+            var displayed=fresh.Rows.SingleOrDefault(x=>x.Id==metadata.Original.Item.Id);
+            if(displayed is not null && displayed.NativeContacts is null)
+                throw new SqlWriteDependencyException("Запись подтверждена SQL; точные реквизиты недоступны. Повторите только сверку.");
+            matches=displayed?.NativeContacts is { } row && metadata.Matches(new(owned.Nonce,fresh.Cursor,row));
+            _editingId=metadata.Original.Item.Id;
         }
         else if(pending.Deletion is { } deletion)
         {

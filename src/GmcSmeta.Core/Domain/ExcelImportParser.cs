@@ -57,6 +57,9 @@ public sealed class ExcelImportBlock
     public List<ExcelImportSection> Sections { get; } = new();
     public List<string> Warnings { get; } = new();
     public List<ExcelImportCheck> Checks { get; } = new();
+    // The workbook adapter proves cached values at physical source rows;
+    // a broken/uncached expression is not an authoritative literal quantity.
+    internal bool HasUnusableFormulaCache { get; set; }
     // Kept separately so recalculating VAT/totals cannot erase a row mismatch.
     internal List<ExcelImportCheck> RowChecks { get; } = new();
     public int PositionCount => Sections.Sum(s => s.Positions.Sum(p => 1 + p.Children.Count));

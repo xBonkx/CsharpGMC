@@ -140,7 +140,8 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("DATALENGTH(c.",save);
         Assert.Contains("CONVERT(varbinary(max),c.",save);
         Assert.Contains("FROM dbo.companies c JOIN @changed a ON a.id=c.id",save);
-        Assert.Contains("exact + \" AND \" + exactVat + \" AND c.[order]=@order;",save);
+        Assert.Contains("exact + \" AND \" + exactVat + \" AND \" + exactOrder + \";",save);
+        Assert.Contains("form is null?\"c.[order]=@order\":\"((c.[order] IS NULL AND @order IS NULL) OR c.[order]=@order)\"",save);
         Assert.Contains("reader.Read() || reader.NextResult()",save);
         Assert.DoesNotContain("CheckRevision",save);
         Assert.DoesNotContain("BumpRevision",save);

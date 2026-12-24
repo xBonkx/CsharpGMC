@@ -14,7 +14,7 @@ public partial class EstimateView
         bool MissingOnly, CostMissingPrice MissingMask, HashSet<string> MarkKinds,
         HashSet<long> CollapsedSystems, HashSet<string> CollapsedSuppliers, CostSummaryAmounts.Snapshot? CachedAmounts = null,
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? CachedKpGroups = null,
-        CostSummaryAmounts.Snapshot? PreviousAmounts = null)
+        CostSummaryAmounts.Snapshot? PreviousAmounts = null, bool CheckedOpeningPicker = false)
     {
         // Document and retail order can open from exact native system ranges before indexing.
         // Text and missing-price filters still require the index.
@@ -135,12 +135,25 @@ public partial class EstimateView
         new(CaptureSummaryIndices(), _summaryPublishedAmounts, _summaryPublishedKpGroups);
 
     private static bool CanOfferSummaryPrefix(SummaryProjectionOptions options) =>
-        options.Mode is "kp" or "sup" or "same" && options.Systems.Count == 0; // the confirmed picker may drop obsolete IDs during publication
+        options.Mode is "kp" or "sup" or "same";
+
+    private static bool HasNativeSummaryOpeningOwner(CostSummaryData data) =>
+        data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data);
+
+    private static SummaryProjectionOptions OpeningSummaryOptions(CostSummaryData data, SummaryProjectionOptions options,
+        CancellationToken token = default)
+    {
+        if (options.Systems.Count == 0 || !HasNativeSummaryOpeningOwner(data)) return options;
+        var selection = SummarySystemSelection.ReconcilePicker(data, options.Systems, token);
+        return ReferenceEquals(selection, options.Systems) ? options : options with { Systems = selection };
+    }
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
-        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0)
+        Action<SummaryRow[]>? firstRows = null, int firstPaintRows = 0, bool openingPicker = false)
     {
+        var checkedPicker = openingPicker && HasNativeSummaryOpeningOwner(data);
+        if (checkedPicker) options = OpeningSummaryOptions(data, options, token);
         var previousAmounts = cache?.Amounts;
         SummaryProjectionInput Input(CostSummarySearchIndex? index, Dictionary<long,string> labels) =>
             MakeSummaryProjectionInput(data, index, labels, options) with
@@ -148,11 +161,13 @@ public partial class EstimateView
                 CachedAmounts = previousAmounts is { } cached && ReferenceEquals(cached.Data, data) ? cached : null,
                 CachedKpGroups = cache?.Groups,
                 PreviousAmounts = previousAmounts,
+                CheckedOpeningPicker = checkedPicker,
             };
         SummaryProjection? opening = null;
         var early = firstRows is not null && CanOfferSummaryPrefix(options) &&
             !options.MissingOnly && string.IsNullOrWhiteSpace(options.Search) &&
-            data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data);
+            (options.Systems.Count == 0 || checkedPicker && options.Mode == "kp" && options.Sort == "sell") &&
+            HasNativeSummaryOpeningOwner(data);
         var indices = RefreshSummaryIndices(data, cache?.Indices, token, early ? labels =>
         {
             opening = BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows);
@@ -171,14 +186,15 @@ public partial class EstimateView
             original.Result.AmountSnapshot, original.Result.KpGroups);
         while (ownsView())
         {
-            var options = CaptureSummaryProjectionOptions();
+            var options = OpeningSummaryOptions(data, CaptureSummaryProjectionOptions());
             if (SameSummaryProjectionOptions(options, original.Options)) return original;
             using var request = _summarySearchProjection.Begin();
             try
             {
                 var token = request.Token;
                 var prepared = await Task.Run(() => PrepareSummaryProjection(data, options, token, cache), token);
-                if (request.IsCurrent && ownsView() && SameSummaryProjectionOptions(options, CaptureSummaryProjectionOptions()))
+                if (request.IsCurrent && ownsView() &&
+                    SameSummaryProjectionOptions(options, OpeningSummaryOptions(data, CaptureSummaryProjectionOptions())))
                     return prepared;
             }
             catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
@@ -323,7 +339,8 @@ public partial class EstimateView
         // An active filter must consume all real matches before grouping and
         // sorting, but only the first viewport needs row formatting up front.
         var checkedPrefix = native is not null && input.Mode is "kp" or "sup" or "same" &&
-            (plain || input.SystemIds is null && input.SearchIndex?.OwnsOpening(data, input.Labels, token) == true);
+            (plain || (input.SystemIds is null || input.CheckedOpeningPicker) &&
+                (saleRanges || input.SearchIndex?.OwnsOpening(data, input.Labels, token) == true));
         List<SummaryRow>? prefix = firstRows is not null && firstPaintRows > 0 &&
             data.Rows.Count > firstPaintRows && (ordinaryKpPrefix || checkedPrefix) ? new(firstPaintRows) : null;
         void CollectFirstRow(SummaryRow row)

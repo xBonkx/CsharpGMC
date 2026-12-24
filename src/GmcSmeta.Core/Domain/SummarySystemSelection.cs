@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Domain;
 
 /// <summary>Python SystemPicker semantics: no selection = all; selected
@@ -12,6 +14,48 @@ public static class SummarySystemSelection
         foreach (var (child, parent) in parents)
             if (ids.Contains(parent)) result.Add(child);
         return result;
+    }
+
+    // The same picker membership is used by the confirmed UI and its cold
+    // opening worker. A missing synthetic section is not a selectable system.
+    internal static IEnumerable<(long Id, string Label, bool IsSub)> PickerSystems(
+        CostSummaryData data, CancellationToken token = default)
+    {
+        var native = data.Rows is SqlServerCostSummary.OpeningRows owned && owned.IsOwner(data) ? owned : null;
+        HashSet<long>? systemsWithRows = null;
+        foreach (var system in data.Systems)
+        {
+            token.ThrowIfCancellationRequested();
+            if (system.Label == "Без системы")
+            {
+                if (native is not null)
+                {
+                    if (native.For(system.Id).Count == 0) continue;
+                }
+                else
+                {
+                    if (systemsWithRows is null)
+                    {
+                        systemsWithRows = new();
+                        foreach (var row in data.Rows)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            systemsWithRows.Add(row.SystemId);
+                        }
+                    }
+                    if (!systemsWithRows.Contains(system.Id)) continue;
+                }
+            }
+            yield return system;
+        }
+    }
+
+    internal static HashSet<long> ReconcilePicker(CostSummaryData data, HashSet<long> selected,
+        CancellationToken token = default)
+    {
+        if (selected.Count == 0) return selected;
+        var available = PickerSystems(data, token).Where(s => selected.Contains(s.Id)).Select(s => s.Id).ToHashSet();
+        return available.SetEquals(selected) ? selected : available;
     }
 
     public static bool MatchesSearch(string label, string query) =>

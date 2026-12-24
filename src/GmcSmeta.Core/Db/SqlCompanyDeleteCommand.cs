@@ -22,11 +22,7 @@ internal sealed class SqlCompanyDeleteCommand : ISqlWriteAdapter
         // Exact full native row: shared owner digest covers every other
         // physical field, including original VAT and logo; contacts independent
         // for contact edits, but both must match before irreversible deletion.
-        var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
-        {
-            foreach(var value in new[]{basis.Item.OwnerDigest,basis.Item.Phone,basis.Item.Email})
-                SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(value));
-        });
+        var digest=SqlCompanyContactCommand.FullDigest(basis.Item);
         Intent=new(operation,session,Kind,[new(new(SqlWriteEntity.Company,basis.Item.Id,"company_delete"),
             SqlWriteValue.From(digest),SqlWriteValue.From(null))],protocolEpoch:basis.Cursor.ProtocolEpoch);
     }

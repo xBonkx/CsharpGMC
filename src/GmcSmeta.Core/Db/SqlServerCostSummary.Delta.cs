@@ -225,7 +225,8 @@ public static partial class SqlServerCostSummary
                 var workPrice = reader.IsDBNull(17) ? 0m :
                     Money.FromDouble(Convert.ToDouble(reader.GetValue(17), CultureInfo.InvariantCulture));
                 if (!clientRows.TryAdd(row.Id, new Totals.ClientRow(row.Id, checked((int)row.SystemId),
-                    row.Qty, row.UPrice, workPrice))) return null;
+                    row.Qty, row.UPrice, workPrice)
+                    { Native=Totals.NativeClientValues.Read(reader.GetValue(4),reader.GetValue(5),reader.GetValue(17)) })) return null;
             }
         }
         if (rows.Count != ids.Length || !reader.NextResult()) return null;

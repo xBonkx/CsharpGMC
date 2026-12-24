@@ -160,9 +160,16 @@ internal static class SummaryPriceExchangeChecks
         var mixedOffers=SqlSummaryPriceExchange.CapturePrices(mixedOriginal,mixedData,cursor,"server","db");
         var mixedSource=SqlSummaryPriceExchange.CaptureMixed(mixedOffers.Sale,mixedOffers.Plan,mixedNumbers)
             ?? throw new Exception("Missing ordinary mixed source.");
-        using(var mixedBook=SummaryPriceExchangeWorkbook.CreateMixed(mixedSource))
+        var companyMixedOriginal=mixedOriginal with
+        {Identity=owner with {CompanyId=8},IndependentCompanyQuantities=new HashSet<long>{10,11,12}};
+        var companyMixedOffers=SqlSummaryPriceExchange.CapturePriceOffers(companyMixedOriginal,mixedData,cursor,"server","db",null);
+        var companyMixed=companyMixedOffers.Mixed??throw new Exception("Missing ordinary company mixed source.");
+        Require(companyMixedOffers.Plan is null && companyMixed.Sale.Owner!=mixedSource.Sale.Owner,
+            "Company mixed workbook incorrectly offered standalone plan or reused ordinary owner stamp.");
+        foreach(var (mixedBasis,currentSource) in new[]{(mixedOriginal,mixedSource),(companyMixedOriginal,companyMixed)})
+        using(var mixedBook=SummaryPriceExchangeWorkbook.CreateMixed(currentSource))
         {
-            var untouched=SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,mixedSource);
+            var untouched=SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,currentSource);
             Require(untouched.Sale.Count+untouched.Plan.Count==0 && mixedBook.Worksheets.Count==2,
                 "Mixed workbook changed untouched originals.");
             mixedBook.Worksheet(1).Cell("F3").Value=15.75;
@@ -172,18 +179,21 @@ internal static class SummaryPriceExchangeChecks
             try
             {
                 mixedBook.SaveAs(mixedPath);
-                var edits=SummaryPriceExchangeWorkbook.ReadMixed(mixedPath,mixedSource);
+                var edits=SummaryPriceExchangeWorkbook.ReadMixed(mixedPath,currentSource);
+                try { SummaryPriceExchangeWorkbook.ReadMixed(mixedPath,currentSource==mixedSource?companyMixed:mixedSource);
+                    throw new Exception("Mixed workbook accepted other owner."); }
+                catch(InvalidDataException) { }
                 Require(edits.Sale.Count==1 && edits.Plan.Count==2 &&
-                    SummaryPriceExchangeWorkbook.MixedPreview(mixedSource,edits.Sale,edits.Plan).ApplicableCount==3,
+                    SummaryPriceExchangeWorkbook.MixedPreview(currentSource,edits.Sale,edits.Plan).ApplicableCount==3,
                     "Mixed workbook partial changes.");
-                var mixedWriter=SqlFinancialGraphCommand.CreateSummaryMixedExchange(mixedSource,edits.Sale,edits.Plan,Guid.NewGuid(),session);
+                var mixedWriter=SqlFinancialGraphCommand.CreateSummaryMixedExchange(currentSource,edits.Sale,edits.Plan,Guid.NewGuid(),session);
                 var mixedReceipt=new SqlWriteReceipt(mixedWriter.Intent,mixedWriter.Intent.Changes.Select(c=>
                     new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
-                Require(SqlLinkedFinancialGraph.Same(mixedOriginal.Graph,mixedWriter.CreateInverse(session,
+                Require(SqlLinkedFinancialGraph.Same(mixedBasis.Graph,mixedWriter.CreateInverse(session,
                     new(SqlWriteExecutionState.ConfirmedApplied,mixedReceipt),Guid.NewGuid()).ExpectedGraph),
                     "Mixed workbook lost its one exact inverse.");
                 mixedBook.Worksheet(2).Cell("E4").Value="99";
-                try { SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,mixedSource); throw new Exception("Stale mixed sheet admitted."); }
+                try { SummaryPriceExchangeWorkbook.MixedChanges(mixedBook,currentSource); throw new Exception("Stale mixed sheet admitted."); }
                 catch(InvalidDataException) { }
             }
             finally { File.Delete(mixedPath); }

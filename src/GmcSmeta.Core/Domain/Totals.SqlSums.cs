@@ -33,13 +33,14 @@ public static partial class Totals
             token.ThrowIfCancellationRequested();
             var systemId = SqlInteger.ReadInt32(reader, 0);
             if (!ownership.TryGetValue(systemId, out var owner)) continue;
-            var qty = Dec(reader, 1);
-            var price = Dec(reader, 2);
-            var workPrice = Dec(reader, 3);
+            var rawQty=reader.GetValue(1); var rawPrice=reader.GetValue(2); var rawWork=reader.GetValue(3);
+            var qty = Dec(rawQty);
+            var price = Dec(rawPrice);
+            var workPrice = Dec(rawWork);
             var (material, work) = PositionContribution(qty, price, workPrice, owner.RoundRows);
             if (clientCapture is not null)
-                clientCapture.Add(new ClientRow(SqlInteger.ReadInt64(reader, 4), systemId, qty, price, workPrice),
-                    material, work);
+                clientCapture.Add(new ClientRow(SqlInteger.ReadInt64(reader, 4), systemId, qty, price, workPrice)
+                    { Native=NativeClientValues.Read(rawQty,rawPrice,rawWork) }, material, work);
             sums.MaterialBySystem[systemId] = sums.MaterialBySystem.GetValueOrDefault(systemId) + material;
             // Do not sum work by system first: the original decimal work
             // accumulator was contract-wide, including signed quantities.

@@ -247,7 +247,7 @@ public static partial class Totals
         Func<TPosition, bool> included, Func<TPosition, TotalsPosition> project,
         int positionCount, CancellationToken token = default, Dictionary<int, decimal>? systemMaterials = null,
         Func<int, List<TPosition>?>? ownedCandidates = null, ClientCapture? clientCapture = null,
-        Func<TPosition, long>? captureId = null)
+        Func<TPosition, long>? captureId = null, Func<TPosition,NativeClientValues?>? captureNative = null)
     {
         token.ThrowIfCancellationRequested();
         if (clientCapture is not null && captureId is null) throw new ArgumentNullException(nameof(captureId));
@@ -300,7 +300,8 @@ public static partial class Totals
                 var p = project(row);
                 var (material, work) = AccumulatePosition(ref systemSum, ref workSum, p.Qty, p.Price, p.WorkPrice, roundRows);
                 if (clientCapture is not null)
-                    clientCapture.Add(new(captureId!(row), sys.Id, p.Qty, p.Price, p.WorkPrice), material, work);
+                    clientCapture.Add(new(captureId!(row), sys.Id, p.Qty, p.Price, p.WorkPrice)
+                        { Native=captureNative?.Invoke(row) }, material, work);
             }
             if (!hasIncluded) continue; // all roots outside KP: no subtotal entry, as before
             if (systemMaterials is not null) systemMaterials[sys.Id] = systemSum;
@@ -521,6 +522,6 @@ public static partial class Totals
     }
 
     private static string Str(DbDataReader r, int i) => r.IsDBNull(i) ? "" : r.GetString(i);
-    private static decimal Dec(DbDataReader r, int i) =>
-        r.IsDBNull(i) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(i)));
+    private static decimal Dec(DbDataReader r, int i) => r.IsDBNull(i) ? 0m : Dec(r.GetValue(i));
+    private static decimal Dec(object? raw) => raw is null or DBNull ? 0m : Money.FromDouble(Convert.ToDouble(raw));
 }

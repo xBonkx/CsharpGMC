@@ -44,8 +44,8 @@ internal static class ExcelWorkbookReader
     private static ExcelImportResult ReadOpenXml(string path, Stream stream, CancellationToken ct)
     {
         using var workbook = new XLWorkbook(stream);
-        var emptyFormulaCache = 0;
-        var emptyFormulaRows = new Dictionary<string, HashSet<int>>();
+        var invalidFormulaCache = 0;
+        var invalidFormulaRows = new Dictionary<string, HashSet<int>>();
         IEnumerable<(string Sheet, IReadOnlyList<IReadOnlyList<object?>> Rows)> Sheets()
         {
             foreach (var sheet in workbook.Worksheets)
@@ -67,12 +67,16 @@ internal static class ExcelWorkbookReader
                         var cell = sheet.Cell(r, c);
                         // CachedValue reads the value written by Excel; calling Value on a
                         // formula can trigger ClosedXML recalculation and change parity.
-                        var value = cell.HasFormula ? cell.CachedValue : cell.Value;
-                        if (cell.HasFormula && value.IsBlank)
+                        bool formula=cell.HasFormula;
+                        var value = formula ? cell.CachedValue : cell.Value;
+                        // Neither an error cache nor an old numeric cache with a broken
+                        // reference proves the source quantity. Never evaluate it here.
+                        if (formula && (value.IsBlank || value.IsError ||
+                            cell.FormulaA1.Contains("#REF!",StringComparison.OrdinalIgnoreCase)))
                         {
-                            emptyFormulaCache++;
-                            if (!emptyFormulaRows.TryGetValue(sheet.Name, out var missing))
-                                emptyFormulaRows[sheet.Name] = missing = new();
+                            invalidFormulaCache++;
+                            if (!invalidFormulaRows.TryGetValue(sheet.Name, out var missing))
+                                invalidFormulaRows[sheet.Name] = missing = new();
                             missing.Add(r);
                         }
                         if (value.IsBlank) continue;
@@ -86,15 +90,18 @@ internal static class ExcelWorkbookReader
             }
         }
         var result = ExcelImportParser.ParseWorkbook(path, Sheets(), ct);
-        if (emptyFormulaCache > 0)
+        if (invalidFormulaCache > 0)
         {
-            result.Notes.Add($"Формулы без сохранённого результата: {emptyFormulaCache}. " +
-                "Открой файл в Excel, пересчитай и сохрани его перед повторным импортом.");
+            result.Notes.Add($"Формулы без сохранённого результата или с ошибкой расчёта или ссылки: {invalidFormulaCache}. " +
+                "Откройте файл в Excel, исправьте ссылки, пересчитайте и сохраните его перед повторным импортом.");
             foreach (var block in result.Blocks)
-                if (emptyFormulaRows.TryGetValue(block.Sheet, out var rows) &&
+                if (invalidFormulaRows.TryGetValue(block.Sheet, out var rows) &&
                     rows.Any(row => row >= block.FirstRow && row <= block.LastRow))
-                    block.Checks.Add(new(false, "В строках КП есть формулы без сохранённого результата. " +
-                        "Пересчитайте и сохраните файл в Excel перед импортом."));
+                {
+                    block.HasUnusableFormulaCache=true;
+                    block.Checks.Add(new(false, "В строках КП есть формулы без сохранённого результата или с ошибкой расчёта или ссылки. " +
+                        "Исправьте ссылки, пересчитайте и сохраните файл в Excel перед импортом."));
+                }
         }
         return result;
     }

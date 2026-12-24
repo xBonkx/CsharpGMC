@@ -49,7 +49,12 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("BuildSummaryProjection(Input(null, labels), token, firstRows, firstPaintRows)", build);
         Assert.Contains("options.Mode is \"kp\" or \"sup\" or \"same\"", build);
         Assert.Contains("var checkedPrefix = native is not null", build);
-        Assert.Contains("input.SystemIds is null && input.SearchIndex?.OwnsOpening(data, input.Labels, token) == true", build);
+        Assert.Contains("input.SystemIds is null || input.CheckedOpeningPicker", build);
+        Assert.Contains("saleRanges || input.SearchIndex?.OwnsOpening(data, input.Labels, token) == true", build);
+        Assert.Contains("if (checkedPicker) options = OpeningSummaryOptions(data, options, token)", build);
+        Assert.Contains("SummarySystemSelection.ReconcilePicker(data, options.Systems, token)", build);
+        Assert.Contains("OpeningSummaryOptions(data, CaptureSummaryProjectionOptions())", build);
+        Assert.Contains("options.Systems.Count == 0 || checkedPicker && options.Mode == \"kp\" && options.Sort == \"sell\"", build);
         Assert.Contains("!options.MissingOnly && string.IsNullOrWhiteSpace(options.Search)", build);
         Assert.Contains("prefix is not null && input.Mode == \"kp\" && plain ? native : null", build);
         Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token, prefix is not null ? CollectFirstRow : null)", build);
@@ -81,6 +86,9 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("GridViewportOffsets.FindScrollViewer(grid)?.VerticalOffset != 0", common);
         Assert.Contains("if (!Owns()) return false; // ItemsSource notification", common);
         Assert.Contains("SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", source);
+        Assert.Contains("firstPaintRows, openingPicker: true", source);
+        Assert.Contains("OpeningSummaryOptions(snapshot.Data, CaptureSummaryProjectionOptions())", source);
+        Assert.Contains("_summarySystemOptions = SummarySystemSelection.PickerSystems(data)", source);
         Assert.Contains("new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget", source);
         Assert.DoesNotContain("prefix.Take(budget)", source);
         Assert.Contains("ReferenceEquals(opening.Rows, built) && ReferenceEquals(expectedSource, opening.Source)", source);

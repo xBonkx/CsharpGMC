@@ -122,6 +122,7 @@ public static partial class EstimateReader
         // are the same columns that carried the native write witness, not a second SELECT.
         private static readonly PositionColumns Columns = new(19,1,20,21,3,4,12,13,11,22,6,23,14,24,25,26,15,27);
         private readonly PositionRow row;
+        private readonly Totals.NativeClientValues? native;
         private readonly long contract, objectId;
         private readonly SqlPositionFeedFields mask;
         private readonly SqlTransaction? capture;
@@ -133,6 +134,7 @@ public static partial class EstimateReader
                 throw new InvalidDataException("Unexpected literal estimate row or owner.");
             mask = (SqlPositionFeedFields)r.GetInt32(16); objectId = SqlInteger.ReadInt64(r,2);
             row = ReadPositionCurrent(r,Columns,-1, snapshot is not null);
+            native=Totals.NativeClientValues.Read(r.GetValue(Columns.Qty),r.GetValue(Columns.Price),r.GetValue(Columns.Work));
         }
 
         private bool Matches(EstimateDocument current,IReadOnlyCollection<long> ids) =>
@@ -192,7 +194,8 @@ public static partial class EstimateReader
                 if (!r.NextResult() || Totals.ReadOwnedContractTerms(r,saleRead is null ? null : saleRead.Terms) is not { } terms ||
                     !basis.MatchesTerms(terms,rules)) return null;
                 var fields = new Dictionary<long,SqlPositionFeedFields> { [row.Id] = mask };
-                var observed = new Dictionary<long,Totals.ClientRow> { [row.Id] = new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m) };
+                var observed = new Dictionary<long,Totals.ClientRow>
+                    { [row.Id] = new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m) { Native=native } };
                 if (!basis.MatchesChanges(fields,observed,token)) return null;
                 advanced = basis.TryAdvance(fields,observed,token);
             }
@@ -200,7 +203,7 @@ public static partial class EstimateReader
             {
                 // First eligible edit (or precision fallback): build the optional witness
                 // during the canonical scan already needed, without a second positions query.
-                var capture = new Totals.ClientCapture();
+                var capture = new Totals.ClientCapture(requireNative:true);
                 totals = Totals.ReadSqlBatch(conn,new ContractReadScope([current.ContractId]),out rules,
                     rehearsalSchema:32,token:token,transaction:tx,clientCapture:capture,observedTerms:saleRead is null ? null : saleRead.Terms).SingleOrDefault();
                 advanced = capture.Basis;

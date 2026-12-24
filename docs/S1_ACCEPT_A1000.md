@@ -1197,3 +1197,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1267 · №04 · Один XLSX для розницы и плановой закупки · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing price export/import UI: two sheets (sale + plan) same filtered IDs/stamp and exact ordinary company-free plain-root originals, no procurement row/fact/act/link/child/stage/shipments/movements/m². Both sheets parsed/verified before confirmation, same-row and disjoint literal edits, price formula keys absent, raw JSON preserved. One merged PreparedMoneyRows preview, graph planner and existing two batch DMLs in ONE transaction/journal/receipt, one own Undo/Redo, fresh locked exact selected workbook roots before graph CAS and terminal after journal/inverse; no repeated plan absence query. Normal export fast path unchanged. ≤2048 originals/256 edited fields. Company mixed/linked/stages/existing procurement/facts/requisites remain.
 
 Общие проверки A1262–A1267: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2512/2535 PASS, 0 skipped; 23 прежних сбоев (A1256–A1261), новых нет. Исправлено только экранирование строки в новом тесте, production hash сохранён. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
+
+<a id="s01-accept-a1268"></a>
+
+- [ ] **№A1268 · №11 · Сводная с выбранными системами: порционный первый экран · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Shared PickerSystems exact native membership excludes previous empty WithoutSystem. ReconcilePicker removes stale IDs before Expand (all stale = all systems), same source & canonical formatter, verified prefix native ranges for retail and exact index for other sort/group/search. UI picker and latest options normalize against same source; no second full formatter unless options changed. Owner/lease/editor/row refs preserved. Materials alternate filters/borrowed source remain.
+
+<a id="s01-accept-a1269"></a>
+
+- [ ] **№A1269 · №04 · Смешанная XLSX-книга КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same mixed sale+plan workbook for exact independent company roots, source from one published native graph/IndependentCompanyQuantities; no separate numeric/plain read or separate company plan admission. Same bounded native company SQL before DML/after journal, exact company owner/all selected root IDs and both native prices, two DML in one graph transaction/receipt/Undo, raw formula map/NULL distinct. Common preview/workbook. Existing procurement/fact/linked/staged/special forms remain.
+
+<a id="s01-accept-a1270"></a>
+
+- [ ] **№A1270 · №03 · Проверка ссылок и сохранённых результатов формул Excel · 24.12.2026 · CODE READY, live acceptance NOT RUN.** XLSX/XLSM physical reader refuses blank/error formula cache and #REF! even with stale numeric result; flag blocks append, qty/review before preflight, comparison read-only. Valid cached result referencing added source row reused in existing atomic package; actual file regression valid D3=D4*2, corrupt ref with cached number and error cache. Legacy parser lastTop.Children/Flatten/direct staged copy cannot represent child-of-child; expressions never persisted; no fake deep nesting, no invented dynamic Excel formula language. Legacy .xls error cache not exposed.
+
+<a id="s01-accept-a1271"></a>
+
+- [ ] **№A1271 · №09 · Количество Материалов/Сводной → цена той же позиции КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Generalized WarmEstimateNumber existing sale-only, exact SameWarmRootNumbers and both native originals, retained actual cost qty token/AcceptedMoneyImage and existing bulkMoneyBasis. Same current owner/visit/feed, sale/amount/header immediately without qty recomputation; cost literal qty uses same native terminal journal guarantee, exact predecessor ACK, own inverses/ordered receipt, refusal/unknown blocks dependent. Opposite KP sale→cost qty, third switch and long dependent chain remain.
+
+<a id="s01-accept-a1272"></a>
+
+- [ ] **№A1272 · №08 · Редактирование всех реквизитов неиспользуемой организации · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing full editor legal/name/address/INN/VAT/signature/logo only exact native Uses=AgreementUses=0; raw unchanged SQL NULL/empty, FLOAT bits, order int/long/null and logo bytes. Whole native master CAS + exclusive physical Company identity + both indexed held-empty inbound ranges before and after journal. Reuse old ApplyCompanySave/queue/reconcile; contact-only route retains own Undo, old full edit no Undo. New exact optional normal/admin kind, no actual DDL/DB; referenced legal master remains protected.
+
+<a id="s01-accept-a1273"></a>
+
+- [ ] **№A1273 · №15.1 · Единый точный native свидетель количества и цен в общей базе расчёта · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Totals.ClientBasis retains native nullable FLOAT bits of qty/price/work_price, NULL distinct from ±0. Full Totals, Summary opening/readback and KP LiteralDisplayRow feed same witness from existing SQL; no additional query. MatchesChanges rejects unaddressed raw changes even equal six-decimal 2.675 (2.67499951→2.67500049). Typed accepted KP/Materials/Summary mixed aggregate verifies expected→desired native scalar and carries witness. Existing legal/legacy/signed amount policy unchanged; common false/unknown row display and aggregate policy not activated piecemeal.
+
+Общие проверки A1268–A1273: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 2590/2614 PASS, 0 skipped; 24 прежних сбоя (23 из A1262–A1267, один добавленный ExcelPreviewVisualTests.ExistingUpdateKeepsAllApprovalGuards также воспроизведён на ea89db8). Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.

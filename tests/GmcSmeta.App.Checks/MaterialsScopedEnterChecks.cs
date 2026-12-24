@@ -22,9 +22,10 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,reverse:true); Scenario(true,reverse:true);
         Scenario(false,sameRoot:true); Scenario(true,sameRoot:true);
         Scenario(false,reverse:true,sameRoot:true); Scenario(true,reverse:true,sameRoot:true);
+        Scenario(false,reverse:true,quantityFirst:true); Scenario(true,reverse:true,quantityFirst:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -105,6 +106,33 @@ internal static class MaterialsScopedEnterChecks
                 _=index.ByPositionId;
                 var b=index.MountedPosition(roots[1].Id)!;var qty=kp.Columns.Single(c=>c.SortMemberPath=="qty");
                 h.Set("_estimate",null); ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true; h.Set("_estimate",doc);
+                if(quantityFirst)
+                {
+                    Edit(0,"Кол-во","3");
+                    ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && panel.MatContractPreview.Visibility==Visibility.Visible &&
+                        panel.MatTileRevValue.Text==Money.Format(start+10),"held Materials quantity and contract");
+                    ((RadioButton)h.Page.FindName("EstimateModeTab")).IsChecked=true;
+                    var estimateFooter=(TextBlock)h.Page.FindName("MaterialsText");
+                    ScopedEnterHarness.Wait(()=>a.DisplayAmount==30 && estimateFooter.Text==EstimateVisualPolicy.AmountText(start+10),
+                        "Materials quantity painted on warm КП");
+                    var saleColumn=kp.Columns.Single(c=>c.SortMemberPath=="price");
+                    Check(ScopedEnterHarness.Begin(kp,b,saleColumn) is null,"quantity prefix must not authorize another root");
+                    var currentFeed=h.Get("_materialsFeedObserved"); h.Set("_materialsFeedObserved",null);
+                    Check(ScopedEnterHarness.Begin(kp,a,saleColumn) is null,"wrong feed acquired the quantity prefix");
+                    h.Set("_materialsFeedObserved",currentFeed);
+                    var priceEditor=ScopedEnterHarness.Begin(kp,a,saleColumn)??throw new Exception("Warm КП same-root price waits for Materials qty");
+                    priceEditor.Text="12"; ScopedEnterHarness.Enter(kp);
+                    Check(h.Submitted.Length==1 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) && a.DisplayAmount==36,
+                        "same root quantity and price must paint before first ACK");
+                    ScopedEnterHarness.Wait(()=>estimateFooter.Text==EstimateVisualPolicy.AmountText(start+16),"same-root contract before quantity ACK");
+                    h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП price after Materials qty");
+                    Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
+                        d.Target.Id==a.Id && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
+                        "quantity overlay must not replace the exact native price original");
+                    h.FinishCrossTab(2,unknown,false);
+                    Console.WriteLine($"PASS warm Materials qty → КП same-root price before ACK; unknown={unknown}");
+                    return;
+                }
                 Edit(0,"Цена клиенту","12");
                 ScopedEnterHarness.Wait(()=>h.Submitted.Length==1 && panel.MatContractPreview.Visibility==Visibility.Visible &&
                     panel.MatTileRevValue.Text==Money.Format(start+4),"held native Materials A price and prepared contract image");

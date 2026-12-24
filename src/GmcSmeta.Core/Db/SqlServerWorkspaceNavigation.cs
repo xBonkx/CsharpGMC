@@ -467,7 +467,7 @@ public static class SqlServerWorkspaceNavigation
         ReadCompanies(conn, CancellationToken.None);
 
     internal sealed record OwnedCompanySnapshot(IReadOnlyList<CompanyEntry> Rows,SqlWriteFeedCursor Cursor,
-        bool ContactEditable,bool CreateEditable,bool DeleteEditable,long? CreatedId);
+        bool ContactEditable,bool CreateEditable,bool DeleteEditable,bool MetadataEditable,long? CreatedId);
     internal static Task<OwnedCompanySnapshot> ReadOwnedCompaniesAsync(
         string connectionString, string nonce, SqlWriteFeedCursor floor, CancellationToken token,bool verifyContactReceipt=false,
         SqlCompanyCreateCommand? creation=null,SqlWriteReceipt? creationReceipt=null) =>
@@ -478,15 +478,20 @@ public static class SqlServerWorkspaceNavigation
             var enabled=kinds.Contains(SqlCompanyContactCommand.FixtureKind);
             var create=kinds.Contains(SqlCompanyCreateCommand.FixtureKind);
             var delete=kinds.Contains(SqlCompanyDeleteCommand.FixtureKind);
-            var native=(enabled||create||delete||verifyContactReceipt) && SqlCompanyContactCommand.ReviewedShape(conn,tx);
-            var deleteReady=delete && native && SqlCompanyDeleteCommand.ReviewedShape(conn,tx,contactShapeProven:true);
-            // Both exact indexed owner ranges from the same Snapshot also
-            // satisfy creation; avoid repeating the same metadata proof.
+            var metadata=kinds.Contains(SqlCompanyMetadataCommand.FixtureKind);
+            var native=(enabled||create||delete||metadata||verifyContactReceipt) && SqlCompanyContactCommand.ReviewedShape(conn,tx);
+            var indexed=(delete||metadata) && native &&
+                SqlCompanyReferenceRanges.Indexed(SqlCompanyReferenceRanges.ReadProof(conn,tx,requireIndexes:true));
+            var deleteReady=delete && indexed;
+            var metadataReady=metadata && indexed &&
+                SqlCompanyCreateCommand.ReviewedColumns(conn,tx,contactShapeProven:true);
+            // Same Snapshot: the exact indexed owner ranges and native full
+            // form shape also satisfy creation, without another proof.
             var createReady=create && native && SqlCompanyCreateCommand.ReviewedShape(conn,tx,contactShapeProven:true,
-                inboundIndexesProven:deleteReady);
+                inboundIndexesProven:indexed,formColumnsProven:metadataReady);
             long? created=creation is not null && creationReceipt is not null
                 ? creation.ReadConfirmedId(conn,tx,creationReceipt,ct):null;
-            return new OwnedCompanySnapshot(ReadCompanies(conn, ct, tx,captureContacts:native),cursor,enabled&&native,createReady,deleteReady,created);
+            return new OwnedCompanySnapshot(ReadCompanies(conn, ct, tx,captureContacts:native),cursor,enabled&&native,createReady,deleteReady,metadataReady,created);
         }, token);
 
     public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token) =>

@@ -1,5 +1,4 @@
 using System.Data;
-using System.Security.Cryptography;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -33,8 +32,7 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
                 desired.LegalFull,desired.SignerPost,desired.SignerName})
                 SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(value));
             SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From((double)desired.VatRate));
-            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(desired.Logo is null?null:
-                Convert.ToHexString(SHA256.HashData(desired.Logo))));
+            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(SqlCompanyContactCommand.LogoDigest(desired.Logo)));
         });
         Intent=new(operation,session,Kind,[new(target,SqlWriteValue.From(null),SqlWriteValue.From(digest))],
             protocolEpoch:cursor.ProtocolEpoch);
@@ -58,7 +56,7 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
                 AND user_type_id=system_type_id AND is_computed=0)
         THEN 1 ELSE 0 END;
         """;
-    private static bool ReviewedColumns(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)
+    internal static bool ReviewedColumns(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)
     {
         if(!contactShapeProven && !SqlCompanyContactCommand.ReviewedShape(conn,tx)) return false;
         using var cmd=new SqlCommand(NativeCreationShapeSql,conn,tx);
@@ -67,8 +65,9 @@ internal sealed class SqlCompanyCreateCommand : ISqlWriteAdapter
     internal static bool EnsureRequiredRanges(SqlConnection conn,SqlTransaction tx,bool contactShapeProven=false)=>
         ReviewedColumns(conn,tx,contactShapeProven) && SqlCompanyReferenceRanges.Ensure(conn,tx);
     internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx)=>ReviewedShape(conn,tx,false);
-    internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven,bool inboundIndexesProven=false)=>
-        ReviewedColumns(conn,tx,contactShapeProven) &&
+    internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx,bool contactShapeProven,bool inboundIndexesProven=false,
+        bool formColumnsProven=false)=>
+        (formColumnsProven || ReviewedColumns(conn,tx,contactShapeProven)) &&
         (inboundIndexesProven || SqlCompanyReferenceRanges.Complete(SqlCompanyReferenceRanges.ReadProof(conn,tx))) &&
         HasJournalSlot(conn,tx);
     private static bool HasJournalSlot(SqlConnection conn,SqlTransaction tx)

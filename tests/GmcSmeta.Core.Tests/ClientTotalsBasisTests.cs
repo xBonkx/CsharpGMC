@@ -62,6 +62,41 @@ public sealed class ClientTotalsBasisTests
         Assert.Equal(original, first.Document);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NativeReadbackDetectsUnaddressedBitsAndCarriesTypedInvisibleLiteral(bool roundRows)
+    {
+        const double lower=2.67499951d,upper=2.67500049d;
+        Assert.Equal(Money.FromDouble(lower),Money.FromDouble(upper));
+        var rules=Rules(roundRows,false);
+        var contract=new TotalsContract(1,"kp","qa",0m,"pos",0m,0m,0m,0m);
+        TotalsSystem[] systems=[new(1,0m)];
+        var row=new Totals.ClientRow(1,1,1m,2.675m,0m) { Native=Totals.NativeClientValues.Read(1d,lower,null) };
+        var canonical=Canonical(contract,rules,systems,[row],1);
+        var basis=Assert.IsType<Totals.ClientBasis>(Totals.ClientBasis.TryCreate(contract,roundRows,false,0m,1,[row],canonical));
+        Dictionary<long,Totals.ClientRow> Observed(Totals.ClientRow r) => new() { [1]=r };
+        var quantity=new Dictionary<long,SqlPositionFeedFields> { [1]=SqlPositionFeedFields.Quantity };
+        var sale=new Dictionary<long,SqlPositionFeedFields> { [1]=SqlPositionFeedFields.SalePrice };
+        var changedQty=row with { Qty=2m,Native=Totals.NativeClientValues.Read(2d,lower,null) };
+        Assert.NotNull(basis.TryAdvance(quantity,Observed(changedQty),default));
+        Assert.Null(basis.TryAdvance(quantity,Observed(changedQty with { Native=Totals.NativeClientValues.Read(2d,upper,null) }),default));
+        Assert.Null(basis.TryAdvance(quantity,Observed(changedQty with { Native=Totals.NativeClientValues.Read(2d,lower,0d) }),default));
+        Assert.Null(basis.TryAdvance(quantity,Observed(changedQty with { Native=null }),default));
+
+        var target=new SqlWriteTarget(SqlWriteEntity.Position,1,"price");
+        var change=new SqlWriteChange(target,SqlWriteValue.From(lower),SqlWriteValue.From(upper));
+        Assert.False(basis.TryProjectLiteral(change with { Expected=SqlWriteValue.From(upper) },row with { Native=null },out _));
+        Assert.True(basis.TryProjectLiteral(change,row with { Native=null },out var nativeAfter));
+        Assert.Equal(Totals.NativeClientValues.Read(1d,upper,null),nativeAfter.Native);
+        var advanced=Assert.IsType<Totals.ClientBasis>(basis.TryAdvance(sale,Observed(nativeAfter),default));
+        Assert.Same(canonical,advanced.Document); // current contract arithmetic stays intact
+        Assert.False(advanced.MatchesRow(row));
+        Assert.True(advanced.MatchesRow(nativeAfter));
+        Assert.Null(advanced.TryAdvance(quantity,Observed(changedQty),default));
+        Assert.NotNull(advanced.TryAdvance(quantity,Observed(changedQty with { Native=Totals.NativeClientValues.Read(2d,upper,null) }),default));
+    }
+
     [Fact]
     public void SubcentContributionsRetainUnroundedEvidenceAcrossVisibleNoOp()
     {

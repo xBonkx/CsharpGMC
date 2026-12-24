@@ -379,7 +379,7 @@ public partial class EstimateView
                                 early = Task.Run(() =>
                                 {
                                     var projection = PrepareSummaryProjection(data, options, previewToken, cache,
-                                        rows => offer.TrySetResult((data, checkpoint.Cursor, rows)), firstPaintRows);
+                                        rows => offer.TrySetResult((data, checkpoint.Cursor, rows)), firstPaintRows, openingPicker: true);
                                     formatted.TrySetResult(projection.Result.Rows);
                                     return projection;
                                 }, previewToken);
@@ -399,7 +399,7 @@ public partial class EstimateView
                     }
                     var scopedPrepared = early is null ? null : await early.ConfigureAwait(false);
                     if (scopedPrepared is null || !ReferenceEquals(scopedPrepared.Input.Data, scopedData.Data))
-                        scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache);
+                        scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache, openingPicker: previewView is not null);
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
                         Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared,
@@ -498,7 +498,7 @@ public partial class EstimateView
                 if (!ReferenceEquals(snapshot.Data, opening.Data) || !ReferenceEquals(snapshot.Cursor, opening.Cursor) ||
                     !opening.ViewChanged && !ReferenceEquals(snapshot.Prepared!.Result.Rows, opening.Rows)) ClearSummaryOpening();
             }
-            if (previewView is not null && options.Systems.Count == 0)
+            if (previewView is not null && (options.Systems.Count == 0 || HasNativeSummaryOpeningOwner(snapshot.Data)))
             {
                 var lease = _summaryOpening;
                 var source = grid.ItemsSource;
@@ -507,7 +507,8 @@ public partial class EstimateView
                     ReferenceEquals(lease, _summaryOpening) && ReferenceEquals(source, grid.ItemsSource);
                 // Recheck options in this dispatcher turn as well: input can be queued between
                 // completion of a worker and resumption of the outer load.
-                while (!SameSummaryProjectionOptions(snapshot.Prepared!.Options, CaptureSummaryProjectionOptions()))
+                while (!SameSummaryProjectionOptions(snapshot.Prepared!.Options,
+                    OpeningSummaryOptions(snapshot.Data, CaptureSummaryProjectionOptions())))
                 {
                     var latest = await PrepareLatestOpeningSummaryAsync(snapshot.Prepared, OwnsView);
                     if (latest is null || !OwnsView()) return;
@@ -552,9 +553,7 @@ public partial class EstimateView
     private void SummaryFillSystemFilter()
     {
         if (_costSummaryData is not { } data) return;
-        var systemsWithRows = SummaryRecs.Select(r => r.SystemId).ToHashSet();
-        _summarySystemOptions = data.Systems
-            .Where(s => s.Label != "Без системы" || systemsWithRows.Contains(s.Id))
+        _summarySystemOptions = SummarySystemSelection.PickerSystems(data)
             .Select(s => (s.Id, _summaryLabels.GetValueOrDefault(s.Id, s.Label))).ToList();
         _summarySelectedSystems.IntersectWith(_summarySystemOptions.Select(s => s.Id));
         SummarySyncSystemFilter();
@@ -1616,7 +1615,7 @@ public partial class EstimateView
             ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(plan.Nonce, rows[0], operation, session, input)
             : group is null
                 ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(plan.Nonce, rows[0], operation, session, input,
-                    requireInEstimate: true)
+                    requireInEstimate: true, protectCostTabQuantity:true)
                 : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(plan.Nonce, rows, operation, session,
                     plan.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true);
         return SqlWriteExecutor.Prepare(command.Intent, command);

@@ -7,18 +7,19 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
-    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder", _, _, _];
+    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder", _, _, _];
     var catalogStatus = args is ["--catalog-purchase-status", _, _, _];
     var catalogRenameStatus = args is ["--catalog-rename-status", _, _, _];
     var companyContactStatus = args is ["--company-contact-status", _, _, _];
     var companyCreateStatus = args is ["--company-create-status", _, _, _];
     var companyDeleteStatus = args is ["--company-delete-status", _, _, _];
+    var companyMetadataStatus = args is ["--company-metadata-status", _, _, _];
     var optionalStatus = args is ["--optional-kinds-status", _, _, _];
     var folderStatus = args is ["--empty-kp-folder-status", _, _, _];
     var folderPrepare = args is ["--prepare-empty-kp-folder", _, _, _];
-    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !folderStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status <approved target json> <deployment> <epoch>");
-    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || folderStatus || folderPrepare ?
+    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !companyContactStatus && !companyCreateStatus && !companyDeleteStatus && !companyMetadataStatus && !folderStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--enable-company-contact|--company-contact-status|--enable-company-create|--company-create-status|--enable-company-delete|--company-delete-status|--enable-company-metadata|--company-metadata-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status <approved target json> <deployment> <epoch>");
+    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus || folderStatus || folderPrepare ?
         SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
@@ -65,15 +66,15 @@ try
             Ready=missing.Length == 0, RuntimeStartupVerified=false }));
         return missing.Length == 0 ? 0 : 1;
     }
-    if (catalogRenameStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus)
+    if (catalogRenameStatus || companyContactStatus || companyCreateStatus || companyDeleteStatus || companyMetadataStatus)
     {
         using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
         target.RequireIdentity(conn, tx);
         if (!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,optionalBinding.Deployment!,optionalBinding.Epoch))
             throw new InvalidOperationException("The selected S-01 installation does not match.");
-        var kind=catalogRenameStatus?SqlCatalogRenameCommand.FixtureKind:companyCreateStatus?SqlCompanyCreateCommand.FixtureKind:companyDeleteStatus?SqlCompanyDeleteCommand.FixtureKind:SqlCompanyContactCommand.FixtureKind;
+        var kind=catalogRenameStatus?SqlCatalogRenameCommand.FixtureKind:companyCreateStatus?SqlCompanyCreateCommand.FixtureKind:companyDeleteStatus?SqlCompanyDeleteCommand.FixtureKind:companyMetadataStatus?SqlCompanyMetadataCommand.FixtureKind:SqlCompanyContactCommand.FixtureKind;
         var enabled=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default).Contains(kind);
-        var nativeRanges=catalogRenameStatus?SqlCatalogRenameCommand.ReviewedShape(conn,tx):companyCreateStatus?SqlCompanyCreateCommand.ReviewedShape(conn,tx):companyDeleteStatus?SqlCompanyDeleteCommand.ReviewedShape(conn,tx):SqlCompanyContactCommand.ReviewedShape(conn,tx);
+        var nativeRanges=catalogRenameStatus?SqlCatalogRenameCommand.ReviewedShape(conn,tx):companyCreateStatus?SqlCompanyCreateCommand.ReviewedShape(conn,tx):companyDeleteStatus?SqlCompanyDeleteCommand.ReviewedShape(conn,tx):companyMetadataStatus?SqlCompanyMetadataCommand.ReviewedShape(conn,tx):SqlCompanyContactCommand.ReviewedShape(conn,tx);
         tx.Commit(); // metadata-only: no DDL and no inferred live activation
         Console.WriteLine(JsonSerializer.Serialize(new { Scope="DATABASE_METADATA_ONLY", Kind=kind, AdapterEnabled=enabled,
             NativeRanges=nativeRanges, Ready=enabled&&nativeRanges, RuntimeStartupVerified=false }));
@@ -137,11 +138,12 @@ try
             "--enable-company-contact" => SqlRuntimeObjectCreateUpgrade.EnableCompanyContact(conn,tx,target,args[2],upgradeEpoch),
             "--enable-company-create" => SqlRuntimeObjectCreateUpgrade.EnableCompanyCreate(conn,tx,target,args[2],upgradeEpoch),
             "--enable-company-delete" => SqlRuntimeObjectCreateUpgrade.EnableCompanyDelete(conn,tx,target,args[2],upgradeEpoch),
+            "--enable-company-metadata" => SqlRuntimeObjectCreateUpgrade.EnableCompanyMetadata(conn,tx,target,args[2],upgradeEpoch),
             _ => SqlRuntimeObjectCreateUpgrade.EnableDocumentAction(conn, tx, target, args[2], upgradeEpoch,
                 kpApplication: operation == "--enable-kp-application")
         };
         try { tx.Commit(); }
-        catch when (operation is "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete")
+        catch when (operation is "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename" or "--enable-company-contact" or "--enable-company-create" or "--enable-company-delete" or "--enable-company-metadata")
         {
             Console.Error.WriteLine("UNKNOWN_COMMIT_REQUIRES_INSPECTION");
             throw;

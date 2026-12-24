@@ -1,3 +1,4 @@
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
@@ -32,6 +33,33 @@ public sealed class SummarySystemSelectionTests
     public void SelectingChildDoesNotSelectParentOrSiblings()
     {
         Assert.Equal(new long[] { 2 }, SummarySystemSelection.Expand([2], Parents())!.ToArray());
+    }
+
+    [Fact]
+    public void PickerReconcilesMissingAndEmptySyntheticIdsBeforeExpandingChildren()
+    {
+        var rows = new List<CostSummaryRow>
+        {
+            new(1, 0, "Позиция", "шт", 2m, "", 0m, 0m, 0m, 0m,
+                false, false, false, false, null, 2m, null, null, false, null, false, false),
+        };
+        var raw = new CostSummaryData([(1, "Родитель", false), (2, "Раздел", true),
+            (0, "Без системы", false), (8, "Без системы", false), (9, "Пустой", false)], rows, [], [], 0m)
+            { SystemParents = new Dictionary<long, long> { [2] = 1 } };
+        var data = SqlServerCostSummary.FinalizePrivateSummaryRows(rows, default, openingBounds: true)!.Attach(raw);
+        foreach (var source in new[] { data, data with { Rows = rows.ToArray() } })
+        {
+            Assert.Equal(new long[] { 1, 2, 0, 9 }, SummarySystemSelection.PickerSystems(source).Select(s => s.Id));
+            var selected = new HashSet<long> { 1, 8, 999 };
+            var reconciled = SummarySystemSelection.ReconcilePicker(source, selected);
+            Assert.Equal(new long[] { 1 }, reconciled);
+            Assert.Equal(new long[] { 1, 2 }, SummarySystemSelection.Expand(reconciled, source.SystemParents)!.Order());
+            Assert.Equal(3, selected.Count); // do not mutate the captured Dispatcher options
+            Assert.Null(SummarySystemSelection.Expand(
+                SummarySystemSelection.ReconcilePicker(source, [8, 999]), source.SystemParents));
+            var valid = new HashSet<long> { 0, 9 };
+            Assert.Same(valid, SummarySystemSelection.ReconcilePicker(source, valid));
+        }
     }
 
     [Theory]

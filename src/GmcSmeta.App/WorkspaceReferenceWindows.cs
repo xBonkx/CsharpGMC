@@ -112,7 +112,7 @@ public sealed partial class CompanyWindow : Window
         WorkspaceWindowUi.StyleButton(chooseLogo,icon:"IconLabelUpload");
         var clearLogo=WorkspaceWindowUi.Button("Убрать",(_,_) =>
         {
-            if(_ownedCompanies is not null && !CanEditNewCompany()) return;
+            if(_ownedCompanies is not null && !CanEditCompanyLogo()) return;
             _logo=null; _logoView.Source=null; _dirty=true; UpdateContactActions();
         });
         WorkspaceWindowUi.StyleButton(clearLogo,icon:"IconLabelX");
@@ -237,6 +237,7 @@ public sealed partial class CompanyWindow : Window
         _contactCapability=result.ContactEditable;
         _createCapability=result.CreateEditable;
         _deleteCapability=result.DeleteEditable;
+        _metadataCapability=result.MetadataEditable;
         _creatingCompany=false;
         _loading=true;
         _dirty=false;
@@ -268,6 +269,7 @@ public sealed partial class CompanyWindow : Window
         _contactCapability=false;
         _createCapability=false;
         _deleteCapability=false;
+        _metadataCapability=false;
         _creatingCompany=false;
         _dirty=false;
         _editingId = 0;
@@ -403,7 +405,7 @@ public sealed partial class CompanyWindow : Window
 
     private async Task PickLogoAsync()
     {
-        if(_ownedCompanies is not null && !CanEditNewCompany()) return;
+        if(_ownedCompanies is not null && !CanEditCompanyLogo()) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null) return;
         var dialog = new OpenFileDialog
@@ -429,7 +431,7 @@ public sealed partial class CompanyWindow : Window
                 bitmap.Freeze();
                 return (Bytes: bytes, Bitmap: bitmap);
             });
-            if(_ownedCompanies is not null && !CanEditNewCompany()) return;
+            if(_ownedCompanies is not null && !CanEditCompanyLogo()) return;
             _logo = imported.Bytes;
             _logoView.Source = imported.Bitmap;
             _dirty = true;
@@ -438,7 +440,7 @@ public sealed partial class CompanyWindow : Window
         catch (Exception ex) { WorkspaceWindowUi.Error(this, ex, "Логотип"); }
     }
 
-    private SqlServerWorkspaceNavigation.CompanyEntry? CaptureCompanyEditor(SqlServerWorkspaceNavigation.CompanyEntry? previous)
+    private SqlServerWorkspaceNavigation.CompanyEntry? CaptureCompanyEditor(SqlServerWorkspaceNavigation.CompanyEntry? previous,bool preserveDisplayedName=false)
     {
         var rawVat = _fields["Vat"].Text.Trim().Replace('.', ',');
         if (!decimal.TryParse(rawVat, NumberStyles.Number, CultureInfo.GetCultureInfo("ru-RU"), out var vat))
@@ -447,7 +449,7 @@ public sealed partial class CompanyWindow : Window
             return null;
         }
         return new SqlServerWorkspaceNavigation.CompanyEntry(
-            _editingId, _fields["Name"].Text.Trim(), _fields["Address"].Text,
+            _editingId, preserveDisplayedName?_fields["Name"].Text:_fields["Name"].Text.Trim(), _fields["Address"].Text,
             _fields["InnKpp"].Text, _fields["Phone"].Text, _fields["Email"].Text, vat,
             _fields["LegalFull"].Text, _fields["SignerPost"].Text, _fields["SignerName"].Text,
             previous?.Order ?? _companies.Count, previous?.Uses ?? 0)

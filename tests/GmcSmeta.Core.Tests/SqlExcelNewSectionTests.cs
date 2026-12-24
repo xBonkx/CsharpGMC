@@ -39,6 +39,16 @@ public sealed class SqlExcelNewSectionTests
     }
 
     [Fact]
+    public void UnusableFormulaCacheRefusesAppendEvenWhenVisibleNumericRowsAndChecksLookValid()
+    {
+        var block=Sample();
+        Assert.True(SqlExcelAppendCommand.IsNewOrdinarySection(block,Diff(block),[]));
+        block.HasUnusableFormulaCache=true;
+        block.Checks.Clear(); // a stale numeric cache can still appear to match all totals
+        Assert.False(SqlExcelAppendCommand.IsNewOrdinarySection(block,Diff(block),[]));
+    }
+
+    [Fact]
     public void WholeBlockAdmitsRepeatedCatalogKeyAcrossRootsButRefusesAnyOccupiedSectionOrUnownedRow()
     {
         var b=Sample(); var second=new ExcelImportSection { Name="Щитовая" };

@@ -241,7 +241,7 @@ public static partial class SqlServerCostSummary
     internal sealed class OpeningClientInputs
     {
         private readonly Dictionary<int, decimal> _systems = new();
-        private Dictionary<long, decimal>? _workPrices;
+        private Dictionary<long, (decimal WorkPrice,Totals.NativeClientValues? Native)>? _inputs;
         private long? _lastComponent;
         private int _componentCount;
         private bool _incomplete;
@@ -251,10 +251,10 @@ public static partial class SqlServerCostSummary
             if (!_systems.TryAdd(id, smr)) _incomplete = true;
         }
 
-        internal void Root(CostSummaryRow row, decimal workPrice)
+        internal void Root(CostSummaryRow row, decimal workPrice, Totals.NativeClientValues? native=null)
         {
             if (!_systems.ContainsKey(checked((int)row.SystemId))) _incomplete = true;
-            if (workPrice != 0m) (_workPrices ??= new()).Add(row.Id, workPrice);
+            if (workPrice != 0m || native.HasValue) (_inputs ??= new()).Add(row.Id, (workPrice,native));
         }
 
         internal void Component(long? id)
@@ -290,10 +290,10 @@ public static partial class SqlServerCostSummary
                 _systems.OrderBy(p => p.Key).Select(p => new TotalsSystem(p.Key, p.Value)),
                 roots, static r => checked((int)r.SystemId), included,
                 r => new TotalsPosition(checked((int)r.SystemId), r.Qty, r.UPrice,
-                    _workPrices?.GetValueOrDefault(r.Id) ?? 0m, false, false),
+                    _inputs?.GetValueOrDefault(r.Id).WorkPrice ?? 0m, false, false),
                 checked(roots.Count + _componentCount), token, ownedCandidates: candidates,
                 clientCapture: terms.Kind == "kp" && roots.Count <= SqlFeedSnapshot.MaxLargeRows ? capture : null,
-                captureId: static r => r.Id);
+                captureId: static r => r.Id, captureNative: r => _inputs?.GetValueOrDefault(r.Id).Native);
         }
     }
 
@@ -551,7 +551,8 @@ public static partial class SqlServerCostSummary
                         r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21)));
                 }
                 if (!rootIds.Add(row.Id)) throw new ArgumentException($"Повторяющийся ID строки Сводной: {row.Id}.");
-                client?.Root(row, Totals.ReadClientAmount(r, 13));
+                client?.Root(row, Totals.ReadClientAmount(r, 13), totalsMetadata?.Client is not null && rows.Count < SqlFeedSnapshot.MaxLargeRows
+                    ? Totals.NativeClientValues.Read(r.GetValue(4),r.GetValue(5),r.GetValue(13)) : null);
                 rows.Add(row);
             }
         }

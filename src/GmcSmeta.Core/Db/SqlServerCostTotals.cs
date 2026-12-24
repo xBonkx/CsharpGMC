@@ -451,7 +451,7 @@ public static class SqlServerCostTotals
             Client = !checkpoint.HistoryLost && !checkpoint.Cursor.IsPartial &&
                 checkpoint.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) &&
-                checkpoint.EnabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ? new() : null
+                checkpoint.EnabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ? new(requireNative:true) : null
         };
         var suppliers = checkpoint.EnabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
             ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;

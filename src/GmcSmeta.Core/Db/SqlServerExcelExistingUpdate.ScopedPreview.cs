@@ -96,6 +96,12 @@ public static partial class SqlServerExcelExistingUpdate
                 token: ct, additionBlocker: origin.Projection.AdditionIssue,
                 composition: new ExcelExistingComposition(expected.ContractId, origin.ObjectId, origin.AreaMode,
                     origin.Projection.NativeSections));
+            // Preserve a read-only comparison, never a typed write intent. A
+            // stale numeric cache can still accompany an invalid Excel reference.
+            if(block.HasUnusableFormulaCache)
+                return new ScopedSpecificationPreview(plan.Differences.Select(ScopedExcelQuantityBatchEvidence.ForScopedPreview).ToArray(),
+                    "Сравнение доступно без записи",cursor,null,
+                    "Исправьте ошибки расчёта или ссылок, сохраните результаты формул Excel, затем сравните заново.");
             // The original PlanId binds the checked file, cursor, every unchanged candidate
             // and its physical owner. Recompute it in this snapshot before using the complete set of explicit pairs.
             if(choices is not null)plan=plan.ResolveScopedQuantityMapping(actual,choices,ct);

@@ -37,11 +37,14 @@ public static class SqlServerWorkspaceReferenceWrites
     // writers must use the same typed parameters and post-trigger confirmation.
     internal static long ApplyCompanySave(SqlConnection conn, SqlTransaction tx,
         SqlServerWorkspaceNavigation.CompanyEntry company, Action<long>? afterWrite = null,
-        SqlDouble? originalVat = null)
+        SqlDouble? originalVat = null,SqlCompanyContactCommand.NativeRow? nativeForm=null)
     {
         WorkspaceReferencePolicy.ValidateCompany(company);
-        if (company.Id < 0 || (company.Id == 0 && originalVat.HasValue))
+        if (company.Id < 0 || (company.Id == 0 && originalVat.HasValue) ||
+            nativeForm is not null && (company.Id<=0 || nativeForm.Id!=company.Id || nativeForm.Form is null ||
+                originalVat.HasValue || nativeForm.Form.LogoDigest!=SqlCompanyContactCommand.LogoDigest(company.Logo)))
             throw new ArgumentOutOfRangeException(nameof(company));
+        var form=nativeForm?.Form;
         const string fields = "name,address,inn_kpp,phone,email,vat_rate,legal_full,signer_post,signer_name,[order],logo";
         const string values = "@name,@address,@inn,@phone,@email,@vat,@legal,@post,@signer,@order,@logo";
         // Exact text/binary equality, including length and NULL, rather than
@@ -57,6 +60,7 @@ public static class SqlServerWorkspaceReferenceWrites
             ("signer_name","@signer"),("logo","@logo")
         }.Select(p => Exact(p.Column,p.Parameter)));
         var exactVat = Exact("vat_rate","@vat");
+        var exactOrder=form is null?"c.[order]=@order":"((c.[order] IS NULL AND @order IS NULL) OR c.[order]=@order)";
         var dml = company.Id == 0
             ? "INSERT dbo.companies("+fields+") OUTPUT INSERTED.id INTO @changed VALUES("+values+");"
             : "UPDATE c SET name=@name,address=@address,inn_kpp=@inn,phone=@phone,email=@email," +
@@ -65,19 +69,22 @@ public static class SqlServerWorkspaceReferenceWrites
               (originalVat.HasValue ? " AND " + exactVat : "") + ";";
         using var cmd = new SqlCommand("SET NOCOUNT ON; DECLARE @changed TABLE(id bigint NOT NULL); " +
             dml + " SELECT c.id FROM dbo.companies c JOIN @changed a ON a.id=c.id WHERE " +
-            exact + " AND " + exactVat + " AND c.[order]=@order;", conn, tx);
-        cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = company.Name.Trim();
-        cmd.Parameters.Add("@address", SqlDbType.NVarChar, -1).Value = company.Address;
-        cmd.Parameters.Add("@inn", SqlDbType.NVarChar, 255).Value = company.InnKpp;
-        BindCompanyContact(cmd,"phone",company.Phone);
-        BindCompanyContact(cmd,"email",company.Email);
-        cmd.Parameters.Add("@vat", SqlDbType.Float).Value = originalVat is { } nativeVat
-            ? nativeVat.IsNull ? DBNull.Value : nativeVat.Value
-            : (double)company.VatRate;
-        cmd.Parameters.Add("@legal", SqlDbType.NVarChar, -1).Value = company.LegalFull;
-        cmd.Parameters.Add("@post", SqlDbType.NVarChar, 128).Value = company.SignerPost;
-        cmd.Parameters.Add("@signer", SqlDbType.NVarChar, 128).Value = company.SignerName;
-        cmd.Parameters.Add("@order", SqlDbType.Int).Value = company.Order;
+            exact + " AND " + exactVat + " AND " + exactOrder + ";", conn, tx);
+        cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = nativeForm?.Name ?? company.Name.Trim();
+        cmd.Parameters.Add("@address", SqlDbType.NVarChar, -1).Value = (object?)(form is null?company.Address:form.Address)??DBNull.Value;
+        cmd.Parameters.Add("@inn", SqlDbType.NVarChar, 255).Value = (object?)(form is null?company.InnKpp:form.InnKpp)??DBNull.Value;
+        BindCompanyContact(cmd,"phone",nativeForm is null?company.Phone:nativeForm.Phone);
+        BindCompanyContact(cmd,"email",nativeForm is null?company.Email:nativeForm.Email);
+        cmd.Parameters.Add("@vat", SqlDbType.Float).Value = form is not null
+            ? form.Vat.Value??DBNull.Value
+            : originalVat is { } nativeVat
+                ? nativeVat.IsNull ? DBNull.Value : nativeVat.Value
+                : (double)company.VatRate;
+        cmd.Parameters.Add("@legal", SqlDbType.NVarChar, -1).Value = (object?)(form is null?company.LegalFull:form.LegalFull)??DBNull.Value;
+        cmd.Parameters.Add("@post", SqlDbType.NVarChar, 128).Value = (object?)(form is null?company.SignerPost:form.SignerPost)??DBNull.Value;
+        cmd.Parameters.Add("@signer", SqlDbType.NVarChar, 128).Value = (object?)(form is null?company.SignerName:form.SignerName)??DBNull.Value;
+        cmd.Parameters.Add("@order",form?.Order.Value is long?SqlDbType.BigInt:SqlDbType.Int).Value =
+            form is null?company.Order:form.Order.Value??DBNull.Value;
         cmd.Parameters.Add("@logo", SqlDbType.VarBinary, -1).Value = (object?)company.Logo ?? DBNull.Value;
         if (company.Id != 0) cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = company.Id;
         var id = ReadConfirmedCompanyId(cmd, company.Id);
@@ -87,7 +94,7 @@ public static class SqlServerWorkspaceReferenceWrites
             afterWrite(id);
             if (company.Id == 0) cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             cmd.CommandText = "SELECT c.id FROM dbo.companies c WHERE c.id=@id AND " +
-                exact + " AND " + exactVat + " AND c.[order]=@order;";
+                exact + " AND " + exactVat + " AND " + exactOrder + ";";
             ReadConfirmedCompanyId(cmd, id);
         }
         return id;
@@ -122,6 +129,8 @@ public static class SqlServerWorkspaceReferenceWrites
         Log(conn,tx,"company",id,"create",name);
     internal static void RecordCompanyDeletion(SqlConnection conn,SqlTransaction tx,long id,string name)=>
         Log(conn,tx,"company",id,"delete",name);
+    internal static void RecordCompanyMetadata(SqlConnection conn,SqlTransaction tx,long id,string name)=>
+        Log(conn,tx,"company",id,"update",name);
 
     private static long ReadConfirmedCompanyId(SqlCommand cmd, long expectedId)
     {

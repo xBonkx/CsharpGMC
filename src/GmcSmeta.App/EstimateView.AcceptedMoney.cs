@@ -560,6 +560,7 @@ public partial class EstimateView
                 });
                 PublishCellMoneyTotals(image, preserveEditor: true);
                 painted = Owns();
+                if (painted) OfferWarmEstimateQuantity(tab,delta,index,Owns);
                 if (painted && tab.Mode=="totals" && burst.Document.RoundRows==true && _doc.CompanyId is null &&
                     SqlTotalsArticlePolicy.FitsMixedRootSeries(1,burst.Accepted.Count) && burst.Accepted[0] is {} articleInput && !articleInput.Completion.IsCompleted &&
                     burst.TotalsBasis is {MixedFinancial:{HasExactClientBasis:true} financial,Original:{} native} read && ReferenceEquals(financial.Cursor,read.Cursor) &&

@@ -466,7 +466,7 @@ public partial class EstimateView
     private interface IWarmInput { }
     private abstract record WarmEstimateArrival(ScopedCellInput Input, EstimateDocument Image, Func<bool> Basis,
         Func<bool> Owner, Func<EstimateRow,bool> SamePeer):IWarmInput;
-    private sealed record WarmEstimateSale(ScopedCellInput Input,EditableEstimateRow Source,decimal Price,EstimateDocument Image,
+    private sealed record WarmEstimateNumber(ScopedCellInput Input,EditableEstimateRow Source,decimal Value,EstimateDocument Image,
         EstimateRow After,Func<bool> SameRootNative,Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer)
         :WarmEstimateArrival(Input,Image,Basis,Owner,SamePeer);
     private sealed record WarmEstimateArticle(ScopedCellInput Input,AcceptedMoneyImage Articles,SqlServerCostTotals.OwnedTotals Read,
@@ -545,13 +545,18 @@ public partial class EstimateView
             ReferenceEquals(prefix.Source,RowViewIndex.MountedPosition((int)id)) &&
             first.Command.Adapter is SqlPurchasePriceKeyCommand quantity &&
             quantity.CanFollowLiteralEstimateField(other) && prefix.Basis() && prefix.Owns() &&
-            ReferenceEquals(native?.Numbers.GetValueOrDefault((id,"price")),other) && Same("qty") && Same("price");
+            ReferenceEquals(native?.Numbers.GetValueOrDefault((id,"price")),other) &&
+            SameWarmRootNumbers(_scopedCells,native,id,burst.Cursor.ProtocolEpoch);
+    }
 
-        // Both views retain the same exact SQL-native originals; a formatted
-        // quantity in the borrowed row is presentation, not a writer baseline.
+    // One exact native cross-tab comparison for both directions and both fields.
+    // The projected number/label is never an editor original.
+    private static bool SameWarmRootNumbers(ScopedCells? estimate,ScopedCells? native,long id,Guid epoch)
+    {
+        return Same("qty") && Same("price");
         bool Same(string field) => native?.Numbers.GetValueOrDefault((id,field)) is {} cost &&
-            _scopedCells?.Numbers.GetValueOrDefault((id,field)) is {} kp &&
-            kp.Identity.ProtocolEpoch==burst.Cursor.ProtocolEpoch && SqlPlainPositionRead.SameIdentity(kp.Identity,cost.Identity) &&
+            estimate?.Numbers.GetValueOrDefault((id,field)) is {} kp &&
+            kp.Identity.ProtocolEpoch==epoch && SqlPlainPositionRead.SameIdentity(kp.Identity,cost.Identity) &&
             kp.FormulaEvidence.Value is null && cost.FormulaEvidence.Value is null && kp.Value.Equals(cost.Value);
     }
 
@@ -688,7 +693,7 @@ public partial class EstimateView
                 // Same-row logical keys serialize their shared physical formulas
                 // lock in the existing FIFO. Only the exact dependent pair may
                 // reserve before its predecessor's ACK; SQL locks stay intact.
-                (requiredPrefix is WarmEstimateSale sale && ReferenceEquals(sale.Input,a) ||
+                (requiredPrefix is WarmEstimateNumber sale && ReferenceEquals(sale.Input,a) ||
                  requiredPrefix is WarmQtyArrival quantity && ReferenceEquals(quantity.First,a)) && ReferenceEquals(a,predecessor) &&
                 otherFieldOriginal is not null && a.Command.Adapter is SqlPurchasePriceKeyCommand first &&
                 next.Adapter is SqlPurchasePriceKeyCommand second && second.FollowsLiteralEstimateField(first,otherFieldOriginal)));
@@ -833,16 +838,19 @@ public partial class EstimateView
 
     private WarmEstimateArrival? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field)
     {
-        if (WarmEstimateInput(burst) is not {} prefix || !(field=="qty" || field=="price" && prefix is (WarmEstimateSale or WarmEstimateArticle)) ||
+        if (WarmEstimateInput(burst) is not {} prefix || !(field=="qty" || field=="price" && prefix is (WarmEstimateNumber or WarmEstimateArticle)) ||
             row is not { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } ||
             !ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) || !HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) ||
             _scopedCells is not {} kp || !CanProjectIndependentLeaf(row.Source,field,kp) || NeedsFinancialEditorGraph([row.Id],field) ||
             row.Source.SortKey < 0 || row.Source.SortKey >= prefix.Image.Rows.Count || !prefix.SamePeer(row.Source)) return null;
-        if (prefix is WarmEstimateSale sale && prefix.Input.Id==row.Id)
-            return field=="qty" && _doc.CompanyId is null && ReferenceEquals(sale.Source,row) &&
-                prefix.Image.Rows[row.Source.SortKey]==sale.After && sale.SameRootNative() &&
-                kp.Numbers.TryGetValue((row.Id,"qty"),out var other) && sale.Input.Command.Adapter is SqlPurchasePriceKeyCommand first &&
-                first.CanFollowLiteralEstimateField(other) ? sale : null;
+        if (prefix is WarmEstimateNumber scalar && prefix.Input.Id==row.Id)
+            return field is ("qty" or "price") && field!=scalar.Input.Field && _doc.CompanyId is null &&
+                ReferenceEquals(scalar.Source,row) && prefix.Image.Rows[row.Source.SortKey]==scalar.After && scalar.SameRootNative() &&
+                kp.Numbers.TryGetValue((row.Id,field),out var other) && scalar.Input.Command.Adapter is SqlPurchasePriceKeyCommand first &&
+                first.CanFollowLiteralEstimateField(other) ? scalar : null;
+        // A warm cost quantity's newly proved continuation is its opposing
+        // price on this exact root. Do not silently widen other-row admission.
+        if (prefix is WarmEstimateNumber { Input.Field:"qty" }) return null;
         return (prefix is WarmEstimateArticle article ? article.PriorRoot is null ||
             article.PriorRoot.Id!=row.Id : prefix.Input.Id!=row.Id) &&
             prefix.Image.Rows[row.Source.SortKey]==row.Source ? prefix : null;
@@ -887,14 +895,14 @@ public partial class EstimateView
             SqlPositionNumericPolicy.Column(actual.Field)!=field ||
             prepared.Intent.Changes is not [_,{Expected.Value:double before,Desired.Value:double after} change] || change.Target.Field!=field ||
             !double.IsFinite(after) || after<0 || before==after || !ReferenceEquals(RowViewIndex.MountedPosition(row.Id),row))) return false;
-        if (reverse is WarmEstimateSale prefix && field=="price" &&
+        if (reverse is WarmEstimateNumber {Input.Field:"price"} prefix && field=="price" &&
             (prefix.Input.Command.Adapter is not SqlPurchasePriceKeyCommand first ||
              prepared.Adapter is not SqlPurchasePriceKeyCommand next || _scopedCells is not {} native ||
              !first.AllowsWarmEstimateSale(next,row.Id,native.Numbers))) return false;
         if (afterPurchase && reverse is null && (PendingMaterialPurchaseForEstimatePrice(burst, row, field) is not { } purchase ||
             prepared.Adapter is not SqlPurchasePriceKeyCommand sale || !purchase.AllowsEstimatePriceAfterMaterialPurchase(sale)))
             return false;
-        var precedingField=reverse is WarmEstimateSale same && same.Input.Id==row.Id
+        var precedingField=reverse is WarmEstimateNumber same && same.Input.Id==row.Id
             ? same.Input : FollowingEstimateNumber(burst,row,field);
         var otherFieldOriginal=precedingField is null ? null : _scopedCells!.Numbers[(row.Id,field)];
         if (precedingField is not null && (precedingField.Command.Adapter is not SqlPurchasePriceKeyCommand firstField ||
@@ -1174,15 +1182,16 @@ public partial class EstimateView
                     ReferenceEquals(burst.Document,_estimate)) _bulkMoneyBasis=article.Image;
                 else burst.CanProjectEstimateMoney=false;
             }
-            if(reverse is WarmEstimateSale salePrefix)
+            if(reverse is WarmEstimateNumber scalarPrefix)
             {
-                // CaptureAcceptedCellTab released the temporary cross-tab paint. Keep A
-                // with its real receipt and run the canonical КП preview only for B.
-                var settle=salePrefix.Basis() && PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner && SharedSaleLayout &&
-                    ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(salePrefix.Source,RowViewIndex.MountedPosition(salePrefix.Source.Id))
-                    ? BeginScopedPricePreview(salePrefix.Source,"price",salePrefix.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),preparedPrice:salePrefix.Price) : null;
+                // CaptureAcceptedCellTab released the temporary cross-tab paint. Adopt
+                // its exact first value under its real receipt, then project only B.
+                var settle=scalarPrefix.Basis() && PreparedGroupMoneyReady && OrdinaryEstimateMoneyOwner && SharedSaleLayout &&
+                    ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(scalarPrefix.Source,RowViewIndex.MountedPosition(scalarPrefix.Source.Id))
+                    ? BeginScopedPricePreview(scalarPrefix.Source,scalarPrefix.Input.Field,
+                        scalarPrefix.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),preparedPrice:scalarPrefix.Value) : null;
                 if(settle is null) burst.CanProjectEstimateMoney=false;
-                else { salePrefix.Input.PricePreview+=settle; _bulkMoneyBasis=salePrefix.Image; }
+                else { scalarPrefix.Input.PricePreview+=settle; _bulkMoneyBasis=scalarPrefix.Image; }
             }
             if ((burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
             {

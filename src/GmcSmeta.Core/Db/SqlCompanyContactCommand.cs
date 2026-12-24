@@ -10,8 +10,11 @@ namespace GmcSmeta.Core.Db;
 internal sealed class SqlCompanyContactCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind="fixture32_company_contact";
+    internal sealed record NativeForm(string? Address,string? InnKpp,SqlWriteValue Vat,string? LegalFull,
+        string? SignerPost,string? SignerName,SqlWriteValue Order,string? LogoDigest);
     internal sealed record NativeRow(long Id,string Name,string? Phone,string? Email,string OwnerDigest)
     {
+        internal NativeForm? Form { get; init; }
         internal string? Value(string field)=>field switch { "phone"=>Phone,"email"=>Email,_=>throw new ArgumentException("Unknown contact.") };
         internal NativeRow Set(string field,string? value)=>field switch {
             "phone"=>this with { Phone=value }, "email"=>this with { Email=value },_=>throw new ArgumentException("Unknown contact.") };
@@ -21,6 +24,25 @@ internal sealed class SqlCompanyContactCommand : ISqlWriteAdapter
     internal string FixtureNonce=>Original.Nonce;
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
+
+    internal static string? LogoDigest(byte[]? logo)=>logo is null?null:Convert.ToHexString(SHA256.HashData(logo));
+    internal static NativeRow WithForm(long id,string name,string? phone,string? email,NativeForm form)
+    {
+        // Preserve the original scalar order and exact native widths in the
+        // existing owner digest, excluding only the two independent contacts.
+        var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
+        {
+            foreach(var value in new object?[]{id,name,form.Address,form.InnKpp,form.Vat.Value,form.LegalFull,
+                form.SignerPost,form.SignerName,form.Order.Value,form.LogoDigest})
+                SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(value));
+        });
+        return new(id,name,phone,email,digest) { Form=form };
+    }
+    internal static string FullDigest(NativeRow row)=>SqlWriteFingerprint.ComputeEvidence(writer=>
+    {
+        foreach(var value in new[]{row.OwnerDigest,row.Phone,row.Email})
+            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(value));
+    });
 
     internal static NativeRow? CaptureNative(IDataRecord r,byte[]? logo)
     {
@@ -33,15 +55,11 @@ internal sealed class SqlCompanyContactCommand : ISqlWriteAdapter
             var email=Text(5);
             if(id<=0 || string.IsNullOrWhiteSpace(name) || name.Length>255 || phone?.Length>255 || email?.Length>255)
                 return null;
-            // Keep exact UTF-16, native NULL, FLOAT bits, order width and logo
-            // identity. The two independent contacts are deliberately separate.
-            var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
-            {
-                foreach(var ordinal in new[]{0,1,2,3,6,7,8,9,10})
-                    SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(r.IsDBNull(ordinal)?null:r.GetValue(ordinal)));
-                SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(logo is null?null:Convert.ToHexString(SHA256.HashData(logo))));
-            });
-            return new(id,name,phone,email,digest);
+            // The same native form image serves contact CAS, unused
+            // organization edit/deletion and authoritative readback.
+            var form=new NativeForm(Text(2),Text(3),SqlWriteValue.From(r.IsDBNull(6)?null:r.GetValue(6)),
+                Text(7),Text(8),Text(9),SqlWriteValue.From(r.IsDBNull(10)?null:r.GetValue(10)),LogoDigest(logo));
+            return WithForm(id,name,phone,email,form);
         }
         catch(Exception ex) when(ex is ArgumentException or InvalidCastException or OverflowException) { return null; }
     }

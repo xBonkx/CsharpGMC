@@ -1017,7 +1017,7 @@ public partial class EstimateView
                     rows[0].Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)
                     ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, rows[0], operation, _scopedSession, value)
                     : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value,
-                        requireInEstimate: true, clearMaterialsPrice: clearSalePrice);
+                        requireInEstimate: true, clearMaterialsPrice: clearSalePrice, protectCostTabQuantity:true);
             if (unsignedMixedPlan) command = command.WithUnsignedComponentPlan();
             else if (firstPlanOrigin is not null) command = SqlServerCostSummary.ProtectMaterialPlanOrigin(command,firstPlanOrigin);
             return SqlWriteExecutor.Prepare(command.Intent, command);

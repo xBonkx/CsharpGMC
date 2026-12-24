@@ -29,7 +29,7 @@ public sealed class SqlFinancialArticleSnapshot
     internal bool MatchesMixedRoot(EstimateRow row) =>
         !row.IsSystem && !row.IsSub && row.ParentPositionId is null && !row.OutOfKp && !row.IsAreaSummary &&
         View.FinancialRows?.Contains(row.Id) == true && View.FinancialProcurementsByRow is { } purchased &&
-        !purchased.ContainsKey(row.Id) && clientBasis?.MatchesRow(new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m)) == true;
+        !purchased.ContainsKey(row.Id) && clientBasis?.MatchesRow(new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m),displayOnly:true) == true;
 
     // Prove the existing one-root display against the exact, unrounded client basis.
     // Position work contributions cannot be inferred by adding to rounded displayed SMR.
@@ -49,7 +49,8 @@ public sealed class SqlFinancialArticleSnapshot
             if (target.Entity!=SqlWriteEntity.Position || target.Field is not ("qty" or "price") ||
                 !image.Positions.TryGetValue(target.Id,out var row) || row.Before.Id!=target.Id || !MatchesMixedRoot(row.Before) ||
                 row.After.Id!=target.Id || !masks.TryAdd(target.Id,SqlPositionFeedProjection.GroupFor(target.Field))) return false;
-            observed.Add(target.Id,new(row.After.Id,row.After.SystemId,row.After.Qty,row.After.Price,row.After.WorkPrice ?? 0m));
+            if (!basis.TryProjectLiteral(c,new(row.After.Id,row.After.SystemId,row.After.Qty,row.After.Price,row.After.WorkPrice ?? 0m),out var projected)) return false;
+            observed.Add(target.Id,projected);
         }
         var next=basis.TryAdvance(masks,observed,token);
         return next is not null && DomainTotals.WithClientArticles(next.Document,image.Basis.VatTop,
@@ -159,7 +160,7 @@ public sealed class SqlFinancialArticleSnapshot
         // The narrow article original has already validated the schema and
         // agreement eligibility in this Snapshot. Use canonical financial readers.
         var procurements = includePlanningRows ? new Dictionary<long, long>() : null;
-        var capture = includeClientAmounts ? new DomainTotals.ClientCapture() : null;
+        var capture = includeClientAmounts ? new DomainTotals.ClientCapture(requireNative:true) : null;
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var documentTotals, out var rules,
             token, transaction: tx, rehearsalSchema: fixtureNonce is null ? 28 : 32,
             financialProcurements: procurements, clientCapture: capture);
@@ -346,7 +347,7 @@ public sealed class SqlFinancialArticleSnapshot
                 // Out-of-proof values retain canonical ordered SQL calculation.
                 // Rebuild evidence during that same scan; no extra query.
                 clientCalculation = SqlClientCalculation.FullNumericRead;
-                var capture = new DomainTotals.ClientCapture();
+                var capture = new DomainTotals.ClientCapture(requireNative:true);
                 observed = DomainTotals.ReadSqlBatch(conn,
                     new ContractReadScope(new[] { checked((int)View.ContractId) }), out var rules,
                     rehearsalSchema: schema32Fixture ? 32 : 28, token: token, transaction: tx, clientCapture: capture).SingleOrDefault();

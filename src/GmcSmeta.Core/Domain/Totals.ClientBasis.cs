@@ -5,11 +5,50 @@ namespace GmcSmeta.Core.Domain;
 
 public static partial class Totals
 {
-    internal readonly record struct ClientRow(long Id, int SystemId, decimal Qty, decimal Price, decimal WorkPrice);
+    // The existing monetary projection intentionally rounds SQL FLOAT to a
+    // decimal. Keep the actual pair (and native work price) beside it: decimal
+    // equality alone cannot prove that an unaddressed operand stayed unchanged.
+    internal readonly record struct NativeClientValues(long QtyBits,long PriceBits,long WorkBits)
+    {
+        // A NaN cannot be an admitted native FLOAT, so reserve one pattern for SQL NULL.
+        private const long NullBits=0x7ff8000000000000L;
+        private static bool Bits(object? raw,out long bits)
+        {
+            bits=NullBits;
+            if (raw is null or DBNull) return true;
+            if (raw is not double value || !double.IsFinite(value)) return false;
+            bits=BitConverter.DoubleToInt64Bits(value);
+            return true;
+        }
+        internal static NativeClientValues? Read(object? qty,object? price,object? work) =>
+            Bits(qty,out var q) && Bits(price,out var p) && Bits(work,out var w) ? new(q,p,w) : null;
+        internal bool UnchangedOutside(NativeClientValues after,SqlPositionFeedFields mask) =>
+            ((mask & SqlPositionFeedFields.Quantity)!=0 || QtyBits==after.QtyBits) &&
+            ((mask & SqlPositionFeedFields.SalePrice)!=0 || PriceBits==after.PriceBits) &&
+            ((mask & SqlPositionFeedFields.WorkPrice)!=0 || WorkBits==after.WorkBits);
+        internal NativeClientValues? Apply(SqlWriteChange change,ClientRow display)
+        {
+            if (!Bits(change.Expected.Value,out var expected) || !Bits(change.Desired.Value,out var desired)) return null;
+            decimal value;
+            try { value=desired==NullBits ? 0m : Money.FromDouble(BitConverter.Int64BitsToDouble(desired)); }
+            catch (OverflowException) { return null; }
+            return change.Target.Field switch
+            {
+                "qty" when expected==QtyBits && display.Qty==value => this with { QtyBits=desired },
+                "price" when expected==PriceBits && display.Price==value => this with { PriceBits=desired },
+                _ => null
+            };
+        }
+    }
+
+    internal readonly record struct ClientRow(long Id, int SystemId, decimal Qty, decimal Price, decimal WorkPrice)
+    {
+        internal NativeClientValues? Native { get; init; }
+    }
 
     // Optional evidence collected during the existing ordered SQL totals scan.
     // No second query or raw position snapshot; bounded to the financial view.
-    internal sealed class ClientCapture
+    internal sealed class ClientCapture(bool requireNative = false)
     {
         private readonly ImmutableDictionary<long, ClientRow>.Builder rows =
             ImmutableDictionary.CreateBuilder<long, ClientRow>();
@@ -21,7 +60,7 @@ public static partial class Totals
             if (finished) throw new InvalidOperationException("Client capture is already finished.");
             if (!valid) return;
             if (rows.Count >= SqlFeedSnapshot.MaxLargeRows || row.Id <= 0 || rows.ContainsKey(row.Id) ||
-                !ExactDecimalSum.Fits(material) || !ExactDecimalSum.Fits(workContribution))
+                requireNative && row.Native is null || !ExactDecimalSum.Fits(material) || !ExactDecimalSum.Fits(workContribution))
             {
                 valid = false;
                 rows.Clear();
@@ -141,7 +180,21 @@ public static partial class Totals
 
         internal bool MatchesRoots(IReadOnlySet<long> ids) => ids.Count == rows.Count && ids.All(rows.ContainsKey);
 
-        internal bool MatchesRow(ClientRow row) => rows.TryGetValue(row.Id, out var source) && source == row;
+        // A displayed parent is only a coordinate/value check. Bind typed
+        // expected/desired native evidence before using an accepted draft.
+        internal bool MatchesRow(ClientRow row,bool displayOnly=false) => rows.TryGetValue(row.Id,out var source) &&
+            (displayOnly ? source with { Native=null } : source) == row;
+
+        internal bool TryProjectLiteral(SqlWriteChange change,ClientRow display,out ClientRow projected)
+        {
+            projected=display;
+            if (change.Target.Entity!=SqlWriteEntity.Position || change.Target.Field is not ("qty" or "price") ||
+                change.Target.Id!=display.Id || !rows.TryGetValue(display.Id,out var source)) return false;
+            if (source.Native is not { } native) return true; // synthetic arithmetic basis
+            if (native.Apply(change,display) is not { } next) return false;
+            projected=display with { Native=next };
+            return true;
+        }
 
         internal bool MatchesDisplayed(IReadOnlyList<CostSummaryRow> displayed) =>
             displayed.Count == rows.Count && displayed.All(row => rows.TryGetValue(row.Id, out var value) &&
@@ -159,7 +212,9 @@ public static partial class Totals
                     !fields.TryGetValue(row.Id, out var mask) || row.SystemId != old.SystemId ||
                     ((mask & SqlPositionFeedFields.Quantity) == 0 && row.Qty != old.Qty) ||
                     ((mask & SqlPositionFeedFields.SalePrice) == 0 && row.Price != old.Price) ||
-                    ((mask & SqlPositionFeedFields.WorkPrice) == 0 && row.WorkPrice != old.WorkPrice))
+                    ((mask & SqlPositionFeedFields.WorkPrice) == 0 && row.WorkPrice != old.WorkPrice) ||
+                    row.Native.HasValue!=old.Native.HasValue ||
+                    old.Native is { } original && row.Native is { } current && !original.UnchangedOutside(current,mask))
                     return false;
             }
             return true;

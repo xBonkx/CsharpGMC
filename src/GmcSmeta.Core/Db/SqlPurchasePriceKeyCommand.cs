@@ -702,12 +702,19 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // reconstruction or fresh SQL rebase on a second edit.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogical(string nonce, SqlScopedNumericCell original,
         Guid operation, Guid session, string input, bool requireInEstimate = false, bool clearMaterialsPrice = false,
-        bool formulaCreationFromEstimateEditor = false)
+        bool formulaCreationFromEstimateEditor = false, bool protectCostTabQuantity = false)
     {
         ArgumentNullException.ThrowIfNull(original);
+        // A cost-tab literal quantity can become the first half of a dependent
+        // warm pair only with the same terminal native journal proof as КП.
+        // This does not admit a formula or broaden the cost-tab editor.
+        var terminalLiteral = protectCostTabQuantity && requireInEstimate &&
+            original.Field==SqlPositionNumericField.Quantity &&
+            original.Identity is { ParentId:null, StageSourceId:null, ComponentNumeric:false } &&
+            original.FormulaEvidence.Value is null && SqlFormulaKeyEvidence.FromInput("qty",input).Value is null;
         return BuildOwnedLogical(nonce, [original], operation, session,
             new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: requireInEstimate,
-            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
+            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor || terminalLiteral);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialsRootPrice(string nonce, SqlScopedNumericCell original,

@@ -137,7 +137,7 @@ internal sealed partial class SqlExcelAppendCommand
             p.Extra.Count==1 && p.Extra.TryGetValue("basis",out var basis) && basis is { Length: >0 and <=64 };
         static (string,string,string) Key(string section,string name,string unit)=>
             (Normal(section),Normal(name),ExcelExistingUpdatePlan.Normalize(unit,true));
-        if (block.Sections.Count is 0 or > MaxSections || block.Warnings.Count != 0 || block.Checks.Any(x=>!x.Passed) ||
+        if (block.HasUnusableFormulaCache || block.Sections.Count is 0 or > MaxSections || block.Warnings.Count != 0 || block.Checks.Any(x=>!x.Passed) ||
             block.Sections.Any(s=>s.Parent.Length!=0 || s.Smr.HasValue || s.Positions.Count==0 || string.IsNullOrWhiteSpace(s.Name)) ||
             block.Sections.Sum(s=>s.Positions.Sum(p=>1L+p.Children.Count)) + block.Sections.Count > SqlWriteGeneratedIds.MaxCount) return null;
         var rooms=new Dictionary<string,ExcelExistingSectionIdentity?>(StringComparer.Ordinal);

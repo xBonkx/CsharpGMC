@@ -201,14 +201,7 @@ public partial class EstimateView
 
         // Both editors must retain the exact two native scalars, not just
         // equal formatted quantity/price labels on the same position.
-        bool SameNativeRoot(ScopedCells? native)
-        {
-            return Same("qty") && Same("price");
-            bool Same(string field) => cells.Numbers.GetValueOrDefault((item.Id,field)) is {} kp &&
-                native?.Numbers.GetValueOrDefault((item.Id,field)) is {} cost &&
-                SqlPlainPositionRead.SameIdentity(kp.Identity,cost.Identity) && kp.FormulaEvidence.Value is null &&
-                cost.FormulaEvidence.Value is null && kp.Value.Equals(cost.Value) && kp.Identity.ProtocolEpoch==burst.Cursor.ProtocolEpoch;
-        }
+        bool SameNativeRoot(ScopedCells? native) => SameWarmRootNumbers(cells,native,item.Id,burst.Cursor.ProtocolEpoch);
 
         bool SameFloor(SqlWriteFeedCursor? cursor) => cursor is not null && cursor.Version == burst.Cursor.Version &&
             cursor.IsCompletedContinuationOf(burst.Cursor);
@@ -263,13 +256,84 @@ public partial class EstimateView
                 {
                     bool Basis() => SourceBasis() && SharedSaleLayout && tab.EstimateArrival==CostToEstimateVisit(tab.Mode) &&
                         ReferenceEquals(tab.Image,full) && tab.ImageCurrent?.Invoke()==true && ReferenceEquals(target.Source,frame.Before);
-                    tab.InputPrefix=new WarmEstimateSale(item,target,value,full,frame.After,sameRootNative,Basis,()=>Current() && ReferenceEquals(tab.SharedPrice,release) &&
+                    tab.InputPrefix=new WarmEstimateNumber(item,target,value,full,frame.After,sameRootNative,Basis,()=>Current() && ReferenceEquals(tab.SharedPrice,release) &&
                         target.PreviewPriceText==token.Text && target.DisplayAmount==frame.After.Amount,samePeer);
                 }
             }
             else tab.SharedPrice = release;
             if (!Current() && ReferenceEquals(tab.SharedPrice, release)) tab.RetireSharedPrice();
         }
+    }
+
+    // The common accepted-money frame has already painted the quantity in
+    // КП. Offer the other native field only if its real cost editor still
+    // owns both the exact quantity token and the same two immutable originals.
+    private void OfferWarmEstimateQuantity(AcceptedCellTab tab,AcceptedMoneyImage delta,EstimateRowViewIndex index,Func<bool> current)
+    {
+        var burst=tab.Burst;
+        if (!PreparedGroupMoneyReady || _doc.CompanyId is not null || burst.Document.RoundRows!=true ||
+            tab.Mode is not ("materials" or "summary") || tab.StandaloneCurrent is not null ||
+            burst.Accepted is not [{ Field:"qty",PricePreview:not null } first] || first.Completion.IsCompleted ||
+            first.Command.Adapter is not SqlPurchasePriceKeyCommand quantity || quantity.ProjectLiteralEstimateNumber() is not {} native ||
+            native.Value.Value is not double desired || first.Id!=native.PositionId || first.Id is <=0 or >int.MaxValue ||
+            delta.Positions.Count!=1 || !delta.Positions.TryGetValue(first.Id,out var pair) ||
+            index.MountedPosition((int)first.Id) is not {IsVirtual:false,IsGroup:false,IsSystem:false,IsSub:false,IsAreaSummary:false,OutOfKp:false} target ||
+            target.Source!=pair.Before || pair.After.Qty!=Money.FromDouble(desired) || pair.After.Price!=pair.Before.Price ||
+            !HasPublishedIndependentLeaf(first.Id,burst.Cursor,burst.Nonce) || _scopedCells is not {} cells ||
+            !CanProjectIndependentLeaf(target.Source,"qty",cells) || !cells.Numbers.TryGetValue((first.Id,"price"),out var price) ||
+            !quantity.CanFollowLiteralEstimateField(price) ||
+            tab.Row is not {} costRow || !QuantityPreviews.TryGetValue(costRow,out var slot) ||
+            _costTabPreviews.GetValueOrDefault(slot) is not {} token || !ReferenceEquals(token.Row,costRow) || token.Settled ||
+            token.Edit.Text!=NumberText.QtyText(pair.After.Qty) || !slot.OwnsPaint(token.Edit,false) ||
+            !SqlServerCostSummary.UnsignedMaterialOwner(first.Command,_contractId) ||
+            !current()) return;
+
+        Func<bool> sourceCurrent;
+        ScopedCells? costCells;
+        bool SameFloor(SqlWriteFeedCursor? c) => c is not null && c.Version==burst.Cursor.Version && c.IsCompletedContinuationOf(burst.Cursor);
+        if (tab.Mode=="materials" && costRow is MaterialsRow m && m.PositionId==first.Id && !m.IsSub && !m.HasChildren && !m.HasFact &&
+            _materialsSalePreviews.TryGetValue((m,null),out var material) && CurrentMaterialMoneyPair(material,m,first,out var before,out var after) &&
+            before is {ParentId:null,NativeProcurementId:null,Fact:null,Work:false,IsAreaSummary:false} &&
+            before.SystemId==pair.Before.SystemId && before.Name==pair.Before.Name && before.Unit==pair.Before.Unit &&
+            before.Qty==pair.Before.Qty && before.Price==pair.Before.Price && after==(before with {Qty=pair.After.Qty}) &&
+            m.PreviewQtyText==token.Edit.Text)
+        {
+            costCells=_scopedMaterialsCells; var snapshot=_materialsData; var cursor=_scopedMaterialsCursor;
+            sourceCurrent=()=>_materialsMode=="kp" && ReferenceEquals(costCells,_scopedMaterialsCells) &&
+                ReferenceEquals(snapshot,_materialsData) && ReferenceEquals(cursor,_scopedMaterialsCursor) &&
+                ReferenceEquals(cursor,_materialsFeedBasis) && SameFloor(cursor) && SameFloor(_materialsFeedObserved) &&
+                ReferenceEquals(material,_materialsSalePreviews.GetValueOrDefault((m,null))) && CurrentMaterialMoneyPair(material,m,first,out _,out _);
+        }
+        else if(tab.Mode=="summary" && costRow is SummaryRow s && s.MemberIds is [var id] && id==first.Id &&
+            !s.IsWork && !s.IsFact && !s.HasKids && SummarySaleLineMatches(s,pair.Before) &&
+            _summaryMoneyDrafts.GetValueOrDefault(first.Command.Intent.OperationId) is {} draft && draft.Complete &&
+            ReferenceEquals(draft.RootWriter,first.Command) && ReferenceEquals(draft.Inputs,first.Command.Intent.Changes) &&
+            draft.Rows.GetValueOrDefault(id) is { ProcurementIdentityKnown:true,NativeProcurementId:null,FactPrice:null,Fact:false,Kids:false,Work:false } post &&
+            post.Qty==pair.After.Qty && post.UPrice==pair.Before.Price && post.MSell==pair.After.Amount &&
+            SummaryQuantityMoney.TryGetValue(token.Edit,out var money) && ReferenceEquals(s.ShownMoney.Value,money.Value))
+        {
+            costCells=_scopedSummaryNumbers; var suppliers=_scopedSummarySuppliers; var summary=_costSummaryData; var cursor=_scopedSummaryCursor;
+            sourceCurrent=()=>ReferenceEquals(costCells,_scopedSummaryNumbers) && ReferenceEquals(suppliers,_scopedSummarySuppliers) &&
+                ReferenceEquals(summary,_costSummaryData) && ReferenceEquals(cursor,_scopedSummaryCursor) && SameFloor(cursor) && SameFloor(_summaryFeedObserved) &&
+                SameSummarySalePeer(pair.Before,burst,costCells,cells) &&
+                ReferenceEquals(draft,_summaryMoneyDrafts.GetValueOrDefault(first.Command.Intent.OperationId)) &&
+                ReferenceEquals(s.ShownMoney.Value,money.Value);
+        }
+        else return;
+
+        bool SameNative() => SameWarmRootNumbers(cells,costCells,first.Id,burst.Cursor.ProtocolEpoch);
+        bool Basis() => tab.EstimateArrival==CostToEstimateVisit(tab.Mode) && SharedSaleLayout &&
+            ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) && ReferenceEquals(_scopedCells,cells) &&
+            ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) && ReferenceEquals(index.MountedPosition(target.Id),target) &&
+            ReferenceEquals(tab.Rows,tab.Grid.ItemsSource) && ReferenceEquals(tab.Image,delta.Document) && tab.ImageCurrent?.Invoke()==true &&
+            SameFloor(_scopedFeedCursor ?? burst.Cursor) && sourceCurrent() && SameNative() &&
+            ReferenceEquals(token,_costTabPreviews.GetValueOrDefault(slot)) && ReferenceEquals(slot.Current,token.Edit) &&
+            !token.Settled && slot.OwnsPaint(token.Edit,false);
+        bool Owns() => current() && target.PreviewQtyText==EstimateVisualPolicy.Quantity(pair.After.Qty) &&
+            target.PreviewPriceText==target.DisplayPriceText && target.DisplayAmount==pair.After.DisplayAmount;
+        if(Basis() && Owns())
+            tab.InputPrefix=new WarmEstimateNumber(first,target,pair.After.Qty,delta.Document,pair.After,SameNative,Basis,Owns,
+                row=>row==pair.Before && SameNative());
     }
 
     private Action? _clearPreparedGroupPricePreview;

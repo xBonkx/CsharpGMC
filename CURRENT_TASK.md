@@ -2,11 +2,11 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 81 подпункта](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
+24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 87 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
 
 24.12.2026 · [S‑01 · прогресс по сценариям](docs/S1_START.md#как-читать-прогресс). Отмечать законченные подпункты в том же коммите, родительские вопросы остаются открыты.
 
-24.12.2026 · [A1262–A1267](docs/S1_ACCEPT_A1000.md#s01-accept-a1262): filtered Summary viewport, repeat import manual fields/catalog reuse, same-root KP qty→Materials sale, unused Company Delete, shared round_rows provenance, mixed sale+plan XLSX. Release App/Pilot/RuntimeSetup build 0 ошибок; Core.Tests 2512/2535, 23 прежних сбоя. Открытая очередь №01–15, 81 переданный и 124 открытых шага; приёмка отдельно, без выпуска.
+24.12.2026 · [A1268–A1273](docs/S1_ACCEPT_A1000.md#s01-accept-a1268): selected systems viewport, mixed XLSX company, formula cache guard, cost qty→KP price, unused Company metadata, shared raw ClientBasis. Release App/Pilot/RuntimeSetup build 0 ошибок; Core.Tests 2590/2614, 24 прежних сбоя расширенного фильтра. Открытая очередь №01–15, 87 переданных и 123 открытых шага; приёмка отдельно, без выпуска. По поручению владельца: закончить проход 25 и ПАУЗА, новые агенты/автопроходы не запускать без новой команды.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

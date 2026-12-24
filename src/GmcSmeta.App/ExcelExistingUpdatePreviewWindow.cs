@@ -293,7 +293,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                         (comparison.NewSection is not null ? "Все новые разделы выбранного блока добавляются и отменяются одной операцией." : comparison.ApplyEvidence is null ? comparison.ApplyUnavailableReason :
                             "Отметьте строки для изменения объёма. Цены, поставщики и текст сметы не меняются.");
                     if (_hasMissingFormulaCache)
-                        _summary.Text += " Запись недоступна: в файле формулы без сохранённых результатов.";
+                        _summary.Text += " Запись недоступна: в файле формулы без сохранённых результатов или с ошибками расчёта или ссылок.";
                     return;
                 }
                 var result = await Task.Run(() =>
@@ -315,7 +315,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                     ". Отсутствующие в Excel строки останутся на месте. " +
                     "Конфликты пропускаются; без подтверждённого исходного объёма нужен выбор каждой строки вручную.";
                 if (_hasMissingFormulaCache)
-                    _summary.Text += " Запись заблокирована: есть формулы без сохранённых результатов.";
+                    _summary.Text += " Запись заблокирована: есть формулы без сохранённых результатов или с ошибками расчёта или ссылок.";
             }
             catch (Exception ex)
             {
@@ -387,7 +387,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         _resolve.Visibility=mapping is null ? Visibility.Collapsed : Visibility.Visible;
         _resolve.IsEnabled=!_busy && !_hasMissingFormulaCache && mapping is not null && _scopedComparison.Current(result!.Cursor) &&
             _grid.SelectedItem is ExcelExistingDifference row && mapping.For(row.Source) is not null;
-        var reason = _hasMissingFormulaCache ? "В файле формулы без сохранённых результатов." :
+        var reason = _hasMissingFormulaCache ? "В файле формулы без сохранённых результатов или с ошибками расчёта или ссылок." :
             result is null ? "Сначала выполните сравнение." :
             result.ApplyEvidence is null && result.NewSection is null ? result.ApplyUnavailableReason :
             !_scopedComparison.Current(result.Cursor) ? "КП изменилось после сравнения." : null;

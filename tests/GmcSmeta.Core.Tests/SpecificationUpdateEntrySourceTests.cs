@@ -148,6 +148,24 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void BrokenFormulaReferenceOrErrorCacheCannotProduceScopedWriteEvidence()
+    {
+        var reader=Source("GmcSmeta.App","ExcelWorkbookReader.cs");
+        Assert.Contains("formula ? cell.CachedValue : cell.Value",reader);
+        Assert.Contains("formula && (value.IsBlank || value.IsError ||",reader);
+        Assert.Contains("cell.FormulaA1.Contains(\"#REF!\",StringComparison.OrdinalIgnoreCase)",reader);
+        Assert.Contains("rows.Any(row => row >= block.FirstRow && row <= block.LastRow)",reader);
+        Assert.Contains("block.HasUnusableFormulaCache=true",reader);
+        var compare=Source("GmcSmeta.Core", Path.Combine("Db","SqlServerExcelExistingUpdate.ScopedPreview.cs"));
+        int gate=compare.IndexOf("if(block.HasUnusableFormulaCache)",StringComparison.Ordinal);
+        int resolve=compare.IndexOf("plan=plan.ResolveScopedQuantityMapping(actual,choices,ct)",StringComparison.Ordinal);
+        int prepare=compare.IndexOf("PrepareSpecificationPreviewApply(",StringComparison.Ordinal);
+        Assert.True(gate>=0 && resolve>gate && prepare>resolve);
+        Assert.Contains("return new ScopedSpecificationPreview",compare[gate..resolve]);
+        Assert.Contains("cursor,null,",compare[gate..resolve]);
+    }
+
+    [Fact]
     public void ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback()
     {
         var entry = Source("GmcSmeta.App", "EstimateView.SpecificationUpdate.cs");

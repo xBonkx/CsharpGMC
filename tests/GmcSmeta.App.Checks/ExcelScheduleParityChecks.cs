@@ -19,6 +19,7 @@ internal static class ExcelScheduleParityChecks
     internal static void Run()
     {
         CheckEquipmentTotalsAndWarnings();
+        CheckSpecificationFormulaReferences();
         CheckReferenceFiles();
         var file = Path.Combine(Path.GetTempPath(), "gmc-synthetic-schedule-" + Guid.NewGuid().ToString("N") + ".xlsx");
         var owner = new Window { Width = 400, Height = 200, ShowInTaskbar = false };
@@ -133,6 +134,73 @@ internal static class ExcelScheduleParityChecks
             Console.WriteLine("PASS Excel schedule: real XLSX 238 rows / 39 systems; WPF preview, empty name/selection, totals No, three area options, accept and cancel");
         }
         finally { owner.Close(); File.Delete(file); }
+    }
+
+    private static void CheckSpecificationFormulaReferences()
+    {
+        var path=Path.Combine(Path.GetTempPath(),"gmc-spec-formula-"+Guid.NewGuid().ToString("N")+".xlsx");
+        try
+        {
+            using(var workbook=new XLWorkbook())
+            {
+                var sheet=workbook.AddWorksheet("Спецификация");
+                var headers=new[]{"№","Наименование","Ед.","Количество","Цена","Всего"};
+                for(int c=0;c<headers.Length;c++)sheet.Cell(1,c+1).Value=headers[c];
+                sheet.Cell(2,2).Value="П1";
+                sheet.Cell(3,1).Value=1;sheet.Cell(3,2).Value="Труба";sheet.Cell(3,3).Value="м";
+                sheet.Cell(3,4).FormulaA1="D4*2"; // existing source depends on the new source row
+                sheet.Cell(3,5).Value=10;sheet.Cell(3,6).FormulaA1="D3*E3";
+                sheet.Cell(4,1).Value=2;sheet.Cell(4,2).Value="Отвод";sheet.Cell(4,3).Value="м";
+                sheet.Cell(4,4).Value=3;sheet.Cell(4,5).Value=4;sheet.Cell(4,6).FormulaA1="D4*E4";
+                sheet.Cell(5,2).Value="Итого";sheet.Cell(5,6).FormulaA1="SUM(F3:F4)";
+                using var output=File.Create(path);
+                workbook.SaveAs(output,new SaveOptions{EvaluateFormulasBeforeSaving=true});
+            }
+            var valid=ExcelWorkbookReader.Read(path,CancellationToken.None);
+            var block=valid.Blocks.Single();
+            var positions=block.Sections.SelectMany(s=>s.Positions).ToArray();
+            Check(!block.HasUnusableFormulaCache && positions.Select(p=>p.Quantity).SequenceEqual(new[]{6m,3m}) &&
+                positions.Select(p=>p.SourceRow).SequenceEqual(new[]{3,4}),
+                "Valid cached formula lost its exact source row or referenced quantity");
+            var source=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Flatten([block]);
+            var old=new GmcSmeta.Core.Db.ExcelExistingDbRow(120,14,null,"П1","","1","Труба","м",6m,10m,null,null,"","",3,
+                GmcSmeta.Core.Db.ExcelSourceIdentity.Initial("{}","Труба",6m),false,false,true);
+            var plan=GmcSmeta.Core.Db.ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],source,["П1"]);
+            var append=GmcSmeta.Core.Db.SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"П1",null)]);
+            Check(append is not null && append.Added.PositionCount==1 && append.Kept.Single().Existing.Id==old.Id,
+                "Valid cached formula reference prevented exact independent append");
+            var pristine=File.ReadAllBytes(path);
+            foreach(bool staleNumber in new[]{true,false})
+            {
+                File.WriteAllBytes(path,pristine);
+                // Simulate a real saved XLSX error and a broken reference whose
+                // old numeric cache survived an external workbook edit.
+                using(var archive=System.IO.Compression.ZipFile.Open(path,System.IO.Compression.ZipArchiveMode.Update))
+                {
+                    const string part="xl/worksheets/sheet1.xml";
+                    var entry=archive.GetEntry(part)!;
+                    System.Xml.Linq.XDocument xml;
+                    using(var input=entry.Open())xml=System.Xml.Linq.XDocument.Load(input);
+                    var ns=xml.Root!.Name.Namespace;
+                    var cell=xml.Descendants(ns+"c").Single(c=>(string?)c.Attribute("r")=="D3");
+                    if(staleNumber)cell.Element(ns+"f")!.Value="#REF!*2";
+                    else
+                    {
+                        cell.SetAttributeValue("t","e");
+                        cell.Element(ns+"v")!.Value="#REF!";
+                    }
+                    entry.Delete();
+                    using var output=archive.CreateEntry(part).Open();
+                    xml.Save(output);
+                }
+                var broken=ExcelWorkbookReader.Read(path,CancellationToken.None);
+                var invalid=broken.Blocks.Single();
+                Check(invalid.HasUnusableFormulaCache && broken.Notes.Any(n=>n.Contains("ошибкой расчёта или ссылки")) &&
+                    invalid.Checks.Any(c=>!c.Passed && c.Description.Contains("ошибкой расчёта или ссылки")),
+                    "A broken reference with "+(staleNumber?"numeric cache":"error cache")+" was not detected");
+            }
+        }
+        finally{File.Delete(path);}
     }
 
     private static void CheckEquipmentTotalsAndWarnings()

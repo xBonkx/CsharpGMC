@@ -144,17 +144,20 @@ public sealed class FinancialReadRoundtripTests
         static CostSummaryRow Row(long id,int system,decimal qty,decimal price) =>
             new(id,system,"","",qty,"",0,0,0,0,false,false,false,false,null,price,null,999m,false,null,false,false);
         List<CostSummaryRow> roots=[Row(27,9,-2m,1.125m),Row(29,7,3m,2.005m)];
-        open.Root(roots[0],.125m); open.Root(roots[1],1.234m); open.Component(31);
-        var capture=new Totals.ClientCapture();
+        open.Root(roots[0],.125m,Totals.NativeClientValues.Read(-2d,1.125d,.125d));
+        open.Root(roots[1],1.234m,Totals.NativeClientValues.Read(3d,2.00500049d,1.234d)); open.Component(31);
+        var capture=new Totals.ClientCapture(requireNative:true);
         var document=open.Finish(7,terms,rules,roots,default,capture);
         var basis=Assert.IsType<Totals.ClientBasis>(capture.Basis);
         Assert.Same(document,basis.Document);
-        Assert.True(basis.MatchesRow(new(29,7,3m,2.005m,1.234m)));
-        Assert.False(basis.MatchesRow(new(29,7,3m,2.005m,999m))); // planning value is not native work_price
-        Assert.Null(basis.TryAdvance(new Dictionary<long,SqlPositionFeedFields>{{29,SqlPositionFeedFields.Quantity}},
-            new Dictionary<long,Totals.ClientRow>{{29,new(29,9,7m,2.005m,1.234m)}},default));
-        var advanced=basis.TryAdvance(new Dictionary<long,SqlPositionFeedFields>{{29,SqlPositionFeedFields.Quantity}},
-            new Dictionary<long,Totals.ClientRow>{{29,new(29,7,7m,2.005m,1.234m)}},default);
+        Assert.True(basis.MatchesRow(new(29,7,3m,2.005m,1.234m),displayOnly:true));
+        Assert.False(basis.MatchesRow(new(29,7,3m,2.005m,999m),displayOnly:true)); // planning value is not native work_price
+        Assert.True(basis.MatchesRow(new(29,7,3m,2.005m,1.234m) { Native=Totals.NativeClientValues.Read(3d,2.00500049d,1.234d) }));
+        var next=new Totals.ClientRow(29,7,7m,2.005m,1.234m) { Native=Totals.NativeClientValues.Read(7d,2.00500049d,1.234d) };
+        var mask=new Dictionary<long,SqlPositionFeedFields>{{29,SqlPositionFeedFields.Quantity}};
+        Assert.Null(basis.TryAdvance(mask,new Dictionary<long,Totals.ClientRow>{{29,next with { SystemId=9 }}},default));
+        Assert.Null(basis.TryAdvance(mask,new Dictionary<long,Totals.ClientRow>{{29,next with { Native=Totals.NativeClientValues.Read(7d,2.00499951d,1.234d) }}},default));
+        var advanced=basis.TryAdvance(mask,new Dictionary<long,Totals.ClientRow>{{29,next}},default);
         Assert.NotNull(advanced);
         var mixed=advanced!.TryReprice(mode,10.01m,terms.Transport,terms.SmrAmount,terms.SmrPercent);
         var canonical=Totals.CalculateOne(rules,terms with { Pnr=10.01m },systems,
