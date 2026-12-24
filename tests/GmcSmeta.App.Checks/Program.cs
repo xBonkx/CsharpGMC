@@ -88,6 +88,7 @@ internal static class Program
             Console.WriteLine("PASS equal Materials Snapshot ownership");
             return 0;
         }
+        if (args is ["--runtime-linked-purchase-effect-check"]) return RuntimeLinkedPurchaseEffectChecks.Run();
         if (args is ["--runtime-input-burst-check"]) return RuntimeInputBurstChecks.Run();
         if (args is ["--runtime-cost-cells"]) return RuntimeCostCellChecks.Run();
         if (args is ["--s01-order-issue-document-check"]) return S01OrderIssueDocumentChecks.Run();
