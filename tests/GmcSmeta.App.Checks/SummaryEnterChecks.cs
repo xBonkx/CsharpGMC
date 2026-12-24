@@ -147,9 +147,15 @@ internal static class SummaryEnterChecks
                 (sale?rows[0].ShownMoney.Value.MSellText:rows[0].ShownMoney.Value.WSellText)==Money.Format(24) &&
                 (sale?group.ShownMoney.Value.MSellText:group.ShownMoney.Value.WSellText)==Money.Format(sale?start+4:24),
                 "new line and group lost confirmed work money");
-            Check(h.Submitted[0].Intent.Changes[0].Target.Field==firstField && h.Submitted[1].Intent.Changes[0].Target.Field==nextField &&
-                h.Submitted[1].Intent.Changes[0].Target.Id==rows[0].PositionId && h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId,
-                "expected individual native cells and operations");
+            // SqlWriteIntent sorts physical targets: sale also retains its exact
+            // formula_price key (even null -> null) before the price key.
+            SqlWriteChange Change(string field,double? before,double? after) =>
+                new(new(SqlWriteEntity.Position,rows[0].PositionId,field),SqlWriteValue.From(before),SqlWriteValue.From(after));
+            SqlWriteChange[] expectedFirst=[Change(firstField,null,7)];
+            SqlWriteChange[] expectedNext=sale?[Change("formula_price",null,null),Change("price",10,12)]:[Change(nextField,null,12)];
+            Check(h.Submitted[0].Intent.Changes.SequenceEqual(expectedFirst) && h.Submitted[1].Intent.Changes.SequenceEqual(expectedNext) &&
+                h.Submitted[0].Intent.OperationId!=h.Submitted[1].Intent.OperationId,
+                "expected individual native cells (including exact formula key) and operations");
             h.FinishObsoleteRead(reader); h.FinishCrossTab(2,false,false);
             Console.WriteLine($"PASS Summary confirmed {firstField} -> {nextField} same position: actual routed editors, exact joint money, own FIFO/readback/Undo");
             return;
