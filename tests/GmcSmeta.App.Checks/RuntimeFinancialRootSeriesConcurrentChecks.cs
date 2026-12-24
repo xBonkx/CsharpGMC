@@ -189,7 +189,8 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
                     if(blocked)
                     {
                         bt=Dispatch(bp);
-                        bFinishedWhileHeld=bt.Wait(TimeSpan.FromSeconds(5));
+                        bFinishedWhileHeld=bt.Wait(TimeSpan.FromSeconds(5)) &&
+                            SqlWriteReceipt.IsConfirmed(sessionB,b.Intent,bt.Result.Result);
                         aStillWaiting=!at.IsCompleted;
                     }
                 }
@@ -219,7 +220,10 @@ internal static class RuntimeFinancialRootSeriesConcurrentChecks
                 var native=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,document,[aId,bId],
                     snapshotRead:true,includeQuantity:true).ToDictionary(r=>r.PositionId);
                 var ownIds=own.Select(x=>x.Receipt.OperationId).ToArray();
-                if(page.MoreInWindow || page.HasSilentJournalEntries || page.Notifications.Count!=own.Count+1 ||
+                if(page.MoreInWindow || page.HasSilentJournalEntries || !page.HasValidContinuationFrom(displayed.Cursor) ||
+                    cursor.Version!=page.Cursor.Version || !cursor.IsCompletedContinuationOf(page.Cursor) ||
+                    page.Notifications.Count!=own.Count+1 ||
+                    page.Notifications.Any(n=>!page.ContainsNotificationAfter(displayed.Cursor,n)) ||
                     !page.Notifications.Where(n=>n.ClientSessionId==sessionA).Select(n=>n.OperationId).SequenceEqual(ownIds) ||
                     !page.Notifications.Any(n=>n.OperationId==peerReceipt.OperationId && n.ClientSessionId==sessionB &&
                         n.RequestFingerprint==peerReceipt.RequestFingerprint) ||
