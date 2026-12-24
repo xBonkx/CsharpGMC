@@ -288,7 +288,7 @@ public partial class EstimateView
                 _cellRecovery.RecordFailure(recovery,false,ex.Message);
                 _saveError ??= ex.Message;
                 _serverConflict = true;
-                if(financialRoot) InvalidateScopedBurstMoney(burst);
+                if(financialRoot || linkedPrice is not null) InvalidateScopedBurstMoney(burst);
                 ScheduleCellRecoveryReport();
             }
         }

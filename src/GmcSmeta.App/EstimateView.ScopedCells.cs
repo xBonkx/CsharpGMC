@@ -1350,7 +1350,8 @@ public partial class EstimateView
             }
             // The financial-root reservation published its immediate row and
             // canonical accumulated money draft BEFORE CPU preparation.
-            if (burst.FinancialRootBasis is null && (burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
+            if (burst.FinancialRootBasis is null && burst.LinkedPriceSeries?.IsAddressedOnly!=true &&
+                (burst.CostTabOwner is null || afterMaterialPurchase) && EstimateEditPreview.AffectsMoney(field))
             {
                 burst.CanProjectEstimateMoney &= (ScopedCellBurstCurrent(burst) || afterMaterialPurchase) && OrdinaryEstimateMoneyOwner &&
                     (groupPrice && pair!.Projection is not null || estimateRow is
