@@ -6,6 +6,97 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private sealed record CrossMaterialsFinancialFrame(CrossFinancialCostSource Source,CostMaterialsData Data,
+        MaterialsRow Row,MaterialsRow Paint,MaterialMoneyBatch Batch,MaterialAggregate Aggregate,
+        EstimateDeletePreview.RootSaleProjection Parent,Func<bool> Owner);
+    private CrossMaterialsFinancialFrame? _crossMaterialsFinancialFrame;
+
+    private CrossFinancialRootPaint? PrepareMaterialsCrossFinancialRootPaint(CrossFinancialCostSource source)
+    {
+        if(_crossMaterialsFinancialFrame is not null || _visibleEstimateMode!="materials" || !MaterialsPanel.IsVisible ||
+            _materialsMode!="kp" || _materialsData is not {Locked:false} data || _materialsKpCounts is not {ExactDeltaSafe:true} grouped ||
+            !ReferenceEquals(data,_materialsKpPublished) || MaterialsGrid is not {ItemsSource:{} items} grid ||
+            _materialsById.GetValueOrDefault(source.Ticket.Position) is not {ParentId:null,NativeProcurementId:>0,Fact:null,Work:false,IsAreaSummary:false} native ||
+            _scopedMaterialsMarkup is not {} markup || !ReferenceEquals(markup.Cursor,source.Tab.Cursor) ||
+            !MatchesScopedMaterialsMarkup(native.Id,markup) || native.NativeProcurementId!=source.Ticket.Before.ProcurementId ||
+            !CrossFinancialAmountMatches(source.Ticket.Before.Quantity,native.Qty,true) ||
+            _materialsBuilt.FirstOrDefault(r=>r.PositionId==native.Id && !r.IsSub && !r.IsGroup && !r.IsSystemHeader) is not
+                {HasChildren:false,HasFact:false,Source:{} shown} row || !ReferenceEquals(shown,native) ||
+            !GridSelectionScope.IsCurrentRow(grid,row) ||
+            ProjectFinancialRootMaterialMoney([source.Ticket.Change],source.Ticket.Field,native,row) is not {PreparedMoneyBatch:{} projected} paint ||
+            projected.After.GetValueOrDefault(native.Id) is not {} after)return null;
+        var cell=source.Ticket.Field=="qty"?MaterialDisplayCell.Quantity:MaterialDisplayCell.Sale;
+        var batch=projected with {Scalar=cell,RootReservation=source.Ticket,RootCombined=after,RootDisplay=paint,
+            Inputs=source.Command.Intent.Changes,NativeWriter=source.Command};
+        var built=_materialsBuilt;var visit=_materialsFeedVisit;var order=_materialsOrderVersion;
+        var load=_materialsLoadVersion;var sort=_materialsSort;var filter=ExportFilter();
+        var cursor=_scopedMaterialsCursor;var seen=_materialsFeedObserved;var kinds=_materialsFeedKinds;
+        var linked=false;var retired=false;
+        CrossMaterialsFinancialFrame? frame=null;
+        bool Owner()=>!retired && CrossFinancialSourceCurrent(source) && !_detached &&
+            _visibleEstimateMode=="materials" && MaterialsPanel.IsVisible && _materialsMode=="kp" &&
+            visit==_materialsFeedVisit && order==_materialsOrderVersion && load==_materialsLoadVersion &&
+            sort==_materialsSort && filter==ExportFilter() && _materialsRevision==_serverRevision &&
+            !_materialsSearchDirty && !_materialsLoading && !_materialsBusy && !_materialsFilterDeferred &&
+            !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
+            ReferenceEquals(source.Tab,_scopedMaterialsFinancial) && ReferenceEquals(cursor,_scopedMaterialsCursor) &&
+            ReferenceEquals(cursor,_materialsFeedBasis) && ReferenceEquals(seen,_materialsFeedObserved) &&
+            ReferenceEquals(kinds,_materialsFeedKinds) && ReferenceEquals(markup,_scopedMaterialsMarkup) &&
+            ReferenceEquals(data,_materialsData) && ReferenceEquals(built,_materialsBuilt) && ReferenceEquals(grouped,_materialsKpCounts) &&
+            ReferenceEquals(grid,MaterialsGrid) && ReferenceEquals(items,grid.ItemsSource) &&
+            ReferenceEquals(row.Source,native) && GridSelectionScope.IsCurrentRow(grid,row) &&
+            (!linked || row.OwnsCrossFinancialMoney(paint));
+        bool Current()=>frame is not null && ReferenceEquals(frame,_crossMaterialsFinancialFrame) && Owner() &&
+            frame.Aggregate.Headers.All(p=>ReferenceEquals(p.Key.AggregateMoney,p.Value)) &&
+            MaterialsView?.MatContractPreview.Visibility==System.Windows.Visibility.Visible;
+        void Complete(PendingCellOutcome outcome)
+        {
+            retired=true;
+            if(ReferenceEquals(_crossMaterialsFinancialFrame,frame))_crossMaterialsFinancialFrame=null;
+            // A native publication wins. Clear only the exact old borrowed
+            // label, even when WPF has already reused its row instance.
+            if(row.OwnsCrossFinancialMoney(paint))row.LinkMoney(null);
+            if(ReferenceEquals(data,_materialsData) && visit==_materialsFeedVisit)
+                ResetMaterialsAggregate(restoreTiles:true);
+        }
+        var result=new CrossFinancialRootPaint(Current,Complete,Owner);
+        if(!Owner())return null;
+        _=Build();
+        return result;
+
+        async Task Build()
+        {
+            using var request=_materialsAggregateWork.Begin();
+            try
+            {
+                var computed=await Task.Run(()=>
+                {
+                    var token=request.Token;
+                    var parent=PrepareCrossFinancialParent(source,token);
+                    var aggregate=parent is null?null:ProjectMaterialsAggregate(data,"kp",built,[batch],grouped,null,token);
+                    return (Parent:parent,Aggregate:aggregate);
+                },request.Token);
+                if(computed.Parent is not {} parent || computed.Aggregate is not {} aggregate ||
+                    !request.IsCurrent || !Owner())return;
+                row.LinkMoney(paint);linked=true;
+                if(!Owner())return;
+                PublishMaterialsAggregate(aggregate,grouped.Total,Owner);
+                if(!Owner())return;
+                PaintMaterialsContractPreview(parent.Document.Totals,parent.Document,publicationCurrent:Owner);
+                if(!Owner())return;
+                frame=new(source,data,row,paint,batch,aggregate,parent,Owner);
+                _crossMaterialsFinancialFrame=frame;
+                if(Current())
+                {
+                    StartupTrace.Mark("cross_financial_materials_source_exact");
+                    CrossFinancialRootPaintReady(source.Burst,result);
+                }
+            }
+            catch(OperationCanceledException) when(request.Token.IsCancellationRequested){}
+            catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex);}
+        }
+    }
+
     // One ordinary physical root with the SAME existing procurement row and
     // an actual SQL NULL invoice cost. Actual zero, component/group, signed
     // and linked stage rows retain their established admissions.
@@ -120,6 +211,21 @@ public partial class EstimateView
         if(combined?.PreparedMoneyBatch?.After.GetValueOrDefault(source.Id) is not {} final)return false;
         var batch=single with {Inputs=[price],Scalar=cell,RootReservation=reservation,RootCombined=final,RootDisplay=combined};
         painted.PreparedMoneyBatch=batch;
+        var writerBasis=FinancialRootCommandBasis(plan.Financial);
+        var cross=CrossFinancialRootOffer("materials",plan.Financial);
+        CrossMaterialsFinancialFrame? borrowed=null;
+        MaterialAggregate? jointAggregate=null;
+        EstimateDeletePreview.RootSaleProjection? jointParent=null;
+        if(cross is not null)
+        {
+            if(_crossMaterialsFinancialFrame is not {} frame || !ReferenceEquals(frame.Source.Burst,cross) ||
+                !ReferenceEquals(frame.Source.Tab,plan.Financial) || !frame.Owner() ||
+                !ReferenceEquals(frame.Source.Parent,writerBasis) || _materialsKpCounts is not {} grouped ||
+                ExtendCrossFinancialParent(frame.Source,frame.Parent,reservation) is not {} parentImage ||
+                ProjectMaterialsAggregate(editor.Snapshot,"kp",_materialsBuilt,[frame.Batch,batch],grouped,null,
+                    CancellationToken.None,exactOnly:true) is not {} exact)return false;
+            borrowed=frame;jointAggregate=exact;jointParent=parentImage;
+        }
 
         var owner=_scopedCursor;var observed=_materialsFeedObserved;var kinds=_materialsFeedKinds;
         var session=_scopedSession;var connection=_sqlConnectionString;var items=grid.ItemsSource;
@@ -142,7 +248,8 @@ public partial class EstimateView
             GridSelectionScope.IsCurrentRow(grid,row) && editor.Ids is [var id] && id==source.Id && row.PositionId==id &&
             source.NativeProcurementId==plan.Original.ProcurementId && source.Fact is null &&
             !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
-            !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
+            !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
+            (borrowed is null || ReferenceEquals(borrowed,_crossMaterialsFinancialFrame) && borrowed.Owner());
         // Admission alone binds the visible editor. Once accepted, the FIFO's
         // persistent owner is the immutable source/typed snapshot above plus
         // exact live collection membership (not keyboard focus or selection).
@@ -156,13 +263,22 @@ public partial class EstimateView
         Action<PendingCellOutcome>? Paint()
         {
             if(!Admitting() || !MaterialsFinancialRootPaintCurrent(row,reservation.Previous))return null;
-            var money=BeginMaterialsCellDisplay(editor,text,cell,painted,combined);
+            var money=BeginMaterialsCellDisplay(editor,text,cell,painted,combined,queueAggregate:borrowed is null);
             if(money is null)return null;
             Action<PendingCellOutcome>? quantity=null;
             if(field=="qty")
             {
                 if(!Owns()){money(PendingCellOutcome.Rejected);return null;}
                 quantity=BeginCostTabIdentityPreview(row,"qty",painted.QtyText);
+            }
+            if(Owns() && borrowed is not null && jointAggregate is not null && jointParent is not null)
+            {
+                // Both roots have an exact sparse group/contract result BEFORE
+                // the new input is reserved, so no worker can display a
+                // source-only subtotal once this target value is painted.
+                PublishMaterialsAggregate(jointAggregate,borrowed.Aggregate.Tiles,Owns);
+                if(Owns())PaintMaterialsContractPreview(jointParent.Document.Totals,jointParent.Document,publicationCurrent:Owns);
+                if(Owns())StartupTrace.Mark("cross_financial_materials_joint_exact");
             }
             if(Owns())return outcome=>
             {
@@ -173,7 +289,13 @@ public partial class EstimateView
                     finally{RetireDependentMaterialsRootPaint(row,reservation,editor.Snapshot,outcome);}
                 }
             };
-            quantity?.Invoke(PendingCellOutcome.Rejected);money(PendingCellOutcome.Rejected);return null;
+            quantity?.Invoke(PendingCellOutcome.Rejected);money(PendingCellOutcome.Rejected);
+            if(borrowed?.Owner()==true)
+            {
+                PublishMaterialsAggregate(borrowed.Aggregate,borrowed.Aggregate.Tiles,borrowed.Owner);
+                PaintMaterialsContractPreview(borrowed.Parent.Document.Totals,borrowed.Parent.Document,publicationCurrent:borrowed.Owner);
+            }
+            return null;
         }
         Action<PendingCellOutcome>? Prepared(SqlWritePreparedCommand prepared)
         {
@@ -181,12 +303,12 @@ public partial class EstimateView
             // Replace, rather than mutate, the batch captured by any older
             // aggregate worker; QueueMaterialsAggregate cancels that frame.
             if(Owns() && prepared.Adapter is SqlFinancialGraphCommand graph &&
-                plan.Financial.FinancialRoots!.OwnsCommand(graph,plan.Financial.Original,source.Id,field) &&
+                writerBasis.FinancialRoots!.OwnsCommand(graph,writerBasis.Original,source.Id,field,reservation) &&
                 prepared.Intent.Changes.Contains(price) && _materialsSalePreviews.TryGetValue((row,cell),out var preview) &&
                 ReferenceEquals(preview.Batch,batch))
             {
                 preview.Batch=batch with {Inputs=prepared.Intent.Changes,NativeWriter=prepared};
-                QueueMaterialsAggregate();
+                if(borrowed is null)QueueMaterialsAggregate();
             }
             return null;
         }

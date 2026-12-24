@@ -142,6 +142,7 @@ public partial class EstimateView
         private static readonly ConditionalWeakTable<SummaryRow, SummaryRow> LinkedMoney = new();
         private SummaryRow? SharedMoney => LinkedMoney.TryGetValue(this,out var next)?next:null;
         private SummaryRow? VisibleBurst => SharedMoney ?? Prices?.Burst;
+        internal bool OwnsCrossFinancialMoney(SummaryRow next)=>ReferenceEquals(SharedMoney,next);
         internal void LinkMoney(SummaryRow? next)
         {
             LinkedMoney.Remove(this);

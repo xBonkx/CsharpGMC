@@ -314,10 +314,11 @@ public partial class EstimateView
             matches ?? (result.FoldedVisible.HasValue ? result.Shown : null), publicationCurrent);
     }
 
-    private void PaintSummaryContractPreview(ContractTotals contract)
+    private void PaintSummaryContractPreview(ContractTotals contract,Func<bool>? publicationCurrent=null)
     {
-        if(SummaryView is not {} panel) return;
+        if(publicationCurrent?.Invoke()==false || SummaryView is not {} panel) return;
         panel.SummaryTileSellDetail.Text=$"К оплате: {Money.Format(contract.Total)} · предварительно";
+        if(publicationCurrent?.Invoke()==false)return;
         panel.SummaryTileSell.ToolTip=$"Предварительно до сверки: к оплате {Money.Format(contract.Total)} ₽, " +
             $"НДС {Money.Format(contract.Vat)} ₽, скидка {Money.Format(contract.DiscountAmount)} ₽, СМР {Money.Format(contract.Smr)} ₽.";
     }

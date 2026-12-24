@@ -17,6 +17,8 @@ public partial class EstimateView
         private MaterialsRow? _markupDisplay;
         private bool _moneyChanged;
         private MaterialsRow? _linkedMoney;
+        internal bool OwnsCrossFinancialMoney(MaterialsRow next)=>ReferenceEquals(_linkedMoney,next);
+
         internal void LinkMoney(MaterialsRow? next)
         {
             _linkedMoney = next;
@@ -350,13 +352,13 @@ public partial class EstimateView
         return text is null ? null : BeginMaterialsCellDisplay(editor, text, cell.Value);
     }
 
-    private Action<PendingCellOutcome>? BeginMaterialsCellDisplay(ScopedMaterialsEditor editor, string text, MaterialDisplayCell cell, MaterialsRow? markup = null, MaterialsRow? combined = null)
+    private Action<PendingCellOutcome>? BeginMaterialsCellDisplay(ScopedMaterialsEditor editor, string text, MaterialDisplayCell cell, MaterialsRow? markup = null, MaterialsRow? combined = null,bool queueAggregate=true)
     {
         var row = editor.Row;
         var owner = new MaterialPaintOwner(editor.Visit, editor.Contract, editor.Nonce, editor.Snapshot);
         if (!owner.Current(this) || row.IsSystemHeader || (row.IsGroup ? !row.MemberIds.Order().SequenceEqual(editor.Ids) :
             editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId) || !GridSelectionScope.IsCurrentRow(MaterialsGrid, row)) return null;
-        return PaintMaterialsCell(row, text, cell, owner, markup, combined);
+        return PaintMaterialsCell(row, text, cell, owner, markup, combined,queueAggregate);
     }
 
     private readonly record struct MaterialPaintOwner(int Visit, int Contract, string? Nonce, CostMaterialsData? Snapshot)
@@ -367,7 +369,7 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? PaintMaterialsCell(MaterialsRow row, string text, MaterialDisplayCell cell,
-        MaterialPaintOwner owner, MaterialsRow? markup = null, MaterialsRow? combined = null)
+        MaterialPaintOwner owner, MaterialsRow? markup = null, MaterialsRow? combined = null,bool queueAggregate=true)
     {
         if (!owner.Current(this)) return null;
         var scalar = markup?.PreparedMoneyBatch?.Scalar;
@@ -382,7 +384,7 @@ public partial class EstimateView
             SupersededFinancial = wasFinancial && !ownReplacement, Financial = wasFinancial || cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or
                 MaterialDisplayCell.Fact or MaterialDisplayCell.Markup or MaterialDisplayCell.Quantity };
         _materialsSalePreviews[key] = preview;
-        if (wasFinancial || preview.Financial) QueueMaterialsAggregate();
+        if (queueAggregate && (wasFinancial || preview.Financial)) QueueMaterialsAggregate();
         row.NotifySalePreview();
         // PropertyChanged may retire this grid or start a newer token.
         if (!_materialsSalePreviews.TryGetValue(key, out var shown) || !ReferenceEquals(shown, preview))
@@ -408,7 +410,7 @@ public partial class EstimateView
                 preview.SettledAfter = ++_materialsSalePreviewClock;
             }
             row.CompleteSalePreview(token, outcome);
-            if (preview.Financial)
+            if (queueAggregate && preview.Financial)
             {
                 if (outcome == PendingCellOutcome.Confirmed)
                 {

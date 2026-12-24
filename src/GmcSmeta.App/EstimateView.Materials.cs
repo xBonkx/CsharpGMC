@@ -330,7 +330,8 @@ public partial class EstimateView
         if (_estimate is not { } estimate ||
             !(ScopedEstimateReady(estimate) || inline && (MaterialNoteAfterDiscount(row,field,
                 ReferenceEquals(row,_scopedMaterialsEditor?.Row) ? _scopedMaterialsEditor.DiscountNote : null) is not null ||
-                _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price") &&
+                _scopedCellBurst is {} active && (active.CostTabOwner is not null || field=="price" ||
+                     _scopedMaterialsFinancial is {} crossTab && CrossFinancialRootOffer("materials",crossTab) is not null) &&
                 MaterialsBurstScalarReady(row, field)) ||
                 probeReadback && MaterialsBurstScalarReady(row,field,probeReadback:true)) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||

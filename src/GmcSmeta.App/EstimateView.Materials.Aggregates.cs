@@ -117,7 +117,7 @@ public partial class EstimateView
 
     internal static MaterialAggregate? ProjectMaterialsAggregate(CostMaterialsData data, string mode, IReadOnlyList<MaterialsRow> built,
         IReadOnlyList<MaterialMoneyBatch> drafts, MaterialsTileTotals.GroupedCounts? grouped, MaterialsTileTotals.TotalCounts? ordered,
-        CancellationToken token)
+        CancellationToken token,bool exactOnly=false)
     {
         var before = new Dictionary<long, CostMaterialsPosition>(); var after = new Dictionary<long, CostMaterialsPosition>();
         var single = new Dictionary<long, MaterialMoneyBatch>();
@@ -159,6 +159,7 @@ public partial class EstimateView
         if (mode == "kp")
         {
             var counts = grouped is null ? null : MaterialsTileTotals.TryApplyExactDelta(grouped, plan);
+            if(exactOnly && counts is null)return null;
             counts ??= MaterialsTileTotals.CountBySystem(positions, token);
             foreach (var header in built.Where(r => r.IsSystemHeader && plan.FinancialSystems.Contains(r.SystemId)))
                 headers[header] = MaterialsKpHeader(header.SystemId, header.Num, header.Name, false, counts.BySystem.GetValueOrDefault(header.SystemId));
