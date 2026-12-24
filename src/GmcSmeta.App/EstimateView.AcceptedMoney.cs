@@ -338,10 +338,19 @@ public partial class EstimateView
 
     private sealed record WarmThirdCost(string Mode,Func<bool> Owner);
 
+    // In a reverse pair the current accepted tab is КП, but the original cost
+    // slot is the real source. The unused warm sibling is the same in either direction.
+    private static string WarmCostOrigin(AcceptedCellTab tab)=>tab.ReverseCost?.Mode ?? tab.Mode;
+    private static bool WarmPairThirdOwner(AcceptedCellTab tab,string mode)=>
+        mode is ("materials" or "summary") && WarmCostOrigin(tab) is ("materials" or "summary") &&
+        WarmCostOrigin(tab)!=mode && tab.WarmPairReturn?.Owner()==true;
+
     private WarmThirdCost? CaptureWarmThird(AcceptedCellTab tab,EstimateRow root,ScopedCells kp)
     {
         var burst=tab.Burst;
-        var summary=tab.Mode=="materials";
+        var origin=WarmCostOrigin(tab);
+        if(origin is not ("materials" or "summary")) return null;
+        var summary=origin=="materials";
         if((summary?SummaryGrid:MaterialsGrid) is not {} grid || grid.ItemsSource is not {} rows ||
             (summary?_scopedSummaryNumbers:_scopedMaterialsCells) is not {} numbers) return null;
         var cursor=summary?_scopedSummaryCursor:_scopedMaterialsCursor;
@@ -558,7 +567,7 @@ public partial class EstimateView
             second.Command.Adapter is not SqlPurchasePriceKeyCommand number || number.ProjectLiteralEstimateNumber() is not {} native ||
             native.PositionId!=second.Id || SqlPositionNumericPolicy.Column(native.Field)!=second.Field ||
             native.Value.Value is not double desired || !double.IsFinite(desired) ||
-            !ReferenceEquals(_bulkMoneyBasis,prefix.Image) || _rowViewIndex is not {} index ||
+            !ReferenceEquals(_bulkMoneyBasis,prefix.Image) || _rowViewIndex is not {} index || _scopedCells is not {} kp ||
             !ReferenceEquals(index.MountedPosition(prefix.Source.Id),prefix.Source)) return;
         var at=prefix.Source.Source.SortKey; var row=prefix.Source; var generation=_cellMoneyGeneration;
         var value=Money.FromDouble(desired);
@@ -580,7 +589,7 @@ public partial class EstimateView
             ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
             ReferenceEquals(index.MountedPosition(row.Id),row) && row.OwnsRootNumberPreview("qty",qty) &&
             row.OwnsRootNumberPreview("price",price) && Prepared() && ReferenceEquals(tab.Rows,tab.Grid.ItemsSource);
-        ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable);
+        ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable,CaptureWarmThird(tab,prefix.Source.Source,kp));
     }
 
     // The existing cell-money worker has already painted the accepted A/root
@@ -975,7 +984,7 @@ public partial class EstimateView
                 }
                 var checkedMaterials=tab.DiscountMaterials;
                 var returning=tab.WarmPairReturn?.Owner()==true ? tab.ReverseMaterials : null;
-                var thirdPair=tab.Mode=="summary" && tab.WarmPairReturn?.Owner()==true;
+                var thirdPair=WarmPairThirdOwner(tab,mode);
                 MaterialMoneyBatch? discountBatch=null;
                 CostMaterialsData? nativeImage=null;
                 var patch = await Task.Run(() =>
@@ -1264,7 +1273,7 @@ public partial class EstimateView
                         else PaintSummaryTileValues(baselineView,_summaryMissingIndex);
                     });
                     PaintSummaryTileValues(projection.Result, projection.Missing);
-                    if(returning is not null || tab.Mode=="materials" && tab.WarmPairReturn?.Owner()==true)
+                    if(returning is not null || WarmPairThirdOwner(tab,mode))
                         PaintSummaryContractPreview(image.Totals);
                     painted = Owns();
                     if(painted && options.Mode=="kp" && ScopedSummaryUnfiltered && ReferenceEquals(prior?.Data,_costSummaryData) &&

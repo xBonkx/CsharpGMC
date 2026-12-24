@@ -176,7 +176,7 @@ public sealed class SqlCatalogLeafMergeTests
             Target().Key,operation,session));
         var third=second with { Owner=second.Owner with { ContractId=57 }, Row=second.Row with { Id=999,System=999 } };
         var three=new[]{packet[0],packet[1],third};
-        Assert.False(SqlCatalogLeafMergeCommand.EligiblePacket(three,10,3));
+        Assert.True(SqlCatalogLeafMergeCommand.EligiblePacket(three,10,3));
         var wrongSystem=packet[1] with { Row=packet[1].Row with { System=packet[0].Row.System }, SystemName=packet[0].SystemName };
         Assert.False(SqlCatalogLeafMergeCommand.EligiblePacket([packet[0],wrongSystem],10,2));
         var tooMany=Enumerable.Range(1,SqlCatalogLeafMergeCommand.MaxLeaves).Select(i=>{
@@ -184,6 +184,51 @@ public sealed class SqlCatalogLeafMergeTests
             return leaf with { Row=leaf.Row with { Id=40+i,System=100+i } };
         }).ToArray();
         Assert.False(SqlCatalogLeafMergeCommand.EligiblePacket(tooMany,10,tooMany.Length));
+    }
+
+    [Theory]
+    [InlineData(true,3)]
+    [InlineData(false,3)]
+    [InlineData(true,45)]
+    [InlineData(false,41)]
+    public void AnyNumberOfExplicitOrdinaryOwnersFitsTheActualScopeBudget(bool sameObject,int count)
+    {
+        var first=Leaf();
+        var packet=Enumerable.Range(1,count).Select(i=>first with {
+            Owner=first.Owner with { ContractId=100+i,ObjectId=sameObject?32:200+i },
+            Row=first.Row with { Id=300+i,System=400+i },
+            DocumentName=$"КП {i}",ObjectName=sameObject?first.ObjectName:$"Объект {i}",SystemName=$"Раздел {i}" }).ToArray();
+        var objects=sameObject?1:count;
+        Assert.True(SqlCatalogLeafMergeCommand.SupportsPacketOwners(count,count,objects));
+        Assert.False(SqlCatalogLeafMergeCommand.SupportsPacketOwners(count,count+1,objects));
+        if(count>3) Assert.False(SqlCatalogLeafMergeCommand.SupportsPacketOwners(count+1,count+1,sameObject?1:count+1));
+        var source=Source() with { Item=Source().Item with { Uses=count } };
+        var command=new SqlCatalogLeafMergeCommand(source,new(Target(),packet,floor),Target().Key,operation,session);
+        var scopes=command.PrepareScope(command.Intent);
+        Assert.Equal(4+19*count+3*count+2*objects,scopes.Requests.Count);
+        Assert.True(scopes.Requests.Count<=SqlWriteScopeLocks.MaxDomainRequests);
+        Assert.Equal(nonce,SqlWriteExecutor.Prepare(command.Intent,command).FixtureNonce);
+        Assert.Equal(count+1,command.Intent.Changes.Count);
+        foreach(var leaf in packet)
+        {
+            Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,leaf.Owner.ContractId,SqlWriteScopeRole.Membership),
+                SqlWriteLockMode.Shared),scopes.Requests);
+            Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,leaf.Owner.ContractId,"name"),SqlWriteValue.From(leaf.DocumentName)),command.Intent.Expectations);
+        }
+        Assert.True(command.MatchesBefore(source.Item,Target(),packet));
+        Assert.True(command.MatchesAfter(command.ExpectedTarget,packet.Select(leaf=>leaf.Redirected(20)).ToArray()));
+        if(count>3)
+        {
+            var extra=first with { Owner=first.Owner with { ContractId=999,ObjectId=sameObject?32:998 },
+                Row=first.Row with { Id=999,System=999 },DocumentName="Ещё одно КП",ObjectName=sameObject?first.ObjectName:"Ещё объект" };
+            var oversized=packet.Append(extra).ToArray();
+            Assert.False(SqlCatalogLeafMergeCommand.EligiblePacket(oversized,10,oversized.Length));
+            Assert.Throws<SqlWriteDependencyException>(()=>new SqlCatalogLeafMergeCommand(source with { Item=source.Item with { Uses=oversized.Length } },
+                new(Target(),oversized,floor),Target().Key,operation,session));
+        }
+        packet[^1]=packet[^1] with { Owner=packet[^1].Owner with { CompanyId=5 } };
+        Assert.Throws<SqlWriteDependencyException>(()=>new SqlCatalogLeafMergeCommand(source,new(Target(),packet,floor),
+            Target().Key,operation,session));
     }
 
     [Fact]
@@ -198,6 +243,7 @@ public sealed class SqlCatalogLeafMergeTests
         var app=AppResourceSource.AppDirectory();
         var db=Path.Combine(app,"..","GmcSmeta.Core","Db");
         var source=File.ReadAllText(Path.Combine(db,"SqlCatalogLeafMergeCommand.cs"));
+        Assert.Contains("SupportsPacketOwners(rows.Count,byOwner.Length,rows.Select(row=>row.ObjectId).Distinct().Count())",source);
         Assert.Contains("SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,group.Key,token)",source);
         var owner=File.ReadAllText(Path.Combine(db,"SqlSectionOrderCommand.cs"));
         Assert.Contains("renameAndOrder ? RenameOrderIdentitySql : OwnedIdentitySql",owner);

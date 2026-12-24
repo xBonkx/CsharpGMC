@@ -41,6 +41,52 @@ internal static class SummaryWideProjectionChecks
                 throw new Exception("Wide-filter groups, member IDs, disclosure, stable sort or amounts changed.");
         }
 
+        // The accepted ordinary KP view already has exact native membership
+        // and group amounts for this active search. Folding must not rebuild
+        // that membership, and opening an initially folded group formats
+        // only its missing templates from the retained native members.
+        var ordinary = input with { Sort = "kp" };
+        var accepted = EstimateView.BuildSummaryProjection(ordinary, default);
+        var fold = ordinary with { Search = "ТИПОВАЯ типовая", CollapsedSystems = new() { 1, 2 },
+            CachedKpGroups = accepted.KpGroups, CachedKpMembership = accepted.KpMembership, CachedAmounts = accepted.AmountSnapshot };
+        var folded = EstimateView.BuildSummaryProjection(fold, default);
+        var expectedFold = EstimateView.BuildSummaryProjection(fold with { CachedKpGroups = null, CachedKpMembership = null }, default);
+        if (accepted.KpMembership is null || !ReferenceEquals(accepted.KpMembership, folded.KpMembership) ||
+            !ReferenceEquals(accepted.KpGroups, folded.KpGroups) || !ReferenceEquals(accepted.AmountSnapshot, folded.AmountSnapshot) ||
+            !SummaryRowSequence.Same(folded.Rows, expectedFold.Rows) || folded.Shown != expectedFold.Shown ||
+            folded.FoldedVisible != expectedFold.FoldedVisible || folded.MSell != expectedFold.MSell || folded.MCost != expectedFold.MCost)
+            throw new Exception("Equivalent warm search/fold changed membership, financial basis, or hidden row counts.");
+
+        var unfold = fold with { CollapsedSystems = new(), CachedKpGroups = folded.KpGroups,
+            CachedKpMembership = folded.KpMembership };
+        var reopened = EstimateView.BuildSummaryProjection(unfold, default);
+        var expectedOpen = EstimateView.BuildSummaryProjection(unfold with { CachedKpGroups = null, CachedKpMembership = null }, default);
+        if (!SummaryRowSequence.Same(reopened.Rows, expectedOpen.Rows) || reopened.Filtered != expectedOpen.Filtered ||
+            reopened.WCost != expectedOpen.WCost || reopened.WSell != expectedOpen.WSell ||
+            !ReferenceEquals(reopened.KpGroups![1], folded.KpGroups![1]) ||
+            ReferenceEquals(reopened.KpGroups[2], folded.KpGroups[2]) || folded.KpGroups[2].TemplateCount != 1 ||
+            reopened.KpGroups[2].TemplateCount != expectedOpen.KpGroups![2].TemplateCount ||
+            !reopened.KpGroups[2].Amounts.Equals(folded.KpGroups[2].Amounts))
+            throw new Exception("Opening an initially folded exact group did not reuse native members and canonical group sums.");
+
+        foreach (var changed in new[] {
+            unfold with { Search = "иная" },
+            unfold with { SystemIds = new() { 1 } },
+            unfold with { MissingOnly = true, MissingMask = CostMissingPrice.MaterialCost },
+            unfold with { MarkKinds = new() { "nowcost" } },
+            unfold with { Data = data with { Rows = rows }, CachedAmounts = null },
+            unfold with { SearchIndex = new CostSummarySearchIndex(rows, labels) },
+            unfold with { Labels = new Dictionary<long, string>(labels) },
+        })
+        {
+            var next = EstimateView.BuildSummaryProjection(changed, default);
+            var expected = EstimateView.BuildSummaryProjection(changed with { CachedKpGroups = null, CachedKpMembership = null }, default);
+            if (ReferenceEquals(next.KpMembership, reopened.KpMembership) || ReferenceEquals(next.KpMembership, folded.KpMembership) ||
+                !SummaryRowSequence.Same(next.Rows, expected.Rows) || next.Shown != expected.Shown ||
+                next.MCost != expected.MCost || next.MSell != expected.MSell || next.WCost != expected.WCost || next.WSell != expected.WSell)
+                throw new Exception("Foreign owner/index/labels or changed predicate reused stale Summary membership.");
+        }
+
         // An active filter matching EVERY row is unfiltered for extra articles and totals.
         var all = EstimateView.BuildSummaryProjection(input with { Mode = "same", Search = "позиция" }, default);
         if (all.Filtered || all.Shown != rows.Length || !all.Rows.Any(r => r.IsExtraRow) ||

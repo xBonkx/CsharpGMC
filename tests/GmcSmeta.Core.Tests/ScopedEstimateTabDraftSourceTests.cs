@@ -314,6 +314,11 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("tab.WarmPairReturn=(firstImage,Owner)",capture);
         Assert.Contains("tab.ImageCurrent=Owner",capture);
         Assert.Contains("CaptureWarmThird(tab,prefix.Source.Source,kp)",capture);
+        Assert.Contains("WarmCostOrigin(AcceptedCellTab tab)=>tab.ReverseCost?.Mode ?? tab.Mode",capture);
+        Assert.Contains("var origin=WarmCostOrigin(tab)",capture);
+        Assert.Contains("WarmCostOrigin(tab)!=mode && tab.WarmPairReturn?.Owner()==true",capture);
+        Assert.Contains("var thirdPair=WarmPairThirdOwner(tab,mode)",money);
+        Assert.Contains("if(returning is not null || WarmPairThirdOwner(tab,mode))",money);
         var common=capture.Split("private WarmThirdCost? CaptureWarmThird(")[1].Split("private WarmThirdCost? CaptureWarmThirdSummary(")[0];
         foreach(var guard in new[]{"SameWarmRootNumbers(kp,numbers,root.Id,burst.Cursor.ProtocolEpoch)",
             "ReferenceEquals(cursor,summary?_summaryFeedBasis:_materialsFeedBasis)", "Same(seen)", "!HasGridEdit(grid)",
@@ -369,7 +374,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "number.ProjectLiteralEstimateNumber()", "PendingOrConfirmedPrice(second)", "OwnCellReceipt(burst,second)",
             "row.OwnsRootNumberPreview(\"qty\",qty)", "row.OwnsRootNumberPreview(\"price\",price)",
             "next.Qty==qty && next.Price==price", "row.DisplayAmount==next.DisplayAmount",
-            "ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable)"})
+            "ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable,CaptureWarmThird(tab,prefix.Source.Source,kp))"})
             Assert.Contains(guard,frame);
         Assert.DoesNotContain("Enqueue",frame);
         var cells=Read("EstimateView.ScopedCells.cs");

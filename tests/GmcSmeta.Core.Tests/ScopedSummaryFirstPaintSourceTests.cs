@@ -59,12 +59,12 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("prefix is not null && input.Mode == \"kp\" && plain ? native : null", build);
         Assert.Contains("group.AppendRows(built, collapsed, ref stripe, token, prefix is not null ? CollectFirstRow : null)", build);
         Assert.Contains("opening ?? BuildSummaryProjection", build);
-        Assert.Contains("var bySystem = ranges is null ? rows.ToLookup", build);
+        Assert.Contains("var bySystem = retained is null && ranges is null ? rows.ToLookup", build);
         Assert.Contains("AddRow(SummaryRowFromGroup(", build);
         Assert.Contains("var groupAmounts = AccumulateSummaryGroup(records);", build);
         Assert.Contains("built.Add(live);", build);
         Assert.Contains("CollectFirstRow(live);", build);
-        Assert.Contains("if (cacheTemplates) kpGroups", build);
+        Assert.Contains("if (cacheTemplates && retained is null) kpGroups", build);
         Assert.DoesNotContain("SummaryFirstPaintRow", build);
     }
 

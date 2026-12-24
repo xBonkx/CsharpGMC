@@ -1457,3 +1457,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1327 · №13 · Перестановка позиций Материалов внутри физического этапа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing MaterialsSectionOrder.Plan→SqlPositionOrderOriginal→SqlScopedOrderWrite for 1+ flat rows within same section, exact visible membership/order. Native stage_src all distinct positive or all NULL independent, no hidden/child/area/foreign, target/manual fixed sum/local acts excluded by same-owner native article source. Existing terminal dispatch + AppendAllocationsRead pre/post journal within same SQL reads, exact stage/source qty/allocation qty/parent/out flags invariant, existing scoped receipt/Undo, no extra RTT or peer-stage lock. Mixed/nonflat/cross-system/cross-stage remain closed.
 
 Общие проверки A1322–A1327: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 586/594 адресных проверок, 0 skipped; 8 прежних source assertions (MaterialsViewMenu ×2, ScopedSummaryFeed ×3, EmbeddedCostReadbackProjection ×2, ScopedEstimateTabDraft ×1), новых нет. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1328"></a>
+
+- [ ] **№A1328 · №13 · Перестановка смешанных строк физического этапа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Native stage_src NULL independent rows plus exact distinct positive linked IDs in one flat section, reuse A1327 MaterialsOrder/SqlScopedOrderWrite and own inverse/Redo. NULL not allocation under existing SqlServerStages.Undo; exact NULL/ID receipt dependencies and shared selected-stage AppendAllocationsRead pre/journal/terminal digest guard qty/source/parent. Reject duplicate/zero/negative source, hidden/incomplete/foreign/outside and native drift. No SQL or writer change; direct families and cross-section/stage remain.
+
+<a id="s01-accept-a1329"></a>
+
+- [ ] **№A1329 · №04 · Плановая XLSX-книга ненумерованного основного договора · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact ordinary complete systems under unnumbered legal MAIN, incl actual invoice zero/nonzero; same legal source, fact stamp and native atomic plan receipt/Undo. Old single-system clear gate stays numbered/DS, no broader mutation. Exact native MAIN annex string empty vs numbered vs null-for-DS and shared batched root range binary UTF16 equality+DATALENGTH. No incoming DS/stage/acts/area; supplier/fact unchanged, no extra SQL. Other linked documents/acts/families/formula/price remain.
+
+<a id="s01-accept-a1330"></a>
+
+- [ ] **№A1330 · №09 · Материалы → КП → Сводная и Сводная → КП → Материалы · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Both reverse warm cost origins before/after combined local worker, exact same ordinary root qty↔sale, actual accepted source slot/native aggregate witness and shared CaptureWarmThird/AcceptedCostVisits; owner/cursor/floor/filter and no editor, canonical combined image, wrong checkpoint retires lease. No extra SQL or third writer. Cold/group/components/Totals third and additional dependent input remain.
+
+<a id="s01-accept-a1331"></a>
+
+- [ ] **№A1331 · №08 · Объединение каталога с позициями нескольких КП без искусственного предела владельцев · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same exact ordinary unsigned standalone KP native owner batch, remove 2-owner cap; early raw owner/object count and canonical scope budget ≤998 (4 catalog +19/leaf +3/KP +2/object). Up to 45 one-leaf KP same object, 41 distinct objects, 52 same owner; mixed actual budget, not KP size cap. Shared old grouped review, per owner graph and one indexed acts range, ordered CAS/one receipt/terminal; no history/company/legal/signed. Beyond budget and other shapes remain.
+
+<a id="s01-accept-a1332"></a>
+
+- [ ] **№A1332 · №15 · Тёплый обычный ДС → Сводная без повторного полного графа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Shared UnchangedSummarySource+DecodeUnchangedLegalSummaryPlan for exact DS unnumbered MAIN base, no-act/no-stage/no other graph. Fresh generic IdentitySql + SummaryPlanIdentityAtEpoch + LiteralTerms same Snapshot, exact both identities/base/parent/annex, same owner/nonce/current complete cursor. Generic existing role after native predicate and distinct plan-only role over same graph; no new admission/provenance. 2→1 SQL commands, 9→4 resultsets, no duplicate wide graph. Changed/numbered base/stages/acts fallback.
+
+<a id="s01-accept-a1333"></a>
+
+- [ ] **№A1333 · №11 · Сводная: повторный поиск и раскрытие готовых систем без повторного обхода · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact membership witness attached to existing detached KpGroups (same Data/index/labels+query equivalence/systems/missing/marks); warm fold/equivalent search no CostSummarySearchIndex.Filter/ToLookup/member-match, reuse group dictionary/money/templates/AmountSnapshot. First open of already-proved collapsed group formats hidden members only through existing row factory; original header/member IDs/aggregate unchanged. Changed predicate/owner falls back, UI editor/version checks retained. No SQL. Other sorts/groups and live remain.
+
+Общие проверки A1328–A1333: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 444/450 адресных проверок, 0 skipped; 6 прежних source assertions (ScopedSummaryFeed ×3, EmbeddedCostReadbackProjection ×2, ScopedEstimateTabDraft ×1), новых нет. Live GUI/SQL/админ подготовка NOT RUN.

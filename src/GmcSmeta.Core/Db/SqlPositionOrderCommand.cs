@@ -72,17 +72,23 @@ internal sealed class SqlPositionOrderOriginal
         (owner.StageOf is null || owner.StageOf > 0 && owner.StageOf != owner.ContractId &&
             owner.ParentKind=="kp" && owner.ParentBaseId is null);
 
-    // Flat visible Materials only. A physical linked section must retain an
-    // exact distinct source for each row; a stage-only section has no links.
-    // Neither route can move a row to a different physical allocation owner.
+    // Flat visible Materials only. A linked stage section can also contain
+    // local independent rows (native NULL stage_src, not an allocation).
+    // Only positive distinct references may own an allocation. The physical
+    // section, complete membership and each original NULL/ID remain pinned.
     internal bool MatchesMaterialsOrder(IReadOnlyList<long> shown) =>
         SupportsMaterialsOrderOwner(Identity) &&
         Entries.All(e=>e.ParentId is null && e.Outside!=true) &&
-        (SystemStageSource is null ? Entries.All(e=>e.StageSource is null) :
-            Identity.StageOf.HasValue && SystemStageSource>0 &&
-            Entries.All(e=>e.StageSource>0 && e.Outside==false) &&
-            Entries.Select(e=>e.StageSource).Distinct().Count()==Entries.Count) &&
+        (SystemStageSource is null ? Entries.All(e=>e.StageSource is null) : HasExactStageSources()) &&
         Entries.OrderBy(e=>e.Order).ThenBy(e=>e.Id).Select(e=>e.Id).SequenceEqual(shown);
+
+    private bool HasExactStageSources()
+    {
+        if (!Identity.StageOf.HasValue || SystemStageSource is not > 0) return false;
+        var sources=new HashSet<long>();
+        return Entries.All(e=>e.Outside==false &&
+            (e.StageSource is null || e.StageSource is long source && source>0 && sources.Add(source)));
+    }
 
     // Saving a displayed sorted order is structural; unlike a temporary sort it
     // must not change the meaning of a formula, area summary or linked record.

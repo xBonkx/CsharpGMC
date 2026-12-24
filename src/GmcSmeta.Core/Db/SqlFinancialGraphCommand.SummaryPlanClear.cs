@@ -11,7 +11,8 @@ internal sealed partial class SqlFinancialGraphCommand
         internal SqlServerCostSummary.SummarySupplierWitness? SupplierProof { get; init; }
         // Legal plan workbooks need the additional exact root/area range.
         internal long? IndependentRootOwner { get; init; }
-        internal bool NumberedMainIndependentRoot { get; init; }
+        // MAIN's exact annex (empty is a native value); null denotes a DS or non-legal target.
+        internal string? IndependentMainAnnex { get; init; }
     }
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
     internal bool IsSummaryAddendumPlanClear => IsSummaryPlanClear && original.Identity.Kind == "dop";
@@ -30,6 +31,9 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static bool SupportsSummaryNumberedMainPlanClear(SqlFinancialGraphOriginal original) =>
         original.EstimateCells && original.Identity.AnnexNumber.Length is > 0 and <= 200 &&
         HasSummaryMainPriceIdentity(original);
+
+    internal static bool SupportsSummaryMainPlanWorkbook(SqlFinancialGraphOriginal original) =>
+        original.EstimateCells && original.Identity.AnnexNumber.Length<=200 && HasSummaryMainPriceIdentity(original);
 
     internal static bool SupportsSummaryLegalAddendumPlanClear(SqlFinancialGraphOriginal original) =>
         original.EstimateCells && original.Identity is { Kind: "dop", Locked: false, StageOf: null,
@@ -158,12 +162,13 @@ internal sealed partial class SqlFinancialGraphCommand
 
     internal static bool MatchesLinkedSummaryPlanSystem(SqlFinancialGraphOriginal original, long system,
         IReadOnlyList<SummaryPlanClearTarget> members) =>
+        (SupportsSummaryNumberedMainPlanClear(original) || SupportsSummaryLegalAddendumPlanClear(original)) &&
         members.All(member => member.Row.System == system) && MatchesLinkedSummaryPlanSystems(original,members);
 
     internal static bool MatchesLinkedSummaryPlanSystems(SqlFinancialGraphOriginal original,
         IReadOnlyList<SummaryPlanClearTarget> members)
     {
-        if (!(SupportsSummaryNumberedMainPlanClear(original) || SupportsSummaryLegalAddendumPlanClear(original)) ||
+        if (!(SupportsSummaryMainPlanWorkbook(original) || SupportsSummaryLegalAddendumPlanClear(original)) ||
             !ValidSummaryPlanTargets(original,members)) return false;
         var systems=members.Select(member=>member.Row.System).ToHashSet();
         if (systems.Any(system=>!original.Graph.Cells.TryGetValue(new(SqlWriteEntity.System,system,"contract_id"),out var owner) ||
@@ -283,7 +288,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static SummaryPlanClearTarget WorkbookPlanProof(SqlSummaryPriceExchange.Source source,SqlSummaryPriceExchange.Row row) =>
         row.PlanProof with {IndependentRootOwner=source.PlanBasis?.Identity.Kind is "dop" or "main"?source.Contract:null,
-            NumberedMainIndependentRoot=source.PlanBasis?.IsNumberedMain==true};
+            IndependentMainAnnex=source.PlanBasis?.Identity is {Kind:"main"} main?main.AnnexNumber:null};
 
     internal static void RequireSummaryPlanExchangeSources(SqlConnection conn, SqlTransaction tx,
         SqlSummaryPriceExchange.Source source,CancellationToken token)
@@ -348,7 +353,7 @@ internal sealed partial class SqlFinancialGraphCommand
         (includeSupplier ? " LEFT JOIN dbo.suppliers AS sup" + (snapshot ? "" : " WITH(HOLDLOCK)") +
             " ON sup.id=native.supplier_id" : "") + " WHERE native.position_id="+position+") AS pr";
 
-    internal static string SummaryPlanClearFactsSql(bool snapshot,bool includeSupplier=false,bool independentRoot=false,bool numberedMain=false)
+    internal static string SummaryPlanClearFactsSql(bool snapshot,bool includeSupplier=false,bool independentRoot=false,string? mainAnnex=null)
     {
         var hold=snapshot?"":" WITH(HOLDLOCK)";
         var position="selected.n.value('@id','bigint')";
@@ -358,9 +363,11 @@ internal sealed partial class SqlFinancialGraphCommand
             (independentRoot?$"JOIN dbo.positions p{hold} ON p.id={position} JOIN dbo.systems sy{hold} ON sy.id=p.system_id " +
                 $"JOIN dbo.contracts c{hold} ON c.id=sy.contract_id\n":"")+
             SummaryPlanFactApply(position,snapshot,includeSupplier)+
-            (independentRoot?"\nWHERE c.id=@owner AND c.kind="+(numberedMain?"N'main'":"N'dop'")+
+            (independentRoot?"\nWHERE c.id=@owner AND c.kind="+(mainAnnex is not null?"N'main'":"N'dop'")+
                 " AND c.locked=0 AND c.stage_of IS NULL AND p.out_of_kp=0 "+
-                (numberedMain?"AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) BETWEEN 2 AND 400 ":"")+
+                (mainAnnex is null?"":"AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) "+
+                    (mainAnnex.Length==0?"=0 ":"BETWEEN 2 AND 400 ")+
+                    "AND CONVERT(varbinary(400),c.annex_number)=CONVERT(varbinary(400),@annex) ")+
                 SqlPlainPositionRead.IndependentRootWithoutProcurement(!snapshot):"")+
             "\nORDER BY "+position+";";
     }
@@ -370,12 +377,13 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         var owner=targets.FirstOrDefault()?.IndependentRootOwner;
         var supplier=targets.Any(t=>t.SupplierProof is not null);
-        var numbered=targets.FirstOrDefault()?.NumberedMainIndependentRoot==true;
-        if (targets.Any(t=>t.IndependentRootOwner!=owner || t.NumberedMainIndependentRoot!=numbered) ||
-            owner is <=0 || numbered && !owner.HasValue)
+        var mainAnnex=targets.FirstOrDefault()?.IndependentMainAnnex;
+        if (targets.Any(t=>t.IndependentRootOwner!=owner || t.IndependentMainAnnex!=mainAnnex) ||
+            owner is <=0 || mainAnnex is not null && (!owner.HasValue || mainAnnex.Length>200))
             throw new SqlWriteDependencyException("Изменился исходный состав обычных строк приложения или ДС.");
-        using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot,supplier,owner.HasValue,numbered), conn, tx);
+        using var command = new SqlCommand(SummaryPlanClearFactsSql(snapshot,supplier,owner.HasValue,mainAnnex), conn, tx);
         if (owner.HasValue) command.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner.Value;
+        if (mainAnnex is not null) command.Parameters.Add("@annex",SqlDbType.NVarChar,200).Value=mainAnnex;
         command.Parameters.Add("@positions", SqlDbType.Xml).Value = new XElement("p",
             targets.Select(target => new XElement("i", new XAttribute("id", target.Row.Position))))
             .ToString(SaveOptions.DisableFormatting);

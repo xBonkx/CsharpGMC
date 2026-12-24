@@ -43,7 +43,8 @@ public partial class EstimateView
         document is not null && owner is not null && ScopedEstimateReady(document) &&
         !HasUnsettledCacheWrites && !HasActiveCostGridEdit() && _scopedFeedKinds is { } kinds &&
         _scopedEstimateFinancial is { } parent && FinancialBasisCurrent(parent,owner) &&
-        (parent.Original.Identity.CompanyId is >0 || SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(parent.Original)) &&
+        (parent.Original.Identity.CompanyId is >0 || SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(parent.Original) ||
+            SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(parent.Original)) &&
         !document.Locked && parent.Original.FixtureNonce==_scopedReadNonce
             ? new(parent.Original,owner,kinds.ToHashSet()) : null;
 

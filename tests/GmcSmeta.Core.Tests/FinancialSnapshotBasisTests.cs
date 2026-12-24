@@ -327,6 +327,113 @@ public sealed class FinancialSnapshotBasisTests
         Assert.DoesNotContain("SELECT s.id,s.name,s.contract_id",sql);
     }
 
+    private static SqlFinancialGraphOriginal BorrowedOrdinaryAddendumGraph()
+    {
+        var main=BorrowedNumberedMainGraph();var cells=main.Graph.Cells.ToDictionary();
+        cells[new(SqlWriteEntity.Contract,Owner,"kind")]=SqlWriteValue.From("dop");
+        return main with {Graph=new(Owner,cells),Identity=main.Identity with
+            {Kind="dop",BaseContractId=Owner+1,BaseNumber="MAIN-17",Number="ДС-17",AnnexNumber="ДС-1"}};
+    }
+
+    [Theory]
+    [InlineData("ok",true)]
+    [InlineData("cursor",false)]
+    [InlineData("history",false)]
+    [InlineData("base",false)]
+    [InlineData("locked",false)]
+    [InlineData("stage",false)]
+    [InlineData("act",false)]
+    [InlineData("other-contract",false)]
+    [InlineData("stage-link",false)]
+    [InlineData("role",false)]
+    [InlineData("plan-role",false)]
+    public void WarmOrdinaryAddendumRequiresExactUnstagedLegalSource(string mode,bool expected)
+    {
+        var source=BorrowedOrdinaryAddendumGraph();
+        source=mode switch
+        {
+            "base"=>source with {Identity=source.Identity with {BaseContractId=null}},
+            "locked"=>source with {Identity=source.Identity with {Locked=true}},
+            "stage"=>source with {Identity=source.Identity with {StageOf=99}},
+            "role"=>source with {EstimateCells=false},
+            "plan-role"=>source with {SummaryLink=new("ДС-17","ДС-1","")},
+            _=>source
+        };
+        if(mode is "act" or "other-contract" or "stage-link")
+        {
+            var cells=source.Graph.Cells.ToDictionary();
+            if(mode=="act") cells[new(SqlWriteEntity.Act,1,"signed")]=SqlWriteValue.From(false);
+            else if(mode=="other-contract") cells[new(SqlWriteEntity.Contract,Owner+1,"kind")]=SqlWriteValue.From("main");
+            else cells[new(SqlWriteEntity.Position,11,"stage_src")]=SqlWriteValue.From(12L);
+            source=source with {Graph=new(Owner,cells)};
+        }
+        var cursor=new SqlWriteFeedCursor(Epoch,10,1,7);var kinds=new HashSet<string>{SqlPurchasePriceKeyCommand.FixtureKind};
+        var retained=new SqlFinancialGraphOriginal.UnchangedSummarySource(source,cursor,kinds);
+        var checkpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(new(Epoch,mode=="cursor"?11:10,1,7),kinds,false,mode=="history");
+        Assert.Equal(expected,retained.MatchesOrdinaryAddendum(source.FixtureNonce,Owner,checkpoint));
+        Assert.False(retained.Matches(source.FixtureNonce,Owner,checkpoint));
+        Assert.False(retained.MatchesNumberedMainPlan(source.FixtureNonce,Owner,checkpoint));
+        Assert.False(retained.MatchesOrdinaryAddendum(Guid.NewGuid().ToString("N"),Owner,checkpoint));
+        Assert.False(retained.MatchesOrdinaryAddendum(source.FixtureNonce,Owner+1,checkpoint));
+    }
+
+    [Theory]
+    [InlineData("ok",true)]
+    [InlineData("generic-owner",false)]
+    [InlineData("generic-base",false)]
+    [InlineData("plan-owner",false)]
+    [InlineData("plan-base",false)]
+    [InlineData("plan-agreement",false)]
+    [InlineData("parent-number",false)]
+    [InlineData("parent-annex",false)]
+    [InlineData("missing-base-annex",false)]
+    [InlineData("numbered-base",false)]
+    [InlineData("terms",false)]
+    [InlineData("tag",false)]
+    [InlineData("extra",false)]
+    public void WarmOrdinaryAddendumKeepsBothNativeRolesAndSharedGraphOnlyAfterExactBaseProof(string mode,bool expected)
+    {
+        var retained=BorrowedOrdinaryAddendumGraph();
+        object?[] identity=[Epoch,9L,"kp","dop",3L,4L,Owner+1,"ДС-1","0123456789ABCDEF","ДС-17","MAIN-17",false,null,null,null];
+        object?[] plan=[..identity,"ДС-17","ДС-1",""];
+        if(mode=="generic-owner") identity[1]=7L;
+        if(mode=="generic-base") identity[6]=Owner+2;
+        if(mode=="plan-owner") plan[1]=7L;
+        if(mode=="plan-base") plan[10]="MAIN-18";
+        if(mode=="plan-agreement") plan[8]="1123456789ABCDEF";
+        if(mode=="parent-number") plan[15]="ДС-18";
+        if(mode=="parent-annex") plan[16]="ДС-2";
+        if(mode=="missing-base-annex") plan[17]=null;
+        if(mode=="numbered-base") plan[17]="Прил. 1";
+        var terms=CompanyTerms();terms[3]="dop";
+        if(mode=="terms") terms[11]=12d;
+        var sets=new List<(string[] Names,object?[][] Rows)>{
+            (Enumerable.Range(0,identity.Length).Select(i=>"f"+i).ToArray(),[identity]),
+            (Enumerable.Range(0,plan.Length).Select(i=>"f"+i).ToArray(),[plan]),(CompanyTermsNames,[terms]),
+            (["id","key","rules"],[[23L,"kp",mode=="tag"?"{ }":"{}"]])};
+        if(mode=="extra") sets.Add((["unexpected"],[[1]]));
+        using var r=ScriptedReader.Of(sets.ToArray());
+        var actual=SqlFinancialGraphOriginal.DecodeUnchangedOrdinaryAddendumSummary(r,retained,default);
+        Assert.Equal(expected,actual is not null);
+        if(actual is {} admitted)
+        {
+            Assert.Same(retained.Graph,admitted.Financial.Graph);Assert.Same(admitted.Financial.Graph,admitted.Plan.Graph);
+            Assert.Equal(retained.Identity,admitted.Financial.Identity);Assert.Equal(retained.Identity,admitted.Plan.Identity);
+            Assert.Null(admitted.Financial.SummaryLink);Assert.False(admitted.Financial.EstimateCells);
+            Assert.Equal(new SqlFinancialGraphOriginal.PlanLink("ДС-17","ДС-1",""),admitted.Plan.SummaryLink);
+            Assert.True(admitted.Plan.EstimateCells);Assert.True(SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(admitted.Plan));
+            Assert.False(SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(admitted.Financial));
+            Assert.Null(admitted.Financial.IndependentCompanyQuantities);Assert.Null(admitted.Plan.IndependentCompanyQuantities);
+        }
+        var sql=SqlFinancialGraphOriginal.UnchangedOrdinaryAddendumSummaryTermsSql;
+        Assert.StartsWith(SqlFinancialGraphOriginal.IdentitySql+"\nIF @@ROWCOUNT <> 1 RETURN;\n"+SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';'),sql);
+        Assert.EndsWith(SqlLinkedFinancialGraph.LiteralTermsSql,sql);
+        Assert.DoesNotContain("SELECT p.id,p.name,p.unit",sql);
+        Assert.DoesNotContain("SELECT a.id,a.contract_id",sql);
+        Assert.DoesNotContain("SELECT l.id,l.act_id",sql);
+        Assert.DoesNotContain("SELECT s.id,s.name,s.contract_id",sql);
+    }
+
     [Fact]
     public void WarmSummaryGraphHandoffIsAfterPassiveFirstPaintAndRetainsFreshWriterProof()
     {
@@ -341,6 +448,12 @@ public sealed class FinancialSnapshotBasisTests
         Assert.True(paint>=0 && warm>paint && cold>warm);
         int plan=summary.IndexOf("TryCaptureUnchangedNumberedMainSummaryPlan(",StringComparison.Ordinal);
         Assert.True(plan>warm && cold>plan);
+        int ds=summary.IndexOf("TryCaptureUnchangedOrdinaryAddendumSummary(",StringComparison.Ordinal);
+        Assert.True(ds>plan && cold>ds);
+        Assert.Contains("financial=new(cursor,reusedLegal.Financial)",summary);
+        Assert.Contains("numberedPlan=new(cursor,reusedLegal.Plan)",summary);
+        Assert.Contains("if (financial is { } candidate && numberedPlan is { } planBasis)",summary);
+        Assert.Contains("LegalAddendumSummaryPlanProven = planBasis.Original.SummaryLink?.BaseAnnex == \"\"",summary);
         Assert.Contains("numberedPlan=new(cursor,reusedPlan)",summary);
         Assert.DoesNotContain("financial=new(cursor,reusedPlan)",summary);
         Assert.Contains("if(numberedPlan is null)",summary);

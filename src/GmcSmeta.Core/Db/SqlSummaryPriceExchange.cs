@@ -127,7 +127,7 @@ internal static class SqlSummaryPriceExchange
         !original.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine);
 
     // Existing legal plan-clear routes share the exact owner and complete
-    // system graph. DS pins its unnumbered MAIN base; numbered MAIN has no
+    // system graph. DS pins its unnumbered MAIN base; legal MAIN has no
     // base document. Physical stages and acts do not enter either workbook.
     internal static bool OnlyLegalPlanWorkbookOwner(SqlFinancialGraphOriginal original)
     {
@@ -136,9 +136,9 @@ internal static class SqlSummaryPriceExchange
             link.ParentNumber!=owner.Number || link.ParentAnnex!=owner.AnnexNumber ||
             original.Graph.Cells.Keys.Any(k=>k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine)) return false;
         var addendum=SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(original) && link.BaseAnnex=="";
-        var numbered=SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(original) &&
+        var main=SqlFinancialGraphCommand.SupportsSummaryMainPlanWorkbook(original) &&
             link.BaseAnnex is null && owner.BaseNumber is null;
-        if (!addendum && !numbered) return false;
+        if (!addendum && !main) return false;
         bool Header(string field,object? value)=>original.Graph.Cells.TryGetValue(
             new(SqlWriteEntity.Contract,owner.ContractId,field),out var cell) && cell.MatchesNative(value);
         return Header("object_id",owner.ObjectId) && Header("kind",owner.Kind) && Header("form",owner.Form) &&

@@ -73,14 +73,16 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         "\nIF @@ROWCOUNT <> 1 RETURN;\nDECLARE @owner bigint=@id;\n" + statements;
     private static string WithSnapshotGraph(string identitySql) => WithSnapshotStatements(identitySql,SqlLinkedFinancialGraph.Sql);
     internal static readonly string UnchangedCompanySummaryTermsSql=WithSnapshotStatements(IdentitySql,SqlLinkedFinancialGraph.LiteralTermsSql);
+    private static readonly string SummaryPlanIdentityAtEpochSql=SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';') + " AND pm.epoch=@epoch;";
     internal static readonly string UnchangedNumberedMainSummaryPlanTermsSql=WithSnapshotStatements(
-        SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';') + " AND pm.epoch=@epoch;",SqlLinkedFinancialGraph.LiteralTermsSql);
+        SummaryPlanIdentityAtEpochSql,SqlLinkedFinancialGraph.LiteralTermsSql);
+    internal static readonly string UnchangedOrdinaryAddendumSummaryTermsSql=WithSnapshotStatements(
+        IdentitySql+"\nIF @@ROWCOUNT <> 1 RETURN;\n"+SummaryPlanIdentityAtEpochSql,SqlLinkedFinancialGraph.LiteralTermsSql);
     internal static readonly string SnapshotBasisSql = WithSnapshotGraph(IdentitySql);
     internal static readonly string EstimateCellSnapshotBasisSql = WithSnapshotGraph(SqlSectionOrderOriginal.EstimateCellIdentitySql);
     // Match the existing epoch check on the server as well: a stale cursor must not
     // cause the rest of the batch to read the graph. The linked SQL and fields stay intact.
-    internal static readonly string SummaryPlanSnapshotBasisSql = WithSnapshotGraph(
-        SqlSectionOrderOriginal.SummaryPlanIdentitySql.TrimEnd(';') + " AND pm.epoch=@epoch;");
+    internal static readonly string SummaryPlanSnapshotBasisSql = WithSnapshotGraph(SummaryPlanIdentityAtEpochSql);
 
     internal static (SqlSectionIdentity Identity, SqlLinkedFinancialGraph.Snapshot Graph) DecodeSnapshotBasis(
         System.Data.Common.DbDataReader reader, long owner, SqlTransaction? transaction, CancellationToken token, bool estimateCells = false)
@@ -124,6 +126,10 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         internal bool MatchesNumberedMainPlan(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
             Original.IndependentCompanyQuantities is null && SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(Original) &&
             MatchesOwner(nonce,contract,current);
+
+        internal bool MatchesOrdinaryAddendum(string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current) =>
+            Original.IndependentCompanyQuantities is null && SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(Original) &&
+            MatchesOwner(nonce,contract,current);
     }
 
     // Numbered MAIN is excluded by the general Summary financial identity.
@@ -143,14 +149,43 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     }
 
     internal static SqlFinancialGraphOriginal? DecodeUnchangedNumberedMainSummaryPlan(System.Data.Common.DbDataReader reader,
-        SqlFinancialGraphOriginal retained,CancellationToken token)
+        SqlFinancialGraphOriginal retained,CancellationToken token) => DecodeUnchangedLegalSummaryPlan(reader,retained,baseAnnex:null,token);
+
+    private static SqlFinancialGraphOriginal? DecodeUnchangedLegalSummaryPlan(System.Data.Common.DbDataReader reader,
+        SqlFinancialGraphOriginal retained,string? baseAnnex,CancellationToken token)
     {
         var (identity,link)=DecodeSummaryPlanOwner(reader,retained.Identity.ContractId);
         if(identity!=retained.Identity || link.ParentNumber!=identity.Number || link.ParentAnnex!=identity.AnnexNumber ||
-            link.BaseAnnex is not null || !reader.NextResult() || !SqlLinkedFinancialGraph.DecodeLiteralTermsCurrent(reader,retained.Graph,token)) return null;
+            link.BaseAnnex!=baseAnnex || !reader.NextResult() || !SqlLinkedFinancialGraph.DecodeLiteralTermsCurrent(reader,retained.Graph,token)) return null;
         // Same role as DecodeSummaryPlanBasis; never the general Summary
         // financial basis, and never a graph recertified to another transaction.
         return new(retained.FixtureNonce,identity,retained.Graph){EstimateCells=true,SummaryLink=link};
+    }
+
+    // Unlike numbered MAIN, this DS already admits both the general Summary
+    // identity and the independent plan/link original. Keep both native reads
+    // in the same Snapshot batch; only their equal authoritative graph is shared.
+    internal static (SqlFinancialGraphOriginal Financial,SqlFinancialGraphOriginal Plan)? TryCaptureUnchangedOrdinaryAddendumSummary(
+        SqlConnection conn,SqlTransaction tx,string nonce,long contract,SqlFeedSnapshot.OwnedProjectionCheckpoint current,
+        UnchangedSummarySource source,CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        if(!source.MatchesOrdinaryAddendum(nonce,contract,current)) return null;
+        using var cmd=new SqlCommand(UnchangedOrdinaryAddendumSummaryTermsSql,conn,tx);
+        cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=contract;
+        cmd.Parameters.Add("@epoch",System.Data.SqlDbType.UniqueIdentifier).Value=current.Cursor.ProtocolEpoch;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        return DecodeUnchangedOrdinaryAddendumSummary(reader,source.Original,token);
+    }
+
+    internal static (SqlFinancialGraphOriginal Financial,SqlFinancialGraphOriginal Plan)? DecodeUnchangedOrdinaryAddendumSummary(
+        System.Data.Common.DbDataReader reader,SqlFinancialGraphOriginal retained,CancellationToken token)
+    {
+        var identity=SqlSectionIdentity.ReadOwned(reader,retained.Identity.ContractId,token);
+        if(identity!=retained.Identity || !reader.NextResult() ||
+            DecodeUnchangedLegalSummaryPlan(reader,retained,baseAnnex:"",token) is not {} plan) return null;
+        return (new(retained.FixtureNonce,identity,retained.Graph),plan);
     }
 
     internal static SqlFinancialGraphOriginal? TryCaptureUnchangedCompanySummary(SqlConnection conn,SqlTransaction tx,string nonce,

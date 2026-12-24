@@ -29,6 +29,9 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,sameRoot:true,thirdMaterials:true);
         Scenario("kp",true,true,saleFirst:true,thirdMaterials:true,returnBeforeLocal:true);
         Scenario("kp",true,true,sameRoot:true,thirdMaterials:true,thirdConflict:true);
+        Scenario("kp",false,sameRoot:true,thirdMaterials:true);
+        Scenario("kp",true,quantityFirst:true,thirdMaterials:true,returnBeforeLocal:true);
+        Scenario("kp",true,sameRoot:true,thirdMaterials:true,thirdConflict:true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
@@ -134,7 +137,7 @@ internal static class SummaryEnterChecks
                 {
                     if(thirdConflict) h.Set("_materialsFeedObserved",null);
                     var radio=(RadioButton)h.Page.FindName("MaterialsModeTab");
-                    if(returnBeforeLocal) h.ReturnBeforeLocal(radio,(Border)h.Page.FindName("MaterialsPanel"),Initial,estimateWorker:false);
+                    if(returnBeforeLocal) h.ReturnBeforeLocal(radio,(Border)h.Page.FindName("MaterialsPanel"),Initial,estimateWorker:!fromEstimate);
                     else radio.IsChecked=true;
                     Check(third.IsVisible,"third warm Materials was pinned by SQL");
                     if(thirdConflict) h.Set("_materialsFeedObserved",h.Cursor);
@@ -390,12 +393,15 @@ internal static class SummaryEnterChecks
                 priceEditor.Text="12"; ScopedEnterHarness.Enter(kp);
                 Check(h.Submitted.Length==1 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) && a.DisplayAmount==36,
                     "same root quantity and price must paint before first ACK");
-                if(returnBeforeLocal)
+                if(returnBeforeLocal && thirdMaterials) OpenThird();
+                else if(returnBeforeLocal)
                     h.ReturnBeforeLocal((RadioButton)h.Page.FindName("SummaryModeTab"),host,
                         ()=>rows[0].ShownMoney.Value.MSellText==Money.Format(30) && panel.SummaryTileSellValue.Text==Money.Format(start+10));
                 ScopedEnterHarness.Wait(()=>estimateFooter.Text==EstimateVisualPolicy.AmountText(start+16),"same root contract before quantity ACK");
+                if(!returnBeforeLocal) OpenThird();
                 ReturnToSummary();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП price after Summary qty");
+                OpenThird(afterAck:true);
                 ReturnToSummary(afterAck:true);
                 Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                     d.Target.Id==a.Id && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
@@ -422,12 +428,15 @@ internal static class SummaryEnterChecks
             Check(h.Submitted.Length==1 && a.PreviewPriceText==EstimateVisualPolicy.Money(12) &&
                 a.DisplayAmount==(sameRoot?36m:24m) && b.DisplayAmount==(sameRoot?20m:30m),
                 "both native scalars and joint line amount must be visible while A is held");
-            if(returnBeforeLocal)
+            if(returnBeforeLocal && thirdMaterials) OpenThird();
+            else if(returnBeforeLocal)
                 h.ReturnBeforeLocal((RadioButton)h.Page.FindName("SummaryModeTab"),host,
                     ()=>rows[0].ShownMoney.Value.MSellText==Money.Format(24) && panel.SummaryTileSellValue.Text==Money.Format(start+4));
             ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(sameRoot?96m:94m),"A+B contract before Summary ACK");
+            if(!returnBeforeLocal) OpenThird();
             ReturnToSummary();
             h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП B after Summary A");
+            OpenThird(afterAck:true);
             ReturnToSummary(afterAck:true);
             Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                 d.Target.Id==target.Id && d.Target.Field=="qty" && d.Expected.Value is 2d && d.Desired.Value is 3d),"wrong native owner/original");

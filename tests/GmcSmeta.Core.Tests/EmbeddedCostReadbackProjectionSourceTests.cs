@@ -186,6 +186,30 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
     }
 
     [Fact]
+    public void ExactAcceptedSummaryMembershipAvoidsRepeatedMatchingOnDisclosure()
+    {
+        var projection = Source("EstimateView.CostSummary.Projection.cs");
+        Assert.Contains("ReferenceEquals(_data, next.Data) && ReferenceEquals(_labels, next.Labels)", projection);
+        Assert.Contains("ReferenceEquals(_index, next.SearchIndex)", projection);
+        Assert.Contains("_systems.SetEquals(ids)", projection);
+        Assert.Contains("_missing == next.MissingOnly && _mask == next.MissingMask && _marks.SetEquals(next.MarkKinds)", projection);
+        Assert.Contains("GridSearchQuery.EquivalentQueries(_query, next.Search)", projection);
+        Assert.Contains("var shown = retained?.Shown", projection);
+        Assert.Contains("retained is null && ranges is null ? rows.ToLookup", projection);
+        Assert.Contains("group.Expand(member => SummaryRowFromRec(ToRec(member)", projection);
+        Assert.Contains("ReferenceEquals(groupsResult, retained?.Groups)", projection);
+        var group = Source("SummaryKpGroupProjection.cs");
+        var expand = group.Split("internal SummaryKpGroupProjection Expand(", StringSplitOptions.None)[1]
+            .Split("internal bool CanReusePositionTemplates", StringSplitOptions.None)[0];
+        Assert.Contains("if (_templates.Count > 1) return this;", expand);
+        Assert.Contains("return new(_members, _title, _marks, Amounts, templates);", expand);
+        var main = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("_summaryPublishedKpMembership = result.KpMembership;", main);
+        Assert.Contains("_summaryPublishedKpMembership = null;", main);
+        Assert.Contains("Rows = [], KpGroups = null, KpMembership = null", main);
+    }
+
+    [Fact]
     public void SummaryKpGroupCacheOnlyPublishesDetachedCopiesAndInvalidatesOnReset()
     {
         var projection = Source("EstimateView.CostSummary.Projection.cs");

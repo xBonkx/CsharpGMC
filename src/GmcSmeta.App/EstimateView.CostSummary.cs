@@ -221,6 +221,7 @@ public partial class EstimateView
         _summaryRenderedSearch = null;
         _summaryPublishedAmounts = null;
         _summaryPublishedKpGroups = null;
+        _summaryPublishedKpMembership = null;
         _summaryPublishedKpTemplateCount = 0;
         SummaryUpdateTransferButton();
         _summaryMissingIndex = new(Array.Empty<CostSummaryRow>());
@@ -627,6 +628,7 @@ public partial class EstimateView
         _summarySearchDirty = false;
         _summaryPublishedAmounts = result.AmountSnapshot;
         _summaryPublishedKpGroups = result.KpGroups;
+        _summaryPublishedKpMembership = result.KpMembership;
         _summaryPublishedKpTemplateCount = result.KpGroups?.Values.Sum(group => (long)group.TemplateCount) ?? 0;
         // Missing-kind choices can change while the missing-price filter is off.
         SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(CostMissingPrice.None,
@@ -641,7 +643,7 @@ public partial class EstimateView
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
             shownRows: result.FoldedVisible ?? result.Shown, totalRows: input.Data.Rows.Count,
             matchingRows: result.FoldedVisible.HasValue ? result.Shown : null);
-        if (_scopedReadNonce is not null && continuePublication?.Invoke(true) != false) _summaryAggregateBaseline = result with { Rows = [], KpGroups = null };
+        if (_scopedReadNonce is not null && continuePublication?.Invoke(true) != false) _summaryAggregateBaseline = result with { Rows = [], KpGroups = null, KpMembership = null };
         SummaryUpdateTransferButton();
         if (continuePublication?.Invoke(true) != false && _summaryDeferredRows is null && !_summarySearchDirty &&
             ReferenceEquals(result.AmountSnapshot, _summaryPublishedAmounts) && input.Search == SummarySearch?.Text)

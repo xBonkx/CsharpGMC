@@ -42,6 +42,22 @@ internal sealed class SummaryKpGroupProjection
         return i == _members.Length;
     }
 
+    // A previously folded, exactly retained group has its authoritative
+    // header and financial basis already. Format only its formerly hidden
+    // details, sharing the immutable members and the same aggregate.
+    internal SummaryKpGroupProjection Expand(Func<CostSummaryRow, Row> format, CancellationToken token)
+    {
+        if (_templates.Count > 1) return this;
+        var templates = new List<Row>(_members.Length + 1) { _templates[0] with { CollapseMark = "▾" } };
+        foreach (var member in _members)
+        {
+            token.ThrowIfCancellationRequested();
+            templates.Add(format(member));
+        }
+        token.ThrowIfCancellationRequested();
+        return new(_members, _title, _marks, Amounts, templates);
+    }
+
     // A changed system header must be recalculated from all its members.
     // Unchanged position templates, however, depend only on the exact row
     // and mark choices, not on the other positions or the system total.

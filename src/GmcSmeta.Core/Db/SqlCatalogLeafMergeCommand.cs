@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-// A bounded explicitly reviewed set of ordinary independent leaves in at most two KPs. The old merge only
+// A bounded explicitly reviewed set of ordinary independent leaves in their actual KPs. The old merge only
 // redirects catalog_item_id; it never renames or reprices an estimate row.
 internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
 {
@@ -38,9 +38,17 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
     // have 998 domain scopes: at least 9 owner/catalog scopes plus 19 per leaf
     // (14 read fields, the changed link, and 4 position identity scopes).
     // This also fits the existing 128-row graph batch and 256-link proof.
-    internal const int MaxLeaves=(SqlWriteScopeLocks.MaxDomainRequests-9)/19;
-    private const int MaxOwners=2;
+    private const int CatalogScopes=4, ScopesPerLeaf=19, ContractScopes=3, ObjectScopes=2;
+    internal const int MaxLeaves=(SqlWriteScopeLocks.MaxDomainRequests-CatalogScopes-ContractScopes-ObjectScopes)/ScopesPerLeaf;
     internal static bool Supports(long count)=>count is >=1 and <=MaxLeaves;
+    private static bool FitsScopeBudget(int leafCount,int ownerScopeCount)=>
+        CatalogScopes+ScopesPerLeaf*leafCount+ownerScopeCount<=SqlWriteScopeLocks.MaxDomainRequests;
+    // Cheap physical owner count before any per-document proof. A standalone
+    // contract has three shared structural scopes and each object two; the
+    // final proof still counts actual canonical scopes, without a new cap on owners.
+    internal static bool SupportsPacketOwners(int leafCount,int ownerCount,int objectCount)=>Supports(leafCount) &&
+        ownerCount>=1 && ownerCount<=leafCount && objectCount>=1 && objectCount<=ownerCount &&
+        FitsScopeBudget(leafCount,ContractScopes*ownerCount+ObjectScopes*objectCount);
     internal sealed record Review(SqlCatalogRenameCommand.Row Target,IReadOnlyList<NativeLeaf> Leaves,SqlWriteFeedCursor Cursor);
     private static IEnumerable<SqlSectionIdentity> Owners(IReadOnlyList<NativeLeaf> leaves)=>
         leaves.Select(leaf=>leaf.Owner).Distinct();
@@ -53,11 +61,10 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         // Every owner is a separate exact witness; duplicate labels for one
         // physical object/contract/section cannot contradict that witness.
         var byOwner=leaves.GroupBy(leaf=>leaf.Owner.ContractId).ToArray();
-        return byOwner.Length<=MaxOwners &&
-            byOwner.All(group=>group.Select(leaf=>(leaf.Owner,leaf.DocumentName)).Distinct().Count()==1) &&
+        return byOwner.All(group=>group.Select(leaf=>(leaf.Owner,leaf.DocumentName)).Distinct().Count()==1) &&
             leaves.GroupBy(leaf=>leaf.Owner.ObjectId).All(group=>group.Select(leaf=>leaf.ObjectName).Distinct().Count()==1) &&
             leaves.GroupBy(leaf=>leaf.Row.System).All(group=>group.Select(leaf=>(leaf.Owner.ContractId,leaf.SystemName)).Distinct().Count()==1) &&
-            4+19*leaves.Count+OwnerScopes(leaves).Count()<=SqlWriteScopeLocks.MaxDomainRequests;
+            FitsScopeBudget(leaves.Count,OwnerScopes(leaves).Count());
     }
     internal SqlCatalogRenameCommand.Basis Original { get; }
     internal Review Confirmed { get; }
@@ -132,7 +139,8 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             if(rows.Count!=count || r.NextResult()) throw Changed();
         }
         var byOwner=rows.GroupBy(row=>row.Owner).OrderBy(group=>group.Key).ToArray();
-        if(byOwner.Length>MaxOwners) throw Changed();
+        if(!SupportsPacketOwners(rows.Count,byOwner.Length,rows.Select(row=>row.ObjectId).Distinct().Count()) ||
+            byOwner.Any(group=>group.Select(row=>row.ObjectId).Distinct().Count()!=1)) throw Changed();
         var leaves=new List<NativeLeaf>(rows.Count);
         foreach(var group in byOwner)
         {

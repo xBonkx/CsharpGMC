@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -258,8 +259,10 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         Assert.Throws<InvalidOperationException>(()=>forward.CreateInverse(Guid.NewGuid(),Confirm(forward),Guid.NewGuid()));
     }
 
-    [Fact]
-    public void PhysicalStageMaterialsOrderRetainsExactSourceMembershipAndOwnInverse()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PhysicalStageMaterialsOrderRetainsExactSourceMembershipAndOwnInverse(bool mixed)
     {
         var owner=Owner with { StageOf=91, ParentKind="kp" };
         var seed=Document(false,manual:true);
@@ -267,7 +270,7 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         var before=seed with { Rows=rows, PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray(),
             NativeSectionSources=new Dictionary<int,long?> { [7]=456,[8]=null },
             NativePositionOrders=seed.NativePositionOrders!.ToDictionary(p=>p.Key,p=>(p.Value.SystemId,
-                (int?)null,p.Value.Order,p.Value.SystemId==7 ? (long?)(p.Key+1000) : null,p.Value.Outside)) };
+                (int?)null,p.Value.Order,p.Value.SystemId==7 && !(mixed && p.Key==20) ? (long?)(p.Key+1000) : null,p.Value.Outside)) };
         var original=SqlPositionOrderOriginal.FromDisplayed(owner,before,7);
         Assert.True(original.MatchesMaterialsOrder([10,20,21]));
         Assert.False(original.MatchesMaterialsOrder([10,21,20]));
@@ -277,7 +280,7 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
             owner with {ParentBaseId=999},owner with {AgreementId=3},owner with {Locked=true} })
             Assert.False(SqlPositionOrderOriginal.SupportsMaterialsOrderOwner(foreign));
         var native=before.NativePositionOrders!;
-        foreach(var badSource in new long?[]{null,1010,0})
+        foreach(var badSource in new long?[]{1010,0,-1})
         {
             var changed=native.ToDictionary(p=>p.Key,p=>p.Value);
             changed[20]=(7,null,22,badSource,false);
@@ -285,8 +288,19 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
             Assert.False(modified.MatchesMaterialsOrder([10,20,21]));
             Assert.False(original.MatchesReadbackScope(modified));
         }
+        // Peer can add/remove an otherwise valid allocation on the same
+        // physical row. The same visible order is not authority for the old
+        // selection or its receipt.
+        var relinked=native.ToDictionary(p=>p.Key,p=>p.Value);
+        relinked[20]=(7,null,22,mixed ? 1020L : null,false);
+        var replacement=SqlPositionOrderOriginal.FromDisplayed(owner,before with {NativePositionOrders=relinked},7);
+        Assert.True(replacement.MatchesMaterialsOrder([10,20,21]));
+        Assert.False(original.MatchesReadbackScope(replacement));
+        var allLocal=native.ToDictionary(p=>p.Key,p=>(p.Value.SystemId,p.Value.ParentId,p.Value.Order,(long?)null,p.Value.Outside));
+        Assert.True(SqlPositionOrderOriginal.FromDisplayed(owner,before with {NativePositionOrders=allLocal},7)
+            .MatchesMaterialsOrder([10,20,21]));
         var outside=native.ToDictionary(p=>p.Key,p=>p.Value);
-        outside[20]=(7,null,22,1020,true);
+        outside[20]=(7,null,22,mixed ? null : 1020L,true);
         Assert.False(SqlPositionOrderOriginal.FromDisplayed(owner,before with {NativePositionOrders=outside},7)
             .MatchesMaterialsOrder([10,20,21]));
         Assert.False(SqlPositionOrderOriginal.FromDisplayed(owner,before with {
@@ -301,7 +315,7 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         Assert.Contains(plan.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.System,7,"stage_sys_src") &&
             e.Expected.Equals(SqlWriteValue.From(456L)));
         Assert.Contains(plan.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Position,20,"stage_src") &&
-            e.Expected.Equals(SqlWriteValue.From(1020L)));
+            e.Expected.Equals(SqlWriteValue.From(mixed ? (long?)null : 1020L)));
         var projected=Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreatePositionOrder(before,7,order));
         var persisted=projected with { NativePositionOrders=native.ToDictionary(p=>p.Key,p=>p.Value.SystemId==7
             ? (p.Value.SystemId,p.Value.ParentId,(int?)Array.IndexOf(order,(long)p.Key),p.Value.StageSource,p.Value.Outside)
@@ -323,6 +337,37 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         stale[20]=(7,null,0,9999,false);
         Assert.Null(inverse.PreviewOrder(persisted with {NativePositionOrders=stale},owner));
         Assert.Null(inverse.PreviewOrder(persisted,owner with {StageOf=92}));
+    }
+
+    [Fact]
+    public void MixedStageOrderAllocationProofDoesNotConflateNativeNullParentOrQuantity()
+    {
+        static string Digest(long? localParent, long? source, double qty, long? sourceParent, double? sourceQty)
+        {
+            // Same native allocation row shape as AppendAllocationsRead:
+            // a real SQL NULL source (not a synthetic zero) is independent.
+            using var table=new DataTable();
+            foreach(var name in new[]{"contract_id","id","system_id","parent_id","stage_src"})
+                table.Columns.Add(name,typeof(long));
+            table.Columns.Add("qty",typeof(double));
+            table.Columns.Add("out_of_kp",typeof(bool));
+            table.Columns.Add("source_system",typeof(long));
+            table.Columns.Add("source_parent",typeof(long));
+            table.Columns.Add("source_qty",typeof(double));
+            table.Columns.Add("source_outside",typeof(bool));
+            table.Rows.Add(44L,20L,7L,localParent,source,qty,false,source.HasValue ? 456L : null,
+                sourceParent,sourceQty,source.HasValue ? false : null);
+            using var reader=table.CreateDataReader();
+            return SqlStageCreationCommand.ReadRestDigestResults(reader,default);
+        }
+        var independent=Digest(null,null,3,null,null);
+        Assert.NotEqual(independent,Digest(null,0,3,null,null));
+        Assert.NotEqual(independent,Digest(null,1020,3,null,9));
+        Assert.NotEqual(independent,Digest(null,null,Math.BitIncrement(3d),null,null));
+        var linked=Digest(null,1020,3,null,9);
+        Assert.NotEqual(linked,Digest(null,1020,3,2000,9));
+        Assert.NotEqual(linked,Digest(10,1020,3,null,9));
+        Assert.NotEqual(linked,Digest(null,1020,3,null,Math.BitIncrement(9d)));
     }
 
     private sealed class CountedRows(IReadOnlyList<EstimateRow> rows) : IReadOnlyList<EstimateRow>

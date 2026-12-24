@@ -36,6 +36,9 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,sameRoot:true,thirdSummary:true);
         Scenario(true,saleFirst:true,thirdSummary:true,returnBeforeLocal:true);
         Scenario(true,sameRoot:true,thirdSummary:true,thirdConflict:true);
+        Scenario(false,reverse:true,sameRoot:true,thirdSummary:true);
+        Scenario(true,reverse:true,quantityFirst:true,thirdSummary:true,returnBeforeLocal:true);
+        Scenario(true,reverse:true,sameRoot:true,thirdSummary:true,thirdConflict:true);
     }
 
     private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false,bool thirdSummary=false,bool thirdConflict=false)
@@ -138,7 +141,7 @@ internal static class MaterialsScopedEnterChecks
                 {
                     if(thirdConflict) h.Set("_summaryFeedObserved",null);
                     var radio=(RadioButton)h.Page.FindName("SummaryModeTab");
-                    if(returnBeforeLocal) h.ReturnBeforeLocal(radio,(Border)h.Page.FindName("SummaryPanel"),Initial,estimateWorker:false);
+                    if(returnBeforeLocal) h.ReturnBeforeLocal(radio,(Border)h.Page.FindName("SummaryPanel"),Initial,estimateWorker:reverse);
                     else radio.IsChecked=true;
                     Check(third.IsVisible,"third warm view was pinned by SQL");
                     if(thirdConflict) h.Set("_summaryFeedObserved",h.Cursor); // cannot resurrect the rejected move
@@ -207,7 +210,8 @@ internal static class MaterialsScopedEnterChecks
                     priceEditor.Text="12"; ScopedEnterHarness.Enter(kp);
                     Check(h.Submitted.Length==1 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) && a.DisplayAmount==36,
                         "same root quantity and price must paint before first ACK");
-                    if(returnBeforeLocal)
+                    if(returnBeforeLocal && thirdSummary) OpenThird();
+                    else if(returnBeforeLocal)
                     {
                         h.ReturnBeforeLocal((RadioButton)h.Page.FindName("MaterialsModeTab"),tab,
                             ()=>rows[0].PendingAmountText==Money.Format(30) && panel.MatTileRevValue.Text==Money.Format(start+10));
@@ -220,8 +224,10 @@ internal static class MaterialsScopedEnterChecks
                         }
                     }
                     ScopedEnterHarness.Wait(()=>estimateFooter.Text==EstimateVisualPolicy.AmountText(start+16),"same-root contract before quantity ACK");
+                    if(!returnBeforeLocal) OpenThird();
                     ReturnToMaterials();
                     h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП price after Materials qty");
+                    OpenThird(afterAck:true);
                     ReturnToMaterials(afterAck:true);
                     Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                         d.Target.Id==a.Id && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
@@ -247,12 +253,15 @@ internal static class MaterialsScopedEnterChecks
                 edit.Text="3"; ScopedEnterHarness.Enter(kp);
                 Check(h.Submitted.Length==1 && a.DisplayAmount==(sameRoot?36m:24m) && b.DisplayAmount==(sameRoot?20m:30m) &&
                     a.PreviewPriceText==EstimateVisualPolicy.Money(12),"A+B not painted before A ACK");
-                if(returnBeforeLocal)
+                if(returnBeforeLocal && thirdSummary) OpenThird();
+                else if(returnBeforeLocal)
                     h.ReturnBeforeLocal((RadioButton)h.Page.FindName("MaterialsModeTab"),tab,
                         ()=>rows[0].PendingAmountText==Money.Format(24) && panel.MatTileRevValue.Text==Money.Format(start+4));
                 ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(start+(sameRoot?16m:14m)),"A+B exact КП monetary footer while A held");
+                if(!returnBeforeLocal) OpenThird();
                 ReturnToMaterials();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП qty after Materials A");
+                OpenThird(afterAck:true);
                 ReturnToMaterials(afterAck:true);
                 Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==target.Id && d.Target.Field=="qty" &&
                     d.Expected.Value is 2d && d.Desired.Value is 3d) &&

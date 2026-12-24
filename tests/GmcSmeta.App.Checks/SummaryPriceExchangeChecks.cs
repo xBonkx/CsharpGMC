@@ -243,8 +243,10 @@ internal static class SummaryPriceExchangeChecks
         CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,false);
         CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true);
         CheckLegalPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof);
-        CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true,numberedMain:true);
-        CheckLegalPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof,numberedMain:true);
+        CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true,mainAnnex:"7");
+        CheckLegalPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof,mainAnnex:"7");
+        CheckLegalPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true,mainAnnex:"");
+        CheckLegalPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof,mainAnnex:"");
         SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
         var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
         Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&
@@ -379,10 +381,11 @@ internal static class SummaryPriceExchangeChecks
         finally { File.Delete(temp); }
     }
     private static void CheckLegalPhysicalWorkbook(SqlFinancialGraphOriginal original,CostSummaryData data,SqlWriteFeedCursor cursor,bool multipleSystems,
-        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? suppliers=null,bool numberedMain=false)
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? suppliers=null,string? mainAnnex=null)
     {
         var cells=original.Graph.Cells.ToDictionary();
-        var kind=numberedMain?"main":"dop";
+        var main=mainAnnex is not null;
+        var kind=main?"main":"dop";
         cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From(kind);
         cells[new(SqlWriteEntity.Contract,1,"stage_rest")]=SqlWriteValue.From(false);
         foreach(var row in data.Rows)
@@ -397,14 +400,14 @@ internal static class SummaryPriceExchangeChecks
                 Rows=data.Rows.Select(row=>row.Id==second?row with {SystemId=3}:row).ToArray()};
         }
         var basis=original with {Graph=new(1,cells),EstimateCells=true,
-            SummaryLink=numberedMain?new("Д-20","7",null):new("ДС-1","",""),
+            SummaryLink=main?new("Д-20",mainAnnex,null):new("ДС-1","",""),
             Identity=original.Identity with {Kind=kind,CompanyId=8,AgreementId=24,AgreementVersion="00000000000000AA",
-                BaseContractId=numberedMain?null:20L,BaseNumber=numberedMain?null:"Д-20",Number=numberedMain?"Д-20":"ДС-1",
-                AnnexNumber=numberedMain?"7":""}};
+                BaseContractId=main?null:20L,BaseNumber=main?null:"Д-20",Number=main?"Д-20":"ДС-1",
+                AnnexNumber=mainAnnex??""}};
         var (sale,plan,mixed)=SqlSummaryPriceExchange.CapturePriceOffers(basis,data,cursor,"server","db",null,suppliers);
         Require(sale is null && mixed is null && plan is not null,"DS opened non-plan exchange or lost native plan source.");
         using var book=SummaryPriceExchangeWorkbook.Create(plan!);
-        Require(book.Worksheet(1).Cell("B1").GetString()==(numberedMain?"Приложение:1":"ДС:1"),"Wrong legal workbook owner caption.");
+        Require(book.Worksheet(1).Cell("B1").GetString()==(main?"Приложение:1":"ДС:1"),"Wrong legal workbook owner caption.");
         if (suppliers is not null)
         {
             Require(book.Worksheet(1).Cell("H3").GetString()=="0" && book.Worksheet(1).Cell("H4").GetString()=="нет факта",
@@ -431,7 +434,7 @@ internal static class SummaryPriceExchangeChecks
                     "DS workbook changed its actual cost or lost its raw fact.");
             }
             var receipt=new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
-            Require(edits.Count==2 && cmd.IsSummaryPlanClear && cmd.IsSummaryAddendumPlanClear!=numberedMain &&
+            Require(edits.Count==2 && cmd.IsSummaryPlanClear && cmd.IsSummaryAddendumPlanClear!=main &&
                 plan!.Rows.Where(row=>edits.ContainsKey(row.Id)).Select(row=>row.System).Distinct().Count()==(multipleSystems?2:1) &&
                 cmd.Intent.Expectations.Count(e=>e.Target.Field=="summary_plan_independent_root_owner")==data.Rows.Count &&
                 SqlLinkedFinancialGraph.Same(basis.Graph,cmd.CreateInverse(session,

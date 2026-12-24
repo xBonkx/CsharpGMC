@@ -165,12 +165,18 @@ public partial class EstimateView
                 else if(document.Kind=="main" && SqlFinancialGraphOriginal.TryCaptureUnchangedNumberedMainSummaryPlan(
                     conn,tx,nonce,contract,checkpoint,retainedFinancial,token) is { } reusedPlan)
                     numberedPlan=new(cursor,reusedPlan);
+                else if(document.Kind=="dop" && SqlFinancialGraphOriginal.TryCaptureUnchangedOrdinaryAddendumSummary(
+                    conn,tx,nonce,contract,checkpoint,retainedFinancial,token) is { } reusedLegal)
+                {
+                    financial=new(cursor,reusedLegal.Financial);
+                    numberedPlan=new(cursor,reusedLegal.Plan);
+                }
             }
             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
             { /* use the same complete current financial reader */ }
-        // Only a freshly proved numbered MAIN can skip the general reader:
-        // its exact un-staged numbered identity is excluded there anyway.
-        // Keep the plan-only route separate; never attach it to financial.
+        // A freshly proved numbered MAIN is excluded by the general reader;
+        // ordinary DS already holds that reader's exact identity alongside
+        // its distinct plan original. Never attach a plan-only role to financial.
         if(numberedPlan is null)
             financial ??= ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, summaryPlans: sharedPlans);
         // A private menu basis can extend the legal proof without broadening
@@ -187,16 +193,16 @@ public partial class EstimateView
                 var plan = SqlFinancialGraphCommand.ReadSummaryPlanBasis(conn, tx, nonce, contract, cursor.ProtocolEpoch,
                     financial?.Original, token);
                 numberedPlan = new(cursor, plan);
-                if (financial is { } candidate)
-                    financial = candidate with
-                    {
-                        LegalMainSummaryPriceProven = SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(candidate.Original),
-                        LegalAddendumSummaryPlanProven = plan.SummaryLink?.BaseAnnex == "" &&
-                            SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(plan)
-                    };
             }
             catch (SqlWriteDependencyException) { /* retain only independent admissions */ }
         }
+        if (financial is { } candidate && numberedPlan is { } planBasis)
+            financial = candidate with
+            {
+                LegalMainSummaryPriceProven = SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(candidate.Original),
+                LegalAddendumSummaryPlanProven = planBasis.Original.SummaryLink?.BaseAnnex == "" &&
+                    SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(planBasis.Original)
+            };
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
             Financial = financial,

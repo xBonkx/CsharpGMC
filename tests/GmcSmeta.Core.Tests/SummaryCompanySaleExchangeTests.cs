@@ -546,23 +546,25 @@ public sealed class SummaryCompanySaleExchangeTests
         native[^1][3]="{\"m2\":{}}"; Assert.False(Exact());
     }
 
-    private static SqlFinancialGraphOriginal NumberedMainSample(SqlFinancialGraphOriginal original)
+    private static SqlFinancialGraphOriginal MainSample(SqlFinancialGraphOriginal original,string annex)
     {
-        var owner=original.Identity with {Kind="main",BaseContractId=null,BaseNumber=null,Number="Д-20",AnnexNumber="7"};
+        var owner=original.Identity with {Kind="main",BaseContractId=null,BaseNumber=null,Number="Д-20",AnnexNumber=annex};
         var cells=original.Graph.Cells.ToDictionary();
         cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From("main");
-        return original with {Identity=owner,Graph=new(1,cells),SummaryLink=new("Д-20","7",null)};
+        return original with {Identity=owner,Graph=new(1,cells),SummaryLink=new("Д-20",annex,null)};
     }
 
     [Theory]
-    [InlineData(false,0d)]
-    [InlineData(false,4.25000001d)]
-    [InlineData(true,0d)]
-    [InlineData(true,4.25000001d)]
-    public void LegalPlanWorkbookChangesHiddenPlanAndKeepsEveryNativeInvoiceAndSupplier(bool numberedMain,double fact)
+    [InlineData(null,0d)]
+    [InlineData(null,4.25000001d)]
+    [InlineData("7",0d)]
+    [InlineData("7",4.25000001d)]
+    [InlineData("",0d)]
+    [InlineData("",4.25000001d)]
+    public void LegalPlanWorkbookChangesHiddenPlanAndKeepsEveryNativeInvoiceAndSupplier(string? mainAnnex,double fact)
     {
         var (original,data,cursor)=AddendumSample(true);
-        if (numberedMain) original=NumberedMainSample(original);
+        if (mainAnnex is not null) original=MainSample(original,mainAnnex);
         var shown=Money.FromDouble(fact);
         var witnesses=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>
         {
@@ -574,7 +576,7 @@ public sealed class SummaryCompanySaleExchangeTests
             row.Id==14?row with {Supplier="Поставщик"}:row).ToArray()};
         SqlSummaryPriceExchange.Source? Offer()=>SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null,witnesses).Plan;
         var source=Assert.IsType<SqlSummaryPriceExchange.Source>(Offer());
-        Assert.StartsWith(numberedMain?"main-fact-plan:":"dop-fact-plan:",source.Owner);
+        Assert.StartsWith(mainAnnex is not null?"main-fact-plan:":"dop-fact-plan:",source.Owner);
         Assert.Equal(data.Rows.Count,source.Rows.Length);
         Assert.Equal(shown,source.Rows[0].DisplayedFact);
         Assert.Equal(fact,source.Rows[0].SupplierProof!.NativeInvoiceFact);
@@ -592,7 +594,7 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Owner="old-plan"}));
         Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Rows=source.Rows.Select(r=>r.Id==14?r with {SupplierProof=null}:r).ToArray()}));
         var command=Create(source);
-        Assert.Equal(numberedMain,command.Original.IsNumberedMain);
+        Assert.Equal(mainAnnex is {Length:>0},command.Original.IsNumberedMain);
         Assert.True(command.IsSummaryPlanClear);
         var intent=SqlWriteExecutor.Prepare(command.Intent,command).Intent;
         var factProof=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,92,"cost_price"),SqlWriteValue.From(fact));
@@ -601,8 +603,8 @@ public sealed class SummaryCompanySaleExchangeTests
         var catalogProof=new SqlWriteExpectation(new(SqlWriteEntity.Position,10,"catalog_item_id"),SqlWriteValue.From(32L));
         Assert.Contains(factProof,intent.Expectations); Assert.Contains(cleanProof,intent.Expectations);
         Assert.Contains(sourceProof,intent.Expectations); Assert.Contains(catalogProof,intent.Expectations);
-        if (numberedMain)
-            Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,1,"annex_number"),SqlWriteValue.From("7")),intent.Expectations);
+        if (mainAnnex is not null)
+            Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,1,"annex_number"),SqlWriteValue.From(mainAnnex)),intent.Expectations);
         Assert.Single(intent.Expectations.Where(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Supplier,17,"name")));
         Assert.All(intent.Changes,c=>Assert.True(c.Target.Entity==SqlWriteEntity.Position && c.Target.Id is 10 or 11 &&
             c.Target.Field is "purchase_price" or "formulas"));
@@ -617,14 +619,14 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
         foreach(var proof in new[]{factProof,cleanProof,sourceProof,catalogProof}) Assert.Contains(proof,undo.Intent.Expectations);
 
-        var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,includeSupplier:true,independentRoot:true,numberedMain:numberedMain);
+        var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,includeSupplier:true,independentRoot:true,mainAnnex:mainAnnex);
         Assert.Contains("p.extra_json,p.catalog_item_id",sql);
         Assert.Contains("LEFT JOIN dbo.suppliers AS sup WITH(HOLDLOCK)",sql);
-        Assert.Contains(numberedMain?"c.id=@owner AND c.kind=N'main' AND c.locked=0":"c.id=@owner AND c.kind=N'dop' AND c.locked=0",sql);
-        if (numberedMain)
+        Assert.Contains(mainAnnex is not null?"c.id=@owner AND c.kind=N'main' AND c.locked=0":"c.id=@owner AND c.kind=N'dop' AND c.locked=0",sql);
+        if (mainAnnex is not null)
             Assert.Contains("dbo.contracts d WITH(HOLDLOCK) WHERE d.stage_of=c.id OR d.base_contract_id=c.id",sql);
-        Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,includeSupplier:true,independentRoot:true,numberedMain:numberedMain));
-        var targets=source.Rows.Select(r=>r.PlanProof with {IndependentRootOwner=1,NumberedMainIndependentRoot=numberedMain}).ToArray();
+        Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,includeSupplier:true,independentRoot:true,mainAnnex:mainAnnex));
+        var targets=source.Rows.Select(r=>r.PlanProof with {IndependentRootOwner=1,IndependentMainAnnex=mainAnnex}).ToArray();
         var native=source.Rows.Select(r=>new object?[]{r.Id,r.ProcurementId,r.SupplierProof?.NativeInvoiceFact,
             r.SupplierProof?.SupplierId,r.SupplierProof?.Source,r.SupplierProof?.SupplierName,"{}",r.SupplierProof?.CatalogId}).ToArray();
         bool Exact()
@@ -642,11 +644,13 @@ public sealed class SummaryCompanySaleExchangeTests
         native[^1][6]="{\"m2\":{}}"; Assert.False(Exact());
     }
 
-    [Fact]
-    public void NumberedMainPlanWorkbookPinsItsNativeAnnexAndEveryOrdinaryRootInOneReceipt()
+    [Theory]
+    [InlineData("7")]
+    [InlineData("")]
+    public void MainPlanWorkbookPinsItsNativeAnnexAndEveryOrdinaryRootInOneReceipt(string mainAnnex)
     {
         var (original,data,cursor)=AddendumSample(true);
-        original=NumberedMainSample(original);
+        original=MainSample(original,mainAnnex);
         var owner=original.Identity;
         var cells=original.Graph.Cells.ToDictionary();
         var offered=SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null);
@@ -657,9 +661,9 @@ public sealed class SummaryCompanySaleExchangeTests
             SqlSummaryPriceExchange.CapturePriceOffers(basis,shown,cursor,"server","db",null).Plan;
         Assert.Null(Offer(original with {SummaryLink=null},data));
         Assert.Null(Offer(original with {SummaryLink=new("Д-20","8",null)},data));
-        Assert.Null(Offer(original with {SummaryLink=new("Д-21","7",null)},data));
-        Assert.Null(Offer(original with {SummaryLink=new("Д-20","7","")},data));
-        Assert.Null(Offer(original with {Identity=owner with {AnnexNumber=""},SummaryLink=new("Д-20","",null)},data));
+        Assert.Null(Offer(original with {SummaryLink=new("Д-21",mainAnnex,null)},data));
+        Assert.Null(Offer(original with {SummaryLink=new("Д-20",mainAnnex,"")},data));
+        Assert.Null(Offer(original with {EstimateCells=false},data));
         Assert.Null(Offer(original with {Identity=owner with {Locked=true}},data));
         Assert.Null(Offer(original,data with {Rows=data.Rows.SkipLast(1).ToArray()}));
         Assert.Null(Offer(original,data with {Rows=data.Rows.Select(r=>r.Id==14?r with {Fact=true,FactPrice=0m}:r).ToArray()}));
@@ -675,10 +679,10 @@ public sealed class SummaryCompanySaleExchangeTests
         Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Rows=source.Rows.SkipLast(1).ToArray()}));
         Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Graph="stale"}));
         var cmd=Create(source);
-        Assert.True(cmd.Original.IsNumberedMain); Assert.True(cmd.IsSummaryPlanClear); Assert.False(cmd.IsSummaryAddendumPlanClear);
+        Assert.Equal(mainAnnex.Length>0,cmd.Original.IsNumberedMain); Assert.True(cmd.IsSummaryPlanClear); Assert.False(cmd.IsSummaryAddendumPlanClear);
         var intent=SqlWriteExecutor.Prepare(cmd.Intent,cmd).Intent;
         var number=new SqlWriteExpectation(new(SqlWriteEntity.Contract,1,"number"),SqlWriteValue.From("Д-20"));
-        var annex=new SqlWriteExpectation(new(SqlWriteEntity.Contract,1,"annex_number"),SqlWriteValue.From("7"));
+        var annex=new SqlWriteExpectation(new(SqlWriteEntity.Contract,1,"annex_number"),SqlWriteValue.From(mainAnnex));
         var fact=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,91,"cost_price"),SqlWriteValue.From(null));
         Assert.Contains(number,intent.Expectations); Assert.Contains(annex,intent.Expectations); Assert.Contains(fact,intent.Expectations);
         Assert.Equal(source.Rows.Length,intent.Expectations.Count(e=>e.Target.Field=="summary_plan_independent_root_owner"));
@@ -690,12 +694,14 @@ public sealed class SummaryCompanySaleExchangeTests
         var undo=cmd.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
         Assert.Contains(number,undo.Intent.Expectations); Assert.Contains(annex,undo.Intent.Expectations); Assert.Contains(fact,undo.Intent.Expectations);
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
-        var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,independentRoot:true,numberedMain:true);
+        var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,independentRoot:true,mainAnnex:mainAnnex);
         Assert.Contains("c.id=@owner AND c.kind=N'main' AND c.locked=0",sql);
-        Assert.Contains("c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) BETWEEN 2 AND 400",sql);
+        Assert.Contains(mainAnnex.Length==0?"c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) =0":
+            "c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) BETWEEN 2 AND 400",sql);
+        Assert.Contains("CONVERT(varbinary(400),c.annex_number)=CONVERT(varbinary(400),@annex)",sql);
         Assert.Contains("dbo.contracts d WITH(HOLDLOCK) WHERE d.stage_of=c.id OR d.base_contract_id=c.id",sql);
         Assert.Contains("dbo.act_lines al WITH(HOLDLOCK) WHERE al.position_id=p.id",sql);
-        Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,independentRoot:true,numberedMain:true));
+        Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,independentRoot:true,mainAnnex:mainAnnex));
     }
 
 }
