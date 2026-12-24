@@ -1654,3 +1654,15 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1372"></a>
 
 - [ ] **№A1372 · №01.5 · Связанный КП: независимые наименование/единица с собственным catalog-aware Undo/Redo · 24.12.2026 · CODE DONE (узкий pure distinct native root FIFO), real WPF/SQL functional PASS.** Existing identity writer, exclusive membership and catalog guards retained, exact mounted root/owner/nonce scope, only pure text commands on different physical roots. Actual 15+15 30/30, own lease and same-root refusal, exact native catalog/journal/history/display, actual own Undo+Redo preserves other 29. Strict terminal history proof based on current native identity and actual generated catalog artifact incl inverse, no old MoneyFromStages blanket. Full readback retained, final speed budget not passed (p95 49.1 max52.1, Enter max62.6); no cross-field/catalog rebase or other tabs claimed.
+
+<a id="s01-accept-a1373"></a>
+
+- [ ] **A1373 — №01.3/01.5 — КП: серия клиентских цен обычных независимых корней с существующей закупкой и NULL-фактом — 24.12.2026 — CODE DONE (узкий функциональный сценарий), реальный WPF+SQL.** КП20066: 30/30 actual routed click/TextComposition/Enter, distinct physical roots, all exact shared FinancialRootSeries/CompanyRows/Preparation/ContractCellSaveQueue, immediate row price/amount, 30/30 actual native/ACK/journal, same authoritative sparse terminal. No per-tab writer. Реальная скорость отдельно: 20/30 strict budget, response p95 49.0 ms, next p95 69.1 ms, settle 8361.7 ms. Не считать общий latency PASS; оставшиеся UI pauses, canonical header/totals and mixed qty/sale/purchase remain №01.7.
+
+<a id="s01-accept-a1374"></a>
+
+- [ ] **A1374 — №01.3/01.5 — Материалы: серия закупочных цен корней с существующей закупкой и NULL-фактом — 24.12.2026 — CODE DONE (узкий функциональный сценарий), реальный WPF+SQL.** КП20066: 30/30 first-attempt editor/commit/canonical row price, cost, margin, exact same FinancialRoots basis + FIFO, 30/30 native/ACK/journal, retained existing procurement/supplier/fact and unrelated formulas. Parent sparse exact terminal, 1926.0 ms settle. 29/30 strict speed budget, response p95 37.2 ms, next p95 49.2 ms; cost-tab own sparse publication marker not observed (fall back remains). General latency and all other fields open.
+
+<a id="s01-accept-a1375"></a>
+
+- [ ] **A1375 — №01.6 — собственные Undo/Redo после точной серии клиентских/закупочных цен с существующей закупкой — 24.12.2026 — CODE DONE (свой последовательный inverse), actual WPF/SQL PASS.** On KP20066 two actual full 30-entry series; own last Undo then Redo for each grid, exact native before/after, other 29 root values unchanged in each, exact full authoritative history trace four times. No unknown replay, 80 actual SQL transactions begin/commit, no rollback and no XE loss. Disjoint peer/overlap/unknown must still pass separate two-client acceptance; no general safety claim beyond this proof.
