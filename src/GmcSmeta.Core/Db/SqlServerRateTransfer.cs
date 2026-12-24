@@ -201,7 +201,7 @@ public static partial class SqlServerRateTransfer
             if (supplierRows.TryGetValue(positionId, out var supplierRow))
             {
                 using var supplier = new SqlCommand(
-                    "UPDATE dbo.procurement SET supplier_id=@supplier,updated_at=SYSDATETIME(),updated_by=@user WHERE position_id=@id; " +
+                    "UPDATE dbo.procurement SET " + TransferSupplierSet + " WHERE position_id=@id; " +
                     "IF NOT EXISTS(SELECT 1 FROM dbo.procurement WHERE position_id=@id) " +
                     "INSERT dbo.procurement(position_id,supplier_id,source,stage,order_ref,invoice_ref,responsible,replacement,direct_to_site,note,buy_name,updated_at,updated_by) " +
                     "SELECT id,@supplier,N'buy',N'plan',N'',N'',N'',N'',0,N'',name,SYSDATETIME(),@user FROM dbo.positions WHERE id=@id", conn, tx);

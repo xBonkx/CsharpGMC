@@ -132,7 +132,7 @@ public partial class EstimateView
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
         SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
-        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,bool MixedArticleFirst = true);
+        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,int MixedRootIndex = 1);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -183,7 +183,9 @@ public partial class EstimateView
                 single.Command.Adapter is SqlSchema32NoteCommand { IsSingleMaterialNote: true } material &&
                 material.Nonce == _scopedReadNonce && material.Intent.ClientSessionId == _scopedSession ||
                 single.Command.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } note &&
-                note.Intent.Changes[0].Target.Field == "note"))
+                note.Intent.Changes[0].Target.Field == "note" ||
+                single.Command.Adapter is SqlFinancialGraphCommand sale && sale.FixtureNonce==_scopedReadNonce &&
+                sale.OwnLiteralCompanySale(single.Receipt,_scopedSession) is not null))
             return new(document, cells, [(single.Command.Adapter, single.Receipt)]);
         if (_scopedCellBurst is not { Running: false } burst || _scopedConfirmedReadback is not null ||
             _scopedCellReadbacks.Count == 0 ||
@@ -191,15 +193,18 @@ public partial class EstimateView
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
-        var articleFirst=burst.FooterMixed?.ArticleFirst ?? (burst.ArticleAfterRoot is null);
+        var rootIndex=burst.FooterMixed is {} footerMixed ? (footerMixed.ArticleFirst ? 1 : 0) :
+            burst.ArticlePrefix is {} prefix ? prefix.Count : 0;
         if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
             ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
-            (burst.Accepted.Count==2 || burst.Accepted.Count==3 && !articleFirst && burst.ArticleAfterRoot is not null && burst.FooterMixed is null) &&
-            burst.Accepted[articleFirst ? 0 : 1] is {} a && burst.Accepted[articleFirst ? 1 : 0] is {} b &&
+            burst.Accepted.Count is (2 or 3) && rootIndex<burst.Accepted.Count &&
+            (burst.Accepted.Count==2 || burst.FooterMixed is null) &&
+            burst.Accepted[rootIndex] is {} b &&
             (burst.FooterMixed is {} footer
                 ? ReferenceEquals(footer.First,burst.Accepted[0]) && ReferenceEquals(footer.Original,_scopedArticleOriginal) &&
                     ReferenceEquals(footer.Read,read) && ReferenceEquals(footer.Cells,cells)
-                : articleFirst ? ReferenceEquals(burst.ArticlePrefix?.Input,a) : ReferenceEquals(burst.ArticleAfterRoot?.Input,b)) &&
+                : rootIndex>0 ? ReferenceEquals(burst.ArticlePrefix?.Input,burst.Accepted[0]) :
+                    ReferenceEquals(burst.ArticleAfterRoot?.Input,b)) &&
             b.ConfirmedReceipt is {} rb &&
             b.Command.Adapter is SqlPurchasePriceKeyCommand bn && bn.ProjectLiteralEstimateNumber() is { } scalar &&
             scalar.PositionId==b.Id && b.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==b.Field &&
@@ -215,7 +220,7 @@ public partial class EstimateView
                 h.ConfirmedReceipt is {Changes:[var article]} && SqlTotalsArticlePolicy.TryFindMixedRootArticle(article.Target.Field,out var kind) &&
                 (headers.Length==1 || kind!=SqlTotalsArticle.SmrPercent)) && headers.Select(h=>h.Field).Distinct().Count()==headers.Length)
                 return new(document,cells,[..headers.Select(h=>(h.Command.Adapter,h.ConfirmedReceipt!)),(b.Command.Adapter,rb)],MixedTotals:read,
-                    Structure:new(cursor,tree,_scopedPositionInsertOriginals),HeaderOriginal:burst.FooterMixed?.Original,MixedArticleFirst:articleFirst);
+                    Structure:new(cursor,tree,_scopedPositionInsertOriginals),HeaderOriginal:burst.FooterMixed?.Original,MixedRootIndex:rootIndex);
         }
         // The parent collector indexes terminal targets, not FIFO positions.
         // Match every accepted adapter/receipt by its target, then freeze them
@@ -272,7 +277,7 @@ public partial class EstimateView
     private static MixedArticleReceipt[]? CaptureMixedArticleReceipts(CellReadback sparse,SqlTotalsArticleOriginal original,
         IReadOnlySet<string> enabled,string nonce,Guid epoch,Guid session)
     {
-        if(sparse.Writes.Length is <2 or >3 || sparse.Writes.Length==3 && (sparse.MixedArticleFirst || sparse.HeaderOriginal is not null) ||
+        if(sparse.Writes.Length is <2 or >3 || sparse.Writes.Length==3 && sparse.HeaderOriginal is not null ||
             sparse.HeaderOriginal is {} header && !header.SameMixedHeader(original)) return null;
         var result=new List<MixedArticleReceipt>(2);
         foreach (var (adapter,receipt) in sparse.Writes.AsSpan(0,sparse.Writes.Length-1))
@@ -413,7 +418,7 @@ public partial class EstimateView
     private sealed record WarmEstimateSale(ScopedCellInput Input,EditableEstimateRow Source,decimal Price,EstimateDocument Image,
         Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):WarmEstimateArrival(Input,Image,Basis,Owner,SamePeer);
     private sealed record WarmEstimateArticle(ScopedCellInput Input,AcceptedMoneyImage Articles,SqlServerCostTotals.OwnedTotals Read,
-        Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer,bool Footer=false):WarmEstimateArrival(Input,Articles.Document,Basis,Owner,SamePeer);
+        Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer,bool Footer=false,int Count=1):WarmEstimateArrival(Input,Articles.Document,Basis,Owner,SamePeer);
     private sealed record FooterMixedPercent(ScopedCellInput First,SqlTotalsArticleOriginal Original,SqlServerCostTotals.OwnedTotals Read,
         ScopedCells Cells,bool ArticleFirst,Func<bool> Owner);
     private sealed record WarmTotalsRoot(ScopedCellInput Input,EditableEstimateRow Source,AcceptedMoneyImage Image,
@@ -421,9 +426,12 @@ public partial class EstimateView
 
     private WarmTotalsRoot? WarmTotalsInput(ScopedCellBurst burst) =>
         !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && _visibleEstimateMode=="totals" &&
-        _totalsPendingDisplay is null && burst is {Running:true,PurchasePair:null,CostTabOwner:null,Accepted:[var first]} &&
-        !first.Completion.IsCompleted && NavigableCellTab is {Navigated:true,InputPrefix:WarmTotalsRoot input} tab &&
-        ReferenceEquals(tab.Burst,burst) && ReferenceEquals(first,input.Input) && input.Basis() && input.Owner() ? input : null;
+        burst is {Running:true,PurchasePair:null} && burst.Accepted.Count>0 && !burst.Accepted[0].Completion.IsCompleted &&
+        NavigableCellTab is {Navigated:true,InputPrefix:WarmTotalsRoot input} tab && ReferenceEquals(tab.Burst,burst) &&
+        (burst is {CostTabOwner:null,Accepted:[var first]} && _totalsPendingDisplay is null && ReferenceEquals(first,input.Input) ||
+            burst is {ArticlePrefix:{Footer:false,Count:1},ArticleAfterRoot:null,Accepted:[_,var root]} &&
+            ReferenceEquals(root,input.Input) && input.Image.HasArticles && OwnsMixedArticlePublication(burst,input.Read)) &&
+        input.Basis() && input.Owner() ? input : null;
 
     private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode switch
     {
@@ -431,9 +439,11 @@ public partial class EstimateView
     };
     private WarmEstimateArrival? WarmEstimateInput(ScopedCellBurst burst) =>
         !_refreshing && _reloadCancellation is null && !_saveAwaitingReadback && PreparedGroupMoneyReady && !_estimateProjectionPublishing &&
-        _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && burst is {Running:true,PurchasePair:null,Accepted:[var first]} &&
-        !first.Completion.IsCompleted && NavigableCellTab is {InputPrefix:WarmEstimateArrival input} tab &&
-        (tab.Navigated || input is WarmEstimateArticle {Footer:true}) && ReferenceEquals(tab.Burst,burst) && ReferenceEquals(input.Input,first) && input.Basis() && input.Owner() ? input : null;
+        _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && burst is {Running:true,PurchasePair:null} && burst.Accepted.Count>0 && !burst.Accepted[0].Completion.IsCompleted &&
+        NavigableCellTab is {InputPrefix:WarmEstimateArrival input} tab &&
+        burst.Accepted.Count==(input is WarmEstimateArticle article ? article.Count : 1) &&
+        (tab.Navigated || input is WarmEstimateArticle {Footer:true}) && ReferenceEquals(tab.Burst,burst) &&
+        ReferenceEquals(input.Input,burst.Accepted[0]) && input.Basis() && input.Owner() ? input : null;
 
     private abstract record WarmQtyArrival(string Mode,ScopedCellInput First,EditableEstimateRow Source,Func<bool> Basis,Func<bool> Owns):IWarmInput
     {

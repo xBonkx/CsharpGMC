@@ -311,7 +311,8 @@ public partial class RateTransferDialog : Window
     private bool OwnedPairUnavailable(TransferRow? row) =>
         _ownedOriginal is { } original && row is { Target: { } target } &&
         (!original.HasOwnedOrdinaryRatePair(row.Source.Id, target.Id) ||
-            OwnedPurchaseMode && !original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id) ||
+            OwnedPurchaseMode && (!original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id) ||
+                original.NeedsSupplierSwitch(row.Source.Id,target.Id) && row.SupplierChange is null) ||
             _fields is [RateFields.Price] && !original.HasOwnedCustomerPriceFormulaPair(row.Source.Id,target.Id));
 
     private void RefreshRows(int? keepSource = null)
@@ -339,7 +340,7 @@ public partial class RateTransferDialog : Window
                 CurrentPrice = row.Target is null ? "—" : Prices(row.Target, _fields),
                 SourcePrice = Prices(row.Source, _fields),
                 ResultText = _excluded.Contains(sourceId) ? "Исключено" :
-                    OwnedPairUnavailable(row) && OwnedPurchaseMode ? "Нужен чистый план без счёта и связей, с проверяемыми формулами. Поставщик источника должен отсутствовать или совпадать" :
+                    OwnedPairUnavailable(row) && OwnedPurchaseMode ? "Нужен чистый план без счёта и связей, с проверяемыми формулами. Для смены поставщика нужна существующая закупка и защищённая квитанция" :
                     OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status,
                 NeedsReview = NeedsReview(row),
             };
@@ -462,7 +463,8 @@ public partial class RateTransferDialog : Window
             ? "Заполнить выбранные нулевые цены" : "Заполнить нулевую цену";
         if (_owned is not null && _data is not null)
             ApplyButton.IsEnabled = PreviewGrid.SelectedItems.Count > 0 &&
-                PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => OwnedRowReady(item.Row));
+                PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => OwnedRowReady(item.Row) &&
+                    (PreviewGrid.SelectedItems.Count==1 || item.Row.SupplierChange is null));
         else if (_owned is not null)
             ApplyButton.IsEnabled = false;
     }
@@ -638,13 +640,14 @@ public partial class RateTransferDialog : Window
         });
         var replaceFilled = replacing && overwrite && (work || purchase || native.Price != 0d);
         var replaceZero = !work && !purchase && native.Price == 0d && (overwrite || _allowZero.Contains(row.Source.Id));
-        if (replacing || !row.Exact || reviewed.SourceObject != reviewed.TargetObject)
+        if (replacing || row.SupplierChange is not null || !row.Exact || reviewed.SourceObject != reviewed.TargetObject)
         {
             if (replacing && !replaceFilled && !replaceZero) return;
             var culture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
             string Format(decimal? number) => number?.ToString("0.######", culture) ?? "пусто";
             var values = string.Join("\n", row.Changes.Select(c =>
                 $"{RateFields.Short[c.Field]}: {Format(target.Rate(c.Field))} → {Format(c.Amount)}"));
+            if(row.SupplierChange is { } supplierChange) values+=$"\nПоставщик: {(target.Supplier.Length==0?"пусто":target.Supplier)} → {supplierChange}";
             var prompt = !row.Exact || !replacing ? "Скопировать только в выбранную строку?" :
                 work ? "Заменить расценки только этой строки?" : "Заменить только эту цену?";
             if (row.Changes.Any(c=>reviewed.HasTargetRateFormula(target.Id,c.Field)))
@@ -662,7 +665,7 @@ public partial class RateTransferDialog : Window
             return;
         }
         await SubmitOwnedAsync(owned, reviewed, generation, row, () => purchase
-            ? reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes)], replaceFilled,
+            ? reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes, row.SupplierChange)], replaceFilled,
                 Guid.NewGuid(), owned.Session, manual)
             : work
             ? reviewed.PrepareSingleWorkRates(row.Source.Id, target.Id, row.Changes, replaceFilled,
@@ -682,7 +685,7 @@ public partial class RateTransferDialog : Window
         var manual = new Dictionary<int, int>(_manual);
         if (selection.Length < 2 || selection.Length != PreviewGrid.SelectedItems.Count ||
             !owned.Ready() || !owned.SourceCurrent(sourceId) ||
-            selection.Any(row => !OwnedRowReady(row))) return;
+            selection.Any(row => !OwnedRowReady(row) || row.SupplierChange is not null)) return;
         bool SelectionCurrent() => OwnedSelection().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
         var zero = new HashSet<int>();
         var replaced = 0;

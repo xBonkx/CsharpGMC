@@ -52,15 +52,51 @@ public sealed class SqlActAdjustmentAggregateProofTests
         Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,special));
     }
 
-    [Theory]
-    [InlineData("percent")]
-    [InlineData("total")]
-    [InlineData("flag")]
-    public void OwnAdjustmentUsesExactFreshNativeBasisAndFallsBackOnPeerOrMissingEvidence(string mode)
+    private static (SqlActChargeOriginal[] Charges,SqlActQuantityCommand.Original? Graph) AdjustmentInputs(
+        SqlActChargeOriginal.Scope h,double pnr=0d)
     {
-        var h=PlainScope("sum");
-        var prior=SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(h))!.Value.Values;
-        var original=new SqlActAdjustmentCommand.Original(h,51,prior,"before",2,"lines","header",null);
+        var all=Charges(h,pnr:pnr);
+        if(h.SmrMode!="pos") return (all,null);
+        var editable=all.Where(c=>c.Field!=SqlActChargeField.Smr).ToArray();
+        var row=new SqlActQuantityCommand.Row(51,71,81,SqlWriteValue.From(1.25d),SqlWriteValue.From(2d),
+            SqlWriteValue.From(10d),SqlWriteValue.From(20d));
+        return (editable,new(editable[0],[row],[],FullFormulaScope:true,PositionalSmr:SqlWriteValue.From(25d)));
+    }
+
+    [Fact]
+    public void PositionalAdjustmentReusesNativeStoredSmrOnlyFromSameCompleteQuantityGraph()
+    {
+        var h=PlainScope("pos");
+        var (charges,captured)=AdjustmentInputs(h);
+        var graph=captured!;
+        var native=SqlActAdjustmentCommand.PlainEditableBasis(41,51,charges,graph);
+        Assert.NotNull(native);
+        Assert.Equal(25d,native.Value.Values.Smr);
+        Assert.Equal(12.25d,native.Value.Values.Transport);
+        Assert.Equal(0d,native.Value.Values.Pnr);
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,charges));
+        Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,Charges(h),graph)); // SMR is not an independent editable field
+        foreach(var changed in new[]{graph with {FullFormulaScope=false},graph with {AllowExtraFinancialMetadata=true},
+            graph with {AllowChildStage=true},graph with {PositionalSmr=null},graph with {PositionalSmr=SqlWriteValue.From(null)},
+            graph with {PositionalSmr=SqlWriteValue.From(-1d)},graph with {Header=Charges(h,act:52)[0]},
+            graph with {Header=Charges(h,pnr:Math.BitIncrement(0d))[0]},
+            graph with {Header=Charges(h with {AgreementVersion="0000000000000002"})[0]}})
+            Assert.Null(SqlActAdjustmentCommand.PlainEditableBasis(41,51,charges,changed));
+    }
+
+    [Theory]
+    [InlineData("percent","sum")]
+    [InlineData("total","sum")]
+    [InlineData("flag","sum")]
+    [InlineData("percent","pos")]
+    [InlineData("total","pos")]
+    [InlineData("flag","pos")]
+    public void OwnAdjustmentUsesExactFreshNativeBasisAndFallsBackOnPeerOrMissingEvidence(string mode,string smrMode)
+    {
+        var h=PlainScope(smrMode);
+        var (beforeCharges,beforeGraph)=AdjustmentInputs(h);
+        var prior=SqlActAdjustmentCommand.PlainEditableBasis(41,51,beforeCharges,beforeGraph)!.Value.Values;
+        var original=new SqlActAdjustmentCommand.Original(h,51,prior,"before",1,"lines","header",null);
         var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
         SqlActAdjustmentCommand Prepare()=>mode=="flag"
             ? SqlActAdjustmentCommand.BySystem(nonce,original,true,Guid.NewGuid(),session)
@@ -74,30 +110,37 @@ public sealed class SqlActAdjustmentAggregateProofTests
             "percent"=>h with {DiscountOverride=true,Discount=12.25d},
             _=>h with {SmrBySystem=true}
         };
-        var afterCharges=Charges(afterScope);
-        var after=original with {Identity=afterScope,Values=SqlActAdjustmentCommand.PlainEditableBasis(41,51,afterCharges)!.Value.Values,
+        var (afterCharges,afterGraph)=AdjustmentInputs(afterScope);
+        var after=original with {Identity=afterScope,Values=SqlActAdjustmentCommand.PlainEditableBasis(41,51,afterCharges,afterGraph)!.Value.Values,
             Projection="after"};
-        Assert.True(command.ProvesPlainAdjustmentReadback(41,51,own,after,afterCharges));
-        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,null));
-        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,Charges(h)));
-        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,Receipt(Prepare()),after,afterCharges));
-        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,original,Charges(h)));
-        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,Charges(afterScope,pnr:Math.BitIncrement(0d))));
+        Assert.True(command.ProvesPlainAdjustmentReadback(41,51,own,after,afterCharges,afterGraph));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,null,afterGraph));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,beforeCharges,beforeGraph));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,Receipt(Prepare()),after,afterCharges,afterGraph));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,original,beforeCharges,beforeGraph));
+        var (peerCharges,peerGraph)=AdjustmentInputs(afterScope,pnr:Math.BitIncrement(0d));
+        Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,peerCharges,peerGraph));
+        if(afterGraph is not null)
+        {
+            Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,afterCharges));
+            Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,after,afterCharges,
+                afterGraph with {PositionalSmr=SqlWriteValue.From(Math.BitIncrement(25d))}));
+        }
         foreach(var changed in new[]{after with {NativeLinesDigest="other"},after with {ProtectedHeaderDigest="peer"},
             after with {Values=after.Values with {Pnr=BitConverter.Int64BitsToDouble(long.MinValue)}},after with {GrossAdjustmentCents=1},
             after with {Identity=afterScope with {AgreementVersion="0000000000000002"}},after with {ActId=52}})
-            Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,changed,afterCharges));
+            Assert.False(command.ProvesPlainAdjustmentReadback(41,51,own,changed,afterCharges,afterGraph));
         if(mode=="flag") return; // the existing checkbox does not create an inverse
         var witness=typeof(SqlActAdjustmentCommand).GetField("discountPostimage",System.Reflection.BindingFlags.Instance|
             System.Reflection.BindingFlags.NonPublic)!;
         var budget=new SqlActAdjustmentCommand.ContractBudget(null,null,null);
         witness.SetValue(command,(after with {Projection=""},budget));
         var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
-        Assert.True(undo.ProvesPlainAdjustmentReadback(41,51,Receipt(undo),original,Charges(h)));
-        Assert.False(undo.ProvesPlainAdjustmentReadback(41,51,own,original,Charges(h)));
+        Assert.True(undo.ProvesPlainAdjustmentReadback(41,51,Receipt(undo),original,beforeCharges,beforeGraph));
+        Assert.False(undo.ProvesPlainAdjustmentReadback(41,51,own,original,beforeCharges,beforeGraph));
         witness.SetValue(undo,(original with {Projection=""},budget));
         var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
-        Assert.True(redo.ProvesPlainAdjustmentReadback(41,51,Receipt(redo),after,afterCharges));
+        Assert.True(redo.ProvesPlainAdjustmentReadback(41,51,Receipt(redo),after,afterCharges,afterGraph));
     }
 
     [Theory]

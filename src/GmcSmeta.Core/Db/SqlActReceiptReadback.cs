@@ -40,7 +40,7 @@ internal static class SqlActReceiptReadback
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Object,currentAdjustment.Identity.ObjectId,SqlWriteScopeRole.State),out _) &&
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement,currentAdjustment.Identity.AgreementId,SqlWriteScopeRole.State),out _) &&
             command.DomainScope.TryGetMode(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.State),out _) &&
-            adjustmentReadback.ProvesPlainAdjustmentReadback(contractId,actId,receipt,currentAdjustment,freshCharges))
+            adjustmentReadback.ProvesPlainAdjustmentReadback(contractId,actId,receipt,currentAdjustment,freshCharges,freshGraph))
             return true;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;

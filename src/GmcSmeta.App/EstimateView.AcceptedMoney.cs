@@ -230,7 +230,7 @@ public partial class EstimateView
         if (image is null && tab.Burst.Accepted.All(a => a.Field == "purchase_price")) image = tab.Burst.Document;
         if (image is null || tab.Image is not null) return;
         tab.Image = image;
-        if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted is [_,var number])
+        if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted.Count==article.Count+1 && tab.Burst.Accepted[^1] is {} number)
         {
             var terminal=image;
             if(article.Footer) tab.Burst.HeaderPreview=terminal;
@@ -426,10 +426,11 @@ public partial class EstimateView
                 PublishCellMoneyTotals(image, preserveEditor: true);
                 painted = Owns();
                 if (painted && tab.Mode=="totals" && burst.Document.RoundRows==true && _doc.CompanyId is null &&
-                    burst.Accepted is [{Command.Adapter:SqlTotalsArticleCommand} articleInput] && !articleInput.Completion.IsCompleted &&
-                    SqlTotalsArticlePolicy.TryFindMixedRootArticle(articleInput.Field,out var kind) &&
+                    burst.Accepted.Count is (1 or 2) && burst.Accepted[0] is {} articleInput && !articleInput.Completion.IsCompleted &&
                     burst.TotalsBasis is {MixedFinancial:{HasExactClientBasis:true} financial,Original:{} native} read && ReferenceEquals(financial.Cursor,read.Cursor) &&
-                    AcceptedMoneyImage.MatchesMixedMode(image,native,kind) &&
+                    burst.Accepted.All(a=>a.Command.Adapter is SqlTotalsArticleCommand &&
+                        SqlTotalsArticlePolicy.TryFindMixedRootArticle(a.Field,out var kind) &&
+                        AcceptedMoneyImage.MatchesMixedMode(image,native,kind)) &&
                     delta.WarmArticleTotals(read,burst.Cursor) is not null && OwnsMixedArticlePublication(burst,read) &&
                     ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && _scopedEstimateIdentity is {EstimateCells:true} tree &&
                     tree.Owner==_scopedStructureIdentity && tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId && tree.Nonce==burst.Nonce &&
@@ -446,9 +447,9 @@ public partial class EstimateView
                         {
                             "percent"=>SmrEdit.Text==GmcSmeta.Core.NumberText.QtyText(image.SmrPercent),
                             "pos" or "systems"=>SmrEdit.Text==N2(image.Totals.Smr),
-                            _=>articleInput.Field!="smr_amount" || SmrEdit.Text==N2(image.Statistics.Smr)
+                            _=>!burst.Accepted.Any(a=>a.Field=="smr_amount") || SmrEdit.Text==N2(image.Statistics.Smr)
                         }) && TotalText.Text==N2(image.Totals.Total),
-                        financial.MatchesMixedRoot);
+                        financial.MatchesMixedRoot,Count:burst.Accepted.Count);
                 }
             }
             else if (mode == "materials" && _materialsData is { } materials && _materialsSalePreviews.Count == 0 &&
@@ -562,7 +563,31 @@ public partial class EstimateView
                     if (sums is null || !Current() || !TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixedRead) ||
                         sums.Data.DocumentTotals != image.Totals) return;
                     tab.SummaryAmounts = sums;
-                    painted=PaintWarmTotals(mixedRead.Totals,delta.TotalsView(mixedRead.Totals,sums),()=>OwnsMixedArticlePublication(burst,mixedRead));
+                    var mixedPaint=delta.TotalsView(mixedRead.Totals,sums);
+                    painted=PaintWarmTotals(mixedRead.Totals,mixedPaint,()=>OwnsMixedArticlePublication(burst,mixedRead));
+                    if (painted && burst.ArticlePrefix is {Footer:false,Count:1} && burst.ArticleAfterRoot is null &&
+                        burst.Accepted is [var firstArticle,var root] && !firstArticle.Completion.IsCompleted &&
+                        tab.Row is EditableEstimateRow row && row.Id==root.Id && delta.Positions.TryGetValue(root.Id,out var exact) &&
+                        row.Source==exact.Before && RootPaint(root,row,exact.After) && _scopedCells is {} kp &&
+                        ReferenceEquals(burst.ParentTotalsCells,kp) && _scopedEstimateIdentity is {EstimateCells:true} tree &&
+                        ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && tree.Owner==_scopedStructureIdentity &&
+                        TotalsGrid is {} mixedGrid && _totalsShownData is {} confirmed && confirmed.SameTotals(mixedRead.Totals))
+                    {
+                        var visit=_totalsFeedVisit; var items=mixedGrid.ItemsSource;
+                        bool Basis()=> ReferenceEquals(mixedRead,_totalsPublishedRead) &&
+                            ReferenceEquals(mixedRead.Original,_scopedTotalsGridOriginal) &&
+                            ReferenceEquals(mixedRead.Cursor,_totalsPublishedCursor) && ReferenceEquals(burst.Cursor,_totalsFeedOwner) &&
+                            ReferenceEquals(mixedRead.Totals,_costTotalsData) && ReferenceEquals(confirmed,_totalsShownData) &&
+                            ReferenceEquals(tree,_scopedEstimateIdentity) && tree.Owner==_scopedStructureIdentity &&
+                            ReferenceEquals(kp,_scopedCells) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
+                            ReferenceEquals(burst.Document,_estimate) && _totalsRevision==_serverRevision &&
+                            Same(_totalsFeedObserved) && Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() &&
+                            row.Source==exact.Before && RootPaint(root,row,exact.After) &&
+                            ReferenceEquals(mixedGrid,TotalsGrid) && ReferenceEquals(items,mixedGrid.ItemsSource);
+                        tab.InputPrefix=new WarmTotalsRoot(root,row,delta,mixedRead,mixedPaint,kp,Basis,
+                            ()=>Current() && Basis() && TotalsCurrent() && visit==_totalsFeedVisit);
+                        SyncTotalsEditAvailability();
+                    }
                     return;
                 }
                 if (mode=="totals" && TotalsCurrent() && _doc.CompanyId is null && tab.Mode=="estimate" && burst.HeaderOriginal is {} header &&

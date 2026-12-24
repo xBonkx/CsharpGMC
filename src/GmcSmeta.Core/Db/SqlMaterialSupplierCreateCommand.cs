@@ -28,8 +28,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private readonly SqlMaterialSupplierAbsence[] createTargets;
     private SqlProcurementFieldOriginal? reassignment => rows.FirstOrDefault();
     private const int TouchNameLimit = 64;
+    internal const int NativeTouchBytes = sizeof(long) + sizeof(int) + TouchNameLimit * sizeof(ushort);
     private static readonly int GeneratedIdBytes = SqlWriteGeneratedIds.PayloadBytes(1);
-    private static readonly int ProtectedBytes = GeneratedIdBytes + sizeof(long) + sizeof(int) + TouchNameLimit * sizeof(ushort);
+    private static readonly int ProtectedBytes = GeneratedIdBytes + NativeTouchBytes;
     private int SupplierProofBytes => requestedName is null ? 0 : sizeof(long) + sizeof(int) + SqlServerSuppliers.NameLimit * sizeof(ushort);
     private int ProofBytes => ProtectedBytes + SupplierProofBytes;
     internal sealed record CreatedProof(long Id, DateTime UpdatedAt, string UpdatedBy, SqlServerSuppliers.Identity Supplier);
@@ -938,15 +939,17 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return CheckFirstSpelling(new(supplierId, new string(nativeName)));
     }
 
-    private static void WriteTouch(BinaryWriter writer, CreatedProof proof)
+    private static void WriteTouch(BinaryWriter writer, CreatedProof proof) => WriteTouch(writer,proof.UpdatedAt,proof.UpdatedBy);
+
+    internal static void WriteTouch(BinaryWriter writer,DateTime at,string by)
     {
-        if (proof.UpdatedBy.Length > TouchNameLimit) throw new InvalidDataException("Недопустимая отметка изменения закупки.");
-        writer.Write(proof.UpdatedAt.Ticks);
-        writer.Write(proof.UpdatedBy.Length);
-        foreach (var ch in proof.UpdatedBy) writer.Write((ushort)ch);
+        if (by.Length > TouchNameLimit) throw new InvalidDataException("Недопустимая отметка изменения закупки.");
+        writer.Write(at.Ticks);
+        writer.Write(by.Length);
+        foreach (var ch in by) writer.Write((ushort)ch);
     }
 
-    private static (DateTime At, string By) ReadTouch(BinaryReader proof)
+    internal static (DateTime At, string By) ReadTouch(BinaryReader proof)
     {
         var ticks = proof.ReadInt64();
         var length = proof.ReadInt32();

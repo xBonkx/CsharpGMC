@@ -120,21 +120,33 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     private static bool PlainIdentity(SqlActChargeOriginal.Scope h)=>h is
         {Signed:false,Form:"",DocumentKind:"main",BaseContractId:null,SpecialForm:null,
          ExplicitGroup:null,GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0,SectionJson:"",
-         SmrMode:"sum" or "percent" or "systems"};
+         SmrMode:"sum" or "percent" or "systems" or "pos"};
 
-    // Only ReadEditable originals from the current publication Snapshot. Its
-    // native owner and independent charge checks cover ReadBasis for these
-    // three ordinary fields, including unchanged native FLOAT values.
+    // Only fresh ReadEditable and complete quantity graph originals from
+    // the same publication Snapshot. Positional SMR is not an editable
+    // charge: ReadRows already captured the native a.smr_amount and proved
+    // it against the complete line calculation. Never derive it from a view.
     internal static (SqlActChargeOriginal.Scope Identity,Native Values)? PlainEditableBasis(long contract,long act,
-        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges)
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges,SqlActQuantityCommand.Original? freshGraph=null)
     {
-        if(freshCharges is not {Count:3}) return null;
+        if(freshCharges is not {Count:2 or 3}) return null;
         var h=freshCharges.First().Identity;
-        if(h.ContractId!=contract || !PlainIdentity(h) || freshCharges.Any(c=>
+        var positional=h.SmrMode=="pos";
+        if(h.ContractId!=contract || !PlainIdentity(h) || freshCharges.Count!=(positional?2:3) || freshCharges.Any(c=>
             c is not {AllowExtras:true,FullRestOnly:false,SpecialFinancialCharge:false,DisplayedOpeningGraph:null,
                 ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} || c.ActId!=act ||
             !c.Identity.SameNative(h) || !ValidAmount(c.Value) || !SqlActChargeOriginal.SupportsMode(c.Field,h.SmrMode)) ||
-            freshCharges.Select(c=>c.Field).Distinct().Count()!=3) return null;
+            freshCharges.Select(c=>c.Field).Distinct().Count()!=freshCharges.Count) return null;
+        if(positional)
+        {
+            if(freshGraph is not {FullFormulaScope:true,AllowExtraFinancialMetadata:false,AllowChildStage:false,
+                LinkedExtraEvidence:null,PositionalSmr:{ } smr,Header:{Field:SqlActChargeField.Pnr,AllowExtras:true,
+                    FullRestOnly:false,SpecialFinancialCharge:false,DisplayedOpeningGraph:null,
+                    ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null}} ||
+                freshGraph.Header.ActId!=act || !freshGraph.Header.Identity.SameNative(h) || !ValidAmount(smr) ||
+                !freshGraph.Header.Value.Equals(freshCharges.Single(c=>c.Field==SqlActChargeField.Pnr).Value)) return null;
+            return NativeBasis(h,field=>field==SqlActChargeField.Smr ? smr : freshCharges.Single(c=>c.Field==field).Value);
+        }
         return NativeBasis(h,field=>freshCharges.Single(c=>c.Field==field).Value);
     }
 
@@ -232,12 +244,13 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
 
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
         SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,CancellationToken token=default,
-        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null)=>
-        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token,freshCharges);
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null)=>
+        FromProjection(conn,tx,contract,act,info,details,sheet,out _,token,freshCharges,freshGraph);
 
     private static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contract,long act,
         SqlServerActs.ActInfo info,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
-        out ContractBudget budget,CancellationToken token,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null)
+        out ContractBudget budget,CancellationToken token,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,
+        SqlActQuantityCommand.Original? freshGraph=null)
     {
         if(info.Id!=act || info.ContractId!=contract || details.Id!=act || details.ContractId!=contract ||
             details.Signed || details.ContractLocked)
@@ -247,7 +260,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Отображён не весь состав строк КС-2.");
         if(freshCharges is not null) SqlFeedSnapshot.RequireSnapshot(conn,tx);
         var basis=(info.GrossAdjustmentCents==0 && freshCharges is not null
-            ? PlainEditableBasis(contract,act,freshCharges) : null) ??
+            ? PlainEditableBasis(contract,act,freshCharges,freshGraph) : null) ??
             ReadBasis(conn,tx,contract,act,info.GrossAdjustmentCents,token);
         if(basis.Identity.Form!=sheet.Form)
             throw new SqlWriteDependencyException("Форма отображённого акта изменилась.");
@@ -417,7 +430,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
     // Reuse the terminal writer's native postimage and full owner proof; any
     // difference, including a peer edit, uses the existing targeted SQL.
     internal bool ProvesPlainAdjustmentReadback(long contract,long act,SqlWriteReceipt receipt,
-        Original fresh,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges)
+        Original fresh,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges,SqlActQuantityCommand.Original? freshGraph=null)
     {
         var h=original.Identity;
         var expected=ExpectedIdentity(h,desired);
@@ -426,7 +439,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             fresh.GrossAdjustmentCents!=original.GrossAdjustmentCents || fresh.LineCount!=original.LineCount ||
             fresh.NativeLinesDigest!=original.NativeLinesDigest || fresh.ProtectedHeaderDigest!=original.ProtectedHeaderDigest ||
             fresh.ProtectedTagId!=original.ProtectedTagId ||
-            PlainEditableBasis(contract,act,freshCharges) is not { } native ||
+            PlainEditableBasis(contract,act,freshCharges,freshGraph) is not { } native ||
             !native.Identity.SameNative(expected) || !MatchesNative(native.Values,fresh.Values) ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
             receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count!=Intent.Changes.Count) return false;

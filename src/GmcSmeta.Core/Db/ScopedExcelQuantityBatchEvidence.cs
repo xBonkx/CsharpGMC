@@ -86,7 +86,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         Dictionary<int,ExcelExistingSourceRow>? appended=null;
         if(appendSelection is not null)
         {
-            if(appendSelection.ChildParent is not null || appendSelection.ChangedOrdinals is not {Length:>0} changed ||
+            if(appendSelection.ChangedOrdinals is not {Length:>0} changed ||
                 !selected.SetEquals(changed) || appendSelection.Appended is not {Count:>0} additions ||
                 additions.Count!=appendSelection.Added.PositionCount || additions.Select(row=>row.Ordinal).Distinct().Count()!=additions.Count)
                 throw new SqlWriteDependencyException("Не подтверждён общий состав изменений и добавлений Excel.");
@@ -106,9 +106,12 @@ internal sealed class ScopedExcelQuantityBatchEvidence
             if (!SupportsDifference(difference))
                 throw new SqlWriteDependencyException("Запись недоступна: в Excel есть спорные или связанные строки.");
             if (difference.Source is not { } source || !selected.Remove(source.Ordinal)) continue;
+            // A shifted sibling may own qty + extra_json and a separate typed order
+            // change. The existing parent receiving children must remain untouched.
             if (difference is not { Kind: ExcelExistingChangeKind.Changed, SafeToApply: true, SafeForBulk: true,
                     CanConfirmLegacySource: false, Existing: { IsImported: true, HasChildren: false,
                         HasDependencies: false, HasSignedAct: false, AreaMember: false, ParentId: null } old } ||
+                old.Id==appendSelection?.ChildParent?.Id ||
                 source.ParentOrdinal is not null || source.ParentName.Length != 0 || old.ParentName.Length != 0 ||
                 (source.StableId is not null && source.StableId != old.Id) ||
                 source.SectionPath != old.SectionPath || source.Unit != old.Unit ||

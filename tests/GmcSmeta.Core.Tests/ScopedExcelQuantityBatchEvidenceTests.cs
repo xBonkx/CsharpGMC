@@ -116,6 +116,99 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,ambiguous.Differences,sections,includeQuantity:true));
     }
 
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public void QuantityAndChildOnlyAppendShareExactRankAndQuantityWitness(bool hasMember,bool nonTail)
+    {
+        var old=Existing() with {Number="2",SourceRow=nonTail ? 6 : 2};
+        var parent=Existing(101,"Установка") with {Name="Установка",Number="1",Unit="шт.",Quantity=1m,
+            PurchasePrice=null,WorkPrice=null,Note="",SourceRow=3,HasChildren=hasMember,HasDependencies=hasMember,
+            OrdinaryFamilyChildCount=hasMember ? 1 : 0,ExtraJson=ExcelSourceIdentity.Initial("{}","Установка",1m)};
+        var member=parent with {Id=102,ParentId=parent.Id,ParentName=parent.Name,Name="Крепёж",Number="",Quantity=2m,
+            Price=0m,SourceRow=4,HasChildren=false,HasDependencies=true,OrdinaryFamilyChildCount=0,
+            ExtraJson=ExcelSourceIdentity.Initial("{}","Крепёж",2m)};
+        var block=new ExcelImportBlock {Sheet="Лист 1",FirstRow=1,LastRow=6};
+        var section=new ExcelImportSection{Name=old.SectionPath};block.Sections.Add(section);
+        var root=new ExcelImportPosition {Name=parent.Name,Number=parent.Number,Unit=parent.Unit,Quantity=parent.Quantity,Price=parent.Price,SourceRow=3};
+        if(hasMember)root.Children.Add(new(){Name=member.Name,Unit=member.Unit,Quantity=member.Quantity,SourceRow=4});
+        root.Children.Add(new(){Name="Регулятор",Unit="шт.",Quantity=3m,SourceRow=5});
+        var qty=new ExcelImportPosition{Name="Труба",Number=old.Number,Unit=old.Unit,Quantity=3m,Price=999m,SourceRow=old.SourceRow!.Value};
+        section.Positions.AddRange(nonTail ? new[]{root,qty} : new[]{qty,root});
+        var rows=hasMember ? new[]{old,parent,member} : new[]{old,parent};
+        ExcelExistingUpdatePlan Match()=>Plan(rows,ExcelExistingUpdatePlan.Flatten([block]).ToArray());
+        var plan=Match();
+        ExcelExistingSectionIdentity[] nativeSections=[new(7,null,old.SectionPath,null)];
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,nativeSections,includeQuantity:true));
+        var appendedParent=Assert.IsType<SqlExcelAppendCommand.ChildAppendTarget>(selected.ChildParent);
+        Assert.Equal((parent.Id,parent.Name,hasMember?1:0),(appendedParent.Id,appendedParent.Name,appendedParent.ExistingChildren));
+        Assert.Equal(new[]{7L},selected.ExistingSections);
+        Assert.Equal(hasMember ? new[]{parent.Id,member.Id} : new[]{parent.Id},selected.Kept.Select(row=>row.Existing.Id));
+        var addition=Assert.Single(selected.Appended!);
+        Assert.Equal("Регулятор",addition.Name);Assert.NotNull(addition.ParentOrdinal);
+        var ordinal=Assert.Single(selected.ChangedOrdinals!);
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(plan,[Raw(old)],[ordinal]));
+        var native=new SqlEstimateIdentityOriginal(Nonce,Owner,rows.Select(Raw));
+        ScopedExcelQuantityBatchEvidence Combined(SqlExcelAppendCommand.SectionSelection selection)=>
+            ScopedExcelQuantityBatchEvidence.Prepare(plan,Hash,Cursor,Owner,native,[ordinal],appendSelection:selection);
+        var evidence=Combined(selected);
+        Assert.Equal(old.Id,Assert.Single(evidence.Edits).Existing.Id);
+        Assert.Throws<SqlWriteDependencyException>(()=>Combined(selected with {ChildParent=appendedParent with {Id=old.Id}}));
+
+        int oldOrder=nonTail ? (hasMember?6:5) : 0;
+        var originalRanks=new List<(long Id,long? Parent,int Order,bool OutOfKp)> { (parent.Id,null,4,false),(old.Id,null,oldOrder,false) };
+        if(hasMember)originalRanks.Add((member.Id,parent.Id,5,false));
+        originalRanks.Sort((a,b)=>a.Order.CompareTo(b.Order));
+        var order=SqlExcelAppendCommand.PlanChildOrder(originalRanks,appendedParent,1);
+        Assert.Equal(hasMember?6:5,order.Order);
+        if(nonTail)Assert.Equal(new[]{new SqlExcelAppendCommand.ChildOrderShift(old.Id,oldOrder,oldOrder+1)},order.Shifts);
+        else Assert.Empty(order.Shifts);
+        var child=Assert.Single(SqlKpCopyUndoSql.AppendedChildrenShape(new(7,order.Order),parent.Id,[303]));
+        Assert.Equal((303L,7L,(long?)parent.Id,order.Order),(child.Id,child.SystemId,child.ParentId,child.Order));
+        var operation=Guid.NewGuid();var session=Guid.NewGuid();
+        var quantity=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(evidence,operation,session);
+        var marker=new SqlWriteChange(new(SqlWriteEntity.Contract,Owner.ContractId,"excel_append_operation"),
+            SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")));
+        var shifts=order.Shifts.Select(shift=>new SqlWriteChange(new(SqlWriteEntity.Position,shift.Id,"order"),
+            SqlWriteValue.From(shift.Before),SqlWriteValue.From(shift.After)));
+        var combined=new SqlWriteIntent(operation,session,SqlExcelAppendCommand.FixtureKind,
+            new[]{marker}.Concat(shifts).Concat(quantity.Intent.Changes),protocolEpoch:Epoch);
+        Assert.Equal(nonTail?3:2,combined.Changes.Count(change=>change.Target.Entity==SqlWriteEntity.Position && change.Target.Id==old.Id));
+        var proof=new SqlExcelAppendCommand.SectionProof([7,303],order.Order,21,new string('A',64),new string('B',64));
+        var packet=SqlExcelAppendCommand.PackSection(combined,Nonce,proof,[1],independentOrders:true);
+        Assert.Equal(proof.Ids,SqlExcelAppendCommand.UnpackSection(packet,new(combined),Nonce,2,[1],independentOrders:true).Ids);
+        var appendOnly=new SqlWriteIntent(operation,session,SqlExcelAppendCommand.FixtureKind,new[]{marker}.Concat(shifts),protocolEpoch:Epoch);
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,new(appendOnly),Nonce,2,[1],independentOrders:true));
+
+        string Frame(bool after,bool normalize,bool wrongOrder=false,bool wrongQuantity=false,bool wrongHandField=false)
+        {
+            using var contracts=new System.Data.DataTable();contracts.Columns.Add("id",typeof(long));contracts.Rows.Add(42L);
+            using var systems=new System.Data.DataTable();systems.Columns.Add("id",typeof(long));systems.Rows.Add(7L);
+            using var positions=new System.Data.DataTable();positions.Columns.Add("id",typeof(long));positions.Columns.Add("order",typeof(int));
+            positions.Columns.Add("qty",typeof(double));positions.Columns.Add("extra_json",typeof(string));positions.Columns.Add("name",typeof(string));
+            var edit=Assert.Single(evidence.Edits);
+            var q=(double)(after?edit.NextQuantity.Value:edit.NativeOriginal.Quantity.Value)!;
+            positions.Rows.Add(old.Id,oldOrder+(after&&nonTail?1:0)+(wrongOrder?1:0),wrongQuantity?Math.BitIncrement(q):q,
+                after?edit.NextProvenance.Value:edit.NativeOriginal.Extra.Value,wrongHandField?"Чужая правка":old.Name);
+            positions.Rows.Add(parent.Id,4,(double)parent.Quantity,parent.ExtraJson,parent.Name);
+            if(hasMember)positions.Rows.Add(member.Id,5,(double)member.Quantity,member.ExtraJson,member.Name);
+            using var reader=new System.Data.DataTableReader([contracts,systems,positions]);
+            return SqlExcelAppendCommand.DigestRows(reader,default,normalize?order.Shifts:null,restored:!after,quantity:normalize?evidence.Edits:null);
+        }
+        var baseline=Frame(false,false);
+        Assert.Equal(baseline,Frame(true,true)); // rank and qty/extra on the same row normalize independently
+        Assert.Equal(baseline,Frame(false,true)); // own Undo must restore both
+        Assert.Throws<SqlWriteDependencyException>(()=>Frame(true,true,wrongQuantity:true));
+        if(nonTail)Assert.Throws<SqlWriteDependencyException>(()=>Frame(true,true,wrongOrder:true));
+        else Assert.NotEqual(baseline,Frame(true,true,wrongOrder:true));
+        Assert.NotEqual(baseline,Frame(true,true,wrongHandField:true));
+
+        root.Quantity=2m;
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,Match().Differences,nativeSections,includeQuantity:true));
+    }
+
     [Fact]
     public void CompanyKpPreparesQuantityTogetherWithExcelProvenanceAndPreservesCustomFields()
     {

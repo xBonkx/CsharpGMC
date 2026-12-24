@@ -122,16 +122,20 @@ public sealed record SqlWriteFeedPage
     }
 
     // One root and either one article (both orders) or two distinct direct
-    // articles after the root. Reject every intervening peer/fence/no-op.
+    // articles at their exact accepted FIFO indices. Reject every intervening peer/fence/no-op.
     internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
         SqlWriteReceipt article,SqlWriteReceipt root,SqlPositionNumericField field,SqlTotalsArticle articleKind,bool articleFirst=true) =>
-        ProvesMixedRootWrites(basis,session,contractId,positionId,[(articleKind,article)],root,field,articleFirst);
+        ProvesMixedRootWrites(basis,session,contractId,positionId,[(articleKind,article)],root,field,articleFirst ? 1 : 0);
 
     internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
-        IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,SqlWriteReceipt root,SqlPositionNumericField field,bool articleFirst)
+        IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,SqlWriteReceipt root,SqlPositionNumericField field,bool articleFirst) =>
+        ProvesMixedRootWrites(basis,session,contractId,positionId,articles,root,field,articleFirst ? 1 : 0);
+
+    internal bool ProvesMixedRootWrites(SqlWriteFeedCursor basis,Guid session,long contractId,long positionId,
+        IReadOnlyList<(SqlTotalsArticle Kind,SqlWriteReceipt Receipt)> articles,SqlWriteReceipt root,SqlPositionNumericField field,int rootIndex)
     {
         if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
-            articles.Count is <1 or >2 || articles.Count==2 && articleFirst) return false;
+            articles.Count is <1 or >2 || rootIndex<0 || rootIndex>articles.Count) return false;
         var column=SqlPositionNumericPolicy.Column(field); var formula=SqlPositionNumericPolicy.FormulaTarget(field);
         if (session==Guid.Empty || contractId<=0 || positionId<=0 || basis.IsPartial || MoreInWindow ||
             HasSilentJournalEntries || !HasValidContinuationFrom(basis) || Notifications.Count!=articles.Count+1 ||
@@ -144,7 +148,7 @@ public sealed record SqlWriteFeedPage
             n.RequestFingerprint==r.RequestFingerprint && n.Targets is [var target] && target==changed;
         for(var i=1;i<Notifications.Count;i++)
             if(Notifications[i-1].CommitVersion>=Notifications[i].CommitVersion) return false;
-        if (!Exact(Notifications[articleFirst ? 1 : 0],root,q)) return false;
+        if (!Exact(Notifications[rootIndex],root,q)) return false;
         var ids=new HashSet<Guid>{root.OperationId};
         var kinds=new HashSet<SqlTotalsArticle>();
         for(var i=0;i<articles.Count;i++)
@@ -155,7 +159,7 @@ public sealed record SqlWriteFeedPage
                 article.GeneratedIdentity is not null || article.ClientSessionId!=session ||
                 article.Changes is not [{Target:{Entity:SqlWriteEntity.Contract} p,Before.Value:null or double} amount] ||
                 p.Id!=contractId || p.Field!=SqlTotalsArticlePolicy.Column(kind) || amount.Before.Equals(amount.After) ||
-                !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,amount.After) || !Exact(Notifications[articleFirst ? i : i+1],article,p)) return false;
+                !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,amount.After) || !Exact(Notifications[i<rootIndex ? i : i+1],article,p)) return false;
         }
         return true;
     }

@@ -83,10 +83,10 @@ public sealed class ScopedCrossKpSystemCopyTests
         Assert.Throws<SqlWriteDependencyException>(()=>Copy(source with {Owner=source.Owner with {StageOf=40,ParentKind="kp"},
             Allocations=new string('D',64)}));
         Assert.Throws<SqlWriteDependencyException>(()=>Copy(source with {Destination=Target with {Identity=Owner(50) with {ObjectId=22}},
-            CrossObjects=new(44,21,50,22)}));
+            CrossObjects=new(44,21,50,23)}));
 
         var route=AppResourceSource.ReadSource("EstimateView.ScopedSystemCopy.cs");
-        Assert.Contains("source.ParentSystemId is null || d.ObjectId==owner.ObjectId",route);
+        Assert.Contains("var destinations = main is not null ? main.ScopedSystemCopyDestinations(_doc,this)",route);
         Assert.Contains("sourceIsSubsection:source.ParentSystemId.HasValue",route);
         var physical=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerSystemCopy.cs");
         Assert.Contains("var subsection = same && srcParent is not null;",physical);

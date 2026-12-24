@@ -67,16 +67,18 @@ public partial class EstimateView
         IsMixedArticleBatch(burst,batch) &&
         (pending.ExactFiguresCurrent?.Invoke()==true || pending.HiddenArticleFrameCurrent?.Invoke()==true) &&
         read.Original is {Locked.Value:false,StageGroup:false,LegalOwner:null} original && original.ObjectId==_objectId &&
-        batch.Zip(burst.Accepted.Skip(burst.ArticleAfterRoot is null ? 0 : 1),(cell,entry)=>OwnsMixedArticleCell(burst,original,cell,entry))
+        batch.Zip(burst.Accepted.Where(a=>a.Command.Adapter is SqlTotalsArticleCommand),(cell,entry)=>OwnsMixedArticleCell(burst,original,cell,entry))
             .All(owns=>owns));
 
-    // The pending rows must be exactly the actual typed FIFO articles. The only
-    // extra command admitted here is a distinct second article after one root.
+    // The pending rows must be exactly the actual typed FIFO articles, in
+    // order even when the sole literal root was entered between the headers.
     private static bool IsMixedArticleBatch(ScopedCellBurst burst,IReadOnlyList<TotalsBatchCell> batch) =>
-        (burst.ArticleAfterRoot is null ? batch.Count==1 && burst.Accepted.Count is (1 or 2) :
-            batch.Count is (1 or 2) && burst.Accepted.Count==batch.Count+1) &&
+        batch.Count is (1 or 2) && burst.Accepted.Count(a=>a.Command.Adapter is SqlTotalsArticleCommand)==batch.Count &&
+        (burst.Accepted.Count==batch.Count || burst.Accepted.Count==batch.Count+1 && burst.MixedArticleRead is not null &&
+            burst.Accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)==1) &&
         batch.All(c=>(c.Outcome is null or PendingCellOutcome.Confirmed) &&
-            SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(c.Row.Key,c.Column),out _)) &&
+            SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(c.Row.Key,c.Column),out var kind) &&
+            (batch.Count==1 || kind!=SqlTotalsArticle.SmrPercent)) &&
         batch.Select(c=>TotalsField(c.Row.Key,c.Column)).Distinct().Count()==batch.Count;
 
     private static bool OwnsMixedArticleCell(ScopedCellBurst burst,SqlTotalsArticleOriginal original,TotalsBatchCell cell,ScopedCellInput entry) =>
@@ -184,7 +186,7 @@ public partial class EstimateView
             ? root : null;
 
     private bool TotalsArticleBurstOpen => _scopedCellBurst is { } burst &&
-        (WarmTotalsInput(burst) is not null || PendingSecondMixedArticle(burst) is not null || _totalsPendingDisplay?.Batch is not null && burst.ArticleAfterRoot is null &&
+        (WarmTotalsInput(burst) is not null || PendingSecondMixedArticle(burst) is not null || _totalsPendingDisplay?.Batch is not null && burst.MixedArticleRead is null &&
         (burst.Running || _saveAwaitingReadback) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
         ScopedCellBurstCurrent(burst, "totals"));
 
@@ -217,8 +219,10 @@ public partial class EstimateView
             if (!SqlTotalsArticlePolicy.TryFindMixedRootArticle(field,out var directKind) || transport.Article!=directKind ||
                 !ReferenceEquals(root.Read,basis) || !root.Basis() ||
                 !root.Paint.MatchesShownArticle(transport.Row.Key,column,transport.Original.Value(directKind)) ||
-                firstRoot is null && (previous is not null || burst.Accepted.Any(a=>a.Field==field) || !ScopedInputLaneAllows(burst,prepared)) ||
-                root.Image.WithMixedArticles(transport.Original,[..burst.Accepted.Skip(1).Select(a=>a.Command),prepared]) is not {} image) return false;
+                burst.Accepted.Any(a=>a.Field==field) || previous is not null ||
+                firstRoot is null && !ScopedInputLaneAllows(burst,prepared) ||
+                (root.Image.HasArticles ? root.Image.WithFollowingMixedArticle(transport.Original,prepared) :
+                    root.Image.WithMixedArticles(transport.Original,[..burst.Accepted.Skip(1).Select(a=>a.Command),prepared])) is not {} image) return false;
             combined=image;
         }
         else if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
@@ -254,7 +258,7 @@ public partial class EstimateView
         bool Owned() => ReferenceEquals(pending, _totalsPendingDisplay);
         var display = item.InputDisplay;
         transport.Row.SetPendingDisplay(column, display);
-        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,root?.Paint);
+        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,root?.Paint,root?.Image.HasArticles==true ? 1 : 0);
         if (root is not null && combined is not null && _acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,burst) &&
             Owned() && root.Basis() && OwnsMixedArticlePublication(burst,root.Read))
         {
@@ -279,7 +283,7 @@ public partial class EstimateView
     // scalar as entered; shares and parent reconciliation belong to OTHER document IDs.
     // Never project those from this table, or change which writer/Undo is used.
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
-        TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? rootPreview=null)
+        TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? rootPreview=null,int alreadyPainted=0)
     {
         pending.ExactFiguresCurrent = pending.HiddenArticleFrameCurrent = null;
         if (_costTotalsData is not { } data ||
@@ -299,7 +303,7 @@ public partial class EstimateView
             var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
             var preview = rootPreview ?? data;
             if (pending.Batch is { } batch)
-                for (var i = 0; i < batch.Count; i++)
+                for (var i = alreadyPainted; i < batch.Count; i++)
                 {
                     var item = batch[i];
                     if (i + 1 < batch.Count && ReferenceEquals(batch[i+1].Row, item.Row) && batch[i+1].Column == item.Column) continue;

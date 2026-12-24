@@ -402,7 +402,7 @@ public partial class ActsEditorView
         SqlActAdjustmentCommand.Original? adjustment=null;
         if(!details.Signed && enabled.Contains(SqlActAdjustmentCommand.FixtureKind))
             try { adjustment=SqlActAdjustmentCommand.FromProjection(conn,tx,contractId,actId,
-                acts.Single(a=>a.Id==actId),details,sheet,token,charges.Values); }
+                acts.Single(a=>a.Id==actId),details,sheet,token,charges.Values,graph); }
             catch(SqlWriteDependencyException) { /* unsupported financial shape */ }
         // No per-section SQL reads in the ordinary load. Capture the selected
         // section only when the corresponding modal command is requested.

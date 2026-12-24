@@ -19,7 +19,7 @@ namespace GmcSmeta.App.Checks;
 // Hold only the first physical writer; no fabricated native originals, ACK, cursor or screen data.
 internal static class OwnedPnrQuantityChecks
 {
-    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false,string mode = "sum",bool footerPercent = false,bool triple = false)
+    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false,string mode = "sum",bool footerPercent = false,bool triple = false,int tripleRootIndex=0)
     {
         using var manifest = JsonDocument.Parse(File.ReadAllText(path));
         string Get(string name) => manifest.RootElement.GetProperty(name).GetString() ?? "";
@@ -39,11 +39,11 @@ internal static class OwnedPnrQuantityChecks
         Set("GMC_S01_STRICT_META_REV","1"); Set("GMC_SMETA_NO_UPDATE","1"); Set("GMC_SMETA_AUTO_RESTART","0");
         Set("GMC_SMETA_STARTUP_TRACE_DIR",output); Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
         var old=EstimateUiSettings.CheckProfileDirectory;
-        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,mode,footerPercent,triple)); }
+        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,mode,footerPercent,triple,tripleRootIndex)); }
         finally { EstimateUiSettings.CheckProfileDirectory=old; }
     }
 
-    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr,string mode,bool footerPercent,bool triple)
+    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr,string mode,bool footerPercent,bool triple,int tripleRootIndex)
     {
         const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
         object? Field(string key)=>typeof(EstimateView).GetField(key,priv)!.GetValue(page);
@@ -54,7 +54,7 @@ internal static class OwnedPnrQuantityChecks
         if(clearExpense && !expense) throw new InvalidOperationException("Only a direct expense can be cleared.");
         var kind=expenseKind ?? (footerPercent ? SqlTotalsArticle.SmrPercent : smr ? SqlTotalsArticle.SmrAmount : transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount);
         var articleField=SqlTotalsArticlePolicy.Column(kind);
-        Check(!triple || reverse && mode=="sum" && kind==SqlTotalsArticle.PnrAmount,"invalid triple fixture");
+        Check(!triple || tripleRootIndex is >=0 and <=2 && reverse==(tripleRootIndex==0) && mode=="sum" && kind==SqlTotalsArticle.PnrAmount,"invalid triple fixture");
         var expectedCount=triple ? 3 : 2; var secondArticle=triple ? 7m : 0m;
         var percent=mode=="percent"; var derived=mode!="sum";
         Check(SqlTotalsArticlePolicy.AllowsMixedRootMode(kind,mode),"invalid mode and article");
@@ -200,9 +200,25 @@ internal static class OwnedPnrQuantityChecks
             else
             {
                 EditArticle(); Wait(()=>commands.Count==1,"real first writer parked");
+                if(triple && tripleRootIndex==2)
+                {
+                    Wait(()=>tg.Tag is true,"second header unavailable");
+                    Edit(tg,Transport(),"sell","7");
+                    Wait(()=>Transport().SellDisplay==Money.Format(7m) &&
+                        panel.TotalsTileSellValue.Text==Money.Format(articleSale+7m),"both header inputs must paint while A is parked");
+                }
                 Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
-                Wait(()=>Footer(13,articleSale) && WarmInputReady(),"A not painted on warm КП");
+                Wait(()=>Footer(13,articleSale,triple && tripleRootIndex==2 ? secondArticle : 0m) && WarmInputReady(),"A not painted on warm КП");
                 EditRoot();
+                if(triple && tripleRootIndex==1)
+                {
+                    Wait(()=>Row().DisplayAmount==70 && Footer(13,mixedSale),"root after A not painted");
+                    Control<RadioButton>("TotalsModeTab").IsChecked=true; page.UpdateLayout();
+                    Wait(()=>MixedTile() && WarmInputReady() && tg.Tag is true,"warm mixed frame must admit third field");
+                    Edit(tg,Transport(),"sell","7");
+                    Wait(()=>MixedTile(secondArticle),"all three inputs must paint before first ACK");
+                    Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
+                }
             }
             Wait(()=>Row().DisplayAmount==70 && Footer(13,mixedSale,secondArticle),"B and combined figures must paint before first SQL ACK");
             Check(commands.Count==1 && results.IsEmpty && History()==0,"B escaped FIFO or premature own Undo"); Native(0,initial);
@@ -226,14 +242,29 @@ internal static class OwnedPnrQuantityChecks
                 if(triple)
                 {
                     var prefix=results.ToArray(); var writes=commands.ToArray();
+                    if(tripleRootIndex==2)
+                    {
+                        Check(prefix.Length==2 && prefix[0].State==SqlWriteExecutionState.ConfirmedApplied &&
+                            prefix[0].Receipt?.ClientSessionId==session && rejected.State==SqlWriteExecutionState.Rejected &&
+                            rejected.Conflict is not null && ledger.Any(f=>!f.UnknownCommit && f.Edit.Field=="transport_amount") &&
+                            ledger.Any(f=>!f.UnknownCommit && f.Edit.Field==field) && !Footer(13,mixedSale,7m),
+                            "refused second header must stop root before SQL and retain both inputs");
+                        Native(13,initial,second:5);
+                        var articleUndo=((SqlTotalsArticleCommand)writes[0].Adapter).CreateInverse(session,prefix[0],Guid.NewGuid());
+                        Check(SqlWriteExecutor.Execute(cs,articleUndo.Intent,articleUndo).State==SqlWriteExecutionState.ConfirmedApplied,"confirmed article own inverse");
+                        var peerUndo=peer.CreateInverse(other,won,Guid.NewGuid());
+                        Check(SqlWriteExecutor.Execute(cs,peerUndo.Intent,peerUndo).State==SqlWriteExecutionState.ConfirmedApplied,"peer own inverse");
+                        Native(0,initial); return;
+                    }
                     Check(prefix.Length==3 && prefix.Take(2).All(r=>r.State==SqlWriteExecutionState.ConfirmedApplied && r.Receipt?.ClientSessionId==session) &&
                         rejected.State==SqlWriteExecutionState.Rejected && rejected.Conflict is not null &&
                         ledger.Any(f=>!f.UnknownCommit && f.Edit.Field=="transport_amount" && f.Edit.Input=="7") &&
                         !Footer(13,mixedSale,7m),"peer won third field; loss or stale mixed preview");
                     Native(13,next,second:5);
-                    var ownHeader=((SqlTotalsArticleCommand)writes[1].Adapter).CreateInverse(session,prefix[1],Guid.NewGuid());
+                    var headerIndex=tripleRootIndex==0 ? 1 : 0;
+                    var ownHeader=((SqlTotalsArticleCommand)writes[headerIndex].Adapter).CreateInverse(session,prefix[headerIndex],Guid.NewGuid());
                     Check(SqlWriteExecutor.Execute(cs,ownHeader.Intent,ownHeader).State==SqlWriteExecutionState.ConfirmedApplied,"confirmed article own inverse");
-                    var ownRoot=((SqlPurchasePriceKeyCommand)writes[0].Adapter).CreateInverse(session,prefix[0],Guid.NewGuid());
+                    var ownRoot=((SqlPurchasePriceKeyCommand)writes[tripleRootIndex].Adapter).CreateInverse(session,prefix[tripleRootIndex],Guid.NewGuid());
                     Check(SqlWriteExecutor.Execute(cs,ownRoot.Intent,ownRoot).State==SqlWriteExecutionState.ConfirmedApplied,"confirmed root own inverse");
                     Native(0,initial,second:5);
                     var peerRollback=peer.CreateInverse(other,won,Guid.NewGuid());
@@ -280,7 +311,7 @@ internal static class OwnedPnrQuantityChecks
             gate.SetResult(true);
             Wait(()=>results.Count==expectedCount && Field("_saveAwaitingReadback") is false && History()==expectedCount && undo.IsEnabled,"mixed durable readback and history");
             var entries=commands.ToArray(); var ack=results.ToArray();
-            Check(entries.Select(e=>e.Intent.Changes.Single(c=>!c.Expected.Equals(c.Desired)).Target.Field).SequenceEqual(triple ? new[]{field,articleField,"transport_amount"} : reverse ? new[]{field,articleField} : new[]{articleField,field}) &&
+            Check(entries.Select(e=>e.Intent.Changes.Single(c=>!c.Expected.Equals(c.Desired)).Target.Field).SequenceEqual(triple ? (tripleRootIndex switch {0=>new[]{field,articleField,"transport_amount"},1=>new[]{articleField,field,"transport_amount"},_=>new[]{articleField,"transport_amount",field}}) : reverse ? new[]{field,articleField} : new[]{articleField,field}) &&
                 entries.Zip(ack).All(pair=>SqlWriteReceipt.IsConfirmed(session,pair.First.Intent,pair.Second)) &&
                 entries.Select(e=>e.Intent.OperationId).Distinct().Count()==expectedCount &&
                 entries.Select(e=>e.Intent.OperationId).SequenceEqual(ack.Select(r=>r.Receipt!.OperationId)) &&
@@ -299,7 +330,7 @@ internal static class OwnedPnrQuantityChecks
             Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
             var ownOperations=entries.Select(e=>e.Intent.OperationId).ToHashSet();
             bool ActiveEditor()=>typeof(EstimateView).GetMethod("HasActiveEstimateEdit",priv)!.Invoke(page,null) is true;
-            void Undo(int remaining,SqlWriteReceipt forward,double pnr,double root,decimal total,bool stillCleared=false)
+            void Undo(int remaining,SqlWriteReceipt forward,double pnr,double root,decimal total,bool stillCleared=false,decimal second=0m)
             {
                 // A fresh authoritative snapshot retires the initial held transport. The
                 // normal Undo creates a new queue; observe the confirmed redo step, not the old counter.
@@ -311,7 +342,7 @@ internal static class OwnedPnrQuantityChecks
                         !page.HasUnsettledCacheWrites && !ActiveEditor(),"idle before own Undo");
                     undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Wait(()=>History()==remaining && redo.Count==expectedCount-remaining && Field("_saveAwaitingReadback") is false &&
-                        Footer((decimal)pnr,total) && RootValue()==(decimal)root,"own inverse #"+(expectedCount-remaining));
+                        Footer((decimal)pnr,total,second) && RootValue()==(decimal)root,"own inverse #"+(expectedCount-remaining));
                 }
                 catch (Exception ex)
                 {
@@ -326,7 +357,13 @@ internal static class OwnedPnrQuantityChecks
                     ownOperations.Add(receipt.OperationId) && receipt.Changes.Count==forward.Changes.Count &&
                     forward.Changes.All(old=>receipt.Changes.Any(delta=>delta.Target==old.Target &&
                         delta.Before.Equals(old.After) && delta.After.Equals(old.Before))),"exact own inverse receipt");
-                Native(pnr,root,receipt!.OperationId,cleared:stillCleared);
+                Native(pnr,root,receipt!.OperationId,cleared:stillCleared,second:(double)second);
+            }
+            if(triple && tripleRootIndex==2)
+            {
+                Undo(2,ack[2].Receipt!,13,initial,articleSale,second:secondArticle);
+                Undo(1,ack[1].Receipt!,13,initial,articleSale);
+                Undo(0,ack[0].Receipt!,0,initial,baseSale); return;
             }
             if(triple) Undo(2,ack[2].Receipt!,13,next,mixedSale);
             if(reverse) Undo(1,ack[1].Receipt!,0,next,rootSale);

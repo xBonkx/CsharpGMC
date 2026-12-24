@@ -61,7 +61,7 @@ public static partial class EstimateReader
 
     internal static async Task<EstimateDocument?> ReadSparseSqlAsync(SqlConnection conn, int contractId,
         EstimateDocument current, IReadOnlyCollection<long> positionIds, CancellationToken token,
-        SqlTransaction? schema32Snapshot, OrdinarySalesRead? saleRead, Action<SqlEstimateIdentityOriginal.Row>? identityReady = null)
+        SqlTransaction? schema32Snapshot, OrdinarySalesRead? saleRead, Action<SqlEstimateIdentityOriginal.Row,SqlWriteValue>? identityReady = null)
     {
         if (saleRead?.In(schema32Snapshot) != true) saleRead = null;
         token.ThrowIfCancellationRequested();
@@ -73,6 +73,7 @@ public static partial class EstimateReader
             SqlFeedSnapshot.RequireSnapshot(conn,schema32Snapshot);
         }
         SqlEstimateIdentityOriginal.Row? identity=null;
+        SqlWriteValue? nativeSale=null;
         var fresh = new Dictionary<int, PositionRow>(ids.Count);
         // Same bounded SQL batch size as the stage/financial row readers.
         // 2,500 changed rows require five round trips, not twenty-five.
@@ -91,13 +92,14 @@ public static partial class EstimateReader
                     try { identity=SqlEstimateIdentityOriginal.ReadDisplayRow(r,new SqlFeedProjectionBudget()); }
                     catch (SqlWriteDependencyException) { return null; }
                     if (identity is null) return null;
+                    nativeSale=SqlWriteValue.From(r.IsDBNull(7) ? null : r.GetValue(7)); // same native price as the display
                 }
                 fresh[p.Id]=p;
             }
         }
         var document=WithSparseSqlTotals(conn,contractId,token,schema32Snapshot,
             (totals,rules) => TryBuildSparse(current,fresh,totals,rules,ids.Count,token,saleRead:saleRead),saleRead);
-        if (document is not null && identity is not null) identityReady!(identity);
+        if (document is not null && identity is not null && nativeSale is not null) identityReady!(identity,nativeSale);
         return document;
     }
 

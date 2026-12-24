@@ -48,9 +48,7 @@ public partial class EstimateView
             var suggested = SqlServerSystemCopy.SuggestName(source.Name, names);
             var main = window as MainWindow;
             if (owner.StageOf.HasValue && source.ParentSystemId is not null) return;
-            var destinations = main is not null
-                ? main.ScopedSystemCopyDestinations(_doc,this)
-                    .Where(d=>source.ParentSystemId is null || d.ObjectId==owner.ObjectId).ToArray() : [];
+            var destinations = main is not null ? main.ScopedSystemCopyDestinations(_doc,this) : [];
             if (owner.StageOf.HasValue && destinations.Length == 0)
             {
                 SetStatus("Нет доступного обычного КП для копирования из этапа.", true);

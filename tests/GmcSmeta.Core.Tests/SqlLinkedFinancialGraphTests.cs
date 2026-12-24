@@ -326,6 +326,53 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Equal(V(6d),displayed.Graph.Cells[P("qty")]);Assert.Equal(V(6d),before.Rows[3].Quantity);
     }
 
+    [Theory]
+    [InlineData("ok",1,1)]
+    [InlineData("terms",1,0)]
+    [InlineData("range",1,1)]
+    [InlineData("foreign",0,0)]
+    [InlineData("partial",0,0)]
+    [InlineData("price",0,0)]
+    [InlineData("missing-price",0,0)]
+    [InlineData("qty",0,0)]
+    [InlineData("map",0,0)]
+    [InlineData("formula",0,0)]
+    [InlineData("membership",0,0)]
+    [InlineData("inverse",0,0)]
+    public void DirectCompanySaleReusesActualWriterTerminalOnlyWithTheSameSparseNativePrice(string mode,int termReads,int rootReads)
+    {
+        var source=CompanyRootQuantity();var cells=source.Graph.Cells.ToDictionary();
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        cells[P("formulas")]=V("{}");cells[P("name")]=V("Кран");cells[P("unit")]=V("шт");
+        cells[new(SqlWriteEntity.Object,source.Identity.ObjectId,"archived")]=V(false);
+        cells[new(SqlWriteEntity.Contract,1,"object_id")]=V(source.Identity.ObjectId);
+        cells[new(SqlWriteEntity.Contract,1,"kind")]=V("kp");cells[new(SqlWriteEntity.Contract,1,"locked")]=V(false);
+        source=source with { Graph=new(1,cells) };
+        var displayed=source with { EstimateCells=true };
+        if(mode=="membership") displayed=displayed with {IndependentCompanyQuantities=null};
+        var session=Guid.NewGuid();var command=SqlFinancialGraphCommand.CreateCells(source,"price",new Dictionary<long,string>{[3]=mode=="formula" ? "3*4" : "12"},Guid.NewGuid(),session);
+        SqlWriteReceipt Receipt(SqlFinancialGraphCommand c)=>new(c.Intent,c.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+        var receipt=Receipt(command);
+        if(mode=="inverse") { command=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());receipt=Receipt(command); }
+        var sale=command.OwnLiteralCompanySale(receipt,session);
+        Assert.Equal(mode is not ("formula" or "inverse"),sale is not null);
+        Assert.Null(command.OwnLiteralCompanyQuantity(receipt,session));
+        var epoch=source.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var page=new SqlWriteFeedPage(new(epoch,11,1,7),[new(mode=="foreign" ? Guid.NewGuid() : receipt.OperationId,receipt.ClientSessionId,
+            epoch,receipt.RequestFingerprint,11,receipt.Changes.Where(d=>!d.Before.Equals(d.After)).Select(d=>d.Target).ToArray())],more:mode=="partial");
+        var row=new SqlEstimateIdentityOriginal.Row(3,2,null,null,false,V("Кран"),V("шт"),V(null),V(mode=="qty" ? 8d : 6d),V(null),V("{}"),V(mode=="map" ? "{} " : "{}"));
+        var native=new SqlEstimateIdentityOriginal(source.FixtureNonce,source.Identity,[row]) { EstimateCells=true };
+        int terms=0,roots=0;
+        var result=command.AfterOwnCompanyQuantity(displayed,native,floor,page,receipt,session,
+            id=>{Assert.Equal(3L,id);roots++;return mode!="range";},()=>{terms++;return mode!="terms";},
+            mode=="missing-price" ? null : V(mode=="price" ? Math.BitIncrement(12d) : 12d));
+        Assert.Equal(termReads,terms);Assert.Equal(rootReads,roots);
+        if(mode!="ok"){Assert.Null(result);return;}
+        Assert.NotNull(result);Assert.Same(command.ExpectedGraph,result.Graph);Assert.True(command.MatchesReadback(result));
+        Assert.Equal(V(12d),result.Graph.Cells[P("price")]);Assert.Equal(V(7d),displayed.Graph.Cells[P("price")]);
+        Assert.All(cells.Where(p=>p.Key!=P("price")),p=>Assert.Equal(p.Value,result.Graph.Cells[p.Key]));
+    }
+
     [Fact]
     public void CompanyQuantityRefusesMissingWitnessOrProtectedOrDependentRow()
     {

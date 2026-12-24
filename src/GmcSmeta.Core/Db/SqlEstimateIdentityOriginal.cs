@@ -65,13 +65,23 @@ internal sealed class SqlEstimateIdentityOriginal
         MatchesOwnCompanyQuantity(nonce,owner,native,quantity) ? new(this,native) : null;
 
     internal bool MatchesOwnCompanyQuantity(string nonce,SqlSectionIdentity owner,Row native,SqlWriteAppliedChange quantity) =>
-        EstimateCells && nonce==Nonce && owner==Owner && owner is { Kind:"kp", Locked:false, StageOf:null,
-            BaseContractId:null, CompanyId:>0, AgreementId:null } &&
-        quantity.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") &&
+        OwnCompanyLeaf(nonce,owner,native) && quantity.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"qty") &&
         !quantity.Before.Equals(quantity.After) && quantity.Before.Value is (null or double) && quantity.After.Value is double &&
-        Rows.TryGetValue(native.Id,out var prior) && !HasChildren(native.Id) &&
-        native is { Parent:null, StageSource:null, Outside:false } && prior.Quantity.Equals(quantity.Before) &&
+        Rows.TryGetValue(native.Id,out var prior) && prior.Quantity.Equals(quantity.Before) &&
         native.Quantity.Equals(quantity.After) && Equals(prior with { Quantity=quantity.After }, native);
+
+    // Price is not part of this identity map. The same sparse SQL supplies
+    // its actual raw value separately; all identity fields must be unchanged.
+    internal SqlEstimateIdentityOriginal? AfterOwnCompanySale(string nonce,SqlSectionIdentity owner,Row native,
+        SqlWriteAppliedChange sale,SqlWriteValue nativeSale) =>
+        OwnCompanyLeaf(nonce,owner,native) && sale.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"price") &&
+        !sale.Before.Equals(sale.After) && sale.Before.Value is (null or double) && sale.After.Value is double && nativeSale.Equals(sale.After) &&
+        Rows.TryGetValue(native.Id,out var prior) && prior==native ? this : null;
+
+    private bool OwnCompanyLeaf(string nonce,SqlSectionIdentity owner,Row native) =>
+        EstimateCells && nonce==Nonce && owner==Owner && owner is { Kind:"kp", Locked:false, StageOf:null,
+            BaseContractId:null, CompanyId:>0, AgreementId:null } && !HasChildren(native.Id) &&
+        native is { Parent:null, StageSource:null, Outside:false };
 
     private SqlEstimateIdentityOriginal(SqlEstimateIdentityOriginal source, Row replaced)
     {

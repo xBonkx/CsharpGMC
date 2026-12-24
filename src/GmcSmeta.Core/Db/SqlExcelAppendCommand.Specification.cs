@@ -291,7 +291,6 @@ internal sealed partial class SqlExcelAppendCommand
         }
         if(added.Sections.Count==0)return null;
         bool existing=existingSections.Any(id=>id>0);
-        if(changed.Count!=0 && childParent is not null)return null;
         if(appended.Count!=added.PositionCount)return null;
         return new(CopyBlock(added),keep.AsReadOnly(),existing ? existingSections.ToArray() : [],childParent,
             changed.Count==0 ? null : changed.ToArray(),appended.AsReadOnly());
@@ -365,6 +364,7 @@ internal sealed partial class SqlExcelAppendCommand
         if((quantity is not null)!=(selection.ChangedOrdinals is {Length:>0}))return null;
         if(quantity is not null && (selection.ChangedOrdinals is not {Length:>0} changed ||
             !changed.Order().SequenceEqual(quantity.Edits.Select(edit=>edit.SourceOrdinal).Order()) ||
+            quantity.Edits.Any(edit=>edit.Existing.Id==selection.ChildParent?.Id) ||
             !sameSnapshot.WithinQuantityLimit || 1L+sameSnapshot.Origin.Projection.NativeSections.Count+
                 sameSnapshot.Origin.Projection.Rows.Count+selection.Added.PositionCount+newSections>SqlEstimateIdentityCommand.MaxExcelPreservedRows))
             return null;

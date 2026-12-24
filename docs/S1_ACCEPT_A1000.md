@@ -906,3 +906,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1201 · №15.4 · Количество непосредственно в КП компании: точечная сверка · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Actual own typed SqlEstimateIdentityCommand qty+formula_qty, exact generated unchanged catalog artifact and persisted proof, one confirmed company root/own-only journal, unchanged raw formula. Reuse A1195 sparse parent and common graph Project once, current single point eligibility/terms; one row instead of full N-row parent, 9→3 financial SELECT; generated proof and totals retained, fallback all mismatches.
 
 Общие проверки A1196–A1201: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 1367/1379 PASS, 0 skipped. 11 прежних failures как в A1190–A1195, дополнительно KsActReadLifecycleSourceTests.NavigationCancelsOnlyOrdinaryReadsAndResumesRequestedAct воспроизведён на ac312f7. RetainedProcurementRateTests уточнён exact SQL alias (p.name ≠ sp.name), проверка R38 name equality усилена, production hash сохранён. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1202"></a>
+
+- [ ] **№A1202 · №03 · Изменение количества и новые комплектующие к существующему родителю · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact imported ordinary qty+extra_json другой строки + complete direct children to previously imported parent (0/existing children), tail or non-tail exact suffix rank shifts. Shared A1190 quantity CAS/audit, SqlScopedOrderWrite and previous ChildOnly MERGE/map, one receipt; digest normalizes only both exact owned native fields of same row, own inverse restores qty/ranks and deletes only appended children. Qty parent receiving children refused; mixed additions/disputed/nested/formulas separately.
+
+<a id="s01-accept-a1203"></a>
+
+- [ ] **№A1203 · №12 · КС с позиционным СМР: повторное использование native графа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary unsigned main pos, two fresh PNR/Transport and native PositionalSmr from complete FormulaGraph (not display calculation). Same owner/PNR/absence storage/linked/alloc, common PlainEditableBasis, −1 duplicate header SELECT opening and −2 after own correction/system flag/Undo/Redo. Fallback on mismatch, no new editor admission.
+
+<a id="s01-accept-a1204"></a>
+
+- [ ] **№A1204 · №09/15.3 · Все три порядка серии одной строки КП и двух статей Итогов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Root→A→B / A→root→B / A→B→root with exact warm owner/visit and distinct fields before ACK. Shared AcceptedMoneyImage/FromArticles/WithClientArticles, one FIFO, native proof rootIndex 0/1/2, OR article masks, 3 separate own receipts/inverses. Next tile consumes existing root+A not replay A. Two roots+article, 4+, cold/linked/stage separately.
+
+<a id="s01-accept-a1205"></a>
+
+- [ ] **№A1205 · №02 · Перенос закупочной цены со сменой поставщика · 24.12.2026 · CODE READY, live acceptance NOT RUN.** One ordinary exact existing clean recipient plan and known reviewed donor supplier, distinct old supplier/NULL, explicit confirmation. Typed Procurement supplier_id + Position price intent, same generated_identity receipt slot, actual SYSDATETIME OUTPUT and shared supplier touch codec bind owner/epoch/operation/native plan. Readback/unknown checks durable actual payload; Undo exact prior request/old price/supplier/native touch, Redo fresh server touch. No legacy global save, no repeat unknown. Existing no-switch batches unchanged. New procurement/multi-target/dirty separate.
+
+<a id="s01-accept-a1206"></a>
+
+- [ ] **№A1206 · №13 · Копирование подраздела в КП другого объекта · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary nonstage explicit other-object reviewed owner pair + second confirmation, subsection becomes standalone root, existing cross-object scoped source/target graph and native #cross_copy_sections postjournal, same copy/receipt/own inverse. Stage/linked/nested complexity separately.
+
+<a id="s01-accept-a1207"></a>
+
+- [ ] **№A1207 · №15.4 · Цена клиенту КП с организацией: точечная сверка · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Actual independent company single literal sale in КП/Материалы/Сводная via existing CreateCellsCore price. Exact own receipt/raw unchanged formula and complete own-only window, single native sparse p.price, current owner/identity/preimage/range/terms, expected graph reused, no N-row display/graph repeat; finance 9→3, canonical totals retained. Purchased/linked/act/peer/formula/inverse/mixed fallback.
+
+Общие проверки A1202–A1207: Windows-target Release App.Checks 142 warnings / 0 errors; Core.Tests 1484/1496 PASS, 0 skipped. Все 12 прежних failures как в A1196–A1201, новых нет. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

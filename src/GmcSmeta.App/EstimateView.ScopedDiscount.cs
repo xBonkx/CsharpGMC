@@ -208,7 +208,7 @@ public partial class EstimateView
                 number.ProjectLiteralEstimateNumber() is { Field:SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice } leaf &&
                 leaf.ContractId==_contractId && leaf.Identity.ObjectId==mixedPrior.ObjectId && source.Document==sparse.Document.Totals &&
                 source.Cursor.Version==requiredDisplayed!.Version && source.Cursor.IsCompletedContinuationOf(requiredDisplayed) &&
-                checkpoint.Window?.ProvesMixedRootWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,articleProofs.Select(p=>(p.Kind,p.Receipt)).ToArray(),rootReceipt,leaf.Field,sparse.MixedArticleFirst)==true)
+                checkpoint.Window?.ProvesMixedRootWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,articleProofs.Select(p=>(p.Kind,p.Receipt)).ToArray(),rootReceipt,leaf.Field,sparse.MixedRootIndex)==true)
             {
                 // Capture the one root and its formula witness; header receipts never enter a cell reader.
                 EstimateReader.LiteralDisplayRow? row=null;
@@ -278,17 +278,20 @@ public partial class EstimateView
                     catch (SqlWriteDependencyException) { /* Reload changed ownership through the full snapshot below. */ }
                 }
             }
-            CompanyQuantitySparse? companySparse=null;
-            if (document is null && checkCells && pending is null && (companyGraphs.Length==1 || identityReceipts.Length==1) && displayedIdentity is not null &&
+            CompanyScalarSparse? companySparse=null;
+            bool companySale=pendingReadback is { Command.Adapter:SqlFinancialGraphCommand sale } &&
+                sparse?.Writes is [(var saleAdapter,var saleReceipt)] && ReferenceEquals(saleAdapter,sale) &&
+                ReferenceEquals(pendingReadback.Value.Receipt,saleReceipt) && sale.OwnLiteralCompanySale(saleReceipt,literalSession) is not null;
+            if (document is null && checkCells && (companySale || pending is null && (companyGraphs.Length==1 || identityReceipts.Length==1)) && displayedIdentity is not null &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
                 checkpoint.Window is { } companyPage)
             {
-                companySparse=TryReadOwnCompanyQuantitySparse(conn,tx,nonce,_contractId,requiredDisplayed!,companyPage,cursor,sparse!,
+                companySparse=TryReadOwnCompanyScalarSparse(conn,tx,nonce,_contractId,requiredDisplayed!,companyPage,cursor,sparse!,
                     displayedIdentity,displayedFinancial,literalSession,ct);
                 if(companySparse is { } verified)
                 {
                     document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;
-                    StartupTrace.Mark("estimate_scoped_company_qty_sparse");
+                    StartupTrace.Mark(companySale ? "estimate_scoped_company_price_sparse" : "estimate_scoped_company_qty_sparse");
                 }
             }
             if (companySparse is null && checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&

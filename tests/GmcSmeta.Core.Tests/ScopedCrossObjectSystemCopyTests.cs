@@ -21,10 +21,14 @@ public sealed class ScopedCrossObjectSystemCopyTests
     private static SqlWriteExecutionResult Confirm(SqlSystemCopyCommand c,byte[] payload) => new(SqlWriteExecutionState.ConfirmedApplied,
         new(c.Intent,c.Intent.Changes.Select(w => new SqlWriteAppliedChange(w.Target,w.Expected,w.Desired))) { GeneratedIdentity=payload });
 
-    [Fact]
-    public void OneDestinationReceiptUsesBothPinnedObjectFencesAndOnlyActualIdsForUndo()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OneDestinationReceiptUsesBothPinnedObjectFencesAndOnlyActualIdsForUndo(bool subsection)
     {
-        var c = Copy();
+        var source=subsection?Source with {Order=[new(8,null,0),new(7,8,1)],
+            Positions=[new(10,null,0,7),new(11,10,1,7)]}:Source;
+        var c = Copy(source);
         Assert.True(c.OwnsCopy(44,7,50,"Новая"));
         Assert.True(c.OwnsHistoryDestination(44,21,50,38));
         Assert.False(c.OwnsHistoryDestination(44,21,50,21));
@@ -41,6 +45,12 @@ public sealed class ScopedCrossObjectSystemCopyTests
         }
         Assert.Equal(50L,c.Intent.Changes.Single().Target.Id);
         var map=new SqlKpCopyReceiptMap(7,84,[new(7,84)],[new(10,110),new(11,115)],new string('B',64));
+        var added=Assert.Single(c.MappedSections(map));
+        Assert.Equal(new Order(84,null,1),added); // the destination is a standalone system
+        Assert.True(SqlSystemCopyCommand.MatchesDestinationTree(Target,Target with
+            {Sections=[..Target.Sections,Header(84,1,"Новая")]},[added]));
+        if(subsection) Assert.Contains(c.Intent.Expectations,e=>e.Target.Id==7 &&
+            e.Target.Field=="copy_original_parent" && e.Expected.MatchesNative(8L));
         var payload=map.Encode(c.Intent,Nonce);
         var result=Confirm(c,payload);
         Assert.False(c.MatchesOwnCreatedCopy(84,session,result));
@@ -49,9 +59,17 @@ public sealed class ScopedCrossObjectSystemCopyTests
         Assert.Equal(c.CrossObjects,undo.CrossObjects);
         Assert.True(undo.OwnsHistoryDestination(44,21,50,38));
         Assert.True(undo.RemovesCopyWithId(84));
-        Assert.False(undo.RemovesCopyWithId(7));
+        Assert.False(undo.RemovesCopyWithId(7)); Assert.False(undo.RemovesCopyWithId(8));
+        Assert.Equal(added,Assert.Single(undo.MappedSections(map)));
         Assert.Equal(50L,undo.Intent.Changes.Single().Target.Id);
-        var moved=Source with { Destination=Target with { Identity=Target.Identity with { ObjectId=39 } },
+        if(subsection)
+        {
+            var extraParent=new SqlKpCopyReceiptMap(7,84,[new(7,84),new(8,85)],map.Positions,new string('B',64)).Encode(c.Intent,Nonce);
+            Assert.Throws<SqlWriteDependencyException>(()=>c.InvertStoredCopy(session,Confirm(c,extraParent),Guid.NewGuid(),extraParent));
+            Assert.Equal(new SqlSystemCopyCommand.Position[]{new(110,null,0,84),new(115,110,1,84)},
+                SqlSystemCopyCommand.RemapPositions(source.Positions,map));
+        }
+        var moved=source with { Destination=Target with { Identity=Target.Identity with { ObjectId=39 } },
             CrossObjects=new(44,21,50,39) };
         var other=Copy(moved);
         Assert.NotEqual(c.Intent.RequestFingerprint,other.Intent.RequestFingerprint);
@@ -59,10 +77,12 @@ public sealed class ScopedCrossObjectSystemCopyTests
         Assert.Throws<InvalidOperationException>(() => c.InvertStoredCopy(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid(),payload));
     }
 
-    [Fact]
-    public void RenamedMovedSignedOrUnreviewedTargetAndSubsectionStayClosed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RenamedMovedSignedOrUnreviewedTargetAndStageSubsectionStayClosed(bool subsection)
     {
-        var basis=Source;
+        var basis=subsection?Source with {Order=[new(8,null,0),new(7,8,1)]}:Source;
         foreach (var review in new SqlSystemCopyCommand.ReviewedOwners?[] { null,
             new(50,38,44,21),new(44,21,50,39),new(44,21,51,38),new(43,21,50,38),new(44,22,50,38) })
             Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with { CrossObjects=review }));
@@ -71,7 +91,9 @@ public sealed class ScopedCrossObjectSystemCopyTests
             Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with {Destination=Target with { Identity=invalid }}));
         Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with {Owner=basis.Owner with {Locked=true}}));
         Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with {Destination=null}));
-        Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with {Order=[new Order(8,null,0),new Order(7,8,1)]}));
+        Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with {Order=[new Order(8,null,0),new Order(7,8,1),new Order(9,7,2)]}));
+        if(subsection) Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with
+            {Owner=basis.Owner with {StageOf=40,ParentKind="kp"},Allocations=new string('D',64)}));
         var observed=Target with { Sections=[..Target.Sections,Header(84,1,"Новая")] };
         Assert.True(SqlSystemCopyCommand.MatchesDestination(Target,observed,84));
         Assert.False(SqlSystemCopyCommand.MatchesDestination(Target,observed with { Identity=Target.Identity with { ObjectId=21 } },84));
@@ -135,6 +157,7 @@ public sealed class ScopedCrossObjectSystemCopyTests
         Assert.Contains("owners.ToObject != target.ObjectId",picker);
         Assert.Contains("MessageBoxResult.No) != MessageBoxResult.Yes",picker);
         Assert.Contains("!ReferenceEquals(CheckedDestination,proof)",picker);
+        Assert.Contains("подраздел как отдельную систему",picker);
         var shell=AppResourceSource.ReadSource("MainWindow.ScopedSystemCopy.cs");
         Assert.Contains("CanStartDocumentMutation(target)",shell);
         Assert.Contains("copy.OwnsHistoryDestination(source.Id,source.ObjectId,target.Id,target.ObjectId)",shell);

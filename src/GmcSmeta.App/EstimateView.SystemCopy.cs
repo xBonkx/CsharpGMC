@@ -217,7 +217,7 @@ internal sealed class SystemCopyDialog : Window
         var hint = WorkspaceWindowUi.Hint(checkDestination is null
             ? "Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."
             : "Копируются подразделы и комплектующие без распределения по этапам. Внешние ссылки м² останутся внутри копии.");
-        if(sourceIsSubsection) hint.Text = "В текущем КП копия останется подразделом. В другом КП этого объекта она станет отдельной системой.";
+        if(sourceIsSubsection) hint.Text = "В текущем КП копия останется подразделом. В другом КП, в том числе другого объекта, она станет отдельной системой.";
         panel.Children.Add(hint);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 3 };
@@ -271,7 +271,7 @@ internal sealed class SystemCopyDialog : Window
                 if (across.IsChecked != true || proof?.CrossObjects is not { } owners || proof.Destination is not { } to ||
                     !owners.Matches(proof.Owner,to.Identity) || owners.FromContract != from.Id || owners.FromObject != from.ObjectId ||
                     owners.ToContract != target.Id || owners.ToObject != target.ObjectId) return;
-                if (MessageBox.Show(this,$"Скопировать систему «{sourceName}» из объекта №{from.ObjectId}, КП №{from.Id} «{from.Title}» " +
+                if (MessageBox.Show(this,$"Скопировать {(sourceIsSubsection ? "подраздел как отдельную систему" : "систему")} «{sourceName}» из объекта №{from.ObjectId}, КП №{from.Id} «{from.Title}» " +
                     $"в объект №{target.ObjectId}, КП №{target.Id} «{target.Title}», под названием «{NewName}»? Исходное КП не изменится.",
                     "Копирование в другой объект",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No) != MessageBoxResult.Yes ||
                     !ReferenceEquals(Target,target) || !ReferenceEquals(CheckedDestination,proof)) return;

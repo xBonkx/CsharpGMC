@@ -168,6 +168,21 @@ public sealed class AcceptedWarmArticleTotalsTests
                 other==SqlTotalsArticle.PnrAmount ? 32m : firstRoot.Document.Totals.Pnr);
             Assert.Equal(expected,triple.Document.Totals);
             Assert.Equal(firstRoot.Positions[a.Id],triple.Positions[a.Id]);
+            var returning=Assert.IsType<AcceptedMoneyImage>(firstSmr.WithFollowingMixedArticle(original,second));
+            var twoHeaders=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,original,
+                [..preparedHeader.Intent.Changes,..second.Intent.Changes]));
+            var rootLastDoc=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(twoHeaders.Document,[edit]));
+            var rootLast=Assert.IsType<AcceptedMoneyImage>(twoHeaders.WithRootLiteral(rootLastDoc,root,default,financial));
+            Assert.Equal(expected,returning.Document.Totals);
+            Assert.Equal(expected,rootLast.Document.Totals);
+            Assert.Equal(triple.Positions[a.Id],returning.Positions[a.Id]);
+            Assert.Equal(triple.Positions[a.Id],rootLast.Positions[a.Id]);
+            Assert.Same(firstSmr.Positions,returning.Positions);
+            Assert.Same(doc,returning.Basis);
+            Assert.Same(doc,rootLast.Basis);
+            Assert.Null(firstSmr.WithFollowingMixedArticle(original,preparedHeader));
+            Assert.Null(returning.WithFollowingMixedArticle(original,second));
+            Assert.Null(firstSmr.WithFollowingMixedArticle(f.Capture(values),second));
             Assert.Same(doc,triple.Basis);
             Assert.Null(verified.WithMixedArticles(original,[preparedHeader,preparedHeader])); // no replay/same field
             Assert.Null(verified.WithMixedArticles(original,[preparedHeader,second,second]));

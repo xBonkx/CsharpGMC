@@ -181,6 +181,21 @@ public sealed class SqlEstimateIdentityTests
         Assert.Same(root,before.Rows[1]);Assert.True(result.EstimateCells);Assert.Equal(owner,result.Owner);
     }
 
+    [Fact]
+    public void CompanySparseSaleDoesNotRewriteTheIdentityMapAndRejectsConflatedRawPrice()
+    {
+        var owner=Owner() with {CompanyId=55L,Form="kp"}; var row=R(1,formulas:"{}");
+        var identity=new SqlEstimateIdentityOriginal(Nonce,owner,[row,R(2)]){EstimateCells=true};
+        var change=new SqlWriteAppliedChange(new(SqlWriteEntity.Position,1,"price"),V(1.005d),V(2.67500049d));
+        Assert.Same(identity,identity.AfterOwnCompanySale(Nonce,owner,row,change,V(2.67500049d)));
+        Assert.Null(identity.AfterOwnCompanySale(Nonce,owner,row,change,V(2.675d)));
+        Assert.Null(identity.AfterOwnCompanySale(Nonce,owner,row,change,V(null)));
+        Assert.Null(identity.AfterOwnCompanySale(Nonce,owner,row with {Quantity=V(6d)},change,V(2.67500049d)));
+        Assert.Null(identity.AfterOwnCompanySale(Nonce,owner,row with {Formulas=V("{} ")},change,V(2.67500049d)));
+        Assert.Null(identity.AfterOwnCompanySale(Nonce,owner with {CompanyId=56L},row,change,V(2.67500049d)));
+        Assert.Null(identity.AfterOwnCompanySale(Nonce,owner,row with {Catalog=V(76L)},change,V(2.67500049d)));
+    }
+
     [Theory]
     [InlineData(null,null,true)]
     [InlineData(71L,71L,true)]

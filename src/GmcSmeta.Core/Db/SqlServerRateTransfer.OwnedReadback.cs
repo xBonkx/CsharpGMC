@@ -17,6 +17,10 @@ public static partial class SqlServerRateTransfer
                 receipt.OperationId != Intent.OperationId || receipt.ClientSessionId != Intent.ClientSessionId ||
                 receipt.RequestFingerprint != Intent.RequestFingerprint || receipt.Changes.Count != Intent.Changes.Count)
                 return false;
+            ProcurementTouch? touch=null;
+            if(supplierSwitch is not null)
+                try { touch=ReadSupplierTouch(conn,tx,new(Intent),token,receipt.GeneratedIdentity); }
+                catch (Exception error) when(error is InvalidDataException or SqlWriteDependencyException) { return false; }
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.TargetObject;
@@ -56,23 +60,30 @@ public static partial class SqlServerRateTransfer
                         purchase ? true : null, ReadRetainedPlan(r,13,purchase,Id(6)))))
                     return false;
             }
-            return MatchesTargetReadbackRows(receipt, rows);
+            return MatchesTargetReadbackRows(receipt, rows,touch);
         }
 
-        internal bool MatchesTargetReadbackRows(SqlWriteReceipt receipt, IReadOnlyDictionary<long, NativeRateRow> rows)
+        internal bool MatchesTargetReadbackRows(SqlWriteReceipt receipt, IReadOnlyDictionary<long, NativeRateRow> rows,ProcurementTouch? touch=null)
         {
-            if (receipt.Changes.Count != Intent.Changes.Count || rows.Count != positions.Count ||
-                positions.Keys.Any(id => !rows.TryGetValue(id, out var row) || !SameCoordinates(original.Rows[id], row)))
-                return false;
+            if (receipt.Changes.Count != Intent.Changes.Count || rows.Count != positions.Count) return false;
             try
             {
-                return receipt.Changes.All(written => positions.TryGetValue(written.Target.Id, out var changes) &&
+                if(supplierSwitch is not null && touch is null)
+                {
+                    if(receipt.GeneratedIdentity is not { } payload) return false;
+                    touch=DecodeSupplierTouch(payload,new(Intent));
+                }
+                if(positions.Keys.Any(id=>!rows.TryGetValue(id,out var row) || !SameCoordinates(ExpectedSupplierResult(original.Rows[id],touch),row))) return false;
+                return receipt.Changes.All(written => supplierChange is { } supplier && written.Target==supplier.Target
+                    ? written.Before.Equals(supplier.Expected) && written.After.Equals(supplier.Desired) &&
+                        written.After.MatchesNative(rows[supplierSwitch!.Position].Supplier)
+                    : positions.TryGetValue(written.Target.Id, out var changes) &&
                     changes.TryGetValue(written.Target.Field, out var change) && written.Target == change.Target &&
                     written.Before.Equals(change.Expected) && written.After.Equals(change.Desired) &&
                     written.After.MatchesNative(rows[written.Target.Id].Value(written.Target.Field)) &&
                     MatchesUnchangedFormula(rows[written.Target.Id], written.Target.Field,changes));
             }
-            catch (InvalidDataException) { return false; }
+            catch (Exception error) when(error is InvalidDataException or SqlWriteDependencyException) { return false; }
         }
     }
 }

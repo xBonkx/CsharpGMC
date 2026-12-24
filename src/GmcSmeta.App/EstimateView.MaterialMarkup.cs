@@ -119,7 +119,7 @@ public partial class EstimateView
     private static SqlFinancialGraphOriginal? AdvanceOwnCompanyQuantity(SqlConnection connection,SqlTransaction transaction,
         ISqlWriteAdapter command,SqlWriteReceipt receipt,SqlFinancialGraphOriginal displayed,
         SqlEstimateIdentityOriginal readIdentity,SqlWriteFeedCursor floor,SqlWriteFeedPage page,Guid session,CancellationToken token,
-        SqlEstimateIdentityOriginal? retainedIdentity=null,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? verifiedReceipt=null)
+        SqlEstimateIdentityOriginal? retainedIdentity=null,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? verifiedReceipt=null,SqlWriteValue? nativeSale=null)
     {
         bool RootCurrent(long id)
         {
@@ -129,7 +129,7 @@ public partial class EstimateView
         bool TermsCurrent()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(connection,transaction,displayed.Graph,token);
         return command switch
         {
-            SqlFinancialGraphCommand company => company.AfterOwnCompanyQuantity(displayed,readIdentity,floor,page,receipt,session,RootCurrent,TermsCurrent),
+            SqlFinancialGraphCommand company => company.AfterOwnCompanyQuantity(displayed,readIdentity,floor,page,receipt,session,RootCurrent,TermsCurrent,nativeSale),
             SqlEstimateIdentityCommand identity when retainedIdentity is not null && verifiedReceipt is not null =>
                 SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantity(identity,retainedIdentity,displayed,readIdentity,
                     floor,page,receipt,session,verifiedReceipt,RootCurrent,TermsCurrent),
@@ -137,13 +137,13 @@ public partial class EstimateView
         };
     }
 
-    private sealed record CompanyQuantitySparse(EstimateDocument Document,DocRow Metadata,
+    private sealed record CompanyScalarSparse(EstimateDocument Document,DocRow Metadata,
         SqlEstimateIdentityOriginal Identity,ScopedFinancialBasis Financial,Guid? IdentityReceipt=null);
 
     // The same native one-row SELECT serves the displayed position and the
     // retained complete KP identity map. Publish neither until the existing
     // company graph readback confirms this exact receipt and current terms.
-    private static CompanyQuantitySparse? TryReadOwnCompanyQuantitySparse(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
+    private static CompanyScalarSparse? TryReadOwnCompanyScalarSparse(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
         SqlWriteFeedCursor floor,SqlWriteFeedPage page, SqlWriteFeedCursor cursor,CellReadback sparse,
         SqlEstimateIdentityOriginal before,ScopedFinancialBasis? prior,Guid session,CancellationToken token)
     {
@@ -153,14 +153,14 @@ public partial class EstimateView
             sparse is not { Journal:null, Expense:null, HeaderOriginal:null, MixedTotals:null, Writes:[(var command,var receipt)] } ||
             sparse.Document.ContractId!=contract || sparse.Document.Locked || sparse.Document.MoneyFromStages ||
             sparse.Document.SmrMode is not ("sum" or "pos" or "percent")) return null;
-        var quantity=command switch
+        var value=command switch
         {
-            SqlFinancialGraphCommand company=>company.OwnLiteralCompanyQuantity(receipt,session),
+            SqlFinancialGraphCommand company=>company.OwnLiteralCompanyQuantity(receipt,session) ?? company.OwnLiteralCompanySale(receipt,session),
             SqlEstimateIdentityCommand identity=>identity.OwnLiteralCompanyQuantity(receipt,session,before),
             _=>null
         };
-        if(quantity is null || !page.ProvesCellWrites(floor,[receipt]) || sparse.Cells.Numbers.ContainsKey((quantity.Target.Id,"qty")) ||
-            !before.Rows.ContainsKey(quantity.Target.Id)) return null;
+        if(value is null || !page.ProvesCellWrites(floor,[receipt]) || sparse.Cells.Numbers.ContainsKey((value.Target.Id,value.Target.Field)) ||
+            !before.Rows.ContainsKey(value.Target.Id) || !SqlFinancialGraphCommand.SupportsDirectCompanyQuantity(prior.Original,value.Target.Id)) return null;
         try
         {
             if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)) return null;
@@ -168,17 +168,19 @@ public partial class EstimateView
             var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
             if (owner!=before.Owner || metadata is null || !SqlEstimateIdentityOriginal.MatchesDisplayOwner(sparse.Document,metadata,owner,floor) ||
                 metadata.Title!=sparse.Document.Title || metadata.KindTitle!=sparse.Document.KindTitle || metadata.KpPhase!=sparse.Document.KpPhase) return null;
-            SqlEstimateIdentityOriginal.Row? native=null;
-            var document=EstimateReader.ReadSparseSqlAsync(conn,contract,sparse.Document,[quantity.Target.Id],token,tx,null,
-                identityReady: row=>native=row).GetAwaiter().GetResult();
-            if (document is null || native is null || document.RoundRows!=sparse.Document.RoundRows ||
-                before.AfterOwnCompanyQuantity(nonce,owner,native,quantity) is not { } advanced) return null;
+            SqlEstimateIdentityOriginal.Row? native=null; SqlWriteValue? nativeSale=null;
+            var document=EstimateReader.ReadSparseSqlAsync(conn,contract,sparse.Document,[value.Target.Id],token,tx,null,
+                identityReady: (row,sale)=>{native=row;nativeSale=sale;}).GetAwaiter().GetResult();
+            if (document is null || native is null || nativeSale is null || document.RoundRows!=sparse.Document.RoundRows) return null;
+            var advanced=value.Target.Field=="price" ? before.AfterOwnCompanySale(nonce,owner,native,value,nativeSale) :
+                before.AfterOwnCompanyQuantity(nonce,owner,native,value);
+            if (advanced is null) return null;
             // The identity command has its own durable generated-catalog
             // receipt. Confirm that existing native readback exactly once.
             var verifiedReceipt=command is SqlEstimateIdentityCommand ownIdentity
                 ? ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:receipt) : null;
             if(command is SqlEstimateIdentityCommand && verifiedReceipt is null) return null;
-            var financial=AdvanceOwnCompanyQuantity(conn,tx,command,receipt,prior.Original,advanced,floor,page,session,token,before,verifiedReceipt);
+            var financial=AdvanceOwnCompanyQuantity(conn,tx,command,receipt,prior.Original,advanced,floor,page,session,token,before,verifiedReceipt,nativeSale);
             return financial is null ? null : new(document,metadata,advanced,new(cursor,financial),
                 command is SqlEstimateIdentityCommand ? receipt.OperationId : null);
         }

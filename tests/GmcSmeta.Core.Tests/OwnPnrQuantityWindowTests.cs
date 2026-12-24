@@ -155,6 +155,16 @@ public sealed class OwnPnrQuantityWindowTests
         var cut=new SqlWriteFeedPage(cursor,events);
         Assert.True(Exact(cut));
         Assert.False(cut.ProvesMixedRootWrites(Basis,session,5,42,articles,root,field,true));
+        var between=new SqlWriteFeedPage(cursor,[Event(a,11),Event(root,12),Event(b,13)]);
+        var last=new SqlWriteFeedPage(cursor,[Event(a,11),Event(b,12),Event(root,13)]);
+        for(var i=0;i<3;i++)
+        {
+            var order=new[]{cut,between,last}[i];
+            Assert.True(order.ProvesMixedRootWrites(Basis,session,5,42,articles,root,field,i));
+            Assert.False(order.ProvesMixedRootWrites(Basis,session,5,42,articles,root,field,(i+1)%3));
+            Assert.False(order.ProvesMixedRootWrites(Basis,session,5,42,[(right,b),(left,a)],root,field,i));
+            Assert.False(order.ProvesMixedRootWrites(Basis,session,5,42,articles,root,field,3));
+        }
         Assert.False(cut.ProvesMixedRootWrites(Basis,session,5,42,[(right,b),(left,a)],root,field,false));
         Assert.False(Exact(new(cursor,[events[0],events[2],events[1]])));
         Assert.False(Exact(new(cursor,[events[0],events[1],Event(b,12)])));

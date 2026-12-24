@@ -126,6 +126,10 @@ internal static class Program
         if (args is ["--s01-owned-mixed-triple-check",var tripleManifest,var tripleOutcome,var tripleRoot] &&
             tripleOutcome is ("confirm" or "refuse") && tripleRoot is ("qty" or "price"))
             return OwnedPnrQuantityChecks.Run(tripleManifest,tripleOutcome=="refuse",sale:tripleRoot=="price",reverse:true,triple:true);
+        if (args is ["--s01-owned-mixed-triple-check",var orderedManifest,var orderedOutcome,var orderedRoot,var orderedIndex] &&
+            orderedOutcome is ("confirm" or "refuse") && orderedRoot is ("qty" or "price") && orderedIndex is ("1" or "2"))
+            return OwnedPnrQuantityChecks.Run(orderedManifest,orderedOutcome=="refuse",sale:orderedRoot=="price",triple:true,
+                tripleRootIndex:orderedIndex=="1" ? 1 : 2);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

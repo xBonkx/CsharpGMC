@@ -41,11 +41,14 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token,
         SqlFinancialArticleSnapshot? financial=null)
     {
-        if (Changes is not [{ Target:{Entity:SqlWriteEntity.Contract} header }] ||
-            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(header.Field,out var kind) ||
-            !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,Changes[0].Desired) ||
-            Changes[0].Expected.Equals(Changes[0].Desired) || !HasArticles ||
-            Positions.Count!=0 || ArticleSource is not {} native || !MatchesMixedHeaderMode(native,kind) || !ReferenceEquals(Basis.Rows,Document.Rows) ||
+        if (Changes.Length is <1 or >2 || ArticleSource is not {} native || !HasArticles ||
+            Positions.Count!=0 || !ReferenceEquals(Basis.Rows,Document.Rows) ||
+            Changes.Select(c=>c.Target).Distinct().Count()!=Changes.Length ||
+            Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Contract ||
+                !SqlTotalsArticlePolicy.TryFindMixedRootArticle(c.Target.Field,out var kind) ||
+                Changes.Length>1 && kind==SqlTotalsArticle.SmrPercent ||
+                !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,c.Desired) ||
+                c.Expected.Equals(c.Desired) || !MatchesMixedHeaderMode(native,kind)) ||
             input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
             number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
             change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) ||
@@ -87,6 +90,26 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         var percentHeader=changesPercent ? native.ProjectPercentHeader(Document,changes) : null;
         if (changesPercent && percentHeader is null || FromArticles(Document,native,changes,percentHeader) is not {} header) return null;
         return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};
+    }
+
+    // A→root→B: keep the exact row delta and already verified finance. The two
+    // disjoint header intents commute with that literal root; reproject only the
+    // header through the same authoritatively prepared native fields.
+    internal AcceptedMoneyImage? WithFollowingMixedArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
+    {
+        if (Prefix is not {ArticleSource:{} source,Changes:[var first]} prior || ArticleValues is not null ||
+            !ReferenceEquals(source,native) || Positions.Count!=1 || Changes is not [{Target.Field:"qty" or "price"}] ||
+            !HasMixedRootProof(native) || !SqlTotalsArticlePolicy.TryFindMixedRootArticle(first.Target.Field,out var a) ||
+            a==SqlTotalsArticle.SmrPercent || input.Adapter is not SqlTotalsArticleCommand article ||
+            !ReferenceEquals(article.Intent,input.Intent) || input.Intent.Changes is not [var second] ||
+            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(second.Target.Field,out var b) || b==a || b==SqlTotalsArticle.SmrPercent ||
+            !article.CanPrecedeArticle(b,native,input.Intent.ClientSessionId,mixedRoot:true) ||
+            !MatchesMixedMode(Document,native,b) || second.Expected.Equals(second.Desired) ||
+            !SqlTotalsArticlePolicy.IsMixedRootPostimage(b,second.Desired) ||
+            FromArticles(prior.Basis,native,[first,second]) is not {} header) return null;
+        var totals=Totals.WithClientArticles(Document.Totals with {Smr=Document.SmrMode=="sum" ? header.Document.Totals.Smr : Document.Totals.Smr},
+            Document.VatTop,header.Document.Totals.Transport,header.Document.Totals.Pnr);
+        return this with {Prefix=header,Document=Document with {Totals=totals,Statistics=EstimateReader.Statistics(totals)},MixedRootProof=null};
     }
 
     private SqlTotalsArticleOriginal? ArticleSource { get; init; }

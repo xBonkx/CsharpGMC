@@ -141,6 +141,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly SqlWriteExpectation[] extraDependencies;
     private readonly long? estimateRootQuantity;
     private readonly bool directCompanyQuantity;
+    private bool directCompanySale { get; init; } // only the ordinary single-cell forward editor
     private readonly bool numberedMainPrice;
     private readonly SqlMaterialMarkupOriginal? materialsPlannedPurchase;
     private readonly SummaryPlanClearTarget[]? summaryPlanClear;
@@ -376,7 +377,9 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
                 unnumberedBase:o.SummaryLink is null && o.Identity.Kind == "dop" ? o.Identity.BaseContractId : null, linked:o) :
                 materialsPlan is null ? null : MaterialsPlannedPurchaseDependencies(materialsPlan),
             witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan,
-            summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear);
+            summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear)
+            { directCompanySale=field=="price" && inputs.Count==1 && nullActPriceIsZero && summaryPlan is null &&
+                materialsPlan is null && !summaryMainSaleClear && o.Identity.CompanyId is >0 };
     }
 
     internal static SqlFinancialGraphCommand CreatePriceLike(SqlFinancialGraphOriginal o,PriceLikeBatchPlan.Plan plan,string field,

@@ -14,6 +14,7 @@ public static partial class SqlServerRateTransfer
         internal readonly Guid Epoch;
         internal TransferData Data { get; }
         internal readonly bool Materials;
+        internal readonly bool SupplierTouchSlot;
         internal readonly long SourceObject, TargetObject;
         internal readonly ReviewedRateObjects? ReviewedObjects;
         internal readonly long? SourceCompany, TargetCompany;
@@ -21,12 +22,14 @@ public static partial class SqlServerRateTransfer
 
         internal OwnedOriginal(string nonce, Guid epoch, TransferData data, bool materials,
             IEnumerable<NativeRateRow> native, long sourceObject, long targetObject,
-            long? sourceCompany = null, long? targetCompany = null, ReviewedRateObjects? reviewedObjects = null)
+            long? sourceCompany = null, long? targetCompany = null, ReviewedRateObjects? reviewedObjects = null,
+            bool supplierTouchSlot = false)
         {
             Nonce = nonce;
             Epoch = epoch;
             Data = new(Freeze(data.Source), Freeze(data.Target), data.ProtectedPrices);
             Materials = materials;
+            SupplierTouchSlot = supplierTouchSlot;
             SourceObject = sourceObject;
             TargetObject = targetObject;
             ReviewedObjects = reviewedObjects;
@@ -52,10 +55,14 @@ public static partial class SqlServerRateTransfer
             Rows[donorId] is { CanKeepPurchase: true } donor && Rows[recipientId] is { CanKeepPurchase: true } recipient &&
             // The legacy transfer never changes a recipient's supplier when the donor has none.
             (donor.Supplier is null || donor.Supplier == recipient.Supplier &&
-                donor.RetainedPlan?.SupplierName == recipient.RetainedPlan?.SupplierName) &&
+                donor.RetainedPlan?.SupplierName == recipient.RetainedPlan?.SupplierName ||
+             SupplierTouchSlot && donor.Supplier is >0 && recipient.ProcurementId is >0 && donor.Supplier!=recipient.Supplier) &&
             donor.PurchasePrice is double source && double.IsFinite(source) && source >= 0d &&
             (recipient.PurchasePrice is not double target || double.IsFinite(target) && target >= 0d) &&
             !Data.ProtectedPrices.Contains(recipientId) && EligibleFormulaPair(donor,recipient,"purchase_price");
+
+        internal bool NeedsSupplierSwitch(int donorId,int recipientId) => Rows.TryGetValue(donorId,out var donor) &&
+            Rows.TryGetValue(recipientId,out var recipient) && donor.Supplier is >0 && donor.Supplier!=recipient.Supplier;
 
         private static bool SamePlanDisplay(NativeRateRow native, RateRow shown) => shown.SupplierId == native.Supplier &&
             (native.RetainedPlan is not { } plan || plan.ItemName == shown.Name);
@@ -98,7 +105,7 @@ public static partial class SqlServerRateTransfer
             CheckFormula(row,ColumnOfRate(field))==FormulaRate.Evaluated;
 
         internal sealed record RateSelection(int DonorId, int RecipientId,
-            IReadOnlyList<(int Field, decimal Amount)>? Reviewed);
+            IReadOnlyList<(int Field, decimal Amount)>? Reviewed,string? ReviewedSupplier=null);
 
         internal OwnedCommand PrepareSingleCustomerPrice(int donorId, int recipientId, bool zeroConfirmed,
             Guid operation, Guid session, bool replaceConfirmed = false,
@@ -125,7 +132,7 @@ public static partial class SqlServerRateTransfer
             Guid operation, Guid session, IReadOnlyDictionary<int, int>? manualChoice = null)
         {
             if (selection.Any(s => s.Reviewed is not { Count: > 0 } || !HasOwnedPurchaseRatePair(s.DonorId, s.RecipientId)))
-                throw new SqlWriteDependencyException("Закупочная цена требует чистого плана без счёта, движения и акта, с проверяемыми формулами. Поставщик источника должен отсутствовать или совпадать.");
+                throw new SqlWriteDependencyException("Закупочная цена требует чистого плана без счёта, движения и акта, с проверяемыми формулами. Смена поставщика требует существующей закупки и защищённой квитанции.");
             return PrepareRates(selection, [RateFields.PurchasePrice], null, replaceConfirmed, operation, session, manualChoice);
         }
 
@@ -152,11 +159,12 @@ public static partial class SqlServerRateTransfer
                 allowZero: zeroConfirmed).ToDictionary(r => r.Source.Id);
             var changes = new List<SqlWriteChange>(selection.Count);
             var fromFormula = false;
-            foreach (var (donorId, recipientId, reviewed) in selection)
+            SupplierSwitch? supplierSwitch=null;
+            foreach (var (donorId, recipientId, reviewed, reviewedSupplier) in selection)
             {
                 var explicitlySelected = manualChoice is not null && manualChoice.TryGetValue(donorId, out var picked) && picked == recipientId;
                 if (pairs.GetValueOrDefault(donorId) is not { Target.Id: var matched, HasChanges: true } pair ||
-                    matched != recipientId || pair.Exact == explicitlySelected || pair.SupplierChange is not null ||
+                    matched != recipientId || pair.Exact == explicitlySelected || pair.SupplierChange!=reviewedSupplier ||
                     reviewed is not null && !pair.Changes.SequenceEqual(reviewed))
                     throw new SqlWriteDependencyException("Не все выбранные строки совпали с предпросмотром. Перенос всего набора отклонён.");
 
@@ -164,6 +172,18 @@ public static partial class SqlServerRateTransfer
                 var recipient = Rows[recipientId];
                 if (fields is [RateFields.PurchasePrice] && (!SamePlanDisplay(donor,pair.Source) || !SamePlanDisplay(recipient,pair.Target!)))
                     throw new SqlWriteDependencyException("Изменились закупочное наименование или поставщик. Повторите предпросмотр.");
+                if(fields is [RateFields.PurchasePrice] && NeedsSupplierSwitch(donorId,recipientId))
+                {
+                    if(selection.Count!=1 || !SupplierTouchSlot || pair.Changes.Length==0 || pair.SupplierChange is null ||
+                        donor.RetainedPlan?.SupplierName!=pair.SupplierChange || recipient.ProcurementId is not >0 ||
+                        !string.Equals(recipient.RetainedPlan?.SupplierName??"",pair.Target!.Supplier,StringComparison.Ordinal))
+                        throw new SqlWriteDependencyException("Смена поставщика допускается только вместе с ценой одной проверенной существующей закупки.");
+                    supplierSwitch=new(recipientId,donorId);
+                    changes.Add(new(new(SqlWriteEntity.Procurement,recipient.ProcurementId.Value,"supplier_id"),
+                        SqlWriteValue.From(recipient.Supplier),SqlWriteValue.From(donor.Supplier)));
+                }
+                else if(pair.SupplierChange is not null)
+                    throw new SqlWriteDependencyException("Поставщик не соответствует исходному снимку.");
                 foreach (var (field, amount) in pair.Changes)
                 {
                     var column = ColumnOfRate(field);
@@ -193,10 +213,13 @@ public static partial class SqlServerRateTransfer
                     Native = Rows.Values.OrderBy(r => r.Id) }, new JsonSerializerOptions { IncludeFields = true })));
             var witness = new SqlWriteExpectation(new(SqlWriteEntity.Contract, Data.Target.Id, "rate_transfer_original"),
                 SqlWriteValue.From(proof));
-            return new(this, new(operation, session, OwnedCommand.FixtureKind, changes, [witness],
+            var dependencies=new List<SqlWriteExpectation>{witness};
+            if(supplierSwitch is { } switched)
+                dependencies.Add(new(new(SqlWriteEntity.Procurement,Rows[switched.Position].ProcurementId!.Value,"transfer_supplier_donor"),SqlWriteValue.From(switched.Donor)));
+            return new(this, new(operation, session, OwnedCommand.FixtureKind, changes, dependencies,
                 atomicGroupId: operation, protocolEpoch: Epoch), history: false, fromFormula: fromFormula,
                 retained: fields is [RateFields.PurchasePrice] ? selection.SelectMany(s => new[] { s.DonorId,s.RecipientId })
-                    .Distinct().Select(id => Rows[id]).Where(r => r.RetainedPlan is not null).ToArray() : []);
+                    .Distinct().Select(id => Rows[id]).Where(r => r.RetainedPlan is not null).ToArray() : [],supplierSwitch:supplierSwitch);
         }
     }
 
@@ -222,19 +245,26 @@ public static partial class SqlServerRateTransfer
         internal int SourceId => original.Data.Source.Id;
         internal SqlWriteIntent Intent { get; }
 
-        internal OwnedCommand(OwnedOriginal original, SqlWriteIntent intent, bool history, bool redo = false, bool fromFormula = false, NativeRateRow[]? retained = null)
+        internal OwnedCommand(OwnedOriginal original, SqlWriteIntent intent, bool history, bool redo = false, bool fromFormula = false, NativeRateRow[]? retained = null,
+            SupplierSwitch? supplierSwitch=null,SqlWriteGeneratedIds.RequestIdentity? priorSupplierTouch=null)
         {
             this.original = original;
             this.retained = retained ?? [];
-            purchase = intent.Changes.All(c => c.Target.Field is "purchase_price" or "formula_purchase_price");
-            if (intent.Changes.Count == 0 ||
-                intent.Changes.Any(c => c.Target.Entity != SqlWriteEntity.Position ||
+            this.supplierSwitch=supplierSwitch;
+            this.priorSupplierTouch=priorSupplierTouch;
+            var rates=intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).ToArray();
+            var other=intent.Changes.Where(c=>c.Target.Entity!=SqlWriteEntity.Position).ToArray();
+            purchase = rates.All(c => c.Target.Field is "purchase_price" or "formula_purchase_price");
+            if (rates.Length == 0 ||
+                rates.Any(c =>
                     !original.Rows.TryGetValue(c.Target.Id, out var row) || row.Owner != original.Data.Target.Id ||
                     purchase && !row.CanKeepPurchase) ||
-                !(purchase || intent.Changes.All(c => c.Target.Field is "price" or "formula_price") ||
-                    intent.Changes.All(c => c.Target.Field is "work_cost" or "work_sell")))
+                !(purchase || rates.All(c => c.Target.Field is "price" or "formula_price") ||
+                    rates.All(c => c.Target.Field is "work_cost" or "work_sell")) ||
+                !ValidSupplierSwitch(original,intent,supplierSwitch,priorSupplierTouch,other,rates,history,redo))
                 throw new SqlWriteDependencyException("Выберите для всего набора закупочную цену, цену клиента или расценки СМР.");
-            positions = intent.Changes.GroupBy(c => c.Target.Id).ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Target.Field));
+            supplierChange=other.SingleOrDefault();
+            positions = rates.GroupBy(c => c.Target.Id).ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Target.Field));
             if (positions.Values.Any(c=>FormulaChange(c) is { } formula &&
                 (!c.ContainsKey(formula.Target.Field[8..]) ||
                  (history && !redo ? formula.Expected.Value is not null || formula.Desired.Value is null :
@@ -268,9 +298,13 @@ public static partial class SqlServerRateTransfer
             if (row.Supplier is long supplier) yield return new(new(SqlWriteEntity.Supplier,supplier,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared);
         }
 
-        internal OwnedCommand CreateInverse(Guid operation, Guid session, SqlWriteExecutionResult result) =>
-            new(original, SqlWriteUndoStep.FromConfirmed(session, Intent, result).CreateInverse(operation, Kind),
-                history: true, redo: history && !redo, fromFormula: fromFormula, retained: retained);
+        internal OwnedCommand CreateInverse(Guid operation, Guid session, SqlWriteExecutionResult result)
+        {
+            var inverse=SqlWriteUndoStep.FromConfirmed(session,Intent,result).CreateInverse(operation,Kind);
+            if(supplierSwitch is not null) inverse=BindPriorSupplierProof(inverse,new(Intent));
+            return new(original,inverse,history:true,redo:history&&!redo,fromFormula:fromFormula,retained:retained,
+                supplierSwitch:supplierSwitch,priorSupplierTouch:supplierSwitch is null?null:new SqlWriteGeneratedIds.RequestIdentity(Intent));
+        }
 
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scopes; }
 
@@ -293,19 +327,20 @@ public static partial class SqlServerRateTransfer
             // ApplyAndRecord proves indexed ranges and exact originals together before taking business locks.
         }
 
-        internal void RequireCurrent(OwnedOriginal current)
+        internal void RequireCurrent(OwnedOriginal current,ProcurementTouch? priorTouch=null)
         {
             // Undo owns the target postimage. A new copy from a different object or
             // from an evaluated formula must still prove the whole reviewed source.
             var recheckPreview = !history || redo && (fromFormula || retained.Length != 0 || original.SourceObject != original.TargetObject);
             if (current.SourceObject != original.SourceObject || current.TargetObject != original.TargetObject ||
                 current.SourceCompany != original.SourceCompany || current.TargetCompany != original.TargetCompany ||
+                supplierSwitch is not null && (!current.SupplierTouchSlot || history && priorTouch is null) ||
                 recheckPreview && (!current.Data.Equals(original.Data) || !SameNative(original.Rows, current.Rows)))
                 throw new SqlWriteDependencyException("КП изменились после предпросмотра. Сначала сверьте перенос.");
             var currentTargets = current.Data.Target.Rows.Select(r => (long)r.Id).ToHashSet();
             foreach (var (position, changes) in positions)
                 if (!currentTargets.Contains(position) || !current.Rows.TryGetValue(position, out var native) ||
-                    !SameCoordinates(original.Rows[position], native) ||
+                    !SameCoordinates(ExpectedSupplierOriginal(original.Rows[position],priorTouch), native) ||
                     (purchase || changes.ContainsKey("price")) && current.Data.ProtectedPrices.Contains(checked((int)position)) ||
                     purchase && !native.CanKeepPurchase ||
                     !MatchesRateOriginal(native,changes))
@@ -356,8 +391,10 @@ public static partial class SqlServerRateTransfer
             RequireIntent(intent);
             RequireOwnedRateIndexedRanges(conn, tx, default, purchase);
             var current = ReadCurrent(conn, tx);
-            RequireCurrent(current);
+            var priorTouch=priorSupplierTouch is { } historyProof?ReadSupplierTouch(conn,tx,historyProof,default):null;
+            RequireCurrent(current,priorTouch);
             UpdateRates(conn, tx,current);
+            var touch=supplierSwitch is null?null:UpdateSupplier(conn,tx);
             using (var audit = new SqlCommand("""
                 INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id)
                 VALUES (SYSDATETIME(),@user,N'contract',@id,N'update',@details,@id,@object)
@@ -371,14 +408,14 @@ public static partial class SqlServerRateTransfer
                     $" · {original.Data.Source.Title} · {positions.Count} поз.";
                 audit.ExecuteNonQuery();
             }
-            var applied = RequireResult(current, ReadCurrent(conn, tx));
-            var receipt = new SqlWriteReceipt(intent, applied);
+            var applied = RequireResult(current, ReadCurrent(conn, tx),touch);
+            var receipt = new SqlWriteReceipt(intent, applied) { GeneratedIdentity=touch is null?null:EncodeSupplierTouch(touch) };
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            _ = RequireResult(current, ReadCurrent(conn, tx));
+            _ = RequireResult(current, ReadCurrent(conn, tx),touch);
             return receipt;
         }
 
-        internal SqlWriteAppliedChange[] RequireResult(OwnedOriginal before, OwnedOriginal after)
+        internal SqlWriteAppliedChange[] RequireResult(OwnedOriginal before, OwnedOriginal after,ProcurementTouch? touch=null)
         {
             static RateDocument Shape(RateDocument doc) => doc with {
                 Rows = doc.Rows.Select(r => r with { Prices = [], Formulas = "", SupplierId = null, Supplier = "" }).ToArray() };
@@ -392,15 +429,16 @@ public static partial class SqlServerRateTransfer
             {
                 var changes = positions.GetValueOrDefault(id);
                 var formula = changes is null ? null : FormulaChange(changes);
-                if (!after.Rows.TryGetValue(id, out var row) || !SameCoordinates(old, row) ||
+                var expected=ExpectedSupplierResult(old,touch);
+                if (!after.Rows.TryGetValue(id, out var row) || !SameCoordinates(expected, row) ||
                     NativeFields.Any(field => !(changes?.TryGetValue(field, out var change) == true
                         ? change.Desired : field=="formulas" && formula is not null ? NextFormulas(old,formula)
-                        : SqlWriteValue.From(old.Value(field))).MatchesNative(row.Value(field))))
+                        : SqlWriteValue.From(expected.Value(field))).MatchesNative(row.Value(field))))
                     throw new SqlWriteDependencyException("Проверка результата переноса не пройдена: изменилось другое значение.");
             }
             return Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,
-                SqlWriteValue.From(before.Rows[c.Target.Id].Value(c.Target.Field)),
-                SqlWriteValue.From(after.Rows[c.Target.Id].Value(c.Target.Field)))).ToArray();
+                SqlWriteValue.From(before.Rows[ReceiptPosition(c.Target)].Value(c.Target.Field)),
+                SqlWriteValue.From(after.Rows[ReceiptPosition(c.Target)].Value(c.Target.Field)))).ToArray();
         }
 
         private void UpdateRates(SqlConnection conn, SqlTransaction tx,OwnedOriginal current)

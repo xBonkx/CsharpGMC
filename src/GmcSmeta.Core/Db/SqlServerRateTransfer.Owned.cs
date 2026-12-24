@@ -158,10 +158,13 @@ public static partial class SqlServerRateTransfer
             SELECT c.id,c.object_id,c.company_id FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
             WHERE c.id IN (@source,@target) AND (c.id<>@target OR ISNULL(c.locked,0)=0)
             """;
-        var guardSql = (hold ? HoldRateTables(pairSql) : pairSql) +
+        var pairProjection=purchase?pairSql.Replace("SELECT c.id,c.object_id,c.company_id",
+            "SELECT c.id,c.object_id,c.company_id,CASE WHEN "+SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate+" THEN 1 ELSE 0 END",StringComparison.Ordinal):pairSql;
+        var guardSql = (hold ? HoldRateTables(pairProjection) : pairProjection) +
             " AND " + OwnedOrdinaryRateDocumentPredicate(hold) + " ORDER BY c.id;";
         long sourceObject = 0, targetObject = 0;
         long? sourceCompany = null, targetCompany = null;
+        var supplierTouchSlot=purchase;
         using (var guard = new SqlCommand(guardSql, conn, tx))
         {
             AddPair(guard, sourceId, targetId);
@@ -169,6 +172,7 @@ public static partial class SqlServerRateTransfer
             using var reader = SqlReadCancellation.ExecuteReader(guard, token);
             while (reader.Read())
             {
+                if(purchase) supplierTouchSlot &= SqlFlag.Read(reader,3);
                 var company = reader.IsDBNull(2) ? (long?)null : SqlInteger.ReadInt64(reader, 2);
                 if (SqlInteger.ReadInt32(reader, 0) == sourceId)
                 {
@@ -217,6 +221,6 @@ public static partial class SqlServerRateTransfer
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)
             throw new SqlWriteDependencyException("Перенос требует полный набор строк и однозначную запись поставщика для каждой строки.");
         var preview = ReadTransfer(conn, tx, sourceId, targetId, materials, 32, token, hold, ownedSinglePrice: true);
-        return new(nonce, epoch, preview, materials, rows, sourceObject, targetObject, sourceCompany, targetCompany, owners);
+        return new(nonce, epoch, preview, materials, rows, sourceObject, targetObject, sourceCompany, targetCompany, owners,supplierTouchSlot);
     }
 }
