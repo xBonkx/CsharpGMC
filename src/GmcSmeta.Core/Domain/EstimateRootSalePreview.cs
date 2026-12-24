@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using FinancialReservation = GmcSmeta.Core.Db.SqlFinancialGraphCommand.FinancialRootSeries.Reservation;
 
 namespace GmcSmeta.Core.Domain;
 
@@ -13,6 +14,9 @@ public static partial class EstimateDeletePreview
         private readonly IReadOnlyDictionary<int,(int Row,int Position)> positions;
         private readonly IReadOnlyDictionary<int,int> sections;
         private readonly ImmutableList<EstimateRow> rows,positionRows;
+        // Per-root identity of the last money-bearing token, not another write
+        // queue. Purchase-only predecessors leave both KP operands unchanged.
+        private readonly ImmutableDictionary<int,FinancialReservation> nativeLatest;
         private readonly ImmutableList<(int Section,int? Parent)> affected;
         private readonly decimal material,work,workRows;
 
@@ -23,10 +27,11 @@ public static partial class EstimateDeletePreview
         private RootSaleProjection(EstimateDocument source,EstimateDocument document,
             IReadOnlyDictionary<int,(int Row,int Position)> positions,IReadOnlyDictionary<int,int> sections,
             ImmutableList<EstimateRow> rows,ImmutableList<EstimateRow> positionRows,
+            ImmutableDictionary<int,FinancialReservation> nativeLatest,
             ImmutableList<(int Section,int? Parent)> affected,decimal material,decimal work,decimal workRows)
         {
             Source=source;Document=document;this.positions=positions;this.sections=sections;
-            this.rows=rows;this.positionRows=positionRows;this.affected=affected;
+            this.rows=rows;this.positionRows=positionRows;this.nativeLatest=nativeLatest;this.affected=affected;
             this.material=material;this.work=work;this.workRows=workRows;
         }
 
@@ -74,7 +79,8 @@ public static partial class EstimateDeletePreview
                     if(section.Amount!=SectionAmount(section.SystemId,fold.Sections,children))return null;
                 }
                 return new(source,source,slots,sections,source.Rows.ToImmutableList(),positions.ToImmutableList(),
-                    ImmutableList<(int,int?)>.Empty,fold.MaterialRaw,fold.WorkRaw,fold.WorkRowsRaw);
+                    ImmutableDictionary<int,FinancialReservation>.Empty,ImmutableList<(int,int?)>.Empty,
+                    fold.MaterialRaw,fold.WorkRaw,fold.WorkRowsRaw);
             }
             catch(OverflowException){return null;}
         }
@@ -83,6 +89,20 @@ public static partial class EstimateDeletePreview
         {
             if(Applied>=10_000||!positions.TryGetValue(edit.PositionId,out var slot)||
                 Source.RoundRows is not bool roundRows)return null;
+            var reservation=edit.FinancialReservation;
+            // A pure display-only prefix may not be relabelled as a native
+            // one (or vice versa). Same formatted amount is not token ownership.
+            if(Applied!=0&&(nativeLatest.Count!=0)!=(reservation is not null))return null;
+            var latest=nativeLatest;
+            if(reservation is not null)
+            {
+                var previous=reservation.Previous;
+                while(previous is {Field:"purchase_price"})previous=previous.Previous;
+                if(!ReferenceEquals(previous,nativeLatest.GetValueOrDefault(edit.PositionId))||
+                    previous is not null&&(!Equals(previous.After.Quantity,reservation.Before.Quantity)||
+                        !previous.After.Sale.Price.Equals(reservation.Before.Sale.Price)))return null;
+                latest=nativeLatest.SetItem(edit.PositionId,reservation);
+            }
             var before=rows[slot.Row];
             try
             {
@@ -110,7 +130,7 @@ public static partial class EstimateDeletePreview
                 decimal currentWork=work-oldValue.Work+newValue.Work;
                 var totals=Totals.FinishEstimateDeletePreview(Source,m,currentWork,Source.Positions);
                 var document=Source with {Rows=nextRows,PositionsInOrder=nextPositions,Totals=totals,Statistics=Statistics(totals,w)};
-                return new(Source,document,positions,sections,nextRows,nextPositions,
+                return new(Source,document,positions,sections,nextRows,nextPositions,latest,
                     affected.Add((section.SystemId,section.ParentSystemId)),m,currentWork,w);
             }
             catch(OverflowException){return null;}

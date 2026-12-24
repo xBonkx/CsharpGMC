@@ -171,6 +171,9 @@ public sealed class EstimateRootSalePreviewTests
         Assert.True(series.TryProject(graph,row.Id,"qty","3",null,out var formulaOnly));
         var unchanged=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(initial.Append(new(row.Id,"qty","3"){FinancialReservation=formulaOnly}));
         Assert.Equal(source.Totals,unchanged.Document.Totals); // literal removal with unchanged native amount
+        Assert.True(series.TryProject(graph,row.Id,"qty","4.125",null,out var staleEqual));
+        Assert.Null(unchanged.Append(new(row.Id,"qty","4.125"){FinancialReservation=staleEqual}));
+        Assert.Null(unchanged.Append(new(row.Id,"qty","4.125"))); // no relabel as pure draft
         Assert.True(series.TryProject(graph,row.Id,"qty","4.125",formulaOnly,out var qty));
         var q=new EstimateEditPreview.Edit(row.Id,"qty","4.125"){FinancialReservation=qty};
         var first=Assert.IsType<EstimateDeletePreview.RootSaleProjection>(unchanged.Append(q));
