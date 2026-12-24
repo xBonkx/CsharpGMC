@@ -181,6 +181,7 @@ internal static class RuntimeLinkedPriceSeriesChecks
         var messages=new List<string>();
         bool scrollDiagnostic=Environment.GetEnvironmentVariable("GMC_LINKED_PRICE_SCROLL_PHASES")=="1";
         var scrollObservations=new List<ScrollObservation>();
+        var scrollAppPhases=new List<(long Id,string Phase,double Ms)>();
         object? burst=null;
         Stopwatch? previousEnter=null;
         bool Paint(Candidate c,EditableEstimateRow row)=>
@@ -234,6 +235,8 @@ internal static class RuntimeLinkedPriceSeriesChecks
                             grid.AddHandler(ScrollViewer.ScrollChangedEvent,observe,true);
                             try
                             {
+                                using var applicationPhases=GridEditInteraction.ObserveInputPhases(grid,
+                                    (phase,ms)=>scrollAppPhases.Add((c.Id,phase,ms)));
                                 var watch=Stopwatch.StartNew();grid.ScrollIntoView(c.Row,col);double scrollCall=watch.Elapsed.TotalMilliseconds;
                                 watch.Restart();grid.UpdateLayout();double layout=watch.Elapsed.TotalMilliseconds;
                                 watch.Restart();cell=ScopedEnterHarness.VisibleCell(grid,c.Row,col);double after=watch.Elapsed.TotalMilliseconds;
@@ -316,6 +319,8 @@ internal static class RuntimeLinkedPriceSeriesChecks
                 $"loaded={observation.Loaded} unloaded={observation.Unloaded} layout_notifications={observation.Layouts} "+
                 $"viewport_changes={observation.ViewportChanges} vertical_delta={observation.VerticalDelta:F2} horizontal_delta={observation.HorizontalDelta:F2}");
         if(narrowOnly)Console.WriteLine($"LINKED_HEADER exact_before_sql_or_next_input={headerBeforeSql.Count}/{targetCount} full_canonical_oracle=true");
+        foreach(var phase in scrollAppPhases.GroupBy(p=>(p.Id,p.Phase)))
+            Console.WriteLine($"LINKED_SCROLL_APP_PHASE row={phase.Key.Id} phase={phase.Key.Phase} inclusive_ms={phase.Sum(p=>p.Ms):F2} count={phase.Count()}");
         foreach(var group in phases.GroupBy(x=>x.Name))
         {
             var times=group.Select(x=>x.Ms).Order().ToArray();
