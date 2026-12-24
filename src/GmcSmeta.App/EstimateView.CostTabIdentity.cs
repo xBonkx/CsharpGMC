@@ -129,6 +129,86 @@ public partial class EstimateView
                 SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next));
     }
 
+    // Availability and the actual handoff must recognize the same linked
+    // history shape. Other estimate/cost-tab history keeps its existing guards.
+    private bool IsLinkedCompanyEstimateTextHistory(SqlWritePreparedCommand command) =>
+        _visibleEstimateMode=="estimate" && _doc is {Kind:"kp",CompanyId:>0} &&
+        _estimate is {} document &&
+        (document.MoneyFromStages || _scopedEstimateFinancial?.Original.Graph.HasOtherContract==true) &&
+        command.Adapter is SqlEstimateIdentityCommand {IsCostTabRootText:false} &&
+        command.Intent.AtomicGroupId is null &&
+        command.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"}}];
+
+    // Compare the actual journal-derived catalog artifact and current native
+    // identity, not the old displayed catalog or the selected cell. An inverse
+    // itself has a newly confirmed artifact, so this also proves Redo.
+    private static bool LinkedCompanyTextTerminal(SqlEstimateIdentityOriginal original,SqlWritePreparedCommand command,
+        SqlWriteExecutionResult result,Guid session)
+    {
+        if(command.Adapter is not SqlEstimateIdentityCommand {IsCostTabRootText:false} text ||
+            !ReferenceEquals(command.Intent,text.Intent) || text.Nonce!=original.Nonce ||
+            command.Intent.AtomicGroupId is not null || command.Intent.ProtocolEpoch!=original.Owner.ProtocolEpoch ||
+            command.Intent.Changes is not [var change] ||
+            change.Target is not {Entity:SqlWriteEntity.Position,Field:"name" or "unit"} target ||
+            !SqlWriteReceipt.IsConfirmed(session,command.Intent,result) ||
+            result.Receipt is not {GeneratedIdentity:{},Changes:[var delta]} receipt ||
+            delta.Target!=target || !delta.Before.Equals(change.Expected) || !delta.After.Equals(change.Desired) ||
+            !original.Owner.Dependencies().All(e=>command.Intent.Expectations.Contains(e)) ||
+            !original.Rows.TryGetValue(target.Id,out var native)) return false;
+
+        // Identity writer binds the original native row in these exact
+        // expectations, including extra_json, the opposite text field, roles
+        // and owner. Preserve every one, substituting only our own after value.
+        var position=command.Intent.Expectations.Where(e=>e.Target.Entity==SqlWriteEntity.Position).ToArray();
+        if(position.Any(e=>e.Target.Id!=target.Id)) return false;
+        var expected=position.ToDictionary(e=>e.Target.Field,e=>e.Expected,StringComparer.Ordinal);
+        var terminal=new (string Field,SqlWriteValue Value)[]
+        {
+            ("system_id",SqlWriteValue.From(native.System)),("parent_id",SqlWriteValue.From(native.Parent)),
+            ("stage_src",SqlWriteValue.From(native.StageSource)),("stage_source_owner",SqlWriteValue.From(native.SourceOwner)),
+            ("out_of_kp",SqlWriteValue.From(native.Outside)),("name",native.Name),("unit",native.Unit),("extra_json",native.Extra)
+        };
+        if(!terminal.All(e=>expected.TryGetValue(e.Field,out var before) &&
+            (e.Field==target.Field?delta.After:before).Equals(e.Value))) return false;
+
+        // A forward command includes the catalog original; its own history
+        // inverse instead includes a prior operation/fingerprint. The actual
+        // confirmed artifact supplies both catalog IDs in either direction.
+        bool forward=expected.ContainsKey("catalog_item_id");
+        if(forward ? expected.Count!=terminal.Length+1 : expected.Count!=terminal.Length+2 ||
+            !expected.ContainsKey("identity_history_operation") || !expected.ContainsKey("identity_history_fingerprint")) return false;
+        try
+        {
+            var proof=text.DecodeProof(receipt.GeneratedIdentity!,new SqlWriteGeneratedIds.RequestIdentity(command.Intent));
+            return proof.Count==1 && proof.TryGetValue(target.Id,out var catalog) &&
+                (!forward || expected["catalog_item_id"].MatchesNative(catalog.Before)) &&
+                native.Catalog.MatchesNative(catalog.After);
+        }
+        catch(System.IO.InvalidDataException) { return false; }
+    }
+
+    private bool LinkedCompanyEstimateTextHistoryCurrent((SqlWritePreparedCommand Command,SqlWriteExecutionResult Result) step)
+    {
+        if(!IsLinkedCompanyEstimateTextHistory(step.Command) || _inlineStagesOn ||
+            _estimate is not {Locked:false} document || _doc is not {} metadata ||
+            _scopedEstimateIdentity is not {} original || original.Nonce!=_scopedReadNonce ||
+            _scopedCursor is not {IsPartial:false} cursor || !ReferenceEquals(_scopedIdentityCursor,cursor) ||
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor)!=true || _scopedFeedCursor.Version!=cursor.Version ||
+            (_scopedAttachFloor is not null && !cursor.IsCompletedContinuationOf(_scopedAttachFloor)) ||
+            !FinancialBasisCurrent(_scopedEstimateFinancial,cursor) || _scopedEstimateFinancial is not {} basis ||
+            _scopedFeedKinds?.Contains(step.Command.Adapter.Kind)!=true) return false;
+        var target=step.Command.Intent.Changes[0].Target;
+        // A history ticket belongs to its immutable document row even if it is
+        // now scrolled out, filtered or not selected. No editor is manufactured.
+        if(document.PositionsInOrder.FirstOrDefault(row=>row.Id==target.Id) is not {} row ||
+            !LinkedCompanyEstimateTextNative(original,basis.Original,row,metadata,document.Form,target.Field) ||
+            !LinkedCompanyTextTerminal(original,step.Command,step.Result,_scopedSession)) return false;
+        var native=original.Rows[target.Id];
+        return basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,target.Id,"name"),out var name) &&
+            basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,target.Id,"unit"),out var unit) &&
+            native.Name.Equals(name) && native.Unit.Equals(unit);
+    }
+
     private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode,bool resumingRead=false)
     {
         if (field is not ("name" or "unit") || original is null || !ReferenceEquals(original, _scopedEstimateIdentity) ||
