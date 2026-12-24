@@ -664,7 +664,7 @@ public static partial class SqlServerExcelExistingUpdate
     // Caller runs InsertAdditionStagingSql before DML and retains both temp tables for those steps.
     internal static void InsertAdditionsInTransaction(SqlConnection conn, SqlTransaction tx,
         long contractId, string fileSha256, IReadOnlyList<ExcelExistingDifference> adds,
-        ExcelExistingAreaProjection? additionProjection, CancellationToken cancellationToken,bool exactExistingCatalog=false)
+        ExcelExistingAreaProjection? additionProjection, CancellationToken cancellationToken,bool protectedCatalog=false,string? newCatalogSeek=null)
     {
         if (adds.Count == 0) return;
         // One unique existing section per incoming system; never create or rename systems.
@@ -734,22 +734,15 @@ public static partial class SqlServerExcelExistingUpdate
               WHERE EXISTS(
                 SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK)
                 WHERE p.system_id=n.sy AND p.parent_id IS NULL
-                    AND p.name=n.name AND p.unit=n.unit))" + (exactExistingCatalog ? """
+                    AND p.name=n.name AND p.unit=n.unit))" + (protectedCatalog ? """
                   + (SELECT COUNT_BIG(*) FROM (SELECT sy,name,unit FROM #excel_new GROUP BY sy,name,unit HAVING COUNT_BIG(*)>1) duplicates)
                   """ : ""), conn, tx))
         {
             if (SqlInteger.RequireInt64(duplicates.ExecuteScalar()) != 0)
                 throw new DBConcurrencyException("Новая позиция уже существует. Повтори сравнение.");
         }
-        if (!exactExistingCatalog)
-        using (var catalog = new SqlCommand(
-            @"WITH src AS (SELECT [key],MIN(name) name,MIN(unit) unit
-              FROM #excel_new GROUP BY [key])
-              INSERT dbo.catalog_items([key],name,unit)
-              SELECT src.[key],src.name,src.unit FROM src
-              WHERE NOT EXISTS(SELECT 1 FROM dbo.catalog_items c WITH (UPDLOCK,HOLDLOCK)
-                  WHERE c.[key]=src.[key])", conn, tx))
-            catalog.ExecuteNonQuery();
+        if (!protectedCatalog || newCatalogSeek is not null)
+            SqlServerExcelPositionBatch.WriteStagedCatalog(conn,tx,existingSection:true,newCatalogSeek);
         using (var insert = new SqlCommand(
             @"MERGE dbo.positions AS target
               USING (

@@ -12,7 +12,8 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     private AcceptedMoneyImage? Prefix { get; init; }
     internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token)
     {
-        if (Changes is not [{ Target:{Entity:SqlWriteEntity.Contract,Field:"pnr_amount"} }] || !HasArticles ||
+        if (Changes is not [{ Target:{Entity:SqlWriteEntity.Contract} header }] ||
+            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(header.Field,out _) || !HasArticles ||
             Positions.Count!=0 || Document.SmrMode!="sum" || !ReferenceEquals(Basis.Rows,Document.Rows) ||
             input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
             number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
@@ -24,14 +25,14 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     }
 
     // The opposite arrival: the already prepared root image remains the first
-    // postimage. Project only the independent PNR article on its exact header.
-    internal AcceptedMoneyImage? WithPnr(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
+    // postimage. Project only the independent client article on its exact header.
+    internal AcceptedMoneyImage? WithClientArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
     {
         if (HasArticles || Positions.Count!=1 || Document.SmrMode!="sum" ||
             Changes is not [{Target.Field:"qty" or "price"}] ||
             input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
-            !article.IsIndependentArticle("pnr_amount") ||
-            input.Intent.Changes is not [{Target.Field:"pnr_amount",Desired.Value:double amount} change] ||
+            input.Intent.Changes is not [{Desired.Value:double amount} change] ||
+            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out _) || !article.IsIndependentArticle(change.Target.Field) ||
             change.Expected.Equals(change.Desired) || !double.IsFinite(amount) || amount<0 ||
             FromArticles(Document,native,input.Intent.Changes) is not {} header) return null;
         return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};

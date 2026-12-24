@@ -230,10 +230,10 @@ public partial class EstimateView
         if (image is null && tab.Burst.Accepted.All(a => a.Field == "purchase_price")) image = tab.Burst.Document;
         if (image is null || tab.Image is not null) return;
         tab.Image = image;
-        if (tab.Mode=="estimate" && tab.Burst.PnrPrefix is {} pnr && tab.Burst.Accepted is [_,var number])
+        if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted is [_,var number])
         {
             var terminal=image;
-            tab.Delta=Task.Run(()=>pnr.Articles.WithRootLiteral(terminal,number.Command,CancellationToken.None));
+            tab.Delta=Task.Run(()=>article.Articles.WithRootLiteral(terminal,number.Command,CancellationToken.None));
         }
         tab.ImageCurrent = current;
         if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)
@@ -254,7 +254,7 @@ public partial class EstimateView
     {
         var mode = _visibleEstimateMode;
         var burst = tab.Burst;
-        if (burst.MixedPnrRead is not null && mode is not ("estimate" or "totals")) return;
+        if (burst.MixedArticleRead is not null && mode is not ("estimate" or "totals")) return;
         if (mode == tab.Mode || tab.Display is not null || tab.SharedPrice is not null ||
             !ReferenceEquals(tab, NavigableCellTab) || !OrdinaryEstimateMoneyOwner ||
             mode == "estimate" && tab.StandaloneCurrent is null && burst.Accepted is [{ Field: "price" or "purchase_price" }]) return;
@@ -308,7 +308,7 @@ public partial class EstimateView
             Same(_scopedSummaryCursor) && Same(_summaryFeedObserved) && !_summaryBusy && !_summaryLoading;
         bool TotalsCurrent() => _totalsRevision == _serverRevision && ReferenceEquals(_totalsFeedOwner, burst.Cursor) &&
             Same(_totalsPublishedCursor) && Same(_totalsFeedObserved) && !_totalsLoading && !_totalsBindingIncomplete &&
-            (_totalsPendingDisplay is null || burst.MixedPnrRead is {} mixedRead && OwnsPnrPublication(burst,mixedRead)) &&
+            (_totalsPendingDisplay is null || burst.MixedArticleRead is {} mixedRead && OwnsMixedArticlePublication(burst,mixedRead)) &&
             _totalsPublishedRead is { HistoryLost: false } read &&
             ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
             read.Document == burst.Document.Totals;
@@ -381,7 +381,7 @@ public partial class EstimateView
                 (input.Field=="qty" ? row.PreviewPriceText==row.DisplayPriceText :
                     input.Field=="price" && row.PreviewPriceText==(next.Price==0m ? "—" : EstimateVisualPolicy.Money(next.Price)));
             var adopted=burst.AdoptedPrefix;
-            var rootPrefix=burst.PnrAfterRoot;
+            var rootPrefix=burst.ArticleAfterRoot;
             if (mode == "estimate" && SharedSaleLayout && (PreparedGroupMoneyReady || adopted is not null || rootPrefix is not null) && !_estimateProjectionPublishing &&
                 _rowViewIndex is { } index && ReferenceEquals(index.Rows, _rows) && !HasActiveEstimateEdit())
             {
@@ -424,9 +424,10 @@ public partial class EstimateView
                 PublishCellMoneyTotals(image, preserveEditor: true);
                 painted = Owns();
                 if (painted && tab.Mode=="totals" && burst.Document is {SmrMode:"sum",RoundRows:true} && _doc.CompanyId is null &&
-                    burst.Accepted is [{Field:"pnr_amount",Command.Adapter:SqlTotalsArticleCommand} articleInput] && !articleInput.Completion.IsCompleted &&
+                    burst.Accepted is [{Command.Adapter:SqlTotalsArticleCommand} articleInput] && !articleInput.Completion.IsCompleted &&
+                    SqlTotalsArticlePolicy.TryFindMixedRootArticle(articleInput.Field,out _) &&
                     burst.TotalsBasis is {MixedFinancial:{HasExactClientBasis:true} financial} read && ReferenceEquals(financial.Cursor,read.Cursor) &&
-                    delta.WarmArticleTotals(read,burst.Cursor) is not null && OwnsPnrPublication(burst,read) &&
+                    delta.WarmArticleTotals(read,burst.Cursor) is not null && OwnsMixedArticlePublication(burst,read) &&
                     ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && _scopedEstimateIdentity is {EstimateCells:true} tree &&
                     tree.Owner==_scopedStructureIdentity && tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId && tree.Nonce==burst.Nonce &&
                     _scopedCells is {} kp && ReferenceEquals(burst.ParentTotalsCells,kp))
@@ -434,9 +435,10 @@ public partial class EstimateView
                     bool Basis() => ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(tree,_scopedEstimateIdentity) &&
                         ReferenceEquals(kp,_scopedCells) && tree.Owner==_scopedStructureIdentity &&
                         ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && ReferenceEquals(burst.Document,_estimate) &&
-                        OwnsPnrPublication(burst,read);
-                    tab.InputPrefix=new WarmEstimatePnr(articleInput,delta,read,Basis,()=>Owns() && Basis() &&
-                        PnrEdit.Text==(image.Totals.Pnr==0m ? "0" : N2(image.Totals.Pnr)) && TotalText.Text==N2(image.Totals.Total),
+                        OwnsMixedArticlePublication(burst,read);
+                    tab.InputPrefix=new WarmEstimateArticle(articleInput,delta,read,Basis,()=>Owns() && Basis() &&
+                        PnrEdit.Text==(image.Totals.Pnr==0m ? "0" : N2(image.Totals.Pnr)) &&
+                        TransportEdit.Text==(image.Totals.Transport==0m ? "0" : N2(image.Totals.Transport)) && TotalText.Text==N2(image.Totals.Total),
                         financial.MatchesMixedRoot);
                 }
             }
@@ -541,17 +543,17 @@ public partial class EstimateView
                     undo.Push(() => RenderTotalsTiles(original, view, oldCost, oldSell, () => ReferenceEquals(original, _costTotalsData)));
                     return RenderTotalsTiles(next, view, cost, sell, Owns);
                 }
-                if (burst.PnrPrefix is {} mixed && mode=="totals")
+                if (burst.ArticlePrefix is {} mixed && mode=="totals")
                 {
-                    // Same frozen financial rows, same native PNR publication. Neither another
+                    // Same frozen financial rows, same native client-article publication. Neither another
                     // SQL opening nor A's old seven-line forecast can represent B's costs.
-                    if (!TotalsCurrent() || !OwnsPnrPublication(burst,mixed.Read) || mixed.Read.MixedFinancial is not {} financial) return;
+                    if (!TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixed.Read) || mixed.Read.MixedFinancial is not {} financial) return;
                     var sums = tab.SummaryAmounts ?? await Task.Run(() =>
                         delta.ProjectSummary(financial.Summary, financial.Amounts, token), token);
-                    if (sums is null || !Current() || !TotalsCurrent() || !OwnsPnrPublication(burst,mixed.Read) ||
+                    if (sums is null || !Current() || !TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixed.Read) ||
                         sums.Data.DocumentTotals != image.Totals) return;
                     tab.SummaryAmounts = sums;
-                    painted=PaintWarmTotals(mixed.Read.Totals,delta.TotalsView(mixed.Read.Totals,sums),()=>OwnsPnrPublication(burst,mixed.Read));
+                    painted=PaintWarmTotals(mixed.Read.Totals,delta.TotalsView(mixed.Read.Totals,sums),()=>OwnsMixedArticlePublication(burst,mixed.Read));
                     return;
                 }
                 if (mode=="totals" && TotalsCurrent() && _doc.CompanyId is null && tab.Mode=="estimate" && burst.HeaderOriginal is {} header &&
@@ -666,7 +668,8 @@ public partial class EstimateView
                         tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId && tree.Nonce==burst.Nonce &&
                         TotalsGrid is {} totalsGrid && _totalsShownData is {} confirmed && confirmed.SameTotals(original) &&
                         delta.Positions.TryGetValue(warm.Input.Id,out var rootImage) && RootPaint(warm.Input,warm.Source,rootImage.After) &&
-                        projection.MatchesShownArticle("pnr","sell",native.Value(SqlTotalsArticle.PnrAmount)))
+                        (projection.MatchesShownArticle("pnr","sell",native.Value(SqlTotalsArticle.PnrAmount)) ||
+                         projection.MatchesShownArticle("trans","sell",native.Value(SqlTotalsArticle.TransportAmount))))
                     {
                         var visit=_totalsFeedVisit; var items=totalsGrid.ItemsSource;
                         bool Basis() => ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(native,_scopedTotalsGridOriginal) &&

@@ -212,13 +212,7 @@ public static partial class SqlServerActs
             }
         }
 
-        var nameById = systemRows.ToDictionary(s => s.Id, s => s.Name);
-        // System.label: «П1 › отметка +0,000» — подразделы с родителем
-        var systems = systemRows
-            .Select(s => new ActSheetSystem(s.Id,
-                s.Parent != 0 ? nameById.GetValueOrDefault(s.Parent) + " › " + s.Name : s.Name,
-                s.Parent != 0, s.Parent))
-            .ToList();
+        var systems = ProjectActSystems(systemRows);
 
         var (rows, refNumbers, refDisplay) = transaction?.IsolationLevel == IsolationLevel.Snapshot
             ? KsActSheetProjection.NumberLoadedRows(systemRows, positions, numManual, token)
@@ -226,6 +220,15 @@ public static partial class SqlServerActs
         token.ThrowIfCancellationRequested();
         return (new ActSheetData(systems, rows, refNumbers, refDisplay, numManual, form)
         { NativeOwner=transaction?.IsolationLevel==IsolationLevel.Snapshot ? (contractId,actId) : null }, details);
+    }
+
+    internal static IReadOnlyList<ActSheetSystem> ProjectActSystems(IReadOnlyList<(long Id,string Name,long Parent)> rows)
+    {
+        var nameById = rows.ToDictionary(s => s.Id, s => s.Name);
+        // System.label: «П1 › отметка +0,000» — подразделы с родителем.
+        return rows.Select(s => new ActSheetSystem(s.Id,
+            s.Parent != 0 ? nameById.GetValueOrDefault(s.Parent) + " › " + s.Name : s.Name,
+            s.Parent != 0, s.Parent)).ToList();
     }
 
     private const string systemsQuery =

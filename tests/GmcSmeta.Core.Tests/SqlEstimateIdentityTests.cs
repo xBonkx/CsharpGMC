@@ -277,6 +277,59 @@ public sealed class SqlEstimateIdentityTests
             original, 1, "unit", new string('м', 33), Guid.NewGuid(), session));
     }
 
+    [Theory]
+    [InlineData("Монтаж воздуховода","Воздуховод")]
+    [InlineData("Воздуховод","Монтаж воздуховода")]
+    public void CompanySummaryKindChangeUsesTheIndependentRootProofAndOwnCatalogHistory(string beforeName,string afterName)
+    {
+        var owner=Owner() with { CompanyId=19L,Form="kp" };
+        var row=R(1,name:beforeName,unit:"шт",quantity:5);
+        var original=new SqlEstimateIdentityOriginal(Nonce,owner,[row]) { EstimateCells=true };
+        SqlFinancialGraphOriginal Graph(Row visible)
+        {
+            var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+            void Put(string f,object? v)=>cells[new(SqlWriteEntity.Position,visible.Id,f)]=V(v);
+            Put("name",visible.Name.Value); Put("unit",visible.Unit.Value); Put("qty",visible.Quantity.Value);
+            Put("system_id",visible.System); Put("parent_id",visible.Parent); Put("stage_src",visible.StageSource);
+            Put("out_of_kp",visible.Outside);
+            cells[new(SqlWriteEntity.System,visible.System,"contract_id")]=V(owner.ContractId);
+            return new(Nonce,owner,new(owner.ContractId,cells)) { IndependentCompanyQuantities=new HashSet<long>{1} };
+        }
+        var graph=Graph(row);
+        Assert.True(SqlServerCostSummary.MatchesSummaryCompanyRenameSource(original,graph,1,11,beforeName,"шт"));
+        Assert.False(SqlServerCostSummary.MatchesSummaryCompanyRenameSource(original,graph with { IndependentCompanyQuantities=null },1,11,beforeName,"шт"));
+        Assert.False(SqlServerCostSummary.MatchesSummaryCompanyRenameSource(original,Graph(row with { Quantity=V(5.00000001d) }),1,11,beforeName,"шт"));
+        Assert.False(SqlServerCostSummary.MatchesSummaryCompanyRenameSource(original,graph with { Identity=owner with { CompanyId=27 } },1,11,beforeName,"шт"));
+        var session=Guid.NewGuid();
+        var command=SqlEstimateIdentityCommand.CreateCostTabRootText(original,1,"name",afterName,Guid.NewGuid(),session);
+        Assert.True(command.RequiresCompanyCostTabLeaf);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="cost_tab_company_independent_leaf" && e.Expected.MatchesNative(true));
+        Assert.Single(command.Intent.Changes);
+        var shown=new CostSummaryRow(1,11,beforeName,"шт",5m,"",10m,50m,0m,0m,
+            false,false,false,false,2m,10m,0m,0m,false,2m,false,EstimateStatistics.IsWorkName(beforeName))
+            { ProcurementIdentityKnown=true };
+        var data=new CostSummaryData([], [shown], [], [], 0m) {
+            Origin=new((int)owner.ContractId,"qa","pilot","",true),
+            DocumentTotals=new((int)owner.ContractId,"kp",owner.Form,0m,50m,0m,50m,50m,0m,1) };
+        var preview=SqlServerCostSummary.PreparedSummaryTextRows(data,command.Intent.Changes,command,company:graph);
+        Assert.Equal(shown with { Name=afterName,Work=EstimateStatistics.IsWorkName(afterName) },Assert.Single(preview!).Value);
+        Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data,command.Intent.Changes,command));
+        Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data with { Rows=[shown with { NativeProcurementId=25 }] },
+            command.Intent.Changes,command,company:graph));
+        var after=row with { Name=V(afterName),Catalog=V(72L) };
+        var observed=new SqlEstimateIdentityOriginal(Nonce,owner,[after]) { EstimateCells=true };
+        var receipt=Confirm(command);
+        var proof=command.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{1,new(71,72)}});
+        Assert.True(command.MatchesRootTextReceipt(receipt.Receipt!,observed,proof,false,Graph(after)));
+        Assert.False(command.MatchesRootTextReceipt(receipt.Receipt!,observed,proof,false));
+        Assert.False(command.MatchesRootTextReceipt(receipt.Receipt!,observed,proof,false,Graph(after) with { IndependentCompanyQuantities=null }));
+        Assert.False(command.MatchesRootTextReceipt(receipt.Receipt!,observed,proof,true,Graph(after)));
+        var undo=command.CreateInverse(session,receipt,Guid.NewGuid());
+        Assert.True(undo.RequiresCompanyCostTabLeaf);
+        Assert.Equal(V(beforeName),Assert.Single(undo.Intent.Changes).Desired);
+        Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="cost_tab_company_independent_leaf" && e.Expected.MatchesNative(true));
+    }
+
     [Fact]
     public void RootManualAreaAffectsOnlyTheOverrideAndUndoUsesCurrentQuantityForDisplay()
     {

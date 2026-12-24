@@ -67,8 +67,8 @@ public partial class EstimateView
     private SqlServerCostTotals.OwnedTotals? _totalsPublishedRead;
     // A terminal mixed read may finish while КП is visible. Keep only that verified
     // immutable result; normal refresh/invalidation or a changed owner drops it.
-    private sealed record VerifiedPnrFrame(SqlServerCostTotals.OwnedTotals Read, string Revision, string Connection, string Nonce, Guid Session);
-    private VerifiedPnrFrame? _pnrTerminal;
+    private sealed record VerifiedMixedArticleFrame(SqlServerCostTotals.OwnedTotals Read, string Revision, string Connection, string Nonce, Guid Session);
+    private VerifiedMixedArticleFrame? _mixedArticleTerminal;
     private int _totalsFeedVisit;
     private bool _totalsBindingIncomplete;
     private readonly SemaphoreSlim _totalsReadGate = new(1, 1);
@@ -174,7 +174,7 @@ public partial class EstimateView
     private void InvalidateCostTotals()
     {
         SupersedeTotalsRead();
-        _pnrTerminal = null;
+        _mixedArticleTerminal = null;
         _costTotalsData = null;
         _totalsPublishedRead = null;
         _totalsTransportInput = null;
@@ -218,7 +218,7 @@ public partial class EstimateView
     {
         if (_estimate is null || TotalsPanel is null || _detached) return;
         if (_totalsLoading || _costTabSavingMode == "totals") return;
-        if (TryPublishPnrTerminal()) return;
+        if (TryPublishMixedArticleTerminal()) return;
         // A return before the parent settles must not replace the source receipt window.
         // SetDocument requests the authoritative tab read again after resetting this FIFO.
         if (_totalsPendingDisplay is null && _scopedCellBurst?.TotalsBasis is not null &&
@@ -373,8 +373,8 @@ public partial class EstimateView
         }
     }
 
-    private VerifiedPnrFrame? CapturePnrTerminal(EstimateLoad? loaded) =>
-        loaded is {FeedHistoryLost:false, VerifiedPnrRootRead:{} read, PnrRootSource:{} before} &&
+    private VerifiedMixedArticleFrame? CaptureMixedArticleTerminal(EstimateLoad? loaded) =>
+        loaded is {FeedHistoryLost:false, VerifiedMixedRootRead:{} read, MixedRootSource:{} before} &&
         _scopedReadNonce is {} nonce && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
         ReferenceEquals(before,_totalsPublishedRead) && ReferenceEquals(before.Cursor,_totalsPublishedCursor) &&
         ReferenceEquals(_costTotalsData,before.Totals) && ReferenceEquals(before.Original,_scopedTotalsGridOriginal) &&
@@ -383,10 +383,10 @@ public partial class EstimateView
         read.EnabledKinds.SetEquals(before.EnabledKinds) && _scopedFeedKinds is {} kinds && read.EnabledKinds.SetEquals(kinds) &&
         loaded.Revision==_serverRevision ? new(read,loaded.Revision,_sqlConnectionString,nonce,_scopedSession) : null;
 
-    private bool TryPublishPnrTerminal(Func<bool>? parentCurrent=null)
+    private bool TryPublishMixedArticleTerminal(Func<bool>? parentCurrent=null)
     {
-        if (_pnrTerminal is not {} frame || _visibleEstimateMode!="totals" || !TotalsPanel.IsVisible) return false;
-        _pnrTerminal=null;
+        if (_mixedArticleTerminal is not {} frame || _visibleEstimateMode!="totals" || !TotalsPanel.IsVisible) return false;
+        _mixedArticleTerminal=null;
         var read=frame.Read;
         bool Owner() => parentCurrent?.Invoke()!=false && !_detached && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
             _contractId==read.Original?.ContractId && frame.Connection==_sqlConnectionString && frame.Nonce==_scopedReadNonce &&
@@ -784,7 +784,8 @@ public partial class EstimateView
             return;
         }
         var column = e.Column.SortMemberPath ?? "";
-        if (_scopedCellBurst is { } burst && WarmTotalsInput(burst) is not null && (row.Key!="pnr" || column!="sell"))
+        if (_scopedCellBurst is { } burst && WarmTotalsInput(burst) is not null &&
+            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(TotalsField(row.Key,column),out _))
         { e.Cancel = true; return; }
         if (row.CanEdit(column) && CanEditTotalsArticle(row.Key, column))
         {

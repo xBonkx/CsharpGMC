@@ -56,8 +56,11 @@ public partial class EstimateView
         var native = CostTabRootIdentity(id, row.SystemId, row.Name, row.Unit, field, _scopedSummaryCursor, _summaryFeedKinds);
         if (!row.IsWork || native is null) return native;
         return field == "name" && row is { SupplierRaw.Length: 0, SupplierMixed: false, SupplierGroupKey: null } &&
-            SummarySupplierSelectionDocument && SqlServerCostSummary.MatchesSummaryWorkRenameSource(native,
-                _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id, "qty")), id, row.SystemId, row.Name, row.Unit)
+            (SummarySupplierSelectionDocument && SqlServerCostSummary.MatchesSummaryWorkRenameSource(native,
+                _scopedSummaryNumbers?.Numbers.GetValueOrDefault((id, "qty")), id, row.SystemId, row.Name, row.Unit) ||
+             FinancialBasisCurrent(_scopedSummaryFinancial,_scopedSummaryCursor) &&
+                SqlServerCostSummary.MatchesSummaryCompanyRenameSource(native,_scopedSummaryFinancial!.Original,
+                    id,row.SystemId,row.Name,row.Unit))
             ? native : null;
     }
 

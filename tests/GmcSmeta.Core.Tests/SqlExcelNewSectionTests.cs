@@ -410,6 +410,51 @@ public sealed class SqlExcelNewSectionTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanCatalogCreations(b,["unknown"]));
     }
 
+    [Fact]
+    public void ExistingSectionRootsShareOneCreatedKeyAndUseTheSameProtectedCatalogStageAsSectionAppend()
+    {
+        var (block,old)=MixedBlock();
+        block.Sections.RemoveAt(1);
+        block.Sections[0].Positions.Add(new(){Name="Новый выключатель",Unit="шт.",Number="2",Quantity=1,SourceRow=4});
+        block.Sections[0].Positions.Add(new(){Name="Шина",Unit="шт.",Number="3",Quantity=2,SourceRow=5});
+        var other=new ExcelImportSection{Name="Другая система"};
+        other.Positions.Add(new(){Name="Новый выключатель",Unit="шт.",Quantity=3,SourceRow=6});
+        block.Sections.Add(other);
+        var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],
+            ExcelExistingUpdatePlan.Flatten([block]),["Оборудование","Другая система"]);
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,
+            [new(14,null,"Оборудование",null),new(15,null,"Другая система",null)]));
+        Assert.Equal(new[]{14L,15L},selected.ExistingSections);
+        Assert.Equal(old,Assert.Single(selected.Kept).Existing);
+        var missing=Catalog.Key("Новый выключатель","шт.");
+        var created=Assert.Single(SqlExcelAppendCommand.PlanCatalogCreations(selected.Added,[missing])!);
+        Assert.Equal(new SqlExcelAppendCommand.CatalogInput(missing,"Новый выключатель","шт."),created);
+        Assert.Contains(Catalog.Key("Шина","шт."),SqlExcelAppendCommand.SpecificationCatalogKeys(selected.Added));
+
+        const string seek="WITH (UPDLOCK,HOLDLOCK,FORCESEEK ([ux] ([key]))) ";
+        var rootSql=SqlServerExcelPositionBatch.StagedCatalogSql(true,seek);
+        var sectionSql=SqlServerExcelPositionBatch.StagedCatalogSql(false,seek);
+        Assert.Equal(sectionSql,rootSql.Replace("[key] AS catalog_key","catalog_key AS catalog_key")
+            .Replace("FROM #excel_new GROUP BY [key]","FROM #excel_rows GROUP BY catalog_key"));
+        Assert.Contains(SqlServerDatabase.NewExcelCatalogWitnessSql,rootSql);
+        Assert.Contains(SqlServerDatabase.NewExcelCatalogOutputSql,rootSql);
+        Assert.Contains("FROM dbo.catalog_items ci "+seek,rootSql);
+        Assert.DoesNotContain("#copy_new_catalog",SqlServerExcelPositionBatch.StagedCatalogSql(true,null));
+
+        // Undo is still constructed exclusively from the generated POSITION IDs; the
+        // new common catalog card is retained by its existing receipt audit digest.
+        var shape=SqlKpCopyUndoSql.AppendedRootsShape([new(14,12),new(15,4)],[70,71,72],[2,1]);
+        Assert.Equal(new[]{70L,71L,72L},shape.Select(p=>p.Id));
+        Assert.Equal(new[]{14L,14L,15L},shape.Select(p=>p.SystemId));
+        Assert.DoesNotContain(shape,p=>p.Id==777); // catalog ID does not enter the removal map
+        other.Positions[0].Name="НОВЫЙ ВЫКЛЮЧАТЕЛЬ";
+        var conflictingPlan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],
+            ExcelExistingUpdatePlan.Flatten([block]),["Оборудование","Другая система"]);
+        var conflicting=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,conflictingPlan.Differences,
+            [new(14,null,"Оборудование",null),new(15,null,"Другая система",null)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.PlanCatalogCreations(conflicting.Added,[missing]));
+    }
+
     [Theory]
     [InlineData("exact")]
     [InlineData("missing")]

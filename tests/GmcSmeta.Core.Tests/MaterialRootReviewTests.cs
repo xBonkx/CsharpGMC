@@ -102,6 +102,37 @@ public sealed class MaterialRootReviewTests
     }
 
     [Fact]
+    public void NarrowMaterialsProofUsesExactlyTheSameEligibilityWithoutTransportingNativeValues()
+    {
+        var summary=SqlPlainPositionRead.SummaryRootProofSql;
+        var materials=SqlPlainPositionRead.MaterialsRootProofSql;
+        const string from="FROM dbo.positions p";
+        Assert.Equal(summary[summary.IndexOf(from,StringComparison.Ordinal)..],
+            materials[materials.IndexOf(from,StringComparison.Ordinal)..]);
+        Assert.StartsWith("SELECT pm.epoch,p.id",materials);
+        Assert.DoesNotContain("{{",materials);
+        Assert.Equal(10,Enumerable.Range(1,2500).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Count());
+    }
+
+    [Fact]
+    public void NarrowMaterialsProofRejectsUnexpectedRowsGenerationAndOrder()
+    {
+        Guid epoch=Guid.NewGuid();
+        var known=new HashSet<long>{1,5,10};
+        IReadOnlyList<long>? Read(params (Guid Epoch,long Id)[] ids)
+        {
+            using var reader=ScriptedReader.Of((new[]{"epoch","id"},ids.Select(id=>new object?[]{id.Epoch,id.Id}).ToArray()));
+            return SqlPlainPositionRead.DecodeMaterialsRootProof(reader,epoch,known,default);
+        }
+        Assert.Equal(new long[]{1,10},Read((epoch,1),(epoch,10)));
+        Assert.Empty(Read()!);
+        Assert.Null(Read((epoch,5),(epoch,1)));
+        Assert.Null(Read((epoch,5),(epoch,5)));
+        Assert.Null(Read((epoch,20)));
+        Assert.Null(Read((Guid.NewGuid(),1)));
+    }
+
+    [Fact]
     public void OtherTransactionConnectionIsolationOrPartialCursorRunsTheUnchangedReview()
     {
         using var conn=new SqlConnection();

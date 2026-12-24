@@ -316,10 +316,10 @@ public partial class EstimateView : UserControl
         _summaryTransferredSystemsRevision = null;
         _costTabDocumentReadbackPending = false;
         if (!ReferenceEquals(_estimateSearchIndex?.Rows, est.Rows)) _estimateSearchIndex = null;
-        var verifiedPnr = CapturePnrTerminal(scopedInsert);
+        var verifiedMixedArticle = CaptureMixedArticleTerminal(scopedInsert);
         InvalidateCostSummary();
         InvalidateCostTotals();
-        _pnrTerminal = verifiedPnr;
+        _mixedArticleTerminal = verifiedMixedArticle;
         CancelMaterialsRead(); // a new authoritative estimate supersedes a clean in-flight read
         var selectedId = (EstimateGrid.SelectedItem as EditableEstimateRow)?.Id;
         ReconcilePendingInsert(est);
@@ -430,7 +430,7 @@ public partial class EstimateView : UserControl
         // Undo snapshot was captured with the estimate on the background thread
         // and applied by ReloadDocumentAsync, after checking the SQL revision.
         if (_visibleEstimateMode == "summary") _ = LoadCostSummaryAsync();
-        if (_visibleEstimateMode == "totals" && !TryPublishPnrTerminal(FocusOwnerCurrent) &&
+        if (_visibleEstimateMode == "totals" && !TryPublishMixedArticleTerminal(FocusOwnerCurrent) &&
             !TryPublishParentTotals(scopedInsert, FocusOwnerCurrent)) _ = LoadCostTotalsAsync();
         if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
         if (_inlineStagesOn)

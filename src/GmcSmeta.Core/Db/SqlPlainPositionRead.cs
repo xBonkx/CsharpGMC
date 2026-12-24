@@ -12,9 +12,9 @@ internal static class SqlPlainPositionRead
     // Unconverted business writers are rejected by the admitted database's DML guards.
     private const string KeyedPositions = "FROM (VALUES {{targets}}) requested(contract_id,position_id,ordinal{{maskColumn}}) " +
         "JOIN dbo.positions p ON p.id=requested.position_id";
-    private const string CandidateSql = """
-        SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,{{value}},c.name,sy.name,c.form,requested.ordinal{{extra}}
-        """ + " " + KeyedPositions + " " + """
+    private const string CandidateColumns =
+        "SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,{{value}},c.name,sy.name,c.form,requested.ordinal{{extra}}";
+    private const string CandidateSql = CandidateColumns + " " + KeyedPositions + " " + """
         JOIN dbo.systems sy ON sy.id=p.system_id
         JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id
         CROSS JOIN dbo.gmc_write_protocol pm
@@ -82,6 +82,10 @@ internal static class SqlPlainPositionRead
             AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id OR
               (ch.parent_id=p.id AND (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL)))
             """, StringComparison.Ordinal);
+    // Structural save of a proved direct root/component family needs the
+    // strict absence rules of the combined projection, not the wider palette.
+    internal static readonly string PlainComponentFamilyReceiptEligibility = MaterialNoteComponentEligibility + " " +
+        ActiveKpArchive + " " + NoAgreementMapping;
     // The existing unsigned KP palette also admits existing procurement rows,
     // but neither it nor the supplier picker inherits the note-only exception.
     private static readonly string EstimateColorPositionEligibility = MaterialNoteComponentEligibility
@@ -1016,13 +1020,51 @@ internal static class SqlPlainPositionRead
     // Summary already read the five FLOAT columns in the opening Snapshot. Only
     // fetch identity, formulas and proof. Every eligible row is an in-KP root
     // with no procurement and no children; the caller checks each returned ID.
-    internal static readonly string SummaryRootProofSql = WithSchema32Eligibility(CandidateSql)
+    private static string WholeOwnerRootProof(string template) => WithSchema32Eligibility(template)
         .Replace(KeyedPositions, "FROM dbo.positions p", StringComparison.Ordinal)
         .Replace("requested.contract_id", "@contract", StringComparison.Ordinal)
         .Replace("requested.ordinal", "p.id", StringComparison.Ordinal)
-        .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
-        .Replace("{{extra}}", ",p.formulas", StringComparison.Ordinal)
         .Replace("{{lockPredicate}}", "AND ((@mask & 93)=0 OR c.locked=0) AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
+
+    internal static readonly string SummaryRootProofSql = WholeOwnerRootProof(CandidateSql)
+        .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
+        .Replace("{{extra}}", ",p.formulas", StringComparison.Ordinal);
+
+    // Materials' opening has already decoded every native operand and cost-text
+    // value. This uses exactly the whole-owner root predicate, returning only
+    // the eligible IDs and their epoch after the passive table has been offered.
+    internal static readonly string MaterialsRootProofSql = WholeOwnerRootProof(
+        CandidateSql.Replace(CandidateColumns,"SELECT pm.epoch,p.id",StringComparison.Ordinal));
+
+    internal static IReadOnlyList<long>? ReadMaterialsRootProof(SqlConnection conn,SqlTransaction tx,long contract,
+        SqlPositionFeedFields fields,Guid epoch,IReadOnlySet<long> known,CancellationToken token)
+    {
+        if (fields is not (SqlPositionFeedFields.PurchasePrice or SqlPositionFeedProjection.MaterialsDraftFields))
+            throw new ArgumentException("Expected Materials root fields.");
+        SqlFeedSnapshot.RequireSnapshot(conn,tx);
+        using var command=new SqlCommand(MaterialsRootProofSql,conn,tx);
+        command.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
+        command.Parameters.Add("@mask",SqlDbType.Int).Value=(int)fields;
+        using var cancel=SqlReadCancellation.Register(command,token);
+        using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(command,token);
+        return DecodeMaterialsRootProof(reader,epoch,known,token);
+    }
+
+    internal static IReadOnlyList<long>? DecodeMaterialsRootProof(IDataReader reader,Guid epoch,
+        IReadOnlySet<long> known,CancellationToken token)
+    {
+        var ids=new List<long>();
+        long previous=0;
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            long id=SqlInteger.ReadInt64(reader,1);
+            if(id<=previous || !known.Contains(id) || reader.GetGuid(0)!=epoch) return null;
+            ids.Add(id); previous=id;
+        }
+        token.ThrowIfCancellationRequested();
+        return reader.NextResult() ? null : ids;
+    }
 
     // The projected rows are selected once, even when several fields of the same row
     // have changed. The raw JSON column is fetched at most once per requested row.

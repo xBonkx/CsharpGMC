@@ -665,3 +665,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1147 · №15.2 · Полное КП: общие строки таблицы и native identity · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary full same Snapshot all stage_src NULL: EstimateReader добавляет только catalog_item_id к своему positions result, общий SqlEstimateIdentityOriginal.ReadRow mapping переносит exact native NULL/qty/area/formulas/extra/name/unit. Один полный SELECT N строк вместо двух, 2500–10000 rows repeated transport removed. Owner/fixture/epoch/budget exact, linked/sparse/nonordinary fallback. Живой замер отдельно.
 
 Общие проверки A1142–A1147: Windows-target Release App.Checks 150 предупреждений / 0 ошибок; Core.Tests 373/374 PASS, 0 пропусков. Исправлены only test fixture формульного native conversion, нумерация synthetic color section и native ScriptedReader; код совпадает с проверенной сборкой. Один прежний source-сбой SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback уже воспроизведён на предыдущем 89488a0 (тот же assertion); файл кода проверки не менялся. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.
+
+<a id="s01-accept-a1148"></a>
+
+- [ ] **№A1148 · №03 · Новая номенклатура при повторном импорте в существующие разделы · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary roots в нескольких existing sections, новые catalog keys с exact missing-key/gap seek, общий PlanCatalogCreations/CatalogWitness/OUTPUT и VerifyCreatedCatalog после журнала. RootAppendV2 payload, retained audit binds native card IDs/rows; собственный Undo удаляет только generated rows, сохраняет общие catalog cards; Redo проверяет существующие карточки, не повторяет INSERT. Mixed new sections+roots, qty+append и nested/formula отдельно.
+
+<a id="s01-accept-a1149"></a>
+
+- [ ] **№A1149 · №05 · Удаление private доппозиции подраздела · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Один непосредственный подраздел, остаётся хотя бы одна строка, exact whole two-level native tree/owner/order/raw names, private selected membership/links/financial/header/tag/requisites, общий ProjectActSystems/NumberRows; own native terminal receipt. Legacy необратимое удаление с подтверждением, Undo не предусматривался. Shared, signed, allocations, formulas и более глубокие/междочерние/last-child остаются.
+
+<a id="s01-accept-a1150"></a>
+
+- [ ] **№A1150 · №09/15.3 · Транспорт клиенту ↔ цена/количество КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Четыре пары обоих направлений обычного sum КП, shared TryFindMixedRootArticle (PNR/TransportAmount), WarmTotalsRoot/ArticlePrefix, один FIFO/AcceptedMoneyImage/ordered pair receipts, shared sparse root/header и own Undo. Проверить late ACK, отказ/unknown, peer, возврат, cold и другие поля.
+
+<a id="s01-accept-a1151"></a>
+
+- [ ] **№A1151 · №10 · Смена вида строки в Сводной КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary KP company, form KP/пустая, independent root без procurement/child/act/stage/movements; existing SqlEstimateIdentityCommand + shared DirectCompanyQuantity proof before/after/own inverse, native exact name/unit/qty/system/owner. View uses PreparedSummaryTextRows, ACK exact same-snapshot graph, fallback point readback. Не расширяет редактирование справочника организаций и сложные owners.
+
+<a id="s01-accept-a1152"></a>
+
+- [ ] **№A1152 · №13 · Сохранение порядка по цветам полных прямых семей · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary flat parent+direct components в одном разделе, no formulas/м²/procurement/fact/linked/movement/nested; existing frozen order by root color moves whole family, child color не отделяет строку. Async read-only selected section proof после menu open, button only exact view/cursor, reuse prepared intent; existing order receipt/after-journal and Undo/Redo. Flat route unchanged. Проверить peers/links/new child и late ACK.
+
+<a id="s01-accept-a1153"></a>
+
+- [ ] **№A1153 · №15.2 · Материалы: один narrow eligibility SELECT после первого экрана · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same Snapshot native root qty/price/plan/formulas/name/unit/catalog/notes/color уже прочитаны; shared WholeOwnerRootProof id+epoch, >256 independent remaining candidates (2500:10 keyed SELECT→1), budget/owner/tx/epoch/exact membership same, prior manifest/nonce and fallback. Opening positions SQL и пассивный offer прежние, proof только после displayReady. Нет live SQL timing.
+
+Общие проверки A1148–A1153: Windows-target Release App.Checks 150 предупреждений / 0 ошибок после устранения двух ошибок интеграции C# (header.Field, this.field). Core.Tests 480/482 PASS, 0 пропусков. Source assertions MaterialsSnapshotProjectionSourceTests и CostTabIdentityPreviewSourceTests уточнены с сохранением first-paint/owner/readback fence, проходят. Два старых source-сбоя SpecificationUpdateEntrySourceTests.ScopedExcelHistoryRevalidatesItsExactOwnedStepBeforeFifoAndUsesCanonicalReadback и VisibleTotalsTransportSubmitTests.VerifiedParentCanPaintTheSameTotalsReadWithoutASecondSqlFetch воспроизведены на src ad4a610. Живая WPF/SQL и двухклиентская приёмка отдельно NOT RUN. Рабочая БД, версия и релиз не менялись.

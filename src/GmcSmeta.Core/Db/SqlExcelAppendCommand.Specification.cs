@@ -309,7 +309,6 @@ internal sealed partial class SqlExcelAppendCommand
         var kept=AttestKeptRows(conn,tx,owner.ContractId,selection.Kept,ct);
         var keys=SpecificationCatalogKeys(selection.Added);
         var absent=ReadMissingKeys(conn,tx,keys,ct,null);
-        if(selection.ExistingSections.Length!=0 && absent.Length!=0)return null;
         var created=PlanCatalogCreations(selection.Added,absent);
         if(created is not null)_=SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx);
         var catalog=CatalogWitness(conn,tx,keys.Except(absent,StringComparer.Ordinal),ct);
@@ -500,7 +499,7 @@ internal sealed partial class SqlExcelAppendCommand
         return targets;
     }
 
-    private SectionProof InsertExistingRoots(SqlConnection conn,SqlTransaction tx,long? ownAudit)
+    private SectionProof InsertExistingRoots(SqlConnection conn,SqlTransaction tx,long? ownAudit,string? newCatalogSeek)
     {
         long doc=original.Identity.ContractId, obj=original.Identity.ObjectId;
         var targets=RootTargets;
@@ -509,7 +508,7 @@ internal sealed partial class SqlExcelAppendCommand
         var source=ExcelExistingUpdatePlan.Flatten(blocks);
         SqlServerExcelExistingUpdate.InsertAdditionsInTransaction(conn,tx,doc,spec!.FileHash,source.Select(row=>
             new ExcelExistingDifference{Source=row,Existing=null,Kind=ExcelExistingChangeKind.Added,Explanation="",Action=ExcelExistingAction.AddPosition}
-        ).ToArray(),null,default,exactExistingCatalog:true);
+        ).ToArray(),null,default,protectedCatalog:true,newCatalogSeek:newCatalogSeek);
         SqlServerExcelAppend.RecordAudit(conn,tx,doc,obj,keys,default,ownAudit,captureAudit:ownAudit is null);
         long audit;int order=targets[0].Order;
         var ids=new long[source.Count+targets.Length];
@@ -742,7 +741,7 @@ internal sealed partial class SqlExcelAppendCommand
         {
             p=prior ?? throw Stale();
         }
-        else if(AddsExistingRoot)p=InsertExistingRoots(conn,tx,prior?.Audit);
+        else if(AddsExistingRoot)p=InsertExistingRoots(conn,tx,prior?.Audit,seek);
         else
         {
             SqlServerExcelAppend.ApplyInTransaction(conn,tx,doc,blocks,keys,default,prior?.Audit,captureAudit:prior is null,newCatalogSeek:seek);

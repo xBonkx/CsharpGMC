@@ -257,6 +257,10 @@ public sealed class SqlLinkedFinancialGraphTests
         var snapshot=SqlFinancialGraphCommand.DirectCompanyQuantitySql(lockAbsence:false);
         var writer=SqlFinancialGraphCommand.DirectCompanyQuantitySql(lockAbsence:true);
         Assert.DoesNotContain("HOLDLOCK",snapshot);
+        var point=SqlFinancialGraphCommand.DirectCompanyQuantitySql(lockAbsence:false,exactPosition:true);
+        Assert.Contains("AND p.id=@position",point);
+        Assert.DoesNotContain("HOLDLOCK",point);
+        Assert.Equal(snapshot,point.Replace("AND p.id=@position","",StringComparison.Ordinal));
         Assert.Contains("p WITH(UPDLOCK,HOLDLOCK)",writer);
         Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)"+
             " AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.stage_src=p.id)",snapshot);

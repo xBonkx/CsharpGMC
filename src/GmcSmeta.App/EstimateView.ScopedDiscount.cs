@@ -105,8 +105,8 @@ public partial class EstimateView
         ParentTotalsRead? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null,
         SqlTotalsArticleOriginal? VerifiedHeaderSeries = null, IReadOnlySet<Guid>? FirstSupplierBurstProof = null,
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
-        SqlServerCostTotals.OwnedTotals? VerifiedPnrRootRead = null, SqlServerCostTotals.OwnedTotals? PnrRootSource = null,
-        Guid? DirectPnrInverseOperation = null);
+        SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
+        Guid? DirectArticleInverseOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -198,17 +198,18 @@ public partial class EstimateView
             ParentTotalsRead? expenseReadback = null;
             SqlServerCostTotals.OwnedTotals? mixedFinancial = null;
             if (checkCells && pending is null && sparse is { MixedTotals: { Original: { } mixedPrior, Opening: { } opening } source,
-                    Writes: [(SqlTotalsArticleCommand pnr,var pnrReceipt),(SqlPurchasePriceKeyCommand number,var rootReceipt)] } &&
-                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(pnr.Kind) && enabled.Contains(number.Kind) &&
-                pnr.FixtureNonce==nonce && number.FixtureNonce==nonce && !pnr.RequiresParentSeriesProof && !pnr.IsDirectOwnInverse &&
-                pnr.CanPrecedeArticle(SqlTotalsArticle.PnrAmount,mixedPrior,literalSession) &&
-                pnr.Intent.ProtocolEpoch==cursor.ProtocolEpoch && number.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
-                pnr.Intent.OperationId==pnrReceipt.OperationId && pnr.Intent.RequestFingerprint==pnrReceipt.RequestFingerprint &&
+                    Writes: [(SqlTotalsArticleCommand article,var articleReceipt),(SqlPurchasePriceKeyCommand number,var rootReceipt)] } &&
+                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(article.Kind) && enabled.Contains(number.Kind) &&
+                article.FixtureNonce==nonce && number.FixtureNonce==nonce && !article.RequiresParentSeriesProof && !article.IsDirectOwnInverse &&
+                articleReceipt.Changes is [var articleChange] && SqlTotalsArticlePolicy.TryFindMixedRootArticle(articleChange.Target.Field,out var articleKind) &&
+                article.CanPrecedeArticle(articleKind,mixedPrior,literalSession) &&
+                article.Intent.ProtocolEpoch==cursor.ProtocolEpoch && number.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
+                article.Intent.OperationId==articleReceipt.OperationId && article.Intent.RequestFingerprint==articleReceipt.RequestFingerprint &&
                 number.Intent.OperationId==rootReceipt.OperationId && number.Intent.RequestFingerprint==rootReceipt.RequestFingerprint &&
                 number.ProjectLiteralEstimateNumber() is { Field:SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice } leaf &&
                 leaf.ContractId==_contractId && leaf.Identity.ObjectId==mixedPrior.ObjectId && source.Document==sparse.Document.Totals &&
                 source.Cursor.Version==requiredDisplayed!.Version && source.Cursor.IsCompletedContinuationOf(requiredDisplayed) &&
-                checkpoint.Window?.ProvesPnrRootWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,pnrReceipt,rootReceipt,leaf.Field,sparse.MixedPnrFirst)==true)
+                checkpoint.Window?.ProvesMixedRootWrites(requiredDisplayed,literalSession,_contractId,leaf.PositionId,articleReceipt,rootReceipt,leaf.Field,articleKind,sparse.MixedArticleFirst)==true)
             {
                 // Capture B's one native row and its formula witness, never give A's receipt to a cell reader.
                 EstimateReader.LiteralDisplayRow? row=null;
@@ -219,9 +220,9 @@ public partial class EstimateView
                             native.Identity.PositionId==leaf.PositionId) row=line;
                     });
                 if (verifiedCells is not null && row is not null &&
-                    SqlServerCostTotals.TryReadPnrRoot(conn,tx,nonce,source,checkpoint,leaf.PositionId,leaf.Field,ct) is
+                    SqlServerCostTotals.TryReadMixedRoot(conn,tx,nonce,source,checkpoint,leaf.PositionId,leaf.Field,articleKind,ct) is
                         { Original:{ } mixedArticle, Document:{ } mixedTotals } mixedRead &&
-                    pnr.MatchesIndependentArticle(pnrReceipt,mixedArticle) && row.WithTotals(sparse.Document,ids,mixedTotals,opening.Rules,ct,saleRead) is { } mixedParent)
+                    article.MatchesIndependentArticle(articleReceipt,mixedArticle) && row.WithTotals(sparse.Document,ids,mixedTotals,opening.Rules,ct,saleRead) is { } mixedParent)
                 {
                     metadata=Workspace.ReadDocumentMetadata(conn,_contractId,ct,tx);
                     if (metadata is { Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null } &&
@@ -229,7 +230,9 @@ public partial class EstimateView
                         metadata.KindTitle==mixedParent.KindTitle && metadata.KpPhase==mixedParent.KpPhase)
                     {
                         document=mixedParent; sparseCells=verifiedCells; mixedFinancial=mixedRead with { Parent=mixedParent };
-                        StartupTrace.Mark(leaf.Field==SqlPositionNumericField.Quantity ? "estimate_scoped_pnr_qty_sparse" : "estimate_scoped_pnr_price_sparse");
+                        StartupTrace.Mark(articleKind==SqlTotalsArticle.PnrAmount
+                            ? leaf.Field==SqlPositionNumericField.Quantity ? "estimate_scoped_pnr_qty_sparse" : "estimate_scoped_pnr_price_sparse"
+                            : leaf.Field==SqlPositionNumericField.Quantity ? "estimate_scoped_transport_qty_sparse" : "estimate_scoped_transport_price_sparse");
                     }
                 }
             }
@@ -333,11 +336,12 @@ public partial class EstimateView
                     includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages,
                     smrOwnerHint: document.SmrMode == "systems"); }
                 catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
-            Guid? directPnrInverseOperation = null;
-            if (pendingReadback is { HistoryOwnerCurrent:true,Command.Adapter:SqlTotalsArticleCommand { IsDirectOwnInverse:true } directPnr } ownPnr &&
-                directPnr.FixtureNonce==nonce && directPnr.IsIndependentArticle("pnr_amount") &&
-                directPnr.Intent.ProtocolEpoch==cursor.ProtocolEpoch && directPnr.Intent.ClientSessionId==literalSession &&
-                ownPnr.Receipt.ClientSessionId==literalSession && !checkpoint.HistoryLost && enabled.Contains(directPnr.Kind) &&
+            Guid? directArticleInverseOperation = null;
+            if (pendingReadback is { HistoryOwnerCurrent:true,Command.Adapter:SqlTotalsArticleCommand { IsDirectOwnInverse:true } directArticle } ownArticle &&
+                directArticle.FixtureNonce==nonce && directArticle.Intent.Changes is [var inverseChange] &&
+                SqlTotalsArticlePolicy.TryFindMixedRootArticle(inverseChange.Target.Field,out _) && directArticle.IsIndependentArticle(inverseChange.Target.Field) &&
+                directArticle.Intent.ProtocolEpoch==cursor.ProtocolEpoch && directArticle.Intent.ClientSessionId==literalSession &&
+                ownArticle.Receipt.ClientSessionId==literalSession && !checkpoint.HistoryLost && enabled.Contains(directArticle.Kind) &&
                 metadata is { Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false } && metadata.Id==_contractId)
             {
                 // Mode's owner can be an extended KP, while this own inverse is bound
@@ -346,11 +350,11 @@ public partial class EstimateView
                 var direct = expenseReadback?.Original ?? verifiedHeader ?? mixedFinancial?.Original ?? articles;
                 try
                 {
-                    if (direct is null || !directPnr.MatchesReadbackOwner(direct))
+                    if (direct is null || !directArticle.MatchesReadbackOwner(direct))
                         direct = SqlTotalsArticleOriginal.Read(conn,tx,_contractId,ct,schema32Fixture:true);
                     if (direct.ObjectId==metadata.ObjectId && direct.ContractId==_contractId &&
-                        directPnr.MatchesIndependentArticle(ownPnr.Receipt,direct))
-                        directPnrInverseOperation=ownPnr.Receipt.OperationId;
+                        directArticle.MatchesIndependentArticle(ownArticle.Receipt,direct))
+                        directArticleInverseOperation=ownArticle.Receipt.OperationId;
                 }
                 catch (SqlWriteDependencyException) { /* missing exact native authority: refuse this inverse readback */ }
             }
@@ -422,12 +426,6 @@ public partial class EstimateView
                 try { firstSectionOriginal = SqlRootPositionInsertCommand.ReadDisplayedFirstSection(conn, tx, document, emptyOwner, ct); }
                 catch (SqlWriteDependencyException) { /* non-empty or ineligible documents stay read-only */ }
             }
-            IReadOnlySet<Guid>? identityBurstProof = identityReceipts.Length != 0 && identityCells is not null
-                ? identityReceipts.All(w => w.Receipt.Changes.Any(c => c.Target.Field == "qty"))
-                    ? identityReceipts.Where(w => w.Item1.ReadReceiptValues(conn,tx,_contractId,ct) is { } values &&
-                        w.Receipt.Changes.All(c => values.TryGetValue(c.Target,out var value) && value.Equals(c.After)))
-                        .Select(w => w.Receipt.OperationId).ToHashSet()
-                    : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct) : null;
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (sparseCells is null && cells is not null && planningReceipts.Length != 0)
@@ -564,6 +562,13 @@ public partial class EstimateView
                 () => TryReadOwnLiteralFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
                     requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
                     sparseCells is not null && identityCells?.Owner == structureIdentity ? identityCells : null, pairNative, literalSession));
+            IReadOnlySet<Guid>? identityBurstProof = identityReceipts.Length != 0 && identityCells is not null
+                ? identityReceipts.All(w => w.Receipt.Changes.Any(c => c.Target.Field == "qty"))
+                    ? identityReceipts.Where(w => w.Item1.ReadReceiptValues(conn,tx,_contractId,ct) is { } values &&
+                        w.Receipt.Changes.All(c => values.TryGetValue(c.Target,out var value) && value.Equals(c.After)))
+                        .Select(w => w.Receipt.OperationId).ToHashSet()
+                    : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct,
+                        financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null) : null;
             if (companyGraphs.Length > 0 && financialBasis is not null &&
                 SqlFinancialGraphCommand.MatchesCompanyQuantities(companyGraphs,financialBasis.Original))
                 identityBurstProof = companyGraphs.Select(w=>w.Receipt.OperationId).ToHashSet();
@@ -583,7 +588,7 @@ public partial class EstimateView
                     conn, tx, _contractId, nonce, cursor.ProtocolEpoch, supplierSession, firstSupplierReceipts, ct),
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
-                DirectPnrInverseOperation: directPnrInverseOperation, VerifiedPnrRootRead: mixedFinancial, PnrRootSource: mixedFinancial is null ? null : sparse!.MixedTotals,
+                DirectArticleInverseOperation: directArticleInverseOperation, VerifiedMixedRootRead: mixedFinancial, MixedRootSource: mixedFinancial is null ? null : sparse!.MixedTotals,
                 ParentExpenseReadback: expenseReadback, VerifiedHeaderSeries: verifiedHeader, InvoiceTailReadback: invoiceOperation, MaterialNoteBurstProof: materialNotes,
                 VerifiedBulkGroup: bulkReceipt.Adapter is SqlPurchasePriceKeyCommand bulkGroup && cells is not null &&
                     bulkGroup.MatchesPreparedBulkReadback(identityCells,bulkReceipt.Receipt,cells.Numbers) ? bulkReceipt.Receipt : null,
@@ -1506,7 +1511,7 @@ public partial class EstimateView
                     : cell.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} ? loaded.InvoiceTailReadback==cell.Receipt.OperationId
                     : cell.Adapter is SqlMaterialSupplierCreateCommand ? loaded.FirstSupplierBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
-                    ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedPnrRootRead?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
+                    ? (loaded.ParentExpenseReadback?.Original ?? loaded.VerifiedMixedRootRead?.Original ?? loaded.VerifiedHeaderSeries ?? (article.RequiresParentSeriesProof ? null : loaded.ArticleOriginal)) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
@@ -1549,9 +1554,9 @@ public partial class EstimateView
             if (pending.Command.Adapter is SqlEstimateIdentityCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlPositionToSectionCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
-            if (pending.HistoryOwnerCurrent && pending.Command.Adapter is SqlTotalsArticleCommand { IsDirectOwnInverse:true } directPnr &&
-                directPnr.IsIndependentArticle("pnr_amount"))
-                return loaded.DirectPnrInverseOperation==pending.Command.Intent.OperationId;
+            if (pending.HistoryOwnerCurrent && pending.Command.Adapter is SqlTotalsArticleCommand { IsDirectOwnInverse:true } directArticle &&
+                SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out _) && directArticle.IsIndependentArticle(change.Target.Field))
+                return loaded.DirectArticleInverseOperation==pending.Command.Intent.OperationId;
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
                 change.Target.Entity != SqlWriteEntity.Contract || change.Target.Id != articles.ContractId) return false;
             if (pending.Command.Adapter is SqlTotalsArticleCommand articleCommand &&

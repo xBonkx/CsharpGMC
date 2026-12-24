@@ -78,13 +78,15 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
     }
 
     [Theory]
-    [InlineData(7L,false,false,false)]
-    [InlineData(13L,true,true,false)]
-    [InlineData(7L,true,true,false)]
-    [InlineData(7L,false,false,true)]
-    [InlineData(7L,true,true,true)]
-    [InlineData(13L,true,false,true)]
-    public void MultiplePrivateExtrasDeleteOnlyChosenIdentityAndRenumberSurvivor(long chosen,bool top,bool manualNumbers,bool multi)
+    [InlineData(7L,false,false,false,false)]
+    [InlineData(13L,true,true,false,false)]
+    [InlineData(7L,true,true,false,false)]
+    [InlineData(7L,false,false,true,false)]
+    [InlineData(7L,true,true,true,false)]
+    [InlineData(13L,true,false,true,false)]
+    [InlineData(7L,false,false,false,true)]
+    [InlineData(13L,true,true,false,true)]
+    public void MultiplePrivateExtrasDeleteOnlyChosenIdentityAndRenumberSurvivor(long chosen,bool top,bool manualNumbers,bool multi,bool nested)
     {
         var o=Basis(top);
         var added=o.Positions[0] with {Id=13,Order=2,Qty=1,Price=12,SystemId=multi ? 6 : 5};
@@ -92,7 +94,11 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
         var before=KsFinancialPolicy.Calculate(93m,3,5,7,20,top,manualTotalCents:12345);
         var act=o.PayableAct! with { Lines=3,Materials=before.Materials,Total=before.Gross,Vat=before.Vat,Ks3Net=before.Ks3Net };
         o=o with {Positions=[..o.Positions,added],Lines=[..o.Lines,extraLine],PayableAct=act,
-            PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,added.SystemId}},PayableSystems=multi ? new HashSet<long>{5,6} : null};
+            PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,added.SystemId}},
+            PayableSystems=nested ? new HashSet<long>{4,5} : multi ? new HashSet<long>{5,6} : null,
+            // Child label is "Родитель › Без системы": its raw reserved name,
+            // not that display label, must be used for automatic numbering.
+            PayableHierarchy=nested ? [(4L,"Родитель",0L),(5L,"Без системы",4L)] : null};
         Assert.Null(o.ForPrivatePayable(11));
         Assert.Null((o with {ProtectedDeletion=new(1,"peer")}).ForPrivatePayable(13));
         Assert.Null((o with {PrivatePayableOwners=null}).ForPrivatePayable(13));
@@ -115,7 +121,8 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             return new(id,p.SystemId,num,p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,p.Extra,"",l.Id,(decimal)l.Qty,"",
                 (decimal)l.Price,0,0,0,false) {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),0)};
         }
-        var sheet=new SqlServerActs.ActSheetData(multi ? [new(5,"Раздел",false,0),new(6,"Второй",false,0)] : [new(5,"Раздел",false,0)],
+        var sheet=new SqlServerActs.ActSheetData(nested ? SqlServerActs.ProjectActSystems(o.PayableHierarchy!) :
+            multi ? [new(5,"Раздел",false,0),new(6,"Второй",false,0)] : [new(5,"Раздел",false,0)],
             [Row(11,anchor),Row(7,anchor+".1"),Row(13,anchor+".2")],new Dictionary<long,string>(),new Dictionary<long,string>(),
             manualNumbers,top ? "dns" : "") {NativeOwner=(2,4)};
         var projected=cmd.PrivatePayableSheetAfter(sheet);
@@ -134,6 +141,24 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
                 Systems=[sheet.Systems[0],sheet.Systems[1] with {ParentId=5,IsSub=true}]}));
             Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
                 Positions=[sheet.Positions[0],sheet.Positions[1],sheet.Positions[2] with {SystemId=5}]}));
+        }
+        if(nested)
+        {
+            Assert.Equal(new long[]{4,5},sections.Select(s=>s.SystemId));
+            Assert.True(cmd.PrepareScope(cmd.Intent).TryGetMode(new(SqlWriteEntity.Contract,2,SqlWriteScopeRole.Structure),out var structure));
+            Assert.Equal(SqlWriteLockMode.Exclusive,structure);
+            Assert.True(cmd.PrepareScope(cmd.Intent).TryGetMode(new(SqlWriteEntity.Contract,2,SqlWriteScopeRole.Membership),out var membership));
+            Assert.Equal(SqlWriteLockMode.Exclusive,membership);
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {Systems=sheet.Systems.Reverse().ToArray()}));
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
+                Systems=[sheet.Systems[0],sheet.Systems[1] with {ParentId=0,IsSub=false}]}));
+            foreach(var bad in new[]{o with {PayableHierarchy=[(4L,"Родитель",0L),(5L,"Без системы",9L)]},
+                o with {PayableHierarchy=o.PayableHierarchy!.Reverse().ToArray()},
+                o with {PayableHierarchy=[(4L,"Родитель",0L),(5L,"Без системы",4L),(6L,"Лишний",5L)]},
+                o with {PayableSystems=new HashSet<long>{4,5,6}},
+                o with {PayableHierarchy=[(4L,"Родитель",0L),(5L,"Без системы",0L)]},
+                o with {PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,4}}}})
+                Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(bad,[7,13],default));
         }
         Assert.True(cmd.MatchesPayableAfter(act with {Lines=2,Materials=cmd.PayableAfter!.Materials,
             Vat=cmd.PayableAfter.Vat,Ks3Net=cmd.PayableAfter.Ks3Net}));

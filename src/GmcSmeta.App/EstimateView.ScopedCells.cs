@@ -94,9 +94,9 @@ public partial class EstimateView
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? CostTabOwner { get; set; }
         internal WarmQtyArrival? Arrival { get; set; }
-        internal WarmEstimatePnr? PnrPrefix { get; set; }
-        internal WarmTotalsRoot? PnrAfterRoot { get; set; }
-        internal SqlServerCostTotals.OwnedTotals? MixedPnrRead => PnrPrefix?.Read ?? PnrAfterRoot?.Read;
+        internal WarmEstimateArticle? ArticlePrefix { get; set; }
+        internal WarmTotalsRoot? ArticleAfterRoot { get; set; }
+        internal SqlServerCostTotals.OwnedTotals? MixedArticleRead => ArticlePrefix?.Read ?? ArticleAfterRoot?.Read;
         internal WarmInputPrefix? AdoptedPrefix => Arrival as WarmInputPrefix;
         internal Func<bool>? CostTabReadOwner { get; set; }
         internal SqlTotalsArticleOriginal? HeaderOriginal { get; init; }
@@ -131,7 +131,7 @@ public partial class EstimateView
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
         (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
         SqlServerCostTotals.OwnExpense? Expense = null, (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[]? ParentFifo = null,
-        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,bool MixedPnrFirst = true);
+        ScalarStructure? Structure = null, SqlTotalsArticleOriginal? HeaderOriginal = null, SqlServerCostTotals.OwnedTotals? MixedTotals = null,bool MixedArticleFirst = true);
 
     private sealed record ScalarStructure(SqlWriteFeedCursor Cursor, SqlEstimateIdentityOriginal Identity,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? Inserts)
@@ -190,13 +190,14 @@ public partial class EstimateView
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
-        if (burst.MixedPnrRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
+        if (burst.MixedArticleRead is {} mixed && burst.TotalsBasis is { MixedFinancial:{HasExactClientBasis:true} } read &&
             ReferenceEquals(read,mixed) && ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(burst.ParentTotalsCells,cells) &&
-            burst.Accepted.Count==2 && (burst.PnrPrefix?.Input ?? burst.Accepted[1]) is {} a &&
-            (burst.PnrAfterRoot?.Input ?? burst.Accepted[1]) is {} b &&
-            (burst.PnrPrefix is not null ? ReferenceEquals(a,burst.Accepted[0]) : ReferenceEquals(b,burst.Accepted[0])) &&
+            burst.Accepted.Count==2 && (burst.ArticlePrefix?.Input ?? burst.Accepted[1]) is {} a &&
+            (burst.ArticleAfterRoot?.Input ?? burst.Accepted[1]) is {} b &&
+            (burst.ArticlePrefix is not null ? ReferenceEquals(a,burst.Accepted[0]) : ReferenceEquals(b,burst.Accepted[0])) &&
             a.Command.Adapter is SqlTotalsArticleCommand &&
-            a.ConfirmedReceipt is { Changes:[{Target.Field:"pnr_amount"}] } ra && b.ConfirmedReceipt is {} rb &&
+            a.ConfirmedReceipt is { Changes:[var article] } ra && SqlTotalsArticlePolicy.TryFindMixedRootArticle(article.Target.Field,out _) &&
+            b.ConfirmedReceipt is {} rb &&
             b.Command.Adapter is SqlPurchasePriceKeyCommand bn && bn.ProjectLiteralEstimateNumber() is { } scalar &&
             scalar.PositionId==b.Id && b.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==b.Field && latest.Length==2 &&
             _scopedIdentityCursor is {} treeFloor && ReferenceEquals(treeFloor,cursor) &&
@@ -206,7 +207,7 @@ public partial class EstimateView
                 _scopedCellReadbacks.TryGetValue(own.Changes[0].Target,out var held) &&
                 ReferenceEquals(held.Receipt,own) && ReferenceEquals(held.Adapter,item.Command.Adapter)))
             return new(document,cells,[(a.Command.Adapter,ra),(b.Command.Adapter,rb)],MixedTotals:read,
-                Structure:new(cursor,tree,_scopedPositionInsertOriginals),MixedPnrFirst:burst.PnrAfterRoot is null);
+                Structure:new(cursor,tree,_scopedPositionInsertOriginals),MixedArticleFirst:burst.ArticleAfterRoot is null);
         // The parent collector indexes terminal targets, not FIFO positions.
         // Match every accepted adapter/receipt by its target, then freeze them
         // in submission order alongside the unchanged displayed parent cells.
@@ -363,7 +364,7 @@ public partial class EstimateView
         Func<bool> Owner, Func<EstimateRow,bool> SamePeer):IWarmInput;
     private sealed record WarmEstimateSale(ScopedCellInput Input,EditableEstimateRow Source,decimal Price,EstimateDocument Image,
         Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):WarmEstimateArrival(Input,Image,Basis,Owner,SamePeer);
-    private sealed record WarmEstimatePnr(ScopedCellInput Input,AcceptedMoneyImage Articles,SqlServerCostTotals.OwnedTotals Read,
+    private sealed record WarmEstimateArticle(ScopedCellInput Input,AcceptedMoneyImage Articles,SqlServerCostTotals.OwnedTotals Read,
         Func<bool> Basis,Func<bool> Owner,Func<EstimateRow,bool> SamePeer):WarmEstimateArrival(Input,Articles.Document,Basis,Owner,SamePeer);
     private sealed record WarmTotalsRoot(ScopedCellInput Input,EditableEstimateRow Source,AcceptedMoneyImage Image,
         SqlServerCostTotals.OwnedTotals Read,CostTotalsData Paint,ScopedCells Cells,Func<bool> Basis,Func<bool> Owner):IWarmInput;
@@ -641,8 +642,8 @@ public partial class EstimateView
     }
 
     private WarmEstimateArrival? WarmEstimateTarget(ScopedCellBurst burst,EditableEstimateRow row,string? field) =>
-        WarmEstimateInput(burst) is {} prefix && (field=="qty" || field=="price" && prefix is (WarmEstimateSale or WarmEstimatePnr)) &&
-        (prefix is WarmEstimatePnr || prefix.Input.Id!=row.Id) &&
+        WarmEstimateInput(burst) is {} prefix && (field=="qty" || field=="price" && prefix is (WarmEstimateSale or WarmEstimateArticle)) &&
+        (prefix is WarmEstimateArticle || prefix.Input.Id!=row.Id) &&
         row is { IsVirtual:false, IsGroup:false, IsSystem:false, IsSub:false, IsAreaSummary:false, OutOfKp:false } &&
         ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&
         _scopedCells is {} kp && CanProjectIndependentLeaf(row.Source,field,kp) && !NeedsFinancialEditorGraph([row.Id],field) &&
@@ -678,7 +679,7 @@ public partial class EstimateView
             _inlineStagesOn ? _inlineStagesData : null);
         var afterPurchase = burst.CostTabOwner is not null;
         var reverse=afterPurchase ? WarmEstimateTarget(burst,row,field) : null;
-        if(reverse is WarmEstimatePnr && (field is not ("qty" or "price") || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
+        if(reverse is WarmEstimateArticle && (field is not ("qty" or "price") || prepared.Adapter is not SqlPurchasePriceKeyCommand number ||
             number.ProjectLiteralEstimateNumber() is not {} actual || actual.PositionId!=row.Id ||
             SqlPositionNumericPolicy.Column(actual.Field)!=field ||
             prepared.Intent.Changes is not [_,{Expected.Value:double before,Desired.Value:double after} change] || change.Target.Field!=field ||
@@ -917,11 +918,11 @@ public partial class EstimateView
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
         if (predecessor is not null) predecessor.NumericSuccessor = accepted;
-        if (reverse is WarmEstimatePnr joined) burst.PnrPrefix=joined;
+        if (reverse is WarmEstimateArticle joined) burst.ArticlePrefix=joined;
         burst.HasCrossTabSale |= afterMaterialPurchase || handoff is not null || totalsHandoff is not null;
         if(totalsHandoff is {} adoptedTotals)
         {
-            burst.PnrAfterRoot=adoptedTotals.Prefix;
+            burst.ArticleAfterRoot=adoptedTotals.Prefix;
             burst.TotalsBasis=adoptedTotals.Prefix.Read;
             burst.ParentTotalsCells=adoptedTotals.Prefix.Cells;
             burst.CostTabOwner=adoptedTotals.Owner;
@@ -940,7 +941,7 @@ public partial class EstimateView
         if (!burst.Running) StartCellBurst(burst, queue, prepared.Adapter is SqlTotalsArticleCommand);
         try
         {
-            if(reverse is WarmEstimatePnr article)
+            if(reverse is WarmEstimateArticle article)
             {
                 if (article.Basis() && PreparedGroupMoneyReady && ReferenceEquals(burst.Document,_estimate)) _bulkMoneyBasis=article.Image;
                 else burst.CanProjectEstimateMoney=false;
@@ -992,7 +993,7 @@ public partial class EstimateView
     private void InvalidateScopedBurstMoney(ScopedCellBurst burst)
     {
         _acceptedCellTab?.RetireSharedPrice();
-        if (_serverConflict && burst.MixedPnrRead is not null && _totalsPendingDisplay is {} pending && ReferenceEquals(pending.Writer,burst))
+        if (_serverConflict && burst.MixedArticleRead is not null && _totalsPendingDisplay is {} pending && ReferenceEquals(pending.Writer,burst))
             ClearTotalsPendingDisplay(pending);
         InvalidateMaterialsComponentBurstMoney(burst);
         if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedGroupPricePreview?.Invoke();
@@ -1251,7 +1252,7 @@ public partial class EstimateView
         bool includeEstimateBasis = false, IReadOnlySet<long>? manualAreaIds = null,
         IEnumerable<long>? materialNoteIds = null, Action<SqlPurchasePriceOriginal,EstimateReader.LiteralDisplayRow>? captureSingleNative = null,
         List<SqlPurchasePriceOriginal>? pairNative = null, SqlPlainPositionRead.MaterialRootReview? materialRootReview = null,
-        bool combineEstimateRoots = false)
+        bool combineEstimateRoots = false, SqlMaterialsSnapshotRead.PlainRoots? materialOpening = null)
     {
         if (maxRows is < 1 or > EstimateDragPlan.MaxPositions) throw new ArgumentOutOfRangeException(nameof(maxRows));
         if (estimateNoteIds is not null && (!includeEstimateFields || expectedEpoch is null))
@@ -1327,17 +1328,31 @@ public partial class EstimateView
                     allowSignedPurchase: (fields & ~(SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost)) == 0 && !includeEstimateFields,
                     materialRootReview: materialRootReview).ToArray()
                 : Array.Empty<long>();
-            var batches = combinedRoots ? eligible.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Select(a => new ArraySegment<long>(a))
-                : SqlFeedSnapshot.Batches(eligible, fields);
-            foreach (var batch in batches)
+            IEnumerable<(SqlPositionFeedProjection.Result Projection,int Rows)> ReadRootProjections()
             {
-                var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
-                    batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
-                    includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote,
-                    manualAreaIds: manualAreaIds, literalDisplay: captureSingleNative is not null && ids.Length == 1 &&
-                        manualAreaIds is null && fields is (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice),
-                    ownedRoots: ownedRoots);
-                int rows = combinedRoots ? projection.ProjectedRows : batch.Count;
+                var shared=ownedRoots==OwnedRootProjection.Materials && expectedEpoch is Guid epoch
+                    ? materialOpening?.Read(conn,tx,contractId,fields,epoch,ids,eligible,budget,token) : null;
+                if(shared is {} prepared)
+                {
+                    budget=prepared.Budget;
+                    yield return (prepared.Projection,prepared.Projection.ProjectedRows);
+                    yield break;
+                }
+                var batches = combinedRoots ? eligible.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions).Select(a => new ArraySegment<long>(a))
+                    : SqlFeedSnapshot.Batches(eligible, fields);
+                foreach(var batch in batches)
+                {
+                    var projection = SqlPositionFeedProjection.Read(conn, tx, contractId,
+                        batch.Select(id => (id, fields)).ToArray(), token, budget, schema32Fixture: true,
+                        includeEstimateFields: includeEstimateFields, includeCostNote: includeCostNote,
+                        manualAreaIds: manualAreaIds, literalDisplay: captureSingleNative is not null && ids.Length == 1 &&
+                            manualAreaIds is null && fields is (SqlPositionFeedFields.Quantity or SqlPositionFeedFields.SalePrice),
+                        ownedRoots: ownedRoots);
+                    yield return (projection,combinedRoots ? projection.ProjectedRows : batch.Count);
+                }
+            }
+            foreach(var (projection,rows) in ReadRootProjections())
+            {
                 var requiredNumbers = rows * System.Numerics.BitOperations.PopCount((uint)(fields & SqlPositionFeedFields.Numeric));
                 var requiredNotes = (fields & SqlPositionFeedFields.Note) != 0 ? rows : 0;
                 if (projection.Notes.Count != requiredNotes ||

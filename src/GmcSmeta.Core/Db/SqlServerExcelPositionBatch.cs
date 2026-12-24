@@ -226,6 +226,30 @@ internal static class SqlServerExcelPositionBatch
         copy.WriteToServer(data);
     }
 
+    // The full-section and ordinary existing-section import use the same staged
+    // catalog insert, including optional OUTPUT of the protected newly created keys.
+    // These two staging table/column names are fixed by their reviewed writers.
+    internal static string StagedCatalogSql(bool existingSection,string? newCatalogSeek)
+    {
+        var table=existingSection ? "#excel_new" : "#excel_rows";
+        var key=existingSection ? "[key]" : "catalog_key";
+        return (newCatalogSeek is null ? "" : SqlServerDatabase.NewExcelCatalogWitnessSql) + $"""
+            ;WITH source AS (
+              SELECT {key} AS catalog_key,MIN(name) AS name,MIN(unit) AS unit
+              FROM {table} GROUP BY {key})
+            INSERT dbo.catalog_items ([key],name,unit)
+            """+" "+(newCatalogSeek is null ? "" : SqlServerDatabase.NewExcelCatalogOutputSql)+"""
+            SELECT src.catalog_key,src.name,src.unit FROM source src
+            WHERE NOT EXISTS (SELECT 1 FROM dbo.catalog_items ci
+            """+" "+(newCatalogSeek ?? "WITH (UPDLOCK,HOLDLOCK) ")+" WHERE ci.[key]=src.catalog_key)";
+    }
+
+    internal static void WriteStagedCatalog(SqlConnection conn,SqlTransaction tx,bool existingSection,string? newCatalogSeek)
+    {
+        using var catalog=new SqlCommand(StagedCatalogSql(existingSection,newCatalogSeek),conn,tx);
+        catalog.ExecuteNonQuery();
+    }
+
     internal static void Write(SqlConnection conn, SqlTransaction tx, DataTable data, int totalRows,
         int expectedRoots, CancellationToken token, string? newCatalogSeek = null)
     {
@@ -235,17 +259,7 @@ internal static class SqlServerExcelPositionBatch
         // Only transport is chunked. All catalog/root/child DML below still uses
         // the complete staging set in the original caller-owned transaction.
         FlushRows(data, rows => StageRows(conn, tx, rows), token);
-        using (var catalog = new SqlCommand(
-            (newCatalogSeek is null ? "" : SqlServerDatabase.NewExcelCatalogWitnessSql) + @"
-              ;WITH source AS (
-                SELECT catalog_key,MIN(name) AS name,MIN(unit) AS unit
-                FROM #excel_rows GROUP BY catalog_key)
-              INSERT dbo.catalog_items ([key],name,unit) " +
-              (newCatalogSeek is null ? "" : SqlServerDatabase.NewExcelCatalogOutputSql) + @"
-              SELECT src.catalog_key,src.name,src.unit FROM source src
-              WHERE NOT EXISTS (
-                SELECT 1 FROM dbo.catalog_items ci " + (newCatalogSeek ?? "WITH (UPDLOCK,HOLDLOCK) ") + " WHERE ci.[key]=src.catalog_key)", conn, tx))
-            catalog.ExecuteNonQuery();
+        WriteStagedCatalog(conn,tx,existingSection:false,newCatalogSeek);
 
         // MERGE is used ONLY for INSERT: unlike INSERT..OUTPUT it can reliably output the
         // source idx, allowing children to reference their actual parent identity.

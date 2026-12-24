@@ -59,6 +59,67 @@ internal static class SqlMaterialsSnapshotRead
         /// <summary>Граф входил в пакет. Graph null — он не уложился в прежние лимиты native-данных.</summary>
         internal bool GraphRequested { get; init; }
         internal SqlLinkedFinancialGraph.Snapshot? Graph { get; init; }
+        internal PlainRoots? NativeRoots { get; init; }
+    }
+
+    internal sealed record RootExtra(SqlWriteValue Quantity, SqlNoteWriteBaseline Note, SqlNoteWriteBaseline Color);
+
+    // One-use transport of originals from this very display read. The narrow
+    // eligibility query runs AFTER the passive table offer, not in its SQL.
+    internal sealed class PlainRoots
+    {
+        private readonly SqlTransaction transaction;
+        private readonly long contract;
+        private readonly CostMaterialsData data;
+        private readonly Markup markup;
+        private readonly Dictionary<long,RootExtra> extras;
+        private bool consumed;
+
+        internal PlainRoots(SqlTransaction transaction,long contract,CostMaterialsData data,Markup markup,Dictionary<long,RootExtra> extras)
+            => (this.transaction,this.contract,this.data,this.markup,this.extras)=(transaction,contract,data,markup,extras);
+
+        internal (SqlPositionFeedProjection.Result Projection,SqlFeedProjectionBudget Budget)? Read(
+            SqlConnection conn,SqlTransaction tx,long owner,SqlPositionFeedFields fields,Guid epoch,
+            long[] candidates,long[] remaining,SqlFeedProjectionBudget budget,CancellationToken token)
+        {
+            if(consumed || remaining.Length<=SqlNoteWriteBaseline.MaxRefreshPositions ||
+                !ReferenceEquals(transaction,tx) || !ReferenceEquals(tx.Connection,conn) ||
+                tx.IsolationLevel!=IsolationLevel.Snapshot || owner!=contract ||
+                fields!=(data.Locked?SqlPositionFeedFields.PurchasePrice:SqlPositionFeedProjection.MaterialsDraftFields) ||
+                candidates.Length!=extras.Count || !Array.TrueForAll(candidates,extras.ContainsKey)) return null;
+            consumed=true;
+            var known=markup.FullRootMembership.ToHashSet();
+            var allowed=remaining.ToHashSet();
+            var ids=SqlPlainPositionRead.ReadMaterialsRootProof(conn,tx,owner,fields,epoch,known,token);
+            if(ids is null)return null;
+            var trial=budget.Fork();
+            var numbers=new List<SqlPurchasePriceOriginal>();
+            var notes=new List<SqlNoteWriteBaseline>();
+            try
+            {
+                foreach(long id in ids)
+                {
+                    if(!extras.TryGetValue(id,out var extra))continue; // a known but non-editable display row
+                    token.ThrowIfCancellationRequested();
+                    if(!allowed.Contains(id) || !markup.Originals.TryGetValue(id,out var root) ||
+                        root.Sale.ProtocolEpoch!=epoch || root.Sale.ContractId!=owner || root.ProcurementId is not null ||
+                        !ReferenceEquals(root.Sale.Identity,root.Plan.Identity))return null;
+                    var identity=root.Sale.Identity;
+                    trial.ChargeIdentity(identity);
+                    trial.Charge(root.Sale.Formulas);
+                    trial.Charge(extra.Note.OriginalNote);trial.Charge(extra.Color.OriginalNote);
+                    numbers.Add(root.Plan);
+                    if(fields==SqlPositionFeedProjection.MaterialsDraftFields)
+                    {
+                        numbers.Add(new(identity,extra.Quantity,root.Sale.Formulas,SqlPositionNumericField.Quantity));
+                        numbers.Add(root.Sale);
+                    }
+                    notes.Add(extra.Note);notes.Add(extra.Color);
+                }
+            }
+            catch(SqlWriteDependencyException) { return null; }
+            return (new SqlPositionFeedProjection.Result([],numbers.AsReadOnly()) {AdditionalText=notes.AsReadOnly(),ProjectedRows=notes.Count/2},trial);
+        }
     }
 
     private readonly record struct DocumentRow(decimal TransportAmount, decimal? TransportCost,
@@ -164,7 +225,7 @@ internal static class SqlMaterialsSnapshotRead
     /// остаётся один прежний пакет таблицы.
     /// </summary>
     internal static Result Read(SqlConnection conn, SqlTransaction tx, int contractId, CancellationToken token,
-        bool captureProcurementIdentity, bool graphAndMarkup, Action<CostMaterialsData>? displayReady = null)
+        bool captureProcurementIdentity, bool graphAndMarkup, Action<CostMaterialsData>? displayReady = null, bool captureRootExtras = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         Result DisplayOnly()
@@ -181,7 +242,7 @@ internal static class SqlMaterialsSnapshotRead
         {
             using var cancellation = SqlReadCancellation.Register(read, token);
             using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(read, token);
-            return Read(r, contractId, captureProcurementIdentity, token, displayReady, tx);
+            return Read(r, contractId, captureProcurementIdentity, token, displayReady, tx,captureRootExtras);
         }
         catch (IncompleteHeader) { return DisplayOnly(); }
         catch (SqlLinkedFinancialGraph.IncompleteMaterialSystems)
@@ -194,7 +255,7 @@ internal static class SqlMaterialsSnapshotRead
 
     /// <summary>Разбор уже выполняющегося пакета приведённой формы; SQL здесь не выполняется.</summary>
     internal static Result Read(DbDataReader r, int contractId, bool captureProcurementIdentity, CancellationToken token,
-        Action<CostMaterialsData>? displayReady = null, SqlTransaction? transaction = null)
+        Action<CostMaterialsData>? displayReady = null, SqlTransaction? transaction = null, bool captureRootExtras = false)
     {
         var owner = (long)contractId;
         DocumentRow? document = null;
@@ -209,7 +270,10 @@ internal static class SqlMaterialsSnapshotRead
         List<SqlMaterialMarkupOriginal.RootCoordinate>? roots = null;
         Dictionary<long, SqlMaterialMarkupOriginal>? operands = null;
         var operandReader = new SqlMaterialMarkupOriginal.OperandReader(owner);
-        void DropMarkup() { roots = null; operands = null; }
+        Dictionary<long,RootExtra>? extras=captureRootExtras && transaction?.Connection is not null &&
+            transaction.IsolationLevel==IsolationLevel.Snapshot ? new() : null;
+        var extraBudget=new SqlFeedProjectionBudget();
+        void DropMarkup() { roots = null; operands = null; extras=null; }
         void CaptureHeader(DbDataReader row, SqlWriteValue? objectArchive)
         {
             token.ThrowIfCancellationRequested();
@@ -254,7 +318,20 @@ internal static class SqlMaterialsSnapshotRead
             }
             try
             {
-                operands.Add(position.Id, operandReader.Read(row, position.Id));
+                var operand=operandReader.Read(row,position.Id);
+                operands.Add(position.Id,operand);
+                if(extras is not null && !position.Work && !position.IsAreaSummary)
+                {
+                    if(extras.Count==SqlFeedSnapshot.MaxLargeRows)extras=null;
+                    else try
+                    {
+                        extraBudget.Charge(row,24);extraBudget.Charge(row,23);
+                        extras.Add(position.Id,new(SqlWriteValue.From(row.IsDBNull(18)?null:row.GetDouble(18)),
+                            operand.Sale.Identity.WithProjectedText(row,"cost_note",24),
+                            operand.Sale.Identity.WithProjectedText(row,"cost_color",23)));
+                    }
+                    catch(SqlWriteDependencyException) {extras=null;}
+                }
                 // Reuse the strings from the display decoder, preserving SQL NULL for membership.
                 roots.Add(new(position.Id, position.SystemId,
                     row.IsDBNull(3) ? null : position.Name, row.IsDBNull(4) ? null : position.Unit));
@@ -315,7 +392,10 @@ internal static class SqlMaterialsSnapshotRead
             }
             catch (SqlWriteDependencyException) { markup = null; }
         }
-        return new(display ?? BuildDisplay())
-        { Markup = markup, Graph = graph, GraphRequested = true };
+        var data=display ?? BuildDisplay();
+        return new(data)
+        { Markup = markup, Graph = graph, GraphRequested = true,
+          NativeRoots = markup is not null && extras is not null && transaction is not null
+              ? new PlainRoots(transaction,owner,data,markup,extras) : null };
     }
 }

@@ -63,7 +63,7 @@ internal sealed class SqlPositionOrderOriginal
     // must not change the meaning of a formula, area summary or linked record.
     // Reuse the same native plain root eligibility as the scalar writer; no
     // new business DML or alternative order mechanism.
-    internal static readonly string PlainColorOrderFilterSql = SqlPlainPositionRead.PlainOwnedRootReceiptEligibility + " " + """
+    internal static readonly string PlainColorOrderFilterSql = SqlPlainPositionRead.PlainComponentFamilyReceiptEligibility + " " + """
         AND p.out_of_kp=0 AND p.area_manual IS NULL
         AND (p.formulas IS NULL OR DATALENGTH(p.formulas)=0 OR
             CONVERT(varbinary(max),p.formulas)=CONVERT(varbinary(max),N'{}'))
@@ -253,8 +253,8 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
     // writes. The user saves the current displayed ordering, not a future live
     // rule which could silently re-sort as colleagues change their color.
     internal static bool SupportsPlainColorDisplay(EstimateRow row) =>
-        !row.IsSystem && !row.IsSub && !row.IsAreaSummary && !row.OutOfKp && !row.AreaManual.HasValue &&
-        row.Formulas is "" or "{}";
+        !row.IsSystem && row.IsSub==row.ParentPositionId.HasValue && !row.IsAreaSummary &&
+        !row.OutOfKp && !row.AreaManual.HasValue && row.Formulas is "" or "{}";
 
     internal static (SqlPositionOrderCommand Command, EstimateDocument Preview)? PlanColorOrder(
         string nonce,SqlSectionIdentity identity,EstimateDocument snapshot,int system,Guid session)
@@ -262,14 +262,28 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
         if (!SqlPositionOrderOriginal.SupportsPlainColorOwner(identity) || snapshot.MoneyFromStages ||
             snapshot.Rows.Where(r=>!r.IsSystem && r.SystemId==system).Any(r=>!SupportsPlainColorDisplay(r))) return null;
         var original=SqlPositionOrderOriginal.FromDisplayed(identity,snapshot,system);
-        if (original.SystemStageSource.HasValue || original.Entries.Any(e=>e.ParentId.HasValue ||
-            e.StageSource.HasValue || e.Outside!=false)) return null;
+        if (original.SystemStageSource.HasValue || original.Entries.Any(e=>e.StageSource.HasValue || e.Outside!=false)) return null;
         var sorted=EstimateViewProjection.Apply(snapshot.Rows,sort:EstimateViewProjection.ByColor)
             .Where(r=>!r.IsSystem && r.SystemId==system).Select(r=>(long)r.Id).ToArray();
-        if (sorted.SequenceEqual(original.Entries.OrderBy(e=>e.Order).Select(e=>e.Id))) return null;
+        if (sorted.SequenceEqual(SqlSectionOrderOriginal.InDisplayOrder(original.Entries).Select(e=>e.Id))) return null;
         var preview=EstimateMovePreview.TryCreatePositionOrder(snapshot,system,sorted);
         return preview is null ? null : (CreateCore(nonce,original,Guid.NewGuid(),session,Guid.NewGuid(),sorted,plainColorOrder:true),preview);
     }
+
+    // Only the family menu may use this early read. Unlike a scalar root's
+    // existing strict originals, the ordinary estimate opening does not prove
+    // every member of a component tree has no procurement/acts/derived cells.
+    // The command retains the displayed orders, never a later SQL rebase.
+    internal Task<bool> ProveDisplayedColorFamilyAsync(string connection,SqlWriteFeedCursor displayed) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection,FixtureNonce,(conn,tx,ct)=>
+        {
+            if (!IsPlainColorOrder || displayed.IsPartial ||
+                displayed.ProtocolEpoch!=original.ProtocolEpoch || !original.Entries.Any(e=>e.ParentId.HasValue)) return false;
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:displayed);
+            return !checkpoint.HistoryLost && checkpoint.Cursor.IsCompletedContinuationOf(displayed) &&
+                checkpoint.EnabledKinds.Contains(FixtureKind) &&
+                original.SameScope(SqlPositionOrderOriginal.Read(conn,tx,original.ContractId,original.SystemId,ct,plainColorOrder:true));
+        },CancellationToken.None);
 
     internal static SqlPositionOrderCommand CreateOwnedSchema32(string nonce,SqlPositionOrderOriginal original,
         Guid operation,Guid session,Guid group,IEnumerable<long> requested) =>

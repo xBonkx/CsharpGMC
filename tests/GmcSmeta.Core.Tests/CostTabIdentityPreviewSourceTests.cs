@@ -77,8 +77,15 @@ public sealed class CostTabIdentityPreviewSourceTests
     {
         var summary = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         var materials = AppResourceSource.ReadSource("EstimateView.Materials.cs");
-        AssertOrdered(summary, "CaptureCostTabIdentityReadback(materials: false)", "await Task.Run(async");
-        AssertOrdered(materials, "CaptureCostTabIdentityReadback(materials: true)", "await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct)");
+        // The viewport can now consume a read-only prefix while the same
+        // authoritative task completes. Capture the settled edits before
+        // launching that task, not merely before awaiting it.
+        AssertOrdered(summary, "CaptureCostTabIdentityReadback(materials: false)", "var read = Task.Run(async");
+        AssertOrdered(summary, "var snapshot = await read;", "if (!ReadCurrent()) return;");
+        AssertOrdered(summary, "if (!ScopedReadCurrent(snapshot.Cursor)) return;", "snapshot.Kinds, identityReadback);");
+        AssertOrdered(materials, "CaptureCostTabIdentityReadback(materials: true)", "var read = SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct)");
+        AssertOrdered(materials, "scoped = await read;", "if (ScopedLoadInvalid()) return;");
+        AssertOrdered(materials, "if (ScopedLoadInvalid()) return;", "pricePreviewReadback, prewarm, identityReadback);");
         var summaryFeed = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
         var materialsFeed = AppResourceSource.ReadSource("EstimateView.ScopedMaterialsFeed.cs");
         AssertOrdered(summaryFeed, "_summaryRevision = revision;", "ClearCostTabIdentityPreview(identityReadback);");

@@ -198,7 +198,7 @@ public sealed class SqlNoteWriteBaseline
 
     // The same SQL row has already proved identity. Decode only the selected
     // text value, retaining exact NULL, field policy and shared identity values.
-    internal SqlNoteWriteBaseline WithProjectedText(SqlDataReader reader, string field, int ordinal) =>
+    internal SqlNoteWriteBaseline WithProjectedText(IDataRecord reader, string field, int ordinal) =>
         new(this, Value(reader, ordinal), field);
 
     // Only the paired native Snapshot SELECT may decode the distinct note

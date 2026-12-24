@@ -14,11 +14,11 @@ internal sealed partial class SqlFinancialGraphCommand
     // Review only independent KP material rows with a company in their exact
     // native owner. The same absence predicates run under locks before the
     // write and after the journal (including inverse and no-op).
-    internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false)
+    internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false)
     {
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
-        var position = lockAbsence ? "AND p.id=@position" : "";
+        var position = lockAbsence || exactPosition ? "AND p.id=@position" : "";
         // The snapshot can seek each link separately. Keep the existing
         // write-time predicate and its absence locks exactly as reviewed.
         var childAbsence = lockAbsence
@@ -54,7 +54,8 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false)
     {
-        var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null, summaryOperands:summaryOperands),conn,tx);
+        var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null && tx.IsolationLevel!=IsolationLevel.Snapshot,
+            summaryOperands:summaryOperands,exactPosition:position is not null),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
@@ -160,14 +161,22 @@ internal sealed partial class SqlFinancialGraphCommand
         if(string.IsNullOrWhiteSpace(input)) throw new ArgumentException("Количество не может быть пустым.",nameof(input));
         if(!SupportsDirectCompanyQuantity(o,position))
             throw new SqlWriteDependencyException("Недоступно количество самостоятельной строки КП.");
-        void RequireSameIndependentRow(SqlConnection conn,SqlTransaction tx)
-        {
-            using var cmd=CompanyQuantityCommand(conn,tx,o.Identity,position);
-            using var reader=cmd.ExecuteReader();
-            if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=position ||
-                !IsOrdinaryQuantityRow(reader,new SqlFeedProjectionBudget()) || reader.Read() || reader.NextResult())
-                throw new SqlWriteDependencyException("Строка количества изменилась или получила зависимость.");
-        }
-        return CreateGraphRootQuantity(o,position,input,operation,session,RequireSameIndependentRow);
+        return CreateGraphRootQuantity(o,position,input,operation,session,
+            (conn,tx)=>RequireIndependentCompanyRow(conn,tx,o.Identity,position));
+    }
+
+    // The existing company quantity range also proves an independent root for
+    // kind-changing name edits. Repeat under the writer's locks and on readback.
+    internal static void RequireIndependentCompanyRow(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
+        long position,CancellationToken token=default)
+    {
+        if(!IsIndependentCompanyQuantityOwner(owner) || position<=0)
+            throw new SqlWriteDependencyException("Недоступна самостоятельная строка КП.");
+        using var cmd=CompanyQuantityCommand(conn,tx,owner,position);
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=cmd.ExecuteReader();
+        if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=position ||
+            !IsOrdinaryQuantityRow(reader,new SqlFeedProjectionBudget()) || reader.Read() || reader.NextResult())
+            throw new SqlWriteDependencyException("Строка КП изменилась или получила зависимость.");
     }
 }

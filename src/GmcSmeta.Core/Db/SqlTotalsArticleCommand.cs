@@ -34,6 +34,13 @@ internal static class SqlTotalsArticlePolicy
         return article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent;
     }
 
+    // The two direct client articles independent of an ordinary root scalar.
+    // Other totals fields keep their own mode/dependency-specific routes.
+    internal static bool IsMixedRootArticle(SqlTotalsArticle article) =>
+        article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount;
+    internal static bool TryFindMixedRootArticle(string field,out SqlTotalsArticle article) =>
+        TryFind(field,out article) && IsMixedRootArticle(article);
+
     // The sum-mode SMR is a direct sale like PNR/transport; its native
     // mode and full header are checked by the owner of the input.
     internal static bool IsOwnReadbackArticle(SqlTotalsArticle a, int receiptCount = 1) => a is

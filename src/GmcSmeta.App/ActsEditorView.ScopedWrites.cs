@@ -86,6 +86,11 @@ public partial class ActsEditorView
     private static bool IsSavedEmptyExtra(SqlServerActs.ActSheetRow row) =>
         row is {OutOfKp:true,LineId:>0,NativeLineBits:(0L,_,0L),QtyByKp:0m,ClosedByOthers:0m,LineFormula.Length:0};
 
+    private static bool NestedPayableGroup(SqlServerActs.ActSheetData sheet,SqlServerActs.ActSheetRow[] rows) =>
+        rows.Length>1 && rows.All(row=>row.SystemId==rows[0].SystemId) &&
+        sheet.Systems.Any(s=>s.SystemId==rows[0].SystemId && s.ParentId>0 &&
+            sheet.Systems.Any(parent=>parent.SystemId==s.ParentId && parent.ParentId==0));
+
     private static SqlServerActs.ActSheetRow[] ManualDeleteCandidates(SqlServerActs.ActSheetData sheet,long cents)
     {
         var empty=sheet.Positions.Where(IsSavedEmptyExtra).Take(2).ToArray();
@@ -94,7 +99,7 @@ public partial class ActsEditorView
         var extras=sheet.Positions.Where(p=>p.OutOfKp && p.LineId.HasValue)
             .Take(SqlActExtraCommand.MaxOriginalRows+1).ToArray();
         if(extras.Length is 0 or >SqlActExtraCommand.MaxOriginalRows ||
-            extras.Length>1 && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) ||
+            extras.Length>1 && sheet.Systems.Any(s=>s.IsSub || s.ParentId!=0) && !NestedPayableGroup(sheet,extras) ||
             extras.Any(row=>!IsSavedEmptyExtra(row) && (row is not {LineId:>0,NativeLineBits:{ } bits,ClosedByOthers:0m,LineFormula.Length:0} ||
                 bits.WorkPrice!=0 || !(BitConverter.Int64BitsToDouble(bits.Qty)>0.000001d) ||
                 !SqlActExtraCommand.IsPrivateRemovalPrice(BitConverter.Int64BitsToDouble(bits.Price))))) return legacy;
@@ -478,11 +483,13 @@ public partial class ActsEditorView
                     var payable=lastZeroValue || rows.Length>1 || !IsSavedEmptyExtra(first);
                     if(payable && sheet.NativeOwner!=(contractId,actId))
                         throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
+                    var nested=NestedPayableGroup(sheet,rows);
                     var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,first.SystemId,token,
                         linkedDeletionTarget:first.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true,
-                        capturePayableTag:payable,privatePayableOwners:rows.Length>1 ? rows.ToDictionary(r=>r.PositionId,r=>r.SystemId) : null);
+                        capturePayableTag:payable,privatePayableOwners:rows.Length>1 ? rows.ToDictionary(r=>r.PositionId,r=>r.SystemId) : null,
+                        payableSystems:nested ? sheet.Systems.Select(s=>s.SystemId).ToHashSet() : null,capturePayableHierarchy:nested);
                     if(payable) native=native with {PayableAct=act};
-                    if(native.Header.Identity.Form!=sheet.Form || native.Header.Identity.ActNumber!=details.Number ||
+                    if(!native.MatchesPayableHierarchy(sheet) || native.Header.Identity.Form!=sheet.Form || native.Header.Identity.ActNumber!=details.Number ||
                         native.Header.Identity.ManualTotalCents!=details.ManualTotalCents) return null;
                     SqlActQuantityCommand.RequireDisplayedExtraLines(null,sheet,native);
                     return payable ? SqlActExtraCommand.AdmitPrivatePayables(native,rows.Select(row=>row.PositionId),token) :

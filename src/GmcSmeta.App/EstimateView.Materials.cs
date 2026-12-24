@@ -1117,9 +1117,10 @@ public partial class EstimateView
 
     private static ScopedCells? ReadScopedMaterialsCells(
         Microsoft.Data.SqlClient.SqlConnection conn, Microsoft.Data.SqlClient.SqlTransaction tx,
-        string nonce, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor, CancellationToken token,
+        string nonce, int contract, SqlMaterialsSnapshotRead.Result common, SqlWriteFeedCursor cursor, CancellationToken token,
         bool materialNoteFallback, out SqlServerCostSummary.MaterialPlanLeaf? planLeaf)
     {
+        var data=common.Data;
         // Keep all non-leaf IDs until the native originals have been read. The existing
         // cost-text candidates remain exactly the eligible root parents.
         var parents = data.Positions.Where(p => p.ParentId is not null).Select(p => p.ParentId!.Value).ToHashSet();
@@ -1137,7 +1138,8 @@ public partial class EstimateView
                 .Select(p => p.Id).Concat(materialParentIds),
             componentNumericIds: data.Positions.Where(p => p.ParentId is not null && !p.Work && !p.IsAreaSummary)
                 .Select(p => p.Id),
-            materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null, materialRootReview: rootReview);
+            materialNoteIds: materialNoteFallback ? data.Positions.Select(p => p.Id) : null, materialRootReview: rootReview,
+            materialOpening:common.NativeRoots);
         planLeaf = !cursor.IsPartial && !data.Locked && cells is not null && roots.Count > 0
             ? SqlServerCostSummary.FindMaterialPlanLeaf(data, roots, parents, cells.Numbers, contract, cursor.ProtocolEpoch, token) : null;
         return cells;

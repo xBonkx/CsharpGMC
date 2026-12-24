@@ -76,6 +76,46 @@ public sealed class ScopedPositionOrderHistoryPreviewTests
         Assert.Contains("dbo.procurement",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
     }
 
+    [Fact]
+    public void ColorOrderMovesACompleteDirectFamilyByTheRootColorAndRestoresItsNativeOrder()
+    {
+        var before=Document(false);
+        var rows=before.Rows.Select(r=>r.IsSystem ? r : r with {Formulas="",
+            CostColor=r.Id==20 ? RowColorPalette.Colors[0].Hex :
+                r.Id==21 ? RowColorPalette.Colors[2].Hex : ""}).ToArray();
+        before=before with {Rows=rows,PositionsInOrder=rows.Where(r=>!r.IsSystem).ToArray()};
+        var planned=SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before,7,Session)!.Value;
+        var cmd=planned.Command;
+        Assert.True(cmd.IsPlainColorOrder);
+        Assert.Equal(new[]{20,21,10,30},planned.Preview.Rows.Where(r=>!r.IsSystem).Select(r=>r.Id));
+        Assert.Equal(20,planned.Preview.Rows.Single(r=>r.Id==21).ParentPositionId);
+        Assert.Same(before.Totals,planned.Preview.Totals);
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Position,21,"parent_id") &&
+            e.Expected.MatchesNative(20L));
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal("order",c.Target.Field));
+        Assert.DoesNotContain(cmd.Intent.Changes,c=>c.Target.Id==30);
+        _=SqlWriteExecutor.Prepare(cmd.Intent,cmd);
+        var inverse=cmd.CreateInverse(Session,Confirm(cmd),Guid.NewGuid());
+        Assert.True(inverse.IsPlainColorOrder);
+        Assert.All(inverse.Intent.Changes,c=>Assert.Equal(before.NativePositionOrders![(int)c.Target.Id].Order,c.Desired.Value));
+        Assert.True(inverse.CreateInverse(Session,Confirm(inverse),Guid.NewGuid()).IsPlainColorOrder);
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),Confirm(cmd),Guid.NewGuid()));
+
+        // The child's own color cannot split it from its root; formulas/area
+        // and a second child level never become eligible for saved sorting.
+        var onlyChild=rows.Select(r=>r.Id==20 ? r with {CostColor=""} : r).ToArray();
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before with {Rows=onlyChild},7,Session));
+        var area=rows.Select(r=>r.Id==21 ? r with {IsAreaSummary=true} : r).ToArray();
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before with {Rows=area},7,Session));
+        var formula=rows.Select(r=>r.Id==21 ? r with {Formulas="qty=1"} : r).ToArray();
+        Assert.Null(SqlPositionOrderCommand.PlanColorOrder(Nonce,Owner,before with {Rows=formula},7,Session));
+        Assert.Contains("ch.parent_id=p.id AND (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL)",
+            SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.procurement",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.shipment_lines",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.movements",SqlPositionOrderOriginal.PlainColorOrderFilterSql);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

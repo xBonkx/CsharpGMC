@@ -91,8 +91,12 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("var financial = !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind);",feed);
         Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,",feed);
         Assert.Contains("captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)",feed);
-        Assert.Contains("graphAndMarkup: financial, displayReady: displayReady)",feed);
-        Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,",feed);
+        Assert.Contains("graphAndMarkup: financial, displayReady: displayReady,",feed);
+        Assert.Contains("captureRootExtras: financial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind)",feed);
+        Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, common, cursor, token,",feed);
+        var opening=feed.IndexOf("var common = SqlMaterialsSnapshotRead.Read(",StringComparison.Ordinal);
+        var roots=feed.IndexOf("var cells = ReadScopedMaterialsCells(",StringComparison.Ordinal);
+        Assert.True(opening>=0 && roots>opening);
         Assert.Contains("token), checkpoint.HistoryLost",feed);
         Assert.Contains("Markup = ReadScopedMaterialsMarkup(common, data, cursor)",feed);
         Assert.Contains("shared: common)",feed);
@@ -105,6 +109,8 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("catch (SqlLinkedFinancialGraph.IncompleteMaterialSystems)",common);
         Assert.Contains("return DisplayOnly();",common);
         Assert.Contains("graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals,",common);
+        Assert.Contains("displayReady is null ? null : () => displayReady(display = BuildDisplay())",common);
+        Assert.DoesNotContain("MaterialsRootProofSql",common); // no extra eligibility predicates in the opening SQL
         Assert.Contains("new SqlMaterialMarkupOriginal.OperandReader(owner)",common);
         Assert.Contains("SqlMaterialMarkupOriginal.Membership(roots, out var digest)",common);
         Assert.Contains("SqlServerCostSummary.ReadMaterialsPosition(row, PositionOrdinals, captureProcurementIdentity)",common);
@@ -225,6 +231,8 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("eligible.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)",shared);
         Assert.Contains("ownedRoots = OwnedRootProjection.Materials",shared);
         Assert.Contains("projection.ProjectedRows : batch.Count",shared);
+        Assert.Contains("materialOpening?.Read(conn,tx,contractId,fields,epoch,ids,eligible,budget,token)",shared);
+        Assert.Contains("budget=prepared.Budget",shared);
         Assert.Contains("combineEstimateRoots: completeCursor && !noteOnly && !document.Locked && !document.MoneyFromStages",shared);
         Assert.Contains("ownedRoots = OwnedRootProjection.Estimate",shared);
         Assert.Contains("ownedRoots: ownedRoots",shared);

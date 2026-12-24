@@ -124,7 +124,9 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             if (index != chunk.Length || reader.NextResult()) throw new SqlWriteDependencyException("Неполный состав правки КП.");
         }
-        if (IsCostTabRootText)
+        if (RequiresCompanyCostTabLeaf)
+            SqlFinancialGraphCommand.RequireIndependentCompanyRow(conn,tx,original.Owner,selected.Single(),token);
+        else if (IsCostTabRootText)
         {
             // Even after the grid was displayed, another client can add a
             // component, stage copy or act line. Check both the write and its
@@ -252,7 +254,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     // own catalog assignments and reverse links together instead of reloading each row.
     internal static IReadOnlySet<Guid> VerifyRootTextBatch(SqlConnection conn, SqlTransaction tx,
         SqlEstimateIdentityOriginal observed, (SqlEstimateIdentityCommand Command, SqlWriteReceipt Receipt)[] writes,
-        CancellationToken token)
+        CancellationToken token,SqlFinancialGraphOriginal? currentCompany = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var verified = new HashSet<Guid>();
@@ -277,16 +279,32 @@ internal sealed partial class SqlEstimateIdentityCommand
             " FROM (VALUES " + string.Join(",", parameters) + ") q(n,op,id) " +
             "JOIN dbo.gmc_write_operations w ON w.operation_id=q.op WHERE w.receipt_version=1 AND w.outcome=1";
         using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        while (reader.Read())
+        using (var reader = SqlReadCancellation.ExecuteReader(cmd, token))
         {
-            var (command, receipt) = writes[reader.GetInt32(0)];
-            if (!reader.IsDBNull(3) && command.Intent.ClientSessionId == reader.GetGuid(1) &&
-                Convert.FromHexString(command.Intent.RequestFingerprint).AsSpan().SequenceEqual((byte[])reader[2]) &&
-                command.MatchesRootTextReceipt(receipt, observed, (byte[])reader[3], reader.GetInt32(4) != 0))
-                verified.Add(command.Intent.OperationId);
+            while (reader.Read())
+            {
+                var (command, receipt) = writes[reader.GetInt32(0)];
+                if (!reader.IsDBNull(3) && command.Intent.ClientSessionId == reader.GetGuid(1) &&
+                    Convert.FromHexString(command.Intent.RequestFingerprint).AsSpan().SequenceEqual((byte[])reader[2]) &&
+                    command.MatchesRootTextReceipt(receipt, observed, (byte[])reader[3], reader.GetInt32(4) != 0,currentCompany))
+                    verified.Add(command.Intent.OperationId);
+            }
+            if (reader.NextResult()) return new HashSet<Guid>();
         }
-        if (reader.NextResult()) verified.Clear();
+        // Normally the authoritative graph in this same Snapshot already
+        // proved the independent company rows. Without it, use the existing
+        // exact receipt path rather than publish an incomplete proof.
+        if (currentCompany is null)
+            foreach (var (command,receipt) in writes.Where(w=>w.Command.RequiresCompanyCostTabLeaf))
+                try
+                {
+                    if (receipt.OperationId==command.Intent.OperationId && receipt.ClientSessionId==command.Intent.ClientSessionId &&
+                        receipt.RequestFingerprint==command.Intent.RequestFingerprint && receipt.Changes.Count==command.Intent.Changes.Count &&
+                        command.ReadReceiptValues(conn,tx,observed.Owner.ContractId,token) is { } values &&
+                        receipt.Changes.All(c=>values.TryGetValue(c.Target,out var value) && value.Equals(c.After)))
+                        verified.Add(receipt.OperationId);
+                }
+                catch (SqlWriteDependencyException) { /* a new dependency superseded this confirmed row */ }
         return verified;
     }
 
@@ -294,12 +312,16 @@ internal sealed partial class SqlEstimateIdentityCommand
         (IsCostTabRootText ? SupportsCostTabRootText(original, selected[0], this.field) && !original.HasChildren(selected[0])
                           : SupportsEstimateTextBurst(original, selected[0], this.field));
 
-    internal bool MatchesRootTextReceipt(SqlWriteReceipt receipt, SqlEstimateIdentityOriginal observed, byte[] payload, bool hasReferences)
+    internal bool MatchesRootTextReceipt(SqlWriteReceipt receipt, SqlEstimateIdentityOriginal observed, byte[] payload, bool hasReferences,
+        SqlFinancialGraphOriginal? currentCompany = null)
     {
         if (!IsIndependentRootText || observed.Owner != original.Owner || observed.Nonce != original.Nonce ||
             observed.EstimateCells != original.EstimateCells || receipt.OperationId != Intent.OperationId ||
             receipt.ClientSessionId != Intent.ClientSessionId || receipt.RequestFingerprint != Intent.RequestFingerprint ||
-            IsCostTabRootText && hasReferences || !observed.Rows.TryGetValue(selected[0], out var row)) return false;
+            IsCostTabRootText && hasReferences || !observed.Rows.TryGetValue(selected[0], out var row) ||
+            RequiresCompanyCostTabLeaf && (currentCompany is null ||
+                !SqlServerCostSummary.MatchesSummaryCompanyRenameSource(observed,currentCompany,row.Id,row.System,
+                    row.Name.Value as string ?? "",row.Unit.Value as string ?? ""))) return false;
         try
         {
             var catalog = DecodeProof(payload, new(Intent))[row.Id];
@@ -344,7 +366,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (resize is not null || IsExcelQuantityBatch || IsExcelReplacement) { return null; }
+        catch (SqlWriteDependencyException) when (resize is not null || IsExcelQuantityBatch || IsExcelReplacement || RequiresCompanyCostTabLeaf) { return null; }
         catch (SqlException error) when ((resize is not null || IsExcelQuantityBatch || IsExcelReplacement) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let

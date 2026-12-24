@@ -187,10 +187,29 @@ public static partial class SqlServerCostSummary
         native.Rows[id] is { } row && row.Name.MatchesNative(name) && row.Unit.MatchesNative(unit) &&
         row.System == system && row.Quantity.Equals(quantity!.Value) && row.Catalog.MatchesNative(leaf.Catalog);
 
+    // The ordinary company graph already supplies the exact independent-root
+    // proof, including absence of procurement, children, acts and movements.
+    // This is the same proof as company quantity, but classification uses name.
+    internal static bool MatchesSummaryCompanyRenameSource(SqlEstimateIdentityOriginal native,SqlFinancialGraphOriginal company,
+        long id,long system,string name,string unit)
+    {
+        if (company.FixtureNonce!=native.Nonce || company.Identity!=native.Owner ||
+            !SqlFinancialGraphCommand.SupportsDirectCompanyQuantity(company,id) ||
+            !SqlEstimateIdentityCommand.SupportsCostTabRootText(native,id,"name") || native.HasChildren(id) ||
+            !native.Rows.TryGetValue(id,out var row) || row.System!=system ||
+            !row.Name.MatchesNative(name) || !row.Unit.MatchesNative(unit) ||
+            row.Quantity.Value is not (null or double)) return false;
+        bool Same(string field,SqlWriteValue value)=>company.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var current) &&
+            current.Equals(value);
+        return Same("name",row.Name) && Same("unit",row.Unit) && Same("qty",row.Quantity) &&
+            Same("system_id",SqlWriteValue.From(system));
+    }
+
     // Only the prepared native value decides membership, never what was typed in the editor.
     internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummaryTextRows(CostSummaryData data,
         IReadOnlyList<SqlWriteChange> changes, SqlEstimateIdentityCommand? identity = null,
-        SummarySupplierWitness? vacant = null, CancellationToken token = default, SqlScopedNumericCell? workQuantity = null)
+        SummarySupplierWitness? vacant = null, CancellationToken token = default, SqlScopedNumericCell? workQuantity = null,
+        SqlFinancialGraphOriginal? company = null)
     {
         if (changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "name" or "unit" } target } c] ||
             c.Expected.Value is not (null or string) || c.Desired.Value is not (null or string) ||
@@ -210,6 +229,10 @@ public static partial class SqlServerCostSummary
                     NativeProcurementId: null, Fact: false, FactPrice: null, Supplier.Length: 0, Kids: false, ComponentCost: 0m } ||
                 row.UCost != row.Plan || data.DocumentTotals is not { Kind: "kp" } totals ||
                 data.Origin?.ContractId != totals.Id || totals.Smr != data.SmrContract) return null;
+            if (identity.RequiresCompanyCostTabLeaf)
+                return company is not null && totals.Id==company.Identity.ContractId && totals.Form==company.Identity.Form &&
+                    identity.MatchesCompanyRenamePreview(company,row)
+                    ? new Dictionary<long,CostSummaryRow> { [row.Id]=row with { Name=value,Work=work } } : null;
             RenameLeaf? leaf = !work ? WorkRenameLeaf(workQuantity, target.Id, totals.Id, identity.Intent.ProtocolEpoch) :
                 vacant is { IsProcurementAbsent: true, NativeInvoiceFact: null, SupplierId: null,
                     SupplierName: null, Source.Length: 0, Form: "" or "kp" }

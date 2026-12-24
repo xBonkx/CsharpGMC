@@ -41,7 +41,8 @@ public partial class EstimateView
         // графа наценка недоступна так же, как прежде, и остаётся один пакет таблицы.
         var common = SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,
             captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind),
-            graphAndMarkup: financial, displayReady: displayReady);
+            graphAndMarkup: financial, displayReady: displayReady,
+            captureRootExtras: financial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind));
         var data = common.Data;
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
@@ -49,7 +50,7 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
         var materialNoteFallback = !cursor.IsPartial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
             MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages);
-        var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token, materialNoteFallback, out var planLeaf);
+        var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, common, cursor, token, materialNoteFallback, out var planLeaf);
         var snapshot = new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
         {
