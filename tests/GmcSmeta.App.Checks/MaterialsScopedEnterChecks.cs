@@ -25,9 +25,11 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,reverse:true,quantityFirst:true); Scenario(true,reverse:true,quantityFirst:true);
         Scenario(false,saleFirst:true); Scenario(true,saleFirst:true);
         Scenario(false,sameRoot:true,returnToKp:true); Scenario(false,saleFirst:true,returnToKp:true);
+        Scenario(false,reverse:true,sameRoot:true,returnToMaterials:true);
+        Scenario(true,reverse:true,quantityFirst:true,returnToMaterials:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -113,6 +115,20 @@ internal static class MaterialsScopedEnterChecks
                 Check(a.Source.Qty==2 && a.Source.Price==10 && ScopedEnterHarness.Begin(kp,a,kp.Columns.Single(c=>c.SortMemberPath=="price")) is null,
                     "display return did not preserve original owner or admitted another editor");
             }
+            void ReturnToMaterials(bool afterAck=false)
+            {
+                if(!returnToMaterials) return;
+                if(!afterAck) ((RadioButton)h.Page.FindName("MaterialsModeTab")).IsChecked=true;
+                ScopedEnterHarness.Wait(()=>rows[0].PreviewQtyText==NumberText.QtyText(3) &&
+                    rows[0].PendingSaleText==Money.Format(12) && rows[0].PendingAmountText==Money.Format(36) &&
+                    panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                    panel.MatContractPreview.Visibility==Visibility.Visible &&
+                    panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"return Materials retains opposing КП quantity/price and contract");
+                Check(h.Submitted.Length==(afterAck?2:1) && ReferenceEquals(source,grid.ItemsSource),
+                    "return Materials cannot wait for SQL, replace owner or enqueue a third writer");
+                Check(rows[0].Source is {Qty:2,Price:10} && ScopedEnterHarness.Begin(grid,rows[0],Column("Цена клиенту")) is null,
+                    "carried projection cannot authorize another edit or change its native original");
+            }
             if(reverse)
             {
                 // In production the warm displayed КП has its mounted identity index;
@@ -140,7 +156,9 @@ internal static class MaterialsScopedEnterChecks
                     Check(h.Submitted.Length==1 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) && a.DisplayAmount==36,
                         "same root quantity and price must paint before first ACK");
                     ScopedEnterHarness.Wait(()=>estimateFooter.Text==EstimateVisualPolicy.AmountText(start+16),"same-root contract before quantity ACK");
+                    ReturnToMaterials();
                     h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП price after Materials qty");
+                    ReturnToMaterials(afterAck:true);
                     Check(h.Submitted[1].Intent.ClientSessionId==h.Session && h.Submitted[1].Intent.Changes.Any(d=>
                         d.Target.Id==a.Id && d.Target.Field=="price" && d.Expected.Value is 10d && d.Desired.Value is 12d),
                         "quantity overlay must not replace the exact native price original");
@@ -166,7 +184,9 @@ internal static class MaterialsScopedEnterChecks
                 Check(h.Submitted.Length==1 && a.DisplayAmount==(sameRoot?36m:24m) && b.DisplayAmount==(sameRoot?20m:30m) &&
                     a.PreviewPriceText==EstimateVisualPolicy.Money(12),"A+B not painted before A ACK");
                 ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(start+(sameRoot?16m:14m)),"A+B exact КП monetary footer while A held");
+                ReturnToMaterials();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП qty after Materials A");
+                ReturnToMaterials(afterAck:true);
                 Check(h.Submitted[1].Intent.Changes.Any(d=>d.Target.Id==target.Id && d.Target.Field=="qty" &&
                     d.Expected.Value is 2d && d.Desired.Value is 3d) &&
                     h.Submitted[1].Intent.ClientSessionId==h.Session,"Reverse transfer lost native target or owner");

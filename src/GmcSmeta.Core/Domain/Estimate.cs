@@ -408,12 +408,9 @@ public static partial class EstimateReader
         // to the displayed parent. SQL order is usually sufficient within each list.
         var siblings = new Dictionary<(int SystemId, int? ParentId), List<PositionRow>>();
         var needsSort = new HashSet<(int SystemId, int? ParentId)>();
-        bool clipboardFormulaCandidate=false;
         foreach (var p in positions)
         {
             token.ThrowIfCancellationRequested();
-            if(openingBounds && !clipboardFormulaCandidate && p.ClipboardExact && !string.IsNullOrWhiteSpace(p.Formulas) && p.Formulas.Trim()!="{}")
-                clipboardFormulaCandidate=true;
             var key = (p.SystemId, p.ParentId);
             if (!siblings.TryGetValue(key, out var list))
                 siblings.Add(key, list = new List<PositionRow>());
@@ -505,13 +502,13 @@ public static partial class EstimateReader
                 {
                     int at=inOrder.Count-count-1;
                     if(formulas) (exactFamilies??=new(ReferenceEqualityComparer.Instance)).Add(row,(at,count));
-                    else if(clipboardFormulaCandidate && at<positions.Count)
+                    else if(at<positions.Count)
                         (plainFamilies??=new(positions.Count))[at]=true;
                 }
                 var exactFamily=openingBounds && p.ClipboardExact && !row.IsAreaSummary;
                 if (!siblings.TryGetValue((system.Id, p.Id), out var children))
                 {
-                    if (exactFamily && clipboardFormulaCandidate)
+                    if (exactFamily)
                         MarkFamily(0,!string.IsNullOrWhiteSpace(p.Formulas) && p.Formulas.Trim()!="{}");
                     continue;
                 }
@@ -553,7 +550,7 @@ public static partial class EstimateReader
             head.Form, head.VatRate, vatTop, head.Locked, head.LockedBy,
             rows.Count - inOrder.Count, inOrder.Count,
             bounds?.Seal() ?? rows, openingBounds ? new OpeningPositions(inOrder, hasRootPurchase,positions.Count==inOrder.Count ? exactFamilies : null,
-                positions.Count==inOrder.Count && exactFamilies is not null ? plainFamilies : null) : inOrder, totals)
+                positions.Count==inOrder.Count ? plainFamilies : null) : inOrder, totals)
         {
             AnnexDisplayTitle = head.Kind == "main" ? AgreementPresentation.AnnexTitle(contractId, head.Name) : null,
             SmrMode = head.SmrMode,
@@ -729,8 +726,9 @@ public static partial class EstimateReader
 
     private static string Str(DbDataReader r, int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i)) ?? "";
 
-    // A clipboard witness, not a write capability. Keep only the reference/count for
-    // exact formula families; never retain four parallel native scalar arrays.
+    // A clipboard witness, not a write capability. Keep the reference/count for
+    // exact formula families or one bit for each exact plain root in the same
+    // publication; never retain four parallel native scalar arrays.
     internal static bool ExactClipboardFloat(DbDataReader reader,int ordinal,decimal? value) =>
         ExactClipboardFloat(reader.GetValue(ordinal),value);
     private static bool ExactClipboardFloat(object? raw,decimal? value) =>

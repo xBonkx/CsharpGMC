@@ -26,9 +26,11 @@ internal sealed class MaterialsVisibleRows
     private static Entry CaptureEntry(Row row, int parent) => new(row, row.Name, row.SystemLabel, row.Supplier,
         parent, row.SystemId, row.IsSystemHeader, row.IsGroup, row.NoCostFlag, row.NoPriceFlag);
 
+    internal static bool SystemMatches(long id, long? system) => system is null || system == id;
+
     private static bool PositionMatches(string[] words, bool missing, bool noPrice, long? system,
         long id, string name, string label, string supplier, bool costMissing, bool priceMissing) =>
-        (!missing || costMissing) && (!noPrice || priceMissing) && (system is null || id == system) &&
+        (!missing || costMissing) && (!noPrice || priceMissing) && SystemMatches(id, system) &&
         GridSearchQuery.MatchesAll(words, name, label, supplier);
 
     private static bool PositionMatches(Entry entry, string[] words, bool missing, bool noPrice, long? system) =>
@@ -322,7 +324,7 @@ internal sealed class MaterialsVisibleRows
             token.ThrowIfCancellationRequested();
             var e = _entries[i];
             if (e.IsSystemHeader)
-                eligible[i] &= e.IsGroup || allowedId is null || allowedId == e.SystemId;
+                eligible[i] &= e.IsGroup || SystemMatches(e.SystemId, allowedId);
             else if (e.IsGroup)
                 eligible[i] |= !onlyMissing && !onlyNoPrice && allowedId is null && Matches(e.Name);
             else

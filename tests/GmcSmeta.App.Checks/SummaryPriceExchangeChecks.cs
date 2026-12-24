@@ -239,6 +239,7 @@ internal static class SummaryPriceExchangeChecks
             }
             finally { File.Delete(mixedPath); }
         }
+        CheckWidePhysicalWorkbook(companyMixedOriginal,mixedData,cursor);
         SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
         var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
         Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&
@@ -372,6 +373,47 @@ internal static class SummaryPriceExchangeChecks
         }
         finally { File.Delete(temp); }
     }
+    private static void CheckWidePhysicalWorkbook(SqlFinancialGraphOriginal original,CostSummaryData data,SqlWriteFeedCursor cursor)
+    {
+        var cells=original.Graph.Cells.Where(c=>c.Key.Entity!=SqlWriteEntity.Position).ToDictionary();
+        var rows=Enumerable.Range(10,SqlSummaryPriceExchange.MaxRows).Select(id=>
+        {
+            void P(string field,object? value)=>cells[new(SqlWriteEntity.Position,id,field)]=SqlWriteValue.From(value);
+            P("system_id",2L); P("name","Материал"); P("unit","м");
+            P("qty",2d); P("price",10d); P("purchase_price",null);
+            P("parent_id",null); P("stage_src",null); P("out_of_kp",false); P("formulas",null);
+            return new CostSummaryRow(id,2,"Материал","м",2m,"",0m,20m,0m,0m,true,false,false,false,
+                null,10m,null,null,false,null,false,false) {ProcurementIdentityKnown=true};
+        }).ToArray();
+        var owner=original with {Graph=new(1,cells),Identity=original.Identity with {CompanyId=8},
+            IndependentCompanyQuantities=rows.Select(r=>r.Id).ToHashSet()};
+        var source=SqlSummaryPriceExchange.CapturePriceOffers(owner,data with {Rows=rows},cursor,"server","db",null).Mixed
+            ?? throw new Exception("Wide owned mixed source unavailable.");
+        using var book=SummaryPriceExchangeWorkbook.CreateMixed(source);
+        var last=rows.Length+2;
+        book.Worksheet(1).Cell("F3").Value=15d;
+        book.Worksheet(2).Cell(last,6).Value=5d;
+        var path=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".xlsx");
+        try
+        {
+            book.SaveAs(path);
+            var (sale,plan)=SummaryPriceExchangeWorkbook.ReadMixed(path,source);
+            Require(sale.Count==1 && plan.Count==1 && plan.TryGetValue(rows[^1].Id,out var input) && input=="5",
+                "Wide workbook truncated the last row.");
+            var session=Guid.NewGuid();
+            var cmd=SqlFinancialGraphCommand.CreateSummaryMixedExchange(source,sale,plan,Guid.NewGuid(),session);
+            var receipt=new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+            Require(cmd.Intent.Expectations.Count(e=>e.Target.Field=="material_plan_procurement_id")==rows.Length &&
+                SqlLinkedFinancialGraph.Same(owner.Graph,cmd.CreateInverse(session,
+                    new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid()).ExpectedGraph),
+                "Wide physical workbook lost originals or own inverse.");
+            book.Worksheet(2).Cell(last,5).Value="0";
+            try { SummaryPriceExchangeWorkbook.MixedChanges(book,source); throw new Exception("Tampered final original admitted."); }
+            catch(InvalidDataException) { }
+        }
+        finally { File.Delete(path); }
+    }
+
     private static void CheckPendingSale(CostSummaryData data,SqlFinancialGraphCommand command)
     {
         var images=SqlServerCostSummary.PreparedMoneyRows(data,[10,11],command.Intent.Changes);

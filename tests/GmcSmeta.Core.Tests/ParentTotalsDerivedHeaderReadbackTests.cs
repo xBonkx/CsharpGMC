@@ -7,15 +7,17 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ParentTotalsDerivedHeaderReadbackTests
 {
     [Theory]
-    [InlineData("pos",SqlTotalsArticle.PnrAmount,true)]
-    [InlineData("pos",SqlTotalsArticle.TransportAmount,false)]
-    [InlineData("pos",SqlTotalsArticle.PnrCost,false)]
-    [InlineData("systems",SqlTotalsArticle.PnrAmount,false)]
-    [InlineData("systems",SqlTotalsArticle.TransportAmount,true)]
-    [InlineData("systems",SqlTotalsArticle.OtherCost,true)]
-    public void OneOwnDirectArticleAndItsInverseKeepTheExactDerivedSmrWithoutReadingPositions(string mode,SqlTotalsArticle kind,bool roundRows)
+    [InlineData("pos",SqlTotalsArticle.PnrAmount,true,false)]
+    [InlineData("pos",SqlTotalsArticle.TransportAmount,false,false)]
+    [InlineData("pos",SqlTotalsArticle.PnrCost,false,false)]
+    [InlineData("systems",SqlTotalsArticle.PnrAmount,false,false)]
+    [InlineData("systems",SqlTotalsArticle.TransportAmount,true,false)]
+    [InlineData("systems",SqlTotalsArticle.OtherCost,true,false)]
+    [InlineData("pos",SqlTotalsArticle.PnrAmount,true,true)]
+    [InlineData("systems",SqlTotalsArticle.PnrAmount,false,true)]
+    public async Task OwnDirectArticleAndItsInverseKeepTheExactDerivedSmrWithoutReadingPositions(string mode,SqlTotalsArticle kind,bool roundRows,bool repeat)
     {
-        var f=OwnTotalsBothClientReadbackTests.Publish(roundRows,mode,1);
+        var f=OwnTotalsBothClientReadbackTests.Publish(roundRows,mode,repeat ? 2 : 1);
         var first=f.Write(kind,27.12m);
         var before=first.Document!;
         var a=new EstimateRow(RowKind.Position,1,1,42,false,"1","Клапан","шт",3m,25.225m,Money.Amount(3m,25.225m),null,false,"")
@@ -44,13 +46,58 @@ public sealed class ParentTotalsDerivedHeaderReadbackTests
         var source=(SqlFinancialArticleSnapshot)typeof(SqlFinancialArticleSnapshot).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single()
             .Invoke([first.Before,view,first.Published,amounts,first.Data,basis,first.Command.FixtureNonce,null]);
         var evidence=first with { DerivedBasis=source };
-        var parentBasis=new SqlServerCostTotals.ParentBasis(parent,first.Published,first.Command.FixtureNonce!,[(first.Command,first.Result.Receipt!)]);
-        var checkpoint=f.Window(f.Event(first,f.End.Version));
-        var values=f.Before.ToArray(); values[(int)kind]=first.Command.Intent.Changes[0].Desired;
+        SqlServerCostTotals.OwnExpense[] steps=[evidence];
+        if (repeat)
+        {
+            // Exactly the existing A→A gate: one PNR and its immediate
+            // second input. Different articles/third input are not admitted.
+            Assert.False(SqlTotalsArticlePolicy.DirectFifoMode(mode));
+            Assert.True(first.Command.CanPrecedeArticle(kind,first.Before,f.Session));
+            Assert.False(first.Command.CanPrecedeArticle(SqlTotalsArticle.TransportAmount,first.Before,f.Session));
+            var gate=new OrderedWriteGate(); using var hold=gate.Reserve(); await hold.WaitAsync();
+            var queue=new ContractCellSaveQueue(new SqlWriteQueueMode(f.Session,f.End.ProtocolEpoch,entry=>
+                Task.FromResult(new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(entry.Intent,
+                    entry.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))))));
+            Task<ContractCellSaveQueue.Receipt> Submit(SqlTotalsArticleCommand command) =>
+                queue.EnqueueScoped(SqlWriteExecutor.Prepare(command.Intent,command),gate.Reserve());
+            var one=Submit(first.Command);
+            var second=SqlTotalsArticleCommand.FollowingArticle(first.Command.FixtureNonce!,first.Before,kind,first.Command,one,
+                Guid.NewGuid(),f.Session,roundRows ? 97.987655m : V(kind));
+            Assert.False(second.CanPrecedeArticle(kind,first.Before,f.Session));
+            var two=Submit(second);
+            Assert.False(one.IsCompleted); Assert.False(two.IsCompleted);
+            hold.Dispose(); var acks=await Task.WhenAll(one,two).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.All(acks,a=>Assert.True(a.Saved));
+            steps=[evidence with {Result=acks[0].ScopedResult!},evidence with {Command=second,Result=acks[1].ScopedResult!}];
+            var publication=new SqlServerCostTotals.OwnedTotals(first.Data,first.Before,first.Published,first.Kinds,false)
+                {Document=before,MixedFinancial=source};
+            var prefix=Assert.IsType<SqlServerCostTotals.OwnExpense>(SqlServerCostTotals.OwnExpense.AppendDirectFifo(
+                publication,null,0,f.Session,steps[0].Command,acks[0],steps[0].Result.Receipt!));
+            evidence=Assert.IsType<SqlServerCostTotals.OwnExpense>(SqlServerCostTotals.OwnExpense.AppendDirectFifo(
+                publication,prefix,1,f.Session,steps[1].Command,acks[1],steps[1].Result.Receipt!));
+        }
+        var parentBasis=new SqlServerCostTotals.ParentBasis(parent,first.Published,first.Command.FixtureNonce!,
+            steps.Select(s=>((ISqlWriteAdapter)s.Command,s.Result.Receipt!)).ToArray());
+        var events=steps.Select((s,i)=>f.Event(s,first.Published.Version+i+1)).ToArray();
+        var checkpoint=f.Window(events);
+        var values=f.Before.ToArray(); values[(int)kind]=steps[^1].Command.Intent.Changes[0].Desired;
         var reads=0;
         SqlTotalsArticleOriginal Fresh() { reads++; return f.Capture(values); }
         Assert.Null(first.ProjectPublication(checkpoint,Fresh,parentBasis)); // no exact native client basis
         Assert.Null(evidence.ProjectPublication(checkpoint with {HistoryLost=true},Fresh,parentBasis));
+        Assert.Null(evidence.ProjectPublication(checkpoint with {Window=new(checkpoint.Cursor,events,silentJournalEntries:true)},Fresh,parentBasis));
+        if (repeat)
+        {
+            Assert.Null(evidence.ProjectPublication(f.Window(events.Reverse().ToArray()),Fresh,parentBasis));
+            Assert.Null(evidence.ProjectPublication(f.Window([f.Event(f.Write(kind,61m),events[0].CommitVersion),events[1]]),Fresh,parentBasis));
+            Assert.Null(evidence.ProjectPublication(f.Window(events[1]),Fresh,parentBasis));
+            // Even two genuinely independent own receipts are outside THIS
+            // derived-mode retained readback; do not broaden the old FIFO gate.
+            var other=f.Write(SqlTotalsArticle.TransportAmount,45m) with { DerivedBasis=source };
+            var distinct=Assert.IsType<SqlServerCostTotals.OwnExpense>(steps[0].PairWith(other));
+            Assert.False(distinct.CanRetainParent(parent,first.Published,first.Command.FixtureNonce!,
+                [(steps[0].Command,steps[0].Result.Receipt!),(other.Command,other.Result.Receipt!)]));
+        }
         Assert.Null(evidence.ProjectPublication(checkpoint,Fresh,parentBasis with {Document=parent with {Statistics=new(1m,1m,0m)}}));
         Assert.Equal(0,reads);
         var drift=values.ToArray(); drift[(int)SqlTotalsArticle.SmrAmount]=SqlWriteValue.From(Math.BitIncrement((double)drift[(int)SqlTotalsArticle.SmrAmount].Value!));
@@ -63,16 +110,25 @@ public sealed class ParentTotalsDerivedHeaderReadbackTests
         Assert.True(projected.HasDerivedHeaderBasis(first.Command.FixtureNonce));
         Assert.Null(projected.MixedFinancial); Assert.Null(projected.Opening); // no new mixed-writer admission
 
-        var inverse=first.Command.CreateInverse(f.Session,first.Result,Guid.NewGuid());
-        var ch=Assert.Single(inverse.Intent.Changes);
-        var own=new SqlWriteReceipt(inverse.Intent,[new(ch.Target,ch.Expected,ch.Desired)]);
-        var undo=new SqlServerCostTotals.OwnExpense(projected.Totals,projected.Original!,projected.Cursor,projected.EnabledKinds,inverse,
-            new(SqlWriteExecutionState.ConfirmedApplied,own),f.Session) {Document=projected.Document,DerivedBasis=projected.HeaderBasis};
-        var undoBasis=new SqlServerCostTotals.ParentBasis(projected.Parent,projected.Cursor,inverse.FixtureNonce!,[(inverse,own)]);
-        var next=new SqlWriteFeedCursor(projected.Cursor.ProtocolEpoch,projected.Cursor.Version+1,projected.Cursor.TrackingStartVersion,projected.Cursor.JournalTableObjectId);
-        var undoCheckpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(next,undo.Kinds,false,false){Window=new(next,[f.Event(undo,next.Version)])};
-        var restored=Assert.IsType<SqlServerCostTotals.OwnedTotals>(undo.ProjectPublication(undoCheckpoint,()=>f.Capture(f.Before),undoBasis));
-        Assert.Equal(before,restored.Document); Assert.True(first.Data.SameTotals(restored.Totals));
-        Assert.Same(parent.Rows,restored.Parent!.Rows); Assert.True(restored.HasDerivedHeaderBasis(inverse.FixtureNonce));
+        var restored=projected;
+        foreach(var step in steps.Reverse())
+        {
+            var inverse=step.Command.CreateInverse(f.Session,step.Result,Guid.NewGuid());
+            var ch=Assert.Single(inverse.Intent.Changes);
+            Assert.Equal(values[(int)kind],ch.Expected);
+            // Capture owns the array just like the real SQL decoder. Allocate
+            // each native postimage separately; never mutate the published one.
+            values=values.ToArray(); values[(int)kind]=ch.Desired;
+            var own=new SqlWriteReceipt(inverse.Intent,[new(ch.Target,ch.Expected,ch.Desired)]);
+            var undo=new SqlServerCostTotals.OwnExpense(restored.Totals,restored.Original!,restored.Cursor,restored.EnabledKinds,inverse,
+                new(SqlWriteExecutionState.ConfirmedApplied,own),f.Session) {Document=restored.Document,DerivedBasis=restored.HeaderBasis};
+            var undoBasis=new SqlServerCostTotals.ParentBasis(restored.Parent!,restored.Cursor,inverse.FixtureNonce!,[(inverse,own)]);
+            var next=new SqlWriteFeedCursor(restored.Cursor.ProtocolEpoch,restored.Cursor.Version+1,restored.Cursor.TrackingStartVersion,restored.Cursor.JournalTableObjectId);
+            var undoCheckpoint=new SqlFeedSnapshot.OwnedProjectionCheckpoint(next,undo.Kinds,false,false){Window=new(next,[f.Event(undo,next.Version)])};
+            restored=Assert.IsType<SqlServerCostTotals.OwnedTotals>(undo.ProjectPublication(undoCheckpoint,()=>f.Capture(values),undoBasis));
+            Assert.Equal(f.Full(values).Document,restored.Document); Assert.Same(parent.Rows,restored.Parent!.Rows);
+            Assert.True(restored.HasDerivedHeaderBasis(inverse.FixtureNonce));
+        }
+        Assert.Equal(f.Before,values); Assert.Equal(before,restored.Document); Assert.True(first.Data.SameTotals(restored.Totals));
     }
 }

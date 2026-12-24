@@ -461,20 +461,22 @@ public static class SqlServerCatalog
             throw new DBConcurrencyException("Сохранённые реквизиты каталога не совпадают с изменением.");
     }
 
-    // Scoped leaf merge supplies one exact position ID and its previously
+    // Scoped leaf merge supplies the exact bounded position IDs and their previously
     // held native catalog range. Legacy keeps its original full redirect.
     internal static void RedirectCatalogPositions(SqlConnection conn,SqlTransaction tx,long itemId,long mergeInto,
-        long? expectedUses,long? position=null,string? index=null)
+        long? expectedUses,IReadOnlyList<long>? positions=null,string? index=null)
     {
         if(itemId<=0 || mergeInto<=0 || mergeInto==itemId ||
-            position.HasValue && (position<=0 || expectedUses!=1 || string.IsNullOrEmpty(index)))
+            positions is not null && (!SqlCatalogLeafMergeCommand.Supports(positions.Count) || expectedUses!=positions.Count ||
+                string.IsNullOrEmpty(index) || positions.Any(id=>id<=0) || positions.Distinct().Count()!=positions.Count))
             throw new SqlWriteDependencyException("Недоступен точный состав позиций каталога.");
+        var scope=positions is null?"":" AND id IN (SELECT id FROM (VALUES "+
+            SqlCatalogFillWorkRanges.Values(positions.Count)+") wanted(id))";
         using var redirect = new SqlCommand(
-            "UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id"+
-            (position.HasValue?" AND id=@position":""), conn, tx);
+            "UPDATE dbo.positions SET catalog_item_id=@other WHERE catalog_item_id=@id"+scope, conn, tx);
         redirect.Parameters.Add("@other",SqlDbType.BigInt).Value=mergeInto;
         redirect.Parameters.Add("@id",SqlDbType.BigInt).Value=itemId;
-        if(position is long id) redirect.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
+        if(positions is not null) SqlCatalogFillWorkRanges.BindKeys(redirect,positions);
         var hint=index is null?"":SqlCatalogFillWorkRanges.Seek(index,"catalog_item_id",true);
         var redirected=SqlDmlCount.Execute(redirect,
             "IF EXISTS (SELECT 1 FROM dbo.positions "+hint+" WHERE catalog_item_id=@id) THROW 51007,'Catalog positions were not redirected.',1;");

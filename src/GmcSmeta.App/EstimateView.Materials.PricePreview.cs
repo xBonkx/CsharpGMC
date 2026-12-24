@@ -74,6 +74,10 @@ public partial class EstimateView
         public string PriceTooltip => _scalarSlots?.TryGetValue(MaterialDisplayCell.Sale, out var slot) == true
             ? slot.State.Status : _displayCell == MaterialDisplayCell.Sale ? _salePreview?.Status ?? "" : "";
 
+        internal bool OwnsLiteralSaleToken(PendingCellDisplay.Edit edit,bool confirmed) =>
+            (_scalarSlots?.GetValueOrDefault(MaterialDisplayCell.Sale).State ?? (_displayCell==MaterialDisplayCell.Sale ? _salePreview : null))
+                ?.OwnsPaint(edit,confirmed)==true;
+
         internal PendingCellDisplay.Edit BeginSalePreview(string text, MaterialDisplayCell cell, MaterialsRow? markup = null)
         {
             _displacedCell = _salePreview?.Text is not null && _displayCell != cell ? _displayCell : null;

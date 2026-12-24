@@ -322,25 +322,35 @@ public partial class EstimateView
             {
                 if (groupImage is not null) tab.Delta = Task.FromResult<AcceptedMoneyImage?>(groupImage);
                 if (tab.StandaloneCurrent is null || groupImage is not null)
+                {
+                    if (tab.Burst.Accepted.Count==1) tab.MaterialsPrepared=projected;
                     KeepAcceptedMoney(tab, image, () => SameContractBasis() && retained.All(p => !p.Value.Uncertain &&
                         _materialsSalePreviews.TryGetValue(p.Key,out var now) && ReferenceEquals(p.Value,now)));
+                }
             }
             if (!Current() || warm && !Publishable() || prefix is {} held && (!held.Current() || !SameContractBasis() || !AllPending())) return;
             Paint(projected);
-            if (Current() && contract is not null && Publishable() && SameContractBasis() && seriesCurrent() && MaterialsView is { } view)
+            if (Current() && contract is not null && Publishable() && SameContractBasis() && seriesCurrent() && MaterialsView is not null)
             {
-                var label = view.MatContractPreview;
-                label.Text = componentFamily || componentPlan && contract == estimate!.Totals
-                    ? $"К оплате без изменения: {MatMoney(contract.Total)} ₽ · предварительно"
-                    : $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
-                var vatLabel = estimate!.VatTop ? "НДС сверху" : "в том числе НДС";
-                label.ToolTip = $"До подтверждения записи: СМР {MatMoney(contract.Smr)} ₽, {vatLabel} {MatMoney(contract.Vat)} ₽, " +
-                    $"скидка {MatMoney(contract.DiscountAmount)} ₽.";
-                label.Visibility = System.Windows.Visibility.Visible;
+                PaintMaterialsContractPreview(contract,estimate!,componentFamily || componentPlan && contract==estimate!.Totals);
             }
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); if (Current() && _materialsAggregatePainted) Paint(null); }
         finally { ready?.Complete(false); }
     }
+
+    private void PaintMaterialsContractPreview(ContractTotals contract,EstimateDocument estimate,bool unchanged=false)
+    {
+        if (MaterialsView is not {} view) return;
+        var label=view.MatContractPreview;
+        label.Text=unchanged
+            ? $"К оплате без изменения: {MatMoney(contract.Total)} ₽ · предварительно"
+            : $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
+        var vatLabel=estimate.VatTop ? "НДС сверху" : "в том числе НДС";
+        label.ToolTip=$"До подтверждения записи: СМР {MatMoney(contract.Smr)} ₽, {vatLabel} {MatMoney(contract.Vat)} ₽, " +
+            $"скидка {MatMoney(contract.DiscountAmount)} ₽.";
+        label.Visibility=System.Windows.Visibility.Visible;
+    }
+
 }

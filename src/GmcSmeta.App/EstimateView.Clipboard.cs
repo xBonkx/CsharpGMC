@@ -140,7 +140,8 @@ public partial class EstimateView
                         picked[i]=picked[i] with {Children=Array.AsReadOnly(children.ToArray())};
             // Capture the exact native cells at Ctrl+C, not at paste time. Parse/evaluate on
             // the paste worker. A partial selection or child projected as a root cannot opt in.
-            if (CaptureFormulaSource(document,familyShape,bindPlainFamily:needsNativeProof || familyShape==EstimateClipboardProjection.FamilyShape.Complete) is { } capture)
+            if (CaptureFormulaSource(document,familyShape,bindPlainFamily:needsNativeProof ||
+                familyShape==EstimateClipboardProjection.FamilyShape.Complete || SqlRootPositionInsertCommand.PlainDisplayRows(picked)) is { } capture)
                 for (int i=0;i<ordered.Length;i++)
                 {
                     if (capture(ordered[i],picked[i]) is not { } native) continue;

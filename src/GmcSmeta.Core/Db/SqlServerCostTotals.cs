@@ -153,7 +153,12 @@ public static class SqlServerCostTotals
     {
         internal ContractTotals? Document { get; init; }
         internal SqlFinancialArticleSnapshot? DerivedBasis { get; init; }
-        private bool RetainsDerivedHeader => ReceiptCount==1 && (Before.SmrMode.Value is "pos" or "systems") &&
+        // A single direct article, or the already admitted second input of
+        // the SAME PNR cell. Reviewed() has proved its ordered predecessor
+        // receipt; this does not authorize another article or a longer FIFO.
+        private bool RetainsDerivedHeader((SqlTotalsArticle Article,OwnExpense Step)[] reviewed) =>
+            (reviewed.Length==1 || reviewed is [{Article:SqlTotalsArticle.PnrAmount},{Article:SqlTotalsArticle.PnrAmount}]) &&
+            (Before.SmrMode.Value is "pos" or "systems") &&
             DerivedBasis?.OwnsHeader(Command.FixtureNonce,Before,Published,Data,Document)==true;
 
         private bool Supports(SqlTotalsArticle article) => SqlTotalsArticlePolicy.IsOwnReadbackArticle(article) &&
@@ -192,13 +197,13 @@ public static class SqlServerCostTotals
                 Before.ProtocolEpoch != floor.ProtocolEpoch || Command.Intent.ProtocolEpoch != floor.ProtocolEpoch ||
                 Published.Version != floor.Version || !Published.IsCompletedContinuationOf(floor) ||
                 parent.ContractId != Before.ContractId || parent is not { Locked: false, MoneyFromStages: false, RoundRows: not null } ||
-                (!SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) && !RetainsDerivedHeader) ||
                 !Before.SmrMode.MatchesNative(parent.SmrMode) || Before.Form.Value is not string form || parent.Form != form ||
                 Document is not { Kind: "kp" } client || client.Id != parent.ContractId || client.Form != form ||
                 parent.VatTop != Data.VatTop || parent.VatRate != client.VatRate || client != parent.Totals ||
                 Reviewed() is not { } steps) return false;
-            if ((parent.SmrMode is "pos" or "systems") && (steps.Length!=1 || Data.SmrEditable ||
-                steps[0].Article is SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent ||
+            if (!SqlTotalsArticlePolicy.DirectFifoMode(parent.SmrMode) && !RetainsDerivedHeader(steps)) return false;
+            if ((parent.SmrMode is "pos" or "systems") && (Data.SmrEditable ||
+                steps.Any(s=>s.Article is SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent) ||
                 parent.Statistics.Materials!=client.Materials || parent.Statistics.Smr!=client.Smr)) return false;
             if (parent.SmrMode == "percent" && (steps.Any(s => s.Article == SqlTotalsArticle.SmrAmount ||
                 s.Article == SqlTotalsArticle.SmrPercent && (!s.Step.Command.IsDirectOwnInverse || parent.Statistics != EstimateReader.Statistics(client))) ||
@@ -280,7 +285,7 @@ public static class SqlServerCostTotals
                 checkpoint.Window is not { } page || !ReferenceEquals(page.Cursor, checkpoint.Cursor) ||
                 Reviewed() is not { } steps) return null;
             return page.ProvesCellWrites(Published, steps.Select(s => s.Step.Result.Receipt!).ToArray(),
-                articles: steps.Select(s => s.Article).ToArray()) ? SqlTotalsArticlePolicy.Column(steps[0].Article) : null;
+                articles: steps.Select(s => s.Article).ToArray(), exactFifo:RetainsDerivedHeader(steps)) ? SqlTotalsArticlePolicy.Column(steps[0].Article) : null;
         }
 
         internal OwnedTotals? ProjectPublication(SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
@@ -321,7 +326,7 @@ public static class SqlServerCostTotals
             var fields = steps.Select(s => s.Article).ToHashSet();
             if (SqlTotalsArticlePolicy.Articles.Any(a => !fields.Contains(a) && !Before.Value(a).Equals(fresh.Value(a))))
                 return null;
-            if (RetainsDerivedHeader && (rebased=DerivedBasis!.ProjectOwnHeader(fresh)) is null) return null;
+            if (RetainsDerivedHeader(steps) && (rebased=DerivedBasis!.ProjectOwnHeader(fresh)) is null) return null;
 
             decimal? Native(SqlTotalsArticle a) => fresh.Value(a).Value is double n ? Money.FromDouble(n) : null;
             CostTotalsData? ApplyExpense(CostTotalsData published, SqlTotalsArticle a) =>

@@ -164,7 +164,7 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
                 }
                 catch(SqlException) when(!ct.IsCancellationRequested) { }
             }
-            if(row.Uses==1 && kinds.Contains(SqlCatalogLeafMergeCommand.FixtureKind))
+            if(SqlCatalogLeafMergeCommand.Supports(row.Uses) && kinds.Contains(SqlCatalogLeafMergeCommand.FixtureKind))
                 try { leafReady=SqlCatalogUnusedMergeCommand.ReviewedMasterShape(conn,tx) &&
                     SqlCatalogLeafMergeCommand.ReviewedActRange(conn,tx); }
                 catch(SqlException) when(!ct.IsCancellationRequested) { }

@@ -8,6 +8,7 @@ internal static class MaterialsCollapsedOpeningChecks
 {
     internal static void Run()
     {
+        FilteredHierarchyOpening();
         CostMaterialsPosition Row(long id, long? parent = null, bool area = false) =>
             new(id, 1, parent, $"P{id}", "шт", 2m, 5m, 3m, null, "", "", "", false) { IsAreaSummary = area };
         var data = new CostMaterialsData([(1L, "A", false, null)], [
@@ -61,4 +62,72 @@ internal static class MaterialsCollapsedOpeningChecks
         { return; }
         throw new InvalidOperationException("Cancellation after the Materials prefix must stop deferred formatting.");
     }
+    private static void FilteredHierarchyOpening()
+    {
+        CostMaterialsPosition P(long id, long system, string name, long? parent = null,
+            bool area = false, decimal sale = 5m, decimal? plan = 3m) =>
+            new(id, system, parent, name, "шт", 2m, sale, plan, null, "", "", "", false) { IsAreaSummary = area };
+        var rows = new List<CostMaterialsPosition> {
+            P(1, 0, "Без системы: обычная"),
+            P(2, 1, "Чужой родитель", area: true), P(3, 2, "Искомая", 2),  // cross-system child
+            P(4, 2, "Родитель единичной", area: true), P(5, 2, "Единичная", 4),
+            P(6, 2, "Только сирота", 99999), // not part of the existing displayed hierarchy
+        };
+        for (var i = 0; i < 700; i++)
+        {
+            rows.Add(P(1000 + i, 1, "Другая", sale: i % 4 == 0 ? 0m : 3m));
+            var parent = 3000 + 3L * i;
+            rows.Add(P(parent + 1, 2, i % 3 == 0 ? "Искомая" : "Иная", parent)); // child preceding parent
+            rows.Add(P(parent, 2, i % 5 == 0 ? "Искомая верхняя" : "Родитель",
+                area: i % 2 == 0, plan: i % 7 == 0 ? null : 3m));
+            rows.Add(P(parent + 2, 2, "Не совпадает", parent));
+        }
+        var data = new CostMaterialsData([(3L, "Пустая", false, null), (0L, "Без системы", false, null),
+            (1L, "Чужая система", false, null), (2L, "Своя система", true, 1L)], rows, 0m, null, false);
+        var labels = MaterialsProjection.SystemLabels(data.Systems);
+        var counts = MaterialsTileTotals.CountBySystem(data.Positions);
+        static object Signature(EstimateView.MaterialsRow r) => (r.PositionId, r.Parent?.PositionId,
+            r.Parent?.SystemId, r.SystemId, r.Num, r.Name, r.HasChildren, r.IsExpanded, r.AmountText, r.CostText, r.CostSumText, r.MarginText);
+        var canonical = EstimateView.MaterialsBuildKp(data, labels, () => counts, default);
+        foreach (var (query, missing, noPrice, system) in new (string, bool, bool, long?)[] {
+            ("Искомая", false, false, 2), ("Искомая", false, false, null),
+            ("", true, false, 2), ("", false, true, 1), ("", false, false, 2),
+            ("Единичная", false, false, null), ("Без системы", false, false, 0),
+            ("Только сирота", false, false, null) })
+        {
+            var expected = MaterialsVisibleRows.PrepareDetached(canonical, query, missing, noPrice, system, default).PreparedVisibleRows;
+            var filter = MaterialsVisibleRows.OpeningNativeFilter(labels, query, missing, noPrice, system);
+            const int limit = 24;
+            EstimateView.MaterialsRow[]? first = null;
+            var built = EstimateView.MaterialsBuildKp(data, labels, () => counts, default, openingRows: limit,
+                gridOpening: part =>
+                {
+                    if (first is not null || !part.Select(Signature).SequenceEqual(expected.Take(limit).Select(Signature)))
+                        throw new Exception("Filtered section prefix lost exact parent membership or exposed hidden children.");
+                    first = part;
+                }, openingNativeFilter: filter, openingSystemId: system);
+            var complete = MaterialsVisibleRows.PrepareDetached(built, query, missing, noPrice, system, default, linked: true).PreparedVisibleRows;
+            if (built.Any(row => row is null) || !built.Select(Signature).SequenceEqual(canonical.Select(Signature)) ||
+                !complete.Select(Signature).SequenceEqual(expected.Select(Signature)) ||
+                (expected.Count == 0 ? first is not null :
+                    first is null || !first.SequenceEqual(complete.Take(limit), ReferenceEqualityComparer.Instance)))
+                throw new Exception("Filtered native section reservations, numbering or actual row identities changed.");
+            // The matching cross-system child cannot authorize a different
+            // selected section; a collapsed parent can represent a match.
+            if (query == "Искомая" && system == 2 && complete.Any(r => r.IsSystemHeader && r.SystemId != 2))
+                throw new Exception("Filtered child leaked a foreign section.");
+            if (query == "Единичная" && (complete.Count != 2 || complete[1].PositionId != 4 || complete[1].IsExpanded))
+                throw new Exception("A match in a collapsed area must reveal just its actual parent.");
+            if (expected.Count < limit) continue;
+            using var cancel = new CancellationTokenSource();
+            try
+            {
+                EstimateView.MaterialsBuildKp(data, labels, () => counts, cancel.Token, openingRows: limit,
+                    gridOpening: _ => cancel.Cancel(), openingNativeFilter: filter, openingSystemId: system);
+                throw new Exception("Filtered КП frame must precede formatting of remaining and hidden rows.");
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        }
+    }
+
 }

@@ -59,7 +59,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
             var labels = MaterialsProjection.SystemLabels(data.Systems);
             foreach (var (grouping, sorting, query, fail) in new[] {
                 ("kp", "kp", "", false), ("kp", "kp", "", true),
-                ("sup", "name", "P2", false), ("kp", "name", "P2", false) })
+                ("sup", "name", "P2", false), ("kp", "name", "P2", false), ("kp", "kp", "P2", false) })
             {
                 group.SetValue(page, grouping);
                 sort.SetValue(page, sorting);

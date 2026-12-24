@@ -117,12 +117,12 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.True(r.Read());Assert.True(EstimateReader.ExactClipboardFloat(r,0,null));Assert.False(EstimateReader.ExactClipboardFloat(r,0,0m));
     }
 
-    private static CopiedRow FormulaParent(CopiedRow row,bool bindPlain=false)
+    private static CopiedRow FormulaParent(CopiedRow row,bool bindPlain=false,string? nativeChildMap=null)
     {
         var root=Position(18,7,row.Formulas);
         var c=Assert.Single(row.Children!);
-        var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,c.FormulaPurchasePrice,false,c.Note){SystemId=7,ParentPositionId=18,Formulas=c.Formulas};
-        var opening=new EstimateReader.OpeningPositions([root,part],true,new(ReferenceEqualityComparer.Instance){{root,(0,1)}},
+        var part=new EstimateRow(RowKind.Position,2,2,19,true,"",c.Name,c.Unit,c.Qty,0,0,c.FormulaPurchasePrice,false,c.Note){SystemId=7,ParentPositionId=18,Formulas=nativeChildMap??c.Formulas};
+        var opening=new EstimateReader.OpeningPositions([root,part],true,bindPlain ? null : new(ReferenceEqualityComparer.Instance){{root,(0,1)}},
             bindPlain ? new System.Collections.BitArray(new[]{true,false}) : null);
         var source=Document(false) with {ContractId=42,Positions=2,Rows=[Header(7),root,part],PositionsInOrder=opening,
             NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>{[18]=(7,null,0,null,false),[19]=(7,18,1,null,false)}};
@@ -261,12 +261,15 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Equal(SqlWriteGeneratedIds.PayloadBytes(positions.Length+1)+actual.Length*sizeof(long),saved.Receipt.GeneratedIdentity!.Length);
     }
 
-    [Fact]
-    public void ReviewedPlainFirstFamilyRequiresThePublishedNativeCompleteFamilyNotJustTheClipboardTree()
+    [Theory]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("  {}  ")]
+    public void ReviewedPlainFirstFamilyRequiresThePublishedNativeCompleteFamilyNotJustTheClipboardTree(string nativeChildMap)
     {
         var raw=Leaf with {Formulas="",Children=[new CopiedChild("Хомут","шт",3,"часть")]};
         Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[raw]));
-        var family=FormulaParent(raw,bindPlain:true);
+        var family=FormulaParent(raw,bindPlain:true,nativeChildMap:nativeChildMap);
         Assert.True(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[family]));
         var cmd=Command.CreateOwnedFirstReviewedClipboard(Nonce,Empty,[family],[71,0],Guid.NewGuid(),Session);
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Entity==SqlWriteEntity.Contract &&
@@ -274,6 +277,67 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Entity==SqlWriteEntity.Contract &&
             e.Target.Field=="clipboard_formulas_1" && e.Expected.Value is "");
         Assert.Throws<SqlWriteDependencyException>(()=>Command.CreateOwnedFirstClipboardFamilies(Nonce,Empty,[raw],[71,0],Guid.NewGuid(),Session));
+    }
+
+    [Fact]
+    public void FormulaFreeOpeningCanBindPlainLeafAndWholeFamilyWithoutFormulaDictionaryOrSecondRawMap()
+    {
+        var root=Position(18,7,"");
+        var child=new EstimateRow(RowKind.Position,2,2,19,true,"","Хомут","шт",3,0,0,null,false,"часть")
+            {SystemId=7,ParentPositionId=18,Formulas="{}"};
+        var leaf=Position(20,7,"") with {SortKey=3}; // shared catalog key, distinct source native position
+        EstimateRow[] rows=[Header(7),root,child,leaf];
+        var bits=new System.Collections.BitArray(new[]{true,false,true});
+        EstimateDocument Snapshot(System.Collections.BitArray witness) => Document(false) with
+        {
+            ContractId=42,Positions=3,Rows=rows,
+            PositionsInOrder=new EstimateReader.OpeningPositions([root,child,leaf],true,plainFamilies:witness),
+            NativePositionOrders=new Dictionary<int,(int,int?,int?,long?,bool?)>
+                {[18]=(7,null,0,null,false),[19]=(7,18,1,null,false),[20]=(7,null,2,null,false)}
+        };
+        var source=Snapshot(bits);
+        var selected=EstimateClipboardProjection.Build(rows,r=>r,r=>r==root || r==leaf);
+        CopiedRow Bind(EstimateDocument d,int i)
+        {
+            var native=i==0?root:leaf;
+            return Assert.IsType<Command.FirstFormulaOriginal>(Command.FirstFormulaOriginal.Capture(Nonce,Source,native.Id,
+                7,selected[i],Cells(),d,native,bindPlainFamily:true)).Verify(Nonce,Target,bindPlainFamily:true);
+        }
+        var proof=Bind(source,0); var other=Bind(source,1);
+        Assert.True(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[proof,other]));
+        Assert.True(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[other]));
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[other,proof]));
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,[proof,Bind(Snapshot(bits),1)]));
+        Assert.False(Command.SupportsFirstReviewedCatalogKeys(Nonce,Empty,selected));
+        Assert.Null(Command.FirstFormulaOriginal.Capture(Nonce,Source,20,7,selected[1],Cells(),
+            Snapshot(new System.Collections.BitArray(new[]{true,false,false})),leaf,bindPlainFamily:true));
+        Assert.Null(Command.FirstFormulaOriginal.Capture(Nonce,Source,18,7,selected[0] with {Children=null},Cells(),
+            source,root,bindPlainFamily:true));
+        var cmd=Command.CreateOwnedFirstReviewedClipboard(Nonce,Empty,[proof,other],[0,71,0],Guid.NewGuid(),Session);
+        var receipt=new Command.FirstSectionIds(47,[91,92,93],[73,71,73]);
+        Assert.Equal(receipt.CatalogIds,cmd.DecodeFirstSectionIds(new(cmd.Intent),
+            cmd.EncodeFirstSectionIdentity(cmd.Intent,receipt)).CatalogIds);
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.EncodeFirstSectionIdentity(cmd.Intent,receipt with {CatalogIds=[73,71,74]}));
+        Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1" && Convert.ToInt64(e.Expected.Value)==0L);
+        Assert.DoesNotContain(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_2");
+    }
+
+    [Fact]
+    public void RealOpeningRetainsOneBitPerExactPlainRootEvenWithNoFormulaFamily()
+    {
+        var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Domain/Estimate.cs");
+        Assert.DoesNotContain("clipboardFormulaCandidate",source);
+        Assert.Contains("var exactFamily=openingBounds && p.ClipboardExact && !row.IsAreaSummary",source);
+        Assert.Contains("exactFamily &= s.ClipboardExact && !child.IsAreaSummary",source);
+        Assert.Contains("if(exactFamily) MarkFamily(children.Count,formulaFamily)",source);
+        Assert.Contains("if (exactFamily)",source);
+        Assert.Contains("MarkFamily(0,!string.IsNullOrWhiteSpace(p.Formulas)",source);
+        Assert.Contains("(plainFamilies??=new(positions.Count))[at]=true",source);
+        Assert.Contains("positions.Count==inOrder.Count ? plainFamilies : null",source);
+        Assert.Contains("positions.Count==inOrder.Count ? exactFamilies : null",source);
+        var copy=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        Assert.Contains("familyShape==EstimateClipboardProjection.FamilyShape.Complete || SqlRootPositionInsertCommand.PlainDisplayRows(picked)",copy);
+        Assert.Contains("familyShape!=EstimateClipboardProjection.FamilyShape.Unproven",copy);
     }
 
     [Theory]

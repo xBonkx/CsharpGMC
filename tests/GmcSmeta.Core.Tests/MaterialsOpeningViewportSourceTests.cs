@@ -80,11 +80,33 @@ public sealed class MaterialsOpeningViewportSourceTests
             builder.IndexOf("foreach (var (start, members, parent) in deferredMerged)", finish, StringComparison.Ordinal));
         var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");
         Assert.Contains("var orderedGroups = options.Mode is \"sup\" or \"same\" or \"sup_same\";", preparation);
-        Assert.Contains("stream && !plain && orderedGroups", preparation);
+        Assert.Contains("stream && !plain && nativeHierarchy", preparation);
         var header = route.Split("private static MaterialsRow MaterialsMergedHeader")[1];
         Assert.Contains("var p0 = ps[0];", header);
         Assert.Contains("Name = p0.Name,", header);
         Assert.Contains("IsExpanded = false,", header);
+    }
+
+    [Fact]
+    public void KpFilterProvesNativeParentsAndSectionsBeforeOpeningRealRows()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        var builder = route.Split("internal static List<MaterialsRow> MaterialsBuildKp")[1]
+            .Split("private void MaterialsComputeSystemLabels")[0];
+        Assert.Contains("MatchesNative(p) || bands.Get(true, p.Id).Any(MatchesNative)", builder);
+        Assert.Contains("!MaterialsVisibleRows.SystemMatches(id, openingSystemId) || !members.Any(RootMatches)", builder);
+        Assert.Contains("if (first is not null && openingNativeFilter is not null && !RootMatches(p))", builder);
+        Assert.Contains("if (first is not null && !position.IsExpanded)", builder);
+        Assert.Contains("openingNativeFilter is not null && !MatchesNative(kid)", builder);
+        Assert.Contains("rows[i++] ??= Child(kid, position)", builder);
+        var offer = builder.LastIndexOf("gridOpening!(first.ToArray())", StringComparison.Ordinal);
+        Assert.True(offer >= 0 && builder.IndexOf("foreach (var (start, id, name, isSub, number) in deferredSections)", offer, StringComparison.Ordinal) > offer);
+        var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");
+        Assert.Contains("var nativeHierarchy = bands is not null || orderedGroups;", preparation);
+        Assert.Contains("nativeFilter, initialFilter?.SystemId", preparation);
+        var filter = AppResourceSource.ReadSource("MaterialsVisibleRows.cs");
+        Assert.Contains("eligible[i] &= e.IsGroup || SystemMatches(e.SystemId, allowedId)", filter);
+        Assert.Contains("&& SystemMatches(id, system) &&", filter);
     }
 
     [Fact]

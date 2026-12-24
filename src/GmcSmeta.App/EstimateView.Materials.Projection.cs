@@ -46,15 +46,15 @@ public partial class EstimateView
             initialFilter = captured with { SystemId = null };
         var plain = initialFilter is { NoCost: false, NoPrice: false, SystemId: null } unfiltered &&
             string.IsNullOrWhiteSpace(unfiltered.Query);
-        // Flat and grouped ordered views have exact native membership and
-        // can prove their qualifying descendants. КП's native section/child
-        // hierarchy still uses the complete eligibility index when filtered.
+        // The native section bands and ordered groups can prove qualifying
+        // descendants without formatting the hidden branches first.
         var flat = bands is null && options.Mode == "kp";
         var orderedGroups = options.Mode is "sup" or "same" or "sup_same";
-        var stream = gridOpening is not null && initialFilter is not null && (plain || flat || orderedGroups);
+        var nativeHierarchy = bands is not null || orderedGroups;
+        var stream = gridOpening is not null && initialFilter is not null && (plain || flat || nativeHierarchy);
         var leafFilter = stream && !plain && flat && initialFilter is { } active
             ? MaterialsVisibleRows.OpeningLeafFilter(active.Query, active.NoCost, active.NoPrice, active.SystemId) : null;
-        var nativeFilter = stream && !plain && orderedGroups && initialFilter is { } selectedFilter
+        var nativeFilter = stream && !plain && nativeHierarchy && initialFilter is { } selectedFilter
             ? MaterialsVisibleRows.OpeningNativeFilter(labels, selectedFilter.Query, selectedFilter.NoCost,
                 selectedFilter.NoPrice, selectedFilter.SystemId) : null;
         MaterialsVisibleRows? PrepareVisibility(List<MaterialsRow> rows)
@@ -70,7 +70,8 @@ public partial class EstimateView
             var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token);
             MaterialsTileTotals.GroupedCounts ExactCounts() =>
                 grouped ??= MaterialsTileTotals.CountBySystem(data.Positions, token);
-            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingRows, bands, stream ? gridOpening : null);
+            var rows = MaterialsBuildKp(data, labels, ExactCounts, token, openingRows, bands, stream ? gridOpening : null,
+                nativeFilter, initialFilter?.SystemId);
             var exact = ExactCounts();
             return new(data, top, byId, topIndices, labels, exact.Total, rows, options, exact,
                 InitialVisibility: PrepareVisibility(rows));

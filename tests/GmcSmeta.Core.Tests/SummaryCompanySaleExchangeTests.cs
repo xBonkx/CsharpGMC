@@ -360,4 +360,66 @@ public sealed class SummaryCompanySaleExchangeTests
         native.Add(native[0]); Assert.False(Exact());
     }
 
+    [Fact]
+    public void WideWorkbookKeepsEveryNativeRootAndOnlySparseChangesInOneReceipt()
+    {
+        var (original,data,cursor)=Sample();
+        var count=SqlSummaryPriceExchange.MaxRows;
+        Assert.Equal(SqlFeedSnapshot.MaxLargeRows,count);
+        Assert.True(count>2048);
+        var cells=original.Graph.Cells.Where(c=>c.Key.Entity!=SqlWriteEntity.Position).ToDictionary();
+        var rows=Enumerable.Range(10,count).Select(id=>
+        {
+            void P(string field,object? value)=>cells[new(SqlWriteEntity.Position,id,field)]=SqlWriteValue.From(value);
+            P("system_id",2L); P("name","Материал"); P("unit","м");
+            P("qty",2d); P("price",10d); P("purchase_price",null);
+            P("parent_id",null); P("stage_src",null); P("out_of_kp",false); P("formulas",null);
+            return new CostSummaryRow(id,2,"Материал","м",2m,"",0m,20m,0m,0m,true,false,false,false,
+                null,10m,null,null,false,null,false,false) {ProcurementIdentityKnown=true};
+        }).ToArray();
+        original=original with {Graph=new(1,cells),IndependentCompanyQuantities=rows.Select(r=>r.Id).ToHashSet()};
+        data=data with {Rows=rows};
+        var source=Assert.IsType<SqlSummaryPriceExchange.MixedSource>(SqlSummaryPriceExchange.CapturePriceOffers(
+            original,data,cursor,"server","db",null).Mixed);
+        Assert.Equal(count,source.Sale.Rows.Length);
+        Assert.Equal(count,source.Plan.Rows.Length);
+        Assert.Equal(SqlSummaryPriceExchange.MaxChanges,source.Plan.ChangeLimit);
+        var last=rows[^1].Id;
+        var sales=source.Sale.Rows.Take(SqlSummaryPriceExchange.MaxChanges-1).ToDictionary(r=>r.Id,r=>"15");
+        var plans=new Dictionary<long,string>{{last,"5"}};
+        var session=Guid.NewGuid();
+        SqlFinancialGraphCommand Create(IReadOnlyDictionary<long,string> sell)=>
+            SqlFinancialGraphCommand.CreateSummaryMixedExchange(source,sell,plans,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(sales.Append(new KeyValuePair<long,string>(last,"20")).ToDictionary()));
+        Assert.Null(SqlSummaryPriceExchange.CapturePriceOffers(original,data with {Rows=[..rows,rows[^1] with {Id=last+1}]},
+            cursor,"server","db",null).Mixed);
+        var command=Create(sales);
+        var intent=SqlWriteExecutor.Prepare(command.Intent,command).Intent;
+        Assert.Equal(count,intent.Expectations.Count(e=>e.Target.Field=="material_plan_procurement_id"));
+        Assert.Equal(SqlSummaryPriceExchange.MaxChanges,intent.Changes.Count(c=>c.Target.Field is "price" or "purchase_price"));
+        Assert.Contains(intent.Changes,c=>c.Target.Id==last && c.Target.Field=="purchase_price" && c.Desired.MatchesNative(5d));
+        var lastUntouched=rows[^2].Id;
+        Assert.DoesNotContain(intent.Changes,c=>c.Target.Id==lastUntouched);
+        var scope=command.PrepareScope(intent);
+        Assert.Contains(scope.Requests,r=>r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,lastUntouched,SqlWriteScopeRole.Field,"price") &&
+            r.Mode==SqlWriteLockMode.Shared);
+        Assert.False(SqlSummaryPriceExchange.MatchesMixedCompanySource(source,original with
+            {IndependentCompanyQuantities=rows.Where(r=>r.Id!=lastUntouched).Select(r=>r.Id).ToHashSet()}));
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
+        Assert.Equal(count,undo.Intent.Expectations.Count(e=>e.Target.Field=="material_plan_procurement_id"));
+        // Pure plan-v1 can export the same wider source, but may not turn
+        // the wider read bound into a larger write; old 2048 all-plan remains.
+        var ordinary=original with {Identity=original.Identity with {CompanyId=null},IndependentCompanyQuantities=null};
+        var plan=Assert.IsType<SqlSummaryPriceExchange.Source>(SqlSummaryPriceExchange.CapturePrices(
+            ordinary,data,cursor,"server","db").Plan);
+        Assert.Equal(count,plan.Rows.Length);
+        Assert.Equal(SqlSummaryPriceExchange.MaxChanges,plan.ChangeLimit);
+        var sparsePlan=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan,new Dictionary<long,string>{{last,"5"}},Guid.NewGuid(),session);
+        Assert.Contains(sparsePlan.Intent.Changes,c=>c.Target.Id==last && c.Target.Field=="purchase_price" && c.Desired.MatchesNative(5d));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(
+            plan,plan.Rows.Take(plan.ChangeLimit+1).ToDictionary(r=>r.Id,r=>"5"),Guid.NewGuid(),session));
+    }
+
 }

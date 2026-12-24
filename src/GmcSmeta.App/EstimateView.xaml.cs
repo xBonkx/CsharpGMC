@@ -730,6 +730,8 @@ public partial class EstimateView : UserControl
         internal Func<string,string,Action?>? BeginOwnMove;
         internal CancellationTokenSource? DiscountPreparation;
         internal CostMaterialsData? DiscountMaterials;
+        internal MaterialAggregate? MaterialsPrepared;
+        internal WarmMaterialReturn? ReverseMaterials;
         internal string? PreviousMode { get; init; }
         internal Action? SharedPrice;
         internal EstimateDocument? Image;
@@ -753,15 +755,17 @@ public partial class EstimateView : UserControl
     private AcceptedCellTab? _acceptedCellTab;
     private bool RetainingAcceptedCellTab { get; set; }
 
-    private void CaptureAcceptedCellTab(ScopedCellBurst burst)
+    private void CaptureAcceptedCellTab(ScopedCellBurst burst,WarmEstimateNumber? opposing=null)
     {
         var grid = _visibleEstimateMode switch
         { "estimate" => EstimateGrid, "materials" => MaterialsGrid, "summary" => SummaryGrid, "totals" => TotalsGrid, _ => null };
         if (grid is null) return;
         var previous = _acceptedCellTab is { Navigated: true } old && ReferenceEquals(old.Burst,burst) ? old : null;
+        var returning=opposing is not null && previous is not null ? CaptureReverseMaterials(previous,opposing) : null;
         _acceptedCellTab?.RetireSharedPrice();
         _acceptedCellTab = new(burst, _visibleEstimateMode, grid, grid.ItemsSource, grid.CurrentCell.Item)
-            { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode };
+            { Navigated = previous is not null, PreviousMode = previous?.Mode == _visibleEstimateMode ? previous.PreviousMode : previous?.Mode,
+                ReverseMaterials=returning };
     }
 
     private AcceptedCellTab? NavigableCellTab => _acceptedCellTab is { Burst: var burst } tab &&

@@ -78,14 +78,15 @@ internal sealed partial class SqlRootPositionInsertCommand
                     var child=source.Rows[root.SortKey+1+i]; var copy=parts[i];
                     if(!ReferenceEquals(pub[start+i+1],child) || child.ParentPositionId!=id || child.SystemId!=system || child.Name!=copy.Name || child.Unit!=copy.Unit ||
                         child.Qty!=copy.Qty || child.Price!=0 || child.WorkPrice.HasValue || child.PurchasePrice!=copy.FormulaPurchasePrice || child.Note!=copy.Note ||
-                        (string.IsNullOrWhiteSpace(child.Formulas) || child.Formulas.Trim()=="{}" ? "" : child.Formulas)!=copy.Formulas) return null;
+                        EstimateClipboardProjection.ComponentFormulaMap(child.Formulas)!=copy.Formulas) return null;
                 }
                 if(plain || parts.Count==0)
                 {
                     int n=0;
                     foreach(var (input,parentOrdinal) in FlattenClipboardFamilies([row]))
                     {
-                        if(!MatchesPublishedSourceRow(source,pub[start+n++],input,system,parentOrdinal.HasValue?id:null)) return null;
+                        if(!MatchesPublishedSourceRow(source,pub[start+n++],input,system,parentOrdinal.HasValue?id:null,
+                            projectEmptyComponentMap:true)) return null;
                     }
                 }
                 int? sectionParent=null;
@@ -138,11 +139,16 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     internal static bool VerifiedFirstChildMaps(CopiedRow row) => row is FirstFormulaCopy f && f.Unchanged;
 
-    private static bool MatchesPublishedSourceRow(EstimateDocument document,EstimateRow row,CopiedRow input,int system,long? parent) =>
+    private static bool MatchesPublishedSourceRow(EstimateDocument document,EstimateRow row,CopiedRow input,int system,long? parent,
+        bool projectEmptyComponentMap=false) =>
         document.NativePositionOrders is { } native && native.TryGetValue(row.Id,out var pos) && pos.SystemId==system &&
         pos.Outside==false && !pos.StageSource.HasValue && pos.Order.HasValue && pos.ParentId==row.ParentPositionId &&
         row.SortKey>=0 && row.SortKey<document.Rows.Count && ReferenceEquals(row,document.Rows[row.SortKey]) &&
-        MatchesDisplayRow(row,input,system,parent);
+        // Only at Ctrl+C the legacy projection maps a native "{}" to "".
+        // Live donor/readback checks still require the exact unmodified map,
+        // including a change from empty to whitespace in the current source.
+        MatchesDisplayRow(projectEmptyComponentMap && parent.HasValue && EstimateClipboardProjection.ComponentFormulaMap(row.Formulas)!=row.Formulas
+            ? row with {Formulas=EstimateClipboardProjection.ComponentFormulaMap(row.Formulas)} : row,input,system,parent);
 
     // A copy in the same document may itself still be visible. Admit its maps only when the
     // current SQL publication proves the same complete ordered family and bit-exact cells.

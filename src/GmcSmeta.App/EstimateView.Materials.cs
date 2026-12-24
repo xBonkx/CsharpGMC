@@ -1651,7 +1651,8 @@ public partial class EstimateView
         Dictionary<long, string> labels,
         Func<MaterialsTileTotals.GroupedCounts> groupedCounts,
         CancellationToken token, int openingRows = 0, MaterialsProjection.KpBands? bands = null,
-        Action<MaterialsRow[]>? gridOpening = null)
+        Action<MaterialsRow[]>? gridOpening = null, Predicate<CostMaterialsPosition>? openingNativeFilter = null,
+        long? openingSystemId = null)
     {
         var rows = new List<MaterialsRow>();
         List<MaterialsRow>? first = gridOpening is not null && openingRows > 0 ? new(openingRows) : null;
@@ -1666,6 +1667,7 @@ public partial class EstimateView
                 first.Add(row);
                 if (first.Count == openingRows)
                 {
+                    token.ThrowIfCancellationRequested();
                     gridOpening!(first.ToArray());
                     first = null;
                 }
@@ -1673,61 +1675,129 @@ public partial class EstimateView
         }
         token.ThrowIfCancellationRequested();
         bands ??= MaterialsProjection.KpBands.From(data.Positions, token);
-        // Keep the canonical order but do not format hidden children in front of the first screen.
-        // Slots are private to this builder; only fully initialized visible row objects leave it.
-        List<(int Start, MaterialsRow Parent)>? deferred = null;
+        // Private slots preserve complete canonical order without building
+        // hidden sections, nonmatching roots or collapsed children up front.
+        // Only real, fully formed visible rows are offered to the grid.
+        List<(int Start, long Id, string Name, bool IsSub, int Number)>? deferredSections = null;
+        List<(int Start, CostMaterialsPosition Source, int Number, MaterialsRow Header)>? deferred = null;
+        MaterialsRow Header(long id, string name, bool isSub, int number)
+        {
+            var header = MaterialsKpHeader(id, name != "Без системы" ? number.ToString(Ru) : "",
+                labels.GetValueOrDefault(id, name), isSub, countsBySystem.GetValueOrDefault(id));
+            if (gridOpening is not null) header.HasChildren = bands.Get(false, id).Count != 0;
+            return header;
+        }
+        MaterialsRow Root(CostMaterialsPosition p, int number, MaterialsRow header)
+        {
+            var position = MaterialsPositionRow(p, number.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
+            if (gridOpening is not null) position.HasChildren = bands.Get(true, p.Id).Count != 0;
+            return position;
+        }
         MaterialsRow Child(CostMaterialsPosition kid, MaterialsRow parent) =>
             MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), parent);
+        bool MatchesNative(CostMaterialsPosition p)
+        {
+            token.ThrowIfCancellationRequested();
+            return openingNativeFilter!(p);
+        }
+        // Exactly the same eligibility as the final index: descendants may
+        // reveal a nonmatching parent, but a system header also owns its
+        // selected-system predicate (even for a cross-system child).
+        bool RootMatches(CostMaterialsPosition p) => MatchesNative(p) || bands.Get(true, p.Id).Any(MatchesNative);
+        int CompleteRoot(int start, CostMaterialsPosition p, int number, MaterialsRow header)
+        {
+            var position = rows[start] ??= Root(p, number, header);
+            var i = start + 1;
+            foreach (var kid in bands.Get(true, p.Id))
+            {
+                token.ThrowIfCancellationRequested();
+                rows[i++] ??= Child(kid, position);
+            }
+            return i;
+        }
         var num = 1;
         foreach (var (id, name, isSub, _) in data.Systems)
         {
             token.ThrowIfCancellationRequested();
             var members = bands.Get(false, id);
-            var header = MaterialsKpHeader(id, name != "Без системы" ? num.ToString(Ru) : "",
-                labels.GetValueOrDefault(id, name), isSub, countsBySystem.GetValueOrDefault(id));
-            if (gridOpening is not null) header.HasChildren = members.Count != 0;
+            var start = rows.Count;
+            if (first is not null && openingNativeFilter is not null &&
+                (!MaterialsVisibleRows.SystemMatches(id, openingSystemId) || !members.Any(RootMatches)))
+            {
+                (deferredSections ??= []).Add((start, id, name, isSub, num));
+                rows.Add(null!);
+                if (name != "Без системы") num++;
+                foreach (var p in members)
+                {
+                    token.ThrowIfCancellationRequested();
+                    rows.AddRange(Enumerable.Repeat<MaterialsRow>(null!, bands.Get(true, p.Id).Count + 1));
+                    num++;
+                }
+                continue;
+            }
+            var header = Header(id, name, isSub, num);
             Add(header, visible: members.Count != 0);
             if (name != "Без системы") num++;
             foreach (var p in members)
             {
                 token.ThrowIfCancellationRequested();
-                var position = MaterialsPositionRow(p, num.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
+                var rootStart = rows.Count;
                 var kids = bands.Get(true, p.Id);
-                if (gridOpening is not null) position.HasChildren = kids.Count != 0;
+                if (first is not null && openingNativeFilter is not null && !RootMatches(p))
+                {
+                    (deferred ??= []).Add((rootStart, p, num++, header));
+                    rows.AddRange(Enumerable.Repeat<MaterialsRow>(null!, kids.Count + 1));
+                    continue;
+                }
+                var position = Root(p, num, header);
                 Add(position);
                 if (first is not null && !position.IsExpanded)
                 {
-                    var count = kids.Count;
-                    if (count != 0)
+                    if (kids.Count != 0)
                     {
-                        (deferred ??= []).Add((rows.Count, position));
-                        rows.AddRange(Enumerable.Repeat(position, count));
+                        (deferred ??= []).Add((rootStart, p, num, header));
+                        rows.AddRange(Enumerable.Repeat<MaterialsRow>(null!, kids.Count));
                     }
                 }
                 else
                 {
+                    var skipped = false;
                     foreach (var kid in kids)
                     {
                         token.ThrowIfCancellationRequested();
-                        Add(Child(kid, position), visible: position.IsExpanded);
+                        if (first is not null && openingNativeFilter is not null && !MatchesNative(kid))
+                        {
+                            rows.Add(null!);
+                            skipped = true;
+                        }
+                        else Add(Child(kid, position), visible: position.IsExpanded);
                     }
+                    if (skipped) (deferred ??= []).Add((rootStart, p, num, header));
                 }
                 num++;
             }
         }
+        token.ThrowIfCancellationRequested();
         if (first is { Count: > 0 }) gridOpening!(first.ToArray());
-        if (deferred is not null)
-        {
-            foreach (var (start, parent) in deferred)
+        if (deferredSections is not null)
+            foreach (var (start, id, name, isSub, number) in deferredSections)
             {
-                var i = start;
-                foreach (var kid in bands.Get(true, parent.PositionId))
+                token.ThrowIfCancellationRequested();
+                var header = rows[start] ??= Header(id, name, isSub, number);
+                var index = start + 1;
+                var next = name == "Без системы" ? number : number + 1;
+                foreach (var p in bands.Get(false, id))
                 {
                     token.ThrowIfCancellationRequested();
-                    rows[i++] = Child(kid, parent);
+                    index = CompleteRoot(index, p, next++, header);
                 }
             }
-        }
+        if (deferred is not null)
+            foreach (var (start, p, number, header) in deferred)
+            {
+                token.ThrowIfCancellationRequested();
+                CompleteRoot(start, p, number, header);
+            }
         return rows;
     }
 

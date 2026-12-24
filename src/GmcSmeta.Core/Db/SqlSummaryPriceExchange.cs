@@ -8,13 +8,13 @@ namespace GmcSmeta.Core.Db;
 // the same originals again in its own transaction before it changes anything.
 internal static class SqlSummaryPriceExchange
 {
-    internal const int MaxRows = 2048;
+    // Reuse the existing large owned Snapshot limit; this raises only
+    // the reviewed source size. A wide workbook remains a sparse command.
+    private const int FullPlanRows = 2048;
+    internal const int MaxRows = SqlFeedSnapshot.MaxLargeRows;
     internal const int MaxChanges = SqlNoteWriteBaseline.MaxRefreshPositions;
-    // Plan exchange uses the exact family-clear graph writer and its native
-    // XML procurement-range witness, not the sparse note/position readback.
-    // Keep the old workbook-size cap AND the existing protected plan budget.
-    internal const int MaxPlanChanges = MaxRows < SqlPurchasePriceKeyCommand.MaxOwnedPositions
-        ? MaxRows : SqlPurchasePriceKeyCommand.MaxOwnedPositions;
+    internal const int MaxPlanChanges = FullPlanRows < SqlPurchasePriceKeyCommand.MaxOwnedPositions
+        ? FullPlanRows : SqlPurchasePriceKeyCommand.MaxOwnedPositions;
     internal sealed record Row(long Id, long System, string Section, string Name, string Unit, decimal? Price)
     {
         // Only plan workbooks carry this native Snapshot identity; never read it from Excel.
@@ -32,7 +32,7 @@ internal static class SqlSummaryPriceExchange
         internal SqlFinancialGraphOriginal? PlanBasis { get; init; }
         internal SqlFinancialGraphOriginal? CompanySaleBasis { get; init; }
         internal bool IsPlan => PlanBasis is not null;
-        internal int ChangeLimit => IsPlan ? MaxPlanChanges : MaxChanges;
+        internal int ChangeLimit => IsPlan && Rows.Length<=FullPlanRows ? MaxPlanChanges : MaxChanges;
     }
     internal sealed record MixedSource(Source Sale,Source Plan);
 

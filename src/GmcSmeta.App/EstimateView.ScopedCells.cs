@@ -1220,7 +1220,7 @@ public partial class EstimateView
             burst.Arrival=acceptedTransfer.Prefix;
         }
         burst.Accepted.Add(accepted);
-        CaptureAcceptedCellTab(burst);
+        CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber);
         burst.FinishCostRow = finishIdleRow;
         burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;

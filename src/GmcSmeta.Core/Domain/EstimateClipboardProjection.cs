@@ -49,6 +49,9 @@ public static class EstimateClipboardProjection
         return hasChildren ? FamilyShape.Complete : FamilyShape.None;
     }
 
+    internal static string ComponentFormulaMap(string formulas) =>
+        string.IsNullOrWhiteSpace(formulas) || formulas.Trim()=="{}" ? "" : formulas;
+
     public static List<CopiedRow> Build<T>(IReadOnlyList<T> rows,
         Func<T, EstimateRow> source, Func<T, bool> selected)
     {
@@ -81,7 +84,7 @@ public static class EstimateClipboardProjection
             {
                 var child = source(rows[i]);
                 if (child.IsSystem || child.ParentPositionId != top.Id) break;
-                var map=string.IsNullOrWhiteSpace(child.Formulas) || child.Formulas.Trim()=="{}" ? "" : child.Formulas;
+                var map=ComponentFormulaMap(child.Formulas);
                 children.Add(new CopiedChild(child.Name, child.Unit, child.Qty, child.Note)
                     {Formulas=map,FormulaPurchasePrice=map.Length==0 ? null : child.PurchasePrice});
             }

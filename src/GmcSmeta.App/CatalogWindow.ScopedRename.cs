@@ -75,13 +75,14 @@ public sealed partial class CatalogWindow
                     if(review is not null)
                     {
                         if(!review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
-                        var leaf=review.Leaf;
-                        // Show the actual native document, section and leaf from
-                        // this fresh Snapshot, not only the catalog usage count.
+                        var first=review.Leaves[0];
+                        // Show every exact native position from one reviewed KP
+                        // Snapshot, not only the catalog usage count.
+                        var positions=string.Join("\n",review.Leaves.Select(leaf=>
+                            $"Раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}."));
                         var message=$"Объединить «{entry.Name}» с «{review.Target.Name}»?\n"+
-                            $"Объект: {leaf.ObjectName} (ID {leaf.Owner.ObjectId}), КП: {leaf.DocumentName} (ID {leaf.Owner.ContractId}), "+
-                            $"раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}.\n"+
-                            "Будет изменена только её привязка к справочнику. Наименование, количество и цены в КП останутся прежними. "+
+                            $"Объект: {first.ObjectName} (ID {first.Owner.ObjectId}), КП: {first.DocumentName} (ID {first.Owner.ContractId}).\n"+
+                            positions+"\nБудет изменена только привязка показанных позиций к справочнику. Наименования, количества и цены в КП останутся прежними. "+
                             "Исходная карточка будет удалена; отмены нет.";
                         if(MessageBox.Show(this,message,"Справочник",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
                         if(!ReferenceEquals(basis,_renameBasis) || !OwnsSelectedRename(entry,page,basis.Cursor) ||

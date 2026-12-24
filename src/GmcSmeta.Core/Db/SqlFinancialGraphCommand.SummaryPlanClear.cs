@@ -215,7 +215,7 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlSummaryPriceExchange.Source source,IReadOnlyDictionary<long,string> changes,bool includeAll)
     {
         if (source.PlanBasis is not { } basis || source.Transport is not null ||
-            changes.Count > SqlSummaryPriceExchange.MaxPlanChanges || !includeAll && (changes.Count==0 ||
+            changes.Count > source.ChangeLimit || !includeAll && (changes.Count==0 ||
                 source.Owner.StartsWith("mixed-plan:",StringComparison.Ordinal) || source.Rows.Any(r=>r.SupplierProof is not null)) ||
             source.Rows.Length is < 1 or > SqlSummaryPriceExchange.MaxRows ||
             basis.Identity is not { Kind:"kp", Locked:false, Schema32Fixture:true, StageOf:null,

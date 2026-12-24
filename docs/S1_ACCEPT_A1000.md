@@ -1301,3 +1301,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1291 · №08 · Слияние каталога с одной защищённой обычной позицией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Source ONE ordinary standalone company-free unsigned root, no formulas/area/extra/stage/children/act/proc/movement/shipment/linked owner; target zero positions/history, source history zero. Fresh authoritative Snapshot explicitly shows actual object+KP IDs/labels, section, native position/name/unit/ID, user Yes/No confirms link-only. Shared OwnedIdentitySql and RequireIndependentExchangeRows standalone native predicate, exact named acts empty range, full native row/price/purchase/order/work fields, owner shared scopes + actual Position identity/membership exclusive and catalog_item_id CAS. Old redirect kernel bounded by actual position ID+source FK, affected count1; source empty then old master delete, exact before/terminal leaf and both catalog cards+history/positions range proof, no position fields changed, no fake Undo. Existing exact admin setup optional kind, no DB/DDL run. Linked/staged/company/multiple positions and mixed histories remain.
 
 Общие проверки A1286–A1291: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests первый адресный прогон 582/594, один source assert сработал на слово ItemsSource в комментарии (не коде); комментарий уточнён, повтор по тем же бинарникам 583/594 PASS, 0 skipped; 11 прежних сбоев, новых нет. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.
+
+<a id="s01-accept-a1292"></a>
+
+- [ ] **№A1292 · №13 · Первая внутренняя вставка обычных строк и семейств без формул · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact native leaf or complete direct family proof retained independently of formula candidates in the source КП; one existing native bitset, no new SQL/query or parallel map. Same publication/nonce/epoch/ordered native family, explicit review of new catalog keys, existing first-section receipt and Undo. Shared ComponentFormulaMap for empty child source comparison, exact terminal bytes unaffected. Nested, unsupported references, foreign or unproved sources remain blocked.
+
+<a id="s01-accept-a1293"></a>
+
+- [ ] **№A1293 · №11 · Материалы: холодный экран при иерархической фильтрации КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact native section eligibility requires allowed system and any matching root/direct child; self or child match retains parent including collapsed; child only expanded and own match. Shared SystemMatches/PositionMatches, KpBands, original ordering, header totals and factory. Unmatched private slots deferred, real viewport+4 then background. Borrowed/non-native sources remain; live speed not measured.
+
+<a id="s01-accept-a1294"></a>
+
+- [ ] **№A1294 · №04 · XLSX обмен на 2500 исходных строк · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing SqlFeedSnapshot.MaxLargeRows replaces 2048 source-row cap: up to 2500 original rows, >2048 max 256 changed fields, prior full 2048 plan batch retained. Same complete native guard, range/byte/scope budgets, one receipt and Undo; 2501 original or 257 wide edits rejected. No new SQL. >2500 and combined supplier/price composition remain.
+
+<a id="s01-accept-a1295"></a>
+
+- [ ] **№A1295 · №09 · Возврат Материалы → КП → Материалы до ответа SQL · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact warm qty→sale and sale→qty same ordinary root after local combined image prepared; shared AcceptedCostVisits with A1289, actual two FIFO tokens, native owner/checkpoint, existing MaterialAggregate/contract renderer and own Undo. No new SQL or third writer. Summary reverse, third tabs, pre-image-ready switching remain.
+
+<a id="s01-accept-a1296"></a>
+
+- [ ] **№A1296 · №08 · Объединение каталога с двумя независимыми позициями · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same rename→merge, reviewed exactly 1–2 ordinary independent native leaves of one unsigned standalone КП to empty target, both histories empty. Single owner and independent batch guard, exact ordered IDs CAS using old redirect, one transaction and terminal receipt; both labels/sections shown, all other row values unchanged. No new Undo beyond old behavior. More rows/owners/dependencies remain blocked.
+
+<a id="s01-accept-a1297"></a>
+
+- [ ] **№A1297 · №12 · Повторный ввод ПНР при СМР по позициям и системам · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Two already-admitted same PNR writes (including net restore), exact linked ordered receipt, reject silent/foreign events; shared Reviewed/verified header and TryReprice, unchanged derived SMR; one terminal header read and no full КП/Итоги reload, basis retained for own inverse. Different header fields remain outside admission.
+
+Общие проверки A1292–A1297: Windows-target Release App.Checks 134 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 521/522 адресных проверок, 0 skipped; 1 прежний source assertion SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame. Первый прогон обнаружил 3 регрессии строгой повторной сверки source map (исправлено), 8 несовпадений Undo из-за мутации тестовой фикстуры (исправлено); повторная общая сборка и проверки прошли без новых сбоев. Live GUI/SQL/админ подготовка NOT RUN.

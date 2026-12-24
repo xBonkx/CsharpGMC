@@ -308,7 +308,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "HasMixedRootDraft(first)", "row.OwnsRootNumberPreview(first.Field,firstValue)",
             "SameWarmRootNumbers(kp,cost,first.Id,burst.Cursor.ProtocolEpoch)",
             "ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true)",
-            "visits.Current && Stable()", "visits.Begin(from,to,Stable)", "retired=true", "return static ()=>{}"})
+            "visits.Current && stable()", "visits.Begin(from,to,stable)", "retired=true", "return static ()=>{}"})
             Assert.Contains(part,capture);
         Assert.Contains("tab.WarmPairReturn=(firstImage,Owner)",capture);
         Assert.Contains("tab.ImageCurrent=Owner",capture);
@@ -319,6 +319,25 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ExactWarmPaints(tab,prefix,confirmed,carried:false)?prefix:null",cells);
         Assert.Contains("settled ? !ExactInputReceipt(burst,entry)",cells);
         Assert.Contains("carried ? !PendingOrConfirmedPrice(entry) : entry.Completion.IsCompleted",cells);
+    }
+
+    [Fact]
+    public void ReverseMaterialsReturnOwnsOriginalTokenAndThePreparedOpposingPair()
+    {
+        var money=Read("EstimateView.AcceptedMoney.cs");
+        var capture=money.Split("private WarmMaterialReturn? CaptureReverseMaterials(")[1].Split("private void CaptureReverseMaterialsReturn(")[0];
+        foreach(var guard in new[]{"ReferenceEquals(prior.InputPrefix,prefix)", "ReferenceEquals(first.NumericSuccessor,second)",
+            "successor.FollowsLiteralEstimateField(predecessor,other)", "SameWarmRootNumbers(kp,native,first.Id,burst.Cursor.ProtocolEpoch)",
+            "ReferenceEquals(batch.NativeWriter,first.Command)", "OwnsLiteralSaleToken", "OwnCellReceipt(burst,first)"})
+            Assert.Contains(guard,capture);
+        var frame=money.Split("private void CaptureReverseMaterialsReturn(")[1].Split("private async Task OfferRetainedMixedRootAsync(")[0];
+        foreach(var guard in new[]{"ReferenceEquals(_bulkMoneyBasis,prefix.Image)", "ReferenceEquals(tab.Image,image)",
+            "PendingOrConfirmedPrice(second)", "OwnCellReceipt(burst,second)", "row.OwnsRootNumberPreview(\"qty\",next.Qty)",
+            "row.OwnsRootNumberPreview(\"price\",next.Price)", "ArmWarmPairVisits(tab,prefix.Image,\"materials\",Stable)"})
+            Assert.Contains(guard,frame);
+        Assert.DoesNotContain("Enqueue",frame);
+        Assert.Contains("retained?.First.Tiles ?? baseline.Value",money);
+        Assert.Contains("PaintMaterialsContractPreview(image.Totals,image)",money);
     }
 
     [Fact]
@@ -445,7 +464,7 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var cells = Read("EstimateView.ScopedCells.cs");
         var enqueue = cells.Split("queue.EnqueueScoped(prepared, reservation);")[1];
         Assert.Contains("queue.EnqueueAfterOwnEstimateNumber(prepared, reservation, prior, predecessor.Completion)", cells[..cells.IndexOf("burst.Accepted.Add(accepted);")]);
-        Assert.Contains("burst.Accepted.Add(accepted);\n        CaptureAcceptedCellTab(burst);", enqueue.Replace("\r\n", "\n"));
+        Assert.Contains("burst.Accepted.Add(accepted);\n        CaptureAcceptedCellTab(burst,reverse as WarmEstimateNumber);", enqueue.Replace("\r\n", "\n"));
         var src = Read("EstimateView.xaml.cs");
         var proof = src.Split("private AcceptedCellTab? NavigableCellTab =>")[1].Split("private void RetireAcceptedCellTab")[0];
         foreach (var fence in new[] { "ReferenceEquals(burst, _scopedCellBurst)", "ReferenceEquals(burst.Document, _estimate)",
