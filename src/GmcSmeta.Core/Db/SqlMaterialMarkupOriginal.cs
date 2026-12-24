@@ -66,9 +66,13 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
 
     internal const string OperandFields =
         "p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.price,c.name,sy.name,c.form,p.purchase_price,p.formulas,";
-    private const string MaterialOperandsCommand = "SELECT pm.epoch," + OperandFields + "pr.id,pr.cost_price,p.id " + """
+    private const string XmlOperandSelection = """
             FROM @targets.nodes('/targets/t') x(t)
             JOIN dbo.positions p ON p.id=x.t.value('@id','bigint')
+            """;
+    private const string XmlOperandOrder = "ORDER BY x.t.value('@n','int')";
+    private const string MaterialOperandsCommand = "SELECT pm.epoch," + OperandFields + "pr.id,pr.cost_price,p.id " +
+        XmlOperandSelection + "\n" + """
             JOIN dbo.systems sy ON sy.id=p.system_id
             JOIN dbo.contracts c ON c.id=sy.contract_id
             JOIN dbo.objects o ON o.id=c.object_id
@@ -78,8 +82,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
               AND EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32')
               AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 AND o.archived=0
               AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
-            ORDER BY x.t.value('@n','int')
-            """;
+            """ + "\n" + XmlOperandOrder;
 
     internal static string MaterialOperandSql(bool snapshotRead,bool includeQuantity=false)
     {
@@ -88,6 +91,23 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         // The ordinary markup/shared prefix is unchanged; only the typed financial-root
         // read requests the existing native qty column as an additional operand.
         return includeQuantity?sql.Replace("pr.id,pr.cost_price,p.id ","pr.id,pr.cost_price,p.id,p.qty ",StringComparison.Ordinal):sql;
+    }
+
+    // One retained-plan financial-root proof already pins an exact @position
+    // and @owner. Reuse the same native projection and procurement range lock
+    // without materializing an XML selection for that one physical root.
+    internal static string PointOperandSql(bool includeQuantity) =>
+        MaterialOperandSql(snapshotRead:false,includeQuantity:includeQuantity)
+            .Replace(XmlOperandSelection,"FROM dbo.positions p",StringComparison.Ordinal)
+            .Replace("c.id=@contract","c.id=@owner AND p.id=@position",StringComparison.Ordinal)
+            .Replace(XmlOperandOrder,"",StringComparison.Ordinal);
+
+    internal static SqlMaterialMarkupOriginal DecodePointOperand(System.Data.Common.DbDataReader reader,
+        long contractId,long position,bool includeQuantity)
+    {
+        if(reader.FieldCount!=OperandColumns+(includeQuantity?1:0))
+            throw new SqlWriteDependencyException("Exact native material operand shape required.");
+        return ReadOperands(reader,[position],new OperandReader(contractId),default,includeQuantity).Single();
     }
 
     internal static IReadOnlyList<SqlMaterialMarkupOriginal> ReadCurrent(SqlConnection connection,

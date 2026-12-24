@@ -95,7 +95,8 @@ internal sealed partial class SqlFinancialGraphCommand
                 new SqlWriteExpectation(new(SqlWriteEntity.Contract,id.ContractId,"name"),SqlWriteValue.From(id.ContractName)),
                 new SqlWriteExpectation(new(SqlWriteEntity.Procurement,row.ProcurementId!.Value,"cost_price"),row.Fact)
             };
-            return (rootField=="qty"?values.Append(P("area_summary",false)):values).Where(e=>!writes.Contains(e.Target));
+            var native=row.Quantity is null ? values.AsEnumerable() : values.Append(P("qty",row.Quantity.Value));
+            return (rootField=="qty"?native.Append(P("area_summary",false)):native).Where(e=>!writes.Contains(e.Target));
         }
 
         internal SqlWriteScopePlan Scope(IReadOnlySet<SqlWriteTarget> writes)
@@ -112,16 +113,16 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         internal bool MatchesNative(SqlMaterialMarkupOriginal actual)=>SameOperands(row,actual) &&
-            (rootField!="qty" || row.Quantity is not null && row.Quantity.Equals(actual.Quantity));
+            (row.Quantity is null ? rootField!="qty" : row.Quantity.Equals(actual.Quantity));
 
         // Existing independent-company guard has exactly this retained-plan
         // exception; it locks the root and all native absence ranges. The
         // existing operand reader verifies the retained row, NULL fact, both
-        // scalars, native catalog/identity and raw formula bytes.
+        // scalars, native catalog/identity and raw formula bytes. A captured
+        // quantity remains a peer CAS witness even in a later sale/plan edit.
         internal void RequireCurrent(SqlConnection conn,SqlTransaction tx)
         {
-            RequireIndependentCompanyRow(conn,tx,basis.Identity,Position,retainedRootPlan:row.ProcurementId);
-            var actual=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,basis.Identity.ContractId,[Position],includeQuantity:rootField=="qty").Single();
+            var actual=RequireAddressedFinancialRootCurrent(conn,tx,basis,Position,row.ProcurementId!.Value,includeQuantity:row.Quantity is not null);
             if(!MatchesNative(actual))throw InvalidRoot();
         }
 

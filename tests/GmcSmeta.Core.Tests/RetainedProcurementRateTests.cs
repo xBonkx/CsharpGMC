@@ -532,7 +532,7 @@ public sealed class RetainedProcurementRateTests
         Assert.Equal(before.Replace("WHERE pr.position_id=p.id)","WHERE pr.position_id=p.id AND pr.id<>@retainedRootPlan)"),after);
         foreach(var predicate in new[]{"c.company_id=@company","c.object_id=@object","p.id=@position",
             "p.system_id,p.name,p.unit,c.form","sy.stage_sys_src IS NULL","p.parent_id IS NULL",
-            "linked.stage_of=c.id OR linked.base_contract_id=c.id","al.position_id=p.id",
+            "linked.stage_of=c.id","linked.base_contract_id=c.id","al.position_id=p.id",
             "sl.position_id=p.id","mv.position_id=p.id","DATALENGTH(p.name) BETWEEN 2 AND 512"})
             Assert.Contains(predicate,before);
         Assert.DoesNotContain("@retainedRootPlan",before);

@@ -45,12 +45,14 @@ internal sealed partial class SqlFinancialGraphCommand
         var parentMatch = knownChildrenCount==0 ? "child.parent_id=p.id" : "(child.parent_id=p.id"+excludeKnown+")";
         var ownerCompany = companyFreeFamily || standaloneWorkbook ? "c.company_id IS NULL" : "c.company_id=@company";
         var otherProcurement=retainedRootPlan?" AND pr.id<>@retainedRootPlan":"";
-        // The snapshot can seek each link separately. Keep the existing
-        // write-time predicate and its absence locks exactly as reviewed.
-        var childAbsence = lockAbsence
-            ? $"NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE {parentMatch} OR child.stage_src=p.id)"
-            : $"NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE {parentMatch})" +
-              " AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.stage_src=p.id)";
+        // NOT EXISTS(parent OR stage) is precisely the conjunction of the
+        // two absences, also for the exact known-child exclusion. Use the
+        // same serializable HOLDLOCK on EACH incoming range. A disjunction
+        // scanned the positions table and escalated to OBJECT X in a normal
+        // root write; the split lets the parent_id and stage_src indexes pin
+        // their exact key ranges while the selected position keeps UPDLOCK.
+        var childAbsence = $"NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE {parentMatch})" +
+            $" AND NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.stage_src=p.id)";
         if (lockAbsence && summaryOperands) throw new ArgumentException("Summary operands are read-only.");
         if (rootIdentity && (!exactPosition || summaryOperands || knownChildrenCount!=0 || companyFreeFamily))
             throw new ArgumentException("Root identity requires an exact independent company position.");
@@ -78,7 +80,8 @@ internal sealed partial class SqlFinancialGraphCommand
               AND NOT EXISTS(SELECT 1 FROM dbo.meta km{hold} WHERE km.[key]=
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml{hold} WHERE ml.document_id=c.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.contracts linked{hold} WHERE linked.stage_of=c.id OR linked.base_contract_id=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts linked{hold} WHERE linked.stage_of=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts linked{hold} WHERE linked.base_contract_id=c.id)
               AND {childAbsence}
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al{hold} WHERE al.position_id=p.id)
               {procurementAbsence}
@@ -463,6 +466,35 @@ internal sealed partial class SqlFinancialGraphCommand
             (conn,tx)=>RequireIndependentCompanyRow(conn,tx,o.Identity,position));
     }
 
+    // The addressed financial writer needs the identical owner projection,
+    // locked native absence proof and raw operands before DML and after the
+    // journal. Preserve their order inside one command, with the point read
+    // sharing parameters and transaction rather than issuing three RPCs.
+    internal static string AddressedFinancialRootProofSql(string guard,bool estimateCells,bool includeQuantity) =>
+        (estimateCells ? SqlSectionOrderOriginal.EstimateCellIdentitySql : SqlFinancialGraphOriginal.IdentitySql) +
+        "\nIF @@ROWCOUNT <> 1 RETURN;\n" + guard +
+        "\nIF @@ROWCOUNT <> 1 RETURN;\n" + SqlMaterialMarkupOriginal.PointOperandSql(includeQuantity);
+
+    private static SqlMaterialMarkupOriginal RequireAddressedFinancialRootCurrent(SqlConnection conn,SqlTransaction tx,
+        SqlFinancialGraphOriginal basis,long position,long procurement,bool includeQuantity)
+    {
+        var owner=basis.Identity;
+        if(!IsIndependentCompanyQuantityOwner(owner) || basis.SummaryLink is not null || position<=0 || procurement<=0 ||
+            !ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
+            throw InvalidRoot();
+        using var cmd=CompanyQuantityCommand(conn,tx,owner,position,retainedRootPlan:procurement);
+        cmd.CommandText=AddressedFinancialRootProofSql(cmd.CommandText,basis.EstimateCells,includeQuantity);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=owner.ContractId;
+        using var reader=cmd.ExecuteReader();
+        if(SqlSectionIdentity.ReadOwned(reader,owner.ContractId,default)!=owner || !reader.NextResult())
+            throw InvalidRoot();
+        RequireIndependentCompanyRow(reader,position);
+        if(!reader.NextResult())throw InvalidRoot();
+        var actual=SqlMaterialMarkupOriginal.DecodePointOperand(reader,owner.ContractId,position,includeQuantity);
+        if(reader.NextResult())throw InvalidRoot();
+        return actual;
+    }
+
     // The existing company quantity range also proves an independent root for
     // kind-changing name edits. Repeat under the writer's locks and on readback.
     // The knownChildren exception is only for a caller proving the entire
@@ -479,8 +511,13 @@ internal sealed partial class SqlFinancialGraphCommand
         using var cmd=CompanyQuantityCommand(conn,tx,owner,position,knownChildren:knownChildren,retainedRootPlan:retainedRootPlan);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=cmd.ExecuteReader();
+        RequireIndependentCompanyRow(reader,position,terminal:true);
+    }
+
+    private static void RequireIndependentCompanyRow(DbDataReader reader,long position,bool terminal=false)
+    {
         if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=position ||
-            !IsOrdinaryQuantityRow(reader,new SqlFeedProjectionBudget()) || reader.Read() || reader.NextResult())
+            !IsOrdinaryQuantityRow(reader,new SqlFeedProjectionBudget()) || reader.Read() || terminal && reader.NextResult())
             throw new SqlWriteDependencyException("Строка КП изменилась или получила зависимость.");
     }
 }

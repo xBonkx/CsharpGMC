@@ -750,8 +750,11 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)"+
             " AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.stage_src=p.id)",snapshot);
         Assert.DoesNotContain("child.parent_id=p.id OR child.stage_src=p.id",snapshot);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions child WITH(HOLDLOCK) "+
-            "WHERE child.parent_id=p.id OR child.stage_src=p.id)",writer);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.positions child WITH(HOLDLOCK) WHERE child.parent_id=p.id)"+
+            " AND NOT EXISTS(SELECT 1 FROM dbo.positions child WITH(HOLDLOCK) WHERE child.stage_src=p.id)",writer);
+        Assert.DoesNotContain("child.parent_id=p.id OR child.stage_src=p.id",writer);
+        foreach(var link in new[]{"stage_of","base_contract_id"})
+            Assert.Contains($"NOT EXISTS(SELECT 1 FROM dbo.contracts linked WITH(HOLDLOCK) WHERE linked.{link}=c.id)",writer);
         foreach(var table in new[]{"contracts linked", "positions child", "act_lines al", "procurement pr",
             "shipment_lines sl", "movements mv", "agreement_migration_links ml"})
         {

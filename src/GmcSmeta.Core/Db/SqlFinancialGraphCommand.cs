@@ -656,7 +656,9 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         // Acquire the exact root's range before validating its graph original,
         // so no intervening native quantity/role write can become our baseline.
         if (estimateRootQuantity is not null || catalogPurchase || independentWorkbookGuard) externalGuard?.Invoke(conn,tx);
-        if(ReadCurrentIdentity(conn,tx)!=original.Identity ||
+        // AddressedFinancialRoot.RequireCurrent owns the same native identity
+        // read in its proof packet, before its locked range and operand results.
+        if((addressedFinancialRoot is null && ReadCurrentIdentity(conn,tx)!=original.Identity) ||
             addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Финансовый оригинал изменился.");
         addressedPurchase?.RequireCurrent(conn,tx);
@@ -678,7 +680,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         externalGuard?.Invoke(conn,tx);
         group?.RequireCurrent(conn,tx);
         if(money.Count>0) SqlServerStages.VerifyLinkedPriceMoney(conn,tx,original.Identity.ContractId,money);
-        if(ReadCurrentIdentity(conn,tx)!=original.Identity ||
+        if((addressedFinancialRoot is null && ReadCurrentIdentity(conn,tx)!=original.Identity) ||
             addressedPurchase is null && addressedLinkedSale is null && addressedFinancialRoot is null && !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Не подтверждён окончательный финансовый граф.");
         addressedPurchase?.Advance(expected).RequireCurrent(conn,tx);
