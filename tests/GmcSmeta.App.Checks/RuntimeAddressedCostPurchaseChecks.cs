@@ -205,6 +205,7 @@ internal static class RuntimeAddressedCostPurchaseChecks
                 .Cast<object>()).ToArray();
             if(accepted.Length!=actual.Count) {Console.WriteLine($"FAIL_RECEIPTS {tab} accepted={accepted.Length} expected={actual.Count}");failed=true;}
             var acceptedIds=new HashSet<long>();
+            int confirmed=0;
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce))
                 foreach(var entry in accepted)
                 {
@@ -231,14 +232,14 @@ internal static class RuntimeAddressedCostPurchaseChecks
                         committed=receipt is not null && persisted.Changes.SequenceEqual(receipt.Changes) && !reader.Read();
                     }
                     Console.WriteLine($"RECEIPT {tab} row={id} exact_ack={exact} exact_journal={committed}");
-                    if(!exact || !committed)failed=true;
+                    if(exact && committed)confirmed++;else failed=true;
                 }
             if(!acceptedIds.SetEquals(actual.Select(c=>c.Id)))failed=true;
             if(timings.Count>0)
             {
                 var next=timings.Skip(1).Select(t=>t.Next).Order().ToArray();
                 var p95=next.Length==0?double.NaN:next[(int)Math.Ceiling(next.Length*.95)-1];
-                Console.WriteLine($"RESULT {tab} confirmed={acceptedIds.Count}/{Count} p95_next_ms={p95:F1} "+
+                Console.WriteLine($"RESULT {tab} confirmed={confirmed}/{Count} native_exact={graphMatch} p95_next_ms={p95:F1} "+
                     $"max_next_ms={(next.Length==0?double.NaN:next[^1]):F1} max_enter_ms={timings.Max(t=>t.Enter):F1} budget_ms={BudgetMs}");
             }
             if(Failed())break; // Unknown/refused input is never automatically repeated.
