@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -32,31 +33,59 @@ public partial class EstimateView
             proof.MatchesDisplay(basis.Original,row.Id,row.Source.SystemId,row.Source.Name,row.Source.Unit) &&
             CompanyRowAvailable(row.Id,"estimate",addressed:true);
     }
+    // The linked owner already captured both exact native originals in one Snapshot.
+    // Reuse the same bounded reservation lane for its note on a DIFFERENT root.
+    private bool AddressedNoteEditorReady(EditableEstimateRow row,out ScopedFinancialBasis? basis,out SqlNoteWriteBaseline? note)
+    {
+        note=null;
+        return AddressedPurchaseEditorReady(row,out basis,out _) &&
+            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
+            _scopedCells?.Notes.TryGetValue(row.Id,out note)==true &&
+            AddressedNoteNative(basis!,row.Id,note) &&
+            row.Source.Note==(note.OriginalNote.Value as string??"") &&
+            EstimateEditorPolicy.CellAllowed("note",row.IsVirtual,row.IsSystem,row.IsSub,row.IsGroup,
+                row.IsAreaSummary,false,_estimate!.SmrMode=="pos",_estimate.BasisAllowed,_serverConflict,0);
+    }
+
     // Reserve the cell on the dispatcher before building its native command. Only
     // the existing SQL FIFO writes. The reader waits for all reserved inputs.
     private bool QueueCompanyQuantity(object row,long id,string name,string input,ScopedFinancialBasis? basis) =>
         QueueCompanyRow(row,id,name,input,basis,null);
-    private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed,Func<bool>? costOwner=null,Func<Action<PendingCellOutcome>?>? costPreview=null,Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? costPreparedPreview=null)
+    private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed,Func<bool>? costOwner=null,Func<Action<PendingCellOutcome>?>? costPreview=null,Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? costPreparedPreview=null,
+        SqlNoteWriteBaseline? addressedNote=null)
     {
         var mode = _visibleEstimateMode;
-        var field=addressed is null ? "qty" : "purchase_price";
-        if (!CompanyRowAvailable(id,mode,addressed is not null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
-            _scopedReadNonce is not { } nonce || addressed is null && string.IsNullOrWhiteSpace(input) ||
-            addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner())) return false;
+        bool addressedLane=addressed is not null || addressedNote is not null;
+        var field=addressedNote is not null ? "note" : addressed is null ? "qty" : "purchase_price";
+        if (!CompanyRowAvailable(id,mode,addressedLane) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
+            _scopedReadNonce is not { } nonce || !addressedLane && string.IsNullOrWhiteSpace(input) ||
+            addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()) ||
+            addressedNote is not null && (addressed is not null || mode!="estimate" || row is not EditableEstimateRow ||
+                basis is null || !AddressedNoteNative(basis,id,addressedNote))) return false;
         var session = _scopedSession;
         var identity = _scopedEstimateIdentity;
         var grid = row is MaterialsRow ? MaterialsGrid : row is SummaryRow ? SummaryGrid : EstimateGrid;
         if (grid is null) return false;
         var source = grid.ItemsSource;
+        var noteCells=_scopedCells;
         bool Owner() => ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(identity, _scopedEstimateIdentity) &&
-            (addressed is not null ? ReferenceEquals(basis,_scopedEstimateFinancial) && (mode=="estimate" || costOwner?.Invoke()==true) :
+            (addressedNote is null || ReferenceEquals(noteCells,_scopedCells)) &&
+            (addressedLane ? ReferenceEquals(basis,_scopedEstimateFinancial) && (mode=="estimate" || costOwner?.Invoke()==true) :
                 ReferenceEquals(basis, mode == "summary" ? _scopedSummaryFinancial : mode == "materials" ? _scopedMaterialsFinancial : null));
         var burst = _scopedCellBurst ?? new ScopedCellBurst(doc, cursor, nonce, _sqlConnectionString, null)
-            { CompanyRows = new(), AddressedPurchaseLane=addressed is not null, CostTabOwner = mode=="estimate" ? null : Owner };
+            { CompanyRows = new(), AddressedPurchaseLane=addressedLane, CostTabOwner = mode=="estimate" ? null : Owner };
         var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
-        var preview = row is EditableEstimateRow kp ? BeginScopedPricePreview(kp,field,input) :
-            addressed is not null ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
-        if(addressed is not null && preview is null)return false;
+        // The existing TwoWay WPF note binding publishes the text at Enter. Keep
+        // its exact original for a definitive refusal; unknown COMMIT still reconciles.
+        Action<PendingCellOutcome>? preview = row is EditableEstimateRow kp
+            ? addressedNote is not null ? outcome =>
+            {
+                if(outcome==PendingCellOutcome.Rejected && ReferenceEquals(doc,_estimate) &&
+                    Owner() && _rows.Contains(kp) && kp.Note==input)
+                    kp.Note=addressedNote.OriginalNote.Value as string??"";
+            } : BeginScopedPricePreview(kp,field,input)
+            : addressed is not null ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
+        if(addressedLane && preview is null)return false;
         var recovery = _cellRecovery.Begin([id],field,input,name);
         _scopedCellBurst = burst;
         burst.CompanyRows!.Add(id);
@@ -71,7 +100,7 @@ public partial class EstimateView
             {
                 await prior;
                 var original = basis?.Original;
-                if (addressed is null && burst.Accepted.LastOrDefault() is { } previous)
+                if (!addressedLane && burst.Accepted.LastOrDefault() is { } previous)
                 {
                     var receipt = await previous.Completion;
                     if (receipt.ScopedResult is not { } result ||
@@ -83,6 +112,11 @@ public partial class EstimateView
                 }
                 var prepared = await Task.Run(() =>
                 {
+                    if(addressedNote is not null)
+                    {
+                        var note=SqlSchema32NoteCommand.Create(nonce,addressedNote,Guid.NewGuid(),session,input);
+                        return SqlWriteExecutor.Prepare(note.Intent,note);
+                    }
                     if(addressed is not null)
                     {
                         var purchase=SqlFinancialGraphCommand.CreateAddressedPurchase(original!,addressed,input,Guid.NewGuid(),session);
@@ -98,6 +132,7 @@ public partial class EstimateView
                 });
                 if (!Owner() || !ScopedCellBurstCurrent(burst,mode=="estimate" ? null : mode, reserved:true) ||
                     !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,cursor.ProtocolEpoch) ||
+                    addressedLane && mode=="estimate" && burst.SupersededOwnRead is null && !CanAppendAddressedInputs(burst,prepared) ||
                     !EnqueueScopedBurstInput(burst,id,field,input,name,prepared,() => outcome => NotifyPendingCellOutcome(preview,outcome),
                         mode=="estimate" ? null : CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");

@@ -257,7 +257,12 @@ public partial class EstimateView
                 return new(document,cells,latest,ParentFifo:fifo,HeaderOriginal:original);
         }
         if (burst.AddressedPurchaseLane && burst.CostTabOwner is null)
-            return ExactAddressedPurchasePrefix(burst) ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray()) : null;
+            // A mixed note + purchase FIFO must use the complete native reader.
+            // Neither the purchase-only sparse graph nor the note-only sparse
+            // projection may stand in for the other's postimage.
+            return (burst.Accepted.All(i=>i.Field=="purchase_price") || burst.Accepted.All(i=>i.Field=="note")) &&
+                ExactAddressedInputPrefix(burst)
+                ? new(document,cells,burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray()) : null;
         // A bounded company quantity burst uses the identity writer in КП,
         // or a chained graph writer in Materials/Summary. Keep the accepted
         // FIFO and every exact receipt; dictionary order is not that proof.
@@ -775,9 +780,10 @@ public partial class EstimateView
         ScopedCellInput? predecessor=null,SqlScopedNumericCell? otherFieldOriginal=null) =>
         ScopedInputLaneReady(burst.Document,_visibleEstimateMode,requiredPrefix) && ReferenceEquals(burst,_scopedCellBurst) &&
         next.FixtureNonce==burst.Nonce && ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
-        (requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
-            CanFollowAddressedPurchaseReadback(burst,next) ||
-         requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
+        (burst.AddressedPurchaseLane
+            ? requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
+                CanAppendAddressedInputs(burst,next)
+            : requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>a.Command.FixtureNonce==burst.Nonce &&
                 ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
                 SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next)) ||
@@ -824,8 +830,9 @@ public partial class EstimateView
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
-        (burst.Arrival is null ? ExactAddressedPurchasePrefix(burst) || burst.Accepted.All(a=>ExactInputReceipt(burst,a)) ||
-            OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a)) :
+        (burst.Arrival is null ? (burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
+            burst.Accepted.All(a=>ExactInputReceipt(burst,a)) ||
+            OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))) :
             NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
             WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
 
@@ -1935,6 +1942,7 @@ public partial class EstimateView
         // A worker still proving its group has no FIFO ticket: don't let another
         // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
         if (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _)) return true;
+        if (field=="note" && AddressedNoteEditorReady(row,out _,out _)) return true;
         if (_scopedCellBurst?.AddressedPurchaseLane==true) return false;
         if (_scopedWritePending && _scopedCellBurst is null) return false;
         if (_scopedCellBurst is { PurchasePair: { } pair } groupBurst &&
@@ -2091,6 +2099,18 @@ public partial class EstimateView
         if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
         if(field=="purchase_price" && AddressedPurchaseEditorReady(row,out var basis,out var proof) && proof!.AllowsLiteral(basis!.Original,input))
             return ownerBeforeAdmission?.Invoke()!=false && QueueCompanyRow(row,row.Id,row.Source.Name,input,basis,proof);
+        if(field=="note" && AddressedNoteEditorReady(row,out var noteBasis,out var note))
+        {
+            if(ownerBeforeAdmission?.Invoke()==false) return false;
+            try
+            {
+                // Untouched text is handled by the normal editor too. No new
+                // ticket or journal fence for an exact native no-op.
+                if(note!.DesiredFromInput(input).Equals(note.OriginalNote)) return true;
+                return QueueCompanyRow(row,row.Id,row.Source.Name,input,noteBasis,null,addressedNote:note);
+            }
+            catch(Exception ex) { SetStatus(ex.Message,true); return false; }
+        }
         if(_scopedCellBurst?.AddressedPurchaseLane==true)return false;
         var originals = _scopedCells;
         try

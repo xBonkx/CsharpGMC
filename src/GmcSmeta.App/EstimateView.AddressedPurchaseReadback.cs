@@ -7,9 +7,40 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private static bool AddressedNoteNative(ScopedFinancialBasis basis,long id,SqlNoteWriteBaseline native) =>
+        native.IsIndependentCompanyRootNote && native.NoteOwner==basis.Original.Identity &&
+        native.ProtocolEpoch==basis.Cursor.ProtocolEpoch && native.PositionId==id &&
+        native.ContractId==basis.Original.Identity.ContractId && native.ObjectId==basis.Original.Identity.ObjectId &&
+        basis.Original.AddressedPurchases?.TryGetValue(id,out var proof)==true &&
+        proof.MatchesDisplay(basis.Original,id,native.SystemId,native.Name.Value as string??"",native.Unit.Value as string??"");
+
+    // A prepared note must be the exact existing scalar command from this immutable
+    // display, not a similarly named target or another text adapter/owner.
+    private long? AddressedInputTarget(ScopedFinancialBasis basis,SqlWritePreparedCommand prepared)
+    {
+        if(prepared.Adapter is SqlFinancialGraphCommand graph) return graph.AddressedPurchaseTarget(basis.Original);
+        if(prepared.Adapter is not SqlSchema32NoteCommand {IsDirectEstimateTextReadback:true} note ||
+            !ReferenceEquals(note.Intent,prepared.Intent) || note.Nonce!=basis.Original.FixtureNonce ||
+            note.Intent.Changes is not [var delta] || delta.Target is not {Entity:SqlWriteEntity.Position,Field:"note"} ||
+            _scopedCells?.Notes.TryGetValue(delta.Target.Id,out var native)!=true ||
+            !AddressedNoteNative(basis,delta.Target.Id,native) || !delta.Expected.Equals(native.OriginalNote) ||
+            delta.Expected.Equals(delta.Desired) ||
+            !native.Dependencies(requireInEstimate:true).Append(new SqlWriteExpectation(delta.Target,delta.Expected))
+                .ToHashSet().SetEquals(note.Intent.Expectations)) return null;
+        return delta.Target.Id;
+    }
+
+    private bool OwnAddressedInput(ScopedCellBurst burst,ScopedFinancialBasis basis,ScopedCellInput a) =>
+        OwnCellReceipt(burst,a) && a.ConfirmedReceipt is {} own && AddressedInputTarget(basis,a.Command)==a.Id &&
+        (a.Command.Adapter is SqlFinancialGraphCommand graph && a.Field=="purchase_price" &&
+             graph.OwnAddressedPurchase(basis.Original,own,_scopedSession)?.Target.Id==a.Id ||
+         a.Command.Adapter is SqlSchema32NoteCommand note && a.Field=="note" &&
+             _scopedCells?.Notes.TryGetValue(a.Id,out var original)==true && own.Changes is [var delta] &&
+             note.MatchesEstimateTextReadback(own,original.WithConfirmedValue(delta.After)));
+
     // Called only for this lane. Freeze actual submission order, not dictionary order;
     // a refused, unresolved or displaced ticket can neither replace its read nor prove it.
-    private bool ExactAddressedPurchasePrefix(ScopedCellBurst burst)
+    private bool ExactAddressedInputPrefix(ScopedCellBurst burst)
     {
         if (!burst.AddressedPurchaseLane || burst.CostTabOwner is not null || burst.Arrival is not null ||
             !burst.Preparation.IsCompletedSuccessfully || burst.CompanyRows is not {} ids || burst.Pending.Count!=0 ||
@@ -20,9 +51,7 @@ public partial class EstimateView
             basis.Original.FixtureNonce!=burst.Nonce || basis.Original.Identity.ContractId!=_contractId ||
             basis.Original.Identity.ObjectId!=_objectId) return false;
         var seen=new HashSet<long>();
-        return burst.Accepted.All(a=>a.Field=="purchase_price" && ids.Contains(a.Id) && seen.Add(a.Id) &&
-            a.Command.Adapter is SqlFinancialGraphCommand graph && a.ConfirmedReceipt is {} own &&
-            OwnCellReceipt(burst,a) && graph.OwnAddressedPurchase(basis.Original,own,_scopedSession)?.Target.Id==a.Id);
+        return burst.Accepted.All(a=>ids.Contains(a.Id) && seen.Add(a.Id) && OwnAddressedInput(burst,basis,a));
     }
 
     // BeginningEdit still needs the mounted row's exact native candidate (AddressedPurchaseEditorReady).
@@ -33,19 +62,22 @@ public partial class EstimateView
         lease.Count==ids.Count && InputVisitCurrent(lease) && _scopedEstimateFinancial?.Original.AddressedPurchases?.ContainsKey(id)==true &&
         CanContinueInputReadback(lease.Request,lease.Read,burst);
 
-    // A canceled own read still owns its frozen FIFO. Only another exact disjoint native
-    // purchase reserved on that basis may extend it; never loosen the generic input gate.
-    private bool CanFollowAddressedPurchaseReadback(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
-        burst is {AddressedPurchaseLane:true,CostTabOwner:null,Arrival:null,CompanyRows:{} ids,SupersededOwnRead:{} lease} &&
-        InputVisitCurrent(lease) && lease.Count>0 && burst.Accepted.Count>=lease.Count &&
+    // Extend only this exact reserved FIFO (both while a writer is running and
+    // after an owned read was canceled). Same physical roots and *any* conflicting
+    // domain scopes remain blocked, even if the labels happen to differ.
+    private bool CanAppendAddressedInputs(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
+        burst is {AddressedPurchaseLane:true,CostTabOwner:null,Arrival:null,CompanyRows:{} ids} &&
         _scopedEstimateFinancial is {} basis && ReferenceEquals(basis.Cursor,burst.Cursor) &&
-        next.Adapter is SqlFinancialGraphCommand graph && graph.AddressedPurchaseTarget(basis.Original) is long id &&
-        ids.Contains(id) && burst.Accepted.All(a=>a.Id!=id && a.Field=="purchase_price" &&
+        basis.Original.FixtureNonce==burst.Nonce && next.FixtureNonce==burst.Nonce &&
+        ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+        AddressedInputTarget(basis,next) is long id && ids.Contains(id) &&
+        burst.Accepted.All(a=>a.Id!=id && a.Command.Intent.OperationId!=next.Intent.OperationId &&
             a.Command.FixtureNonce==burst.Nonce && ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
-            a.Command.Adapter is SqlFinancialGraphCommand prior && prior.AddressedPurchaseTarget(basis.Original)==a.Id &&
+            AddressedInputTarget(basis,a.Command)==a.Id && PendingOrConfirmedPrice(a) &&
             !a.Command.DomainScope.ConflictsWith(next.DomainScope)) &&
-        burst.Accepted.Take(lease.Count).All(a=>a.ConfirmedReceipt is {} own && OwnCellReceipt(burst,a) &&
-            ((SqlFinancialGraphCommand)a.Command.Adapter).OwnAddressedPurchase(basis.Original,own,_scopedSession)?.Target.Id==a.Id);
+        (burst.SupersededOwnRead is not {} lease ||
+            InputVisitCurrent(lease) && lease.Count>0 && burst.Accepted.Count>=lease.Count &&
+            burst.Accepted.Take(lease.Count).All(a=>OwnAddressedInput(burst,basis,a)));
 
     private static (CompanyScalarSparse Sparse,ScopedCells Cells)? TryReadOwnAddressedPurchaseSparse(
         SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor floor,SqlWriteFeedPage page,

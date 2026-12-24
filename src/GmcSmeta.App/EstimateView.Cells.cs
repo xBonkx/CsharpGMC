@@ -145,8 +145,9 @@ public partial class EstimateView
             return;
         }
         var field=Field(e.Column);
-        if (_refreshing && field=="purchase_price" && _scopedCellBurst is {AddressedPurchaseLane:true} &&
-            AddressedPurchaseEditorReady(row,out _,out _))
+        if (_refreshing && _scopedCellBurst is {AddressedPurchaseLane:true} &&
+            (field=="purchase_price" && AddressedPurchaseEditorReady(row,out _,out _) ||
+             field=="note" && AddressedNoteEditorReady(row,out _,out _)))
             TryContinueScopedInputReadback("estimate");
         // Only a new real editor may interrupt its own read-only ACK snapshot. Never
         // do this in CanExecute or formula/text getters (they also run during layout).
@@ -399,7 +400,8 @@ public partial class EstimateView
             }
             else
                 e.Cancel = !TrySubmitScopedCell(row, field, input,
-                    CanEditIdentityCell(row, field) ? () => TextCommitCurrent() && FormulaCommitCurrent() &&
+                    (CanEditIdentityCell(row, field) || field=="note" && AddressedNoteEditorReady(row,out _,out _))
+                    ? () => TextCommitCurrent() && FormulaCommitCurrent() &&
                         (field != "area_manual" || AreaCommitCurrent()) : null);
             // The writer already admitted this intent. Reentrant UI updates
             // may replace the editor; do not touch the new edit or retry.
