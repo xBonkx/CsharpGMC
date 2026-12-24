@@ -106,7 +106,9 @@ public partial class EstimateView
                 ? FinancialRootReservationCurrent(basis,id,field,input,financialReservation)
                 : TryFinancialRootReservation(basis,id,field,input,out financialReservation)) ||
             mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()))) return false;
-        if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? basis : null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
+        var commandBasis=financialRoot ? FinancialRootCommandBasis(basis!) : basis;
+        var cross=financialRoot && !ReferenceEquals(commandBasis,basis) ? _financialRootPassive : null;
+        if (!CompanyRowAvailable(id,mode,addressedLane,linkedPrice,financialRoot ? commandBasis : null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
             _scopedReadNonce is not { } nonce || !addressedLane && string.IsNullOrWhiteSpace(input) ||
             addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner()) ||
             addressedNote is not null && (addressed is not null || mode!="estimate" || row is not EditableEstimateRow ||
@@ -135,7 +137,7 @@ public partial class EstimateView
         var heldBurst=_scopedCellBurst;
         var burst = heldBurst ?? new ScopedCellBurst(doc, cursor, nonce, _sqlConnectionString, null)
             { CompanyRows = new(), AddressedPurchaseLane=addressedLane, LinkedPriceSeries=linkedPrice,
-                FinancialRootBasis=financialRoot ? basis : null, CostTabOwner = mode=="estimate" ? null : Owner,
+                FinancialRootBasis=financialRoot ? commandBasis : null, CostTabOwner = mode=="estimate" ? null : Owner,
                 FinancialRootOriginRows=financialRoot && mode=="estimate" ? source : null,
                 FinancialRootOriginVisit=financialRoot && mode=="estimate" ? _scopedEstimateVisit : null,
                 FinancialReservations=financialRoot ? new() : null, LastFinancialReservation=financialRoot ? new() : null };
@@ -174,6 +176,9 @@ public partial class EstimateView
         burst.CompanyRows!.Add(id);
         if(financialRoot)
         {
+            // The one additional target owner is pinned before any CPU/SQL
+            // work. Original KP ownership remains unchanged.
+            if(cross is not null)cross.TargetWriterOwner=Owner;
             burst.FinancialReservations!.Add(financialReservation!);
             burst.LastFinancialReservation![id]=financialReservation!;
             burst.Pending.Add((id,field));
@@ -200,7 +205,7 @@ public partial class EstimateView
                 await prior;
                 if((linkedPrice is not null || financialRoot) && (!Owner() || _serverConflict || _scopedUnresolved is not null || _scopedQueue?.Blocked==true))
                     throw new SqlWriteDependencyException("The linked price reservation no longer owns its snapshot.");
-                var original = basis?.Original;
+                var original = commandBasis?.Original;
                 SqlFinancialGraphCommand? predecessor=null;
                 SqlWriteExecutionResult? confirmation=null;
                 if (!addressedLane && burst.Accepted.LastOrDefault() is { } previous)
@@ -226,7 +231,7 @@ public partial class EstimateView
                 {
                     if(financialRoot)
                     {
-                        var root=basis!.FinancialRoots!.Prepare(original!,financialReservation!,Guid.NewGuid(),session,predecessor,confirmation);
+                        var root=commandBasis!.FinancialRoots!.Prepare(original!,financialReservation!,Guid.NewGuid(),session,predecessor,confirmation);
                         return SqlWriteExecutor.Prepare(root.Intent,root);
                     }
                     if(linkedPrice is not null)
@@ -259,6 +264,9 @@ public partial class EstimateView
                     !EnqueueScopedBurstInput(burst,id,field,input,name,prepared,() => outcome => NotifyPendingCellOutcome(preview,outcome),
                         mode=="estimate" ? null : CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
+                // The preceding KP command now has its exact prepared intent.
+                // A warm target may project it without waiting for SQL ACK.
+                if(financialRoot && mode=="estimate")TryStartFinancialRootCrossPaint();
                 if (mode!="estimate" && basis is not null && mode == _visibleEstimateMode)
                     try { if(financialRoot) { if(Owner()) preview+=costPreparedPreview?.Invoke(prepared); }
                         else if(addressed is null)preview=BeginPreparedCostTabQuantityPreview(row,[id],prepared)??preview;
@@ -272,6 +280,7 @@ public partial class EstimateView
                     _serverConflict=true; // no reentrant dependent admission after a refused preparation
                     _saveError??=ex.Message;
                     burst.Pending.Remove((id,field));
+                    FenceFailedCrossFinancialRoot(burst,PendingCellOutcome.Rejected);
                 }
                 NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected);
                 _cellRecovery.RecordFailure(recovery,false,ex.Message);

@@ -502,7 +502,8 @@ public partial class EstimateView
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
         (readingOwn || !_refreshing && _reloadCancellation is null && burst.Arrival is null) &&
         (costMode is not null ? (reserved || _visibleEstimateMode == costMode) &&
-            (readingOwn ? burst.CostTabReadOwner ?? burst.CostTabOwner : burst.CostTabOwner)?.Invoke() == true
+            ((readingOwn ? burst.CostTabReadOwner ?? burst.CostTabOwner : burst.CostTabOwner)?.Invoke() == true ||
+                CrossFinancialRootModeCurrent(burst,costMode))
                               : (reserved || _visibleEstimateMode == "estimate") && burst.CostTabOwner is null) &&
         ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
@@ -853,7 +854,9 @@ public partial class EstimateView
         });
 
     private bool CanContinueInputReadback(long request,CancellationTokenSource read,ScopedCellBurst burst) =>
-        (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst)) &&
+        (_financialRootPassive is null || !ReferenceEquals(_financialRootPassive.Burst,burst) ||
+            _financialRootPassive is {Active:true} cross && burst.FinancialReservations is {Count:1} &&
+            CrossFinancialRootModeCurrent(burst,cross.Target.Mode)) &&
         _refreshing && ReferenceEquals(read,_reloadCancellation) && !read.IsCancellationRequested && _reloadGate.IsLatest(request) &&
         _saveAwaitingReadback && !_scopedWritePending && _scopedQueue is { Blocked:false } && ScopedQueuePending==0 &&
         !_estimateReadbackPublicationPending && !_reloadAfterAttach && _ownedDocumentActionAfterRead is null &&
@@ -1469,8 +1472,10 @@ public partial class EstimateView
                     }
                     else if (item.NumericSuccessor?.Field != item.Field && !burst.Accepted.Skip(burst.Next).Any(a => a.Id == item.Id && a.Field == item.Field))
                         burst.Pending.Remove((item.Id, item.Field));
-                    NotifyPendingCellOutcome(item.PricePreview, unknown ? PendingCellOutcome.Uncertain :
-                        saved ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
+                    var outcome=unknown ? PendingCellOutcome.Uncertain :
+                        saved ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected;
+                    FenceFailedCrossFinancialRoot(burst,outcome);
+                    NotifyPendingCellOutcome(item.PricePreview,outcome);
                 }
                 await burst.Preparation;
                 await queue.WhenIdleAsync();
@@ -1490,7 +1495,8 @@ public partial class EstimateView
             // after the retry timer. If another editor owns the grid, the
             // ordinary timer still retries without interrupting that edit.
             if (_serverConflict) RunRequestedRefreshNow();
-            else if (burst.CostTabOwner is null) _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
+            else if (burst.CostTabOwner is null && !CrossFinancialRootModeCurrent(burst,_visibleEstimateMode))
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
             else _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
             {
                 if (ReferenceEquals(burst, _scopedCellBurst) && !burst.Running) burst.FinishCostRow?.Invoke();

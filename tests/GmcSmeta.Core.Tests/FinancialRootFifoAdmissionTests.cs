@@ -15,7 +15,7 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("burst.CompanyRows!.Add(id)",queue);
         Assert.Contains("burst.Preparation = Prepare(burst.Preparation)",queue);
         Assert.Contains("await previous.Completion",queue);
-        Assert.Contains("basis!.FinancialRoots!.Prepare(original!,financialReservation!",queue);
+        Assert.Contains("commandBasis!.FinancialRoots!.Prepare(original!,financialReservation!",queue);
         Assert.Contains("!CanAppendFinancialRootInputs(burst,prepared,id,field)",queue);
         Assert.Contains("EnqueueScopedBurstInput(burst,id,field",queue);
         Assert.Contains("queue.EnqueueScoped(prepared, reservation)",burst);
@@ -80,8 +80,8 @@ public sealed class FinancialRootFifoAdmissionTests
         Assert.Contains("burst.LastFinancialReservation![id]=financialReservation!",queue);
         Assert.Contains("burst.Pending.Add((id,field))",queue);
         Assert.Contains("burst.FinancialReservations!.Count!=reservedBefore",queue);
-        Assert.Contains("OwnsReservation(basis.Original,reservation,prior)",roots);
-        Assert.Contains("TryProject(basis.Original,id,field,input,prior,out reservation)",roots);
+        Assert.Contains("OwnsReservation(source.Original,reservation,prior)",roots);
+        Assert.Contains("TryProject(source.Original,id,field,input,prior,out reservation)",roots);
         Assert.Contains("FollowsConfirmedPrefix(command,prior,_scopedSession)",roots);
         Assert.Contains("a.Id!=id && a.Command.DomainScope.ConflictsWith(next.DomainScope)",roots);
         Assert.Contains("terminal[own!.Changes[0].Target]=(graph,own)",roots);

@@ -1063,7 +1063,8 @@ public partial class EstimateView : UserControl
         if(passive)
         {
             if(mode=="estimate")HideFinancialRootPassiveCover();
-            return; // no destination SQL, stale display or second writer before own readback
+            else TryStartFinancialRootCrossPaint();
+            return; // covered until the existing target projection proves the exact source image
         }
         if(PassiveFinancialCovered(mode))return;
         if (accepted is not null)
@@ -1131,8 +1132,10 @@ public partial class EstimateView : UserControl
 
     private void ClearFinancialRootPassive()
     {
+        var cross=_financialRootPassive;
         _financialRootPassive=null;
         HideFinancialRootPassiveCover();
+        if(cross?.Paint is {} paint) NotifyPendingCellOutcome(paint.Complete,PendingCellOutcome.Confirmed);
     }
 
     private void CompleteFinancialRootPassiveParent()
@@ -1982,6 +1985,14 @@ public partial class EstimateView : UserControl
                 {
                     if (_reloadGate.IsLatest(request)) _reloadTimer.Start();
                     return;
+                }
+                // Close the borrowed cost display before authoritative parent
+                // publication can replace its immutable native owner.
+                if(_financialRootPassive is {Active:true} cross &&
+                    _visibleEstimateMode==cross.Target.Mode)
+                {
+                    ShowFinancialRootPassiveCover(cross.Target.Panel);
+                    cross.Active=false;
                 }
                 // Keep edit admission closed until the authoritative rows really publish.
                 _estimateReadbackPublicationPending = true;
