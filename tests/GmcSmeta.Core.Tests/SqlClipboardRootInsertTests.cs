@@ -27,13 +27,15 @@ public sealed class SqlClipboardRootInsertTests
             Members=[new(21,null,0,null,false),new(22,21,1,null,false),new(23,null,2,null,false)] };
         var sections=new Dictionary<long,SqlRootPositionInsertCommand.Original> { [3]=target,[9]=foreign };
         SqlRootPositionInsertCommand.ClipboardDuplicateRoot[] roots=[new(21,9),new(23,9),new(13,3)];
-        CopiedRow[] rows=[Source with { Children=[new("Деталь","м",1m,"")] },Source,Source];
+        CopiedRow[] unproved=[Source with { Children=[new("Деталь","м",1m,"")] },Source,Source];
+        var rows=unproved.Select(r=>r with {Formulas=""}).ToArray();
         var displayed=new[] {(21,22)}.ToLookup(x=>x.Item1,x=>x.Item2);
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,unproved,roots,13,displayed));
         Assert.True(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,rows,roots,13,displayed));
         Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,rows,roots,23,displayed));
         Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,rows,roots,13,
             new[] {(21,12)}.ToLookup(x=>x.Item1,x=>x.Item2)));
-        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,[Source,Source,Source],roots,13));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,[rows[1],rows[1],rows[2]],roots,13));
         sections[9]=foreign with { Members=[..foreign.Members!,new(24,22,3,null,false)] };
         Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,rows,roots,13,displayed));
         sections[9]=foreign;
@@ -83,9 +85,11 @@ public sealed class SqlClipboardRootInsertTests
     public void PasteForestUnderOrdinaryDestinationBindsDistinctParentsAndWholeAtomicUndo()
     {
         CopiedRow Family(string name)=>Source with {Name=name,Children=[new("Общая деталь","м",1m,"")]};
-        CopiedRow[] rows=[Family("Первая"),Source,Family("Третья")];
+        CopiedRow[] unproved=[Family("Первая"),Source,Family("Третья")];
+        var rows=unproved.Select(r=>r with {Formulas=""}).ToArray();
         var owner=Section();
         var section=owner with {Members=[..owner.Members!,new(15,null,3,null,false)]};
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamiliesTarget(section,unproved,13));
         Assert.True(SqlRootPositionInsertCommand.SupportsClipboardFamiliesTarget(section,rows,13));
         Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamiliesTarget(section,rows,12));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedPastedClipboardFamilies(
@@ -111,15 +115,17 @@ public sealed class SqlClipboardRootInsertTests
         var section=Section() with {Members=[new(11,null,0,null,false),new(12,11,1,null,false),
             new(13,null,2,null,false),new(14,null,3,null,false),new(15,14,4,null,false),new(16,null,5,null,false)]};
         CopiedRow Family(string name)=>Source with {Name=name,Children=[new("Общая деталь","м",1m,"")]};
-        CopiedRow[] rows=[Family("Первая"),Source,Family("Третья")];
+        CopiedRow[] unproved=[Family("Первая"),Source,Family("Третья")];
+        var rows=unproved.Select(r=>r with {Formulas=""}).ToArray();
         int[] roots=[11,13,14];
         var displayed=new[] {(11,12),(14,15)}.ToLookup(x=>x.Item1,x=>x.Item2);
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,unproved,roots,14,displayed));
         Assert.True(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,rows,roots,14,displayed));
         Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,rows,roots,13,displayed));
         Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,rows,[11,14,13],13,displayed));
         Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,rows,roots,14,
             new[] {(11,15),(14,12)}.ToLookup(x=>x.Item1,x=>x.Item2)));
-        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,[rows[0],rows[1],Source],roots,14,displayed));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,[rows[0],rows[1],rows[1]],roots,14,displayed));
         var flattened=SqlRootPositionInsertCommand.FlattenClipboardGraph(rows);
         Assert.Equal(new[]{"Первая","Общая деталь",Source.Name,"Третья","Общая деталь"},flattened.Select(r=>r.Name));
         var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardDuplicateFamilies(Nonce,section,rows,roots,
@@ -369,7 +375,7 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("duplicateFormula:formula",route);
         Assert.Contains("var proof=duplicateFormula",route);
         Assert.Contains("NeedsNativeFamilyProof(picked)",route);
-        Assert.Contains("!picked.All(SqlRootPositionInsertCommand.HasMaterialFamilyShape)",route);
+        Assert.Contains("!picked.All(SqlRootPositionInsertCommand.HasMaterialClipboardRootShape)",route);
         Assert.Contains("proof.Select(p=>p.Verify(nonce,section.Identity,bindPlainFamily:true))",route);
         var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.CrossSection.cs");
         Assert.Contains("RequireBatchRowValues(conn,tx,Intent.OperationId,ids,null,true",source);

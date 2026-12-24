@@ -72,14 +72,18 @@ public sealed class AcceptedWarmArticleTotalsTests
         Assert.Null(image.WarmArticleTotals(read with {Totals=f.Grid.WithExpense(key,99m)},expense.Published));
         Assert.Null(image.WarmArticleTotals(read with {HistoryLost=true},expense.Published));
     }
+    public static IEnumerable<object[]> MixedModeCases =>
+        new[]{SqlPositionNumericField.Quantity,SqlPositionNumericField.SalePrice}
+            .SelectMany(numericField=>SqlTotalsArticlePolicy.Articles.Where(SqlTotalsArticlePolicy.IsMixedRootArticle)
+                .Select(kind=>new object[]{numericField,kind,kind!=SqlTotalsArticle.SmrAmount}));
+
     [Theory]
-    [InlineData(SqlPositionNumericField.Quantity)]
-    [InlineData(SqlPositionNumericField.SalePrice)]
-    public void FixedSmrAndLiteralRootShareOneNativeCutAndBothPreviewOrders(SqlPositionNumericField field)
+    [MemberData(nameof(MixedModeCases))]
+    public void MixedDirectArticleAndLiteralRootShareBothPreviewOrders(SqlPositionNumericField field,SqlTotalsArticle kind,bool percent)
     {
-        const SqlTotalsArticle kind=SqlTotalsArticle.SmrAmount;
-        var f=OwnTotalsBothClientReadbackTests.Publish(true,"sum",2);
-        var values=f.Before.ToArray(); values[(int)kind]=SqlWriteValue.From(11d);
+        var mode=percent ? "percent" : "sum";
+        var f=OwnTotalsBothClientReadbackTests.Publish(true,mode,2);
+        var values=f.Before.ToArray(); values[(int)SqlTotalsArticle.SmrAmount]=SqlWriteValue.From(11d);
         var original=f.Capture(values);
         var (before,grid)=f.Full(values);
         var nonce=f.Write(kind,27.12m).Command.FixtureNonce!;
@@ -87,13 +91,14 @@ public sealed class AcceptedWarmArticleTotalsTests
             new Dictionary<SqlTotalsArticle,decimal?>{{kind,27.12m}});
         var preparedHeader=SqlWriteExecutor.Prepare(header.Intent,header);
         Assert.True(header.CanPrecedeArticle(kind,original,f.Session));
-        Assert.Contains(header.Intent.Expectations,e=>e.Target.Field=="smr_mode" && e.Expected.MatchesNative("sum"));
+        if (!percent) Assert.Contains(header.Intent.Expectations,e=>e.Target.Field=="smr_mode" && e.Expected.MatchesNative("sum"));
         var a=new EstimateRow(RowKind.Position,1,1,42,false,"1","Клапан","шт",3m,25.225m,Money.Amount(3m,25.225m),null,false,"")
             {SystemId=5,WorkPrice=1.53m};
         var b=a with {Id=43,SortKey=2,Qty=2.5m,Price=15.125m,Amount=Money.Amount(2.5m,15.125m),WorkPrice=2.337m};
         var section=new EstimateRow(RowKind.System,0,0,0,false,"","П1","",0,0,a.Amount+b.Amount,null,false,""){SystemId=5};
         var doc=new EstimateDocument(before.Id,"КП","КП","","",before.Form,before.VatRate,true,false,"",1,2,[section,a,b],[a,b],before)
-            {SmrMode="sum",RoundRows=true,Statistics=EstimateReader.Statistics(before)};
+            {SmrMode=mode,SmrPercent=4.015m,RoundRows=true,Statistics=EstimateReader.Statistics(before)};
+        Assert.True(AcceptedMoneyImage.MatchesMixedMode(doc,original,kind));
         using var native=new DataTable();
         foreach(var type in new[]{typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
                     typeof(string),typeof(string),typeof(string),typeof(string)})
@@ -116,10 +121,11 @@ public sealed class AcceptedWarmArticleTotalsTests
         var firstSmr=Assert.IsType<AcceptedMoneyImage>(articleImage.WithRootLiteral(both,root,default));
         var firstRoot=Assert.IsType<AcceptedMoneyImage>(rootImage.WithMixedArticle(original,preparedHeader));
         Assert.Equal(firstRoot.Document.Totals,firstSmr.Document.Totals);
-        Assert.Equal(27.12m,firstRoot.Document.Totals.Smr);
+        Assert.Equal(percent ? Totals.PercentSmr(rootOnly.Totals.Materials,doc.SmrPercent) : 27.12m,firstRoot.Document.Totals.Smr);
+        Assert.NotEqual(before.Smr,firstRoot.Document.Totals.Smr);
         Assert.Equal(rootOnly.Totals.Materials,firstRoot.Document.Totals.Materials);
-        Assert.Equal(rootOnly.Totals.Pnr,firstRoot.Document.Totals.Pnr);
-        Assert.Equal(rootOnly.Totals.Transport,firstRoot.Document.Totals.Transport);
+        Assert.Equal(kind==SqlTotalsArticle.PnrAmount ? 27.12m : rootOnly.Totals.Pnr,firstRoot.Document.Totals.Pnr);
+        Assert.Equal(kind==SqlTotalsArticle.TransportAmount ? 27.12m : rootOnly.Totals.Transport,firstRoot.Document.Totals.Transport);
         Assert.Equal(firstRoot.Positions[a.Id],firstSmr.Positions[a.Id]);
         Assert.Same(doc,firstRoot.Basis); Assert.Same(doc,firstSmr.Basis);
         Assert.Null(articleImage.WithRootLiteral(both with {Totals=both.Totals with {Smr=before.Smr}},root,default));
@@ -133,9 +139,16 @@ public sealed class AcceptedWarmArticleTotalsTests
         var changedMode=(SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Single().Invoke(
             [original.ContractId,original.ObjectId,original.ProtocolEpoch,original.Form,after,original.Locked,
-                SqlWriteValue.From("percent"),true,null,null,false,false,false,false]);
+                SqlWriteValue.From(percent ? "sum" : "percent"),true,null,null,false,false,false,false]);
         Assert.True(original.SameIdentity(changedMode));
-        Assert.False(header.MatchesIndependentArticle(receipt,changedMode));
+        if (!percent) Assert.False(header.MatchesIndependentArticle(receipt,changedMode));
+        Assert.False(AcceptedMoneyImage.MatchesMixedMode(doc,changedMode,kind));
+        if (percent)
+        {
+            Assert.False(AcceptedMoneyImage.MatchesMixedMode(doc with {SmrPercent=doc.SmrPercent+1m},original,kind));
+            Assert.Null(articleImage.WithRootLiteral(both with {SmrPercent=doc.SmrPercent+1m},root,default));
+            Assert.Null(rootImage.WithMixedArticle(changedMode,preparedHeader));
+        }
         Assert.Null(articleImage.WarmArticleTotals(read with {Original=changedMode},read.Cursor));
         var inverse=header.CreateInverse(f.Session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
         Assert.Equal(c.Desired,inverse.Intent.Changes.Single().Expected);

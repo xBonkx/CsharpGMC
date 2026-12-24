@@ -142,6 +142,50 @@ public sealed class SqlExcelKeptFamilyTests
     }
 
     [Fact]
+    public void PreviouslyImportedStandaloneTailRootCanReceiveItsFirstExactDirectChildrenWithoutRewritingIt()
+    {
+        IReadOnlyList<IReadOnlyList<object?>> rows=[
+            ["№","Наименование","Ед.","Кол-во","Цена","Всего","Обоснование"],
+            [null,"П1",null,null,null,null,null],
+            [1,"Установка","шт",1,100,100,"СП-1"],
+            [null,"Регулятор","шт",3,null,null,"ТУ-1"],
+            [null,"Датчик","шт",4,null,null,"ТУ-2"],
+            [null,"Итого",null,null,null,100,null]];
+        var block=Assert.Single(ExcelImportParser.ParseWorkbook("спецификация.xlsx",[("Лист1",rows)]).Blocks);
+        var standalone=Root with {HasChildren=false};
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(block,standalone).Selection);
+        Assert.Equal(new[]{14L},selected.ExistingSections);
+        var parent=Assert.IsType<SqlExcelAppendCommand.ChildAppendTarget>(selected.ChildParent);
+        Assert.Equal((101L,"Установка",0),(parent.Id,parent.Name,parent.ExistingChildren));
+        var kept=Assert.Single(selected.Kept);
+        Assert.Equal(0,kept.Existing.OrdinaryFamilyChildCount);
+        Assert.False(kept.Existing.HasChildren);
+        Assert.False(kept.Existing.HasDependencies);
+        Assert.Equal((standalone.Id,standalone.Quantity,standalone.Price,standalone.ExtraJson),
+            (kept.Existing.Id,kept.Existing.Quantity,kept.Existing.Price,kept.Existing.ExtraJson));
+        Assert.Equal(new[]{("Регулятор",4),("Датчик",5)},Assert.Single(selected.Added.Sections).Positions.Select(p=>(p.Name,p.SourceRow)));
+
+        List<(long Id,long? Parent,int Order,bool OutOfKp)> old=[(17,null,0,false),(101,null,4,false)];
+        Assert.Equal(5,SqlExcelAppendCommand.ChildTailOrder(old,parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([..old,(19,null,5,false)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([..old,(102,101,5,false)],parent,2));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder([(101,null,4,true)],parent,2));
+        var owned=SqlKpCopyUndoSql.AppendedChildrenShape(new(14,5),parent.Id,[14,73]);
+        Assert.Equal(new[]{(14L,(long?)101,5),(73L,(long?)101,6)},owned.Select(p=>(p.Id,p.ParentId,p.Order)));
+        Assert.DoesNotContain(owned,p=>p.Id==101); // parent is never an owned generated row
+
+        // Absence means both the reader flag and the unfiltered native inverse
+        // lookup agree. Legacy/manual/linked or changed identities still fail.
+        foreach(var blocked in new[]{standalone with {HasChildren=true},standalone with {HasDependencies=true},standalone with {HasSignedAct=true},
+            standalone with {IsImported=false},standalone with {SourceRow=null},standalone with {Quantity=9m},
+            standalone with {ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"СП-1\"}",standalone.Name,99m)},
+            standalone with {ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"СП-1\"}","Иное имя",standalone.Quantity)}})
+            Assert.Null(Select(block,blocked).Selection);
+        Assert.Null(Select(block,standalone,Member).Selection);
+        Assert.Null(Select(block,standalone,standalone with {Id=111,Unit="компл",Name=standalone.Name}).Selection);
+    }
+
+    [Fact]
     public void ExternalDependenciesPhysicalFamilySourceIdentityAndExactValuesCannotBeSubstituted()
     {
         var block=Parse();

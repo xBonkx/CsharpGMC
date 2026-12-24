@@ -15,6 +15,7 @@ public sealed class SqlLiteralFinancialReadbackTests
     [InlineData(SqlPositionNumericField.SalePrice, "foreign", 0, 1)]
     [InlineData(SqlPositionNumericField.SalePrice, "partial", 0, 1)]
     [InlineData(SqlPositionNumericField.SalePrice, "epoch", 0, 1)]
+    [InlineData(SqlPositionNumericField.SalePrice, "company", 0, 1)]
     [InlineData(SqlPositionNumericField.SalePrice, "preimage", 0, 1)]
     [InlineData(SqlPositionNumericField.SalePrice, "postimage", 0, 1)]
     [InlineData(SqlPositionNumericField.SalePrice, "formula", 0, 1)]
@@ -55,7 +56,8 @@ public sealed class SqlLiteralFinancialReadbackTests
         var full = new SqlLinkedFinancialGraph.Snapshot(1, Cells(12d));
         SqlLinkedFinancialGraph.Snapshot ReadFull() { fullReads++; return full; }
         var result = SqlLinkedFinancialGraph.AfterOwnLiteral(before,
-            caseName == "epoch" ? owner with { ProtocolEpoch = Guid.NewGuid() } : owner,
+            caseName == "epoch" ? owner with { ProtocolEpoch = Guid.NewGuid() } :
+                caseName == "company" ? owner with { CompanyId = 12L } : owner,
             floor, page, native, own, () => { termsReads++; return caseName != "terms"; }) ?? ReadFull();
         Assert.Equal(expectedTermsReads, termsReads);
         Assert.Equal(expectedFullReads, fullReads);
@@ -78,20 +80,29 @@ public sealed class SqlLiteralFinancialReadbackTests
     [InlineData("note", "signed", 0)]
     [InlineData("note", "graph-target", 0)]
     [InlineData("basis", "wrong-field", 0)]
+    [InlineData("note", "company", 1)]
+    [InlineData("note", "company-changed", 0)]
+    [InlineData("note", "company-unproved", 0)]
+    [InlineData("note", "company-zero", 0)]
+    [InlineData("note", "company-stage", 0)]
+    [InlineData("basis", "company-wrong-field", 0)]
     public void OwnSingleNoteRetainsTheUnchangedGraphOnlyAfterExactNativeAndJournalProof(string field, string mode, int termsReads)
     {
         var epoch = Guid.NewGuid(); var owner = new SqlSectionIdentity(1,2,epoch,"","kp",null,null,null,"",null,null,null,false,true);
+        bool company = mode.StartsWith("company",StringComparison.Ordinal);
+        if (company) owner = owner with { CompanyId = mode == "company-zero" ? 0L : 18L,
+            StageOf = mode == "company-stage" ? 19L : null };
         var floor = new SqlWriteFeedCursor(epoch,10,1,7);
-        var beforeNote = Leaf(epoch,field:field,note:"старое");
+        var beforeNote = Leaf(epoch,field:field,note:"старое",noteOwner:company ? owner : null);
         var command = SqlSchema32NoteCommand.Create(Guid.NewGuid().ToString("N"),beforeNote,Guid.NewGuid(),Guid.NewGuid(),"новое");
         var receipt = new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
         var target = receipt.Changes[0].Target;
-        var native = Leaf(epoch,field:field,note:mode == "postimage" ? "чужое" : "новое");
-        if (mode != "postimage")
-        {
-            Assert.True(field == "cost_note" ? command.MatchesSingleMaterialNoteReadback(receipt,
-                new Dictionary<(long,string),SqlNoteWriteBaseline> { [(4L,field)] = native }) : command.MatchesEstimateTextReadback(receipt,native));
-        }
+        var native = Leaf(epoch,field:field,note:mode == "postimage" ? "чужое" : "новое",
+            noteOwner: mode == "company-changed" ? owner with { CompanyId=29L } : company && mode != "company-unproved" ? owner : null);
+        bool verified = field == "cost_note" ? command.MatchesSingleMaterialNoteReadback(receipt,
+            new Dictionary<(long,string),SqlNoteWriteBaseline> { [(4L,field)] = native }) : command.MatchesEstimateTextReadback(receipt,native);
+        Assert.Equal(mode is not ("postimage" or "company-changed" or "company-unproved"),verified);
+        Assert.Equal(mode is "company" or "company-changed",native.IsIndependentCompanyRootNote);
         var page = new SqlWriteFeedPage(new(epoch,11,1,7), [new(mode == "foreign" ? Guid.NewGuid() : receipt.OperationId,
             receipt.ClientSessionId,epoch,receipt.RequestFingerprint,11,[target])], more:mode == "partial");
         var cells = new Dictionary<SqlWriteTarget,SqlWriteValue>
@@ -111,7 +122,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         var result = SqlLinkedFinancialGraph.AfterOwnNote(before, mode == "epoch" ? owner with { ProtocolEpoch = Guid.NewGuid() } : owner,
             floor,page,native,receipt,()=>{++reads; return mode != "terms";});
         Assert.Equal(termsReads,reads);
-        if (mode == "ok") Assert.Same(before,result);
+        if (mode is "ok" or "company") Assert.Same(before,result);
         else Assert.Null(result); // caller uses canonical full reader on every refusal
         Assert.Equal(cells.Count,before.Cells.Count);
         Assert.DoesNotContain("dbo.positions",SqlLinkedFinancialGraph.LiteralTermsSql);
@@ -126,12 +137,17 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.NotNull(root);
         var app = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.MaterialMarkup.cs"));
         var note = app.Split("private static ScopedFinancialBasis? TryReadOwnCellFinancial(")[1]
-            .Split("else if (native is not null")[0];
+            .Split("else if (original.IndependentCompanyQuantities is null")[0];
         Assert.Contains("verifiedCells is not null",note);
         Assert.Contains("readIdentity.Owner == original.Identity",note);
         Assert.Contains("verifiedCells.MatchesEstimateTextReceipt(note,ownNote)",note);
         Assert.Contains("note.MatchesSingleMaterialNoteReadback(ownNote,verifiedCells.AdditionalText)",note);
         Assert.Contains("SqlLinkedFinancialGraph.AfterOwnNote(original.Graph",note);
+        var scoped = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedCells.cs"));
+        var nativeRead = scoped.Split("private ScopedCells? ReadCellOriginals(")[1].Split("private static bool IsScopedBurstField")[0];
+        Assert.Contains("beforeNote.IsIndependentCompanyRootNote",nativeRead);
+        Assert.Contains("includeEstimateFields: companyNotes is not null, expectedEpoch: epoch, estimateNoteIds: companyNotes",nativeRead);
+        Assert.Contains("!basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))",nativeRead);
         var parent = File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedDiscount.cs"));
         Assert.Contains("sparseCells is not null && identityCells?.Owner == structureIdentity ? identityCells : null, pairNative, literalSession, sparseCells",parent);
         var publication = app.Split("private static ScopedFinancialBasis? ReadScopedFinancialBasisForMarkupPublication(")[1];
@@ -321,13 +337,14 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Null(original.ExactEditorLiteral(null,shown,display));
     }
 
-    private static SqlNoteWriteBaseline Leaf(Guid epoch, long id = 4, string field = "note", string? note = "")
+    private static SqlNoteWriteBaseline Leaf(Guid epoch, long id = 4, string field = "note", string? note = "", SqlSectionIdentity? noteOwner = null)
     {
         using var t = new DataTable();
         foreach (var type in new[] { typeof(Guid), typeof(long), typeof(long), typeof(string), typeof(string),
-            typeof(long), typeof(string), typeof(string), typeof(string), typeof(string) }) t.Columns.Add("c" + t.Columns.Count, type);
-        t.Rows.Add(epoch, 3L, 2L, "Кран", "шт", DBNull.Value, (object?)note ?? DBNull.Value, "КП", "Раздел", "");
+            typeof(long), typeof(string), typeof(string), typeof(string), typeof(string), typeof(long) }) t.Columns.Add("c" + t.Columns.Count, type);
+        t.Rows.Add(epoch, 3L, 2L, "Кран", "шт", DBNull.Value, (object?)note ?? DBNull.Value, "КП", "Раздел", "", DBNull.Value);
         using var r = t.CreateDataReader(); r.Read();
-        return new(r, 1, id, schema32Fixture: true, field:field);
+        return new(r, 1, id, schema32Fixture: true, field:field, parentOrdinal:noteOwner is null ? null : 10,
+            estimateScalarOnly:noteOwner is not null, noteOwner:noteOwner);
     }
 }

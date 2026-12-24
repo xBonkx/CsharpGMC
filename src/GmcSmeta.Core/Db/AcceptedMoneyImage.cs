@@ -10,18 +10,27 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     // Composition retains the actual first postimage. Project the direct header fields once and
     // the addressed row once: do not infer a mixed change from equal display decimals.
     private AcceptedMoneyImage? Prefix { get; init; }
+
+    // Display and native header must agree at the exact shared checkpoint.
+    // Percent is a checked dependency of the projection, not a second write.
+    internal static bool MatchesMixedMode(EstimateDocument source,SqlTotalsArticleOriginal native,SqlTotalsArticle kind) =>
+        SqlTotalsArticlePolicy.AllowsMixedRootMode(kind,source.SmrMode) && native.SmrMode.MatchesNative(source.SmrMode) &&
+        (source.SmrMode!="percent" || Decode(native.Value(SqlTotalsArticle.SmrPercent),out var percent) &&
+            (percent ?? 0m)==source.SmrPercent && source.Totals.Smr==Totals.PercentSmr(source.Totals.Materials,source.SmrPercent));
+
     internal AcceptedMoneyImage? WithRootLiteral(EstimateDocument result, SqlWritePreparedCommand input,CancellationToken token)
     {
         if (Changes is not [{ Target:{Entity:SqlWriteEntity.Contract} header }] ||
             !SqlTotalsArticlePolicy.TryFindMixedRootArticle(header.Field,out var kind) ||
             !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,Changes[0].Desired) ||
             Changes[0].Expected.Equals(Changes[0].Desired) || !HasArticles ||
-            Positions.Count!=0 || Document.SmrMode!="sum" || !ReferenceEquals(Basis.Rows,Document.Rows) ||
+            Positions.Count!=0 || ArticleSource is not {} native || !MatchesMixedMode(Document,native,kind) || !ReferenceEquals(Basis.Rows,Document.Rows) ||
             input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
             number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
             change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) ||
             result.Totals.Pnr!=Document.Totals.Pnr || result.Totals.Transport!=Document.Totals.Transport ||
-            result.Totals.Smr!=Document.Totals.Smr ||
+            result.SmrMode!=Document.SmrMode || result.SmrPercent!=Document.SmrPercent ||
+            (Document.SmrMode=="percent" ? !MatchesMixedMode(result,native,kind) : result.Totals.Smr!=Document.Totals.Smr) ||
             Create(Document,result,[input.Intent.Changes],token) is not {} rows || rows.Positions.Count!=1 ||
             !rows.Positions.ContainsKey(scalar.PositionId)) return null;
         return rows with {Prefix=this,Basis=this.Basis};
@@ -31,11 +40,12 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
     // postimage. Project only the independent article on its exact header.
     internal AcceptedMoneyImage? WithMixedArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
     {
-        if (HasArticles || Positions.Count!=1 || Document.SmrMode!="sum" ||
+        if (HasArticles || Positions.Count!=1 ||
             Changes is not [{Target.Field:"qty" or "price"}] ||
             input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
             input.Intent.Changes is not [var change] ||
             !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) || !article.IsIndependentArticle(change.Target.Field) ||
+            !MatchesMixedMode(Document,native,kind) ||
             change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired) ||
             FromArticles(Document,native,input.Intent.Changes) is not {} header) return null;
         return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};

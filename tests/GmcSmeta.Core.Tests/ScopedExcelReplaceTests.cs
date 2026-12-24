@@ -143,7 +143,8 @@ public sealed class ScopedExcelReplaceTests
         Assert.Contains("RequireExcelReplacementFamily(conn, tx, token, pin:false)",read);
     }
 
-    private static string FamilyDigest(int? purchase=100,int denied=-1,int sets=4,int parent=10,bool unlinked=false,int onlySet=-1)
+    private static string FamilyDigest(int? purchase=100,int denied=-1,int sets=4,int parent=10,bool unlinked=false,int onlySet=-1,
+        bool nested=false,int nestedParent=11,int nestedValue=7,bool extraChild=false)
     {
         var data=new DataSet();
         DataTable Table(params string[] fields)
@@ -152,14 +153,17 @@ public sealed class ScopedExcelReplaceTests
             foreach(var field in fields) table.Columns.Add(field,typeof(int));
             return table;
         }
-        Table("id","system_id","parent_id").Rows.Add(11,17,parent);
+        var positions=Table("id","system_id","parent_id","native_payload");
+        positions.Rows.Add(11,17,parent,5);
+        if(nested) positions.Rows.Add(12,17,nestedParent,nestedValue);
+        if(extraChild) positions.Rows.Add(13,17,12,8);
         for(int i=0;i<sets;i++)
         {
             var table=Table("id","position_id",i==0?"amount":"allowed");
-            if(unlinked ? i==onlySet : i!=0 || purchase.HasValue) table.Rows.Add(42,11,i==0?purchase!.Value:i==denied?0:1);
+            if(unlinked ? i==onlySet : i!=0 || purchase.HasValue) table.Rows.Add(42,nested?12:11,i==0?purchase!.Value:i==denied?0:1);
         }
         using var reader=data.CreateDataReader();
-        return SqlEstimateIdentityCommand.ExcelFamilyDigest(reader,[Row(11,17,10)],default,unlinked);
+        return SqlEstimateIdentityCommand.ExcelFamilyDigest(reader,nested ? [Row(11,17,10),Row(12,17,11)] : [Row(11,17,10)],default,unlinked);
     }
 
     [Fact]
@@ -183,6 +187,17 @@ public sealed class ScopedExcelReplaceTests
     {
         Assert.Equal(FamilyDigest(unlinked:true),FamilyDigest(unlinked:true));
         Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(unlinked:true,onlySet:set));
+        Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(unlinked:true,onlySet:set,nested:true));
+    }
+
+    [Fact]
+    public void CostTabNestedFamilyRetainsExactNativeDescendantValuesAndEdges()
+    {
+        var original=FamilyDigest(unlinked:true,nested:true);
+        Assert.Equal(original,FamilyDigest(unlinked:true,nested:true));
+        Assert.NotEqual(original,FamilyDigest(unlinked:true,nested:true,nestedValue:8));
+        Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(unlinked:true,nested:true,nestedParent:10));
+        Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(unlinked:true,nested:true,extraChild:true));
     }
 
     [Theory]

@@ -127,7 +127,7 @@ public partial class EstimateView
     {
         if (floor is null || page is null || displayed is null || !ReferenceEquals(displayed.Cursor, floor) ||
             !ReferenceEquals(page.Cursor, cursor) || sparse is not { Journal: null } ||
-            displayed.Original is not { EstimateCells: true, SummaryLink: null, IndependentCompanyQuantities: null } original ||
+            displayed.Original is not { EstimateCells: true, SummaryLink: null } original ||
             original.FixtureNonce != nonce || original.Identity.ContractId != contract || document.ContractId != contract ||
             document.Locked || document.MoneyFromStages || document.Form != original.Identity.Form ||
             document.SmrMode is not ("sum" or "pos" or "percent")) return null;
@@ -149,14 +149,18 @@ public partial class EstimateView
                     verifiedCells.AdditionalText.GetValueOrDefault((target.Id,target.Field)),
                 _ => null
             };
+            // The complete own-only note window leaves the previously proved
+            // company quantity eligibility (including absence of procurement)
+            // unchanged. The typed graph and native company owner still match.
             graph = fresh is null ? null : SqlLinkedFinancialGraph.AfterOwnNote(original.Graph,readIdentity.Owner,floor,page,fresh,ownNote,TermsCurrent);
         }
-        else if (native is not null && owner is not null && original.Identity == owner && sparse.Structure is { } structure &&
+        else if (original.IndependentCompanyQuantities is null && native is not null && owner is not null &&
+            original.Identity == owner && sparse.Structure is { } structure &&
             ReferenceEquals(structure.Cursor, floor) && structure.Identity.Owner == owner &&
             sparse.Writes is [(SqlPurchasePriceKeyCommand number, var own)] && number.FixtureNonce == nonce &&
             (pending is null || ReferenceEquals(pending.Value.Command.Adapter, number) && ReferenceEquals(pending.Value.Receipt, own)))
             graph = SqlLinkedFinancialGraph.AfterOwnLiteral(original.Graph, owner, floor, page, native, own, TermsCurrent);
-        else if (pending is null && pairNative is not null && ReferenceEquals(sparse, pairNative.Basis) &&
+        else if (original.IndependentCompanyQuantities is null && pending is null && pairNative is not null && ReferenceEquals(sparse, pairNative.Basis) &&
             pairNative.Count == 2 * sparse.Writes.Length && readIdentity is { EstimateCells: true } &&
             readIdentity.Nonce == nonce && readIdentity.Owner == original.Identity && sparse.Document.ContractId == contract &&
             !sparse.Document.Locked && !sparse.Document.MoneyFromStages && sparse.Document.Form == document.Form &&

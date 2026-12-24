@@ -71,7 +71,7 @@ public partial class EstimateView
         burst.Accepted[burst.ArticleAfterRoot is null ? 0 : 1].Command is {Adapter:SqlTotalsArticleCommand article} cmd &&
         ReferenceEquals(article.Intent,cmd.Intent) && cmd.Intent.Changes is [var c] &&
         SqlTotalsArticlePolicy.TryFindMixedRootArticle(c.Target.Field,out var kind) && article.IsIndependentArticle(c.Target.Field) &&
-        (kind!=SqlTotalsArticle.SmrAmount || original.SmrMode.Value is "sum") &&
+        AcceptedMoneyImage.MatchesMixedMode(burst.Document,original,kind) &&
         SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,c.Desired) && !c.Expected.Equals(c.Desired) &&
         TotalsField(cell.Row.Key,cell.Column)==c.Target.Field &&
         original.Target(kind)==c.Target && original.Value(kind).Equals(c.Expected) &&

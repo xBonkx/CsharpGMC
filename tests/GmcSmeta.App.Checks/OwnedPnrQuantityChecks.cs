@@ -19,12 +19,12 @@ namespace GmcSmeta.App.Checks;
 // Hold only the first physical writer; no fabricated native originals, ACK, cursor or screen data.
 internal static class OwnedPnrQuantityChecks
 {
-    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false)
+    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false,bool percent = false)
     {
         using var manifest = JsonDocument.Parse(File.ReadAllText(path));
         string Get(string name) => manifest.RootElement.GetProperty(name).GetString() ?? "";
         var nonce=Get("Nonce"); var epoch=Get("Epoch"); var instance=Get("Instance");
-        if (Get("FixtureProfile")!=(clearExpense ? "strict-expense-clear-v1" : "strict-pnr-quantity-v1") || Get("Status")!="PASS" ||
+        if (Get("FixtureProfile")!=(clearExpense ? "strict-expense-clear-v1" : percent ? "strict-percent-root-v1" : "strict-pnr-quantity-v1") || Get("Status")!="PASS" ||
             !Regex.IsMatch(instance,@"\AGmcSqlConcur_[0-9a-f]{8}\z") ||
             !Guid.TryParseExact(nonce,"N",out var ng) || ng==Guid.Empty || ng.ToString("N")!=nonce ||
             !Guid.TryParseExact(epoch,"N",out var eg) || eg==Guid.Empty || Get("Database")!="GmcSmetaPilot_SqlConcur_"+nonce[..12] ||
@@ -39,11 +39,11 @@ internal static class OwnedPnrQuantityChecks
         Set("GMC_S01_STRICT_META_REV","1"); Set("GMC_SMETA_NO_UPDATE","1"); Set("GMC_SMETA_AUTO_RESTART","0");
         Set("GMC_SMETA_STARTUP_TRACE_DIR",output); Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
         var old=EstimateUiSettings.CheckProfileDirectory;
-        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr)); }
+        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,percent)); }
         finally { EstimateUiSettings.CheckProfileDirectory=old; }
     }
 
-    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr)
+    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr,bool percent)
     {
         const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
         object? Field(string key)=>typeof(EstimateView).GetField(key,priv)!.GetValue(page);
@@ -54,19 +54,23 @@ internal static class OwnedPnrQuantityChecks
         if(clearExpense && !expense) throw new InvalidOperationException("Only a direct expense can be cleared.");
         var kind=expenseKind ?? (smr ? SqlTotalsArticle.SmrAmount : transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount);
         var articleField=SqlTotalsArticlePolicy.Column(kind);
+        Check(SqlTotalsArticlePolicy.AllowsMixedRootMode(kind,percent ? "percent" : "sum"),"invalid mode and article");
         var rowKey=expense ? SqlTotalsArticlePolicy.ExpenseLine(kind) ?? throw new InvalidOperationException("Not a direct expense") :
             smr ? "smr" : transport ? "trans" : "pnr";
         var column=expense ? "cost" : "sell";
-        decimal articleSale=expense ? 87500m : 87513m, mixedSale=expense ? 87535m : 87548m;
+        decimal baseSmr=percent ? 8750m : 0m, rootSmr=percent ? 8753.5m : 0m;
+        decimal baseSale=87500m+baseSmr, rootSale=87535m+rootSmr;
+        decimal articleSale=baseSale+(expense ? 0m : 13m), mixedSale=rootSale+(expense ? 0m : 13m);
         double initial=sale ? 17.5 : 2, next=sale ? 35 : 4;
         var grid=Control<DataGrid>("EstimateGrid");
         var panel=(EstimateTotalsPanel)Control<Border>("TotalsPanel").Child; var tg=panel.TotalsGrid;
         var read=Field("_totalsPublishedRead") as SqlServerCostTotals.OwnedTotals;
         var doc=(EstimateDocument)Field("_estimate")!;
         var target=doc.PositionsInOrder.Single(r=>r.Name=="Row 1"); // not a row number in the rendered table
-        Check(doc.PositionsInOrder.Count==2500 && doc.RoundRows==true && !doc.Locked && doc.SmrMode=="sum" &&
-            doc.Totals.Total==87500m && doc.Totals.Pnr==0m && doc.Totals.Transport==0m && doc.Totals.Smr==0m && target.Qty==2m && target.Price==17.5m,
-            "fixture is not exact 2500 ordinary rows, all client articles 0, total 87500");
+        Check(doc.PositionsInOrder.Count==2500 && doc.RoundRows==true && !doc.Locked && doc.SmrMode==(percent ? "percent" : "sum") &&
+            (!percent || doc.SmrPercent==10m) && doc.Totals.Total==baseSale && doc.Totals.Pnr==0m && doc.Totals.Transport==0m &&
+            doc.Totals.Smr==baseSmr && target.Qty==2m && target.Price==17.5m,
+            "fixture is not exact 2500 ordinary rows and expected mixed header");
         Check(read?.Opening?.Nonce==nonce && read.MixedFinancial is {HasExactClientBasis:true} f &&
             ReferenceEquals(f.Cursor,read.Cursor) && f.MatchesMixedRoot(target), "production cold opening has no exact client basis for B");
         // This fixture root has no purchase/work cost; changing its quantity or
@@ -102,7 +106,8 @@ internal static class OwnedPnrQuantityChecks
         bool Shown(string text,decimal wanted)=>decimal.TryParse(text,NumberStyles.Number,CultureInfo.GetCultureInfo("ru-RU"),out var value) && value==wanted;
         bool Footer(decimal client,decimal total)=>Shown(Control<TextBox>("PnrEdit").Text,transport || expense || smr ? 0m : client) &&
             Shown(Control<TextBox>("TransportEdit").Text,transport && !expense ? client : 0m) &&
-            (!smr || Shown(Control<TextBox>("SmrEdit").Text,client)) && Shown(Control<TextBlock>("TotalText").Text,total);
+            (!smr || Shown(Control<TextBox>("SmrEdit").Text,client)) && (!percent || Shown(Control<TextBox>("SmrEdit").Text,10m)) &&
+            Shown(Control<TextBlock>("TotalText").Text,total);
         decimal RootValue()=>sale ? Row().Source.Price : Row().Source.Qty;
         void Native(double client,double root,Guid? operation=null,bool cleared=false)
         {
@@ -112,7 +117,7 @@ internal static class OwnedPnrQuantityChecks
             // All nine SQL-native article columns, not just the edited one.
             var nativeColumns=SqlTotalsArticlePolicy.Articles;
             var select=string.Join(",",nativeColumns.Select(a=>"c."+SqlTotalsArticlePolicy.Column(a)));
-            using var cmd=new SqlCommand("SELECT "+select+",p.qty,p.price FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id "+
+            using var cmd=new SqlCommand("SELECT "+select+",p.qty,p.price,c.smr_mode FROM dbo.contracts c JOIN dbo.systems s ON s.contract_id=c.id "+
                 "JOIN dbo.positions p ON p.system_id=s.id WHERE c.id=@c AND p.id=@p",connection,tx);
             cmd.Parameters.Add("@c",System.Data.SqlDbType.BigInt).Value=doc.ContractId;
             cmd.Parameters.Add("@p",System.Data.SqlDbType.BigInt).Value=target.Id;
@@ -126,7 +131,7 @@ internal static class OwnedPnrQuantityChecks
                 }
                 Check(rows.Read()&&nativeColumns.Select((article,i)=>Same(i,article)).All(ok=>ok)&&
                     rows.GetDouble(nativeColumns.Length)==(sale ? 2 : root)&&rows.GetDouble(nativeColumns.Length+1)==(sale ? root : 17.5)&&
-                    !rows.Read(),"native readback");
+                    rows.GetString(nativeColumns.Length+2)==(percent ? "percent" : "sum") && !rows.Read(),"native readback");
             }
             if (operation is Guid op)
             {
@@ -146,7 +151,9 @@ internal static class OwnedPnrQuantityChecks
             Window.GetWindow(page)!.Activate();
             EstimateView.TotalsRow Article()=>tg.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.Key==rowKey);
             void EditArticle()=>Edit(tg,Article(),column,articleInput);
-            bool MixedTile()=>panel.TotalsTileSellValue.Text==Money.Format(mixedSale) &&
+            bool DerivedSmr(decimal expected)=>!percent || tg.Items.OfType<EstimateView.TotalsRow>()
+                .Single(r=>r.Key=="smr").SellDisplay==Money.Format(expected);
+            bool MixedTile()=>panel.TotalsTileSellValue.Text==Money.Format(mixedSale) && DerivedSmr(rootSmr) &&
                 (expense ? Article().CostDisplay : Article().SellDisplay)==(clearExpense ? "—" : Money.Format(13m)) &&
                 (!expense || panel.TotalsTileCostValue.Text==Money.Format(expectedMixedCost));
             bool WarmInputReady()=>Field("_acceptedCellTab") is {} tab &&
@@ -155,9 +162,9 @@ internal static class OwnedPnrQuantityChecks
             if(reverse)
             {
                 Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
-                EditRoot(); Wait(()=>commands.Count==1 && Footer(0,87535),"root A not painted");
+                EditRoot(); Wait(()=>commands.Count==1 && Footer(0,rootSale),"root A not painted");
                 Control<RadioButton>("TotalsModeTab").IsChecked=true; page.UpdateLayout();
-                Wait(()=>panel.TotalsTileSellValue.Text==Money.Format(87535m) && tg.Tag is true,"warm Totals A not ready for B");
+                Wait(()=>panel.TotalsTileSellValue.Text==Money.Format(rootSale) && DerivedSmr(rootSmr) && tg.Tag is true,"warm Totals A not ready for B");
                 EditArticle(); Wait(MixedTile,"mixed root→article before ACK");
                 Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
             }
@@ -239,7 +246,8 @@ internal static class OwnedPnrQuantityChecks
             var fresh=(SqlServerCostTotals.OwnedTotals)terminal.GetType().GetProperty("Read")!.GetValue(terminal)!;
             Control<RadioButton>("TotalsModeTab").IsChecked=true; page.UpdateLayout();
             Check(ReferenceEquals(Field("_totalsPublishedRead"),fresh) && ReferenceEquals(Field("_scopedTotalsGridOriginal"),fresh.Original) &&
-                ReferenceEquals(Field("_estimate"),fresh.Parent) && fresh.Document?.Total==mixedSale,
+                ReferenceEquals(Field("_estimate"),fresh.Parent) && fresh.Document?.Total==mixedSale &&
+                (!percent || fresh.Document.Smr==rootSmr && DerivedSmr(rootSmr)),
                 "warm Totals did not reuse the actual mixed terminal read");
             Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
             var ownOperations=entries.Select(e=>e.Intent.OperationId).ToHashSet();
@@ -273,9 +281,9 @@ internal static class OwnedPnrQuantityChecks
                         delta.Before.Equals(old.After) && delta.After.Equals(old.Before))),"exact own inverse receipt");
                 Native(pnr,root,receipt!.OperationId,cleared:stillCleared);
             }
-            if(reverse) Undo(1,ack[1].Receipt!,0,next,87535);
+            if(reverse) Undo(1,ack[1].Receipt!,0,next,rootSale);
             else Undo(1,ack[1].Receipt!,13,initial,articleSale,stillCleared:clearExpense);
-            Undo(0,ack[0].Receipt!,0,initial,87500);
+            Undo(0,ack[0].Receipt!,0,initial,baseSale);
             Console.WriteLine("PASS mixed SQL/WPF: 2500 native rows, exact client and expense figures before ACK, two own receipts, sparse readback, both own Undo.");
         }
         finally { gate.TrySetResult(false); }

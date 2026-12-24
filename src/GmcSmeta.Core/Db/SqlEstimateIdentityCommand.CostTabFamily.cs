@@ -12,8 +12,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         if(field is not ("name" or "unit") || original.Owner is not { CompanyId:null or >0, Form:"" or "kp" } ||
             !SupportsCostTabRootText(original,id,field)) return null;
-        return ReplacementFamily(original,[id]) is { Length:>0 } children && children.All(child=>child.Parent==id)
-            ? children : null;
+        return ReplacementFamily(original,[id]) is { Length:>0 } children ? children : null;
     }
 
     internal static bool SupportsCostTabFamilyText(SqlEstimateIdentityOriginal original,CostSummaryData? data,long id,string field) =>
@@ -28,9 +27,16 @@ internal sealed partial class SqlEstimateIdentityCommand
             row is not { ProcurementIdentityKnown:true,NativeProcurementId:null,Fact:false,FactPrice:null,Supplier.Length:0 } ||
             row.SystemId!=original.Rows[id].System || row.Name!=(string?)original.Rows[id].Name.Value ||
             row.Unit!=((string?)original.Rows[id].Unit.Value??"") || row.Qty!=(original.Rows[id].Quantity.Value is double q?Money.FromDouble(q):0m)) return false;
-        var shown=data.PlanComponents.Where(c=>c.Parent==id).OrderBy(c=>c.Id).ToArray();
+        // The Summary opening already captured every in-KP component. Compare
+        // the complete descendant tree from the shared native family proof,
+        // including both endpoints of every edge, not just immediate children.
+        var family=children.Select(child=>child.Id).ToHashSet();
+        family.Add(id);
+        var shown=data.PlanComponents.Where(c=>family.Contains(c.Parent) || family.Contains(c.Id))
+            .Take(children.Length+1).OrderBy(c=>c.Id).ToArray();
         return shown.Length==children.Length && shown.Zip(children).All(pair=>pair.First.Id==pair.Second.Id &&
-            pair.First.System==pair.Second.System && pair.First.Procurement is null && !pair.First.Fact);
+            pair.First.Parent==pair.Second.Parent && pair.First.System==pair.Second.System &&
+            pair.First.Procurement is null && !pair.First.Fact);
     }
 
     internal static Task<SqlWritePreparedCommand> PrepareCostTabFamilyTextAsync(string connection,

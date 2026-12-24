@@ -14,7 +14,7 @@ public sealed class EstimateScalarReceiptWitnessSourceTests
         var source = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedCells.cs"));
         var start = source.IndexOf("if (!noteAdapterEnabled)", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var end = source.IndexOf("var ordinaryAreaParents", start, StringComparison.Ordinal);
+        var end = source.IndexOf("var materialParentIds", start, StringComparison.Ordinal);
         Assert.True(end > start);
         var numericOnly = source[start..end];
         Assert.Contains("if (noteOnly) return null;", numericOnly);
@@ -24,6 +24,7 @@ public sealed class EstimateScalarReceiptWitnessSourceTests
         Assert.DoesNotContain("SqlPositionFeedFields.Note", numericOnly);
         Assert.DoesNotContain("includeEstimateFields:", numericOnly);
         Assert.DoesNotContain("includeCostNote:", numericOnly);
+        Assert.DoesNotContain("estimateNoteIds:", numericOnly);
     }
 
     [Fact]

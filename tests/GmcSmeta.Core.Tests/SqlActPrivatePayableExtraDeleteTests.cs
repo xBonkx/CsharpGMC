@@ -437,26 +437,51 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
             PayableAct=o.PayableAct! with {Lines=1,Materials=0,Vat=a.Vat,Ks3Net=a.Ks3Net,Total=a.Gross}};
     }
 
-    [Theory]
-    [InlineData(false,false,false)]
-    [InlineData(true,false,false)]
-    [InlineData(true,true,false)]
-    [InlineData(false,false,true)]
-    [InlineData(true,false,true)]
-    [InlineData(true,true,true)]
-    public void LastSavedPrivateZeroValueLeavesNoNativeActLinesButKeepsActualManualMoney(bool top,bool unselectedKp,bool unpriced)
+    private static SqlActExtraCommand.Original LastPaid(bool top=false)
     {
-        var o=LastZero(top,unpriced); var p=o.Positions[0]; var l=Assert.Single(o.Lines);
+        var o=LastZero(top); var p=o.Positions[0] with {Qty=3d};
+        var a=KsFinancialPolicy.Calculate(30.02m,3,5,7,20,top,manualTotalCents:12345);
+        return o with {Positions=[p],Lines=[o.Lines[0] with {Qty=p.Qty}],
+            PayableAct=o.PayableAct! with {Materials=a.Materials,Vat=a.Vat,Ks3Net=a.Ks3Net,Total=a.Gross}};
+    }
+
+    [Theory]
+    [InlineData(false,false,false,false)]
+    [InlineData(true,false,false,false)]
+    [InlineData(true,true,false,false)]
+    [InlineData(false,false,true,false)]
+    [InlineData(true,false,true,false)]
+    [InlineData(true,true,true,false)]
+    [InlineData(false,false,false,true)]
+    [InlineData(true,false,false,true)]
+    [InlineData(true,true,false,true)]
+    public void LastSavedPrivateLineLeavesNoNativeActLinesButKeepsActualManualMoney(bool top,bool unselectedKp,bool unpriced,bool paid)
+    {
+        var o=paid ? LastPaid(top) : LastZero(top,unpriced); var p=o.Positions[0]; var l=Assert.Single(o.Lines);
         if(unselectedKp) o=o with {Positions=[p,p with {Id=11,Extra=false,Qty=9}]};
         Assert.False(SqlActExtraCommand.CanDeleteSavedManualEmpty(o,7)); // the older sibling-only grant is still closed
         var admitted=Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value;
         var cmd=Delete(admitted);
         var a=o.PayableAct!;
-        Assert.Equal(KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345),cmd.PayableAfter);
-        Assert.True(cmd.MatchesPayableAfter(a with {Lines=0}));
+        var money=KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345);
+        Assert.Equal(money,cmd.PayableAfter);
+        Assert.Equal(0m,money.Materials);
+        Assert.Equal(a.Total,money.Gross);
+        Assert.Equal(a.Smr,money.Smr); Assert.Equal(a.Transport,money.Transport); Assert.Equal(a.Pnr,money.Pnr);
+        var current=a with {Lines=0,Materials=money.Materials,Vat=money.Vat,Ks3Net=money.Ks3Net,Total=money.Gross};
+        Assert.True(cmd.MatchesPayableAfter(current));
         Assert.False(cmd.MatchesPayableAfter(a));
-        Assert.False(cmd.MatchesPayableAfter(a with {Lines=0,ManualTotalCents=12344}));
-        Assert.False(cmd.MatchesPayableAfter(a with {Lines=0,Ks3Net=a.Ks3Net+.01m}));
+        Assert.False(cmd.MatchesPayableAfter(current with {ManualTotalCents=12344}));
+        Assert.False(cmd.MatchesPayableAfter(current with {Ks3Net=current.Ks3Net+.01m}));
+        Assert.False(cmd.MatchesPayableAfter(current with {Materials=.01m}));
+        Assert.False(cmd.MatchesPayableAfter(current with {Smr=current.Smr+1m}));
+        if(top && paid)
+        {
+            Assert.Equal(9m,a.Vat);
+            Assert.Equal(3m,money.Vat);
+            Assert.Equal(120.45m,money.Ks3Net);
+            Assert.False(cmd.MatchesPayableAfter(current with {Vat=a.Vat,Ks3Net=a.Ks3Net}));
+        }
         Assert.False(cmd.SupportsStructuralHistory);
         Assert.Equal(2,cmd.Intent.Changes.Count);
         Assert.Contains(cmd.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,p.Id,"extra_exists"));
@@ -476,23 +501,29 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
     }
 
     [Theory]
-    [InlineData(false,false,false,false)]
-    [InlineData(true,true,false,false)]
-    [InlineData(false,true,true,false)]
-    [InlineData(true,false,true,false)]
-    [InlineData(false,true,false,true)]
-    [InlineData(true,false,true,true)]
-    public void LastNativeChildExtraVanishesWithEmptyAncestorsOnly(bool top,bool unpriced,bool parentRemains,bool deeper)
+    [InlineData(false,false,false,false,false)]
+    [InlineData(true,true,false,false,false)]
+    [InlineData(false,true,true,false,false)]
+    [InlineData(true,false,true,false,false)]
+    [InlineData(false,true,false,true,false)]
+    [InlineData(true,false,true,true,false)]
+    [InlineData(false,false,false,false,true)]
+    [InlineData(true,false,true,false,true)]
+    [InlineData(false,false,false,true,true)]
+    [InlineData(true,false,true,true,true)]
+    public void LastNativeChildExtraVanishesWithEmptyAncestorsOnly(bool top,bool unpriced,bool parentRemains,bool deeper,bool paid)
     {
         IReadOnlyList<(long Id,string Name,long Parent)> tree=deeper ?
             [(4L,"Корень",0L),(9L,"Средний",4L),(5L,"Подраздел",9L)] :
             [(4L,"Корень",0L),(5L,"Подраздел",4L)];
-        var o=LastZero(top,unpriced) with {FlatPayableSystem=false,PayableHierarchy=tree,
+        var o=(paid ? LastPaid(top) : LastZero(top,unpriced)) with {FlatPayableSystem=false,PayableHierarchy=tree,
             PayableSystems=tree.Select(s=>s.Id).ToHashSet(),PayablePositionSystems=new HashSet<long>{5}};
         var p=Assert.Single(o.Positions); var l=Assert.Single(o.Lines);
         var command=Delete(Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value);
-        Assert.Equal(KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345),command.PayableAfter);
-        Assert.True(command.MatchesPayableAfter(o.PayableAct! with {Lines=0}));
+        var money=KsFinancialPolicy.Calculate(0,3,5,7,20,top,manualTotalCents:12345);
+        Assert.Equal(money,command.PayableAfter);
+        Assert.Equal(o.PayableAct!.Total,money.Gross);
+        Assert.True(command.MatchesPayableAfter(o.PayableAct! with {Lines=0,Materials=0m,Vat=money.Vat,Ks3Net=money.Ks3Net,Total=money.Gross}));
         Assert.False(command.SupportsStructuralHistory);
         Assert.Equal(2,command.Intent.Changes.Count);
         Assert.Contains(command.Intent.Changes,c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,p.Id,"extra_exists"));
@@ -530,16 +561,18 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void LastPrivateZeroCannotBeInferredFromRoundedMoneyOrPartialMembership(bool unpriced)
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(false,true)]
+    public void LastPrivateLineCannotBeInferredFromRoundedMoneyOrPartialMembership(bool unpriced,bool paid)
     {
-        var o=LastZero(unpriced:unpriced); var p=o.Positions[0]; var l=o.Lines[0]; var a=o.PayableAct!;
+        var o=paid ? LastPaid() : LastZero(unpriced:unpriced); var p=o.Positions[0]; var l=o.Lines[0]; var a=o.PayableAct!;
         foreach(var changed in new[]{o with {FlatPayableSystem=false},o with {Positions=[p with {Qty=-.0000001}]},
             o with {Positions=[p with {Qty=p.Qty+1d}]},
             o with {Lines=[l with {Qty=BitConverter.Int64BitsToDouble(long.MinValue)}]},o with {PayableAct=a with {Lines=0}},
             o with {PayableAct=a with {ManualTotalCents=0}},o with {PayableAct=a with {Signed=true}},
             o with {PayableAct=a with {Materials=.01m}},o with {Lines=[l,l with {Id=99,PositionId=11}]},
+            o with {PayableAct=a with {Smr=a.Smr+1m}},o with {Lines=[l with {WorkPrice=1d}]},
             o with {PayableSystems=new HashSet<long>{5,6}},o with {ProtectedDeletion=new(1,"procurement")},
             o with {Positions=[p with {RetainOnDelete=true}]},o with {PeerLines=[new(77,2,false,l with {Id=99})]},
             o with {Lines=[l with {Formula="@11"}]},o with {AllowDeletionChildStage=true},o with {PayableTag=null}})

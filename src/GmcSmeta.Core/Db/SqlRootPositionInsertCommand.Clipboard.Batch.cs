@@ -29,9 +29,6 @@ internal sealed partial class SqlRootPositionInsertCommand
         (rows.All(r => PlainDisplayRoot(r) && !EstimateStatistics.IsWorkName(r.Name)) || ProvenComponentFormulaFamilies(rows));
 
     // Shape only: the worker still verifies the local map and all native source cells for every root.
-    internal static bool HasMaterialFamilyShape(CopiedRow row) =>
-        row.Children is {Count:>0} && HasMaterialClipboardRootShape(row);
-
     internal static bool HasMaterialClipboardRootShape(CopiedRow row) =>
         !EstimateStatistics.IsWorkName(row.Name);
 
@@ -243,7 +240,6 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         bool formula=rows.Any(r=>r is FirstFormulaCopy);
         if(sourceRoots.Count<2 || sourceRoots.Count!=rows.Count || anchor!=sourceRoots[^1] ||
-            formula && !rows.All(HasMaterialFamilyShape) ||
             !(formula ? rows[0] is FirstFormulaCopy f && SupportsPastedClipboardFamilies(f.Nonce,section,rows,anchor) :
                 SupportsClipboardFamiliesTarget(section,rows,anchor))) return false;
         var native=Members(section).ToDictionary(m=>m.Id);

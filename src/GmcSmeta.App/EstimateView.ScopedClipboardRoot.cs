@@ -164,17 +164,17 @@ public partial class EstimateView
         if(SqlRootPositionInsertCommand.NeedsNativeFamilyProof(picked))
         {
             if(ordered.Length!=picked.Length || !selected.All(r=>r.Source.ParentPositionId is null) ||
-                !picked.All(SqlRootPositionInsertCommand.HasMaterialFamilyShape) ||
-                picked.Sum(r=>1L+r.Children!.Count)>Math.Min(PastedPositions.MaxRows,SqlPositionOrderOriginal.MaxPositions-(section.Members?.Count??0)) ||
+                !picked.All(SqlRootPositionInsertCommand.HasMaterialClipboardRootShape) ||
+                picked.Sum(r=>1L+(r.Children?.Count??0))>Math.Min(PastedPositions.MaxRows,SqlPositionOrderOriginal.MaxPositions-(section.Members?.Count??0)) ||
                 !SqlRootPositionInsertCommand.SupportsClipboardRoot(section,picked[0] with {Children=null},last.Id)) return null;
             var shape=EstimateClipboardProjection.ClassifyFamilies(ordered.Select((r,i)=>
-                new EstimateClipboardProjection.FamilySource(r.Id,r.Source.SystemId,picked[i].Children!.Count,displayedChildrenByRoot[r.Id].ToArray())).ToArray(),
+                new EstimateClipboardProjection.FamilySource(r.Id,r.Source.SystemId,picked[i].Children?.Count??0,displayedChildrenByRoot[r.Id].ToArray())).ToArray(),
                 source.Positions,source.NativePositionOrders);
             if(shape!=EstimateClipboardProjection.FamilyShape.Complete || CaptureFormulaSource(source,shape,liveSections:cross ? originals : null,bindPlainFamily:true) is not { } capture) return null;
             var proofs=new SqlRootPositionInsertCommand.FirstFormulaOriginal[picked.Length];
             for(int i=0;i<proofs.Length;i++)
             {
-                if(i!=0 && ordered[i].Source.SortKey<ordered[i-1].Source.SortKey+1+picked[i-1].Children!.Count ||
+                if(i!=0 && ordered[i].Source.SortKey<ordered[i-1].Source.SortKey+1+(picked[i-1].Children?.Count??0) ||
                     capture(ordered[i],picked[i]) is not { } original) return null;
                 proofs[i]=original;
             }

@@ -62,7 +62,6 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         sources=[];
         bool formula=rows.Any(r=>r is FirstFormulaCopy),across=false;
-        if (formula && !rows.All(HasMaterialFamilyShape)) return false;
         if(roots.Count<2 || roots.Count!=rows.Count || roots[^1].Id!=anchor || roots[^1].SystemId!=target.SystemId ||
             roots.Select(r=>r.Id).Distinct().Count()!=roots.Count || roots.All(r=>r.SystemId==target.SystemId) ||
             !(formula ? rows[0] is FirstFormulaCopy f && SupportsPastedClipboardFamilies(f.Nonce,target,rows,anchor) &&

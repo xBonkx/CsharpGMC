@@ -32,6 +32,13 @@ public sealed class SqlNoteWriteBaseline
     internal string ContractName { get; }
     internal string SystemName { get; }
 
+    // Existing owner-aware scalar note route, narrowed to an ordinary company
+    // KP root. It is not a quantity/price/cost-note admission.
+    internal bool IsIndependentCompanyRootNote => this is { Schema32Fixture: true, EstimateScalarOnly: true,
+        Field: "note", ParentId: null, StageSourceId: null, ComponentNumeric: false,
+        NoteOwner: { Schema32Fixture: true, Kind: "kp", CompanyId: > 0, Locked: false, StageOf: null,
+            AgreementId: null, BaseContractId: null, Form: "" or "kp", AnnexNumber: "" } };
+
     internal static string RequireTextField(string field, bool schema32Fixture) =>
         field == "note" || schema32Fixture && field is ("cost_color" or "cost_note" or "basis" or "name" or "unit")
             ? field : throw new ArgumentException("Unsupported scoped text field.", nameof(field));

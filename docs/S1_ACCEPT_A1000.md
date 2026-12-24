@@ -798,3 +798,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1177 · №15.4 · Сверка примечания КП без повторного финансового графа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Own single note/cost_note ordinary independent unsigned КП: exact receipt/postimage/own-only journal/native owner+structure, common LiteralTermsCurrent; original immutable graph remains exact, 8→2 SELECT в финансовом подмаршруте (только contract/tag). Full graph fallback on mismatch/linked/foreign/signed. Live latency отдельно.
 
 Общие проверки A1172–A1177: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 846/854 PASS, 0 skipped. Восемь прежних failures воспроизведены повторной сборкой исходного a002cba: шесть из A1166–A1171 и SqlSchema32NoteAdmissionTests.LogicalNumericGroupRequiresExplicitIdentityAndBoundsBeforeSql, FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork. Возвращён точный hash проверенных исходников. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1178"></a>
+
+- [ ] **№A1178 · №03 · Первые комплектующие существующей позиции в конце раздела · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact previously imported standalone parent with native HasChildren=false and empty unfiltered incoming child set, source provenance and rank next=MAX+1; прежний ChildParent stage/receipt/own child-only inverse, no new SQL. Старый root сохраняется; non-tail/mixed/qty+append/nested/formulas отдельно.
+
+<a id="s01-accept-a1179"></a>
+
+- [ ] **№A1179 · №05 · Удаление последней оплаченной private доппозиции с ручным итогом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Unsigned flat/hierarchy, native positive qty+price и exact positive material sum; whole-act proof after zero materials, unchanged positive manual gross, СМР(sum)/transport/PNR unchanged, штатный KsFinancialPolicy пересчитывает VAT/Ks3Net. Existing receipt/readback/rollback, legacy irreversible confirmation. Tiny rounded-zero native price, signed/shared/linked/formula/allocations отдельно.
+
+<a id="s01-accept-a1180"></a>
+
+- [ ] **№A1180 · №09/15.3 · Процентная СМР: семь независимых статей ↔ qty/price · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary percent-mode KP; exact native percent/mode, canonical Totals.PercentSmr recalculates dependent СМР, seven independent PNR/transport client + five expenses ↔ literal root both directions, common AcceptedMoneyImage/ordered receipts/own inverse. Сам процент не меняется. Pos/systems, changing percent, cold and 3+ separately.
+
+<a id="s01-accept-a1181"></a>
+
+- [ ] **№A1181 · №10 · Редактирование корня с многоуровневыми комплектующими · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary company/noncompany Form empty/kp, name/kind/unit; exact descendants IDs+Parent+System from complete PlanComponents, existing full native ReplacementFamily / ExcelFamilyDigest and incoming absence, same root-only DML/receipt/Undo; component cost preserved. Procurement/act/stage/movements/m2 and bounds remain guarded.
+
+<a id="s01-accept-a1182"></a>
+
+- [ ] **№A1182 · №13 · Ctrl+D смешанного пакета обычной строки с формульным семейством · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Same/different sections, whole ordinary leaf plain/local formula + complete direct local-formula family; identical SourceFamily/ClipboardSource/CopyFrozen graph proof, source rows untouched, one receipt and own Undo. Duplicate HasMaterialFamilyShape removed. Flat formula-only packages, nested and linked separately.
+
+<a id="s01-accept-a1183"></a>
+
+- [ ] **№A1183 · №15.4 · Сверка примечания КП с компанией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing positive company note uses same estimateNoteIds sparse native readback, exact single receipt, owner, own-only journal; prior unchanged financial graph and eligible company quantities retained. 8→2 SELECT in finance subroute (contract/tag), no company quantity reprobe. Full fallback on mismatch. Company cost_note and literal qty/sale separately.
+
+Общие проверки A1178–A1183: Windows-target Release App.Checks 142 warnings / 0 errors; Core.Tests 939/947 PASS, 0 skipped. Восемь прежних failures как в A1172–A1177; дополнительно четыре старых сбоя воспроизведены повторной сборкой fdb63a5 и исправлены в тестах без изменения защит: marker numeric-only branch; три обычных clipboard fixture теперь используют literal rows, explicit rejection неподтверждённых formulas проверяется отдельно. Hash production после тестовых поправок совпадает со сборкой. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

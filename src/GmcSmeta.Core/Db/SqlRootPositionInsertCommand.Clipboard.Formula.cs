@@ -152,7 +152,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         if(!roots.Any(r=>r is FirstFormulaCopy)) return !liveDuplicate && BatchMoneyBasis(document);
         var donors=new HashSet<long>();
-        if(liveDuplicate && !roots.All(HasMaterialFamilyShape) || !ProvenComponentFormulaFamilies(roots,donors:donors) || created is not null &&
+        if(!ProvenComponentFormulaFamilies(roots,donors:donors) || created is not null &&
             (created.Length!=donors.Count || created.Any(donors.Contains))) return false;
         var maps=new Dictionary<long,string>();
         // Index only the requested roots, in one pass over the fresh publication. Inserting a

@@ -423,10 +423,11 @@ public partial class EstimateView
                 });
                 PublishCellMoneyTotals(image, preserveEditor: true);
                 painted = Owns();
-                if (painted && tab.Mode=="totals" && burst.Document is {SmrMode:"sum",RoundRows:true} && _doc.CompanyId is null &&
+                if (painted && tab.Mode=="totals" && burst.Document.RoundRows==true && _doc.CompanyId is null &&
                     burst.Accepted is [{Command.Adapter:SqlTotalsArticleCommand} articleInput] && !articleInput.Completion.IsCompleted &&
-                    SqlTotalsArticlePolicy.TryFindMixedRootArticle(articleInput.Field,out _) &&
-                    burst.TotalsBasis is {MixedFinancial:{HasExactClientBasis:true} financial} read && ReferenceEquals(financial.Cursor,read.Cursor) &&
+                    SqlTotalsArticlePolicy.TryFindMixedRootArticle(articleInput.Field,out var kind) &&
+                    burst.TotalsBasis is {MixedFinancial:{HasExactClientBasis:true} financial,Original:{} native} read && ReferenceEquals(financial.Cursor,read.Cursor) &&
+                    AcceptedMoneyImage.MatchesMixedMode(image,native,kind) &&
                     delta.WarmArticleTotals(read,burst.Cursor) is not null && OwnsMixedArticlePublication(burst,read) &&
                     ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && _scopedEstimateIdentity is {EstimateCells:true} tree &&
                     tree.Owner==_scopedStructureIdentity && tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId && tree.Nonce==burst.Nonce &&
@@ -439,7 +440,8 @@ public partial class EstimateView
                     tab.InputPrefix=new WarmEstimateArticle(articleInput,delta,read,Basis,()=>Owns() && Basis() &&
                         PnrEdit.Text==(image.Totals.Pnr==0m ? "0" : N2(image.Totals.Pnr)) &&
                         TransportEdit.Text==(image.Totals.Transport==0m ? "0" : N2(image.Totals.Transport)) &&
-                        (articleInput.Field!="smr_amount" || SmrEdit.Text==N2(image.Statistics.Smr)) && TotalText.Text==N2(image.Totals.Total),
+                        (image.SmrMode=="percent" ? SmrEdit.Text==GmcSmeta.Core.NumberText.QtyText(image.SmrPercent) :
+                            articleInput.Field!="smr_amount" || SmrEdit.Text==N2(image.Statistics.Smr)) && TotalText.Text==N2(image.Totals.Total),
                         financial.MatchesMixedRoot);
                 }
             }
@@ -659,7 +661,7 @@ public partial class EstimateView
                 {
                     var projection=delta.TotalsView(original,totals);
                     painted=PaintWarmTotals(original,projection,static () => true);
-                    if (painted && RootSource(allowSale:true) is {} warm && burst.Document is {SmrMode:"sum",RoundRows:true} && _doc.CompanyId is null &&
+                    if (painted && RootSource(allowSale:true) is {} warm && burst.Document.RoundRows==true && _doc.CompanyId is null &&
                         _totalsPublishedRead is {MixedFinancial:{HasExactClientBasis:true} financial,Original:{Locked.Value:false,StageGroup:false,LegalOwner:null} native} read &&
                         ReferenceEquals(financial.Cursor,read.Cursor) && native.ObjectId==_objectId &&
                         ReferenceEquals(native,_scopedTotalsGridOriginal) && _scopedFeedKinds is {} nativeKinds && read.EnabledKinds.SetEquals(nativeKinds) &&
@@ -669,7 +671,7 @@ public partial class EstimateView
                         tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId && tree.Nonce==burst.Nonce &&
                         TotalsGrid is {} totalsGrid && _totalsShownData is {} confirmed && confirmed.SameTotals(original) &&
                         delta.Positions.TryGetValue(warm.Input.Id,out var rootImage) && RootPaint(warm.Input,warm.Source,rootImage.After) &&
-                        SqlTotalsArticlePolicy.Articles.Any(a=>SqlTotalsArticlePolicy.IsMixedRootArticle(a) &&
+                        SqlTotalsArticlePolicy.Articles.Any(a=>AcceptedMoneyImage.MatchesMixedMode(delta.Document,native,a) &&
                             PlainTotalsCell(SqlTotalsArticlePolicy.Column(a)) is {} cell &&
                             projection.MatchesShownArticle(cell.Key,cell.Column,native.Value(a))))
                     {

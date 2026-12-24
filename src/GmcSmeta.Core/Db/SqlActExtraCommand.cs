@@ -592,16 +592,26 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     internal static bool IsExactZeroMaterialValue(double qty,double price) =>
         SameFloat(qty,0d) || ValidQuantity(qty) && qty>0.000001d && SameFloat(price,0d);
 
-    private static bool MatchesRemovalDelta(Line own,decimal before,decimal after) =>
-        IsExactZeroMaterialValue(own.Qty,own.Price) ? after==before : after<before;
+    // A positive displayed material sum is only a candidate: the full
+    // native aggregate must still match it before removing the last line.
+    internal static bool IsLastPrivateMaterialValue(double qty,double price,decimal materials) =>
+        IsExactZeroMaterialValue(qty,price) ? materials==0m :
+            materials>0m && ValidQuantity(qty) && qty>0.000001d && ValidNativePrice(price) && price>0d;
+
+    private static bool MatchesRemovalDelta(Line own,SqlServerActs.ActInfo act,decimal after) =>
+        (act.Lines!=1 || after==0m) &&
+        (IsExactZeroMaterialValue(own.Qty,own.Price) ? after==act.Materials : after<act.Materials);
 
     internal static KsFinancialPolicy.Amounts? PrivatePayableAfter(Original o,long id)
     {
         if(VerifiedPayableAct(o) is not { } act || !CanDeleteSavedManualPrivate(o,id,payable:true) ||
             KsQuantityPreview.ReplaceMaterials(act,o.Lines.Select(l=>(l.Qty,l.Price)),
                 o.Lines.Where(l=>l.PositionId!=id).Select(l=>(l.Qty,l.Price)),true) is not decimal next ||
-            !MatchesRemovalDelta(o.Lines.Single(l=>l.PositionId==id),act.Materials,next)) return null;
-        return PayableAmounts(act,next);
+            !MatchesRemovalDelta(o.Lines.Single(l=>l.PositionId==id),act,next)) return null;
+        var after=PayableAmounts(act,next);
+        // Legacy quantity removal never changes the saved manual gross. VAT
+        // and KS-3 net are recalculated by the normal act financial policy.
+        return after.Gross==act.Total ? after : null;
     }
 
     // The complete native order is deterministic (order,id). Every parent
@@ -673,7 +683,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         foreach(var id in ids)
         {
             token.ThrowIfCancellationRequested();
-            if(totals.TryGetValue(id,out var next) && MatchesRemovalDelta(index.Lines[id],act.Materials,next) &&
+            if(totals.TryGetValue(id,out var next) && MatchesRemovalDelta(index.Lines[id],act,next) &&
                 native.ForPrivatePayable(id) is { } own && CanDeleteSavedManualPrivate(own,id,true,index))
                 admitted.Add(id,own);
         }
@@ -681,15 +691,16 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     }
 
     // Only the whole native act, not an empty visible filter, can stand in for
-    // the absent sibling. The captured financial header/tag and exact zero guards still apply.
+    // the absent sibling. Both the exact native material preimage and empty
+    // postimage are subsequently checked against the unchanged manual gross.
     private static bool LeavesProvedEmptyAct(Original o,Line own) =>
         o.PrivatePayableOwners is null &&
         (o.FlatPayableSystem && o.PayableHierarchy is null && o.PayableSystems is null && o.PayablePositionSystems is null ||
          o.PayableHierarchy is { } tree && o.PayableSystems is { } systems && o.PayablePositionSystems is {Count:1} section &&
             section.Contains(o.SystemId) && ValidPayableHierarchy(tree,systems,section)) &&
-        o.PayableAct is {Signed:false,Lines:1,Materials:0m,ManualTotalCents:>0} &&
+        o.PayableAct is {Signed:false,Lines:1,ManualTotalCents:>0} act &&
         o.Lines is [var only] && SameNative(only,own) && o.LinkedDeletionTarget==own.PositionId &&
-        IsExactZeroMaterialValue(own.Qty,own.Price);
+        IsLastPrivateMaterialValue(own.Qty,own.Price,act.Materials);
 
     private static bool CanDeleteSavedManualPrivate(Original original,long positionId,bool payable,PayableIndex? index=null)
     {
@@ -714,7 +725,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             {
                 if(position.SystemId!=original.SystemId || original.HasLinkedExtras) return false;
                 // Only a genuinely empty last line may skip the positive-quantity
-                // aggregate proof. A last unpriced line still has a native quantity.
+                // aggregate proof. A last paid or unpriced line has a native quantity.
                 if(index?.CompletePrivateGroup!=true &&
                     !(SameFloat(own.Qty,0d) && LeavesProvedEmptyAct(original,own)))
                 {

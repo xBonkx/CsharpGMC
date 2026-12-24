@@ -302,7 +302,16 @@ public partial class EstimateView
             }
         }
         if (ids.Count == 0 || ids.Count > SqlFeedSnapshot.MaxLargeRows) return null;
-        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch, manualAreaIds: plainAreaIds, captureSingleNative: captureSingleNative, pairNative: pairNative);
+        // A company note was opened by the existing owner-aware scalar reader,
+        // not the plain numeric-root admission. Read that exact note again.
+        long[]? companyNotes = fields == SqlPositionFeedFields.Note && basis.Writes is [(SqlSchema32NoteCommand companyNote, var ownNote)] &&
+            ownNote.Changes is [{ Target: { Entity: SqlWriteEntity.Position, Field: "note" } noteTarget }] &&
+            companyNote.Nonce == nonce && companyNote.Intent.ProtocolEpoch == epoch && companyNote.Intent.ClientSessionId == _scopedSession &&
+            basis.Cells.Notes.TryGetValue(noteTarget.Id, out var beforeNote) && beforeNote.IsIndependentCompanyRootNote &&
+            beforeNote.ProtocolEpoch == epoch && beforeNote.ContractId == _contractId ? [noteTarget.Id] : null;
+        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, companyNotes is null ? ids : [], fields, token,
+            includeEstimateFields: companyNotes is not null, expectedEpoch: epoch, estimateNoteIds: companyNotes,
+            manualAreaIds: plainAreaIds, captureSingleNative: captureSingleNative, pairNative: pairNative);
         if (fresh is null || sale is not null && !sale.Matches(fresh) ||
             !basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))) return null;
         return basis.Cells with

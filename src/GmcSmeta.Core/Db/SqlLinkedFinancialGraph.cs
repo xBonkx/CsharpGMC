@@ -313,10 +313,10 @@ internal static partial class SqlLinkedFinancialGraph
     internal static bool Same(Snapshot expected, Snapshot actual) => expected.OwnerId == actual.OwnerId &&
         expected.Cells.Count == actual.Cells.Count && expected.Cells.All(p => actual.Cells.TryGetValue(p.Key, out var v) && p.Value.Equals(v));
 
-    private static bool OwnLeafGraphOwner(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor) =>
+    private static bool OwnLeafGraphOwner(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor, bool companyNote = false) =>
         owner is { Schema32Fixture: true, Kind: "kp", Locked: false, StageOf: null, AgreementId: null,
-                BaseContractId: null, CompanyId: null } && owner.ProtocolEpoch == floor.ProtocolEpoch &&
-        graph.OwnerId == owner.ContractId;
+                BaseContractId: null } && (owner.CompanyId is null || companyNote && owner.CompanyId is > 0) &&
+        owner.ProtocolEpoch == floor.ProtocolEpoch && graph.OwnerId == owner.ContractId;
 
     private static bool IsGraphValue(Snapshot graph, SqlWriteEntity entity, long id, string field, object? value) =>
         graph.Cells.TryGetValue(new(entity, id, field), out var old) && old.MatchesNative(value);
@@ -344,7 +344,8 @@ internal static partial class SqlLinkedFinancialGraph
     internal static Snapshot? AfterOwnNote(Snapshot graph, SqlSectionIdentity owner, SqlWriteFeedCursor floor,
         SqlWriteFeedPage page, SqlNoteWriteBaseline native, SqlWriteReceipt own, Func<bool> termsCurrent)
     {
-        if (!OwnLeafGraphOwner(graph,owner,floor) || native.Field is not ("note" or "cost_note") ||
+        bool companyNote = native.IsIndependentCompanyRootNote && native.NoteOwner == owner;
+        if (!OwnLeafGraphOwner(graph,owner,floor,companyNote) || native.Field is not ("note" or "cost_note") ||
             native.NoteOwner is { } noteOwner && noteOwner != owner || own.GeneratedIdentity is not null ||
             own.Changes is not [var delta] || delta.Target != new SqlWriteTarget(SqlWriteEntity.Position, native.PositionId, native.Field) ||
             delta.Before.Value is not (null or string) || delta.After.Value is not (null or string) ||

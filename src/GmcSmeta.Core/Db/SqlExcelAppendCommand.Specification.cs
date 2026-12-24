@@ -167,7 +167,7 @@ internal sealed partial class SqlExcelAppendCommand
                 var family=p.Children.Count!=0;
                 bool adding=exists && PlainOrBasis(p) && ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(diff);
                 int keptChildren=0;
-                bool addingChildren=exists && !adding && family && diff.Existing is {ParentId:null,HasChildren:true,OrdinaryFamilyChildCount:>0} familyOwner &&
+                bool addingChildren=exists && !adding && family && diff.Existing is {ParentId:null,OrdinaryFamilyChildCount:>=0} familyOwner &&
                     familyOwner.OrdinaryFamilyChildCount<p.Children.Count;
                 if (exists)
                 {
@@ -240,11 +240,12 @@ internal sealed partial class SqlExcelAppendCommand
                 var keepCommercial=!family && diff is { Kind:ExcelExistingChangeKind.Conflict, ReferenceOnlyPriceNoteDifference:true } &&
                     source.StableId is null && old.IsImported && old.SourceRow==source.SourceRow && old.Name==source.Name &&
                     ExcelSourceIdentity.FirstName(old.ExtraJson)==source.Name && ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old);
+                int nativeChildren=expectedChildren??p.Children.Count;
                 if (!keepCommercial && (diff.Kind!=ExcelExistingChangeKind.Unchanged || diff.ReferenceOnlyPriceNoteDifference ||
                         old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice || old.WorkPrice!=source.WorkPrice || old.Note!=source.Note) ||
-                    old.ParentId!=parent?.Id || old.ParentName!=(parent?.Name??"") || old.HasChildren!=(p.Children.Count!=0) ||
+                    old.ParentId!=parent?.Id || old.ParentName!=(parent?.Name??"") || old.HasChildren!=(nativeChildren!=0) ||
                     old.SystemId!=owner!.Value.Id || old.SectionPath!=section.Name || old.Number!=source.Number || old.Unit!=source.Unit ||
-                    (family ? old.OrdinaryFamilyChildCount!=(expectedChildren??p.Children.Count) || !old.HasDependencies || !old.IsImported || old.SourceRow!=source.SourceRow ||
+                    (family ? old.OrdinaryFamilyChildCount!=nativeChildren || old.HasDependencies!=(parent is not null || nativeChildren!=0) || !old.IsImported || old.SourceRow!=source.SourceRow ||
                         old.Name!=source.Name || !PlainOrBasis(p) || source.StableId is not null ||
                         ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name || !ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old)
                         : old.HasDependencies) ||
@@ -535,7 +536,7 @@ internal sealed partial class SqlExcelAppendCommand
     internal static int ChildTailOrder(List<(long Id,long? Parent,int Order,bool OutOfKp)> rows,ChildAppendTarget parent,int count)
     {
         int start=rows.FindIndex(p=>p.Id==parent.Id);
-        if(start<0 || parent.ExistingChildren<=0 || rows.Count(p=>p.Parent==parent.Id)!=parent.ExistingChildren ||
+        if(start<0 || parent.ExistingChildren<0 || rows.Count(p=>p.Parent==parent.Id)!=parent.ExistingChildren ||
             rows.Skip(start+1).Any(p=>p.Parent!=parent.Id || p.OutOfKp) || rows.Count-start!=parent.ExistingChildren+1 ||
             rows[^1].Order==int.MaxValue || count<1)throw Stale();
         var (order,error)=SqlServerDatabase.PlanAddPosition(rows,null,parent.Id);

@@ -110,6 +110,12 @@ internal static class Program
             SqlTotalsArticlePolicy.TryFind(expenseField,out var expenseKind) && SqlTotalsArticlePolicy.ExpenseLine(expenseKind) is not null)
             return OwnedPnrQuantityChecks.Run(expenseManifest,expenseOutcome=="refuse",sale:rootField=="price",
                 reverse:order=="root",expenseKind:expenseKind,clearExpense:expenseCheck=="--s01-owned-mixed-expense-clear-check");
+        if (args is ["--s01-owned-percent-mixed-root-check",var percentManifest,var percentOutcome,var percentField,var percentRoot,var percentOrder] &&
+            percentOutcome is ("confirm" or "refuse") && percentRoot is ("qty" or "price") && percentOrder is ("article" or "root") &&
+            SqlTotalsArticlePolicy.TryFind(percentField,out var percentKind) && SqlTotalsArticlePolicy.AllowsMixedRootMode(percentKind,"percent"))
+            return OwnedPnrQuantityChecks.Run(percentManifest,percentOutcome=="refuse",sale:percentRoot=="price",
+                reverse:percentOrder=="root",transport:percentKind==SqlTotalsArticle.TransportAmount,
+                expenseKind:SqlTotalsArticlePolicy.ExpenseLine(percentKind) is not null ? percentKind : null,percent:true);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

@@ -35,10 +35,12 @@ internal static class SqlTotalsArticlePolicy
     }
 
     // Direct contract expenses and PNR/transport/fixed SMR client amounts
-    // are separate from root numeric edits. The mixed owner pins sum mode;
-    // the percentage editor keeps its own mode-dependent route.
+    // are separate from root numeric edits. Fixed SMR only in sum mode;
+    // percent-derived SMR keeps its native percentage and canonical row calculation.
     internal static bool IsMixedRootArticle(SqlTotalsArticle article) =>
         article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount || ExpenseLine(article) is not null;
+    internal static bool AllowsMixedRootMode(SqlTotalsArticle article,object? mode) =>
+        IsMixedRootArticle(article) && (mode is "sum" || mode is "percent" && article!=SqlTotalsArticle.SmrAmount);
     internal static bool TryFindMixedRootArticle(string field,out SqlTotalsArticle article) =>
         TryFind(field,out article) && IsMixedRootArticle(article);
 

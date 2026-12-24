@@ -63,8 +63,8 @@ public sealed class SqlFinancialArticleSnapshot
         string nonce, SqlWriteFeedPage page, long position, SqlPositionNumericField field,SqlTotalsArticle article,CancellationToken token)
     {
         if (field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice) ||
-            !SqlTotalsArticlePolicy.IsMixedRootArticle(article) ||
-            article==SqlTotalsArticle.SmrAmount && Original.SmrMode.Value is not "sum" || fixtureNonce != nonce || clientBasis is null || page.RequiresResync || page.MoreInWindow ||
+            !SqlTotalsArticlePolicy.AllowsMixedRootMode(article,Original.SmrMode.Value) ||
+            fixtureNonce != nonce || clientBasis is null || page.RequiresResync || page.MoreInWindow ||
             View.FinancialRows?.Contains(position) != true || View.FinancialProcurementsByRow is not { } purchased ||
             purchased.ContainsKey(position) || !page.HasValidContinuationFrom(Cursor)) return null;
         var rootField=SqlPositionFeedProjection.GroupFor(SqlPositionNumericPolicy.Column(field));

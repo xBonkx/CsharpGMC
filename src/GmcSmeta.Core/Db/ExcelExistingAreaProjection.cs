@@ -80,7 +80,9 @@ internal sealed class ExcelExistingAreaProjection
         {
             if (mode!="" || row.HasDependencies || row.HasSignedAct || row.AreaMember || !row.IsImported || row.SourceRow is not >0) return null;
             if (row.ParentId is long parent) return parent>0 && !row.HasChildren && !childrenByParent.Contains(row.Id) ? 0 : null;
-            if (!row.HasChildren) return null;
+            // Zero is a native witness only when the unfiltered inverse lookup
+            // also has no member; a stale HasChildren flag alone is insufficient.
+            if (!row.HasChildren) return childrenByParent.Contains(row.Id) ? null : 0;
             int count=childrenByParent[row.Id].Count();
             return count is >0 and <=SqlWriteGeneratedIds.MaxCount ? count : null;
         }

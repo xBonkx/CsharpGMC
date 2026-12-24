@@ -66,6 +66,13 @@ public sealed class OwnPnrQuantityWindowTests
         Assert.Equal(new[]{SqlTotalsArticle.PnrCost,SqlTotalsArticle.TransportCost,SqlTotalsArticle.ConsumablesCost,
             SqlTotalsArticle.OtherCost,SqlTotalsArticle.ReserveCost,SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount,SqlTotalsArticle.SmrAmount},
             SqlTotalsArticlePolicy.Articles.Where(SqlTotalsArticlePolicy.IsMixedRootArticle));
+        foreach(var a in SqlTotalsArticlePolicy.Articles)
+        {
+            Assert.Equal(SqlTotalsArticlePolicy.IsMixedRootArticle(a),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"sum"));
+            Assert.Equal(SqlTotalsArticlePolicy.IsMixedRootArticle(a) && a!=SqlTotalsArticle.SmrAmount,SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"percent"));
+            Assert.False(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"pos"));
+            Assert.False(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"systems"));
+        }
     }
 
     public static IEnumerable<object[]> MixedArticleCases =>

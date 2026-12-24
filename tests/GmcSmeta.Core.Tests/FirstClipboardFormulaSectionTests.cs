@@ -381,11 +381,15 @@ public sealed class FirstClipboardFormulaSectionTests
     }
 
     [Theory]
-    [InlineData(false,false)]
-    [InlineData(false,true)]
-    [InlineData(true,false)]
-    [InlineData(true,true)]
-    public void PasteOneCompleteLeafAndOneFormulaFamilyKeepsTheirNativeOrdinalsAndOwnHistory(bool sameDocument,bool leafFormula)
+    [InlineData(false,false,false,false)]
+    [InlineData(false,true,false,false)]
+    [InlineData(true,false,false,false)]
+    [InlineData(true,true,false,false)]
+    [InlineData(true,false,true,false)]
+    [InlineData(true,true,true,false)]
+    [InlineData(true,false,true,true)]
+    [InlineData(true,true,true,true)]
+    public void PasteOrDuplicateOneCompleteLeafAndOneFormulaFamilyKeepsTheirNativeOrdinalsAndOwnHistory(bool sameDocument,bool leafFormula,bool duplicate,bool cross)
     {
         // A flat root is not an incomplete family. Its count=0 stamp belongs
         // to the same exact native publication as a proved formula family.
@@ -393,18 +397,20 @@ public sealed class FirstClipboardFormulaSectionTests
         var rawFamily=Leaf with {Formulas="",Children=[new CopiedChild("Хомут","шт",3,"часть")
             {Formulas=ChildQtyAndPlan,FormulaPurchasePrice=0.3m}]};
         long[] ids=[97,91,62];
+        int target=cross?8:7;
+        int anchor=duplicate?22:50;
         EstimateDocument Snapshot(int contract,bool donors,bool inserted,bool lostLeaf=false)
         {
             var rows=new List<EstimateRow>{Header(7)};
             var exact=new Dictionary<EstimateRow,(int,int)>(ReferenceEqualityComparer.Instance);
             var plain=new List<int>();
-            void LeafRow(int id)
+            void LeafRow(int id,int system)
             {
-                var r=Position(id,7,rawLeaf.Formulas) with {SortKey=rows.Count};
+                var r=Position(id,system,rawLeaf.Formulas) with {SortKey=rows.Count};
                 if(!lostLeaf || id!=18)
                 {
-                    if(leafFormula) exact.Add(r,(rows.Count-1,0));
-                    else plain.Add(rows.Count-1);
+                    if(leafFormula) exact.Add(r,(rows.Count(r=>!r.IsSystem),0));
+                    else plain.Add(rows.Count(r=>!r.IsSystem));
                 }
                 rows.Add(r);
             }
@@ -412,35 +418,42 @@ public sealed class FirstClipboardFormulaSectionTests
             {
                 var x=rawFamily; var c=Assert.Single(x.Children!);
                 var r=new EstimateRow(RowKind.Position,1,rows.Count,id,false,"",x.Name,x.Unit,x.Qty,x.Price,
-                    Money.Amount(x.Qty,x.Price),x.PurchasePrice,false,x.Note){SystemId=7,WorkPrice=x.WorkPrice,Formulas=x.Formulas};
-                exact.Add(r,(rows.Count-1,1));
+                    Money.Amount(x.Qty,x.Price),x.PurchasePrice,false,x.Note){SystemId=target,WorkPrice=x.WorkPrice,Formulas=x.Formulas};
+                exact.Add(r,(rows.Count(r=>!r.IsSystem),1));
                 rows.Add(r);
                 rows.Add(new EstimateRow(RowKind.Position,2,rows.Count,child,true,"",c.Name,c.Unit,c.Qty,0,0,c.FormulaPurchasePrice,false,c.Note)
-                    {SystemId=7,ParentPositionId=id,Formulas=c.Formulas});
+                    {SystemId=target,ParentPositionId=id,Formulas=c.Formulas});
             }
-            if(donors){LeafRow(18);Family(22,23);}
-            rows.Add(Position(50,7,"") with {SortKey=rows.Count,Name="Якорь"});
-            if(inserted){LeafRow((int)ids[0]);Family((int)ids[1],(int)ids[2]);}
-            rows.Add(Position(70,7,"") with {SortKey=rows.Count,Name="Хвост"});
+            if(donors) LeafRow(18,7);
+            if(cross) rows.Add(Header(target) with {SortKey=rows.Count});
+            if(donors) Family(22,23);
+            if(duplicate && inserted){LeafRow((int)ids[0],target);Family((int)ids[1],(int)ids[2]);}
+            rows.Add(Position(50,target,"") with {SortKey=rows.Count,Name="Якорь"});
+            if(!duplicate && inserted){LeafRow((int)ids[0],target);Family((int)ids[1],(int)ids[2]);}
+            rows.Add(Position(70,target,"") with {SortKey=rows.Count,Name="Хвост"});
             var positions=rows.Where(r=>!r.IsSystem).ToList();
-            var d=Document(false) with {ContractId=contract,Positions=positions.Count,Systems=1,
+            var d=Document(false) with {ContractId=contract,Positions=positions.Count,Systems=cross?2:1,
                 Totals=Document(false).Totals with {Id=contract},
-                NativeSectionOrders=new Dictionary<int,int?>{[7]=0},NativeSectionSources=new Dictionary<int,long?>{[7]=null},
-                NativePositionOrders=positions.Select((r,i)=>(r,i)).ToDictionary(x=>x.r.Id,
-                    x=>(7,x.r.ParentPositionId,(int?)x.i,(long?)null,(bool?)false))};
+                NativeSectionOrders=rows.Where(r=>r.IsSystem).Select((r,i)=>(r,i)).ToDictionary(x=>x.r.SystemId,x=>(int?)x.i),
+                NativeSectionSources=rows.Where(r=>r.IsSystem).ToDictionary(r=>r.SystemId,_=>(long?)null),
+                NativePositionOrders=positions.GroupBy(r=>r.SystemId).SelectMany(g=>g.Select((r,i)=>(r,i))).ToDictionary(x=>x.r.Id,
+                    x=>(x.r.SystemId,x.r.ParentPositionId,(int?)x.i,(long?)null,(bool?)false))};
             d=EstimateDeletePreview.Calculate(d,rows,true);
             var bits=new System.Collections.BitArray(positions.Count);
             foreach(var at in plain) bits[at]=true;
             return d with {PositionsInOrder=new EstimateReader.OpeningPositions(positions,true,exact,bits)};
         }
         var owner=sameDocument?Source:Target;
+        Command.Original Basis(EstimateDocument d,int sys)=>new(owner,sys,SqlServerDatabase.FirstSectionName,"КП",Zero,Zero,Zero,
+            Members:d.NativePositionOrders!.Where(p=>p.Value.SystemId==sys).OrderBy(p=>p.Key).Select(p=>new SqlSectionOrderOriginal.Entry(p.Key,p.Value.ParentId,
+                p.Value.Order!.Value,null,false)).ToArray(),RequiresProtectedIdentity:true);
         var source=Snapshot((int)Source.ContractId,true,false);
         var selected=EstimateClipboardProjection.Build(source.Rows,r=>r,r=>r.Id is 18 or 22);
         Assert.True(Command.NeedsNativeFamilyProof(selected));
         CopiedRow[] Bind(EstimateDocument d) => selected.Select((r,i)=>
         {
             var root=d.PositionsInOrder.Single(x=>x.Id==(i==0?18:22));
-            var proof=Command.FirstFormulaOriginal.Capture(Nonce,Source,root.Id,root.SystemId,r,Cells(),d,root,bindPlainFamily:true);
+            var proof=Command.FirstFormulaOriginal.Capture(Nonce,Source,root.Id,root.SystemId,r,Cells(),d,root,liveSection:cross?Basis(d,root.SystemId):null,bindPlainFamily:true);
             return Assert.IsType<Command.FirstFormulaOriginal>(proof).Verify(Nonce,owner,bindPlainFamily:true);
         }).ToArray();
         var roots=Bind(source);
@@ -453,30 +466,55 @@ public sealed class FirstClipboardFormulaSectionTests
         Assert.Null(Command.FirstFormulaOriginal.Capture(Nonce,Source,18,7,selected[0],Cells(),lost,
             lost.PositionsInOrder.Single(r=>r.Id==18),bindPlainFamily:true));
 
-        var before=Snapshot((int)owner.ContractId,sameDocument,false);
+        var before=sameDocument?source:Snapshot((int)owner.ContractId,false,false);
         var after=Snapshot((int)owner.ContractId,sameDocument,true);
-        Command.Original Basis(EstimateDocument d)=>new(owner,7,SqlServerDatabase.FirstSectionName,"КП",Zero,Zero,Zero,
-            Members:d.NativePositionOrders!.OrderBy(p=>p.Key).Select(p=>new SqlSectionOrderOriginal.Entry(p.Key,p.Value.ParentId,
-                p.Value.Order!.Value,null,false)).ToArray(),RequiresProtectedIdentity:true);
-        var original=Basis(before);var shown=Basis(after);
+        var original=Basis(before,target);var shown=Basis(after,target);
         Assert.True(Command.SupportsPastedClipboardFamilies(Nonce,original,roots,50));
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,selected,50));
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[selected[0],roots[1]],50));
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[roots[1],roots[0]],50));
         Assert.False(Command.SupportsPastedClipboardFamilies(Nonce,original,[Bind(Snapshot((int)Source.ContractId,true,false))[0],roots[1]],50));
-        Assert.False(Command.SupportsClipboardDuplicateFamilies(original,roots,[18,22],22));
         Assert.True(Command.PastedFamilyMoneyBasis(before,roots));
         if(sameDocument) Assert.False(Command.PastedFamilyMoneyBasis(lost,roots));
-
-        var cmd=Command.CreateOwnedPastedClipboardFamilies(Nonce,original,roots,[71,71,90],50,Guid.NewGuid(),Session);
+        var displayed=new[]{(22,23)}.ToLookup(p=>p.Item1,p=>p.Item2);
+        Command.ClipboardDuplicateRoot[] crossRoots=[new(18,7),new(22,target)];
+        var sections=new Dictionary<long,Command.Original>{[7]=Basis(before,7),[target]=original};
+        bool LiveSupported(CopiedRow[] rows,ILookup<int,int>? children=null) => cross ?
+            Command.SupportsClipboardCrossSectionDuplicate(original,sections,rows,crossRoots,22,children??displayed) :
+            Command.SupportsClipboardDuplicateFamilies(original,rows,[18,22],22,children??displayed);
+        Assert.Equal(sameDocument,LiveSupported(roots));
+        Assert.False(LiveSupported(selected.ToArray()));
+        Assert.False(LiveSupported([selected[0],roots[1]]));
+        Assert.False(LiveSupported([roots[1],roots[0]]));
+        Assert.False(LiveSupported(roots,new[]{(18,23)}.ToLookup(p=>p.Item1,p=>p.Item2)));
+        if(duplicate)
+        {
+            Assert.True(Command.PastedFamilyMoneyBasis(before,roots,liveDuplicate:true));
+            Assert.False(Command.PastedFamilyMoneyBasis(Snapshot((int)owner.ContractId,true,false),roots,liveDuplicate:true));
+            Assert.False(Command.PastedFamilyMoneyBasis(lost,roots,liveDuplicate:true));
+        }
+        var cmd=duplicate ?
+            cross ? Command.CreateOwnedClipboardCrossSectionDuplicate(Nonce,original,sections,roots,crossRoots,[71,71,90],anchor,Guid.NewGuid(),Session) :
+            Command.CreateOwnedClipboardDuplicateFamilies(Nonce,original,roots,[18,22],[71,71,90],anchor,Guid.NewGuid(),Session) :
+            Command.CreateOwnedPastedClipboardFamilies(Nonce,original,roots,[71,71,90],anchor,Guid.NewGuid(),Session);
         _=SqlWriteExecutor.Prepare(cmd.Intent,cmd);
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_origin_position_0" && e.Expected.MatchesNative(18));
         Assert.DoesNotContain(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1");
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_2" && e.Expected.MatchesNative(1));
         Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Field=="clipboard_formulas_2" && e.Expected.MatchesNative(ChildQtyAndPlan));
+        if(duplicate)
+        {
+            Assert.Equal(22L,cmd.RootBeforeInsertion);
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==18 && e.Target.Field=="clipboard_source_ordinal" && e.Expected.MatchesNative(0));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==22 && e.Target.Field=="clipboard_source_ordinal" && e.Expected.MatchesNative(1));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==23 && e.Target.Field=="clipboard_source_parent" && e.Expected.MatchesNative(22L));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==18 && e.Target.Field=="clipboard_source_system" && e.Expected.MatchesNative(7L));
+            Assert.Contains(cmd.Intent.Expectations,e=>e.Target.Id==22 && e.Target.Field=="clipboard_source_system" && e.Expected.MatchesNative((long)target));
+            Assert.DoesNotContain(cmd.Intent.Changes,e=>e.Target.Entity==SqlWriteEntity.Position && e.Target.Id is 18 or 22 or 23);
+        }
         var drafts=after.Rows.Where(r=>ids.Contains(r.Id)).Select((r,i)=>r with
             {Id=-20-i,ParentPositionId=i==2?-21:null}).ToArray();
-        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,7,roots,drafts)!.Totals);
+        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,target,roots,drafts)!.Totals);
 
         SqlWriteExecutionResult Ack(Command c)=>new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(c.Intent,
             c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
@@ -489,7 +527,7 @@ public sealed class FirstClipboardFormulaSectionTests
         var redo=Assert.IsType<CopiedRow[]>(inverse.DisplayPlainBatchHistory(before,original,Session,cleared,97)!.Rows);
         Assert.Null(redo[0].Children); Assert.Equal(rawLeaf.Formulas,redo[0].Formulas);
         Assert.Equal(ChildQtyAndPlan,Assert.Single(redo[1].Children!).Formulas);
-        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,7,redo,drafts)!.Totals);
+        Assert.Equal(after.Totals,Command.PreviewBatchMoney(before,target,redo,drafts)!.Totals);
         Assert.Throws<InvalidOperationException>(()=>inverse.CreateRedo(Session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
         Assert.Contains(inverse.CreateRedo(Session,cleared,Guid.NewGuid()).Intent.Expectations,e=>
             e.Target.Field=="clipboard_parent_ordinal_2" && e.Expected.MatchesNative(1));

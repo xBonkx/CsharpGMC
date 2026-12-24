@@ -56,7 +56,21 @@ public sealed class SqlEstimateIdentityTests
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,null,true)] }));
         Assert.False(Allows(original,data with { Rows=[row with { NativeProcurementId=25 }] }));
         Assert.False(Allows(original,data with { Rows=[row with { Qty=6m }] }));
-        Assert.False(Allows(new(Nonce,owner,[root,child,R(3,parent:2)]),data));
+        var grandchild=R(3,parent:2);
+        var greatGrandchild=R(4,parent:3);
+        var deep=new SqlEstimateIdentityOriginal(Nonce,owner,[root,child,grandchild,greatGrandchild]);
+        var complete=data with { PlanComponents=[new(4,3,11,null,false),new(2,1,11,null,false),new(3,2,11,null,false)] };
+        Assert.True(Allows(deep,complete));
+        Assert.True(Allows(deep,complete,"unit"));
+        Assert.Equal(row with { Unit="м" },Assert.Single(SqlServerCostSummary.PreparedSummaryTextRows(complete,[unit])!).Value);
+        Assert.False(Allows(deep,data)); // a shallow displayed proof cannot authorize a deep edit
+        Assert.False(Allows(original,complete)); // unexpected incoming descendant
+        Assert.False(Allows(deep,complete with { PlanComponents=[new(2,1,11,null,false),new(3,1,11,null,false),new(4,3,11,null,false)] }));
+        Assert.False(Allows(deep,complete with { PlanComponents=[new(2,1,11,null,false),new(3,2,11,null,false),new(4,3,11,99,false)] }));
+        Assert.False(Allows(deep,complete with { PlanComponents=[..complete.PlanComponents,new(4,90,11,null,false)] }));
+        Assert.False(Allows(deep,complete with { PlanComponents=[..complete.PlanComponents,new(9,4,11,null,false)] }));
+        Assert.False(Allows(new(Nonce,owner,[root,child,grandchild,greatGrandchild with { System=12 }]),complete));
+        Assert.False(Allows(new(Nonce,owner,[root,child,grandchild,greatGrandchild with { StageSource=9 }]),complete));
         Assert.False(Allows(new(Nonce,owner,[root,child with { Outside=true }]),data));
         Assert.False(Allows(new(Nonce,owner with { CompanyId=0 },[root,child]),data));
         Assert.False(Allows(new(Nonce,owner with { Form="other" },[root,child]),data));

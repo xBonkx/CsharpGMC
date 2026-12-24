@@ -472,21 +472,22 @@ public partial class ActsEditorView
             {
                 var first=rows[0];
                 var act=acts.Single(a=>a.Id==actId);
-                // Candidates already carry a saved native line; zero materials alone
-                // must not admit a rounded/nonzero price or an incomplete act.
+                // Before removing the last line, the native reader must prove
+                // the entire material sum and the existing manual payable.
                 var hierarchical=NestedPayableGroup(sheet,rows);
-                var lastZeroValue=rows.Length==1 && first.NativeLineBits is { } bits &&
-                    SqlActExtraCommand.IsExactZeroMaterialValue(BitConverter.Int64BitsToDouble(bits.Qty),BitConverter.Int64BitsToDouble(bits.Price)) &&
-                    act is {Signed:false,Lines:1,Materials:0m,ManualTotalCents:>0} &&
+                var lastPrivateLine=rows.Length==1 && first.NativeLineBits is { } bits &&
+                    act is {Signed:false,Lines:1,ManualTotalCents:>0} &&
+                    SqlActExtraCommand.IsLastPrivateMaterialValue(BitConverter.Int64BitsToDouble(bits.Qty),
+                        BitConverter.Int64BitsToDouble(bits.Price),act.Materials) &&
                     (hierarchical || sheet.Systems.Any(s=>s.SystemId==first.SystemId && !s.IsSub && s.ParentId==0));
-                if(rows.Length==1 && !lastZeroValue && !sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp &&
+                if(rows.Length==1 && !lastPrivateLine && !sheet.Positions.Any(p=>p.SystemId==first.SystemId && !p.OutOfKp &&
                     p.LineId>0 && p.LineQty>0m && p.LinePrice>0m)) return null;
                 try
                 {
-                    var payable=lastZeroValue || rows.Length>1 || !IsSavedEmptyExtra(first);
+                    var payable=lastPrivateLine || rows.Length>1 || !IsSavedEmptyExtra(first);
                     if(payable && sheet.NativeOwner!=(contractId,actId))
                         throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
-                    var nested=hierarchical && (rows.Length>1 || lastZeroValue);
+                    var nested=hierarchical && (rows.Length>1 || lastPrivateLine);
                     var native=SqlActExtraCommand.Read(conn,tx,contractId,actId,first.SystemId,token,
                         linkedDeletionTarget:first.PositionId,allowDeletionFinancialMetadata:true,captureSpecialEmptyHeader:true,
                         capturePayableTag:payable,privatePayableOwners:rows.Length>1 ? rows.ToDictionary(r=>r.PositionId,r=>r.SystemId) : null,
