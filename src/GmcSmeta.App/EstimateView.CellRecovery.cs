@@ -23,6 +23,39 @@ public partial class EstimateView
     private long _lastPresentedCellRecovery;
     private bool _cellRecoveryDialogOpen;
 
+    // WPF's row BindingGroup may commit an Explicit numeric binding before an
+    // asynchronous preparation rejects it. The ledger keeps the typed input;
+    // restore only that unsubmitted raw field from the same authoritative row.
+    private void RestoreRejectedPreparedNumericText(EditableEstimateRow row, EstimateRow source,
+        string field, string input, Func<bool> ownerCurrent)
+    {
+        if (row.IsSystem || row.IsVirtual || row.IsGroup || row.IsSub) return;
+        void Restore()
+        {
+            if (!ownerCurrent() || _serverConflict || _scopedUnresolved is not null ||
+                _scopedCellBurst is not null || !ReferenceEquals(row.Source, source) ||
+                !_rows.Contains(row) || HasActiveEstimateEdit()) return;
+            switch (field)
+            {
+                case "price" when row.PriceText == input:
+                    row.PriceText = EstimateVisualPolicy.Money(source.Price); break;
+                case "qty" when row.QtyText == input:
+                    row.QtyText = EstimateVisualPolicy.Quantity(source.Qty); break;
+                case "purchase_price" when row.PurchaseText == input:
+                    row.PurchaseText = EstimateVisualPolicy.Money(source.PurchasePrice); break;
+                case "work_price" when row.WorkText == input:
+                    row.WorkText = EstimateVisualPolicy.Money(source.WorkPrice); break;
+            }
+        }
+        if (!HasActiveEstimateEdit()) Restore();
+        else Dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
+        {
+            // A faulted preparation can already be complete on the native
+            // CellEditEnding stack. Wait for its binding commit, not a timer.
+            if (!_scopedWritePending && !HasUnsettledCacheWrites) Restore();
+        }));
+    }
+
     internal void ScheduleCellRecoveryReport()
     {
         if (!HasCellRecovery || _cellRecovery.ReportVersion <= _lastPresentedCellRecovery) return;

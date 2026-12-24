@@ -146,7 +146,8 @@ public partial class EstimateView
         var session = _scopedSession;
         var nonce = _scopedReadNonce;
         var connection = _sqlConnectionString;
-        var recovery = _cellRecovery.Begin(ids, field, input, row.Source.Name);
+        var source = row.Source;
+        var recovery = _cellRecovery.Begin(ids, field, input, source.Name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
         var groupWork = ordinaryGroup || row.IsGroup && field == "work_price";
@@ -233,6 +234,7 @@ public partial class EstimateView
         {
             NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
+            if (preparing) RestoreRejectedPreparedNumericText(row, source, field, input, OwnerCurrent);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
         }
