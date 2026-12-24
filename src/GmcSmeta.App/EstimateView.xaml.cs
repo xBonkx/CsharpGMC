@@ -73,6 +73,15 @@ public partial class EstimateView : UserControl
     private bool IsSettledForRead(bool allowHiddenMaterialsPrewarm) => !CacheReadOrWriteInProgress &&
         !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm);
     internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;
+    // Only the first passive opening (no published document and no accepted
+    // input) may be left while its read is running; Unloaded invalidates and
+    // cancels that clean request. This is NOT a write/transfer permission.
+    internal bool CanLeaveCleanOpening => _estimate is null && _publishedEstimateRevision.Length==0 &&
+        _serverRevision.Length==0 && _refreshing && _reloadCancellation is not null &&
+        !HasUnsettledCacheWrites && !HasCellRecovery && !_scopedWritePending &&
+        _scopedCellBurst is null && _scopedConfirmedReadback is null && _scopedUnresolved is null &&
+        !_estimateReadbackPublicationPending && _ownedDocumentActionAfterRead is null &&
+        !HasActiveEstimateEdit() && !HasNestedCacheActivity;
     // Row counts are an inexpensive proxy for retained editor size, not bytes.
     // Include the independently materialized materials/summary projections.
     internal long CacheRowWeight => (long)_rows.Count + _materialsBuilt.Count + SummaryRecs.Count +
@@ -216,6 +225,7 @@ public partial class EstimateView : UserControl
         {
             _detached = true;
             _ownedDocumentActionAfterRead = null;
+            _excelAppendProbeCancellation?.Cancel();
             ClearInitialEstimateViewport();
             _summaryExcelCancellation?.Cancel();
             _reloadAfterAttach |= _inlineStagesLoading;
@@ -1098,7 +1108,7 @@ public partial class EstimateView : UserControl
             shortcut: "Ctrl+K", glyph: "Book", scopedGuard: CanOpenScopedCatalogFromEstimate);
         Add("Строки из Excel (скопированные)", PasteRows_Click, shortcut: "Ctrl+V", glyph: "Download");
         Add("Загрузить строки из файла Excel…", ImportFile_Click, glyph: "Upload",
-            scopedGuard: () => CanStartScopedExcelAppend(snapshot));
+            scopedGuard: () => CanRequestScopedExcelAppend(snapshot));
         AddSpecificationUpdateCommand(menu);
         menu.IsOpen = true;
     }
@@ -2153,9 +2163,8 @@ public partial class EstimateView : UserControl
             _scopedFeedKinds?.Contains(SqlSectionCreateCommand.FixtureKind) == true;
         // File import has its own existing capability. Do not hide its menu
         // just because neither hand-written rows nor system creation is admitted.
-        var scopedExcel = scoped && !_doc.IsStage &&
-            _scopedExcelAppendOriginal is { } excel && excel.Identity == _scopedStructureIdentity &&
-            _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind) == true;
+        var scopedExcel = scoped && !_doc.IsStage && _estimate is {} excelDocument &&
+            CanRequestScopedExcelAppend(excelDocument);
         AddRowButton.IsEnabled = enabled || scopedRow;
         AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem || scopedExcel;
         var scopedCatalog = _scopedReadNonce is not null;

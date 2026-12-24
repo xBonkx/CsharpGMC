@@ -488,7 +488,8 @@ public partial class MainWindow : Window
     // An unsettled scoped owner cannot be reopened from cache for F5 recovery.
     private bool CanLeaveScopedEstimate()
     {
-        if (ScopedShellNonce is null || PageHost.Content is not EstimateView editing || editing.CanTransferDocument)
+        if (ScopedShellNonce is null || PageHost.Content is not EstimateView editing ||
+            editing.CanTransferDocument || editing.CanLeaveCleanOpening)
             return true;
         StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
         return false;

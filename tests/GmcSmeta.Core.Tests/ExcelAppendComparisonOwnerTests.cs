@@ -23,6 +23,13 @@ public sealed class ExcelAppendComparisonOwnerTests
         foreach(var link in new[]{"dbo.acts","dbo.act_lines","dbo.procurement","dbo.movements","dbo.shipment_lines","THROW 51007"})
             Assert.Contains(link,shared);
         Assert.EndsWith(SqlWriteGeneratedIds.FixtureColumnProbeSql,shared);
+        Assert.Contains("DECLARE @excel_owner_positions TABLE",shared);
+        Assert.Contains("stage_of=@id)",shared);
+        Assert.Contains("base_contract_id=@id)",shared);
+        Assert.Contains("child.stage_src=p.id",shared);
+        Assert.Contains("child.parent_id=p.id",shared);
+        Assert.Contains("sy.contract_id<>@id",shared);
+        Assert.DoesNotContain("OR EXISTS(SELECT 1 FROM dbo.positions",shared);
         Assert.Equal(owner+"\n"+SqlExcelAppendCommand.IndependentIdentitySql(false,false),
             SqlExcelAppendCommand.IndependentIdentitySql(true,false));
     }

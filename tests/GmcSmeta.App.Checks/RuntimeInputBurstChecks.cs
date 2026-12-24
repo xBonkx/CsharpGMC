@@ -33,6 +33,7 @@ internal static class RuntimeInputBurstChecks
             var deployment=Env("GMC_COST_DEPLOYMENT"); var epoch=Guid.Parse(Env("GMC_COST_EPOCH")); var document=int.Parse(Env("GMC_COST_DOCUMENT"));
             using var lease=SqlWorkspaceStartupAdmission.OwnedStartupLease.ReadForRuntimeAsync(cs,deployment,epoch,default).GetAwaiter().GetResult();
             if(!lease.Documents.Any(d=>d.Id==document && d.Kind=="kp" && !d.IsStage && !d.StageRest)) throw new InvalidOperationException("Exact ordinary KP required");
+            bool openingOnly=Environment.GetEnvironmentVariable("GMC_INPUT_OPENING_ONLY")=="1";
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication(); GridEditInteraction.Install();
             window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=false,ShowInTaskbar=false,Left=-10000,Top=-10000,Width=1500,Height=900,WindowStartupLocation=WindowStartupLocation.Manual};
@@ -40,9 +41,16 @@ internal static class RuntimeInputBurstChecks
             var init=window.InitializeWorkspaceAsync(offerRetry:false); Program.PumpUntil(()=>init.IsCompleted,"runtime workspace");
             if(!init.GetAwaiter().GetResult()) throw new Exception("Workspace failed");
             var opened=Stopwatch.StartNew(); window.RetentionOpen(document); var host=(ContentControl)window.FindName("PageHost");
-            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=2500,"real large KP");
+            Program.PumpUntil(()=>host.Content is EstimateView p && p.IsLoaded && !p.CacheReadOrWriteInProgress && p.CacheRowWeight>=(openingOnly?1:2500),"real large KP");
             var page=(EstimateView)host.Content;
             Console.WriteLine($"OPEN document={document} row_weight={page.CacheRowWeight} elapsed_ms={opened.Elapsed.TotalMilliseconds:F1} utc={DateTime.UtcNow:O}");
+            if(openingOnly)
+            {
+                var excel=typeof(EstimateView).GetField("_scopedExcelAppendOriginal",Private)!.GetValue(page);
+                Console.WriteLine($"OPENING_ONLY excel_deferred={excel is null} clean_ready={!page.CacheReadOrWriteInProgress && !page.HasUnsettledCacheWrites}");
+                if(excel is not null || page.CacheReadOrWriteInProgress || page.HasUnsettledCacheWrites)return 1;
+                return 0;
+            }
             if(Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_COST_PURCHASE_ONLY")=="1") return RuntimeAddressedCostPurchaseChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_PRICE_SERIES_ONLY")=="1") return RuntimeLinkedPriceSeriesChecks.Run(page,cs,lease.Nonce);
             if(Environment.GetEnvironmentVariable("GMC_INPUT_LINKED_COMPANY_TEXT_ONLY")=="1") return RuntimeLinkedCompanyTextChecks.Run(page,cs,lease.Nonce);

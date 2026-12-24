@@ -441,11 +441,9 @@ public partial class EstimateView
                 }
                 catch (SqlWriteDependencyException) { /* unavailable exact system tree */ }
             }
-            SqlExcelAppendCommand.Original? excelAppend = null;
-            if (enabled.Contains(SqlExcelAppendCommand.FixtureKind) && !cursor.IsPartial &&
-                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null })
-                try { excelAppend = SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct); }
-                catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
+            // Excel append requires its own independent-draft/digest proof.
+            // That operation is read on demand before selecting a workbook;
+            // it must never delay opening or navigating an ordinary estimate.
             var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
                 ? sparseCells ?? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note" ||
@@ -654,7 +652,7 @@ public partial class EstimateView
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
-                PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
+                PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: financialBasis,

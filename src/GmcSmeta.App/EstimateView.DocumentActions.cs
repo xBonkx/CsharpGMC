@@ -159,10 +159,10 @@ public partial class EstimateView
         var excelNonce = _scopedReadNonce;
         var excelVisit = _scopedEstimateVisit;
         bool ExcelMenuCurrent() => Current() && excelNonce == _scopedReadNonce && excelVisit == _scopedEstimateVisit;
-        Add("Загрузить строки из файла Excel…", (s, args) =>
+        Add(_scopedExcelAppendOriginal is null ? "Проверить и загрузить строки из Excel…" : "Загрузить строки из файла Excel…", (s, args) =>
             {
                 if (ExcelMenuCurrent()) ImportFile_Click(s, args);
-            }, "Upload", () => ExcelMenuCurrent() && CanStartScopedExcelAppend(snapshot),
+            }, "Upload", () => ExcelMenuCurrent() && CanRequestScopedExcelAppend(snapshot),
             kp && excelNonce is not null, disabledReason: () => ScopedExcelAppendUnavailableReason(snapshot));
         var specificationNonce = _scopedReadNonce;
         var specificationVisit = _scopedEstimateVisit;
