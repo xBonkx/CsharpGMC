@@ -70,6 +70,7 @@ public partial class EstimateView
         var supplier=_scopedSummarySuppliers;var session=_scopedSession;var options=CaptureSummaryProjectionOptions();
         var generation=_summaryViewRestoreGeneration;var filter=_summaryTransportFilterVersion;
         var id=native.Id;
+        var qtyRaw=row.QtyRaw;var saleRaw=row.PriceUnitRaw;var costRaw=row.CostUnitRaw;
         // This continuation belongs to the immutable native owner and the
         // mounted collection, not the editor in focus. Other own row paints
         // may coexist; a replaced view/native proof cannot inherit this lease.
@@ -89,7 +90,9 @@ public partial class EstimateView
             ReferenceEquals(edit.Articles,_scopedSummaryArticles) && ReferenceEquals(data,_costSummaryData) &&
             ReferenceEquals(grid,SummaryGrid) && ReferenceEquals(items,grid.ItemsSource) && GridSelectionScope.IsCurrentRow(grid,row) &&
             row.MemberIds is [var member] && member==id && row.PositionId==id && row.SystemId==native.SystemId &&
-            row.Name==native.Name && row.Unit==native.Unit;
+            row.Name==native.Name && row.Unit==native.Unit && row.SupplierRaw==native.Supplier &&
+            row.QtyRaw==qtyRaw && row.PriceUnitRaw==saleRaw && row.CostUnitRaw==costRaw &&
+            !row.IsFact && !row.SupplierMixed && row.SupplierGroupKey is null && !row.HasKids;
         if(!Owns() || ProjectSummaryRootMoney(row,native,data,change,Owns,
                 graph=>basis.FinancialRoots!.OwnsCommand(graph,basis.Original,id,field)) is not {} paint)return false;
         return QueueFinancialRoot(row,id,"summary",field,input,row.Name,basis,Owns,paint.Begin,paint.Prepared);

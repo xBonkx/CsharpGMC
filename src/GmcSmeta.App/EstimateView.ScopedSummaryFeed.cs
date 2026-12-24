@@ -155,7 +155,7 @@ public partial class EstimateView
             planCandidates.Select(row => row.Id).Distinct().Count() == planCandidates.Length
             ? new SqlMaterialMarkupOriginal.SummarySelection(tx, contract, planCandidates.Select(row => row.Id).ToArray(),
                 planCandidates.Where(row => row.NativeProcurementId.HasValue)
-                    .ToDictionary(row => row.Id, row => row.NativeProcurementId!.Value)) : null;
+                    .ToDictionary(row => row.Id, row => row.NativeProcurementId!.Value), includeQuantity: true) : null;
         ScopedFinancialBasis? financial=null,numberedPlan=null;
         if(!locked && retainedFinancial is not null)
             try
@@ -283,7 +283,7 @@ public partial class EstimateView
             // No old operands survive a mismatched selection, including an
             // unchanged display price backed by a different native invoice row.
             var rows=SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId,
-                candidates.Select(row => row.Id).ToArray(), snapshotRead: true,token:token);
+                candidates.Select(row => row.Id).ToArray(), snapshotRead: true,token:token,includeQuantity:true);
             token.ThrowIfCancellationRequested();
             return SqlMaterialMarkupOriginal.BindSummaryPlans(financial.Original,candidates,rows,token);
         }
