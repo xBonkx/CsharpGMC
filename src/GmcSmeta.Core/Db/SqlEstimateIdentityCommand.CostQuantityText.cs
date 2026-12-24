@@ -4,8 +4,8 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
 {
-    // One ordinary root, one literal native formula key. Procurement-backed,
-    // linked and formula-changing writers keep their own distinct guards.
+    // One ordinary root, one logical native formula key. Procurement-backed
+    // and linked writers keep their own distinct guards.
     internal static bool IsPlainTextNumberField(string? field) => field is "qty" or "price" or "purchase_price" or "work_price";
     private static bool PlainTextNumberOwner(SqlEstimateIdentityOriginal source) => source.EstimateCells &&
         source.Owner is {Schema32Fixture:true,Kind:"kp",Locked:false,CompanyId:null,AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:""};
@@ -23,10 +23,10 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     private static bool PlainTextNumberBasis(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand prepared,SqlScopedNumericCell basis,
-        SqlEstimateIdentityOriginal.Row? terminal=null,bool afterText=false)
+        SqlEstimateIdentityOriginal.Row? terminal=null,bool allowProtectedFormula=false)
     {
         var row=terminal??source.Rows.GetValueOrDefault(basis.PositionId);
-        if(row is null || !PlainNumberIdentity(source,basis,row) || prepared.Adapter is not SqlPurchasePriceKeyCommand q || !(afterText?q.IsOrdinaryAfterTextNumber:q.IsOrdinaryInputLiteral) ||
+        if(row is null || !PlainNumberIdentity(source,basis,row) || prepared.Adapter is not SqlPurchasePriceKeyCommand q || !(allowProtectedFormula?q.IsOrdinaryProtectedNumber:q.IsOrdinaryInputLiteral) ||
             !ReferenceEquals(prepared.Intent,q.Intent) || prepared.FixtureNonce!=source.Nonce || q.FixtureNonce!=source.Nonce ||
             prepared.Intent.ProtocolEpoch!=source.Owner.ProtocolEpoch || q.PositionIds.SingleOrDefault()!=basis.PositionId || basis.Field!=q.Field ||
             prepared.Intent.Changes is not [var formula,var value])return false;
@@ -34,7 +34,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         try
         {
             if(formula.Target!=Target(row.Id,"formula_"+column) || !formula.Expected.Equals(basis.FormulaEvidence) ||
-                !afterText && formula.Desired.Value is not null || !SqlFormulaKeyEvidence.Read(row.Formulas,column).Equals(formula.Expected))return false;
+                !allowProtectedFormula && formula.Desired.Value is not null || !SqlFormulaKeyEvidence.Read(row.Formulas,column).Equals(formula.Expected))return false;
             // Use the writer's exact native logical key and canonical patch,
             // never regenerate a JSON map from the typed expression.
             _=SqlFormulaKeyEvidence.Patch(row.Formulas,column,formula.Expected,formula.Desired);
@@ -49,10 +49,40 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal static bool IsConfirmedPlainRootNumber(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand earlier,
-        SqlWriteExecutionResult? result,SqlScopedNumericCell basis,Guid session) =>
-        PlainTextNumberBasis(source,earlier,basis) && SqlWriteReceipt.IsConfirmed(session,earlier.Intent,result) &&
-        earlier.Adapter is SqlPurchasePriceKeyCommand q &&
-        SqlPlainPositionRead.SameIdentity(q.AdvanceOwnedLogical(session,result!).Identity,basis.Identity);
+        SqlWriteExecutionResult? result,SqlScopedNumericCell basis,Guid session,bool allowProtectedFormula=false) =>
+        ConfirmedPlainNumberRow(source,earlier,result,basis,session,allowProtectedFormula) is not null;
+
+    private static SqlEstimateIdentityOriginal.Row? ConfirmedPlainNumberRow(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand earlier,
+        SqlWriteExecutionResult? result,SqlScopedNumericCell basis,Guid session,bool allowProtectedFormula)
+    {
+        var changedFormula=allowProtectedFormula && earlier.Intent.Changes is [var key,_] && !key.Expected.Equals(key.Desired);
+        if(!PlainTextNumberBasis(source,earlier,basis,allowProtectedFormula:changedFormula) ||
+            !SqlWriteReceipt.IsConfirmed(session,earlier.Intent,result) || earlier.Adapter is not SqlPurchasePriceKeyCommand q)return null;
+        try
+        {
+            var advanced=q.AdvanceOwnedLogical(session,result!);
+            if(!SqlPlainPositionRead.SameIdentity(advanced.Identity,basis.Identity))return null;
+            var row=source.Rows[basis.PositionId];
+            var map=SqlFormulaKeyEvidence.Patch(row.Formulas,SqlPositionNumericPolicy.Column(basis.Field),basis.FormulaEvidence,advanced.FormulaEvidence);
+            return row with {Quantity=basis.Field==SqlPositionNumericField.Quantity?advanced.Value:row.Quantity,Formulas=map};
+        }
+        catch(Exception ex) when(ex is System.IO.InvalidDataException or InvalidOperationException or System.Text.Json.JsonException){return null;}
+    }
+
+    // Construct the same text writer against the confirmed formula postimage.
+    // Keep the published owner object and catalog unchanged: only this prepared
+    // command gets the detached row with its one advanced logical key.
+    internal static SqlEstimateIdentityCommand CreateAfterConfirmedNumber(SqlEstimateIdentityOriginal source,long id,string field,
+        string input,Guid operation,Guid session,bool costTab,SqlWritePreparedCommand earlier,
+        SqlWriteExecutionResult? confirmed,SqlScopedNumericCell basis)
+    {
+        if(id!=basis.PositionId || !SupportsCostTabRootText(source,id,field) || source.HasChildren(id) ||
+            ConfirmedPlainNumberRow(source,earlier,confirmed,basis,session,true) is not {} row || earlier.Intent.OperationId==operation)
+            throw new SqlWriteDependencyException("Не подтверждена исходная формула строки.");
+        var text=CreateCore(source,field,[id],input,operation,session,null,costTab,confirmedRoot:row);
+        if(!text.IsPlainMixedText(source))throw new SqlWriteDependencyException("Изменился вид или исходный состав строки.");
+        return text;
+    }
 
     private bool IsPlainMixedText(SqlEstimateIdentityOriginal source) => selected is [var id] &&
         MatchesOrdinaryTextQueueOriginal(source,id,field) && !IsCostTabKindChange &&
@@ -104,9 +134,14 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlEstimateIdentityOriginal source,SqlWriteExecutionResult? confirmed,SqlScopedNumericCell basis)
     {
         if(next.Adapter is not SqlEstimateIdentityCommand t || !t.IsPlainMixedText(source) || !ReferenceEquals(t.Intent,next.Intent) ||
-            !IsConfirmedPlainRootNumber(source,earlier,confirmed,basis,next.Intent.ClientSessionId) ||
             earlier.Intent.OperationId==next.Intent.OperationId)return false;
         var id=t.selected[0];bool same=basis.PositionId==id;
+        if(ConfirmedPlainNumberRow(source,earlier,confirmed,basis,next.Intent.ClientSessionId,same) is not {} number)return false;
+        if(same && !number.Formulas.Equals(source.Rows[id].Formulas))
+        {
+            // Old, unrebased text intents must not follow a changed raw map.
+            if(t.before[id]!=number)return false;
+        }
         var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
         bool Allowed(SqlWriteScopeRequest r,SqlWriteLockMode m)=>
             r.Key==membership && r.Mode==SqlWriteLockMode.Shared && m==SqlWriteLockMode.Exclusive ||
@@ -128,7 +163,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             earlier.Intent.OperationId==next.Intent.OperationId)return false;
         var same=earlier.Intent.Changes[0].Target.Id==basis.PositionId;
         var row=same?ConfirmedPlainTextRow(source,earlier,confirmed,next.Intent.ClientSessionId):null;
-        if(!PlainTextNumberBasis(source,next,rebased,row,afterText:true))return false;
+        if(!PlainTextNumberBasis(source,next,rebased,row,allowProtectedFormula:true))return false;
         var id=basis.PositionId;var field=earlier.Intent.Changes[0].Target;
         var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
         bool Allowed(SqlWriteScopeRequest r,SqlWriteLockMode m)=>
@@ -227,7 +262,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             observed.Owner!=original.Owner || observed.Nonce!=original.Nonce || !observed.EstimateCells ||
             !observed.Rows.TryGetValue(id,out var native) || observed.HasChildren(id) ||
             !SqlPlainPositionRead.SameIdentityOwner(prior.Identity,current.Identity) ||
-            !current.Value.Equals(numberResult.Receipt!.Changes[1].After) || current.FormulaEvidence.Value is not null ||
+            !current.Value.Equals(numberResult.Receipt!.Changes[1].After) || !current.FormulaEvidence.Equals(numberResult.Receipt.Changes[0].After) ||
             !current.Identity.Name.Equals(native.Name) || !current.Identity.Unit.Equals(native.Unit) ||
             !current.Identity.CatalogId.Equals(native.Catalog))return false;
         try

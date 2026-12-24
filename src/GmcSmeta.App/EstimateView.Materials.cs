@@ -850,7 +850,7 @@ public partial class EstimateView
                 if (!ReferenceEquals(identity, MaterialsCostTabIdentity(row, field, editor.Cursor))) return false;
                 if (MaterialsBurstScalarReady(row, field))
                 {
-                    var command = SqlEstimateIdentityCommand.CreateCostTabRootText(identity, row.PositionId, field, input, Guid.NewGuid(), _scopedSession);
+                    var command = CreateMixedAwareRootText(identity, row.PositionId, field, input, "materials");
                     return AcceptMaterialsScalar(editor, SqlWriteExecutor.Prepare(command.Intent, command), input);
                 }
                 QueueMaterialsCostTabIdentity(editor, identity, input);
@@ -1047,7 +1047,7 @@ public partial class EstimateView
                 : CreateDirectScopedRootNumber(nonce,rows[0],operation,_scopedSession,value,
                     directCostPrice:!clearSalePrice && rows[0].Identity is {ParentId:null,ComponentNumeric:false} &&
                         rows[0].Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice),
-                    protectCostQuantity:true,clearPrice:clearSalePrice);
+                    estimateFormula:ProtectedOrdinaryCostQuantity(rows[0],"materials"),protectCostQuantity:true,clearPrice:clearSalePrice);
             if (unsignedMixedPlan) command = command.WithUnsignedComponentPlan();
             else if (firstPlanOrigin is not null) command = SqlServerCostSummary.ProtectMaterialPlanOrigin(command,firstPlanOrigin);
             return SqlWriteExecutor.Prepare(command.Intent, command);

@@ -27,7 +27,7 @@ internal static partial class RuntimePhysicalInputChecks
         bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
         bool same=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_SAME_ROW")=="1";
         bool formula=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_FORMULA")=="1";
-        if(formula&&(!same||!reverse))throw new InvalidOperationException("Formula mode requires same physical root after confirmed text.");
+        if(formula&&!same)throw new InvalidOperationException("Formula mode requires the same physical root.");
         if(number is not ("qty" or "price" or "purchase_price") || text is not ("name" or "unit") || !reverse&&tab=="Estimate"&&number=="purchase_price")
             throw new InvalidOperationException("Only native literal roots in the proven mixed directions.");
         long a=71124,b=same?a:71125;long control=71126;

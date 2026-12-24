@@ -211,7 +211,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
 
     private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
-        ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null)
+        ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null,Row? confirmedRoot=null)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -222,6 +222,13 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         if (selected.Length > 1 && groupKey is null)
             throw new SqlWriteDependencyException("Групповой ввод требует точную отображённую группу.");
         var rows = selected.ToDictionary(id => id, id => original.Rows[id]);
+        if(confirmedRoot is {} root)
+        {
+            if(selected is not [var rootId] || root.Id!=rootId || root.Parent is not null || field is not ("name" or "unit") ||
+                groupKey is not null || family is not null || linkedQuantity is not null)
+                throw new SqlWriteDependencyException("Exact detached ordinary root required.");
+            rows[rootId]=root;
+        }
         foreach (var parent in selected.Select(id => original.Rows[id].Parent).OfType<long>().Distinct())
         {
             rows.TryAdd(parent, original.Rows[parent]);

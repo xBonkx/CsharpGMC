@@ -242,8 +242,30 @@ public partial class EstimateView
         return burst.Accepted.All(a=>(a.Id!=nextId || burst.Accepted.Count==1 &&
                 (mode!="summary" || ConfirmedSummaryNumberDraft(a) is not null)) && seen.Add(a.Id) && OwnCellReceipt(burst,a) &&
             MixedRootNumber(mode,a.Id,a.Field) is {} cell &&
-            SqlEstimateIdentityCommand.IsConfirmedPlainRootNumber(source,a.Command,a.Completion.Result.ScopedResult,cell,_scopedSession));
+            SqlEstimateIdentityCommand.IsConfirmedPlainRootNumber(source,a.Command,a.Completion.Result.ScopedResult,cell,_scopedSession,
+                allowProtectedFormula:a.Id==nextId));
     }
+
+    private SqlEstimateIdentityCommand CreateMixedAwareRootText(SqlEstimateIdentityOriginal source,long id,string field,string input,string mode)
+    {
+        var operation=Guid.NewGuid();var costTab=mode!="estimate";
+        if(_scopedCellBurst is {SupersededOwnRead:{} lease,Accepted:[var number]} burst && number.Id==id)
+        {
+            if(!InputVisitCurrent(lease) || !ConfirmedRootNumbersBeforeText(burst,source,id,mode) ||
+                MixedRootNumber(mode,id,number.Field) is not {} prior)
+                throw new SqlWriteDependencyException("Не подтверждена исходная формула строки.");
+            return SqlEstimateIdentityCommand.CreateAfterConfirmedNumber(source,id,field,input,operation,_scopedSession,costTab,
+                number.Command,number.Completion.Result.ScopedResult,prior);
+        }
+        return costTab?SqlEstimateIdentityCommand.CreateCostTabRootText(source,id,field,input,operation,_scopedSession):
+            SqlEstimateIdentityCommand.Create(source,field,[id],input,operation,_scopedSession);
+    }
+
+    private bool ProtectedOrdinaryCostQuantity(SqlScopedNumericCell cell,string mode) =>
+        cell.Field==SqlPositionNumericField.Quantity && OrdinaryEstimateMoneyOwner && _doc.CompanyId is null &&
+        _scopedEstimateIdentity is {EstimateCells:true} source && source.Owner.CompanyId is null && !source.HasChildren(cell.PositionId) &&
+        SqlEstimateIdentityCommand.SupportsCostTabRootText(source,cell.PositionId,"name") &&
+        MixedRootNumber(mode,cell.PositionId,"qty") is {} current && ReferenceEquals(current,cell);
 
     // A same-row numeric editor needs its new native catalog identity, not
     // just the displayed label. Admit only the exact one acknowledged text root.

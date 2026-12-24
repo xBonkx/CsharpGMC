@@ -1619,7 +1619,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, bool Unfiltered, string Nonce,
         SqlServerCostSummary.SummarySupplierWitness? ScalarSupplier = null);
 
-    private static SqlWritePreparedCommand PrepareScopedSummaryRateCommand(SummaryRateInput plan, string input, Guid session)
+    private static SqlWritePreparedCommand PrepareScopedSummaryRateCommand(SummaryRateInput plan, string input, Guid session,bool protectFormula=false)
     {
         var rows = plan.MemberIds.Select(id => plan.Originals.Numbers[(id, plan.Field)]).ToArray();
         var operation = Guid.NewGuid();
@@ -1650,7 +1650,7 @@ public partial class EstimateView
             rows[0] is { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice,
                 Identity: { ParentId: null, ComponentNumeric: false } };
         var command = group is null
-            ? CreateDirectScopedRootNumber(plan.Nonce,rows[0],operation,session,input,directCostPrice:directRootPrice,protectCostQuantity:true)
+            ? CreateDirectScopedRootNumber(plan.Nonce,rows[0],operation,session,input,directCostPrice:directRootPrice,estimateFormula:protectFormula,protectCostQuantity:true)
             : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(plan.Nonce, rows, operation, session,
                     plan.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true);
         return SqlWriteExecutor.Prepare(command.Intent, command);
@@ -2209,7 +2209,7 @@ public partial class EstimateView
                     if (SummaryBurstScalarReady(row, column) &&
                         !SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(identity,_costSummaryData,row.PositionId,edit.Field,text))
                     {
-                        var command = SqlEstimateIdentityCommand.CreateCostTabRootText(identity, row.PositionId, edit.Field, text, Guid.NewGuid(), _scopedSession);
+                        var command = CreateMixedAwareRootText(identity, row.PositionId, edit.Field, text, "summary");
                         if (!AcceptSummaryScalar(edit, SqlWriteExecutor.Prepare(command.Intent, command), text))
                         {
                             e.Cancel = true;
@@ -2252,7 +2252,8 @@ public partial class EstimateView
                     if (SummaryBurstScalarReady(row, column))
                     {
                         // This literal one-row route prepares a scalar (and its formula if present), no graph or SQL.
-                        var rate = PrepareConfirmedMixedNumber("summary",row.PositionId,plan.Field,text) ?? PrepareScopedSummaryRateCommand(plan,text,_scopedSession);
+                        var rate = PrepareConfirmedMixedNumber("summary",row.PositionId,plan.Field,text) ?? PrepareScopedSummaryRateCommand(plan,text,_scopedSession,
+                            MixedRootNumber("summary",row.PositionId,plan.Field) is {} numeric && ProtectedOrdinaryCostQuantity(numeric,"summary"));
                         if (IsDirectCostBurstScalarCommand(rate, row.PositionId, plan.Field))
                         {
                             _scopedSummaryInlineEdit = null;

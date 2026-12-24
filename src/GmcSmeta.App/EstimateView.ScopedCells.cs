@@ -2251,7 +2251,7 @@ public partial class EstimateView
                 {
                     if (ownerBeforeAdmission?.Invoke() == false || _estimate is not { } document ||
                         _scopedCursor is not { } cursor) return false;
-                    var identity = SqlEstimateIdentityCommand.Create(_scopedEstimateIdentity!, field, ids, input, Guid.NewGuid(), _scopedSession);
+                    var identity = CreateMixedAwareRootText(_scopedEstimateIdentity!, row.Id, field, input, "estimate");
                     var command = SqlWriteExecutor.Prepare(identity.Intent, identity);
                     if (!ScopedQueueIntentCurrent(command, _sqlConnectionString, nonce, cursor.ProtocolEpoch)) return false;
                     var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null);

@@ -106,6 +106,50 @@ public sealed class MixedCostQuantityTextTests
                 Assert.Null(proof.TerminalMap(new(nonce,owner,[terminal with{Formulas=V("{}")},Row(2)]){EstimateCells=true}));
             }
         }
+        // A confirmed changing formula may advance exactly its own raw key
+        // for the next text writer, without rebuilding the catalog or other keys.
+        foreach(var input in new[]{"=4+5","9","=4+4+0"})
+        {
+            var column=SqlPositionNumericPolicy.Column(field);
+            var raw=SqlFormulaKeyEvidence.Patch(V("{ \"note\": \"keep\" }"),column,V(null),SqlFormulaKeyEvidence.FromInput(column,"=4+4"));
+            var mapped=new SqlEstimateIdentityOriginal(nonce,owner,[Row(1) with{Formulas=raw},Row(2)]){EstimateCells=true};
+            var prior=new SqlScopedNumericCell(cell.Identity,field,V(8d),SqlFormulaKeyEvidence.Read(raw,column));
+            var number=field==SqlPositionNumericField.PurchasePrice || costTab&&field==SqlPositionNumericField.SalePrice
+                ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,prior,Guid.NewGuid(),session,input)
+                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,prior,Guid.NewGuid(),session,input,requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+            var first=SqlWriteExecutor.Prepare(number.Intent,number);
+            var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(number.Intent,
+                number.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+            var key=number.Intent.Changes[0];var scalar=number.Intent.Changes[1].Desired;
+            var map=SqlFormulaKeyEvidence.Patch(raw,column,key.Expected,key.Desired);
+            foreach(var textField in new[]{"name","unit"})
+            {
+                var originalText=costTab?SqlEstimateIdentityCommand.CreateCostTabRootText(mapped,1,textField,"B",Guid.NewGuid(),session):
+                    SqlEstimateIdentityCommand.Create(mapped,textField,[1],"B",Guid.NewGuid(),session);
+                Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedNumberWithText(first,SqlWriteExecutor.Prepare(originalText.Intent,originalText),mapped,confirmed,prior));
+                Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.CreateAfterConfirmedNumber(mapped,1,textField,"B",Guid.NewGuid(),session,costTab,first,new(SqlWriteExecutionState.Unconfirmed),prior));
+                var label=SqlEstimateIdentityCommand.CreateAfterConfirmedNumber(mapped,1,textField,"B",Guid.NewGuid(),session,costTab,first,confirmed,prior);
+                var next=SqlWriteExecutor.Prepare(label.Intent,label);
+                Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedNumberWithText(first,next,mapped,confirmed,prior));
+                if(costTab)Assert.Contains(next.Intent.Expectations,e=>e.Target.Field=="formulas"&&e.Expected.Equals(map));
+                Assert.Contains(next.Intent.Expectations,e=>e.Target.Field=="catalog_item_id"&&e.Expected.Equals(V(null)));
+                var receipt=new SqlWriteReceipt(label.Intent,label.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+                    {GeneratedIdentity=label.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{{1,new(null,72L)}})};
+                var labelAck=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+                var terminal=Row(1) with {Name=textField=="name"?V("B"):V("A"),Unit=textField=="unit"?V("B"):V("m"),Catalog=V(72L),
+                    Quantity=field==SqlPositionNumericField.Quantity?scalar:V(8d),Formulas=map};
+                var current=new SqlScopedNumericCell(prior.Identity.WithConfirmedRootIdentity(mapped.Rows[1],mapped.Rows[1] with{Name=terminal.Name,Unit=terminal.Unit,Catalog=terminal.Catalog}),field,scalar,key.Desired);
+                bool Matches(SqlEstimateIdentityOriginal.Row row)=>label.MatchesNumberThenText(first,confirmed,prior,next,labelAck,
+                    new(nonce,owner,[row,Row(2)]){EstimateCells=true},current,session);
+                Assert.True(Matches(terminal));Assert.False(Matches(terminal with{Formulas=raw}));
+                Assert.False(Matches(terminal with{Catalog=V(73L)}));Assert.Equal(raw,mapped.Rows[1].Formulas);
+                if(costTab)
+                {
+                    var undo=label.CreateInverse(session,labelAck,Guid.NewGuid());
+                    Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="formulas"&&e.Expected.Equals(map));
+                }
+            }
+        }
         // The same old numeric command stays forbidden on the renamed row;
         // only its replacement with that receipt's exact identity may follow.
         foreach(long id in new[]{1L,2L})
