@@ -7,6 +7,87 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    // A native full refresh can retain own Undo while a different physical
+    // root was also edited. This is acknowledgement only: the caller must
+    // publish the COMPLETE authoritative Snapshot, never a partial overlay.
+    private static IReadOnlySet<Guid>? ConfirmFinancialRootFullRead(SqlConnection conn,SqlTransaction tx,string nonce,
+        ScopedFinancialBasis current,SqlWriteFeedCursor floor,SqlWriteFeedPage page,
+        IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
+        Guid session,CancellationToken token,SqlFinancialGraphOriginal? forwardBasis=null)
+    {
+        if(writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || session==Guid.Empty ||
+            current.Original.FixtureNonce!=nonce || current.Cursor.IsPartial ||
+            !current.Cursor.IsCompletedContinuationOf(floor) ||
+            page.Cursor.Version!=current.Cursor.Version || !page.Cursor.IsCompletedContinuationOf(current.Cursor) ||
+            !page.HasValidContinuationFrom(floor) || page.MoreInWindow || page.HasSilentJournalEntries ||
+            current.Cursor.ProtocolEpoch!=current.Original.Identity.ProtocolEpoch ||
+            forwardBasis is not null && (forwardBasis.Identity!=current.Original.Identity ||
+                forwardBasis.FixtureNonce!=nonce || !ReferenceEquals(writes[0].Command.Original.Graph,forwardBasis.Graph)))return null;
+        var values=new Dictionary<long,SqlWriteAppliedChange>();
+        var operations=new HashSet<Guid>();
+        var graph=forwardBasis?.Graph;
+        foreach(var (command,receipt) in writes)
+        {
+            token.ThrowIfCancellationRequested();
+            if(command.Original.Identity!=current.Original.Identity || command.FixtureNonce!=nonce ||
+                command.Intent.ProtocolEpoch!=floor.ProtocolEpoch || !command.IsAddressedFinancialRoot ||
+                graph is not null && !ReferenceEquals(command.Original.Graph,graph) ||
+                command.OwnFinancialRootValue(receipt,session) is not {} value ||
+                !values.TryAdd(value.Target.Id,value) || !operations.Add(receipt.OperationId))return null;
+            graph=command.ExpectedGraph;
+        }
+
+        // Prefer the existing strict proof. A guarded complete mixed window
+        // is allowed only for acknowledgement on the FULL native read. Check
+        // actual own receipt order, fingerprints, targets and disjointness.
+        if(!page.ProvesCellWrites(floor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true))
+        {
+            if(page.Notifications.Count<=writes.Count)return null;
+            int own=0;long previous=floor.Version;
+            var seen=new HashSet<Guid>();
+            foreach(var change in page.Notifications)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!page.ContainsNotificationAfter(floor,change) || change.CommitVersion<=previous ||
+                    !seen.Add(change.OperationId))return null;
+                previous=change.CommitVersion;
+                if(change.ClientSessionId==session)
+                {
+                    if(own>=writes.Count)return null;
+                    var receipt=writes[own++].Receipt;
+                    if(change.OperationId!=receipt.OperationId || change.RequestFingerprint!=receipt.RequestFingerprint ||
+                        !receipt.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).SequenceEqual(change.Targets))return null;
+                }
+                else if(operations.Contains(change.OperationId) || change.ClientSessionId==Guid.Empty || change.Targets.Count==0 ||
+                    change.Targets.Any(t=>t.Entity!=SqlWriteEntity.Position || values.ContainsKey(t.Id) ||
+                        t.Field is not ("price" or "purchase_price" or "qty" or "work_price" or "note")))
+                    return null;
+            }
+            if(own!=writes.Count)return null;
+        }
+
+        try
+        {
+            // The full read's optional root candidate capture carried exact
+            // native operands in this same Snapshot. Reuse those operands
+            // when complete; otherwise read just the affected roots together.
+            var operands=current.FinancialRoots?.Operands;
+            if(operands is null || values.Keys.Any(id=>!operands.ContainsKey(id)))
+                operands=SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,current.Original.Identity.ContractId,values.Keys.ToArray(),
+                    snapshotRead:true,token:token).ToDictionary(o=>o.PositionId);
+            foreach(var (command,receipt) in writes)
+            {
+                token.ThrowIfCancellationRequested();
+                if(command.OwnFinancialRootValue(receipt,session) is not {} delta ||
+                    !operands.TryGetValue(delta.Target.Id,out var operand) ||
+                    !command.MatchesAddressedFinancialRootReceipt(conn,tx,current.Original,operand,receipt,session,token))return null;
+            }
+            return operations;
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
+        {return null;}
+    }
+
     // One exact native result from the common confirmed FIFO. Its graph can
     // advance the parent and the mounted cost table only at this checkpoint.
     private sealed record OwnFinancialRootRead(ScopedFinancialBasis Financial,

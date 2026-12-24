@@ -189,7 +189,7 @@ public sealed record SqlWriteFeedPage
         return true;
     }
 
-    private bool HasSilentJournalEntries { get; }
+    internal bool HasSilentJournalEntries { get; }
 
     internal bool HasValidContinuationFrom(SqlWriteFeedCursor basis) =>
         !RequiresResync && MoreInWindow == Cursor.IsPartial && Cursor.IsPageContinuationOf(basis);

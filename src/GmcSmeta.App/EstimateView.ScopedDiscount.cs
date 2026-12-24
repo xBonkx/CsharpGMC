@@ -106,7 +106,8 @@ public partial class EstimateView
         SqlTotalsArticleOriginal? VerifiedHeaderSeries = null, IReadOnlySet<Guid>? FirstSupplierBurstProof = null,
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
         SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
-        Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null);
+        Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null,
+        Guid? FinancialRootHistoryOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -188,6 +189,11 @@ public partial class EstimateView
                 (requiredObserved is not null && !cursor.IsCompletedContinuationOf(requiredObserved)))
                 throw new SqlWriteDependencyException("Изменилось поколение истории S-01. Повторно откройте документ.");
             var enabled = checkpoint.EnabledKinds;
+            // Keep addressed financial-root history on the authoritative
+            // complete reader. Its exact old scalar mask is not the
+            // procurement-bearing current native proof.
+            bool financialRootHistoryRead=pending?.Adapter is SqlFinancialGraphCommand {IsAddressedFinancialRoot:true};
+            if(financialRootHistoryRead)checkCells=false;
             if (mayReuse && checkpoint.Unchanged)
                 return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
                     cursor, EnabledKinds: enabled);
@@ -622,7 +628,7 @@ public partial class EstimateView
                 rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
                 ? confirmedRates.Receipt.OperationId : null;
             var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
-                () => sparse?.FinancialRootOriginal is not null || checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
+                () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
                     TryReadOwnCellFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
                     requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
                     identityCells?.Owner == structureIdentity && (sparseCells is not null ||
@@ -700,6 +706,37 @@ public partial class EstimateView
                 else
                     financialBasis=financialBasis with {FinancialRoots=SqlFinancialGraphCommand.FinancialRootSeries.CaptureNative(conn,tx,financialBasis.Original,ct)};
             }
+            Guid? financialRootHistoryOperation=null;
+            // Do not preserve an own history suffix merely because the full
+            // graph happens to compare equal. The existing procurement row,
+            // NULL fact and each root's full native operands are also mandatory.
+            if(companySparse is null && financialBasis is {} fullRoot && !checkpoint.HistoryLost &&
+                requiredDisplayed is {} fullFloor && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                ReferenceEquals(fullRoot.Cursor,cursor))
+            {
+                if(identityBurstProof is null && sparse is {FinancialRootOriginal:{} firstRoot} fullRead &&
+                    checkpoint.Window is {} fullWindow && enabled.SetEquals(probeKinds!) &&
+                    fullRead.Writes.Length==companyGraphs.Length && fullRead.Writes.All(w=>w.Adapter is SqlFinancialGraphCommand) &&
+                    fullRead.Writes.Select(w=>w.Receipt.OperationId).ToHashSet().SetEquals(companyGraphs.Select(w=>w.Receipt.OperationId)))
+                {
+                    identityBurstProof=ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,fullWindow,
+                        fullRead.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray(),literalSession,ct,firstRoot);
+                    if(identityBurstProof is not null)StartupTrace.Mark("estimate_scoped_financial_root_series_full_exact");
+                }
+                if(pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedFinancialRoot:true} rootHistory} ownRoot &&
+                    companyGraphs.Length==0)
+                {
+                    // History may not have required a sparse probe. Read its
+                    // bounded complete window in this SAME full Snapshot.
+                    var historyWindow=checkpoint.Window ?? SqlWriteNotificationFeed.ReadCompleteWindow(conn,tx,fullFloor,token:ct);
+                    if(ConfirmFinancialRootFullRead(conn,tx,nonce,fullRoot,fullFloor,historyWindow,
+                        [(rootHistory,ownRoot.Receipt)],literalSession,ct) is {} operations && operations.Contains(ownRoot.Receipt.OperationId))
+                    {
+                        financialRootHistoryOperation=ownRoot.Receipt.OperationId;
+                        StartupTrace.Mark("estimate_scoped_financial_root_history_full_exact");
+                    }
+                }
+            }
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
@@ -723,7 +760,7 @@ public partial class EstimateView
                         (purchasePair.Projection?.Prepared?.MatchesOwner(identityCells,purchasePair.Key) ?? true)) &&
                     (purchasePair.Projection is null || purchasePair.Projection.Matches(cells) && purchasePair.Projection.MatchesDisplay(document))
                     ? purchasePair.Operation : null,
-                AddressedCostReadback: addressedCost,
+                AddressedCostReadback: addressedCost, FinancialRootHistoryOperation: financialRootHistoryOperation,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
                     pendingReadback, areaUndo, areaRedo, areaExpand, literalSession, ct));
@@ -1723,7 +1760,9 @@ public partial class EstimateView
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
                     discountCommand.MatchesReadback(discount, pending.Receipt)
                 : pending.Command.Adapter is SqlFinancialGraphCommand financial
-                    ? loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
+                    ? financial.IsAddressedFinancialRoot
+                        ? loaded.FinancialRootHistoryOperation==pending.Receipt.OperationId
+                        : loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
                 : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
                     ? number.IsPreparedBulkEstimate ? ReferenceEquals(loaded.VerifiedBulkGroup,pending.Receipt) :
                         number.IsOwnedSummarySupplierWorkCost
