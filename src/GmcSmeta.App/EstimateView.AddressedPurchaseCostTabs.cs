@@ -235,8 +235,11 @@ public partial class EstimateView
 
     private CostPurchaseEdit? CaptureSummaryPurchase(DataGridBeginningEditEventArgs e)
     {
+        // During an addressed read the exact owner is still mounted. CaptureCostPurchase
+        // checks CompanyRowAvailable for this specific physical ID and lease before returning.
         if (SummaryColumnKey(e.Column)!="m_ucost" || _summaryMode!="kp" || !ScopedSummaryUnfiltered ||
-            _estimate is not {Locked:false} || _summaryReadOnlyShape || !SummaryDisplayCurrent || _summarySupplierDialogOpen ||
+            _estimate is not {Locked:false} || _summaryReadOnlyShape || !SummaryDisplayOwnerCurrent ||
+            (_refreshing && _scopedCellBurst is not {AddressedPurchaseLane:true}) || _summarySupplierDialogOpen ||
             _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             e.Row.Item is not SummaryRow {Kind:"pos",IsTransport:false,IsWork:false,HasKids:false,IsFact:false,
                 SupplierMixed:false,SupplierGroupKey:null,SupplierRaw.Length:0,MemberIds:[var id]} row ||
@@ -338,6 +341,18 @@ public partial class EstimateView
         }
         return CaptureCostPurchase(row,e.Column,id,row.SystemId,row.Name,row.Unit,native.Qty,native.UPrice,native.Plan,
             row.CostUnitRaw,"summary",Owns,Project);
+    }
+
+    // Only the real BeginningEdit handler may retire this tab's unpublished ACK read.
+    // The complete candidate was already captured against both native publications.
+    private bool ContinueAddressedCostEdit(CostPurchaseEdit edit,object sender,DataGridBeginningEditEventArgs e,string mode)
+    {
+        if (!_refreshing && _reloadCancellation is null) return true;
+        var grid=mode=="materials"?MaterialsGrid:SummaryGrid;
+        return grid is not null && ReferenceEquals(sender,grid) &&
+            ReferenceEquals(edit.Row,e.Row.Item) && ReferenceEquals(edit.Column,e.Column) &&
+            ReferenceEquals(grid.ItemContainerGenerator.ItemFromContainer(e.Row),edit.Row) &&
+            edit.Owner() && TryContinueScopedInputReadback(mode,edit.Id);
     }
 
     // Null means the independently admitted old editor handles this input (e.g. formula).

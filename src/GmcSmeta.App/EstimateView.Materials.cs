@@ -2297,7 +2297,18 @@ public partial class EstimateView
     {
         _scopedMaterialsEditor = null;
         _addressedMaterialsPurchase = _scopedReadNonce is null ? null : CaptureMaterialsPurchase(e);
-        if (_addressedMaterialsPurchase is not null && _scopedCellBurst is not null) return;
+        if (_addressedMaterialsPurchase is {} purchase && _scopedCellBurst is not null)
+        {
+            if (!ContinueAddressedCostEdit(purchase,sender,e,"materials"))
+            {
+                _addressedMaterialsPurchase=null;
+                e.Cancel=true;
+            }
+            return;
+        }
+        // An ordinary scalar probe must not retire an addressed purchase lease.
+        if (_inputReadback is not null && _scopedCellBurst is {AddressedPurchaseLane:true})
+        { e.Cancel=true; return; }
         if (_scopedReadNonce is { } nonce)
         {
             if (_inputReadback is not null && e.Row.Item is MaterialsRow candidate &&

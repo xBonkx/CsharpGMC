@@ -1911,7 +1911,18 @@ public partial class EstimateView
     {
         _scopedSummaryInlineEdit = null;
         _addressedSummaryPurchase = _scopedReadNonce is null ? null : CaptureSummaryPurchase(e);
-        if (_addressedSummaryPurchase is not null && _scopedCellBurst is not null) return;
+        if (_addressedSummaryPurchase is {} purchase && _scopedCellBurst is not null)
+        {
+            if (!ContinueAddressedCostEdit(purchase,sender,e,"summary"))
+            {
+                _addressedSummaryPurchase=null;
+                e.Cancel=true;
+            }
+            return;
+        }
+        // Unproved fields or rows cannot consume the native purchase read lease.
+        if (_inputReadback is not null && _scopedCellBurst is {AddressedPurchaseLane:true})
+        { e.Cancel=true; return; }
         var column = SummaryColumnKey(e.Column);
         if (_scopedReadNonce is not null && _saveAwaitingReadback && _reloadCancellation is not null &&
             ReferenceEquals(sender, SummaryGrid) && e.Row.Item is SummaryRow candidate && _estimate is { Locked: false } &&
