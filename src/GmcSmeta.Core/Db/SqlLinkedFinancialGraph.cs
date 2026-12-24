@@ -548,6 +548,14 @@ internal static partial class SqlLinkedFinancialGraph
         long? estimateRootQuantity = null)
     {
         if (!Same(terminal, Read(conn, tx, before.OwnerId))) throw new SqlWriteDependencyException("Связанные суммы изменились после записи.");
+        RestoreChanges(conn,tx,before,terminal,estimateRootQuantity);
+    }
+
+    // The full writer checks its graph before calling this existing DML; the
+    // addressed purchase has independently checked its exact native proof.
+    internal static void RestoreChanges(SqlConnection conn, SqlTransaction tx, Snapshot before, Snapshot terminal,
+        long? estimateRootQuantity = null)
+    {
         var changes=Changes(before, terminal);
         if (estimateRootQuantity is long root)
         {
