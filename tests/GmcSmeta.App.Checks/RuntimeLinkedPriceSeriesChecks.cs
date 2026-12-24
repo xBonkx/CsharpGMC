@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -118,6 +119,43 @@ internal static class RuntimeLinkedPriceSeriesChecks
         }
         bool failed=candidates.Count!=targetCount, latency=true;
         if(failed)Console.WriteLine("LINKED_BLOCKER fewer than three eligible literal roots; two-root evidence only");
+        // Full independent canonical prefix, computed before the timed real
+        // inputs. The narrow optimized sparse projection is not this oracle.
+        var parentOracles=new Dictionary<long,EstimateDocument>();
+        var sectionOracles=new Dictionary<long,HashSet<int>>();
+        if(narrowOnly)
+        {
+            var prices=new Dictionary<int,decimal>();
+            var affected=new HashSet<int>();
+            foreach(var c in candidates)
+            {
+                prices.Add(c.Row.Id,c.Price);affected.Add(c.Row.Source.SystemId);
+                var section=document.Rows.SingleOrDefault(r=>r.IsSystem&&r.SystemId==c.Row.Source.SystemId);
+                if(section?.ParentSystemId is {} parent)affected.Add(parent);
+                var projected=document.Rows.Select(r=>!r.IsSystem&&prices.TryGetValue(r.Id,out decimal sell)?
+                    r with{Price=sell,Amount=Money.Amount(r.Qty,sell)}:r).ToArray();
+                var canonical=EstimateDeletePreview.Calculate(document,projected,document.RoundRows!.Value);
+                parentOracles.Add(c.Id,canonical with{Statistics=EstimateReader.Statistics(canonical.Totals)});
+                sectionOracles.Add(c.Id,new(affected));
+            }
+        }
+        bool HeaderExact(Candidate candidate)
+        {
+            if(!parentOracles.TryGetValue(candidate.Id,out var expected))return false;
+            string N2(decimal n)=>n.ToString("N2",CultureInfo.GetCultureInfo("ru-RU"));
+            string Label(string name)=>(page.FindName(name) as TextBlock)?.Text??"";
+            if(Label("MaterialsText")!=N2(expected.VatTop?expected.Totals.Materials:expected.Statistics.Materials)||
+                Label("TotalText")!=N2(expected.Totals.Total)||
+                !Label("VatText").EndsWith(N2(expected.Totals.Vat)+" ₽",StringComparison.Ordinal))return false;
+            foreach(int section in sectionOracles[candidate.Id])
+            {
+                var wanted=expected.Rows.SingleOrDefault(r=>r.IsSystem&&r.SystemId==section);
+                var shown=grid.Items.OfType<EditableEstimateRow>().Where(r=>r.IsSystem&&r.Source.SystemId==section).Take(2).ToArray();
+                if(wanted is null||shown is not [var visible]||visible.DisplayAmountText!=EstimateVisualPolicy.AmountText(wanted.Amount))return false;
+            }
+            return true;
+        }
+        var headerBeforeSql=new HashSet<long>();
         var session=(Guid)Field("_scopedSession")!;
         var oldHistory=History();
         var actual=new List<Candidate>();
@@ -140,24 +178,30 @@ internal static class RuntimeLinkedPriceSeriesChecks
             TextBox? editor;
             if(narrowOnly)
             {
-                // A real normal click and first/remainder text composition.
-                // No private BeginEdit call or editor.Text assignment.
-                var cell=ScopedEnterHarness.VisibleCell(grid,c.Row,col);
-                target=cell is null?"target_scroll":"target_visible";
-                if(cell is null){grid.ScrollIntoView(c.Row,col);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,c.Row,col);}
                 editor=null;
-                if(cell is not null)
+                // One ordinary dispatcher Input turn, same real click/text
+                // gestures, no private BeginEdit or editor.Text assignment.
+                grid.Dispatcher.Invoke(DispatcherPriority.Input,new Action(()=>
                 {
+                    if(actual.Count>0&&Outstanding(burst)&&HeaderExact(actual[^1]))headerBeforeSql.Add(actual[^1].Id);
+                    var cell=ScopedEnterHarness.VisibleCell(grid,c.Row,col);
+                    target=cell is null?"target_scroll":"target_visible";
+                    if(cell is null){grid.ScrollIntoView(c.Row,col);grid.UpdateLayout();cell=ScopedEnterHarness.VisibleCell(grid,c.Row,col);}
+                    if(cell is null)return;
+                    var source=grid.ItemsSource;
+                    bool Current()=>ReferenceEquals(grid.ItemsSource,source)&&ReferenceEquals(grid.CurrentCell.Item,c.Row)&&
+                        ReferenceEquals(grid.CurrentCell.Column,col)&&ReferenceEquals(cell.DataContext,c.Row);
                     GridEditingChecks.Click(cell,1);
+                    if(!Current()||!cell.IsKeyboardFocusWithin||cell.IsEditing)return;
                     var typed=GridEditingChecks.TypeAtCell(cell,c.Input[..1]);
                     var actualEditor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
-                    if(typed.Handled&&actualEditor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&actualEditor.Text==c.Input[..1]&&
-                        ReferenceEquals(grid.CurrentCell.Item,c.Row)&&ReferenceEquals(grid.CurrentCell.Column,col))
+                    if(typed.Handled&&actualEditor is {IsKeyboardFocusWithin:true,IsReadOnly:false}&&actualEditor.Text==c.Input[..1]&&Current())
                     {
                         if(c.Input.Length>1)TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,actualEditor,c.Input[1..]));
-                        if(NumberText.Parse(actualEditor.Text)==c.Price)editor=actualEditor;
+                        if(Current()&&ReferenceEquals(actualEditor,GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid)))&&
+                            NumberText.Parse(actualEditor.Text)==c.Price)editor=actualEditor;
                     }
-                }
+                }));
             }
             else editor=ScopedEnterHarness.Begin(grid,c.Row,col,(name,ms)=>
             {
@@ -193,13 +237,21 @@ internal static class RuntimeLinkedPriceSeriesChecks
             }
             burst=current;actual.Add(c);
             bool immediate=Paint(c,c.Row);
+            bool headerNow=narrowOnly&&Outstanding(burst)&&HeaderExact(c);
+            if(headerNow)headerBeforeSql.Add(c.Id);
             timings.Add((target,enterMs,nextMs,transition));
             messages.Add($"LINKED_ENTER row={c.Id} first_attempt=true target={target} pending_before={pendingBefore} pending_at_editor={pendingAtEditor} "+
-                $"enter_ms={enterMs:F1} next_ms={nextMs:F1} begin_ms={beginMs:F1} immediate={immediate} price={c.Row.PreviewPriceText} amount={c.Row.DisplayAmountText}");
+                $"enter_ms={enterMs:F1} next_ms={nextMs:F1} begin_ms={beginMs:F1} immediate={immediate} header_exact_at_enter={headerNow} price={c.Row.PreviewPriceText} amount={c.Row.DisplayAmountText}");
             if(!immediate)failed=true;
             if(enterMs>BudgetMs || transition && nextMs>BudgetMs)latency=false;
         }
+        if(narrowOnly&&actual.Count>0)
+            grid.Dispatcher.Invoke(DispatcherPriority.Input,new Action(()=>
+            {
+                if(Outstanding(burst)&&HeaderExact(actual[^1]))headerBeforeSql.Add(actual[^1].Id);
+            }));
         foreach(var message in messages)Console.WriteLine(message);
+        if(narrowOnly)Console.WriteLine($"LINKED_HEADER exact_before_sql_or_next_input={headerBeforeSql.Count}/{targetCount} full_canonical_oracle=true");
         foreach(var group in phases.GroupBy(x=>x.Name))
         {
             var times=group.Select(x=>x.Ms).Order().ToArray();
@@ -280,10 +332,11 @@ internal static class RuntimeLinkedPriceSeriesChecks
                 .ToLookup(r=>(long)r.Id);
             bool published=actual.All(c=>finalRows[c.Id].Take(2).ToArray() is [var row] &&
                 row.Source.Price==c.Price && row.Source.Amount==c.Amount && Paint(c,row));
-            if(!nativeExact || !nativeRoots || !historyExact || !published || confirmed!=targetCount)failed=true;
+            bool headerPublished=!narrowOnly||actual.Count>0&&HeaderExact(actual[^1]);
+            if(!nativeExact || !nativeRoots || !historyExact || !published || !headerPublished || confirmed!=targetCount)failed=true;
             var allNext=timings.Where(t=>t.Transition).Select(t=>t.Next).Order().ToArray();
             Console.WriteLine($"RESULT LinkedPrice confirmed={confirmed}/{targetCount} native_exact={nativeExact} native_roots={nativeRoots} "+
-                $"history_exact={historyExact} published={published} functional_pass={!failed} latency_budget_pass={latency} "+
+                $"history_exact={historyExact} published={published} header_published={headerPublished} header_before_sql={headerBeforeSql.Count}/{targetCount} functional_pass={!failed} latency_budget_pass={latency} "+
                 $"p95_next_ms={P95(allNext):F1} max_next_ms={Max(allNext):F1} max_enter_ms={Max(timings.Select(t=>t.Enter).ToArray()):F1} budget_ms={BudgetMs}");
         }
         if(narrowOnly&&!failed&&history.Length>oldHistory.Length&&history[^1].Command.Adapter is SqlFinancialGraphCommand last)
