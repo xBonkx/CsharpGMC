@@ -10,7 +10,7 @@ internal sealed partial class SqlFinancialGraphCommand
     // Linked stages and components can exist: the established purchase DML does
     // not write them. Other financial fields and actual procurement remain on
     // their existing reviewed routes. Do not publish this proof outside its owner.
-    internal sealed class AddressedPurchase
+    internal sealed partial class AddressedPurchase
     {
         private readonly SqlSectionIdentity owner;
         private readonly string nonce;
@@ -54,10 +54,16 @@ internal sealed partial class SqlFinancialGraphCommand
             }
             return reader.NextResult()?null:new ReadOnlyDictionary<long,AddressedPurchase>(proofs);
         }
-        private static SqlCommand Command(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,long? position,bool write)
+        private static SqlCommand Command(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,long? position,bool write,IReadOnlyList<long>? positions=null)
         {
             var hold=write?" WITH(HOLDLOCK,FORCESEEK)":""; var root=write?" WITH(UPDLOCK,HOLDLOCK,FORCESEEK)":"";
             var exact=position.HasValue?" AND p.id=@position":"";
+            if(positions is not null)
+            {
+                if(write || position.HasValue || positions.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || positions.Any(id=>id<=0) || positions.Distinct().Count()!=positions.Count)
+                    throw new ArgumentException("Invalid addressed purchase read set.");
+                exact=" AND p.id IN ("+string.Join(",",Enumerable.Range(0,positions.Count).Select(i=>"@rb"+i))+")";
+            }
             var cmd=new SqlCommand($"""
                 SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,p.name,p.unit,p.catalog_item_id,p.purchase_price,p.formulas,s.name,s.contract_id,c.name
                 FROM dbo.positions p{root} JOIN dbo.systems s{hold} ON s.id=p.system_id JOIN dbo.contracts c{hold} ON c.id=s.contract_id
@@ -68,6 +74,7 @@ internal sealed partial class SqlFinancialGraphCommand
                   AND NOT EXISTS(SELECT 1 FROM dbo.movements m{hold} WHERE m.position_id=p.id);
                 """,conn,tx);
             if(position.HasValue)cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position.Value;
+            if(positions is not null)for(int i=0;i<positions.Count;i++)cmd.Parameters.Add("@rb"+i,SqlDbType.BigInt).Value=positions[i];
             cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=owner.ContractId;
             return cmd;
         }

@@ -75,7 +75,15 @@ internal static class RuntimeInputBurstChecks
                 if(tab=="Estimate" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled) {purchase.IsChecked=true;page.UpdateLayout();}
                 long Id(object r)=>r switch {EditableEstimateRow x when !x.IsSystem=>x.Id,EstimateView.MaterialsRow {IsSystemHeader:false,IsGroup:false,IsSub:false,HasChildren:false} m=>m.PositionId,EstimateView.SummaryRow {Kind:"pos",HasKids:false} s=>s.PositionId,_=>0};
                 var ids=grid.Items.Cast<object>().Select(Id).Where(i=>i>0).Distinct().Take(100).ToArray();
-                object Row(long id)=>grid.Items.Cast<object>().First(r=>Id(r)==id);
+                var itemSource=grid.ItemsSource;
+                Dictionary<long,object> IndexRows()=>grid.Items.Cast<object>().Where(r=>Id(r)>0).GroupBy(Id).ToDictionary(g=>g.Key,g=>g.First());
+                var rowIndex=IndexRows();
+                object Row(long id)
+                {
+                    if(!ReferenceEquals(itemSource,grid.ItemsSource)){itemSource=grid.ItemsSource;rowIndex=IndexRows();}
+                    if(rowIndex.TryGetValue(id,out var row))return row;
+                    return grid.Items.Cast<object>().First(r=>Id(r)==id);
+                }
                 var columns=grid.Columns.Where(c=>!c.IsReadOnly && c.Visibility==Visibility.Visible).OrderBy(c=>c.DisplayIndex).ToArray();
                 string Key(DataGridColumn c)=>string.IsNullOrWhiteSpace(c.SortMemberPath)?c.Header?.ToString()??"?":c.SortMemberPath;
                 // The set is discovered from the actual mounted grid, not a hard-coded synthetic fixture.
@@ -106,6 +114,8 @@ internal static class RuntimeInputBurstChecks
                 }
                 var edits=new List<Edit>(); var allowed=columns;
                 if(allowed.Length==0 || ids.Length<(addressedOnly?30:40)){failed=true;continue;}
+                var buffered=new List<string>();var phases=new List<(string Name,double Ms)>();
+                void Emit(string line){if(addressedOnly&&!traceEnabled)buffered.Add(line);else Console.WriteLine(line);}
                 Stopwatch? previousEnter=null;
                 for(int i=0;i<30;i++)
                 {
@@ -113,7 +123,7 @@ internal static class RuntimeInputBurstChecks
                     var begin=Stopwatch.StartNew(); int attempts=0; TextBox? editor=null;
                     do
                     {
-                        Trace(tab,key,id,"before_begin"); attempts++; editor=ScopedEnterHarness.Begin(grid,Row(id),col);
+                        Trace(tab,key,id,"before_begin"); attempts++; editor=ScopedEnterHarness.Begin(grid,Row(id),col,addressedOnly?(name,ms)=>phases.Add((name,ms)):null);
                         Trace(tab,key,id,editor is null?"after_denied":"after_admitted",editor is not null);
                         if(editor!=null) break;
                         if(GridEditInteraction.EditingCellContent(grid) is not null){grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);Trace(tab,key,id,"cancel_non_text_editor",true);}
@@ -121,18 +131,18 @@ internal static class RuntimeInputBurstChecks
                         // no fixed sleep is inserted into the measured successful path.
                         var frame=new DispatcherFrame(); var retry=new DispatcherTimer(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(10)}; retry.Tick+=(_,_)=>{retry.Stop();frame.Continue=false;};retry.Start();Dispatcher.PushFrame(frame);
                     }while(begin.ElapsedMilliseconds<2000 && !Idle());
-                    double nextMs=previousEnter?.Elapsed.TotalMilliseconds??begin.Elapsed.TotalMilliseconds;
-                    if(editor is null){ Console.WriteLine($"BLOCKED {tab} field={key} row={id} ms={nextMs:F1} attempts={attempts} idle={Idle()}"); failed=true; previousEnter=null; continue; }
+                    double beginMs=begin.Elapsed.TotalMilliseconds; double nextMs=previousEnter?.Elapsed.TotalMilliseconds??beginMs;
+                    if(editor is null){ Emit($"BLOCKED {tab} field={key} row={id} ms={nextMs:F1} attempts={attempts} idle={Idle()}"); failed=true; previousEnter=null; continue; }
                     var old=editor.Text; var field=NativeField(tab,key); var text=addressedOnly?inputById[id]:TextFor(tab,key,field,old,i);
                     editor.Text=text;
-                    var enter=Stopwatch.StartNew(); previousEnter=enter; var utc=DateTime.UtcNow;
-                    Trace(tab,key,id,"before_enter",true); ScopedEnterHarness.Enter(grid); double enterMs=enter.Elapsed.TotalMilliseconds; Trace(tab,key,id,"after_enter",true);
+                    Trace(tab,key,id,"before_enter",true); var enter=Stopwatch.StartNew(); previousEnter=enter; var utc=DateTime.UtcNow;
+                    ScopedEnterHarness.Enter(grid); double enterMs=enter.Elapsed.TotalMilliseconds; Trace(tab,key,id,"after_enter",true);
                     edits.Add(new(id,key,field,text,enterMs,nextMs,attempts,old,"submitted"));
                     var visible=Row(id) switch {EditableEstimateRow r=>Convert.ToString(r.DisplayAmount,CultureInfo.InvariantCulture),EstimateView.MaterialsRow r=>r.PendingAmountText,EstimateView.SummaryRow r=>r.ShownMoney.Value.MSellText,_=>"?"};
-                    Console.WriteLine($"EDIT {tab} row={id} field={key} utc={utc:O} enter_ms={enterMs:F1} next_ms={nextMs:F1} attempts={attempts} visible_sale={visible}");
+                    Emit($"EDIT {tab} row={id} field={key} utc={utc:O} enter_ms={enterMs:F1} next_ms={nextMs:F1} begin_ms={beginMs:F1} attempts={attempts} visible_sale={visible}");
                     if(addressedOnly && Row(id) is EditableEstimateRow purchaseRow)
                     {
-                        Console.WriteLine($"VISIBLE_PURCHASE row={id} shown={purchaseRow.PreviewPurchaseText}");
+                        Emit($"VISIBLE_PURCHASE row={id} shown={purchaseRow.PreviewPurchaseText}");
                         if(!GsNumericMatches(purchaseRow.PreviewPurchaseText,text))failed=true;
                         var candidate=Field("_scopedCellBurst");
                         if(candidate?.GetType().GetField("AddressedPurchaseLane",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(candidate) is not true)
@@ -142,6 +152,12 @@ internal static class RuntimeInputBurstChecks
                         }
                     }
                     if(nextMs>Budget||enterMs>Budget) failed=true;
+                }
+                foreach(var line in buffered)Console.WriteLine(line);
+                foreach(var group in phases.GroupBy(x=>x.Name))
+                {
+                    var times=group.Select(x=>x.Ms).Order().ToArray();
+                    Console.WriteLine($"BEGIN_PHASE {tab} {group.Key} n={times.Length} p95_ms={times[(int)Math.Ceiling(times.Length*.95)-1]:F1} max_ms={times[^1]:F1}");
                 }
                 var settle=Stopwatch.StartNew(); Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle();},tab+" SQL/readback settle");
                 Console.WriteLine($"SETTLE {tab} utc={DateTime.UtcNow:O} ms={settle.Elapsed.TotalMilliseconds:F1} submitted={edits.Count}");

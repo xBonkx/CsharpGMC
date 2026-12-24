@@ -35,24 +35,27 @@ public partial class EstimateView
     // the existing SQL FIFO writes. The reader waits for all reserved inputs.
     private bool QueueCompanyQuantity(object row,long id,string name,string input,ScopedFinancialBasis? basis) =>
         QueueCompanyRow(row,id,name,input,basis,null);
-    private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed)
+    private bool QueueCompanyRow(object row, long id, string name, string input, ScopedFinancialBasis? basis,SqlFinancialGraphCommand.AddressedPurchase? addressed,Func<bool>? costOwner=null,Func<Action<PendingCellOutcome>?>? costPreview=null,Func<SqlWritePreparedCommand,Action<PendingCellOutcome>?>? costPreparedPreview=null)
     {
         var mode = _visibleEstimateMode;
         var field=addressed is null ? "qty" : "purchase_price";
         if (!CompanyRowAvailable(id,mode,addressed is not null) || _estimate is not { } doc || _scopedCursor is not { } cursor ||
-            _scopedReadNonce is not { } nonce || string.IsNullOrWhiteSpace(input)) return false;
+            _scopedReadNonce is not { } nonce || addressed is null && string.IsNullOrWhiteSpace(input) ||
+            addressed is not null && mode!="estimate" && (costOwner is null || costPreview is null || !costOwner())) return false;
         var session = _scopedSession;
         var identity = _scopedEstimateIdentity;
         var grid = row is MaterialsRow ? MaterialsGrid : row is SummaryRow ? SummaryGrid : EstimateGrid;
         if (grid is null) return false;
         var source = grid.ItemsSource;
         bool Owner() => ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(identity, _scopedEstimateIdentity) &&
-            ReferenceEquals(basis, mode == "summary" ? _scopedSummaryFinancial : mode == "materials" ? _scopedMaterialsFinancial : addressed is not null ? _scopedEstimateFinancial : null);
+            (addressed is not null ? ReferenceEquals(basis,_scopedEstimateFinancial) && (mode=="estimate" || costOwner?.Invoke()==true) :
+                ReferenceEquals(basis, mode == "summary" ? _scopedSummaryFinancial : mode == "materials" ? _scopedMaterialsFinancial : null));
         var burst = _scopedCellBurst ?? new ScopedCellBurst(doc, cursor, nonce, _sqlConnectionString, null)
             { CompanyRows = new(), AddressedPurchaseLane=addressed is not null, CostTabOwner = mode=="estimate" ? null : Owner };
         var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
         var preview = row is EditableEstimateRow kp ? BeginScopedPricePreview(kp,field,input) :
-            BeginCostTabQuantityPreview(row,input);
+            addressed is not null ? costPreview?.Invoke() : BeginCostTabQuantityPreview(row,input);
+        if(addressed is not null && preview is null)return false;
         var recovery = _cellRecovery.Begin([id],field,input,name);
         _scopedCellBurst = burst;
         burst.CompanyRows!.Add(id);
@@ -98,7 +101,8 @@ public partial class EstimateView
                         mode=="estimate" ? null : CaptureCostGridIdleRow(grid,row,Owner),preparedRecovery:recovery))
                     throw new SqlWriteDependencyException("Изменился исходный снимок количества.");
                 if (mode!="estimate" && basis is not null && mode == _visibleEstimateMode)
-                    try { preview = BeginPreparedCostTabQuantityPreview(row,[id],prepared) ?? preview; }
+                    try { if(addressed is null)preview=BeginPreparedCostTabQuantityPreview(row,[id],prepared)??preview;
+                        else if(Owner())preview+=costPreparedPreview?.Invoke(prepared); }
                     catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             }
             catch (Exception ex)

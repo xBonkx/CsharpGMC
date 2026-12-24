@@ -245,19 +245,25 @@ internal sealed class ScopedEnterHarness : IDisposable
         Console.WriteLine($"PASS {grid.Name}: exact native {field}, unchanged Enter, retired owner, deliberate precision change and own inverse.");
     }
 
-    internal static TextBox? Begin(DataGrid grid,object row,DataGridColumn column)
+    internal static TextBox? Begin(DataGrid grid,object row,DataGridColumn column,Action<string,double>? measure=null)
     {
-        grid.ScrollIntoView(row,column); grid.UpdateLayout();
+        long mark=measure is null?0:System.Diagnostics.Stopwatch.GetTimestamp();
+        void Phase(string name)
+        {
+            if(measure is null)return;
+            var end=System.Diagnostics.Stopwatch.GetTimestamp();
+            measure(name,System.Diagnostics.Stopwatch.GetElapsedTime(mark,end).TotalMilliseconds);mark=end;
+        }
+        grid.ScrollIntoView(row,column); grid.UpdateLayout();Phase("scroll_layout");
         grid.CurrentCell=new(row,column);
         if(grid.SelectionUnit==DataGridSelectionUnit.Cell)
         {grid.SelectedCells.Clear();grid.SelectedCells.Add(grid.CurrentCell);}
         else grid.SelectedItem=row;
-        grid.Focus();
-        if(!grid.BeginEdit()) return null;
-        grid.UpdateLayout();
-        return GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));
+        grid.Focus();Phase("selection_focus");
+        var opened=grid.BeginEdit();Phase("begin_edit");if(!opened)return null;
+        grid.UpdateLayout();Phase("editor_layout");
+        var editor=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid));Phase("find_editor");return editor;
     }
-
     internal static void Enter(DataGrid grid)
     {
         var box=GridEditInteraction.FindTextEditor(GridEditInteraction.EditingCellContent(grid))
