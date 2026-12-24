@@ -2,6 +2,7 @@ using System.Data;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -33,11 +34,15 @@ internal static class RuntimePhysicalInputChecks
         internal bool InitiallyVisible,VisibleAtInput,Clicked,ClickClean,Attempted,Ready,CommitAttempted,Committed,Immediate,Verified;
         internal bool FinancialLane,FinancialMoney,FinancialReceipt;
         internal Guid OperationId;
+        internal object? NativeBefore;
         internal int CommitEvents;
         internal double QueueMs,ScrollMs,ClickMs=double.NaN,FirstSymbolMs=double.NaN,InputMs=double.NaN,NextMs=double.NaN,EnterMs=double.NaN;
         internal DateTime? AttemptUtc,CommitUtc;
         // Allocated only for the explicit diagnostic run, not the normal budget run.
         internal long[]? WaitTicks;
+        internal double WaitCpuMs=double.NaN,EnterCpuMs=double.NaN;
+        internal int EnterCurrentCellChanges,EnterSelectionChanges,EnterLayoutUpdates,EnterScrollChanges;
+        internal double EnterScrollDistance;
         internal int[]? WaitOperations;
         internal double LocateEditorMs=double.NaN,PreviewKeyMs=double.NaN,BubbleKeyMs=double.NaN;
         internal void EnterPhase(string phase,double milliseconds)
@@ -58,6 +63,55 @@ internal static class RuntimePhysicalInputChecks
     // to the measured wait; the unclassified bucket is message pump/other time,
     // not evidence of SQL or rendering. Priority is not a callback identity.
     // No OperationPosted handler, reflection, per-operation I/O or dispatcher posts.
+    // Opt-in Windows thread CPU clock. Two native calls per measured span,
+    // no background sampling, messages, writes, or assumptions about unclassified
+    // wall time. CPU is for the whole span, not a single Dispatcher bucket.
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetThreadTimes(IntPtr thread,out long created,out long exited,out long kernel,out long user);
+    private static long ThreadCpuTicks()=>GetThreadTimes(GetCurrentThread(),out _,out _,out long kernel,out long user)?kernel+user:-1;
+    private static double ThreadCpuElapsed(long before)
+    {
+        long after=ThreadCpuTicks();
+        return before<0||after<before?double.NaN:(after-before)/10000d;
+    }
+
+    private sealed class NativeEnterObservation:IDisposable
+    {
+        private readonly DataGrid grid;
+        private readonly Sample sample;
+        private readonly ScrollChangedEventHandler scroll;
+        private readonly long started;
+        internal NativeEnterObservation(DataGrid grid,Sample sample)
+        {
+            this.grid=grid;this.sample=sample;
+            scroll=Scroll;
+            grid.CurrentCellChanged+=Cell;
+            grid.SelectionChanged+=Selection;
+            grid.LayoutUpdated+=Layout;
+            grid.AddHandler(ScrollViewer.ScrollChangedEvent,scroll,true);
+            started=ThreadCpuTicks();
+        }
+        private void Cell(object? sender,EventArgs e)=>sample.EnterCurrentCellChanges++;
+        private void Selection(object sender,SelectionChangedEventArgs e)=>sample.EnterSelectionChanges++;
+        private void Layout(object? sender,EventArgs e)=>sample.EnterLayoutUpdates++;
+        private void Scroll(object sender,ScrollChangedEventArgs e)
+        {
+            sample.EnterScrollChanges++;
+            sample.EnterScrollDistance+=Math.Abs(e.HorizontalChange)+Math.Abs(e.VerticalChange);
+        }
+        public void Dispose()
+        {
+            sample.EnterCpuMs=ThreadCpuElapsed(started);
+            grid.CurrentCellChanged-=Cell;
+            grid.SelectionChanged-=Selection;
+            grid.LayoutUpdated-=Layout;
+            grid.RemoveHandler(ScrollViewer.ScrollChangedEvent,scroll);
+        }
+    }
+
     private sealed class DispatcherWaitPhases:IDisposable
     {
         private const int Unclassified=11;
@@ -66,9 +120,12 @@ internal static class RuntimePhysicalInputChecks
         private Sample? _sample;
         private long _last;
         private bool _disposed;
-        internal DispatcherWaitPhases(Dispatcher dispatcher)
+        private readonly bool _cpu;
+        private long _cpuStart;
+        internal DispatcherWaitPhases(Dispatcher dispatcher,bool cpu)
         {
             _hooks=dispatcher.Hooks;
+            _cpu=cpu;
             _hooks.OperationStarted+=Started;
             _hooks.OperationCompleted+=Completed;
         }
@@ -80,6 +137,7 @@ internal static class RuntimePhysicalInputChecks
         internal void Begin(Sample sample,long requested)
         {
             _stack.Clear();_sample=sample;_last=requested;
+            if(_cpu)_cpuStart=ThreadCpuTicks();
         }
         private void Charge(long now)
         {
@@ -106,7 +164,9 @@ internal static class RuntimePhysicalInputChecks
         internal void End()
         {
             if(_sample is null)return;
-            Charge(Stopwatch.GetTimestamp());_sample=null;_stack.Clear();
+            Charge(Stopwatch.GetTimestamp());
+            if(_cpu)_sample.WaitCpuMs=ThreadCpuElapsed(_cpuStart);
+            _sample=null;_stack.Clear();
         }
         internal static void Log(string tab,Sample sample)
         {
@@ -115,9 +175,11 @@ internal static class RuntimePhysicalInputChecks
             string phases=string.Join(' ',Enumerable.Range(0,ticks.Length).Where(i=>ticks[i]>0||count[i]>0)
                 .Select(i=>$"{Bucket(i)}_ms={1000d*ticks[i]/Stopwatch.Frequency:F2} {Bucket(i)}_ops={count[i]}"));
             Console.WriteLine($"PHYSICAL_DISPATCHER {tab} index={sample.Slot.Index} initially_visible={sample.InitiallyVisible} queue_ms={sample.QueueMs:F2} "+
-                $"accounted_ms={1000d*ticks.Sum()/Stopwatch.Frequency:F2} {phases}");
+                $"accounted_ms={1000d*ticks.Sum()/Stopwatch.Frequency:F2} wait_ui_cpu_ms={sample.WaitCpuMs:F2} {phases}");
             Console.WriteLine($"PHYSICAL_ENTER_PHASE {tab} index={sample.Slot.Index} enter_ms={sample.EnterMs:F2} "+
-                $"locate_editor_ms={sample.LocateEditorMs:F2} preview_key_ms={sample.PreviewKeyMs:F2} bubble_key_ms={sample.BubbleKeyMs:F2}");
+                $"locate_editor_ms={sample.LocateEditorMs:F2} preview_key_ms={sample.PreviewKeyMs:F2} bubble_key_ms={sample.BubbleKeyMs:F2} "+
+                $"enter_ui_cpu_ms={sample.EnterCpuMs:F2} current_cell_changes={sample.EnterCurrentCellChanges} selection_changes={sample.EnterSelectionChanges} "+
+                $"layout_updates={sample.EnterLayoutUpdates} scroll_changes={sample.EnterScrollChanges} scroll_distance={sample.EnterScrollDistance:F2}");
         }
         public void Dispose()
         {
@@ -131,13 +193,15 @@ internal static class RuntimePhysicalInputChecks
     {
         bool financialSingle=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS")=="1";
         bool financialMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_MIXED")=="1";
-        bool sameRoot=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_SAME_ROOT")=="1";
+        bool repeatField=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_REPEAT_FIELD")=="1";
+        bool sameRoot=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_SAME_ROOT")=="1" || repeatField;
         bool financialRoots=financialSingle||financialMixed;
         if(sameRoot&&!financialMixed)throw new InvalidOperationException("Same-root check requires mixed financial mode");
         bool mixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1";
         bool ownHistory=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_FINANCIAL_HISTORY")=="1";
-        bool dispatcherDiagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1";
-        if(dispatcherDiagnostic)Console.WriteLine($"PHYSICAL_DIAGNOSTICS dispatcher_phases=True startup_trace={StartupTrace.Enabled} no_per_event_io=True");
+        bool nativeDiagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_NATIVE_PHASES")=="1";
+        bool dispatcherDiagnostic=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_DISPATCHER_PHASES")=="1" || nativeDiagnostic;
+        if(dispatcherDiagnostic)Console.WriteLine($"PHYSICAL_DIAGNOSTICS dispatcher_phases=True native_phases={nativeDiagnostic} startup_trace={StartupTrace.Enabled} no_per_event_io=True");
         if(Environment.GetEnvironmentVariable("GMC_INPUT_DISPOSABLE_COPY")!="YES" ||
             financialSingle&&financialMixed || financialRoots==mixed || ownHistory&&!financialRoots ||
             Environment.GetEnvironmentVariable("GMC_COST_DOCUMENT")!=document.ToString(CultureInfo.InvariantCulture))
@@ -212,10 +276,11 @@ internal static class RuntimePhysicalInputChecks
                 // admission bypass or preflight into private methods.
                 for(int i=0;i<NumericQuota/NumericFields.Length;i++)
                 {
-                    Plan("qty");
+                    string field=repeatField?NumericFields[i%NumericFields.Length]:"qty";
+                    Plan(field);
                     long id=slots[^1].Id;
-                    slots.Add(new(slots.Count+1,"price",id,false));
-                    slots.Add(new(slots.Count+1,"purchase_price",id,false));
+                    slots.Add(new(slots.Count+1,repeatField?field:"price",id,false));
+                    slots.Add(new(slots.Count+1,repeatField?field:"purchase_price",id,false));
                 }
             }
             else for(int i=0;i<NumericQuota;i++)
@@ -223,7 +288,7 @@ internal static class RuntimePhysicalInputChecks
                 Plan(financialSingle?(tab=="Estimate"?"price":"purchase_price"):NumericFields[i%NumericFields.Length]);
                 if(!financialRoots&&(i+1)%5==0)Plan((i/5)%2==0?"name":"unit");
             }
-            Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(financialRoots?0:TextQuota)} financial_roots={financialRoots} same_root={sameRoot} unique_roots={used.Count} "+
+            Console.WriteLine($"PHYSICAL_PLAN {tab} numeric={NumericQuota} text={(financialRoots?0:TextQuota)} financial_roots={financialRoots} same_root={sameRoot} repeat_field={repeatField} unique_roots={used.Count} "+
                 $"actual_candidates={roots.Length} existing_null_fact_preferred={used.Count(preferred.Contains)} columns={string.Join('|',columns.Keys)}");
             // Native baseline/verification SQL is explicitly outside the timed UI
             // loop; existing NULL-fact procurement and formulas do not filter rows.
@@ -243,7 +308,7 @@ internal static class RuntimePhysicalInputChecks
             var financialQueues=new HashSet<object>(ReferenceEqualityComparer.Instance);
             long previousEnter=0;
             string stamp=DateTime.UtcNow.ToString("HHmmssfff",CultureInfo.InvariantCulture);
-            using var dispatchPhases=dispatcherDiagnostic?new DispatcherWaitPhases(grid.Dispatcher):null;
+            using var dispatchPhases=dispatcherDiagnostic?new DispatcherWaitPhases(grid.Dispatcher,nativeDiagnostic):null;
             foreach(var slot in slots)
             {
                 var sample=new Sample(slot);samples.Add(sample);
@@ -252,7 +317,18 @@ internal static class RuntimePhysicalInputChecks
                 if(slot.Id<=0 || !columns.TryGetValue(slot.Field,out var column) ||
                     !before.TryGetValue((slot.Id,slot.Field),out var prior))
                 {sample.Reason="missing_distinct_root_column_or_native_baseline";Log(tab,sample);continue;}
-                sample.Input=InputFor(slot,prior,stamp);
+                if(repeatField&&priorChanges.TryGetValue(slot.Id,out var ownPrior))
+                {
+                    var sameField=ownPrior.Where(c=>c.Target.Field==slot.Field).ToArray();
+                    if(sameField.Length>0)prior=sameField[^1].Desired.Value;
+                    // A -> B -> A: actual return to the first accepted literal.
+                    // Even a native NULL baseline is supported without fabricating a
+                    // clear input; every operation remains a real distinct change.
+                    sample.Input=sameField.Length==2&&sameField[0].Desired.Value is double firstValue?
+                        firstValue.ToString("0.00",CultureInfo.InvariantCulture):InputFor(slot,prior,stamp);
+                }
+                else sample.Input=InputFor(slot,prior,stamp);
+                sample.NativeBefore=prior;
                 Console.WriteLine($"PHYSICAL_REQUEST {tab} index={slot.Index} row={slot.Id} field={slot.Field} numeric={slot.Numeric} known_repro={slot.Known} utc={DateTime.UtcNow:O}");
                 dispatchPhases?.Prepare(sample);
                 long requested=Stopwatch.GetTimestamp();
@@ -359,8 +435,9 @@ internal static class RuntimePhysicalInputChecks
                             {
                                 var change=new SqlWriteChange(new(SqlWriteEntity.Position,slot.Id,slot.Field),
                                     SqlWriteValue.From(prior),SqlWriteValue.From(raw));
-                                var prefix=sameRoot&&priorChanges.TryGetValue(slot.Id,out var previous)?
-                                    previous.Append(change).ToArray():[change];
+                                SqlWriteChange[] prefix=sameRoot&&priorChanges.TryGetValue(slot.Id,out var previous)?
+                                    previous.Append(change).GroupBy(c=>c.Target).Select(g=>
+                                        new SqlWriteChange(g.Key,g.First().Expected,g.Last().Desired)).ToArray():[change];
                                 var post=SqlServerCostSummary.PreparedMoneyRows(data with{Rows=[native]},[slot.Id],prefix).GetValueOrDefault(slot.Id);
                                 if(post is not null)
                                     expectedMoney=[SumText(post.MCost),SumText(post.MSell),
@@ -378,6 +455,7 @@ internal static class RuntimePhysicalInputChecks
                     try
                     {
                         Action<string,double>? enterPhase=dispatcherDiagnostic?sample.EnterPhase:null;
+                        using var nativeObserver=nativeDiagnostic?new NativeEnterObservation(grid,sample):null;
                         sample.CommitAttempted=true;sample.CommitUtc=DateTime.UtcNow;previousEnter=Stopwatch.GetTimestamp();
                         ScopedEnterHarness.Enter(grid,enterPhase);
                         sample.EnterMs=Stopwatch.GetElapsedTime(previousEnter).TotalMilliseconds;
@@ -445,11 +523,13 @@ internal static class RuntimePhysicalInputChecks
             Console.WriteLine($"PHYSICAL_SETTLE {tab} ms={settle.Elapsed.TotalMilliseconds:F1} committed={samples.Count(s=>s.Committed)} unsafe={Unsafe()} utc={DateTime.UtcNow:O}");
             if(dispatcherDiagnostic)foreach(var sample in samples)DispatcherWaitPhases.Log(tab,sample);
             var after=ReadNative(connection,nonce,document,samples.Where(s=>s.Committed).Select(s=>s.Slot.Id));
+            var lastInputs=samples.Where(s=>s.Committed).GroupBy(s=>(s.Slot.Id,s.Slot.Field)).ToDictionary(g=>g.Key,g=>g.Last());
             foreach(var sample in samples.Where(s=>s.Committed))
             {
+                var terminal=lastInputs[(sample.Slot.Id,sample.Slot.Field)];
                 sample.Verified=after.TryGetValue((sample.Slot.Id,sample.Slot.Field),out var observed) &&
-                    MatchesNative(sample.Slot.Field,observed,sample.Input);
-                Console.WriteLine($"PHYSICAL_SQL {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} verified={sample.Verified}");
+                    MatchesNative(sample.Slot.Field,observed,terminal.Input);
+                Console.WriteLine($"PHYSICAL_SQL {tab} index={sample.Slot.Index} row={sample.Slot.Id} field={sample.Slot.Field} verified={sample.Verified} terminal_input_index={terminal.Slot.Index}");
             }
             if(financialRoots)
                 VerifyFinancialReceipts(tab,samples,financialBursts,financialQueues.Count,connection,nonce,before,after,
@@ -478,7 +558,8 @@ internal static class RuntimePhysicalInputChecks
         var entries=bursts.SelectMany(b=>((System.Collections.IEnumerable)
             (Member(b,"Accepted")??throw new InvalidOperationException("Lost financial FIFO entries")))
             .Cast<object>().Select(e=>(Burst:b,Entry:e))).ToArray();
-        var byId=entries.ToLookup(e=>(Member(e.Entry,"Id") is long id?id:0,Member(e.Entry,"Field") as string??""));
+        var byId=entries.GroupBy(e=>(Member(e.Entry,"Id") is long id?id:0,Member(e.Entry,"Field") as string??""))
+            .ToDictionary(g=>g.Key,g=>new Queue<(object Burst,object Entry)>(g));
         // Follow every raw formula-map receipt in input order. For a quantity
         // change followed by sale/purchase, the final map is not the initial map.
         var maps=before.Where(p=>p.Key.Field=="formulas").ToDictionary(p=>p.Key.Id,p=>p.Value);
@@ -486,9 +567,9 @@ internal static class RuntimePhysicalInputChecks
         var prefixes=new Dictionary<object,List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>>(ReferenceEqualityComparer.Instance);
         foreach(var sample in samples.Where(s=>s.Committed))
         {
-            var entriesForRow=byId[(sample.Slot.Id,sample.Slot.Field)].Take(2).ToArray();
             bool exact=false;
-            if(entriesForRow is [var pair] && Equals(Member(pair.Entry,"Field"),sample.Slot.Field) &&
+            if(byId.TryGetValue((sample.Slot.Id,sample.Slot.Field),out var pendingEntries) &&
+                pendingEntries.TryDequeue(out var pair) && Equals(Member(pair.Entry,"Field"),sample.Slot.Field) &&
                 Member(pair.Burst,"FinancialRootBasis") is {} basis &&
                 Member(basis,"FinancialRoots") is SqlFinancialGraphCommand.FinancialRootSeries series &&
                 Member(pair.Entry,"Command") is SqlWritePreparedCommand cmd &&
@@ -505,6 +586,7 @@ internal static class RuntimePhysicalInputChecks
                     series.OwnsCommand(graph,original,sample.Slot.Id,sample.Slot.Field,reservation) &&
                     series.FollowsConfirmedPrefix(graph,prefix,session) && series.OwnsReceipt(graph,own,session) && value is not null &&
                     value.Target.Id==sample.Slot.Id && value.Target.Field==sample.Slot.Field &&
+                    Equals(value.Before.Value,sample.NativeBefore) &&
                     MatchesNative(sample.Slot.Field,value.After.Value,sample.Input) &&
                     own.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Field=="formulas").All(c=>
                         c.Target.Id==sample.Slot.Id&&maps.TryGetValue(c.Target.Id,out var map)&&Equals(map,c.Before.Value));
@@ -548,7 +630,7 @@ internal static class RuntimePhysicalInputChecks
         }
         // Extra or missing retained commands are not independent successful inputs.
         if(entries.Length!=samples.Count(s=>s.Committed)||queues!=1||
-            prefixedCount()!=entries.Length||
+            prefixedCount()!=entries.Length||byId.Values.Any(q=>q.Count!=0)||
             after.Where(p=>p.Key.Field=="formulas").Any(p=>!maps.TryGetValue(p.Key.Id,out var map)||!Equals(map,p.Value)))
             foreach(var sample in samples)sample.FinancialReceipt=false;
         Console.WriteLine($"FINANCIAL_FIFO {tab} entries={entries.Length} committed={samples.Count(s=>s.Committed)} queues={queues} exact_ordered_prefix={prefixedCount()}");
