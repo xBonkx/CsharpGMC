@@ -67,6 +67,7 @@ internal static class RuntimeInputBurstChecks
             bool failed=false;
             bool addressedOnly=Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_PURCHASE_ONLY")=="1";
             bool waitOwnReadback=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_OWN_READBACK")=="1";
+            bool verifyOwnUndo=addressedOnly && Environment.GetEnvironmentVariable("GMC_INPUT_ADDRESSED_OWN_UNDO")=="1";
             foreach(var tab in addressedOnly?new[]{"Estimate"}:new[]{"Estimate","Materials","Summary"})
             {
                 var t0=DateTime.UtcNow; var timer=Stopwatch.StartNew(); ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
@@ -91,6 +92,7 @@ internal static class RuntimeInputBurstChecks
                 // The set is discovered from the actual mounted grid, not a hard-coded synthetic fixture.
                 Console.WriteLine($"COLUMNS {tab} editable_candidates={string.Join('|',columns.Select(Key))} hidden={string.Join('|',grid.Columns.Where(c=>!c.IsReadOnly&&c.Visibility!=Visibility.Visible).Select(Key))}");
                 var inputById=new Dictionary<long,string>();
+                var rawPurchaseBefore=new Dictionary<long,object?>();
                 if(addressedOnly)
                 {
                     var basis=Field("_scopedEstimateFinancial")??throw new InvalidOperationException("Missing real financial original");
@@ -101,7 +103,12 @@ internal static class RuntimeInputBurstChecks
                         if(!proofs.TryGetValue(row.Id,out var proof))continue;
                         var native=original.Graph.Cells[new(SqlWriteEntity.Position,row.Id,"purchase_price")].Value;
                         var input=(native is double value?value+1.25:17.25).ToString("R",CultureInfo.InvariantCulture);
-                        if(proof.AllowsLiteral(original,input))inputById.TryAdd(row.Id,input);
+                        if(verifyOwnUndo && inputById.Count==29)
+                        {
+                            if(native is not double)continue;
+                            input=""; // an actual nonempty cell, cleared through the existing writer
+                        }
+                        if(proof.AllowsLiteral(original,input) && inputById.TryAdd(row.Id,input))rawPurchaseBefore.Add(row.Id,native);
                         if(inputById.Count==30)break;
                     }
                     ids=inputById.Keys.ToArray();columns=columns.Where(c=>c.SortMemberPath=="purchase").ToArray();
@@ -118,15 +125,17 @@ internal static class RuntimeInputBurstChecks
                 if(allowed.Length==0 || ids.Length<(addressedOnly?30:40)){failed=true;continue;}
                 var buffered=new List<string>();var phases=new List<(string Name,double Ms)>();
                 void Emit(string line){if(addressedOnly&&!traceEnabled)buffered.Add(line);else Console.WriteLine(line);}
+                var targetLatency=new List<(string Target,double Next,double Enter)>();
                 Stopwatch? previousEnter=null;
                 object? heldLease=null;
                 for(int i=0;i<30;i++)
                 {
                     var col=allowed[i%allowed.Length]; var id=ids[addressedOnly?i:i+10]; var key=Key(col);
+                    var targetVisibility="unknown";
                     var begin=Stopwatch.StartNew(); int attempts=0; TextBox? editor=null;
                     do
                     {
-                        Trace(tab,key,id,"before_begin"); attempts++; editor=ScopedEnterHarness.Begin(grid,Row(id),col,addressedOnly?(name,ms)=>phases.Add((name,ms)):null);
+                        Trace(tab,key,id,"before_begin"); attempts++; editor=ScopedEnterHarness.Begin(grid,Row(id),col,addressedOnly?(name,ms)=>{phases.Add((name,ms)); if(name is "target_visible" or "target_scroll")targetVisibility=name;}:null);
                         Trace(tab,key,id,editor is null?"after_denied":"after_admitted",editor is not null);
                         if(editor!=null) break;
                         if(GridEditInteraction.EditingCellContent(grid) is not null){grid.CancelEdit(DataGridEditingUnit.Cell);grid.CancelEdit(DataGridEditingUnit.Row);Trace(tab,key,id,"cancel_non_text_editor",true);}
@@ -141,12 +150,13 @@ internal static class RuntimeInputBurstChecks
                     Trace(tab,key,id,"before_enter",true); var enter=Stopwatch.StartNew(); previousEnter=enter; var utc=DateTime.UtcNow;
                     ScopedEnterHarness.Enter(grid); double enterMs=enter.Elapsed.TotalMilliseconds; Trace(tab,key,id,"after_enter",true);
                     edits.Add(new(id,key,field,text,enterMs,nextMs,attempts,old,"submitted"));
+                    if(i>0 && !(waitOwnReadback && i==1))targetLatency.Add((targetVisibility,nextMs,enterMs));
                     var visible=Row(id) switch {EditableEstimateRow r=>Convert.ToString(r.DisplayAmount,CultureInfo.InvariantCulture),EstimateView.MaterialsRow r=>r.PendingAmountText,EstimateView.SummaryRow r=>r.ShownMoney.Value.MSellText,_=>"?"};
                     Emit($"EDIT {tab} row={id} field={key} utc={utc:O} enter_ms={enterMs:F1} next_ms={nextMs:F1} begin_ms={beginMs:F1} attempts={attempts} visible_sale={visible}");
                     if(addressedOnly && Row(id) is EditableEstimateRow purchaseRow)
                     {
                         Emit($"VISIBLE_PURCHASE row={id} shown={purchaseRow.PreviewPurchaseText}");
-                        if(!GsNumericMatches(purchaseRow.PreviewPurchaseText,text))failed=true;
+                        if(text.Length==0 ? !string.IsNullOrWhiteSpace(purchaseRow.PreviewPurchaseText) : !GsNumericMatches(purchaseRow.PreviewPurchaseText,text))failed=true;
                         var candidate=Field("_scopedCellBurst");
                         if(candidate?.GetType().GetField("AddressedPurchaseLane",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)?.GetValue(candidate) is not true)
                         {
@@ -179,6 +189,11 @@ internal static class RuntimeInputBurstChecks
                     var times=group.Select(x=>x.Ms).Order().ToArray();
                     Console.WriteLine($"BEGIN_PHASE {tab} {group.Key} n={times.Length} p95_ms={times[(int)Math.Ceiling(times.Length*.95)-1]:F1} max_ms={times[^1]:F1}");
                 }
+                foreach(var group in targetLatency.GroupBy(x=>x.Target))
+                {
+                    var next=group.Select(x=>x.Next).Order().ToArray();
+                    Console.WriteLine($"TARGET {tab} {group.Key} n={next.Length} next_p95_ms={next[(int)Math.Ceiling(next.Length*.95)-1]:F1} next_max_ms={next[^1]:F1} enter_max_ms={group.Max(x=>x.Enter):F1}");
+                }
                 var settle=Stopwatch.StartNew(); Program.PumpUntil(()=>{Trace(tab,"settle",0,"settle");return Idle();},tab+" SQL/readback settle");
                 Console.WriteLine($"SETTLE {tab} utc={DateTime.UtcNow:O} ms={settle.Elapsed.TotalMilliseconds:F1} submitted={edits.Count}");
                 using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,lease.Nonce);
@@ -187,8 +202,32 @@ internal static class RuntimeInputBurstChecks
                     if(e.NativeField is null){Console.WriteLine($"UNVERIFIED {tab} field={e.Field} row={e.Id} (non-position storage)");failed=true;continue;}
                     using var command=new SqlCommand("SELECT ["+e.NativeField+"] FROM dbo.positions WHERE id=@id",conn);
                     command.Parameters.AddWithValue("@id",e.Id); var actual=command.ExecuteScalar();
-                    var match=actual is string s ? s==e.Text : double.TryParse(e.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out double n) && actual is not null and not DBNull && Math.Abs(Convert.ToDouble(actual)-n)<.00001;
+                    var match=addressedOnly && e.Text.Length==0 ? actual is DBNull : actual is string s ? s==e.Text : double.TryParse(e.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out double n) && actual is not null and not DBNull && Math.Abs(Convert.ToDouble(actual)-n)<.00001;
                     Console.WriteLine($"SQL {tab} field={e.Field} row={e.Id} verified={match}"); if(!match)failed=true;
+                }
+                if(verifyOwnUndo && edits.Count==30)
+                {
+                    var last=edits[^1];
+                    if(last.Text!="" || rawPurchaseBefore[last.Id] is not double oldPrice)throw new InvalidOperationException("Clear test did not use a populated native cell");
+                    int History(string key)=>(Field(key) as System.Collections.ICollection)?.Count??0;
+                    bool NativeMatch(Edit e,bool undo)
+                    {
+                        using var query=new SqlCommand("SELECT purchase_price FROM dbo.positions WHERE id=@id",conn);
+                        query.Parameters.AddWithValue("@id",e.Id);var actual=query.ExecuteScalar();
+                        return undo && e.Id==last.Id ? actual is double d && d.Equals(oldPrice) :
+                            e.Text=="" ? actual is DBNull : actual is double n && n.Equals(double.Parse(e.Text,CultureInfo.InvariantCulture));
+                    }
+                    foreach(bool undo in new[]{true,false})
+                    {
+                        int priorHistory=History(undo?"_scopedUndo":"_scopedRedo");
+                        if(page.FindName(undo?"UndoButton":"RedoButton") is not Button {IsEnabled:true} button || priorHistory<1)
+                            throw new InvalidOperationException("Actual history button disabled after own ACK");
+                        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Program.PumpUntil(()=>Idle() && History(undo?"_scopedUndo":"_scopedRedo")==priorHistory-1,undo?"actual own Undo":"actual own Redo");
+                        bool exact=edits.All(e=>NativeMatch(e,undo));
+                        Console.WriteLine($"HISTORY {(undo?"UNDO":"REDO")} exact_native={exact} all_30_peers_unchanged={exact}");
+                        if(!exact || Field("_serverConflict") is true || Field("_saveError") is not null)throw new InvalidOperationException("Own history did not preserve the other accepted cells");
+                    }
                 }
                 var lat=edits.Skip(1).Select(e=>e.NextMs).Order().ToArray();
                 if(lat.Length>0) Console.WriteLine($"RESULT {tab} edits={edits.Count}/30 p95_ms={lat[(int)Math.Ceiling(lat.Length*.95)-1]:F1} max_ms={lat[^1]:F1} enter_max_ms={edits.Max(e=>e.EnterMs):F1}");
