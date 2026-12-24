@@ -667,7 +667,7 @@ internal static class RuntimePhysicalInputChecks
                 (Guid)(state("_scopedSession")??throw new InvalidOperationException("Missing scoped session")));
             bool history=sample.FinancialReceipt&&VerifyHistory("Passive"+target,page,connection,nonce,document,[sample],prior,final,state,idle,unsafeState,expectedCount:1);
             bool pass=warmRetained&&selected&&covered&&retains&&fenced&&sample.FinancialMoney&&sample.Verified&&sample.FinancialReceipt&&targetExact&&history;
-            Console.WriteLine($"PHYSICAL_PASSIVE_RESULT target={target} pass={pass} native={sample.Verified} own_receipt={sample.FinancialReceipt} target_money_exact={targetExact} own_history={history} target_edit_during_pending=false");
+            Console.WriteLine($"PHYSICAL_PASSIVE_RESULT target={target} pass={pass} native={sample.Verified} own_receipt={sample.FinancialReceipt} target_money_exact={targetExact} own_history={history} target_editor_ready_during_pending={!fenced}");
             failed|=!pass;
         }
         return failed?1:0;
