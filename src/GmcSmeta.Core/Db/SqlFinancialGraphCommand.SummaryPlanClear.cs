@@ -156,18 +156,25 @@ internal sealed partial class SqlFinancialGraphCommand
             cell.Value.Value is long parent && ids.Contains(parent));
 
     internal static bool MatchesLinkedSummaryPlanSystem(SqlFinancialGraphOriginal original, long system,
+        IReadOnlyList<SummaryPlanClearTarget> members) =>
+        members.All(member => member.Row.System == system) && MatchesLinkedSummaryPlanSystems(original,members);
+
+    internal static bool MatchesLinkedSummaryPlanSystems(SqlFinancialGraphOriginal original,
         IReadOnlyList<SummaryPlanClearTarget> members)
     {
-        if (system <= 0 ||
-            !(SupportsSummaryNumberedMainPlanClear(original) || SupportsSummaryLegalAddendumPlanClear(original)) ||
-            !original.Graph.Cells.TryGetValue(new(SqlWriteEntity.System, system, "contract_id"), out var owner) ||
-            !owner.MatchesNative(original.Identity.ContractId) || !ValidSummaryPlanTargets(original, members))
-            return false;
-        // The entire native system is a guard even if the filter shows only a few rows.
-        var ids = members.Select(member => member.Row.Position).ToHashSet();
-        return !SummaryPlanHasChildren(original, ids) && ids.SetEquals(original.Graph.Cells.Where(cell =>
-            cell.Key is { Entity: SqlWriteEntity.Position, Field: "system_id" } && cell.Value.MatchesNative(system))
-            .Select(cell => cell.Key.Id));
+        if (!(SupportsSummaryNumberedMainPlanClear(original) || SupportsSummaryLegalAddendumPlanClear(original)) ||
+            !ValidSummaryPlanTargets(original,members)) return false;
+        var systems=members.Select(member=>member.Row.System).ToHashSet();
+        if (systems.Any(system=>!original.Graph.Cells.TryGetValue(new(SqlWriteEntity.System,system,"contract_id"),out var owner) ||
+            !owner.MatchesNative(original.Identity.ContractId))) return false;
+        // Every selected system must be complete, with no children anywhere
+        // in the graph. The exact native system_id of each target was already
+        // proved above; one scan also excludes all missing members across
+        // systems rather than rescanning the graph for each system.
+        var ids=members.Select(member=>member.Row.Position).ToHashSet();
+        return !original.Graph.Cells.Any(cell=>cell.Key.Entity==SqlWriteEntity.Position && cell.Value.Value is long id &&
+            (cell.Key.Field=="parent_id" && ids.Contains(id) ||
+             cell.Key.Field=="system_id" && systems.Contains(id) && !ids.Contains(cell.Key.Id)));
     }
 
     internal static SqlFinancialGraphCommand CreateSummaryPlanClear(SqlFinancialGraphOriginal original,
@@ -264,8 +271,7 @@ internal sealed partial class SqlFinancialGraphCommand
             targets.Add(target);
         }
         if (seen!=changes.Count || addendum && (targets.Count!=source.Rows.Length ||
-            targets.Select(t=>t.Row.System).Distinct().Count()!=1 ||
-            !MatchesLinkedSummaryPlanSystem(basis,targets[0].Row.System,targets))) throw Invalid();
+            !MatchesLinkedSummaryPlanSystems(basis,targets))) throw Invalid();
         return (basis,targets.ToArray());
         static SqlWriteDependencyException Invalid() => new("Не подтверждены исходные плановые цены или факты по счёту. Ничего не изменено.");
     }

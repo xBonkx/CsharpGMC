@@ -46,7 +46,7 @@ public static partial class SqlServerRateTransfer
                     AND (c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL))
                     AND
                 """ + " " + OwnedOrdinaryRateDocumentPredicate(hold: false) + " AND p.id IN (" + string.Join(",", targetParameters) + ");";
-            if (purchase) cmd.CommandText = cmd.CommandText.TrimEnd(';') + " AND " + PlannedPurchaseEligibility + ";";
+            if (purchase) cmd.CommandText = cmd.CommandText.TrimEnd(';') + " AND " + TransferPurchaseEligibility + ";";
             var rows = new Dictionary<long, NativeRateRow>();
             using var cancel = SqlReadCancellation.Register(cmd, token);
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);

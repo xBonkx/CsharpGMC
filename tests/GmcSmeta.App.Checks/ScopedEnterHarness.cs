@@ -66,6 +66,19 @@ internal sealed class ScopedEnterHarness : IDisposable
     }
 
     internal static void Wait(Func<bool> done,string operation) => Program.PumpUntil(done,operation);
+    // Do not pump the dispatcher after accepting B: the local money worker
+    // has not yet published its canonical image, and SQL A is deliberately held.
+    internal void ReturnBeforeLocal(RadioButton radio,FrameworkElement panel,Func<bool> firstExact)
+    {
+        if(Get("_acceptedCellTab") is not {} tab ||
+            tab.GetType().GetField("Image",BindingFlags.Instance|BindingFlags.NonPublic) is not {} image || image.GetValue(tab) is not null ||
+            Get("_cellMoneyWaiting") is not true || Submitted.Length!=1)
+            throw new InvalidOperationException("Expected a real accepted pair before local calculation");
+        radio.IsChecked=true;
+        if(!panel.IsVisible || !firstExact() || Submitted.Length!=1)
+            throw new InvalidOperationException("Tab switch waited for local work/SQL or fabricated incomplete money");
+    }
+
     internal void AckNext() => Finish(true,false);
     internal void RejectNext(bool unknown=false) => Finish(false,unknown);
     private void Finish(bool ack,bool unknown)

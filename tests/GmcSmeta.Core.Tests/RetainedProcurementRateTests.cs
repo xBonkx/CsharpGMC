@@ -109,6 +109,95 @@ public sealed class RetainedProcurementRateTests
         }
     }
 
+    [Theory]
+    [InlineData(0d,false,false)]
+    [InlineData(12.875d,false,true)]
+    [InlineData(0d,true,true)]
+    [InlineData(12.875d,true,false)]
+    public void PlanTransferPreservesNativeFactAndSupplierThroughExactFormulaReceiptUndoRedo(double fact,bool donorSupplier,bool replace)
+    {
+        var s=Row(true,true,donorSupplier?17L:null);
+        s=s with {RetainedPlan=s.RetainedPlan! with {FactPrice=7.25d}};
+        var t=Row(false,true,17);
+        t=t with {PurchasePrice=replace?8.125d:null,
+            Formulas=replace?""" { "qty":"=1+1", "purchase_price":"=65/8" } """:null,
+            RetainedPlan=t.RetainedPlan! with {FactPrice=fact}};
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a,SqlServerRateTransfer.NativeRateRow b) =>
+            Snapshot(a,b,supplierTouchSlot:true);
+        var before=Observe(s,t);
+        Assert.True(before.HasOwnedPurchaseRatePair(11,21));
+        Assert.False(before.NeedsSupplierSwitch(11,21));
+        var preview=Assert.Single(RateTransfer.MakePreview(before.Data,[RateFields.PurchasePrice],overwrite:replace));
+        Assert.Null(preview.SupplierChange);
+        Assert.Equal((RateFields.PurchasePrice,17.25m),Assert.Single(preview.Changes));
+        var cmd=before.PreparePurchaseRates([new(11,21,preview.Changes)],replace,Guid.NewGuid(),_session);
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal(SqlWriteEntity.Position,c.Target.Entity));
+        Assert.Equal(replace?2:1,cmd.Intent.Changes.Count);
+        foreach(var retained in new[]{s,t})
+        {
+            var key=new SqlWriteTarget(SqlWriteEntity.Procurement,retained.ProcurementId!.Value,"cost_price");
+            Assert.Contains(new SqlWriteExpectation(key,SqlWriteValue.From(retained.RetainedPlan!.FactPrice)),cmd.Intent.Expectations);
+            Assert.Contains(SqlPlainPositionRead.FieldScope(key,SqlWriteLockMode.Shared),cmd.PrepareScope(cmd.Intent).Requests);
+            Assert.DoesNotContain(cmd.Intent.Changes,c=>c.Target.Equals(key));
+        }
+        cmd.RequireCurrent(before);
+        var target=t with {PurchasePrice=17.25d,Formulas=replace?
+            (string?)SqlFormulaKeyEvidence.Patch(SqlWriteValue.From(t.Formulas),"purchase_price",
+                SqlFormulaKeyEvidence.Read(SqlWriteValue.From(t.Formulas),"purchase_price"),SqlWriteValue.From(null)).Value:null};
+        var after=Observe(s,target);
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(before,after));
+        Assert.Null(receipt.GeneratedIdentity); // no supplier/plan insertion or touch occurred
+        Assert.True(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,target}}));
+        var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        undo.RequireCurrent(after);
+        var undone=new SqlWriteReceipt(undo.Intent,undo.RequireResult(after,before));
+        Assert.True(undo.MatchesTargetReadbackRows(undone,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,t}}));
+        var redo=undo.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,undone));
+        redo.RequireCurrent(before); Assert.Equal(cmd.Intent.Changes.Count,redo.RequireResult(before,after).Length);
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.Unconfirmed)));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(Observe(s with {RetainedPlan=s.RetainedPlan! with {FactPrice=7.25000000001d}},t)));
+        foreach(double? drift in new double?[]{null,Math.BitIncrement(fact),fact==0d?BitConverter.Int64BitsToDouble(long.MinValue):0d})
+        {
+            var changed=target with {RetainedPlan=target.RetainedPlan! with {FactPrice=drift}};
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(before,Observe(s,changed)));
+            Assert.False(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,changed}}));
+            Assert.Throws<SqlWriteDependencyException>(()=>undo.RequireCurrent(Observe(s,changed)));
+        }
+        // Existing fact is not a new supplier-assignment privilege, even with a
+        // protected touch slot and explicit overwrite confirmation.
+        var conflicting=s with {Supplier=18,RetainedPlan=s.RetainedPlan! with {SupplierName="Другой"}};
+        Assert.False(Observe(conflicting,t).HasOwnedPurchaseRatePair(11,21));
+        Assert.Throws<SqlWriteDependencyException>(()=>Observe(conflicting,t).PreparePurchaseRates(
+            [new(11,21,preview.Changes,"Другой")],true,Guid.NewGuid(),_session));
+        Assert.False(Observe(s,t with {PlannedPurchaseEligible=false}).HasOwnedPurchaseRatePair(11,21));
+    }
+
+    [Fact]
+    public void PriceOnlyFactPermissionDoesNotChangeTheExistingCleanPlanOrNegativeLinkPredicates()
+    {
+        var clean=SqlServerRateTransfer.PlannedPurchaseEligibility;
+        var retained=SqlServerRateTransfer.TransferPurchaseEligibility;
+        Assert.Contains("pr.cost_price IS NULL",SqlServerRateTransfer.RetainedBuyPlanTuple);
+        Assert.Equal(clean.Replace(" AND pr.cost_price IS NULL AND "," AND (pr.cost_price IS NULL OR pr.cost_price>=0) AND ",StringComparison.Ordinal),retained);
+        Assert.Contains("DATALENGTH(pr.invoice_ref)=0",retained);
+        Assert.Contains("pr.paid_date IS NULL AND pr.due_date IS NULL",retained);
+        Assert.Contains("m.position_id=p.id",retained);
+        Assert.Contains("al.position_id=p.id",retained);
+        var source=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.Owned.cs");
+        var readback=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.OwnedReadback.cs");
+        Assert.Contains("+ TransferPurchaseEligibility +",source);
+        Assert.Contains("END,pr.cost_price",source);
+        Assert.Contains("reader.GetDouble(names+2)",source);
+        Assert.Contains("+ TransferPurchaseEligibility +",readback);
+        var writer=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.OwnedCommand.cs");
+        Assert.Contains("donor.CanChangePurchaseSupplier && recipient.CanChangePurchaseSupplier",writer);
+        Assert.Contains("SqlWriteValue.From(a.RetainedPlan.FactPrice).MatchesNative(b.RetainedPlan!.FactPrice)",writer);
+        var cleanPlan=new SqlServerRateTransfer.RetainedRatePlan("Кран","Завод");
+        var cleanJson=System.Text.Json.JsonSerializer.Serialize(cleanPlan);
+        Assert.DoesNotContain("FactPrice",cleanJson);
+        Assert.Contains("FactPrice",System.Text.Json.JsonSerializer.Serialize(cleanPlan with {FactPrice=0d}));
+    }
+
     [Fact]
     public void RetainedBatchChecksEveryPlanAndCannotPublishOrUndoHalfOfIt()
     {

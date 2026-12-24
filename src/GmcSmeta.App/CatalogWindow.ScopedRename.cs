@@ -75,14 +75,18 @@ public sealed partial class CatalogWindow
                     if(review is not null)
                     {
                         if(!review.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(basis.Cursor))) return;
-                        var first=review.Leaves[0];
-                        // Show every exact native position from one reviewed KP
-                        // Snapshot, not only the catalog usage count.
-                        var positions=string.Join("\n",review.Leaves.Select(leaf=>
-                            $"Раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}."));
+                        // Show every exact native position grouped by its
+                        // actual reviewed document, not only usage counts.
+                        var owners=review.Leaves.GroupBy(leaf=>leaf.Owner.ContractId).ToArray();
+                        var positions=string.Join("\n\n",owners.Select(group=>
+                        {
+                            var first=group.First();
+                            return $"Объект: {first.ObjectName} (ID {first.Owner.ObjectId}), КП: {first.DocumentName} (ID {first.Owner.ContractId}).\n"+
+                                string.Join("\n",group.Select(leaf=>
+                                    $"Раздел: {leaf.SystemName}. Позиция: «{leaf.Row.Name.Value}» ({leaf.Row.Unit.Value}), ID {leaf.Id}."));
+                        }));
                         var message=$"Объединить «{entry.Name}» ({entry.Unit}) с «{review.Target.Name}» ({review.Target.Unit})?\n"+
-                            $"Объект: {first.ObjectName} (ID {first.Owner.ObjectId}), КП: {first.DocumentName} (ID {first.Owner.ContractId}).\n"+
-                            $"Позиций: {review.Leaves.Count}. Будет изменена только их привязка к справочнику. Наименования, количества и цены в КП останутся прежними. "+
+                            $"КП: {owners.Length}, позиций: {review.Leaves.Count}. Будет изменена только их привязка к справочнику. Наименования, количества и цены в КП останутся прежними. "+
                             "Исходная карточка будет удалена; отмены нет.\n\n"+positions;
                         var mergeLeaf=new SqlCatalogLeafMergeCommand(basis,review,edit.Desired.Key,Guid.NewGuid(),_renameSession);
                         if(!WorkspaceDeletionDialog.Confirm(this,"Объединение карточек справочника",message)) return;

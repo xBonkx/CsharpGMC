@@ -34,7 +34,7 @@ internal static class OpeningGridRows
     internal static async Task<bool> Bind<T>(DataGrid grid, IReadOnlyList<T> rows, Func<bool> current, Stack<Action> undo,
         Func<Task<IReadOnlyList<T>>>? completed = null, Func<bool>? retained = null,
         Func<IEnumerable<T>, ObservableCollection<T>>? collection = null, Func<bool>? stillOwned = null, Func<double>? height = null,
-        int? measuredPrefix = null) where T : class
+        int? measuredPrefix = null, Action<ObservableCollection<T>>? mounted = null) where T : class
     {
         if (!current() || grid.ItemsSource is not null) return false;
         var adaptive = AdaptiveGridRowHeight.GetEnabled(grid);
@@ -57,6 +57,10 @@ internal static class OpeningGridRows
             grid.BeginningEdit -= BlockEdit;
             if (ReferenceEquals(grid.ItemsSource, visible) && retained?.Invoke() != true) grid.ItemsSource = null;
         });
+        // The owner must know this exact collection before synchronous
+        // ItemsSource notifications can change its filter or invalidate it.
+        mounted?.Invoke(visible);
+        if (!current()) return false;
         grid.ItemsSource = visible;
         bool Owns() => current() && ReferenceEquals(grid.ItemsSource, visible);
         if (completed is not null)

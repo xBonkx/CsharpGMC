@@ -90,6 +90,15 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.Contains("OpeningSummaryOptions(snapshot.Data, CaptureSummaryProjectionOptions())", source);
         Assert.Contains("_summarySystemOptions = SummarySystemSelection.PickerSystems(data)", source);
         Assert.Contains("new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget", source);
+        Assert.Contains("mounted: source => lease.Source = source", source);
+        var mounted = common.IndexOf("mounted?.Invoke(visible);", StringComparison.Ordinal);
+        var attach = common.IndexOf("grid.ItemsSource = visible;", StringComparison.Ordinal);
+        Assert.True(mounted >= 0 && attach > mounted);
+        Assert.Contains("lease.ViewChanged && lease.Source is not null && ReferenceEquals(grid.ItemsSource, lease.Source)", source);
+        Assert.Contains("_summaryOpening is { Source: not null } opening", source);
+        Assert.Contains("ReferenceEquals(opening.Source, SummaryGrid.ItemsSource)) return true", source);
+        Assert.Contains("GridViewportOffsets.CaptureReferenceAnchors(grid", source);
+        Assert.Contains("RestoreResolvedAnchor(grid, resolved,", source);
         Assert.DoesNotContain("prefix.Take(budget)", source);
         Assert.Contains("ReferenceEquals(opening.Rows, built) && ReferenceEquals(expectedSource, opening.Source)", source);
         Assert.Contains("new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows)", source);

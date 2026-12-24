@@ -422,8 +422,10 @@ public sealed class SummaryCompanySaleExchangeTests
             plan,plan.Rows.Take(plan.ChangeLimit+1).ToDictionary(r=>r.Id,r=>"5"),Guid.NewGuid(),session));
     }
 
-    [Fact]
-    public void AddendumPlanWorkbookPinsOneCompleteSystemAndItsBaseWithExactLiteralUndo()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddendumPlanWorkbookPinsCompleteSystemsAndItsBaseWithExactLiteralUndo(bool multipleSystems)
     {
         var (original,data,cursor)=Sample();
         var owner=original.Identity with {Kind="dop",AgreementId=24L,AgreementVersion="00000000000000AA",
@@ -435,6 +437,17 @@ public sealed class SummaryCompanySaleExchangeTests
         {
             cells[new(SqlWriteEntity.Position,row.Id,"purchase_price")]=SqlWriteValue.From(row.Id==10?1.25d:null);
             cells[new(SqlWriteEntity.Position,row.Id,"formulas")]=SqlWriteValue.From(row.Id==10?" { \"qty\": \"=2\" } ":null);
+        }
+        if (multipleSystems)
+        {
+            cells[new(SqlWriteEntity.System,3,"contract_id")]=SqlWriteValue.From(1L);
+            cells[new(SqlWriteEntity.System,3,"name")]=SqlWriteValue.From("Вторая система");
+            // Deliberately interleave the system's IDs, including the last
+            // untouched row. Native procurement range order stays by ID.
+            foreach(var id in new long[]{11,14})
+                cells[new(SqlWriteEntity.Position,id,"system_id")]=SqlWriteValue.From(3L);
+            data=data with {Systems=[..data.Systems,(3L,"Вторая система",false)],
+                Rows=data.Rows.Select(row=>row.Id is 11 or 14?row with {SystemId=3}:row).ToArray()};
         }
         original=original with {Identity=owner,Graph=new(1,cells),EstimateCells=true,
             IndependentCompanyQuantities=null,SummaryLink=new("ДС-1","","")};
@@ -459,6 +472,26 @@ public sealed class SummaryCompanySaleExchangeTests
         linked[new(SqlWriteEntity.Act,40,"signed")]=SqlWriteValue.From(true);
         Assert.Null(Offer(original with {Graph=new(1,linked)},data));
 
+        var members=source.Rows.Select(r=>r.PlanProof).ToArray();
+        Assert.True(SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystems(original,members));
+        Assert.Equal(!multipleSystems,SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original,2,members));
+        if (multipleSystems)
+        {
+            Assert.Equal("Вторая система",source.Rows.Single(row=>row.Id==11).Section);
+            Assert.True(SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original,3,members.Where(m=>m.Row.System==3).ToArray()));
+            var foreign=cells.ToDictionary();
+            foreign[new(SqlWriteEntity.System,3,"contract_id")]=SqlWriteValue.From(81L);
+            Assert.Null(Offer(original with {Graph=new(1,foreign)},data));
+            foreign=cells.ToDictionary();
+            foreign[new(SqlWriteEntity.Position,15,"system_id")]=SqlWriteValue.From(3L);
+            Assert.Null(Offer(original with {Graph=new(1,foreign)},data));
+            foreign=cells.ToDictionary();
+            foreign[new(SqlWriteEntity.Position,15,"parent_id")]=SqlWriteValue.From(11L);
+            Assert.Null(Offer(original with {Graph=new(1,foreign)},data));
+            Assert.Null(Offer(original,data with {Rows=data.Rows.Select(r=>r.Id==10?
+                r with {NativeProcurementId=91}:r).ToArray()}));
+        }
+
         var session=Guid.NewGuid();
         var edits=new Dictionary<long,string>{{10,"5"},{11,"0"}};
         SqlFinancialGraphCommand Create(SqlSummaryPriceExchange.Source s)=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(
@@ -476,6 +509,8 @@ public sealed class SummaryCompanySaleExchangeTests
         var factProof=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,91,"cost_price"),SqlWriteValue.From(null));
         Assert.Contains(baseProof,intent.Expectations); Assert.Contains(factProof,intent.Expectations);
         Assert.All(intent.Changes,c=>Assert.True(c.Target.Entity==SqlWriteEntity.Position && c.Target.Id is 10 or 11));
+        Assert.Equal(multipleSystems?2:1,source.Rows.Where(row=>edits.ContainsKey(row.Id)).Select(row=>row.System).Distinct().Count());
+        Assert.Equal(cells[new(SqlWriteEntity.Position,14,"purchase_price")],command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,14,"purchase_price")]);
         Assert.Equal(cells[new(SqlWriteEntity.Position,10,"formulas")],command.ExpectedGraph.Cells[new(SqlWriteEntity.Position,10,"formulas")]);
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);

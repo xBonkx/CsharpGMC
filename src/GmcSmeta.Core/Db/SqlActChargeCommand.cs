@@ -91,6 +91,9 @@ internal sealed class SqlActChargeOriginal
     // Historical name: the same reporting witness also covers an ordinary
     // legal form carrying KS-3 opening/initial/deduction metadata.
     internal bool SpecialFinancialCharge { get; private set; }
+    // False SpecialFinancialCharge also describes a reader that did not check
+    // storage. Only the complete editable Snapshot can prove the keys absent.
+    internal bool ChargeFinancialStorageAbsent { get; private set; }
 
     internal SqlActChargeOriginal WithOrdinaryInitialSignedPeer(SqlConnection conn,SqlTransaction tx,CancellationToken token)
     {
@@ -614,7 +617,11 @@ internal sealed class SqlActChargeOriginal
         var financialStorage=independentEditors && result[0].SpecialFinancialCharge
             ? ReadChargeFinancialStorage(conn,tx,result[0].Identity,token) : null;
         if(independentEditors && result[0].SpecialFinancialCharge && financialStorage is null)
-            foreach(var row in result.Take(resultCount)) row.SpecialFinancialCharge=false;
+            foreach(var row in result.Take(resultCount))
+            {
+                row.SpecialFinancialCharge=false;
+                row.ChargeFinancialStorageAbsent=true;
+            }
         // Capture visible dependency evidence in the editor's existing Snapshot,
         // never on an independent connection just before enqueueing.
         if(independentEditors && (result[0].SpecialFinancialCharge || result[0].Identity.LinkedInitialNet is not null &&
@@ -821,7 +828,8 @@ internal sealed class SqlActChargeOriginal
     // The active graph excludes this one mutable field. The inverse retains
     // that exact dependency and cannot overwrite a changed linked graph.
     internal SqlActChargeOriginal Advance(SqlWriteValue value)=>new(Identity,ActId,Field,value,AllowExtras,UnselectedAmounts)
-        { FullRestOnly=FullRestOnly,DisplayedOpeningGraph=DisplayedOpeningGraph,SpecialFinancialCharge=SpecialFinancialCharge };
+        { FullRestOnly=FullRestOnly,DisplayedOpeningGraph=DisplayedOpeningGraph,SpecialFinancialCharge=SpecialFinancialCharge,
+            ChargeFinancialStorageAbsent=ChargeFinancialStorageAbsent };
 }
 
 internal sealed class SqlActChargeCommand : ISqlWriteAdapter
@@ -978,26 +986,28 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             before.Identity is not {Signed:false,LinkedInitialNet:null,GrossAdjustmentCents:0} h ||
             before.ActId!=actId || h.ContractId!=contractId) return null;
         var ordinaryLinked=h is {Form:"",SpecialForm:null,DocumentKind:"dop",BaseContractId:>0};
-        var specialFinancial=before.AllowExtras && before.SpecialFinancialCharge &&
+        var specialForm=before.AllowExtras && (before.SpecialFinancialCharge || before.ChargeFinancialStorageAbsent) &&
             h.SpecialForm is {Id:>0} form && h.Form.Length>0 && h.Form==form.Key &&
             h is ({DocumentKind:"main",BaseContractId:null} or {DocumentKind:"dop",BaseContractId:>0});
-        if((!ordinaryLinked && !specialFinancial) ||
+        if((!ordinaryLinked && !specialForm) ||
             !SqlActChargeOriginal.SupportsMode(before.Field,h.SmrMode,h.SectionJson.Length>0) ||
             freshCharges?.Where(c=>c.Field==before.Field).Take(2).ToArray() is not [var observed] ||
             observed is not {AllowExtras:true,FullRestOnly:false,ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} ||
             !SameLinkedChargeGraph(before,observed) ||
+            (specialForm && !before.SpecialFinancialCharge && !observed.ChargeFinancialStorageAbsent) ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Object,h.ObjectId,SqlWriteScopeRole.State),out _) ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.State),out _) ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Contract,contractId,SqlWriteScopeRole.State),out _) ||
             (h.BaseContractId is long parent && !domainScope.TryGetMode(new(SqlWriteEntity.Contract,parent,SqlWriteScopeRole.State),out _)) ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.State),out _)) return null;
-        // Special financial charges already fence the tag, act quantity graph
-        // and legal aggregate during writes. A missing fence is not evidence.
-        if(specialFinancial && (!domainScope.TryGetMode(new(SqlWriteEntity.Tag,h.SpecialForm!.Id,SqlWriteScopeRole.Identity),out _) ||
+        // Special-form charges already fence the tag and act quantity graph;
+        // saved financial operands additionally fence the legal aggregate. A
+        // missing fence or an unreviewed absent graph is not evidence.
+        if(specialForm && (!domainScope.TryGetMode(new(SqlWriteEntity.Tag,h.SpecialForm!.Id,SqlWriteScopeRole.Identity),out _) ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Act,actId,SqlWriteScopeRole.Aggregate,"quantity_graph"),out var quantity) ||
             quantity!=SqlWriteLockMode.Exclusive ||
             !domainScope.TryGetMode(new(SqlWriteEntity.Agreement,h.AgreementId,SqlWriteScopeRole.Aggregate),out var agreement) ||
-            agreement!=SqlWriteLockMode.Exclusive)) return null;
+            (before.SpecialFinancialCharge && agreement!=SqlWriteLockMode.Exclusive))) return null;
         return MatchNativeChargeReadback(before,observed,receipt);
     }
 

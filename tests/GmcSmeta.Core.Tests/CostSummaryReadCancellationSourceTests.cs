@@ -23,7 +23,9 @@ public sealed class CostSummaryReadCancellationSourceTests
         Assert.DoesNotContain("summary.TotalSell", code[load..]);
         Assert.Contains("if (token.IsCancellationRequested || !_attached || generation != _loadGeneration) return;", code);
         Assert.Contains("if (ReferenceEquals(_costReadCancellation, cancellation)) _costReadCancellation = null;", code);
-        var method = code[load..code.IndexOf("internal static List<CostSummaryPreviewRow> BuildSummaryPreview", load, StringComparison.Ordinal)];
+        var end = code.IndexOf("private static List<CostSummaryPreviewRow> BuildSummaryPreview", load, StringComparison.Ordinal);
+        Assert.True(end > load);
+        var method = code[load..end];
         Assert.Contains("CostTabs.IsEnabled = false;\n        if (!_attached || generation != _loadGeneration) return;", method);
         Assert.Contains("if (token.IsCancellationRequested || !_attached || generation != _loadGeneration) return false;", method);
         Assert.Contains("if (CostTabs.SelectedIndex != activeTab)", method);
@@ -71,7 +73,8 @@ public sealed class CostSummaryReadCancellationSourceTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var code = File.ReadAllText(Path.Combine(app, "CostSummaryPane.xaml.cs"));
         var start = code.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal);
-        var end = code.IndexOf("internal static List<CostSummaryPreviewRow> BuildSummaryPreview", start, StringComparison.Ordinal);
+        var end = code.IndexOf("private static List<CostSummaryPreviewRow> BuildSummaryPreview", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
         var reload = code[start..end];
         var yield = reload.IndexOf("await System.Windows.Threading.Dispatcher.Yield", StringComparison.Ordinal);
         var idle = reload.IndexOf("HasCostGridEdit() && !TryFinishCostIdleRows(RequestCurrent)", StringComparison.Ordinal);
@@ -138,7 +141,7 @@ public sealed class CostSummaryReadCancellationSourceTests
     [InlineData("CostSummaryPane.xaml.cs", "data.MaterialOptions == CaptureMaterialOptions()")]
     [InlineData("CostSummaryPane.ViewState.cs", "GridRestoreIdentity.FindUnique(grid.Items.Cast<object>(), wanted,")]
     [InlineData("CostSummaryPane.ViewState.cs", "GridViewportOffsets.RealizedRows(viewport)")]
-    [InlineData("EstimateView.CostSummary.cs", "GridViewportOffsets.RealizedRows(viewport)")]
+    [InlineData("EstimateView.CostSummary.cs", "GridViewportOffsets.CaptureReferenceAnchors(grid")]
     [InlineData("GridViewportOffsets.cs", "else if (child is not DataGrid)")]
     [InlineData("CostSummaryPane.ViewState.cs", "GridEditInteraction.HasLayoutBlockingEdit(grid)")]
     [InlineData("CostSummaryPane.ViewState.cs", "group.MemberIds.OrderBy(id => id)")]

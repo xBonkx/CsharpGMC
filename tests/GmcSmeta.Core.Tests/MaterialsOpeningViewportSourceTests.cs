@@ -156,7 +156,7 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("RestoreReferenceAnchorDeferred(grid, anchor", route);
         var handoff = AppResourceSource.ReadSource("EstimateView.Materials.OpeningViewport.cs");
         Assert.Contains("opening.ViewChanged = true", handoff);
-        Assert.Contains("visit.Source = mounted; // before synchronous ItemsSource notifications", handoff);
+        Assert.Contains("mounted: source => visit.Source = source", handoff);
         Assert.Contains("visit.ViewChanged && visit.Source is not null", handoff);
         Assert.Contains("!confirmed || !visit.Complete && !interrupted", handoff);
         var preparation = AppResourceSource.ReadSource("EstimateView.Materials.Projection.cs");

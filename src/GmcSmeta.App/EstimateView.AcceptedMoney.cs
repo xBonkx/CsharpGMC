@@ -1,3 +1,4 @@
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -229,6 +230,10 @@ public partial class EstimateView
         if (!ReferenceEquals(tab, NavigableCellTab) || !current() || !OrdinaryEstimateMoneyOwner) return;
         if (image is null && tab.Burst.Accepted.All(a => a.Field == "purchase_price")) image = tab.Burst.Document;
         if (image is null || tab.Image is not null) return;
+        // A reverse pair may have left КП before its local worker completed.
+        // Never replace that observed visit lease with a generation-only guard.
+        var carried=tab.ReverseCost is not null ? tab.WarmPairReturn?.Owner : null;
+        if(carried?.Invoke()==false) return;
         tab.Image = image;
         if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted.Count==article.Count+(article.PriorRoot is null ? 1 : 2))
         {
@@ -237,7 +242,7 @@ public partial class EstimateView
             if(article.Footer) tab.Burst.HeaderPreview=terminal;
             tab.Delta=Task.Run(()=>article.Articles.WithRootLiterals(terminal,numbers,CancellationToken.None,article.Read.MixedFinancial));
         }
-        tab.ImageCurrent = current;
+        tab.ImageCurrent = carried ?? current;
         var firstImage=tab.Burst.Arrival switch
         {
             WarmInputPrefix {Prepared:{Count:1} prior}=>prior.Image,
@@ -250,7 +255,7 @@ public partial class EstimateView
             cost.Prepared=(tab.Burst.Accepted.Count,tab.Burst.Accepted[^1],image,summary);
         tab.SummaryAmounts = summary;
         if(firstImage is not null) CaptureWarmPairReturn(tab,firstImage,image);
-        else if(tab.ReverseCost is {} returning) CaptureReverseCostReturn(tab,returning,image,current);
+        else if(tab.ReverseCost is {} returning && carried is null) ArmReverseCostReturn(tab,returning);
         if (tab.Navigated) ShowAcceptedMoney(tab);
     }
 
@@ -451,18 +456,32 @@ public partial class EstimateView
         return Source()?new(prefix,row,aggregate,Source):null;
     }
 
-    private void CaptureReverseCostReturn(AcceptedCellTab tab,WarmCostReturn returning,EstimateDocument image,Func<bool> current)
+    // Arm the same display-only visit lease as soon as both real scalar
+    // tokens are installed. The combined local calculation may still be
+    // queued; until it arrives we leave the retained first cost frame intact.
+    private void ArmReverseCostReturn(AcceptedCellTab tab,WarmCostReturn returning)
     {
         var burst=tab.Burst; var prefix=returning.Prefix;
         if(tab.Mode!="estimate" || _visibleEstimateMode!="estimate" || tab.BeginOwnMove is not null ||
             burst.Accepted is not [var first,var second] || !ReferenceEquals(first,prefix.Input) ||
             !ReferenceEquals(first.NumericSuccessor,second) || first.Id!=second.Id || first.Field==second.Field ||
+            first.PricePreview is null || second.PricePreview is null ||
+            second.Command.Adapter is not SqlPurchasePriceKeyCommand number || number.ProjectLiteralEstimateNumber() is not {} native ||
+            native.PositionId!=second.Id || SqlPositionNumericPolicy.Column(native.Field)!=second.Field ||
+            native.Value.Value is not double desired || !double.IsFinite(desired) ||
             !ReferenceEquals(_bulkMoneyBasis,prefix.Image) || _rowViewIndex is not {} index ||
             !ReferenceEquals(index.MountedPosition(prefix.Source.Id),prefix.Source)) return;
-        var at=prefix.Source.Source.SortKey;
-        if(at<0 || at>=image.Rows.Count || image.Rows[at].Id!=first.Id) return;
-        var next=image.Rows[at]; var row=prefix.Source;
-        bool Stable()=>ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(tab.Image,image) && current() &&
+        var at=prefix.Source.Source.SortKey; var row=prefix.Source; var generation=_cellMoneyGeneration;
+        var value=Money.FromDouble(desired);
+        var qty=second.Field=="qty"?value:prefix.After.Qty;
+        var price=second.Field=="price"?value:prefix.After.Price;
+        // The owner exists before the document image, but an absent image can
+        // never supply new aggregate totals. When the worker finishes, its
+        // immutable output must describe exactly the already accepted pair.
+        bool Prepared()=>tab.Image is null || at>=0 && at<tab.Image.Rows.Count &&
+            tab.Image.Rows[at] is {} next && next.Id==first.Id && next.Qty==qty && next.Price==price &&
+            row.DisplayAmount==next.DisplayAmount;
+        bool Stable()=>ReferenceEquals(tab,NavigableCellTab) && generation==_cellMoneyGeneration && !_cellMoneyUnknown &&
             burst.Accepted is [var a,var b] && ReferenceEquals(a,first) && ReferenceEquals(b,second) &&
             PendingOrConfirmedPrice(first) && PendingOrConfirmedPrice(second) &&
             (second.ConfirmedReceipt is null || OwnCellReceipt(burst,second)) &&
@@ -470,9 +489,8 @@ public partial class EstimateView
             _cellMoneyPreviewActive && ReferenceEquals(_bulkMoneyBasis,prefix.Image) &&
             _cellMoneyEdits is [var edit] && edit.PositionId==second.Id && edit.Field==second.Field && edit.Input==second.Recovery.Input &&
             ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
-            ReferenceEquals(index.MountedPosition(row.Id),row) && row.OwnsRootNumberPreview("qty",next.Qty) &&
-            row.OwnsRootNumberPreview("price",next.Price) && row.DisplayAmount==next.DisplayAmount &&
-            ReferenceEquals(tab.Rows,tab.Grid.ItemsSource);
+            ReferenceEquals(index.MountedPosition(row.Id),row) && row.OwnsRootNumberPreview("qty",qty) &&
+            row.OwnsRootNumberPreview("price",price) && Prepared() && ReferenceEquals(tab.Rows,tab.Grid.ItemsSource);
         ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable);
     }
 

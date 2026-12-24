@@ -1353,3 +1353,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1303 · №04 · Плановая XLSX-книга одного полного раздела ДС · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Legacy unlocked ordinary DS plan field, physical stage excluded. Exact unnumbered MAIN base, one complete native system, unsigned independent root set, no actual fact/children/stages/acts. Reuse ReadSummaryPlanBasis/SummaryLink + MatchesLinkedSummaryPlanSystem, graph owner/base/whole sheet and procurement IDs native proof, existing independent-root predicate and HOLDLOCK dependency ranges before/after/Undo; only purchase_price, no act/stage DML. Existing plan-v1 parser/preview, own receipt/Undo, explicit DS stamp; no sale/transport/supplier. Other forms and groups remain.
 
 Общие проверки A1298–A1303: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 450/453 адресных проверок, 0 skipped; 3 прежних source assertions (EmbeddedCostReadbackProjectionSourceTests ×2, ScopedEstimateTabDraftSourceTests ×1), новых сбоев нет. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1304"></a>
+
+- [ ] **№A1304 · №02 · Перенос плановой закупочной цены при введённом факте · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Legacy reviewed positions.purchase_price with same/no donor supplier, existing canonical native procurement fact ≥0 including zero, no supplier change. Shared prior rate transfer graph/receipt/Undo; exact cost_price dependency (NULL/zero/adjacent FLOAT and other native tuple distinct), fact never written, no additional RTT, preserve local formula other keys and procurement supplier/id/name/actor/time. Noncanonical invoice/order, paid/due, linked movements/stages/components and supplier switch remain.
+
+<a id="s01-accept-a1305"></a>
+
+- [ ] **№A1305 · №04 · Плановый XLSX сразу для нескольких полных систем ДС · 24.12.2026 · CODE READY, live acceptance NOT RUN.** A1303 exact one-system guard generalized to shared MatchesLinkedSummaryPlanSystems (old clear wrapper delegates); unique native positions/proc IDs, same unsigned ordinary DS and base, full each system membership and incoming edges in one graph scan, existing range/composition/receipt/Undo, raw formula unchanged. No sale/transport/fact edits, other forms remain.
+
+<a id="s01-accept-a1306"></a>
+
+- [ ] **№A1306 · №09 · Мгновенный обратный переход до готовности локального расчёта · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Materials/Summary→KP second qty/sale→same cost before local combined worker completes, both orders. Shared accepted typed second token/money lease armed after accepted.PricePreview, first honest frame while local worker prepares canonical pair, publish latest exact owner/generation/visit/receipt without waiting SQL. Refusal/unknown/stale suppress projection and dependent next write; no third writer. Forward KP→cost→KP before worker and other series remain.
+
+<a id="s01-accept-a1307"></a>
+
+- [ ] **№A1307 · №11 · Смена фильтра и сортировки при холодном открытии Сводной · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Shared OpeningGridRows mounted callback registers exact prefix before synchronous ItemsSource events; Materials custom factory removed. View-only sort/group/reset allowed on exact mounted read-only lease with no editor/busy, existing DeferColdSummaryView/latest background worker reuses indices/amounts. Shared GridViewportOffsets restores resolved semantic or reference target; Summary own unique keys and group identity remain. No SQL or write admission. Live/other windows remain.
+
+<a id="s01-accept-a1308"></a>
+
+- [ ] **№A1308 · №08 · Объединение каталога с позициями двух разных КП · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing exact ordinary standalone unsigned leaf merge now ≤51 total in two individually proved owner scopes (one owner ≤52). One shared ReadOwnedIdentity and indexed act absence over exact IDs, per-owner existing independent graph batch; native IDs ordered CAS and one receipt, explicit grouped review. No other row changes; third owner/company/signed/history remain. Used legal company fields blocked: live KP/KS prints read current master fields, not independent historical snapshots.
+
+<a id="s01-accept-a1309"></a>
+
+- [ ] **№A1309 · №12 · Сверка одиночного начисления особой формы без финансовых ключей · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Current ReadEditable proves actual native storage key absence, not unreviewed false; same MatchLinkedChargeReadback+native tag/owner/quantity graph/receipt/inverse. Removes one duplicate command with owner+act SELECTs, storage appeared/changed/unreviewed falls back. No writer change. Initial/adjusted/grouped remain. №15.1.5.1 not changed: CPython per-row 2.67 vs unrounded contract aggregate 2.68 must not be conflated, all pending/aggregate/Undo parity not yet proved.
+
+Общие проверки A1304–A1309: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 537/538 адресных проверок, 0 skipped; 1 прежний source assertion SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame. Первый прогон 531/538: 5 прежних source checks подтверждены на базовых исходниках и исправлены адресно по фактическим общим guards, 1 текущий assertion anchor обновлён под shared helper; повторный прогон без новых сбоев. Live GUI/SQL/админ подготовка NOT RUN.

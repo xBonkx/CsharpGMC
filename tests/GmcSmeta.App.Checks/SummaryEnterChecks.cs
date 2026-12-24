@@ -22,13 +22,15 @@ internal static class SummaryEnterChecks
         Scenario("kp",false,true,sameRoot:true,returnToKp:true); Scenario("kp",false,true,saleFirst:true,returnToKp:true);
         Scenario("kp",false,sameRoot:true,returnToSummary:true);
         Scenario("kp",true,quantityFirst:true,returnToSummary:true);
+        Scenario("kp",false,sameRoot:true,returnToSummary:true,returnBeforeLocal:true);
+        Scenario("kp",true,quantityFirst:true,returnToSummary:true,returnBeforeLocal:true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
         Scenario("kp",false,true,2,1); Scenario("kp",true,true,9,2); Scenario("kp",true,true,9,2,rejectPending:true);
     }
 
-    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false)
+    private static void Scenario(string mode,bool? reverseUnknown=null,bool fromEstimate=false,int count=2,int continueAt=0,bool rejectPending=false,bool conflictingReader=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToSummary=false,bool returnBeforeLocal=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+2); var start=20m*n;
@@ -329,6 +331,9 @@ internal static class SummaryEnterChecks
                 priceEditor.Text="12"; ScopedEnterHarness.Enter(kp);
                 Check(h.Submitted.Length==1 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) && a.DisplayAmount==36,
                     "same root quantity and price must paint before first ACK");
+                if(returnBeforeLocal)
+                    h.ReturnBeforeLocal((RadioButton)h.Page.FindName("SummaryModeTab"),host,
+                        ()=>rows[0].ShownMoney.Value.MSellText==Money.Format(30) && panel.SummaryTileSellValue.Text==Money.Format(start+10));
                 ScopedEnterHarness.Wait(()=>estimateFooter.Text==EstimateVisualPolicy.AmountText(start+16),"same root contract before quantity ACK");
                 ReturnToSummary();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП price after Summary qty");
@@ -358,6 +363,9 @@ internal static class SummaryEnterChecks
             Check(h.Submitted.Length==1 && a.PreviewPriceText==EstimateVisualPolicy.Money(12) &&
                 a.DisplayAmount==(sameRoot?36m:24m) && b.DisplayAmount==(sameRoot?20m:30m),
                 "both native scalars and joint line amount must be visible while A is held");
+            if(returnBeforeLocal)
+                h.ReturnBeforeLocal((RadioButton)h.Page.FindName("SummaryModeTab"),host,
+                    ()=>rows[0].ShownMoney.Value.MSellText==Money.Format(24) && panel.SummaryTileSellValue.Text==Money.Format(start+4));
             ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(sameRoot?96m:94m),"A+B contract before Summary ACK");
             ReturnToSummary();
             h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП B after Summary A");

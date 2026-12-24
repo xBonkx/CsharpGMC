@@ -50,12 +50,12 @@ internal static class SummaryOpeningInputChecks
         var profile = Path.Combine(Path.GetTempPath(), "summary-input-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
         EstimateUiSettings.CheckProfileDirectory = profile;
-        try { Scenario(leave: false); Scenario(leave: true); }
+        try { Scenario(leave: false); Scenario(leave: true); Scenario(leave: false, reentrant: true); }
         finally { EstimateUiSettings.CheckProfileDirectory = old; Directory.Delete(profile, true); }
         Console.WriteLine("Summary opening input: real prefix retained; latest filter + fold, exact totals and stale-owner cancellation (no SQL).");
     }
 
-    private static void Scenario(bool leave)
+    private static void Scenario(bool leave, bool reentrant = false)
     {
         // The Estimate constructor's ordinary guarded opener rejects master before OpenAsync.
         const string connection = "Data Source=invalid.invalid;Initial Catalog=master;Integrated Security=true";
@@ -80,7 +80,7 @@ internal static class SummaryOpeningInputChecks
             var data = new CostSummaryData(systems, raw, [], [], 0);
             var options = Call("CaptureSummaryProjectionOptions")!;
             var original = typeof(EstimateView).GetMethod("PrepareSummaryProjection", BindingFlags.Static | BindingFlags.NonPublic)!
-                .Invoke(null, [data, options, CancellationToken.None, null, null, 0])!;
+                .Invoke(null, [data, options, CancellationToken.None, null, null, 0, false])!;
             var all = ((EstimateView.SummaryProjection)Property(original, "Result")!).Rows;
             var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 1, 8);
             var leaseType = Field("_summaryOpening").FieldType;
@@ -94,20 +94,40 @@ internal static class SummaryOpeningInputChecks
             bool Owns() => ReferenceEquals(Field("_summaryOpening").GetValue(page), lease);
             bool Live() => Owns() && !(bool)leaseType.GetField("ViewChanged", Flags)!.GetValue(lease)!;
             var tail = new TaskCompletionSource<IReadOnlyList<Row>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var bind = page.BindOpeningRows(grid, all.GetRange(0, 50), Live, undo, () => tail.Task,
-                static () => false, static rows => new EstimateGridRowUpdates.BatchRows<Row>(rows));
+            var sourceField = leaseType.GetField("Source", Flags)!;
+            var descriptor = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))!;
+            bool changedAtMount = false;
+            void AtMount(object? _, EventArgs __)
+            {
+                if (!reentrant || changedAtMount || grid.ItemsSource is null) return;
+                Check(ReferenceEquals(sourceField.GetValue(lease), grid.ItemsSource),
+                    "A synchronous filter change observed an unowned opening collection.");
+                changedAtMount = true;
+                panel.SummarySearch.Text = "Прочий";
+            }
+            descriptor.AddValueChanged(grid, AtMount);
+            Task<bool> bind;
+            try
+            {
+                bind = page.BindOpeningRows(grid, all.GetRange(0, 50), Live, undo, () => tail.Task,
+                    static () => false, static rows => new EstimateGridRowUpdates.BatchRows<Row>(rows),
+                    mounted: source => sourceField.SetValue(lease, source));
+            }
+            finally { descriptor.RemoveValueChanged(grid, AtMount); }
             var source = grid.ItemsSource;
-            leaseType.GetField("Source", Flags)!.SetValue(lease, source);
+            if (reentrant) Check(changedAtMount && bind.IsCompleted && !bind.GetAwaiter().GetResult() &&
+                ReferenceEquals(sourceField.GetValue(lease), source), "A synchronous filter change discarded its real prefix.");
             Layout();
             var header = all[0];
-            var cell = new DataGridCellInfo(header, grid.Columns[1]);
+            var held = reentrant ? all.First(r => r.IsPositionRow && r.PositionId % 3 == 0) : header;
+            var cell = new DataGridCellInfo(held, grid.Columns[1]);
             grid.CurrentCell = cell;
             if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+            Check(!grid.BeginEdit(), "Read-only prefix admitted an editor.");
             var scroll = GridViewportOffsets.FindScrollViewer(grid)!;
             scroll.ScrollToVerticalOffset(2); Layout();
             var offset = scroll.VerticalOffset;
             var changes = new List<object?>();
-            var descriptor = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))!;
             void Changed(object? _, EventArgs __) => changes.Add(grid.ItemsSource);
             descriptor.AddValueChanged(grid, Changed);
             try
@@ -123,10 +143,19 @@ internal static class SummaryOpeningInputChecks
                 Check(systems.Started.IsSet, "No pending worker for first input.");
                 panel.SummarySearch.Text = "Иском";
                 panel.SummarySearch.Text = "Искомый";
-                var e = new RoutedEventArgs(Button.ClickEvent);
-                page.SummaryToggleSystem_Click(new Button { DataContext = header }, e);
-                Check(e.Handled && changes.Count == 0 && grid.SelectedCells.Contains(cell) &&
-                    ReferenceEquals(grid.CurrentCell.Item, header) && Math.Abs(scroll.VerticalOffset - offset) < 0.1 &&
+                if (reentrant)
+                {
+                    CostTabToolbarChecks.Choose(panel.SummarySortButton, "По названию");
+                    Check((string?)Field("_summarySort").GetValue(page) == "name", "Cold mounted grid refused a view-only sort.");
+                }
+                else
+                {
+                    var e = new RoutedEventArgs(Button.ClickEvent);
+                    page.SummaryToggleSystem_Click(new Button { DataContext = header }, e);
+                    Check(e.Handled, "Cold mounted grid refused the fold.");
+                }
+                Check(changes.Count == 0 && grid.SelectedCells.Contains(cell) &&
+                    ReferenceEquals(grid.CurrentCell.Item, held) && Math.Abs(scroll.VerticalOffset - offset) < 0.1 &&
                     panel.SummaryOpeningTiles.Visibility == Visibility.Hidden && !(bool)Property(page, "SummarySnapshotReady")!,
                     "Input replaced the source, admitted an edit or moved its selection/viewport.");
                 if (leave) Call("CancelSummaryRead");
@@ -141,10 +170,14 @@ internal static class SummaryOpeningInputChecks
                     return;
                 }
                 var result = (EstimateView.SummaryProjection)Property(prepared!, "Result")!;
-                Check(systems.Workers == 2 && result.Filtered && result.Shown == 1100 && result.FoldedVisible == 500 &&
-                    result.MSell == 3300m && result.Rows.Where(r => r.IsPositionRow).Select(r => r.PositionId)
-                        .SequenceEqual(raw.Where(r => r.SystemId == 2 && r.Id % 3 == 0).Select(r => r.Id)) &&
-                    result.Rows[0].CollapseMark == "▸", "Wrong disclosure, membership, totals or duplicate view work.");
+                var expected = raw.Where(r => r.Id % 3 == 0);
+                if (reentrant) expected = expected.GroupBy(r => r.SystemId)
+                    .SelectMany(g => g.OrderBy(r => r.Name.ToLowerInvariant(), StringComparer.Ordinal));
+                else expected = expected.Where(r => r.SystemId == 2);
+                Check(systems.Workers == 2 && result.Filtered && result.Shown == 1100 &&
+                    result.FoldedVisible == (reentrant ? (int?)null : 500) && result.MSell == 3300m &&
+                    result.Rows.Where(r => r.IsPositionRow).Select(r => r.PositionId).SequenceEqual(expected.Select(r => r.Id)) &&
+                    (reentrant || result.Rows[0].CollapseMark == "▸"), "Wrong disclosure, membership, totals or duplicate view work.");
                 systems.Watch = false;
                 Field("_summaryPreparedProjection").SetValue(page, prepared);
                 Field("_costSummaryData").SetValue(page, data);
@@ -155,6 +188,11 @@ internal static class SummaryOpeningInputChecks
                     grid.Items.Cast<Row>().Zip(result.Rows).All(pair => ReferenceEquals(pair.First, pair.Second)) &&
                     panel.SummaryTileMatValue.Text == Money.Format(3300m) && panel.SummaryOpeningTiles.Visibility == tiles,
                     "Publication blanked the grid or did not use the single exact latest projection.");
+                if (reentrant)
+                    Check(grid.CurrentCell.Item is Row current && current.PositionId == held.PositionId &&
+                        grid.SelectedCells.Any(selected => ReferenceEquals(selected.Item, current) && selected.Column == cell.Column) &&
+                        GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, current)),
+                        "The sorted/filter-matching row lost its current cell, selection or viewport anchor.");
             }
             finally { descriptor.RemoveValueChanged(grid, Changed); }
         }

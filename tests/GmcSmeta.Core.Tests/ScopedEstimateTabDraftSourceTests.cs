@@ -334,18 +334,26 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ReferenceEquals(batch.NativeWriter,first.Command)",materials);
         Assert.Contains("OwnsLiteralSaleToken",materials);
         Assert.Contains("owner() && _materialsMode",materials);
-        var summary=money.Split("private WarmSummaryReturn? CaptureReverseSummary(")[1].Split("private void CaptureReverseCostReturn(")[0];
+        var summary=money.Split("private WarmSummaryReturn? CaptureReverseSummary(")[1].Split("private void ArmReverseCostReturn(")[0];
         foreach(var guard in new[]{"ReferenceEquals(prior.SummaryAmounts,aggregate.Result.AmountSnapshot)","ReferenceEquals(draft.RootWriter,first.Command)",
             "ReferenceEquals(draft.Inputs,first.Command.Intent.Changes)","SameSummarySalePeer(prefix.Source.Source,prior.Burst,native,kp)",
             "ReferenceEquals(money,row.OwnMoney)","OwnsSalePaint","OwnsPaint(qty.Edit",
             "owner() && _summaryMode","SameSummaryProjectionOptions"})
             Assert.Contains(guard,summary);
-        var frame=money.Split("private void CaptureReverseCostReturn(")[1].Split("private async Task OfferRetainedMixedRootAsync(")[0];
-        foreach(var guard in new[]{"ReferenceEquals(_bulkMoneyBasis,prefix.Image)", "ReferenceEquals(tab.Image,image)",
-            "PendingOrConfirmedPrice(second)", "OwnCellReceipt(burst,second)", "row.OwnsRootNumberPreview(\"qty\",next.Qty)",
-            "row.OwnsRootNumberPreview(\"price\",next.Price)", "ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable)"})
+        var frame=money.Split("private void ArmReverseCostReturn(")[1].Split("private async Task OfferRetainedMixedRootAsync(")[0];
+        foreach(var guard in new[]{"ReferenceEquals(_bulkMoneyBasis,prefix.Image)", "generation==_cellMoneyGeneration", "tab.Image is null ||",
+            "number.ProjectLiteralEstimateNumber()", "PendingOrConfirmedPrice(second)", "OwnCellReceipt(burst,second)",
+            "row.OwnsRootNumberPreview(\"qty\",qty)", "row.OwnsRootNumberPreview(\"price\",price)",
+            "next.Qty==qty && next.Price==price", "row.DisplayAmount==next.DisplayAmount",
+            "ArmWarmPairVisits(tab,prefix.Image,returning.Mode,Stable)"})
             Assert.Contains(guard,frame);
         Assert.DoesNotContain("Enqueue",frame);
+        var cells=Read("EstimateView.ScopedCells.cs");
+        Assert.Contains("else accepted.PricePreview = beginPreview();",cells);
+        Assert.Contains("ArmReverseCostReturn(tab,returning)",cells);
+        Assert.Contains("var carried=tab.ReverseCost is not null ? tab.WarmPairReturn?.Owner : null",money);
+        Assert.Contains("if(carried?.Invoke()==false) return",money);
+        Assert.Contains("tab.ImageCurrent = carried ?? current",money);
         Assert.Contains("retained?.First.Tiles ?? baseline.Value",money);
         Assert.Contains("PaintMaterialsContractPreview(image.Totals,image)",money);
         Assert.Contains("PaintSummaryTileValues(returning.First.Result,returning.First.Missing)",money);

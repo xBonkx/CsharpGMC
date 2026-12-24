@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-// A bounded explicitly reviewed set of ordinary independent leaves in one KP. The old merge only
+// A bounded explicitly reviewed set of ordinary independent leaves in at most two KPs. The old merge only
 // redirects catalog_item_id; it never renames or reprices an estimate row.
 internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
 {
@@ -12,7 +12,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         string ObjectName,string DocumentName,string SystemName)
     {
         internal long Id=>Row.Id;
-        internal bool Eligible(long catalog)=>Owner is { Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,
+        internal bool Eligible(long catalog)=>Owner is { ContractId:>0,ObjectId:>0,Kind:"kp",Schema32Fixture:true,Locked:false,CompanyId:null,
             AgreementId:null,BaseContractId:null,StageOf:null,AnnexNumber:"",Form:"" or "kp" } &&
             Row is { Id:>0,System:>0,Parent:null,StageSource:null,SourceOwner:null,Outside:false } &&
             Row.Catalog.MatchesNative(catalog) && Row.Name.Value is string { Length:>0 } && Row.Unit.Value is string &&
@@ -35,20 +35,29 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
         }
     }
     // Keep every existing exact field/identity fence. Ordinary commands
-    // have 998 domain scopes: 9 shared owner/catalog scopes plus 19 per leaf
+    // have 998 domain scopes: at least 9 owner/catalog scopes plus 19 per leaf
     // (14 read fields, the changed link, and 4 position identity scopes).
     // This also fits the existing 128-row graph batch and 256-link proof.
     internal const int MaxLeaves=(SqlWriteScopeLocks.MaxDomainRequests-9)/19;
+    private const int MaxOwners=2;
     internal static bool Supports(long count)=>count is >=1 and <=MaxLeaves;
     internal sealed record Review(SqlCatalogRenameCommand.Row Target,IReadOnlyList<NativeLeaf> Leaves,SqlWriteFeedCursor Cursor);
+    private static IEnumerable<SqlSectionIdentity> Owners(IReadOnlyList<NativeLeaf> leaves)=>
+        leaves.Select(leaf=>leaf.Owner).Distinct();
+    private static IEnumerable<SqlWriteScopeRequest> OwnerScopes(IReadOnlyList<NativeLeaf> leaves)=>
+        Owners(leaves).SelectMany(owner=>owner.IdentityScopes(exclusiveContract:false)).Distinct();
     internal static bool EligiblePacket(IReadOnlyList<NativeLeaf> leaves,long catalog,long count)
     {
-        if(!Supports(count) || leaves.Count!=count) return false;
-        var first=leaves[0];
-        return leaves.All(leaf=>leaf.Eligible(catalog) && leaf.Owner==first.Owner &&
-            leaf.ObjectName==first.ObjectName && leaf.DocumentName==first.DocumentName) &&
-            leaves.Zip(leaves.Skip(1), (a,b)=>a.Id<b.Id).All(ordered=>ordered) &&
-            leaves.GroupBy(leaf=>leaf.Row.System).All(group=>group.Select(leaf=>leaf.SystemName).Distinct().Count()==1);
+        if(!Supports(count) || leaves.Count!=count || leaves.Any(leaf=>!leaf.Eligible(catalog)) ||
+            !leaves.Zip(leaves.Skip(1), (a,b)=>a.Id<b.Id).All(ordered=>ordered)) return false;
+        // Every owner is a separate exact witness; duplicate labels for one
+        // physical object/contract/section cannot contradict that witness.
+        var byOwner=leaves.GroupBy(leaf=>leaf.Owner.ContractId).ToArray();
+        return byOwner.Length<=MaxOwners &&
+            byOwner.All(group=>group.Select(leaf=>(leaf.Owner,leaf.DocumentName)).Distinct().Count()==1) &&
+            leaves.GroupBy(leaf=>leaf.Owner.ObjectId).All(group=>group.Select(leaf=>leaf.ObjectName).Distinct().Count()==1) &&
+            leaves.GroupBy(leaf=>leaf.Row.System).All(group=>group.Select(leaf=>(leaf.Owner.ContractId,leaf.SystemName)).Distinct().Count()==1) &&
+            4+19*leaves.Count+OwnerScopes(leaves).Count()<=SqlWriteScopeLocks.MaxDomainRequests;
     }
     internal SqlCatalogRenameCommand.Basis Original { get; }
     internal Review Confirmed { get; }
@@ -65,7 +74,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             !SqlCatalogRenameCommand.Reversible(source.Item) || !SqlCatalogRenameCommand.Reversible(approved.Target) ||
             !approved.Target.UnusedWithoutHistory || source.Item.Id==approved.Target.Id ||
             approved.Target.Key!=key || source.Item.Key==key || !EligiblePacket(leaves,source.Item.Id,source.Item.Uses) ||
-            leaves[0].Owner.ProtocolEpoch!=source.Cursor.ProtocolEpoch) throw Changed();
+            Owners(leaves).Any(owner=>owner.ProtocolEpoch!=source.Cursor.ProtocolEpoch)) throw Changed();
         Original=source; Confirmed=approved with { Leaves=leaves };
         var a=source.Item;
         var b=approved.Target;
@@ -75,7 +84,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
                 SqlWriteValue.From(a.Id),SqlWriteValue.From(b.Id)))
         ],[
             new(new(SqlWriteEntity.CatalogItem,b.Id,"merge_destination"),SqlWriteValue.From(SqlActSignatureCommand.Digest(b))),
-            .. leaves[0].Owner.Dependencies(),
+            .. Owners(leaves).SelectMany(owner=>owner.Dependencies()),
             .. leaves.SelectMany(leaf=>leaf.Witnesses())
         ],protocolEpoch:source.Cursor.ProtocolEpoch);
     }
@@ -122,38 +131,41 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
             }
             if(rows.Count!=count || r.NextResult()) throw Changed();
         }
-        var ownerId=rows[0].Owner;
-        if(rows.Any(row=>row.Owner!=ownerId)) throw Changed();
-        SqlSectionIdentity owner;
-        // The shared unsigned structural owner route rejects even an empty
-        // act on a KP; the broader estimate-cell reader is not sufficient.
-        using(var identity=new SqlCommand(SqlSectionOrderOriginal.OwnedIdentitySql,conn,tx))
+        var byOwner=rows.GroupBy(row=>row.Owner).OrderBy(group=>group.Key).ToArray();
+        if(byOwner.Length>MaxOwners) throw Changed();
+        var leaves=new List<NativeLeaf>(rows.Count);
+        foreach(var group in byOwner)
         {
-            identity.Parameters.Add("@id",SqlDbType.BigInt).Value=ownerId;
-            using var cancel=SqlReadCancellation.Register(identity,token);
-            using var r=SqlReadCancellation.ExecuteReader(identity,token);
-            owner=SqlSectionIdentity.ReadOwned(r,ownerId,token);
-            if(r.NextResult()) throw Changed();
+            // Reuse the exact unsigned structural owner route: it rejects
+            // even an empty act on a KP and retains all structural guards.
+            var owner=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,group.Key,token);
+            foreach(var row in group)
+            {
+                var leaf=new NativeLeaf(owner,row.Row,row.Work,row.ObjectName,row.DocumentName,row.SystemName);
+                if(row.ObjectId!=owner.ObjectId || !leaf.Eligible(catalog)) throw Changed();
+                leaves.Add(leaf);
+            }
+            // One existing native batch guard per independently proven owner,
+            // never a query per position or a substitute global fence.
+            SqlFinancialGraphCommand.RequireIndependentCatalogLeaves(conn,tx,owner,group.Select(row=>row.Row.Id).ToArray(),token);
         }
-        var leaves=rows.Select(row=>new NativeLeaf(owner,row.Row,row.Work,row.ObjectName,row.DocumentName,row.SystemName)).ToArray();
-        if(rows.Any(row=>row.ObjectId!=owner.ObjectId) || !EligiblePacket(leaves,catalog,count)) throw Changed();
-        // Same established native owner/leaf absence predicate as ordinary
-        // standalone workbook writes, once for the exact bounded packet.
-        SqlFinancialGraphCommand.RequireIndependentCatalogLeaves(conn,tx,owner,leaves.Select(leaf=>leaf.Id).ToArray(),token);
-        RequireNoActs(conn,tx,owner.ContractId,pin,token);
-        return leaves;
+        var ordered=leaves.OrderBy(leaf=>leaf.Id).ToArray();
+        if(!EligiblePacket(ordered,catalog,count)) throw Changed();
+        RequireNoActs(conn,tx,byOwner.Select(group=>group.Key).ToArray(),pin,token);
+        return ordered;
     }
     private static readonly string ActRangeSql=SqlCatalogFillWorkRanges.BuildLeadingRangeProof([("acts","contract_id")]);
     internal static bool ReviewedActRange(SqlConnection conn,SqlTransaction tx)=>
         SqlCatalogFillWorkRanges.IndexNames(conn,tx,ActRangeSql,default).ContainsKey(1);
-    private static void RequireNoActs(SqlConnection conn,SqlTransaction tx,long owner,bool pin,CancellationToken token)
+    private static void RequireNoActs(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long> owners,bool pin,CancellationToken token)
     {
         var indexes=SqlCatalogFillWorkRanges.IndexNames(conn,tx,ActRangeSql,token);
         if(!indexes.TryGetValue(1,out var index)) throw Changed();
         var seek=SqlCatalogFillWorkRanges.Seek(index,"contract_id",pin);
         using var check=new SqlCommand("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.acts "+seek+
-            " WHERE contract_id=@owner) THEN 1 ELSE 0 END;",conn,tx);
-        check.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner;
+            " WHERE contract_id IN (SELECT id FROM (VALUES "+SqlCatalogFillWorkRanges.Values(owners.Count)+
+            ") wanted(id))) THEN 1 ELSE 0 END;",conn,tx);
+        SqlCatalogFillWorkRanges.BindKeys(check,owners);
         if(!Equals(check.ExecuteScalar(),0)) throw Changed();
     }
 
@@ -194,7 +206,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
                 !SqlCatalogRenameCommand.Reversible(b) || b.Key!=key) throw Changed();
             RequireNoHistory(conn,tx,source.Item.Id,b.Id,ranges[2],false);
             var leaves=ReadLeaves(conn,tx,source.Item.Id,source.Item.Uses,ranges[1],false,ct);
-            if(leaves[0].Owner.ProtocolEpoch!=cursor.ProtocolEpoch) throw Changed();
+            if(Owners(leaves).Any(owner=>owner.ProtocolEpoch!=cursor.ProtocolEpoch)) throw Changed();
             return new(b,leaves,cursor);
         },default);
 
@@ -205,7 +217,7 @@ internal sealed class SqlCatalogLeafMergeCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        return new(Confirmed.Leaves[0].Owner.IdentityScopes(exclusiveContract:false)
+        return new(OwnerScopes(Confirmed.Leaves)
             .Concat(Confirmed.Leaves.SelectMany(PositionScopes))
             .Concat(new[]{Original.Item.Id,Confirmed.Target.Id}.SelectMany(id=>new[]{
                 new SqlWriteScopeRequest(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive),

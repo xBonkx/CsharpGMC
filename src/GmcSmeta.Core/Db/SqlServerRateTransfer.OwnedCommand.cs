@@ -56,7 +56,8 @@ public static partial class SqlServerRateTransfer
             // The legacy transfer never changes a recipient's supplier when the donor has none.
             (donor.Supplier is null || donor.Supplier == recipient.Supplier &&
                 donor.RetainedPlan?.SupplierName == recipient.RetainedPlan?.SupplierName ||
-             SupplierTouchSlot && donor.Supplier is >0 && (recipient.ProcurementId is >0 || recipient.CanCreatePurchase && TargetCompany is (null or >0)) && donor.Supplier!=recipient.Supplier) &&
+             SupplierTouchSlot && donor.CanChangePurchaseSupplier && recipient.CanChangePurchaseSupplier &&
+                donor.Supplier is >0 && (recipient.ProcurementId is >0 || recipient.CanCreatePurchase && TargetCompany is (null or >0)) && donor.Supplier!=recipient.Supplier) &&
             donor.PurchasePrice is double source && double.IsFinite(source) && source >= 0d &&
             (recipient.PurchasePrice is not double target || double.IsFinite(target) && target >= 0d) &&
             !Data.ProtectedPrices.Contains(recipientId) && EligibleFormulaPair(donor,recipient,"purchase_price");
@@ -143,7 +144,7 @@ public static partial class SqlServerRateTransfer
         {
             if (selection.Any(s => s.Reviewed is null || s.Reviewed.Count==0 && s.ReviewedSupplier is null ||
                 !HasOwnedPurchaseRatePair(s.DonorId, s.RecipientId)))
-                throw new SqlWriteDependencyException("Закупочная цена требует чистого плана без счёта, движения и акта, с проверяемыми формулами. Назначение поставщика требует чистого плана либо обычной пустой позиции и защищённой квитанции.");
+                throw new SqlWriteDependencyException("Закупочная цена требует проверенного плана без счёта, движения и акта, с проверяемыми формулами. При наличии фактической цены поставщик не меняется. Назначение поставщика требует чистого плана либо обычной пустой позиции и защищённой квитанции.");
             return PrepareRates(selection, [RateFields.PurchasePrice], null, replaceConfirmed, operation, session, manualChoice);
         }
 
@@ -232,12 +233,18 @@ public static partial class SqlServerRateTransfer
                     var target=SupplierTarget(Rows[switched.Position]);
                     dependencies.Add(new(new(target.Entity,target.Id,"transfer_supplier_donor"),SqlWriteValue.From(switched.Donor)));
                 }
+            var retained=fields is [RateFields.PurchasePrice] ? selection.SelectMany(s=>new[]{s.DonorId,s.RecipientId})
+                .Distinct().Select(id=>Rows[id]).Where(r=>r.RetainedPlan is not null).ToArray() : [];
+            dependencies.AddRange(retained.Select(RetainedFactDependency).OfType<SqlWriteExpectation>());
             return new(this, new(operation, session, OwnedCommand.FixtureKind, changes, dependencies,
                 atomicGroupId: operation, protocolEpoch: Epoch), history: false, fromFormula: fromFormula,
-                retained: fields is [RateFields.PurchasePrice] ? selection.SelectMany(s => new[] { s.DonorId,s.RecipientId })
-                    .Distinct().Select(id => Rows[id]).Where(r => r.RetainedPlan is not null).ToArray() : [],supplierSwitches:supplierSwitches.ToArray());
+                retained:retained,supplierSwitches:supplierSwitches.ToArray());
         }
     }
+
+    private static SqlWriteExpectation? RetainedFactDependency(NativeRateRow row) =>
+        row is {ProcurementId:long plan,RetainedPlan:{FactPrice:double fact}}
+            ? new(new(SqlWriteEntity.Procurement,plan,"cost_price"),SqlWriteValue.From(fact)) : null;
 
     // work_cost/work_sell are planning scalars, unlike the separate work_price
     // formula key. The receipt proof still preserves the entire formula map.
@@ -274,7 +281,9 @@ public static partial class SqlServerRateTransfer
             if (rates.Length == 0 && this.supplierSwitches.Length==0 ||
                 rates.Any(c =>
                     !original.Rows.TryGetValue(c.Target.Id, out var row) || row.Owner != original.Data.Target.Id ||
-                    purchase && !row.CanKeepPurchase) ||
+                    purchase && (!row.CanKeepPurchase || RetainedFactDependency(row) is { } fact &&
+                        (!this.retained.Contains(row) || !intent.Expectations.Contains(fact)))) ||
+                this.retained.Any(r=>RetainedFactDependency(r) is { } fact && !intent.Expectations.Contains(fact)) ||
                 !(purchase || rates.All(c => c.Target.Field is "price" or "formula_price") ||
                     rates.All(c => c.Target.Field is "work_cost" or "work_sell")) ||
                 !ValidSupplierSwitches(original,intent,this.supplierSwitches,priorSupplierTouch,other,rates,history,redo))
@@ -317,6 +326,7 @@ public static partial class SqlServerRateTransfer
             yield return new(new(SqlWriteEntity.Position,row.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared);
             yield return new(new(SqlWriteEntity.Procurement,procurement,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared);
             yield return SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Procurement,procurement,"supplier_id"),SqlWriteLockMode.Shared);
+            if(RetainedFactDependency(row) is { } fact) yield return SqlPlainPositionRead.FieldScope(fact.Target,SqlWriteLockMode.Shared);
             if (row.Supplier is long supplier) yield return new(new(SqlWriteEntity.Supplier,supplier,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared);
         }
 
@@ -406,7 +416,8 @@ public static partial class SqlServerRateTransfer
             a.System == b.System && a.Parent == b.Parent && a.StageSource == b.StageSource &&
             a.ProcurementId == b.ProcurementId && a.PlannedPurchaseEligible == b.PlannedPurchaseEligible &&
             a.RetainedPlan == b.RetainedPlan && (a.RetainedPlan is null ||
-                a.Supplier == b.Supplier && a.UpdatedAt == b.UpdatedAt && a.UpdatedBy == b.UpdatedBy);
+                a.Supplier == b.Supplier && a.UpdatedAt == b.UpdatedAt && a.UpdatedBy == b.UpdatedBy &&
+                SqlWriteValue.From(a.RetainedPlan.FactPrice).MatchesNative(b.RetainedPlan!.FactPrice));
 
         // Only the executor's explicit terminal-proof branch may write this command.
         public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>

@@ -6,7 +6,7 @@ public sealed class SqlLinkedInitialChargeTests
 {
     private static SqlActChargeOriginal FinancialOriginal(string mode,SqlActChargeField field,
         SqlActChargeCommand.LinkedInitialNativeGraph? graph,bool main=false,bool special=true,
-        Func<SqlActChargeOriginal.Scope,SqlActChargeOriginal.Scope>? transform=null,bool financial=true)
+        Func<SqlActChargeOriginal.Scope,SqlActChargeOriginal.Scope>? transform=null,bool financial=true,bool absenceReviewed=false)
     {
         var date=new DateTime(2026,12,17);
         var scope=new SqlActChargeOriginal.Scope(Guid.Parse("7c2053a7-cbfd-4fee-b102-1621293eecf1"),1,2,3,"v","MAIN","custom",
@@ -18,6 +18,7 @@ public sealed class SqlLinkedInitialChargeTests
         var original=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(flags).Single().Invoke(
             [scope,10L,field,SqlWriteValue.From(10d),true,Array.Empty<SqlWriteValue>(),null,null]);
         typeof(SqlActChargeOriginal).GetProperty("SpecialFinancialCharge",flags)!.SetValue(original,financial);
+        typeof(SqlActChargeOriginal).GetProperty("ChargeFinancialStorageAbsent",flags)!.SetValue(original,absenceReviewed);
         typeof(SqlActChargeOriginal).GetProperty("DisplayedOpeningGraph",flags)!.SetValue(original,graph);
         return original;
     }
@@ -147,6 +148,46 @@ public sealed class SqlLinkedInitialChargeTests
     }
 
     [Theory]
+    [InlineData("sum","Smr",true)]
+    [InlineData("percent","Smr",false)]
+    [InlineData("systems","Smr",true)]
+    [InlineData("pos","Transport",false)]
+    public void SpecialChargeWithoutSavedFinancialKeysReusesOnlyReviewedAbsence(string mode,string fieldName,bool main)
+    {
+        var field=Enum.Parse<SqlActChargeField>(fieldName);
+        SqlActChargeOriginal Basis(bool reviewed,Func<SqlActChargeOriginal.Scope,SqlActChargeOriginal.Scope>? change=null)=>
+            FinancialOriginal(mode,field,null,main,transform:change,financial:false,absenceReviewed:reviewed);
+        var basis=Basis(true);var unreviewed=Basis(false);
+        var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        SqlActChargeCommand Prepare(SqlActChargeOriginal original)=>SqlActChargeCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),session,12.25m);
+        SqlWriteReceipt Receipt(SqlActChargeCommand step)=>new(step.Intent,step.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var command=Prepare(basis);var own=Receipt(command);var scope=command.PrepareScope(command.Intent);
+        var desired=SqlWriteValue.From(12.25d);var after=basis.Advance(desired);
+        bool? Proof(SqlActChargeOriginal observed,SqlWriteScopePlan? plan=null)=>
+            command.MatchLinkedChargeReadback(2,10,plan??scope,own,[observed]);
+        Assert.Null(command.MatchPlainChargeReadback(2,10,own,[after]));
+        Assert.True(Proof(after));Assert.False(Proof(basis));
+        Assert.False(Proof(after.Advance(SqlWriteValue.From(Math.BitIncrement(12.25d)))));
+        Assert.Null(Proof(unreviewed.Advance(desired))); // false flag is not an absence proof
+        var unknown=Prepare(unreviewed);
+        Assert.Null(unknown.MatchLinkedChargeReadback(2,10,unknown.PrepareScope(unknown.Intent),Receipt(unknown),[after]));
+        Assert.Null(Proof(FinancialOriginal(mode,field,new("h","l","p","new keys"),main).Advance(desired)));
+        Assert.Null(Proof(FinancialOriginal(mode,field,null,main,absenceReviewed:true).Advance(desired)));
+        Assert.Null(Proof(Basis(true,h=>h with {Signed=true}).Advance(desired)));
+        Assert.Null(Proof(Basis(true,h=>h with {SpecialForm=h.SpecialForm! with {Rules="{\"round_rows\":true}"}}).Advance(desired)));
+        Assert.Null(Proof(Basis(true,h=>h with {GrossAdjustmentCents=1}).Advance(desired)));
+        Assert.Null(Proof(Basis(true,h=>h with {LinkedInitialNet="{}"}).Advance(desired)));
+        var fences=new[]{new SqlWriteScopeKey(SqlWriteEntity.Tag,5,SqlWriteScopeRole.Identity),
+            new(SqlWriteEntity.Agreement,3,SqlWriteScopeRole.Aggregate),new(SqlWriteEntity.Act,10,SqlWriteScopeRole.Aggregate,"quantity_graph")};
+        foreach(var fence in fences)
+            Assert.Null(Proof(after,new(scope.Requests.Where(request=>request.Key!=fence))));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,own),Guid.NewGuid());
+        Assert.True(undo.MatchLinkedChargeReadback(2,10,undo.PrepareScope(undo.Intent),Receipt(undo),[basis]));
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
+        Assert.True(redo.MatchLinkedChargeReadback(2,10,redo.PrepareScope(redo.Intent),Receipt(redo),[after]));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void LinkedManualAllocationPreservesTheExistingIndependentPnrAndExactSectionEvidence(bool financial)
@@ -269,6 +310,8 @@ public sealed class SqlLinkedInitialChargeTests
         Assert.Contains("SpecialFinancialCharge=allowSpecialFinancialCharges }",charge);
         Assert.Contains("original.Identity.SpecialForm is not null || original.SpecialFinancialCharge",charge);
         Assert.Contains("SpecialFinancialCharge=SpecialFinancialCharge",charge);
+        Assert.Contains("if(independentEditors && result[0].SpecialFinancialCharge && financialStorage is null)",charge);
+        Assert.Contains("row.ChargeFinancialStorageAbsent=true;",charge);
         Assert.Contains("if(original.SpecialFinancialCharge)",charge);
         Assert.Contains("FinancialStorage",charge);
         Assert.Contains("CASE WHEN @financial=0 AND @field<>N'transport_amount' THEN transport_amount END",charge);

@@ -120,7 +120,7 @@ internal static class SqlSummaryPriceExchange
 
     // Existing legal plan-clear route: an unlocked DS with the exact native
     // unnumbered MAIN base, no physical stages and no act lines. Its complete
-    // single-system material membership is checked separately, as for clear.
+    // material membership of every included system is checked separately, as for clear.
     internal static bool OnlyAddendumPlanOwner(SqlFinancialGraphOriginal original)
     {
         if (!SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(original) ||
@@ -250,8 +250,8 @@ internal static class SqlSummaryPriceExchange
         if (plans.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1)) planCurrent=false;
         if ((!saleCurrent || rows.Count==0) && (!planCurrent || plans.Count==0) &&
             (!factPlanCurrent || factPlans.Count==0)) return default;
-        if (addendum && (!planCurrent || plans.Count!=data.Rows.Count || plans.Select(r=>r.System).Distinct().Count()!=1 ||
-            !SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original,plans[0].System,plans.Select(r=>r.PlanProof).ToArray())))
+        if (addendum && (!planCurrent || plans.Count!=data.Rows.Count ||
+            !SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystems(original,plans.Select(r=>r.PlanProof).ToArray())))
             return default;
         var dependencies=owner.Dependencies();
         if (addendum) dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,owner.BaseContractId!.Value,"annex_number"),

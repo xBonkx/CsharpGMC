@@ -27,9 +27,12 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,sameRoot:true,returnToKp:true); Scenario(false,saleFirst:true,returnToKp:true);
         Scenario(false,reverse:true,sameRoot:true,returnToMaterials:true);
         Scenario(true,reverse:true,quantityFirst:true,returnToMaterials:true);
+        Scenario(false,reverse:true,sameRoot:true,returnToMaterials:true,returnBeforeLocal:true);
+        Scenario(true,reverse:true,quantityFirst:true,returnToMaterials:true,returnBeforeLocal:true);
+        Scenario(true,reverse:true,quantityFirst:true,returnToMaterials:true,returnBeforeLocal:true,firstUnknown:true);
     }
 
-    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false)
+    private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false)
     {
         const int contract=41, obj=14, system=7;
         var n=Math.Max(4,count+1); var start=20m*n;
@@ -155,6 +158,18 @@ internal static class MaterialsScopedEnterChecks
                     priceEditor.Text="12"; ScopedEnterHarness.Enter(kp);
                     Check(h.Submitted.Length==1 && a.PreviewQtyText==EstimateVisualPolicy.Quantity(3) && a.DisplayAmount==36,
                         "same root quantity and price must paint before first ACK");
+                    if(returnBeforeLocal)
+                    {
+                        h.ReturnBeforeLocal((RadioButton)h.Page.FindName("MaterialsModeTab"),tab,
+                            ()=>rows[0].PendingAmountText==Money.Format(30) && panel.MatTileRevValue.Text==Money.Format(start+10));
+                        if(firstUnknown)
+                        {
+                            h.FinishCrossTab(1,true,false);
+                            Check(rows[0].PendingAmountText!=Money.Format(36) && panel.MatTileRevValue.Text!=Money.Format(start+16),
+                                "unknown first COMMIT published a late dependent projection");
+                            return;
+                        }
+                    }
                     ScopedEnterHarness.Wait(()=>estimateFooter.Text==EstimateVisualPolicy.AmountText(start+16),"same-root contract before quantity ACK");
                     ReturnToMaterials();
                     h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП price after Materials qty");
@@ -183,6 +198,9 @@ internal static class MaterialsScopedEnterChecks
                 edit.Text="3"; ScopedEnterHarness.Enter(kp);
                 Check(h.Submitted.Length==1 && a.DisplayAmount==(sameRoot?36m:24m) && b.DisplayAmount==(sameRoot?20m:30m) &&
                     a.PreviewPriceText==EstimateVisualPolicy.Money(12),"A+B not painted before A ACK");
+                if(returnBeforeLocal)
+                    h.ReturnBeforeLocal((RadioButton)h.Page.FindName("MaterialsModeTab"),tab,
+                        ()=>rows[0].PendingAmountText==Money.Format(24) && panel.MatTileRevValue.Text==Money.Format(start+4));
                 ScopedEnterHarness.Wait(()=>footer.Text==EstimateVisualPolicy.AmountText(start+(sameRoot?16m:14m)),"A+B exact КП monetary footer while A held");
                 ReturnToMaterials();
                 h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered КП qty after Materials A");

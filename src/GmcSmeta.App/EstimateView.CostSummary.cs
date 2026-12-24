@@ -264,6 +264,7 @@ public partial class EstimateView
         _summarySearchSuppliers.UpdateQuery(SummarySearch.Text);
         _summarySearchDirty = true;
         CancelSummarySearchProjection(); // only an obsolete display attempt, never the owned native read
+        SummarySyncViewButtons();
         SetStatus("Сводная: подготовка выбранного вида…", false);
         return true;
     }
@@ -460,14 +461,14 @@ public partial class EstimateView
                             lease.Undo.Push(() => previewView.SummaryOpeningTiles.Visibility = visibility);
                             async Task<IReadOnlyList<SummaryRow>> Complete()
                             {
-                                lease.Source = grid.ItemsSource;
                                 if (!(grid.RowHeight > 0) && Live() && lease.Source is ObservableCollection<SummaryRow> mounted &&
                                     !OpeningGridRows.TryTrimToViewport(grid, mounted, Live) && Live())
                                     ClearSummaryOpening();
                                 return await Full();
                             }
                             var binding = BindOpeningRows(grid, prefix, Live, lease.Undo, Complete, () => lease.Retain,
-                                static rows => new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget);
+                                static rows => new EstimateGridRowUpdates.BatchRows<SummaryRow>(rows), measuredPrefix: budget,
+                                mounted: source => lease.Source = source);
                             if (Live() && ReferenceEquals(grid.ItemsSource, lease.Source))
                                 StartupTrace.Mark("embedded_summary_initial_rows_bound");
                             if (await binding && Live()) lease.Rows = await Full();
@@ -665,24 +666,14 @@ public partial class EstimateView
         var current = grid.CurrentCell;
         var currentKey = current.Item is SummaryRow row && GridSelectionScope.IsCurrentVisibleCell(grid, current)
             ? SummarySelectionKey(row) : null;
-        var scroll = GridViewportOffsets.FindScrollViewer(grid);
-        SummaryViewportAnchor.Row? currentAnchor = null, topAnchor = null;
-        if (grid.IsVisible && scroll is not null &&
-            (!scroll.CanContentScroll || VirtualizingPanel.GetScrollUnit(grid) == ScrollUnit.Pixel) &&
-            GridViewportOffsets.FindViewport(scroll) is { } viewport)
-        {
-            foreach (var container in GridViewportOffsets.RealizedRows(viewport))
-            {
-                if (container.Item is not SummaryRow item || SummarySelectionKey(item) is not { } key ||
-                    GridViewportOffsets.RowY(container, viewport, requireIntersection: true) is not double y) continue;
-                if (topAnchor is null || y < topAnchor.Value.Y)
-                    topAnchor = new(key, y);
-                // Like Python view_anchor: prefer the current row when its top is visible.
-                if (key == currentKey && ReferenceEquals(item, current.Item) && y >= 0) currentAnchor = new(key, y);
-            }
-        }
-        return new(selected, currentKey, current.Column, scroll?.VerticalOffset ?? 0,
-            scroll?.HorizontalOffset ?? 0, currentAnchor, topAnchor);
+        var offsets = GridViewportOffsets.Capture(grid);
+        var anchors = GridViewportOffsets.CaptureReferenceAnchors(grid, currentKey is null ? null : current.Item,
+            item => item is SummaryRow candidate && SummarySelectionKey(candidate) is not null);
+        static SummaryViewportAnchor.Row? Keyed(GridViewportOffsets.ReferenceAnchor? anchor) =>
+            anchor is { } a && a.Item is SummaryRow candidate && SummarySelectionKey(candidate) is { } key
+                ? new(key, a.Y) : null;
+        return new(selected, currentKey, current.Column, offsets?.Vertical ?? 0,
+            offsets?.Horizontal ?? 0, Keyed(anchors?.Current), Keyed(anchors?.Top));
     }
 
     private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false, Func<bool, bool>? continuePublication = null, bool orderOnly = false)
@@ -805,38 +796,11 @@ public partial class EstimateView
                 var anchor = SummaryViewportAnchor.Choose(state.CurrentAnchor, state.TopAnchor,
                     byKey.Keys.ToHashSet(StringComparer.Ordinal));
 
-                void Restore(bool realize)
-                {
-                    if (!IsCurrent() || HasGridEdit(grid) || GridViewportOffsets.FindScrollViewer(grid) is not { } scroll) return;
-                    scroll.ScrollToHorizontalOffset(state.Horizontal);
-                    // Scrolling can synchronously change the view or begin a new edit.
-                    // Never move the vertical anchor of that newly owned view.
-                    if (!IsCurrent() || HasGridEdit(grid)) return;
-                    if (anchor is not { } target ||
-                        scroll.CanContentScroll && VirtualizingPanel.GetScrollUnit(grid) != ScrollUnit.Pixel ||
-                        GridViewportOffsets.FindViewport(scroll) is not { } viewport)
-                    {
-                        scroll.ScrollToVerticalOffset(state.Vertical);
-                        return;
-                    }
-                    var item = byKey[target.Key];
-                    if (grid.ItemContainerGenerator.ContainerFromItem(item) is DataGridRow container &&
-                        ReferenceEquals(container.Item, item) && GridViewportOffsets.RowY(container, viewport) is double y)
-                    {
-                        scroll.ScrollToVerticalOffset(SummaryViewportAnchor.Offset(scroll.VerticalOffset, y,
-                            target.Y, scroll.ScrollableHeight));
-                        // A second bounded pass compensates for virtualization/remeasurement.
-                        if (realize) grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
-                            new Action(() => Restore(false)));
-                    }
-                    else if (realize)
-                    {
-                        grid.ScrollIntoView(item);
-                        grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Restore(false)));
-                    }
-                    else scroll.ScrollToVerticalOffset(state.Vertical);
-                }
-                Restore(true);
+                var resolved = anchor is { } target
+                    ? new GridViewportOffsets.ReferenceAnchor(byKey[target.Key], target.Y)
+                    : (GridViewportOffsets.ReferenceAnchor?)null;
+                new GridViewportOffsets(state.Vertical, state.Horizontal)
+                    .RestoreResolvedAnchor(grid, resolved, () => IsCurrent() && !HasGridEdit(grid));
             }));
     }
 
@@ -1071,6 +1035,11 @@ public partial class EstimateView
             SetStatus("Завершите редактирование ячейки перед изменением вида сводной.", true);
             return false;
         }
+        // Sorting/grouping an exact mounted cold prefix is a view choice,
+        // never a write. The existing deferred cold worker owns its result.
+        if (_summaryLoading && !_summaryBusy && _costSummaryData is null && !_detached &&
+            _visibleEstimateMode == "summary" && _summaryOpening is { Source: not null } opening &&
+            ReferenceEquals(opening.Source, SummaryGrid.ItemsSource)) return true;
         if (_summaryLoading || _summaryBusy || _costSummaryData is null)
         {
             SetStatus("Дождитесь завершения текущей операции со сводной перед изменением вида.", true);

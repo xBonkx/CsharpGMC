@@ -240,7 +240,8 @@ internal static class SummaryPriceExchangeChecks
             finally { File.Delete(mixedPath); }
         }
         CheckWidePhysicalWorkbook(companyMixedOriginal,mixedData,cursor);
-        CheckAddendumPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor);
+        CheckAddendumPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,false);
+        CheckAddendumPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true);
         SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
         var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
         Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&
@@ -374,13 +375,22 @@ internal static class SummaryPriceExchangeChecks
         }
         finally { File.Delete(temp); }
     }
-    private static void CheckAddendumPhysicalWorkbook(SqlFinancialGraphOriginal original,CostSummaryData data,SqlWriteFeedCursor cursor)
+    private static void CheckAddendumPhysicalWorkbook(SqlFinancialGraphOriginal original,CostSummaryData data,SqlWriteFeedCursor cursor,bool multipleSystems)
     {
         var cells=original.Graph.Cells.ToDictionary();
         cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From("dop");
         cells[new(SqlWriteEntity.Contract,1,"stage_rest")]=SqlWriteValue.From(false);
         foreach(var row in data.Rows)
             cells[new(SqlWriteEntity.Position,row.Id,"formulas")]=SqlWriteValue.From(null);
+        if (multipleSystems)
+        {
+            cells[new(SqlWriteEntity.System,3,"contract_id")]=SqlWriteValue.From(1L);
+            cells[new(SqlWriteEntity.System,3,"name")]=SqlWriteValue.From("Вторая система");
+            var second=data.Rows[1].Id;
+            cells[new(SqlWriteEntity.Position,second,"system_id")]=SqlWriteValue.From(3L);
+            data=data with {Systems=[..data.Systems,(3L,"Вторая система",false)],
+                Rows=data.Rows.Select(row=>row.Id==second?row with {SystemId=3}:row).ToArray()};
+        }
         var basis=original with {Graph=new(1,cells),EstimateCells=true,SummaryLink=new("ДС-1","",""),
             Identity=original.Identity with {Kind="dop",CompanyId=8,AgreementId=24,AgreementVersion="00000000000000AA",
                 BaseContractId=20,BaseNumber="Д-20",Number="ДС-1"}};
@@ -399,10 +409,11 @@ internal static class SummaryPriceExchangeChecks
             var cmd=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan!,edits,Guid.NewGuid(),session);
             var receipt=new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
             Require(edits.Count==2 && cmd.IsSummaryAddendumPlanClear &&
+                plan!.Rows.Where(row=>edits.ContainsKey(row.Id)).Select(row=>row.System).Distinct().Count()==(multipleSystems?2:1) &&
                 cmd.Intent.Expectations.Count(e=>e.Target.Field=="summary_plan_independent_root_owner")==data.Rows.Count &&
                 SqlLinkedFinancialGraph.Same(basis.Graph,cmd.CreateInverse(session,
                     new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid()).ExpectedGraph),
-                "DS workbook lost whole system or own inverse.");
+                "DS workbook lost complete systems or own inverse.");
         }
         finally { File.Delete(path); }
     }
