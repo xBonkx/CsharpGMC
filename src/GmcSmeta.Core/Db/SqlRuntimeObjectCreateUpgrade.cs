@@ -29,6 +29,12 @@ internal static class SqlRuntimeObjectCreateUpgrade
     private static bool ReviewedSystemShape(SqlConnection c, SqlTransaction t) =>
         HasExactGeneratedIdentitySlot(c, t) && SqlKpCopyUndoSql.IsSystemSchemaEligible(c, t, default);
 
+    internal static bool EnableCatalogRename(SqlConnection conn,SqlTransaction tx,SqlRuntimeInstallTarget target,
+        string deployment,Guid epoch) =>
+        EnableKind(conn,tx,target,deployment,epoch,SqlCatalogRenameCommand.FixtureKind,
+            SqlCatalogRenameCommand.ReviewedShape,(c,t)=>{ _=SqlCatalogRenameCommand.EnsureRequiredRanges(c,t); },
+            prepareWhenEnabled:true);
+
     internal static bool EnableFirstReceipt(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlServerProcurement.OwnedFirstReceipt.FixtureKind,
@@ -74,7 +80,7 @@ internal static class SqlRuntimeObjectCreateUpgrade
 
     private static bool EnableKind(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch, string exactKind, Func<SqlConnection, SqlTransaction, bool>? reviewedShape,
-        Action<SqlConnection, SqlTransaction>? prepareMissing = null)
+        Action<SqlConnection, SqlTransaction>? prepareMissing = null,bool prepareWhenEnabled=false)
     {
         RequireUpgrade(conn, tx, target, deployment, epoch);
         using var cmd = new SqlCommand("""
@@ -89,10 +95,14 @@ internal static class SqlRuntimeObjectCreateUpgrade
             if (exists && (reader.GetInt32(0) != 2 || !reader.GetBoolean(1) || reader.Read()))
                 throw new InvalidOperationException("Adapter was disabled or has unexpected metadata; no implicit enable or repair.");
         }
-        if (!exists) prepareMissing?.Invoke(conn, tx);
+        if (!exists || prepareWhenEnabled) prepareMissing?.Invoke(conn, tx);
         if (reviewedShape?.Invoke(conn, tx) == false)
             throw new InvalidOperationException("Не подтверждены адресные индексы для этой операции; манифест не изменён.");
-        if (exists) return false; // An already enabled exact kind is an inspection, not another write.
+        if (exists)
+        {
+            if(prepareWhenEnabled) RequireExactInstallation(conn,tx,deployment,epoch);
+            return false; // Already enabled: don't insert/enable another manifest row.
+        }
         cmd.CommandText = "INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1);";
         if (SqlDmlCount.Execute(cmd) != 1)
             throw new InvalidOperationException("Expected one new adapter row.");

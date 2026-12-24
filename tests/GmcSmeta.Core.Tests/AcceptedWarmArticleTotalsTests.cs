@@ -200,6 +200,45 @@ public sealed class AcceptedWarmArticleTotalsTests
             Assert.Same(roots.Positions,four.Positions);
             Assert.Equal(four.Positions[b.Id],fourReverse.Positions[b.Id]);
             Assert.Null(ready.WithMixedArticles(original,[preparedHeader,otherPrepared,preparedHeader]));
+            if(kind==SqlTotalsArticle.PnrAmount && field==SqlPositionNumericField.Quantity && nextField==SqlPositionNumericField.SalePrice)
+            {
+                // Exhaust the real distinct ruble fields, not another arbitrary
+                // cap: five expenses and two/three client amounts for this mode.
+                var articles=SqlTotalsArticlePolicy.Articles.Where(a=>a!=kind && a!=SqlTotalsArticle.SmrPercent &&
+                    SqlTotalsArticlePolicy.AllowsMixedRootMode(a,mode)).Select((article,i)=>
+                    {
+                        var cmd=SqlTotalsArticleCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),f.Session,
+                            new Dictionary<SqlTotalsArticle,decimal?>{{article,43.25m+i}});
+                        return SqlWriteExecutor.Prepare(cmd.Intent,cmd);
+                    }).Prepend(preparedHeader).ToArray();
+                Assert.Equal(mode=="sum" ? 8 : 7,articles.Length);
+                var allInputs=new[]{root,next}.Concat(articles).ToArray();
+                for(var i=0;i<allInputs.Length;i++)
+                for(var j=i+1;j<allInputs.Length;j++) Assert.False(allInputs[i].DomainScope.ConflictsWith(allInputs[j].DomainScope));
+                var longHeader=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,original,
+                    articles.SelectMany(c=>c.Intent.Changes)));
+                var fullNative=values.ToArray();
+                foreach(var change in articles.SelectMany(c=>c.Intent.Changes))
+                {
+                    Assert.True(SqlTotalsArticlePolicy.TryFind(change.Target.Field,out var changed));
+                    fullNative[(int)changed]=change.Desired;
+                }
+                var headerRead=new SqlServerCostTotals.OwnedTotals(grid,original,new(original.ProtocolEpoch,10,1,7),
+                    new HashSet<string>{SqlTotalsArticleCommand.FixtureKind},false){Document=before};
+                Assert.True(f.Full(fullNative).Grid.SameTotals(longHeader.WarmArticleTotals(headerRead,headerRead.Cursor)));
+                var longExpected=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(longHeader.Document,[edit,editB]));
+                var longFirst=Assert.IsType<AcceptedMoneyImage>(ready.WithMixedArticles(original,articles));
+                var longLast=Assert.IsType<AcceptedMoneyImage>(longHeader.WithRootLiterals(longExpected,[root,next],default,financial));
+                var longReturned=Assert.IsType<AcceptedMoneyImage>(articleFirst.WithFollowingMixedArticles(original,articles.Skip(1).ToArray()));
+                Assert.Equal(longExpected.Totals,longFirst.Document.Totals);
+                Assert.Equal(longFirst.Document.Totals,longLast.Document.Totals);
+                Assert.Equal(longFirst.Document.Totals,longReturned.Document.Totals);
+                Assert.Equal(articles.Length,longReturned.MixedArticleCount);
+                Assert.True(longReturned.OwnsMixedHeaderPrefix(articles));
+                Assert.Equal(longFirst.Positions[a.Id],longReturned.Positions[a.Id]);
+                Assert.Equal(longFirst.Positions[b.Id],longReturned.Positions[b.Id]);
+                Assert.Null(ready.WithMixedArticles(original,[..articles,articles[0]]));
+            }
         }
         Assert.Equal(rootOnly.Totals.Materials,firstRoot.Document.Totals.Materials);
         Assert.Equal(kind==SqlTotalsArticle.SmrPercent ? 27.12m : doc.SmrPercent,firstRoot.Document.SmrPercent);

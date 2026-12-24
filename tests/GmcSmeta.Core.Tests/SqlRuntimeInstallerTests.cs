@@ -50,9 +50,12 @@ public sealed class SqlRuntimeInstallerTests
     public void RuntimeInstallUsesTheClosedRegistryIncludingOptionalCreators()
     {
         var kinds=SqlWriteProtocolAdmission.RuntimeInstallKinds;
-        // The reviewed runtime manifest pins 61 registry entries plus two structural
-        // adapters and the order issue adapter.
-        Assert.Equal(64,kinds.Length);
+        // The 61 exact registered kinds plus system copy, position transfer,
+        // order issue, agreement company and catalog rename. The installer
+        // still checks catalog's physical ranges before enabling that kind.
+        Assert.Equal(66,kinds.Length);
+        Assert.Contains(SqlAgreementCompanyCommand.FixtureKind,kinds);
+        Assert.Contains(SqlCatalogRenameCommand.FixtureKind,kinds);
         Assert.Contains(SqlOrderIssueCommand.FixtureKind,kinds);
         Assert.Contains(SqlFinancialGraphCommand.FixtureKind,kinds);
         using var manifest = new Microsoft.Data.SqlClient.SqlCommand();

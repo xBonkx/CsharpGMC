@@ -23,6 +23,9 @@ public partial class EstimateView
         internal PendingCellOutcome? Outcome { get; set; }
         internal Func<bool>? ExactFiguresCurrent { get; set; }
         internal Func<bool>? HiddenArticleFrameCurrent { get; set; }
+        // Display-only image of the exact distinct prefix on this visit. A
+        // new visit borrows its root/header snapshot instead of this cache.
+        internal (int Visit,int Count,CostTotalsData Paint)? PreparedFigures { get; set; }
         internal Action? ClearFigures { get; set; }
         internal Action? RestoreTiles { get; set; }
         internal List<TotalsBatchCell>? Batch { get; init; }
@@ -77,7 +80,7 @@ public partial class EstimateView
         var roots=burst.Accepted.Count(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand);
         return burst.Accepted.Count(a=>a.Command.Adapter is SqlTotalsArticleCommand)==batch.Count &&
             burst.Accepted.Count==roots+batch.Count &&
-            (roots==0 ? batch.Count is >=1 and <SqlTotalsArticlePolicy.MaxMixedSeries :
+            (roots==0 ? batch.Count is >=1 and <=SqlTotalsArticlePolicy.MaxMixedArticles :
                 SqlTotalsArticlePolicy.FitsMixedRootSeries(roots,batch.Count) && burst.MixedArticleRead is not null &&
                 (roots==1 || burst.ArticleAfterRoot?.Count==roots || burst.ArticlePrefix?.PriorRoot is not null)) &&
             batch.All(c=>(c.Outcome is null or PendingCellOutcome.Confirmed) &&
@@ -237,10 +240,19 @@ public partial class EstimateView
             combined=image;
         }
         else if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
+        // A later distinct article in the SAME visit can use the completed
+        // visible prefix instead of applying all its already rendered lines
+        // again. Never borrow this across a new root handoff or a repeated cell.
+        var priorFigures=firstRoot is null && previous is null && !burst.Accepted.Any(a=>a.Field==field) &&
+            _totalsPendingDisplay is {Batch:{} batch,PreparedFigures:{} prior,ExactFiguresCurrent:{} exact} pending &&
+            ReferenceEquals(pending.Writer,burst) && pending.Visit==_totalsFeedVisit && prior.Visit==_totalsFeedVisit && prior.Count==batch.Count &&
+            exact() && CanRetainTotalsDisplay(pending) && IsMixedArticleBatch(burst,batch) &&
+            prior.Paint.MatchesShownArticle(transport.Row.Key,column,transport.Original.Value(transport.Article))
+                ? ((int Count,CostTotalsData Paint)?)(prior.Count,prior.Paint) : null;
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
         return EnqueueScopedBurstInput(burst, transport.Original.ContractId, field, input, "Итоги", prepared,
-            () => BeginTotalsArticlePreview(transport, column, value, burst,root,combined),
+            () => BeginTotalsArticlePreview(transport, column, value, burst,root,combined,priorFigures),
             CaptureCostGridIdleRow(grid, transport.Row, () => !_detached && IsLoaded && _visibleEstimateMode == "totals" &&
                 grid.IsVisible && ReferenceEquals(grid, TotalsGrid) && _sqlConnectionString == connection &&
                 _scopedReadNonce == nonce && _scopedSession == session && visit == _totalsFeedVisit && load == _totalsLoadVersion &&
@@ -259,7 +271,8 @@ public partial class EstimateView
                 new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
 
     private Action<PendingCellOutcome> BeginTotalsArticlePreview(TotalsTransportInput transport, string column, decimal? amount,
-        ScopedCellBurst burst,WarmTotalsRoot? root=null,AcceptedMoneyImage? combined=null)
+        ScopedCellBurst burst,WarmTotalsRoot? root=null,AcceptedMoneyImage? combined=null,
+        (int Count,CostTotalsData Paint)? priorFigures=null)
     {
         var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [], Writer = burst, Visit = _totalsFeedVisit };
         var batch = pending.Batch!;
@@ -269,7 +282,8 @@ public partial class EstimateView
         bool Owned() => ReferenceEquals(pending, _totalsPendingDisplay);
         var display = item.InputDisplay;
         transport.Row.SetPendingDisplay(column, display);
-        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,root?.Paint,root?.Image.MixedArticleCount ?? 0);
+        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,
+            priorFigures?.Paint ?? root?.Paint,priorFigures?.Count ?? root?.Image.MixedArticleCount ?? 0);
         if (root is not null && combined is not null && _acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,burst) &&
             Owned() && root.Basis() && OwnsMixedArticlePublication(burst,root.Read))
         {
@@ -297,6 +311,7 @@ public partial class EstimateView
         TotalsPendingDisplay pending, Func<bool> isOwned,CostTotalsData? rootPreview=null,int alreadyPainted=0)
     {
         pending.ExactFiguresCurrent = pending.HiddenArticleFrameCurrent = null;
+        pending.PreparedFigures=null;
         if (_costTotalsData is not { } data ||
             _totalsShownData is not { } shown || !shown.SameTotals(data) || TotalsView is not { } view) return;
         var source = view.TotalsGrid.ItemsSource;
@@ -353,8 +368,11 @@ public partial class EstimateView
                 bool SameFrame() => isOwned() && SameDisplay() && ReferenceEquals(owner,_scopedCursor) && nonce==_scopedReadNonce && !_detached;
                 pending.ExactFiguresCurrent = () => SameFrame() && (pending.Writer is null ? visit : pending.Visit) == _totalsFeedVisit;
                 if (pending.Batch is {} mixed && pending.Writer is {} writer && IsMixedArticleBatch(writer,mixed))
+                {
+                    pending.PreparedFigures=(visit,mixed.Count,preview);
                     pending.HiddenArticleFrameCurrent = () => SameFrame() && !TotalsPanel.IsVisible && _visibleEstimateMode=="estimate" &&
                         pending.Visit+1==_totalsFeedVisit && ReferenceEquals(writer,_scopedCellBurst);
+                }
             }
         }
         catch (OverflowException)

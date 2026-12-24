@@ -44,7 +44,7 @@ internal static class SqlPositionFeedProjection
         SqlPositionFeedFields fields, long[] ids, SqlServerCostSummary.PlainProbeExclusions? opening,
         CancellationToken token, Action<Result> copy,
         IReadOnlyList<(long ContractId,long PositionId)>? supplierTargets,
-        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput>? supplierRaw,Guid epoch,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput>? supplierRaw,Guid epoch,int noFactCount,
         out IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier)
     {
         openedSupplier=null;
@@ -53,14 +53,14 @@ internal static class SqlPositionFeedProjection
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         using var command = new SqlCommand(SqlPlainPositionRead.SummaryRootProofSql, conn, tx);
         bool combined=fields==SummaryDraftFields && supplierTargets is { Count:>0 } && supplierRaw is not null;
-        if(combined)SqlPlainPositionRead.AppendBorrowedSupplierOpening(command,supplierTargets!,contract);
+        if(combined)SqlPlainPositionRead.AppendBorrowedSupplierOpening(command,supplierTargets!,contract,noFactCount);
         else command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
         command.Parameters.Add("@mask", SqlDbType.Int).Value = (int)fields;
         using var cancel = SqlReadCancellation.Register(command, token);
         using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(command, token);
         if(!DecodeOpeningNumbers(r,contract,fields,ids.ToHashSet(),raw,token,copy,expectSupplier:combined))return false;
         if(combined)
-            try { openedSupplier=SqlPlainPositionRead.DecodeBorrowedSupplierOpening(r,supplierTargets!,supplierRaw!,epoch,token); }
+            try { openedSupplier=SqlPlainPositionRead.DecodeBorrowedSupplierOpening(r,supplierTargets!,supplierRaw!,epoch,token,noFactCount); }
             catch(Exception ex) when(ex is SqlWriteDependencyException or InvalidDataException)
             { /* retain exact ordinary originals; use the existing independent supplier reader */ }
         return true;

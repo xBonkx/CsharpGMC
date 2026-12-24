@@ -182,7 +182,7 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         var appendOnly=new SqlWriteIntent(operation,session,SqlExcelAppendCommand.FixtureKind,new[]{marker}.Concat(shifts),protocolEpoch:Epoch);
         Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,new(appendOnly),Nonce,2,[1],independentOrders:true));
 
-        string Frame(bool after,bool normalize,bool wrongOrder=false,bool wrongQuantity=false,bool wrongHandField=false)
+        string Frame(bool after,bool normalize,bool wrongOrder=false,bool wrongQuantity=false,bool wrongHandField=false,bool wrongParentQuantity=false)
         {
             using var contracts=new System.Data.DataTable();contracts.Columns.Add("id",typeof(long));contracts.Rows.Add(42L);
             using var systems=new System.Data.DataTable();systems.Columns.Add("id",typeof(long));systems.Rows.Add(7L);
@@ -192,7 +192,7 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
             var q=(double)(after?edit.NextQuantity.Value:edit.NativeOriginal.Quantity.Value)!;
             positions.Rows.Add(old.Id,oldOrder+(after&&nonTail?1:0)+(wrongOrder?1:0),wrongQuantity?Math.BitIncrement(q):q,
                 after?edit.NextProvenance.Value:edit.NativeOriginal.Extra.Value,wrongHandField?"Чужая правка":old.Name);
-            positions.Rows.Add(parent.Id,4,(double)parent.Quantity,parent.ExtraJson,parent.Name);
+            positions.Rows.Add(parent.Id,4,wrongParentQuantity?Math.BitIncrement((double)parent.Quantity):(double)parent.Quantity,parent.ExtraJson,parent.Name);
             if(hasMember)positions.Rows.Add(member.Id,5,(double)member.Quantity,member.ExtraJson,member.Name);
             using var reader=new System.Data.DataTableReader([contracts,systems,positions]);
             return SqlExcelAppendCommand.DigestRows(reader,default,normalize?order.Shifts:null,restored:!after,quantity:normalize?evidence.Edits:null);
@@ -204,9 +204,47 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         if(nonTail)Assert.Throws<SqlWriteDependencyException>(()=>Frame(true,true,wrongOrder:true));
         else Assert.NotEqual(baseline,Frame(true,true,wrongOrder:true));
         Assert.NotEqual(baseline,Frame(true,true,wrongHandField:true));
+        Assert.NotEqual(baseline,Frame(true,true,wrongParentQuantity:true)); // not an owned qty target
 
-        root.Quantity=2m;
-        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,Match().Differences,nativeSections,includeQuantity:true));
+        // The receiving parent may differ from the incoming qty, but its own
+        // native amount and provenance stay untouched. An independent real qty
+        // change plus a new root family now shares this SAME shifted rank domain.
+        root.Quantity=2m;block.LastRow=8;
+        var newRoot=new ExcelImportPosition {Name="Новая установка",Number="3",Unit="шт.",Quantity=1m,SourceRow=7};
+        newRoot.Children.Add(new(){Name="Регулятор",Unit="шт.",Quantity=2m,SourceRow=8});section.Positions.Add(newRoot);
+        var mixedPlan=Match();
+        var mixed=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,mixedPlan.Differences,nativeSections,includeQuantity:true));
+        Assert.Equal(ordinal,Assert.Single(mixed.ChangedOrdinals!));
+        Assert.Equal(new[]{3},SqlExcelAppendCommand.DescribeFamilies(mixed.Added).RowsPerSection);
+        var retained=Assert.Single(mixed.Kept,row=>row.PreserveParentQuantity);
+        Assert.Equal((parent.Id,1m,2m,parent.ExtraJson),(retained.Existing.Id,retained.Existing.Quantity,retained.Source.Quantity,retained.Existing.ExtraJson));
+        Assert.Throws<SqlWriteDependencyException>(()=>Combined(mixed)); // stale comparison cannot bless an updated parent source
+        ScopedExcelQuantityBatchEvidence MixedEvidence(ExcelExistingUpdatePlan current,SqlEstimateIdentityOriginal raw,SqlExcelAppendCommand.SectionSelection selection)=>
+            ScopedExcelQuantityBatchEvidence.Prepare(current,Hash,Cursor,Owner,raw,[ordinal],appendSelection:selection);
+        var actual=MixedEvidence(mixedPlan,native,mixed);
+        Assert.Equal(old.Id,Assert.Single(actual.Edits).Existing.Id);
+        Assert.All(SqlEstimateIdentityCommand.CreateExcelQuantityBatch(actual,operation,session).Intent.Changes,change=>Assert.Equal(old.Id,change.Target.Id));
+        int nativeMax=originalRanks[^1].Order;int tail=SqlExcelAppendCommand.ChildTailOrder(nativeMax,1,2);
+        SqlServerExcelPositionBatch.ExternalParent[] ext=[new(7,parent.Id,0,1,order.Order)];
+        var mixedLayout=SqlExcelAppendCommand.DescribeFamilies(mixed.Added);
+        var shape=SqlKpCopyUndoSql.AppendedRootsAndChildrenShape([new(7,tail)],[303,304,305],mixedLayout.RowsPerSection,mixedLayout.ParentOrdinals,ext);
+        Assert.Equal(new[]{(303L,(long?)parent.Id,order.Order),(304L,(long?)null,tail),(305L,(long?)304,tail+1)},shape.Select(row=>(row.Id,row.ParentId,row.Order)));
+        Assert.Throws<SqlWriteDependencyException>(()=>ScopedExcelQuantityBatchEvidence.Prepare(mixedPlan,Hash,Cursor,Owner,native,
+            [ordinal,retained.Source.Ordinal],appendSelection:mixed)); // cannot opt the preserved parent into the qty CAS
+
+        // A manual native parent override is also preserved when the file still
+        // contains the exact original import baseline amount.
+        root.Quantity=1m;
+        var manual=parent with {Quantity=4m};
+        var manualRows=rows.Select(row=>row.Id==manual.Id ? manual : row).ToArray();
+        var manualPlan=Plan(manualRows,ExcelExistingUpdatePlan.Flatten([block]).ToArray());
+        var manualSelection=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,manualPlan.Differences,nativeSections,includeQuantity:true));
+        var saved=Assert.Single(manualSelection.Kept,row=>row.PreserveParentQuantity);
+        Assert.Equal((4m,1m,parent.ExtraJson),(saved.Existing.Quantity,saved.Source.Quantity,saved.Existing.ExtraJson));
+        var manualNative=new SqlEstimateIdentityOriginal(Nonce,Owner,manualRows.Select(Raw));
+        Assert.Equal(old.Id,Assert.Single(MixedEvidence(manualPlan,manualNative,manualSelection).Edits).Existing.Id);
+        root.Quantity=2m; // neither the current SQL quantity NOR source equals the stored baseline
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,Plan(manualRows,ExcelExistingUpdatePlan.Flatten([block]).ToArray()).Differences,nativeSections,includeQuantity:true));
     }
 
     [Fact]

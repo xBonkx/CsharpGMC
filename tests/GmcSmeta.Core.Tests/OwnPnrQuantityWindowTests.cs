@@ -235,28 +235,34 @@ public sealed class OwnPnrQuantityWindowTests
     [InlineData("arra")]
     [InlineData("arar")]
     [InlineData("aarr")]
+    [InlineData("araaa")]
+    [InlineData("raraa")]
+    [InlineData("aaaaraaaa")]
+    [InlineData("raaaaraaaa")]
+    [InlineData("aararaaaaa")]
+    [InlineData("aaaaaaaarr")]
     public void FourIndependentMixedWritesUseOneCompleteWindow(string order)
     {
         var rootCount=order.Count(c=>c=='r');
         (long Position,SqlPositionNumericField Field,SqlWriteReceipt Receipt)[] roots=
             [(42,SqlPositionNumericField.Quantity,Receipt(false,id:42,field:SqlPositionNumericField.Quantity))];
         if(rootCount==2) roots=[..roots,(43,SqlPositionNumericField.SalePrice,Receipt(false,id:43,field:SqlPositionNumericField.SalePrice))];
-        var articles=new[]{SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount,SqlTotalsArticle.ReserveCost}
-            .Take(4-rootCount).Select(k=>(Kind:k,Receipt:Receipt(true,kind:k))).ToArray();
+        var articles=SqlTotalsArticlePolicy.Articles.Where(a=>a!=SqlTotalsArticle.SmrPercent)
+            .Take(order.Length-rootCount).Select(k=>(Kind:k,Receipt:Receipt(true,kind:k))).ToArray();
         var rootSlot=0; var articleSlot=0;
         var ordered=order.Select(c=>c=='r' ? roots[rootSlot++].Receipt : articles[articleSlot++].Receipt).ToArray();
-        var slots=Enumerable.Range(0,4).Where(i=>order[i]=='r').ToArray();
-        var cursor=new SqlWriteFeedCursor(epoch,14,1,7);
+        var slots=Enumerable.Range(0,order.Length).Where(i=>order[i]=='r').ToArray();
+        var cursor=new SqlWriteFeedCursor(epoch,10+order.Length,1,7);
         var events=ordered.Select((r,i)=>Event(r,11+i)).ToArray();
         bool Proof(SqlWriteFeedPage page)=>page.ProvesMixedRootWrites(Basis,session,5,articles,roots,slots);
         var exact=new SqlWriteFeedPage(cursor,events);
         Assert.True(Proof(exact));
-        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,roots,slots.Select(i=>(i+1)%4).Order().ToArray()));
+        Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles,roots,slots.Select(i=>(i+1)%order.Length).Order().ToArray()));
         Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,articles.Reverse().ToArray(),roots,slots));
         Assert.False(Proof(new(cursor,events,silentJournalEntries:true)));
         Assert.False(Proof(new(cursor,events,more:true)));
-        Assert.False(Proof(new(cursor,events[..3])));
-        Assert.False(Proof(new(new SqlWriteFeedCursor(epoch,15,1,7),[..events,Event(Receipt(true,kind:SqlTotalsArticle.OtherCost),15)])));
+        Assert.False(Proof(new(cursor,events[..^1])));
+        Assert.False(Proof(new(new SqlWriteFeedCursor(epoch,11+order.Length,1,7),[..events,Event(Receipt(true,kind:SqlTotalsArticle.OtherCost),11+order.Length)])));
         Assert.False(exact.ProvesMixedRootWrites(Basis,session,5,[..articles,articles[0]],roots,slots));
         Assert.False(exact.ProvesMixedRootWrites(Basis,Guid.NewGuid(),5,articles,roots,slots));
     }

@@ -235,6 +235,16 @@ public partial class ActsEditorView
     internal static bool HasExtraInNumberedSheet(SqlServerActs.ActSheetData sheet) =>
         sheet.RefNumbers.Count != sheet.Positions.Count && sheet.Positions.Any(row => row.OutOfKp);
 
+    // Prefix rendering has no write admission. The read-only and signed
+    // sheets can use it too, but the native sheet, detail and exactly one
+    // listed act must agree on their owner and signature state.
+    internal static bool HasCheckedActOpeningOwner(int contractId,long actId,SqlServerActs.ActSheetData sheet,
+        SqlServerActs.ActDetails? details,IReadOnlyList<SqlServerActs.ActInfo> acts) =>
+        actId>0 && sheet.NativeOwner==((long)contractId,actId) &&
+        details is { } detail && detail.Id==actId && detail.ContractId==contractId &&
+        acts.Where(a=>a.Id==actId).Take(2).ToArray() is [var selected] &&
+        selected.ContractId==contractId && selected.Signed==detail.Signed;
+
     private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync(string cs,string nonce,int contractId,
         long requestedId,bool exactRequested,bool editable,CancellationToken token,SqlWriteFeedCursor? displayed=null,
         SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null,
@@ -581,14 +591,15 @@ public partial class ActsEditorView
             {
                 // The full native SQL read (including rights, selection and linked report)
                 // already finished. Only presentation may proceed in parallel with formatting.
-                var ordinary = !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null &&
-                    linked is null && loaded.Details is { Signed: false } detail && detail.Id == loaded.ActId &&
-                    detail.ContractId == contractId && sheet.NativeOwner == ((long)contractId, loaded.ActId) &&
-                    loaded.Acts.Any(act => act.Id == loaded.ActId && !act.Signed);
+                // A linked view can offer its prefix only on the first read-only
+                // publication, after the exact member/group/report proof above.
+                var checkedOpening = !loaded.FeedHistoryLost && confirmedReadback is null && historyReadback is null &&
+                    (linked is null || !scopedEditable && _publishedActId == 0) &&
+                    HasCheckedActOpeningOwner(contractId,loaded.ActId,sheet,loaded.Details,loaded.Acts);
                 bool SameVisit() => LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null &&
                     _loadingAct && attachment == _exportAttachmentGeneration &&
                     ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor);
-                bool MayShowPrefix() => ordinary && SameVisit() && (_openingGrid is not null || !EditorRoot.IsEnabled) &&
+                bool MayShowPrefix() => checkedOpening && SameVisit() && (_openingGrid is not null || !EditorRoot.IsEnabled) &&
                     string.IsNullOrWhiteSpace(SearchBox.Text) && OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
                     !ActGrid.Columns.Any(column => column.SortDirection.HasValue) &&
                     !_actViewports.ContainsKey(new ViewportKey(connectionString, contractId, loaded.ActId));

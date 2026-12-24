@@ -145,30 +145,92 @@ internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
         catch(SqlWriteDependencyException) { return null; }
     }
 
+    // Ordinary schema32 catalog/history storage (including native FLOAT
+    // bits, raw strings and physical identities). No compatibility coercion
+    // or business-row repair in administrative preparation.
+    internal const string NativeStoragePredicate = """
+        NOT EXISTS(SELECT 1 FROM (VALUES
+            (N'catalog_items',N'id',N'bigint',8),(N'catalog_items',N'key',N'nvarchar',1200),
+            (N'catalog_items',N'name',N'nvarchar',-1),(N'catalog_items',N'unit',N'nvarchar',64),
+            (N'price_history',N'id',N'bigint',8),(N'price_history',N'item_id',N'bigint',8),
+            (N'price_history',N'contract_id',N'bigint',8),(N'price_history',N'price',N'float',8),
+            (N'price_history',N'purchase_price',N'float',8),(N'price_history',N'date',N'nvarchar',64),
+            (N'price_history',N'created_at',N'datetime2',8)
+        ) w(tbl,col,typ,len) WHERE NOT EXISTS(
+            SELECT 1 FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
+            WHERE t.object_id=OBJECT_ID(N'dbo.'+w.tbl,N'U') AND t.is_memory_optimized=0
+              AND c.name=w.col AND c.system_type_id=TYPE_ID(w.typ) AND c.user_type_id=c.system_type_id
+              AND c.max_length=w.len AND c.is_computed=0 AND (w.typ<>N'float' OR c.precision=53)
+        )) AND NOT EXISTS(SELECT 1 FROM (VALUES(N'catalog_items'),(N'price_history')) w(tbl)
+            WHERE NOT EXISTS(SELECT 1 FROM sys.indexes i
+              JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal=1 AND k.is_included_column=0
+              JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+              WHERE i.object_id=OBJECT_ID(N'dbo.'+w.tbl,N'U') AND i.type IN(1,2) AND i.is_unique=1
+                AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0 AND i.ignore_dup_key=0 AND i.allow_row_locks=1
+                AND c.name=N'id' AND c.is_nullable=0
+                AND NOT EXISTS(SELECT 1 FROM sys.index_columns other WHERE other.object_id=i.object_id
+                    AND other.index_id=i.index_id AND other.key_ordinal>1)))
+        """;
+
+    internal const string RangeIndexesSql = """
+        SELECT w.slot, i.name FROM (VALUES (1,N'dbo.positions',N'catalog_item_id'),(2,N'dbo.price_history',N'item_id')) w(slot,t,c)
+        CROSS APPLY (SELECT TOP(1) ix.name FROM sys.indexes ix
+          JOIN sys.tables st ON st.object_id=ix.object_id AND st.is_memory_optimized=0
+          JOIN sys.index_columns k ON k.object_id=ix.object_id AND k.index_id=ix.index_id AND k.key_ordinal=1 AND k.is_included_column=0
+          JOIN sys.columns col ON col.object_id=k.object_id AND col.column_id=k.column_id
+          WHERE ix.object_id=OBJECT_ID(w.t,N'U') AND ix.type IN (1,2) AND ix.has_filter=0
+            AND ix.is_disabled=0 AND ix.is_hypothetical=0 AND ix.allow_row_locks=1
+            AND col.name=w.c AND col.is_computed=0 AND col.max_length=8
+            AND col.user_type_id=col.system_type_id AND col.system_type_id=TYPE_ID(N'bigint')
+          ORDER BY ix.index_id) i
+        WHERE
+        """ + " " + NativeStoragePredicate + " ORDER BY w.slot;";
+
+    private static bool ReviewedCatalogKey(SqlConnection conn,SqlTransaction tx)
+    {
+        try { _=SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx); return true; }
+        catch(SqlWriteDependencyException) { return false; }
+    }
+
+    internal static bool ReviewedShape(SqlConnection conn,SqlTransaction tx) =>
+        ReviewedCatalogKey(conn,tx) && SqlCatalogFillWorkRanges.IndexNames(conn,tx,RangeIndexesSql,default).Count==2;
+
+    internal static string PriceHistoryIndexDdl=>SqlCatalogPurchaseIndexes.CreatePriceHistorySql();
+
+    // Only the existing idle, backup-authorized installation/upgrade may
+    // add the two missing seeks. An unreviewed catalog stays read-only and
+    // does not prevent unrelated capabilities from being installed.
+    internal static bool EnsureRequiredRanges(SqlConnection conn,SqlTransaction tx)
+    {
+        if(!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("Catalog index preparation requires the administrative transaction.");
+        if(!ReviewedCatalogKey(conn,tx)) return false;
+        using(var shape=new SqlCommand("SELECT CASE WHEN "+NativeStoragePredicate+" THEN 1 ELSE 0 END;",conn,tx))
+            if(!Equals(shape.ExecuteScalar(),1)) return false;
+        var names=SqlCatalogFillWorkRanges.IndexNames(conn,tx,RangeIndexesSql,default);
+        if(!names.ContainsKey(1))
+        {
+            using var create=new SqlCommand(SqlCatalogPurchaseIndexes.CreateSql(3),conn,tx){CommandTimeout=120};
+            create.ExecuteNonQuery();
+        }
+        if(!names.ContainsKey(2))
+        {
+            using var create=new SqlCommand(PriceHistoryIndexDdl,conn,tx){CommandTimeout=120};
+            create.ExecuteNonQuery();
+        }
+        if(!ReviewedShape(conn,tx)) throw new InvalidOperationException("Не подтверждены адресные индексы номенклатуры.");
+        return true;
+    }
+
     private static Row? Read(SqlConnection conn,SqlTransaction tx,long id,bool pin,CancellationToken ct)
     {
         var head=pin ? "WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "WITH(FORCESEEK)";
         // An unfiltered leading key covers absent child rows as well. Never substitute a
         // table-wide serializable scan for the physical range proof.
-        using var indexes=new SqlCommand("""
-            SELECT w.slot, i.name FROM (VALUES (1,N'dbo.positions',N'catalog_item_id'),(2,N'dbo.price_history',N'item_id')) w(slot,t,c)
-            CROSS APPLY (SELECT TOP(1) ix.name FROM sys.indexes ix
-              JOIN sys.index_columns k ON k.object_id=ix.object_id AND k.index_id=ix.index_id AND k.key_ordinal=1
-              JOIN sys.columns col ON col.object_id=k.object_id AND col.column_id=k.column_id
-              WHERE ix.object_id=OBJECT_ID(w.t,N'U') AND ix.type IN (1,2) AND ix.has_filter=0
-                AND ix.is_disabled=0 AND ix.is_hypothetical=0 AND col.name=w.c AND col.is_computed=0
-                AND col.user_type_id=col.system_type_id AND col.system_type_id=TYPE_ID(N'bigint')
-              ORDER BY ix.index_id) i ORDER BY w.slot;
-            """,conn,tx);
-        string Seek(string index,string column) => $"WITH ({(pin ? "HOLDLOCK," : "")}FORCESEEK ([{index.Replace("]","]]")}] ({column})))";
-        string positionsSeek, pricesSeek;
-        using (var names=SqlReadCancellation.ExecuteReader(indexes,ct))
-        {
-            if (!names.Read() || names.GetInt32(0)!=1) return null;
-            positionsSeek=Seek(names.GetString(1),"catalog_item_id");
-            if (!names.Read() || names.GetInt32(0)!=2) return null;
-            pricesSeek=Seek(names.GetString(1),"item_id");
-        }
+        var indexes=SqlCatalogFillWorkRanges.IndexNames(conn,tx,RangeIndexesSql,ct);
+        if(!indexes.TryGetValue(1,out var positionsIndex) || !indexes.TryGetValue(2,out var historyIndex)) return null;
+        var positionsSeek=SqlCatalogFillWorkRanges.Seek(positionsIndex,"catalog_item_id",pin);
+        var pricesSeek=SqlCatalogFillWorkRanges.Seek(historyIndex,"item_id",pin);
         using var cmd=new SqlCommand($"""
             SELECT [key],name,unit FROM dbo.catalog_items {head} WHERE id=@id AND DATALENGTH(name)<=4000;
             SELECT TOP(257) id,system_id,parent_id,CONVERT(binary(8),qty),CONVERT(binary(8),price),

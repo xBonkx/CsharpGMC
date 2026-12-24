@@ -2,11 +2,11 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 46 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
+24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 54 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
 
 24.12.2026 · [S‑01 · прогресс по сценариям](docs/S1_START.md#как-читать-прогресс). Отмечать законченные подпункты в том же коммите, родительские вопросы остаются открыты.
 
-24.12.2026 · [A1232–A1237](docs/S1_ACCEPT_A1000.md#s01-accept-a1232): mixed same-section import, linked KS own-lines 1→0, four independent edits all orders, supplier-only transfer, neutral empty DS with retained signed acts, company plan sparse. Release/App и Pilot.E2E build 0 ошибок; Core.Tests 1784/1796, 12 прежних сбоев. Открытая очередь №01–15, 46 переданных и 136 открытых подпунктов; приёмка отдельно, без выпуска.
+24.12.2026 · [A1238–A1243](docs/S1_ACCEPT_A1000.md#s01-accept-a1238): preserved native parent qty + mixed import, signed/linked KS visible prefix, up to 10 mixed edits, durable area originals, standard catalog rename installer, Summary supplier fact shared proof. Release App/Pilot/RuntimeSetup build 0 ошибок; Core.Tests 1962/1974, 12 прежних сбоев. Открытая очередь №01–15, 54 переданных и 131 открытый шаг; приёмка отдельно, без выпуска.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

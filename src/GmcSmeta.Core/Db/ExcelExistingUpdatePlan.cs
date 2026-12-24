@@ -337,21 +337,35 @@ public sealed class ExcelExistingUpdatePlan
         return unit ? s.TrimEnd('.').Replace("²", "2").Replace("³", "3") : s;
     }
 
-    internal static bool HasUnchangedImportQuantity(ExcelExistingDbRow row)
+    internal static bool HasUnchangedImportQuantity(ExcelExistingDbRow row,bool exactKeys=false) =>
+        ReadImportedQuantity(row.ExtraJson,exactKeys)==row.Quantity;
+
+    internal static bool MatchesParentImportQuantity(ExcelExistingDbRow row,decimal sourceQuantity)
     {
-        if (string.IsNullOrWhiteSpace(row.ExtraJson)) return false;
+        var imported=ReadImportedQuantity(row.ExtraJson,exactKeys:true);
+        return imported==row.Quantity || imported==sourceQuantity;
+    }
+
+    private static decimal? ReadImportedQuantity(string? extra,bool exactKeys)
+    {
+        if (string.IsNullOrWhiteSpace(extra)) return null;
         try
         {
-            using var json = JsonDocument.Parse(row.ExtraJson);
+            using var json = JsonDocument.Parse(extra);
             if (json.RootElement.ValueKind != JsonValueKind.Object ||
                 !json.RootElement.TryGetProperty("excel_imported_qty", out var item) ||
                 item.ValueKind != JsonValueKind.String ||
                 !decimal.TryParse(item.GetString(), NumberStyles.Number,
                     CultureInfo.InvariantCulture, out var imported))
-                return false;
-            return imported == row.Quantity;
+                return null;
+            if(exactKeys)
+            {
+                var keys=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if(!json.RootElement.EnumerateObject().All(property=>keys.Add(property.Name)))return null;
+            }
+            return imported;
         }
-        catch (JsonException) { return false; }
+        catch (JsonException) { return null; }
     }
 
     private static string MatchName(ExcelExistingDbRow row)

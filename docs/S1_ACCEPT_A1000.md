@@ -1067,3 +1067,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1237 · №15.4 · Точечная сверка плановой закупки КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Single literal существующий procurement.id, cost_price SQL NULL, Материалы/Сводная, own Undo/Redo. Shared SqlMaterialMarkupOriginal.ReadCurrent(plan/sale/fact), canonical sparse identity/finance/terms, exact native owner and ACK. No repeated full N-display/identity/8-result graph+membership. Changed fact/formula/peer/linked/stage → full fallback.
 
 Общие проверки A1232–A1237: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors. Core.Tests 1784/1796 PASS, 0 skipped; 12 прежних сбоев из A1196–A1201, новых нет. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+<a id="s01-accept-a1238"></a>
+
+- [ ] **№A1238 · №03 · Сохранение родительского количества при повторном импорте · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact receiving parent native qty retained if workbook matches prior marker or SQL still matches marker; both mismatched/duplicate provenance refused. Preview describes retained parent. Independent real qty edit of another row joins same-rank mixed append/non-tail shifts using typed CAS/rank proof, receipt/Undo. Disputed mappings/complex formulas/other commercial discrepancies remain.
+
+<a id="s01-accept-a1239"></a>
+
+- [ ] **№A1239 · №11 · Первый экран подписанной и связанной КС · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing actual ActGrid staged OfferActGridAsync/OpeningGridRows viewport+4, rest background. NativeOwner and Details/List contract/act/signed equality; linked read-only first publish after member/group/report-lines/cursor validation. Preserves filter/sort, saved viewport, identities/generation/attachment/cursor, no edit permission or timers. Live Windows speed separately.
+
+<a id="s01-accept-a1240"></a>
+
+- [ ] **№A1240 · №09 · Длинная серия независимых правок КП и Итогов · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing shared ExtendMixedHeaders/FitsMixedRootSeries proof extends to max2 independent literal rows + 8 direct ruble fields (sum 10, percent/pos/systems 9). Same visit exact already-painted immutable prefix, next PreviewLine only; distinct native intents, one bounded root read/header mask/receipt own Undo. >2 independent roots, dependent edits, linked/staged/cold still open.
+
+<a id="s01-accept-a1241"></a>
+
+- [ ] **№A1241 · №01 · Нативные исходные данные свёрнутых групп в долговечной квитанции · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Version2 existing generated_identity actual bound IDs envelope plus exact raw native originals including null/empty/{}/whitespace UTF16, original order/owner/group/source row IDs/hash; intent binds tail SHA, exact journal after/recovery/own expand/redo. 16MiB before DML; no DDL/query or reconstruction of V1. Reopen/foreign needs proven user/session and source-operation locator before enabling.
+
+<a id="s01-accept-a1242"></a>
+
+- [ ] **№A1242 · №08 · Штатное переименование справочника при подтверждённых индексах · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Reuse existing SqlCatalogRenameCommand/CatalogWindow.ScopedRename, exact catalog unique key and two leading native seek indices positions.catalog_item_id/price_history.item_id. Shared installer range DDL, exact verified default runtime kind; incompatible named index not rebuilt. Existing installations explicit backup/idle/epoch admin upgrade --enable-catalog-rename and read-only status. No actual DB/DDL run. Other company/price/merge and live activation separate.
+
+<a id="s01-accept-a1243"></a>
+
+- [ ] **№A1243 · №15.2 · Большая Сводная: общий opening proof с работами поставщика и фактом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Large ordinary Summary >256 + supplier СМР groups up to 256 supplier IDs mixed no-fact/fact: one ExecuteReader instead of two. Work_cost/work_sell native no repeat, same Snapshot raw fact/ID bit exact, optional suffix separate bound, required no-fact prefix preserved upon overflow, first display before proof. No added edit admission. Other financial reads/larger groups remain.
+
+Общие проверки A1238–A1243: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors; RuntimeSetup CLI 3 warnings/0 errors. Core.Tests 1962/1974 PASS, 0 skipped; 12 прежних сбоев, новых нет. Исправлены только тестовые имена переменных и ожидания точного manifest 66 kinds вместо 65 (добавлен отдельный exact catalog case); production hash неизменен после исправлений тестов. Live WPF/SQL, скорость, двухклиентская приёмка, admin CLI/DDL NOT RUN; рабочая БД не открывалась.

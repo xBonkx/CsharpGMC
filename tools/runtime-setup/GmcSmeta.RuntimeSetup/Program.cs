@@ -7,14 +7,15 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
-    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder", _, _, _];
+    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--enable-catalog-rename" or "--prepare-catalog-purchase" or "--prepare-empty-kp-folder", _, _, _];
     var catalogStatus = args is ["--catalog-purchase-status", _, _, _];
+    var catalogRenameStatus = args is ["--catalog-rename-status", _, _, _];
     var optionalStatus = args is ["--optional-kinds-status", _, _, _];
     var folderStatus = args is ["--empty-kp-folder-status", _, _, _];
     var folderPrepare = args is ["--prepare-empty-kp-folder", _, _, _];
-    if (!upgrade && !optionalStatus && !catalogStatus && !folderStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status <approved target json> <deployment> <epoch>");
-    var optionalBinding = optionalStatus || catalogStatus || folderStatus || folderPrepare ?
+    if (!upgrade && !optionalStatus && !catalogStatus && !catalogRenameStatus && !folderStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--enable-catalog-rename|--catalog-rename-status|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status|--prepare-empty-kp-folder|--empty-kp-folder-status <approved target json> <deployment> <epoch>");
+    var optionalBinding = optionalStatus || catalogStatus || catalogRenameStatus || folderStatus || folderPrepare ?
         SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
@@ -60,6 +61,19 @@ try
         Console.WriteLine(JsonSerializer.Serialize(new { Scope="DATABASE_METADATA_ONLY", Missing=missing,
             Ready=missing.Length == 0, RuntimeStartupVerified=false }));
         return missing.Length == 0 ? 0 : 1;
+    }
+    if (catalogRenameStatus)
+    {
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        target.RequireIdentity(conn, tx);
+        if (!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn,tx,optionalBinding.Deployment!,optionalBinding.Epoch))
+            throw new InvalidOperationException("The selected S-01 installation does not match.");
+        var enabled=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,default).Contains(SqlCatalogRenameCommand.FixtureKind);
+        var nativeRanges=SqlCatalogRenameCommand.ReviewedShape(conn,tx);
+        tx.Commit(); // metadata-only: no DDL and no inferred live activation
+        Console.WriteLine(JsonSerializer.Serialize(new { Scope="DATABASE_METADATA_ONLY", AdapterEnabled=enabled,
+            NativeRanges=nativeRanges, Ready=enabled&&nativeRanges, RuntimeStartupVerified=false }));
+        return enabled&&nativeRanges?0:1;
     }
     if (args[0] == "--object-create-status")
     {
@@ -115,11 +129,12 @@ try
             "--enable-procurement-first-receipt" => SqlRuntimeObjectCreateUpgrade.EnableFirstReceipt(conn, tx, target, args[2], upgradeEpoch),
             "--enable-system-copy" => SqlRuntimeObjectCreateUpgrade.EnableSystemCopy(conn, tx, target, args[2], upgradeEpoch),
             "--enable-position-to-section" => SqlRuntimeObjectCreateUpgrade.EnablePositionToSection(conn, tx, target, args[2], upgradeEpoch),
+            "--enable-catalog-rename" => SqlRuntimeObjectCreateUpgrade.EnableCatalogRename(conn,tx,target,args[2],upgradeEpoch),
             _ => SqlRuntimeObjectCreateUpgrade.EnableDocumentAction(conn, tx, target, args[2], upgradeEpoch,
                 kpApplication: operation == "--enable-kp-application")
         };
         try { tx.Commit(); }
-        catch when (operation is "--prepare-catalog-purchase" or "--prepare-empty-kp-folder")
+        catch when (operation is "--prepare-catalog-purchase" or "--prepare-empty-kp-folder" or "--enable-catalog-rename")
         {
             Console.Error.WriteLine("UNKNOWN_COMMIT_REQUIRES_INSPECTION");
             throw;
@@ -129,6 +144,9 @@ try
                 target.Database, Backup = backupPath }));
         else if (operation == "--prepare-catalog-purchase")
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "CATALOG_INDEXES_CREATED" : "CATALOG_INDEXES_PRESENT",
+                target.Database, Backup = backupPath }));
+        else if (operation == "--enable-catalog-rename")
+            Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "CATALOG_RENAME_ENABLED" : "CATALOG_RENAME_READY",
                 target.Database, Backup = backupPath }));
         else if (operation == "--enable-object-create")
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "OBJECT_CREATE_ENABLED" : "OBJECT_CREATE_ALREADY_ENABLED",

@@ -72,6 +72,8 @@ internal sealed partial class SqlExcelAppendCommand
         ? $"раздел «{blocks[0].Sections[0].Name}»" : $"разделы ({sectionCount})";
     internal int UnchangedRows => spec?.Kept?.Count ?? 0;
     internal int ChangedQuantities => quantityEvidence?.Edits.Count??0;
+    internal bool ChangesQuantity(int ordinal) => quantityEvidence?.Edits.Any(edit=>edit.SourceOrdinal==ordinal)==true;
+    internal bool KeepsReceivingParent(long id) => ChildTargets.Any(parent=>parent.Id==id);
     internal sealed record FamilyLayout(int[] RowsPerSection, int[]? ParentOrdinals, int Rows,int Components);
     private FamilyLayout? familyLayout;
     private FamilyLayout Layout => LazyInitializer.EnsureInitialized(ref familyLayout,()=>DescribeFamilies(blocks[0]));
@@ -99,7 +101,7 @@ internal sealed partial class SqlExcelAppendCommand
     private string MarkerSections(SectionProof p) => JsonSerializer.Serialize((AddsExistingRoot ? p.Ids.Skip(sectionCount) : p.Ids.Take(sectionCount)).Order());
     private static SqlWriteDependencyException Stale() => new("Не подтверждены исходный состав КП, каталог или собственная квитанция Excel. Обновите КП.");
 
-    internal sealed record KeptRow(ExcelExistingSourceRow Source, ExcelExistingDbRow Existing);
+    internal sealed record KeptRow(ExcelExistingSourceRow Source, ExcelExistingDbRow Existing,bool PreserveParentQuantity=false);
     internal sealed record ChildOrderShift(long Id,int Before,int After);
     internal sealed record ChildAppendSpan(long SectionId,int Count,int? Order=null);
     internal sealed record ChildAppendTarget(long Id,string Name,int ExistingChildren,
@@ -189,7 +191,6 @@ internal sealed partial class SqlExcelAppendCommand
         var childParents=new List<ChildAppendTarget>();
         var changed=new List<int>();
         var appended=new List<ExcelExistingSourceRow>();
-        bool mixedRankDomain=false;
         int index=0;
         foreach(var section in block.Sections)
         {
@@ -295,37 +296,44 @@ internal sealed partial class SqlExcelAppendCommand
             bool Keep(ExcelImportPosition p,ExcelExistingDifference diff,ExcelExistingSourceRow source,
                 ExcelExistingDbRow? parent,bool family,int? expectedChildren=null)
             {
-                if (diff is not { Action:ExcelExistingAction.Skip, SafeToApply:false, SafeForBulk:false, CanConfirmLegacySource:false,
+                if (diff is not { Action:ExcelExistingAction.Skip, CanConfirmLegacySource:false,
                     Existing:{ HasSignedAct:false, AreaMember:false, Formulas:"" or "{}" } old })return false;
+                // On an exactly identified receiving parent retain the SQL quantity,
+                // even if the original import marker proves a later manual edit or a
+                // changed source quantity. Never infer a baseline if BOTH differ.
+                bool preserveParent=family && parent is null && expectedChildren is not null && old.Quantity!=source.Quantity &&
+                    old.Quantity is >=0 and <=NumberText.MaxNumber && source.Quantity is >=0 and <=NumberText.MaxNumber &&
+                    diff.Kind is (ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Conflict) && !diff.ReferenceOnlyPriceNoteDifference &&
+                    ExcelExistingUpdatePlan.MatchesParentImportQuantity(old,source.Quantity);
+                if(!preserveParent && (diff.SafeToApply || diff.SafeForBulk))return false;
                 var keepCommercial=!family && diff is { Kind:ExcelExistingChangeKind.Conflict, ReferenceOnlyPriceNoteDifference:true } &&
                     source.StableId is null && old.IsImported && old.SourceRow==source.SourceRow && old.Name==source.Name &&
                     ExcelSourceIdentity.FirstName(old.ExtraJson)==source.Name && ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old);
                 int nativeChildren=expectedChildren??p.Children.Count;
-                if (!keepCommercial && (diff.Kind!=ExcelExistingChangeKind.Unchanged || diff.ReferenceOnlyPriceNoteDifference ||
+                if (!keepCommercial && (!preserveParent && diff.Kind!=ExcelExistingChangeKind.Unchanged || diff.ReferenceOnlyPriceNoteDifference ||
                         old.Price!=source.Price || old.PurchasePrice!=source.PurchasePrice || old.WorkPrice!=source.WorkPrice || old.Note!=source.Note) ||
                     old.ParentId!=parent?.Id || old.ParentName!=(parent?.Name??"") || old.HasChildren!=(nativeChildren!=0) ||
                     old.SystemId!=owner!.Value.Id || old.SectionPath!=section.Name || old.Number!=source.Number || old.Unit!=source.Unit ||
                     (family ? old.OrdinaryFamilyChildCount!=nativeChildren || old.HasDependencies!=(parent is not null || nativeChildren!=0) || !old.IsImported || old.SourceRow!=source.SourceRow ||
                         old.Name!=source.Name || !PlainOrBasis(p) || source.StableId is not null ||
-                        ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name || !ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old)
+                        ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name || !preserveParent && !ExcelExistingUpdatePlan.HasUnchangedImportQuantity(old)
                         : old.HasDependencies) ||
                     old.Name!=source.Name && (!old.IsImported || old.SourceRow is not >0 ||
                         ExcelSourceIdentity.FirstName(old.ExtraJson)!=source.Name ||
                         duplicateKeys.Contains(Key(section.Name,old.Name,old.Unit))) ||
-                    old.Quantity!=source.Quantity ||
+                    !preserveParent && old.Quantity!=source.Quantity ||
                     (!PlainOrBasis(p) && (p.Extra.Count!=1 || !p.Extra.ContainsKey("position_id") && !p.Extra.ContainsKey("gmc_position_id") ||
                         source.StableId!=old.Id)) ||
                     source.StableId is long stable && stable!=old.Id ||
                     !ExcelSourceIdentity.Valid(old.ExtraJson) || ExcelSourceIdentity.MatchName(old.ExtraJson,old.Name)!=source.Name ||
                     parent is null && duplicateKeys.Contains(Key(section.Name,source.Name,source.Unit)))return false;
-                keep.Add(new(source,old));
+                keep.Add(new(source,old,preserveParent));
                 return true;
             }
             if(selected is not null && ordinaryTail.Count!=0)
             {
                 // The exact external child spans enter first (legacy slots);
                 // every newly unmatched root/family is appended after the shifted suffix.
-                mixedRankDomain|=selected.Positions.Count!=0;
                 selected.Positions.AddRange(ordinaryTail);
             }
             if (!exists)
@@ -336,7 +344,7 @@ internal sealed partial class SqlExcelAppendCommand
         }
         if(added.Sections.Count==0)return null;
         bool existing=existingSections.Any(id=>id>0);
-        if(appended.Count!=added.PositionCount || mixedRankDomain && changed.Count!=0)return null;
+        if(appended.Count!=added.PositionCount)return null;
         // An existing single family per section retains its old wire representation.
         if(childParents.Count==existingSections.Count && childParents.Sum(p=>p.Span!.Count)==added.PositionCount &&
             childParents.Select(p=>p.Span!.SectionId).Distinct().Count()==existingSections.Count)
@@ -394,7 +402,7 @@ internal sealed partial class SqlExcelAppendCommand
             ct.ThrowIfCancellationRequested();
             var old=match.Existing;
             if(!rd.Read() || SqlInteger.ReadInt64(rd,0)!=match.Existing.Id || SqlInteger.ReadInt64(rd,1)!=match.Existing.SystemId ||
-                !ExactSpecNumber(Value(2),match.Source.Quantity) || !ExactSpecNumber(Value(3),old.Price) ||
+                !ExactSpecNumber(Value(2),match.PreserveParentQuantity ? old.Quantity : match.Source.Quantity) || !ExactSpecNumber(Value(3),old.Price) ||
                 !ExactSpecNumber(Value(4),old.PurchasePrice) || !ExactSpecNumber(Value(5),old.WorkPrice) ||
                 !MatchesKeptBasis(match,rd.IsDBNull(6)?null:rd.GetString(6)))throw Stale();
         }

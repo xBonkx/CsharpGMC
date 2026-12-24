@@ -151,7 +151,11 @@ public static partial class SqlServerExcelExistingUpdate
                     Explanation=row.Source.ParentOrdinal is not null ? $"Комплектующая будет добавлена к позиции «{row.Source.ParentName}»." :
                         section.AddsToExistingSection(row.Source.SectionPath) ? "Будет добавлена в существующий раздел. Остальные позиции не изменятся." :
                         "Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
-                section is {ChangedQuantities:>0} && row is {Source:not null,Existing:not null,Kind:ExcelExistingChangeKind.Changed} ?
+                section is not null && row is {Source:{} receivingSource,Existing:{} receivingParent} &&
+                    receivingParent.Quantity!=receivingSource.Quantity && section.KeepsReceivingParent(receivingParent.Id) ?
+                new ExcelExistingDifference { Kind=row.Kind,Source=receivingSource,Existing=receivingParent,
+                    Explanation="Текущий объём родителя останется из КП. Будут добавлены только новые комплектующие." } :
+                section is not null && row is {Source:not null,Existing:not null,Kind:ExcelExistingChangeKind.Changed} && section.ChangesQuantity(row.Source.Ordinal) ?
                 new ExcelExistingDifference { Kind=row.Kind,Source=row.Source,Existing=row.Existing,
                     Explanation="Будет записан подтверждённый новый объём. Цены, примечание и остальные поля останутся из КП." } :
                 section is not null && row is { Source:{} keptSource,Existing:{} keptRow,Kind:ExcelExistingChangeKind.Unchanged } ?

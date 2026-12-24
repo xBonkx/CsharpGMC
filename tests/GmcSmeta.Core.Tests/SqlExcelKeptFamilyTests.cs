@@ -469,12 +469,15 @@ public sealed class SqlExcelKeptFamilyTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape([new(14,15)],ids,layout.RowsPerSection,layout.ParentOrdinals,spans));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,[0,0,0,2,0],spans));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0],spans[1] with {FirstIndex=2}]));
-        // Bounded exact quantity scenarios retain their existing route; a qty
-        // mutation is not newly enabled in this mixed rank domain.
+        // The independent exact qty edit now joins the same mixed rank domain;
+        // neither receiving parent is a qty target.
         var independent=root with {Id=301,Number="5",Name="Старая строка",SourceRow=11,HasChildren=false,Quantity=2m,
             ExtraJson=ExcelSourceIdentity.Initial("{}","Старая строка",2m)};
         section.Positions.Add(new(){Name=independent.Name,Number=independent.Number,Unit=independent.Unit,Quantity=3m,Price=independent.Price,SourceRow=11});
-        block.LastRow=11;Assert.Null(Select(true,root,member,second,independent));
+        block.LastRow=11;
+        var combined=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(true,root,member,second,independent));
+        Assert.Equal(9,Assert.Single(combined.ChangedOrdinals!));
+        Assert.Equal(new[]{root.Id,member.Id,second.Id},combined.Kept.Select(p=>p.Existing.Id));
     }
 
     [Fact]
@@ -513,10 +516,18 @@ public sealed class SqlExcelKeptFamilyTests
         Assert.Equal(new[]{(14L,(long?)101,5),(73L,(long?)101,6)},owned.Select(p=>(p.Id,p.ParentId,p.Order)));
         Assert.DoesNotContain(owned,p=>p.Id==101); // parent is never an owned generated row
 
+        // A proven manual qty override on the receiving parent remains native.
+        var manual=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(block,standalone with {Quantity=9m}).Selection);
+        var retained=Assert.Single(manual.Kept);
+        Assert.True(retained.PreserveParentQuantity);Assert.Equal((9m,1m),(retained.Existing.Quantity,retained.Source.Quantity));
+        Assert.Equal(standalone.ExtraJson,retained.Existing.ExtraJson);
+        Assert.False(ExcelExistingUpdatePlan.HasUnchangedImportQuantity(standalone with
+            {ExtraJson="{\"excel_imported_qty\":\"1\",\"Excel_Imported_Qty\":\"1\"}"},exactKeys:true));
         // Absence means both the reader flag and the unfiltered native inverse
-        // lookup agree. Legacy/manual/linked or changed identities still fail.
+        // lookup agree. Missing/double-changed provenance, linked and changed identities still fail.
         foreach(var blocked in new[]{standalone with {HasChildren=true},standalone with {HasDependencies=true},standalone with {HasSignedAct=true},
-            standalone with {IsImported=false},standalone with {SourceRow=null},standalone with {Quantity=9m},
+            standalone with {IsImported=false},standalone with {SourceRow=null},
+            standalone with {Quantity=9m,ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"СП-1\"}",standalone.Name,99m)},
             standalone with {ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"СП-1\"}",standalone.Name,99m)},
             standalone with {ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"СП-1\"}","Иное имя",standalone.Quantity)}})
             Assert.Null(Select(block,blocked).Selection);

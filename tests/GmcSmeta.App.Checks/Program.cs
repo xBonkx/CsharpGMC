@@ -150,6 +150,12 @@ internal static class Program
             layout.Length==4 && layout.Count(c=>c=='r') is (1 or 2) && layout.All(c=>c is 'a' or 'r'))
             return OwnedPnrQuantityChecks.Run(layoutManifest,layoutOutcome=="refuse",sale:layoutRoot=="price",
                 reverse:layout[0]=='r',twoRoots:layout.Count(c=>c=='r')==2,oppositeRootField:true,fourWrites:true,fourSequence:layout);
+        if (args is ["--s01-owned-mixed-series-check",var seriesManifest,var seriesOutcome,var seriesRoot,var seriesLayout] &&
+            seriesOutcome is ("confirm" or "refuse") && seriesRoot is ("qty" or "price") && seriesLayout.Length>=5 &&
+            seriesLayout.All(c=>c is 'a' or 'r') &&
+            SqlTotalsArticlePolicy.FitsMixedRootSeries(seriesLayout.Count(c=>c=='r'),seriesLayout.Count(c=>c=='a')))
+            return OwnedPnrQuantityChecks.Run(seriesManifest,seriesOutcome=="refuse",sale:seriesRoot=="price",
+                reverse:seriesLayout[0]=='r',twoRoots:seriesLayout.Count(c=>c=='r')==2,oppositeRootField:true,fourWrites:true,fourSequence:seriesLayout);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

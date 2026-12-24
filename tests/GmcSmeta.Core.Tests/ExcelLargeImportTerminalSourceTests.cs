@@ -169,6 +169,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.True(mutation>=0 && add>mutation && stage>add && receipt>stage && terminal>receipt);
         Assert.Single(writer.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Skip(1));
         Assert.Contains("quantityCommand?.VerifyCombinedQuantity(conn,tx,marker",spec);
+        Assert.Contains("ExactSpecNumber(Value(2),match.PreserveParentQuantity ? old.Quantity : match.Source.Quantity)",spec);
         var preview=Source("SqlServerExcelExistingUpdate.ScopedPreview.cs");
         Assert.Contains("combined ? apply : null",preview);
         Assert.Contains("if(combined && section is null && !plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))",preview);

@@ -92,6 +92,7 @@ internal static class SqlRuntimeInstaller
         }
         SqlWriteSchemaReview.RequireRuntimeInstallShape(review, runtimeOptionsReady: true);
         SqlCatalogPurchaseIndexes.Ensure(conn, tx);
+        var catalogRenameReady=SqlCatalogRenameCommand.EnsureRequiredRanges(conn,tx);
         SqlEmptyKpFolderIndex.Ensure(conn, tx);
         Execute(LegalIndexDdl, conn, tx);
 
@@ -107,7 +108,8 @@ internal static class SqlRuntimeInstaller
             command.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
             command.ExecuteNonQuery();
         }
-        var kinds = SqlWriteProtocolAdmission.RuntimeInstallKinds;
+        var kinds = SqlWriteProtocolAdmission.RuntimeInstallKinds
+            .Where(kind=>kind!=SqlCatalogRenameCommand.FixtureKind || catalogRenameReady).ToArray();
         foreach (var kind in kinds)
         {
             using var command = new SqlCommand("INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1);", conn, tx);

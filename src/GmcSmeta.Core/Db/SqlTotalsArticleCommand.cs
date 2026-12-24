@@ -45,11 +45,14 @@ internal static class SqlTotalsArticlePolicy
     internal static bool TryFindMixedRootArticle(string field,out SqlTotalsArticle article) =>
         TryFind(field,out article) && IsMixedRootArticle(article);
 
-    // One finite mixed window, with the same bounded native row reader
-    // and direct article snapshot in every caller (no same-cell repeats).
-    internal const int MaxMixedSeries = 4;
+    // Bound by the actual supported native operands, not an arbitrary number
+    // of writes: 1/2 literal estimate roots (the bounded passive row reader),
+    // five expense fields + three direct ruble client fields. A percentage
+    // remains its existing separate pair case, not a ninth long-series field.
+    internal const int MaxMixedArticles = 8;
+    internal const int MaxMixedSeries = MaxMixedArticles + 2;
     internal static bool FitsMixedRootSeries(int roots,int articles) =>
-        roots is (1 or 2) && articles is >=1 and <MaxMixedSeries && roots+articles<=MaxMixedSeries;
+        roots is (1 or 2) && articles is >=1 and <=MaxMixedArticles;
 
     // Clearing an expense is a real SQL NULL write, distinct from zero.
     // Client amounts retain their normal decimal-zero normalization.

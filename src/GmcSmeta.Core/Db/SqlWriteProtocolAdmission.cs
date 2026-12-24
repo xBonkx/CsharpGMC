@@ -248,6 +248,7 @@ internal static class SqlWriteProtocolAdmission
     internal static string[] RuntimeInstallKinds => Fixture32.Keys.Append(SqlSystemCopyCommand.FixtureKind)
         .Append(SqlPositionToSectionCommand.FixtureKind).Append(SqlOrderIssueCommand.FixtureKind)
         .Append(SqlAgreementCompanyCommand.FixtureKind)
+        .Append(SqlCatalogRenameCommand.FixtureKind)
         .Order(StringComparer.Ordinal).ToArray();
 
     // Row equality alone accepts converted protocol values or a nullable /

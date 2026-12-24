@@ -59,14 +59,21 @@ public sealed class KsActTransitionSourceTests
     }
 
     [Fact]
-    public void CheckedUnsignedActFormatsOnceAndHandsOffOnlyTheSameRealGrid()
+    public void CheckedSignedOrDraftActFormatsOnceAndHandsOffOnlyTheSameRealGrid()
     {
         var load = AppResourceSource.ReadSource("ActsEditorView.Loading.cs");
-        var start = load.IndexOf("var ordinary = !loaded.FeedHistoryLost", StringComparison.Ordinal);
+        var start = load.IndexOf("var checkedOpening = !loaded.FeedHistoryLost", StringComparison.Ordinal);
         Assert.True(start > load.IndexOf("!loaded.LinkedReportLinesConfirmed", StringComparison.Ordinal));
         var setup = load[start..load.IndexOf("acceptedCursor = loaded.ScopedCursor", start, StringComparison.Ordinal)];
-        Assert.Contains("sheet.NativeOwner == ((long)contractId, loaded.ActId)", setup);
-        Assert.Contains("loaded.Details is { Signed: false }", setup);
+        Assert.Contains("HasCheckedActOpeningOwner(contractId,loaded.ActId,sheet,loaded.Details,loaded.Acts)", setup);
+        Assert.Contains("(linked is null || !scopedEditable && _publishedActId == 0)", setup);
+        Assert.Contains("confirmedReadback is null && historyReadback is null", setup);
+        var owner = load[load.IndexOf("internal static bool HasCheckedActOpeningOwner", StringComparison.Ordinal)..
+            load.IndexOf("private static Task<ActLoadSnapshot> ReadOwnedActSnapshotAsync", StringComparison.Ordinal)];
+        Assert.Contains("sheet.NativeOwner==((long)contractId,actId)", owner);
+        Assert.Contains("details is { } detail && detail.Id==actId && detail.ContractId==contractId", owner);
+        Assert.Contains("acts.Where(a=>a.Id==actId).Take(2).ToArray() is [var selected]", owner);
+        Assert.Contains("selected.ContractId==contractId && selected.Signed==detail.Signed", owner);
         Assert.Contains("LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null", setup);
         Assert.Contains("attachment == _exportAttachmentGeneration", setup);
         Assert.Contains("EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight", setup);

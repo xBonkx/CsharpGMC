@@ -669,36 +669,45 @@ internal static class SqlPlainPositionRead
         [new(identity,cost,SqlWriteValue.From(null),SqlPositionNumericField.WorkCost),
          new(identity,sell,SqlWriteValue.From(null),SqlPositionNumericField.WorkSell)];
 
-    // This second statement uses the identical no-fact supplier predicate.
-    // The ordinary proof shares its already-bound @contract; no duplicate
-    // price operands are sent because the first display read owns them.
+    // The second statement uses the same supplier predicate/masks as the
+    // independent reader, including the optional fact-bearing suffix. Only
+    // native identity/ordinal travels again; the display already owns the work operands.
     internal static void AppendBorrowedSupplierOpening(SqlCommand command,
-        IReadOnlyList<(long ContractId,long PositionId)> targets,long contract)
+        IReadOnlyList<(long ContractId,long PositionId)> targets,long contract,int? noFactCount=null)
     {
+        int required=noFactCount??targets.Count;
         if(targets.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions ||
+            required<0 || required>targets.Count ||
             targets.Any(t=>t.ContractId!=contract || t.ContractId<=0 || t.PositionId<=0) ||
             targets.Distinct().Count()!=targets.Count)
             throw new ArgumentException("Expected one bounded Summary supplier opening.");
-        var sql=SupplierWorkSql(null,false,false,false,borrowedOpening:true);
-        command.CommandText+="\n"+sql.Replace("{{targets}}",BindTargets(command,targets,null),StringComparison.Ordinal)
-            .Replace("{{maskColumn}}","",StringComparison.Ordinal);
+        bool mixed=required>0 && required<targets.Count;
+        var masks=mixed ? Enumerable.Range(0,targets.Count).Select(i=>i<required ? 0 : 1).ToArray() : null;
+        var sql=SupplierWorkSql(null,false,required<targets.Count,mixed,borrowedOpening:true);
+        command.CommandText+="\n"+sql.Replace("{{targets}}",BindTargets(command,targets,masks),StringComparison.Ordinal)
+            .Replace("{{maskColumn}}",mixed ? ",mask" : "",StringComparison.Ordinal);
     }
 
     internal static IReadOnlyList<SqlPurchasePriceOriginal> DecodeBorrowedSupplierOpening(IDataReader reader,
         IReadOnlyList<(long ContractId,long PositionId)> targets,
-        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput> raw,Guid epoch,CancellationToken token)
+        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput> raw,Guid epoch,CancellationToken token,int? noFactCount=null)
     {
+        int required=noFactCount??targets.Count;
+        if(required<0 || required>targets.Count) throw new ArgumentException("Invalid supplier opening prefix.");
+        SupplierOpeningPrefix? prefix=required>0 && required<targets.Count ? new(required) : null;
         var budget=new SqlFeedProjectionBudget();
         var rows=DecodeEligibleRows(reader,targets,(r,contract,position)=>
         {
-            if(r.FieldCount!=13 || r.GetGuid(0)!=epoch || SqlInteger.ReadInt64(r,12)!=position || !raw.TryGetValue(position,out var value))
+            if(r.FieldCount!=13 || r.GetGuid(0)!=epoch || SqlInteger.ReadInt64(r,12)!=position || !raw.TryGetValue(position,out var value) ||
+                r.GetInt32(10)<required && value.Fact.HasValue)
                 throw new SqlWriteDependencyException("Недоступны точные исходные цены СМР Сводной.");
-            budget.ChargeIdentity(r);
+            if(prefix is null) budget.ChargeIdentity(r);
+            else if(!prefix.Charge(r,budget)) return Array.Empty<SqlPurchasePriceOriginal>();
             var cost=SqlWriteValue.From(value.Cost);
             var identity=new SqlNoteWriteBaseline(r,contract,position,schema32Fixture:true,verifiedValue:cost);
             return SupplierWorkPair(identity,cost,SqlWriteValue.From(value.Sell));
         },token);
-        return rows.SelectMany(row=>row).ToArray();
+        return (prefix?.Complete(rows)??rows).SelectMany(row=>row).ToArray();
     }
 
     internal static string WithSchema32Eligibility(string template)

@@ -80,13 +80,62 @@ public sealed class ScopedCatalogRenameTests
     }
 
     [Fact]
-    public void CapabilityIsOptionalExactAndNotInstalledByDefault()
+    public void OrdinaryCatalogRenameUsesOnlyNativeRangesAndTheExistingAdministrativeSetup()
+    {
+        var ranges=SqlCatalogRenameCommand.RangeIndexesSql;
+        foreach(var required in new[]{"N'dbo.positions',N'catalog_item_id'","N'dbo.price_history',N'item_id'"})
+            Assert.Contains(required,ranges);
+        Assert.Contains("k.key_ordinal=1 AND k.is_included_column=0",ranges);
+        Assert.Contains("ix.has_filter=0",ranges);
+        Assert.Contains("ix.allow_row_locks=1",ranges);
+        Assert.Contains("col.user_type_id=col.system_type_id",ranges);
+        Assert.Contains(SqlCatalogRenameCommand.NativeStoragePredicate,ranges);
+        Assert.Contains("i.is_unique=1",ranges);
+        var ddl=SqlCatalogRenameCommand.PriceHistoryIndexDdl;
+        Assert.Contains("CREATE INDEX [IX_gmc_catalog_price_history_item_id] ON dbo.price_history(item_id)",ddl);
+        Assert.Contains("Cannot prepare the exact catalog range index",ddl);
+        foreach(var forbidden in new[]{"DROP ","ALTER ","GRANT ","INSERT ","UPDATE ","DELETE "})
+            Assert.DoesNotContain(forbidden,ddl,StringComparison.OrdinalIgnoreCase);
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        string Source(string path)=>File.ReadAllText(Path.Combine(root!.FullName,path));
+        var installer=Source("src/GmcSmeta.Core/Db/SqlRuntimeInstaller.cs");
+        var prepare=installer.IndexOf("SqlCatalogRenameCommand.EnsureRequiredRanges(conn,tx)",StringComparison.Ordinal);
+        Assert.True(prepare>=0 && prepare<installer.IndexOf("INSERT dbo.gmc_write_adapters",StringComparison.Ordinal));
+        Assert.Contains("kind!=SqlCatalogRenameCommand.FixtureKind || catalogRenameReady",installer);
+        var upgrade=Source("src/GmcSmeta.Core/Db/SqlRuntimeObjectCreateUpgrade.cs");
+        Assert.Contains("EnableKind(conn,tx,target,deployment,epoch,SqlCatalogRenameCommand.FixtureKind",upgrade);
+        Assert.Contains("SqlCatalogRenameCommand.ReviewedShape",upgrade);
+        Assert.Contains("SqlCatalogRenameCommand.EnsureRequiredRanges(c,t)",upgrade);
+        var program=Source("tools/runtime-setup/GmcSmeta.RuntimeSetup/Program.cs");
+        var status=program.Split("if (catalogRenameStatus)")[1].Split("if (args[0]")[0];
+        Assert.Contains("IsolationLevel.Snapshot",status);
+        Assert.Contains("HasExactInstallation",status);
+        Assert.Contains("SqlCatalogRenameCommand.ReviewedShape",status);
+        Assert.DoesNotContain("EnsureRequiredRanges",status);
+        Assert.Contains("Ready=enabled&&nativeRanges",status);
+        var backup=program.IndexOf("var backupPath = Backup(",StringComparison.Ordinal);
+        Assert.True(backup>=0 && backup<program.IndexOf("=> SqlRuntimeObjectCreateUpgrade.EnableCatalogRename",StringComparison.Ordinal));
+        var writer=Source("src/GmcSmeta.Core/Db/SqlCatalogRenameCommand.cs");
+        Assert.Contains("SqlCatalogPurchaseIndexes.CreateSql(3)",writer);
+        Assert.Contains("SqlCatalogPurchaseIndexes.CreatePriceHistorySql()",writer);
+        Assert.Contains("SqlCatalogFillWorkRanges.IndexNames(conn,tx,RangeIndexesSql",writer);
+        Assert.Contains("SqlServerCatalog.RenameUnmerged",writer);
+        Assert.Contains("Read(conn,tx,Desired.Id,true,default) != Desired",writer);
+        var ui=Source("src/GmcSmeta.App/CatalogWindow.ScopedRename.cs");
+        Assert.DoesNotContain("EnsureRequiredRanges",ui);
+        Assert.Contains("SqlCatalogRenameCommand.FromEditor",ui);
+    }
+
+    [Fact]
+    public void CapabilityIsExactAndOrdinaryInstallationCanEnableTheExistingTypedAdapter()
     {
         const string kind=SqlCatalogRenameCommand.FixtureKind;
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(kind));
         Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
         Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.Fixture32Kinds);
-        Assert.DoesNotContain(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.Contains(kind,SqlWriteProtocolAdmission.RuntimeInstallKinds);
         using var sql=new SqlCommand();
         var proof=SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(sql);
         Assert.Equal(kind,sql.Parameters["@manifestCatalogRenameKind"].Value);

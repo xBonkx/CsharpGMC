@@ -93,8 +93,9 @@ public partial class EstimateView
             else keys=[];
         }
         IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier=null;
-        var supplierRaw=keys.Length!=0 && factKeys.Length==0 && suppliers is not null
-            ? plainProbe?.ForSupplierWork(conn,tx,contract,keys,suppliers) : null;
+        var supplierTargets=factKeys.Length==0 ? keys : keys.Concat(factKeys).ToArray();
+        var supplierRaw=supplierTargets.Length!=0 && suppliers is not null
+            ? plainProbe?.ForSupplierWork(conn,tx,contract,supplierTargets,suppliers,keys.Length) : null;
         // Only fields actually editable on this tab. The same Snapshot
         // supplies exact native values, including NULL, and the financial view.
         var stagedNumbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
@@ -102,15 +103,15 @@ public partial class EstimateView
                 summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => borrowedNegatives is null ? row.Id :
                     SqlServerCostSummary.PlainProbeExclusions.ObserveCandidate(row, borrowedNegatives)),
                 locked, cursor.ProtocolEpoch, token, plainProbe ?? borrowedNegatives, document.Kind,
-                keys, supplierRaw, out openedSupplier)
+                supplierTargets, supplierRaw, keys.Length, out openedSupplier)
             : null;
-        if(keys.Length!=0 || factKeys.Length!=0)
+        if(supplierTargets.Length!=0)
         {
             IReadOnlyList<SqlPurchasePriceOriginal> native;
             try
             {
                 native=openedSupplier ?? SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
-                    factKeys.Length == 0 ? keys : keys.Concat(factKeys).ToArray(), token,
+                    supplierTargets, token,
                     new SqlFeedProjectionBudget(), allowIneligible: true, allowProcurementFact: factKeys.Length != 0,
                     strictOpeningPrefix: keys.Length != 0 && factKeys.Length != 0 ? keys.Length : null);
             }
@@ -196,7 +197,7 @@ public partial class EstimateView
         int contract, IEnumerable<long> candidates, bool locked, Guid expectedEpoch, CancellationToken token,
         SqlServerCostSummary.PlainProbeExclusions? plainProbe, string documentKind,
         IReadOnlyList<(long ContractId,long PositionId)> supplierTargets,
-        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput>? supplierRaw,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SupplierWorkInput>? supplierRaw,int noFactCount,
         out IReadOnlyList<SqlPurchasePriceOriginal>? openedSupplier)
     {
         openedSupplier=null;
@@ -223,7 +224,7 @@ public partial class EstimateView
                     numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
             }
             if (!SqlPositionFeedProjection.TryReadOpeningNumbers(conn, tx, contract, fields, ids, plainProbe, token, Copy,
-                supplierTargets,supplierRaw,expectedEpoch,out openedSupplier))
+                supplierTargets,supplierRaw,expectedEpoch,noFactCount,out openedSupplier))
             {
                 numbers.Clear(); // a mismatching large pass is never partially published
                 foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))

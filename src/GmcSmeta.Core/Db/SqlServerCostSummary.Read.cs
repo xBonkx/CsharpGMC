@@ -137,14 +137,14 @@ public static partial class SqlServerCostSummary
         foreach (var (key,cell) in additions) staged.Add(key,cell);
     }
 
-    internal readonly record struct SupplierWorkInput(long ProcurementId,double? Cost,double? Sell);
+    internal readonly record struct SupplierWorkInput(long ProcurementId,double? Cost,double? Sell,double? Fact=null);
 
     internal sealed class PlainProbeExclusions
     {
         private SqlTransaction? _tx;
         private int _contract;
         private Dictionary<long, NativeRoot>? _roots;
-        private Dictionary<long,SupplierWorkInput>? _supplierWork;
+        private Dictionary<long,SupplierWorkInput>? _supplierWork, _supplierFactWork;
         private bool _supplierWorkInvalid;
 
         internal void Begin(SqlTransaction tx, int contract)
@@ -161,24 +161,45 @@ public static partial class SqlServerCostSummary
             (_roots ??= []).Add(id, new((double?)qty, (double?)sale, (double?)plan, (double?)workCost, (double?)workSell, noArea));
         }
 
-        internal void CaptureSupplierWork(long position,long procurement,object? cost,object? sell)
+        internal void CaptureSupplierWork(long position,long procurement,object? cost,object? sell,object? fact)
         {
-            if (_tx is null || _supplierWorkInvalid || procurement<=0 || (_supplierWork?.Count ?? 0)>=SqlNoteWriteBaseline.MaxRefreshPositions ||
-                cost is not (null or double) || sell is not (null or double)) return;
-            if(!(_supplierWork??=[]).TryAdd(position,new(procurement,(double?)cost,(double?)sell)))
-            { _supplierWork=null; _supplierWorkInvalid=true; }
+            if (_tx is null || _supplierWorkInvalid || procurement<=0 ||
+                cost is not (null or double) || sell is not (null or double) || fact is not (null or double)) return;
+            // Keep the original no-fact budget. Optional fact rows never
+            // displace its native operands, even when they precede them.
+            var raw=fact is null ? (_supplierWork??=[]) : (_supplierFactWork??=[]);
+            var other=fact is null ? _supplierFactWork : _supplierWork;
+            if(raw.Count>=SqlNoteWriteBaseline.MaxRefreshPositions) return;
+            if(other?.ContainsKey(position)==true || !raw.TryAdd(position,new(procurement,(double?)cost,(double?)sell,(double?)fact)))
+            { _supplierWork=null; _supplierFactWork=null; _supplierWorkInvalid=true; }
         }
 
         internal IReadOnlyDictionary<long,SupplierWorkInput>? ForSupplierWork(SqlConnection conn,SqlTransaction tx,int contract,
-            IReadOnlyList<(long ContractId,long PositionId)> targets,IReadOnlyDictionary<long,SummarySupplierWitness> suppliers)
+            IReadOnlyList<(long ContractId,long PositionId)> targets,IReadOnlyDictionary<long,SummarySupplierWitness> suppliers,int noFactCount)
         {
             return ReferenceEquals(tx,_tx) && ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Snapshot &&
-                contract==_contract && _supplierWork is {} raw &&
-                targets.Count is >0 and <=SqlNoteWriteBaseline.MaxRefreshPositions && targets.Distinct().Count()==targets.Count &&
-                targets.All(t=>t.ContractId==contract && raw.TryGetValue(t.PositionId,out var input) &&
-                    suppliers.TryGetValue(t.PositionId,out var source) && source.ProcurementId==input.ProcurementId &&
-                    source.SupplierId is >0 && source.NativeInvoiceFact is null)
-                ? raw : null;
+                contract==_contract && !_supplierWorkInvalid
+                ? SelectSupplierInputs(contract,targets,suppliers,noFactCount,_supplierWork,_supplierFactWork) : null;
+        }
+
+        internal static IReadOnlyDictionary<long,SupplierWorkInput>? SelectSupplierInputs(int contract,
+            IReadOnlyList<(long ContractId,long PositionId)> targets,IReadOnlyDictionary<long,SummarySupplierWitness> suppliers,int noFactCount,
+            IReadOnlyDictionary<long,SupplierWorkInput>? noFact,IReadOnlyDictionary<long,SupplierWorkInput>? fact)
+        {
+            if(targets.Count is <1 or >SqlNoteWriteBaseline.MaxRefreshPositions || noFactCount<0 || noFactCount>targets.Count) return null;
+            var raw=new Dictionary<long,SupplierWorkInput>(targets.Count);
+            for(var i=0;i<targets.Count;i++)
+            {
+                var target=targets[i];
+                if(target.ContractId!=contract || target.PositionId<=0 ||
+                    !suppliers.TryGetValue(target.PositionId,out var source) || source.SupplierId is not >0 ||
+                    i<noFactCount && source.NativeInvoiceFact.HasValue) return null;
+                var values=source.NativeInvoiceFact.HasValue ? fact : noFact;
+                if(values is null || !values.TryGetValue(target.PositionId,out var input) ||
+                    input.ProcurementId<=0 || source.ProcurementId!=input.ProcurementId || !SqlWriteValue.From(input.Fact).MatchesNative(source.NativeInvoiceFact) ||
+                    !raw.TryAdd(target.PositionId,input)) return null;
+            }
+            return raw;
         }
 
         internal IReadOnlyDictionary<long, NativeRoot>? For(SqlConnection conn, SqlTransaction tx, int contract, long[] ids) =>
@@ -318,13 +339,15 @@ public static partial class SqlServerCostSummary
         var id = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
         var qty = Raw(4); var sale = Raw(5); var rawPlan = Raw(6);
         var rawWorkCost = Raw(7); var workSell = Raw(8);
-        var plan = Dec(rawPlan); var fact = Dec(Raw(11));
-        if (plainProbe is not null && fact is null)
+        var plan = Dec(rawPlan); var rawFact=Raw(11); var fact = Dec(rawFact);
+        if (plainProbe is not null)
         {
             if(r.FieldCount <= 16 || r.IsDBNull(16))
-                plainProbe.Capture(id, qty, sale, rawPlan, rawWorkCost, workSell, saleOperands && r.GetBoolean(r.FieldCount-1));
+            {
+                if(fact is null) plainProbe.Capture(id, qty, sale, rawPlan, rawWorkCost, workSell, saleOperands && r.GetBoolean(r.FieldCount-1));
+            }
             else if (!r.IsDBNull(12))
-                plainProbe.CaptureSupplierWork(id,SqlInteger.ReadInt64(r,16),rawWorkCost,workSell);
+                plainProbe.CaptureSupplierWork(id,SqlInteger.ReadInt64(r,16),rawWorkCost,workSell,rawFact);
         }
         // Keep both the displayed Money value and the writer's native conversion
         // from one read of the same column.

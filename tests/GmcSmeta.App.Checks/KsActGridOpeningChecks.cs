@@ -19,6 +19,7 @@ internal static class KsActGridOpeningChecks
         var sheet = new SqlServerActs.ActSheetData([new(1, "Раздел", false, 0)], positions,
             new Dictionary<long, string>(), new Dictionary<long, string>(), false, "");
         CheckExtraPresence(positions);
+        CheckOpeningOwner(sheet);
         var all = ActsEditorView.PrepareActGridRows(sheet, null, false, default);
         if (all.Count != 2601 || !all[0].IsSection || all[1].DisplayAmount.Length == 0)
             throw new Exception("КС: incomplete synthetic sheet.");
@@ -86,6 +87,23 @@ internal static class KsActGridOpeningChecks
             for (var i = 0; i < Count; ++i) yield return this[i];
         }
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static void CheckOpeningOwner(SqlServerActs.ActSheetData sheet)
+    {
+        var day=new DateTime(2026,12,24);
+        var exact=sheet with {NativeOwner=(2,10)};
+        foreach(var signed in new[]{false,true})
+        {
+            var detail=new SqlServerActs.ActDetails(10,2,"1",day,day,day,signed,false,0,0,0,false,"sum");
+            var act=new SqlServerActs.ActInfo(10,"1",day,day,day,signed,2600,100m,2);
+            bool Offer(SqlServerActs.ActSheetData rows,SqlServerActs.ActDetails? header,params SqlServerActs.ActInfo[] list)=>
+                ActsEditorView.HasCheckedActOpeningOwner(2,10,rows,header,list);
+            if(!Offer(exact,detail,act) || Offer(sheet,detail,act) || Offer(exact,null,act) ||
+                Offer(exact,detail with {Signed=!signed},act) || Offer(exact,detail with {Id=11},act) ||
+                Offer(exact,detail,act with {ContractId=3}) || Offer(exact,detail,act,act))
+                throw new Exception("КС: a signed or draft prefix must match the exact current act owner and signature.");
+        }
     }
 
     private static void CheckExtraPresence(SqlServerActs.ActSheetRow[] positions)

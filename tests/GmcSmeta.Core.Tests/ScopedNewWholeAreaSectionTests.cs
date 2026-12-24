@@ -43,7 +43,7 @@ public sealed class ScopedNewWholeAreaSectionTests
         var intent=command.Intent;
         return new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(intent,intent.Changes.Select(x=>
             new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
-        { GeneratedIdentity=wire.Length==0?null:SqlWriteGeneratedIds.Encode(intent,Nonce,wire,independentParent:true) });
+        { GeneratedIdentity=wire.Length==0?null:command.EncodeProtectedIds(wire) });
     }
 
     [Theory]
@@ -90,6 +90,20 @@ public sealed class ScopedNewWholeAreaSectionTests
         var owner=Guid.NewGuid();
         var forward=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),owner);
         var ack=Ack(forward,90,90,91);
+        using (var stream = new MemoryStream(ack.Receipt!.GeneratedIdentity!))
+        using (var reader = new BinaryReader(stream))
+        {
+            Assert.Equal(2, reader.ReadInt32());
+            var size = reader.ReadInt32();
+            Assert.Equal(new long[] { 90, 90, 91 }, SqlWriteGeneratedIds.Decode(reader.ReadBytes(size),
+                new SqlWriteGeneratedIds.RequestIdentity(forward.Intent), Nonce, 3, independentParent: true));
+            Assert.Equal(basis.Identity.ContractId, reader.ReadInt64());
+            Assert.Equal(basis.Identity.ObjectId, reader.ReadInt64());
+            Assert.Equal(basis.Image.DocumentFingerprintV1(), SqlWriteBinaryCodec.Text(reader));
+            Assert.Equal(basis.Mode, SqlWriteBinaryCodec.Text(reader));
+            Assert.Null(SqlWriteBinaryCodec.Scalar(reader).Value);
+            Assert.Equal(basis.NewWholeSystemOrder, SqlWriteBinaryCodec.Scalar(reader).Value);
+        }
         var collapsed=basis.ProjectCollapsed([90,91,90]);
         Assert.True(forward.MatchesReadback(new(basis.Identity,collapsed),ack));
         Assert.False(forward.MatchesReadback(new(basis.Identity,collapsed),Ack(forward,90,91,90)));

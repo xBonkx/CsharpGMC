@@ -22,7 +22,8 @@ public static partial class SqlServerDatabase
     };
 
     internal static void ExpandOwnAreaBySystemInTransaction(SqlConnection conn, SqlTransaction tx,
-        SqlAreaBySystemCommand.Original original, IReadOnlyList<long> summaries, IReadOnlyList<int> affectedGroups, bool clearMode, long? removeOwnedSystem=null)
+        SqlAreaBySystemCommand.Original original, IReadOnlyList<long> summaries, IReadOnlyList<int> affectedGroups, bool clearMode,
+        Func<long, string?, string?> requireProtectedMetadata, long? removeOwnedSystem=null)
     {
         var originals = original.Image.Snapshot.Rows("positions").ToDictionary(r => SqlInteger.RequireInt64(r["id"]));
         var count = 0;
@@ -33,7 +34,7 @@ public static partial class SqlServerDatabase
             foreach (var child in group.Rows)
             {
                 RestoreAreaChild(conn, tx, summary, child.Id, child.SystemId, child.Order,
-                    (string?)originals[child.Id]["extra_json"]);
+                    requireProtectedMetadata(child.Id, (string?)originals[child.Id]["extra_json"]));
                 count++;
             }
             DeleteAreaSummary(conn, tx, summary, requireOwnedUnreferenced: true);

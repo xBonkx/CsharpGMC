@@ -28,6 +28,14 @@ internal static class SqlCatalogPurchaseIndexes
         if (slot is < 1 or > 9) throw new ArgumentOutOfRangeException(nameof(slot));
         if (slot is 8 or 9) return SqlRuntimeObjectCreateUpgrade.FirstReceiptPositionIndexDdl(movements: slot == 9);
         var (table,key) = Ranges[slot-1];
+        return CreateRangeSql(table,key);
+    }
+
+    // Same exact native leading-key setup used by the catalog rename witness.
+    internal static string CreatePriceHistorySql()=>CreateRangeSql("price_history","item_id");
+
+    private static string CreateRangeSql(string table,string key)
+    {
         var name = $"IX_gmc_catalog_{table}_{key}";
         return $"""
             IF NOT EXISTS(SELECT 1 FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
@@ -35,7 +43,7 @@ internal static class SqlCatalogPurchaseIndexes
                 AND c.system_type_id=TYPE_ID(N'bigint') AND c.user_type_id=c.system_type_id
                 AND c.max_length=8 AND c.is_computed=0 AND t.is_memory_optimized=0)
               OR EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.{table}',N'U') AND name=N'{name}')
-                THROW 51006,'Cannot prepare the catalog purchase range index',1;
+                THROW 51006,'Cannot prepare the exact catalog range index',1;
             CREATE INDEX [{name}] ON dbo.{table}({key});
             """;
     }

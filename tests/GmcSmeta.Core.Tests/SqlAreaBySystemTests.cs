@@ -223,7 +223,7 @@ public sealed class SqlAreaBySystemTests
             expected.Snapshot.Rows("positions").Single(row => (long)row["id"]! == 20));
         var accepted = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(intent, intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
-            { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, Nonce, [30,31]) });
+            { GeneratedIdentity = rect.EncodeProtectedIds([30,31]) });
         Assert.True(rect.MatchesReadback(new(selected.Identity, expected), accepted));
 
         var inverse = rect.PrepareOwnExpand(accepted, Guid.NewGuid(), owner);
@@ -263,6 +263,69 @@ public sealed class SqlAreaBySystemTests
     }
 
     [Fact]
+    public void ProtectedReceiptPreservesNullEmptyObjectAndWhitespaceAsDifferentNativeOriginals()
+    {
+        var seed = Basis();
+        var extra = new string?[] { null, "", "{}", " \t\r\n ", " { \"custom\": 7 } " };
+        var tables = seed.Image.Snapshot.TableNames.ToDictionary(key => key, key => seed.Image.Snapshot.Rows(key).ToList());
+        tables["positions"] = extra.Select((raw, index) =>
+        {
+            var row = Row(17 + index, 10, 4 + index, "Воздуховод 200x100 b=0.5", 2d);
+            row["extra_json"] = raw;
+            return row;
+        }).ToList();
+        var original = new SqlAreaBySystemCommand.Original(seed.Identity, new(new UndoSnapshot(1, tables), seed.Image.Context));
+        var group = Assert.Single(original.Groups);
+        var owner = Guid.NewGuid();
+        var forward = SqlAreaBySystemCommand.Prepare(Nonce, original, Guid.NewGuid(), owner);
+        var payload = forward.EncodeProtectedIds([100]);
+        using var buffer = new MemoryStream(payload);
+        using var reader = new BinaryReader(buffer);
+        Assert.Equal(2, reader.ReadInt32());
+        var idSize = reader.ReadInt32();
+        Assert.Equal(SqlWriteGeneratedIds.PayloadBytes(1), idSize);
+        Assert.Equal(new[] { 100L }, SqlWriteGeneratedIds.Decode(reader.ReadBytes(idSize), forward.Intent, Nonce, 1));
+        var expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload.AsSpan(8 + idSize)));
+        Assert.Contains(forward.Intent.Expectations, e => e.Target.Field == "m2_native_preimage" &&
+            Equals(e.Expected.Value, expectedHash));
+        Assert.Equal(original.Identity.ContractId, reader.ReadInt64());
+        Assert.Equal(original.Identity.ObjectId, reader.ReadInt64());
+        Assert.Equal(original.Image.DocumentFingerprintV1(), SqlWriteBinaryCodec.Text(reader));
+        Assert.Equal(original.Mode, SqlWriteBinaryCodec.Text(reader));
+        Assert.Null(SqlWriteBinaryCodec.Scalar(reader).Value);
+        Assert.Null(SqlWriteBinaryCodec.Scalar(reader).Value);
+        Assert.Equal(1, reader.ReadInt32());
+        Assert.Equal(group.OriginalSystemId, SqlWriteBinaryCodec.Scalar(reader).Value);
+        Assert.Equal(group.Key, SqlWriteBinaryCodec.Text(reader));
+        Assert.Equal(group.Title, SqlWriteBinaryCodec.Text(reader));
+        Assert.Equal(extra.Length, reader.ReadInt32());
+        foreach (var (child, index) in group.Rows.Select((child, index) => (child, index)))
+        {
+            Assert.Equal(child.Id, reader.ReadInt64());
+            Assert.Equal(child.SystemId, reader.ReadInt64());
+            Assert.Equal(child.Order, reader.ReadInt32());
+            Assert.Equal(extra[index], SqlWriteBinaryCodec.Scalar(reader).Value);
+        }
+        Assert.Equal(buffer.Length, buffer.Position);
+
+        SqlWriteExecutionResult Ack(byte[] native) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(forward.Intent,
+                forward.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
+            { GeneratedIdentity = native });
+        Assert.True(forward.MatchesReadback(new(original.Identity, original.ProjectCollapsed([100])), Ack(payload)));
+        Assert.True(forward.PrepareOwnExpand(Ack(payload), Guid.NewGuid(), owner).IsExpansion);
+        var tampered = (byte[])payload.Clone();
+        tampered[^2] ^= 1;
+        Assert.Throws<InvalidDataException>(() => forward.PrepareOwnExpand(Ack(tampered), Guid.NewGuid(), owner));
+        var old = SqlWriteGeneratedIds.Encode(forward.Intent, Nonce, [100]);
+        Assert.Throws<InvalidDataException>(() => forward.PrepareOwnExpand(Ack(old), Guid.NewGuid(), owner));
+        // The visible collapsed object would normalize both values identically.
+        // Reject even if a stale in-memory Original changes native NULL to "".
+        original.Image.Snapshot.Rows("positions")[0]["extra_json"] = "";
+        Assert.Throws<SqlWriteDependencyException>(() => forward.ApplyAndRecord(null!, null!, forward.Intent));
+    }
+
+    [Fact]
     public void OnlyConfirmedSameSessionMayPrepareInverseAndReadbackRejectsTamper()
     {
         var original = Basis();
@@ -270,7 +333,7 @@ public sealed class SqlAreaBySystemTests
         var forward = SqlAreaBySystemCommand.Prepare(Nonce, original, Guid.NewGuid(), owner);
         var intent = forward.Intent;
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
-        { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, Nonce, [30,31]) };
+        { GeneratedIdentity = forward.EncodeProtectedIds([30,31]) };
         var accepted = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
         var inverse = forward.PrepareOwnExpand(accepted, Guid.NewGuid(), owner);
         Assert.Equal("sys", Assert.Single(inverse.Intent.Changes).Expected.Value);
@@ -361,7 +424,7 @@ public sealed class SqlAreaBySystemTests
         static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, long[]? generated = null) =>
             new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
                 command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
-            { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
+            { GeneratedIdentity = generated is null ? null : command.EncodeProtectedIds(generated) });
     }
 
     [Fact]
@@ -388,7 +451,7 @@ public sealed class SqlAreaBySystemTests
         static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, long[]? generated = null) =>
             new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
                 command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
-            { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
+            { GeneratedIdentity = generated is null ? null : command.EncodeProtectedIds(generated) });
     }
 
     [Theory]
@@ -441,7 +504,7 @@ public sealed class SqlAreaBySystemTests
         static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, long[]? generated = null) =>
             new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
                 command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
-            { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
+            { GeneratedIdentity = generated is null ? null : command.EncodeProtectedIds(generated) });
     }
 
     [Theory]
@@ -499,7 +562,7 @@ public sealed class SqlAreaBySystemTests
         static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, long[]? generated = null) =>
             new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
                 command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
-            { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
+            { GeneratedIdentity = generated is null ? null : command.EncodeProtectedIds(generated) });
     }
 
 }

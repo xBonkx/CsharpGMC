@@ -84,6 +84,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         // can account for unmatched family/section rows. It is not a quantity-only
         // exception and never authorizes selecting those rows as quantity targets.
         Dictionary<int,ExcelExistingSourceRow>? appended=null;
+        Dictionary<int,SqlExcelAppendCommand.KeptRow>? preservedParents=null;
         if(appendSelection is not null)
         {
             if(appendSelection.ChangedOrdinals is not {Length:>0} changed ||
@@ -91,6 +92,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                 additions.Count!=appendSelection.Added.PositionCount || additions.Select(row=>row.Ordinal).Distinct().Count()!=additions.Count)
                 throw new SqlWriteDependencyException("Не подтверждён общий состав изменений и добавлений Excel.");
             appended=additions.ToDictionary(row=>row.Ordinal);
+            preservedParents=appendSelection.Kept.Where(row=>row.PreserveParentQuantity).ToDictionary(row=>row.Source.Ordinal);
         }
         var edits = new List<Edit>(selected.Count);
         foreach (var difference in plan.Differences)
@@ -101,6 +103,15 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                 if(added!=expectedAppend || selected.Contains(added.Ordinal) || difference is not
                     {Existing:null,Action:ExcelExistingAction.Skip,Source:{StableId:null},Kind:ExcelExistingChangeKind.Added or ExcelExistingChangeKind.Conflict})
                     throw new SqlWriteDependencyException("Изменился исходный состав добавляемых строк Excel.");
+                continue;
+            }
+            if(difference.Source is { } retained && preservedParents is not null && preservedParents.Remove(retained.Ordinal,out var keptParent))
+            {
+                // These exact native parents belong to the immutable kept graph,
+                // NEVER the qty writer, even when the legacy matcher offers a change.
+                if(keptParent.Source!=retained || keptParent.Existing!=difference.Existing || keptParent.Existing.Quantity==retained.Quantity || selected.Contains(retained.Ordinal) ||
+                    difference.Action!=ExcelExistingAction.Skip || appendSelection?.ParentTargets.Any(parent=>parent.Id==keptParent.Existing.Id)!=true)
+                    throw new SqlWriteDependencyException("Изменился исходный объём сохраняемого родителя Excel.");
                 continue;
             }
             if (!SupportsDifference(difference))
@@ -128,7 +139,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
                 SqlWriteValue.From(ExcelSourceIdentity.Applied(old.ExtraJson, source.Name, source.Quantity))));
         }
         token.ThrowIfCancellationRequested();
-        if (selected.Count != 0 || appended is {Count:>0} || edits.Count != requested.Length ||
+        if (selected.Count != 0 || appended is {Count:>0} || preservedParents is {Count:>0} || edits.Count != requested.Length ||
             edits.Select(edit => edit.Existing.Id).Distinct().Count() != edits.Count)
             throw new SqlWriteDependencyException("Выбор не соответствует уникальным позициям текущего КП.");
         return new(native.Nonce, expectedOwner, cursor, plan.FileSha256, plan.PlanId,
