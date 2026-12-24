@@ -435,7 +435,7 @@ public partial class MainWindow : Window
 
         var target = e switch
         {
-            MouseButtonEventArgs => NavigationNodeUnderMouse(),
+            MouseButtonEventArgs => NavigationHeaderFrom(e.OriginalSource as DependencyObject) ?? NavigationNodeUnderMouse(),
             KeyboardFocusChangedEventArgs { NewFocus: TreeViewItem node } => node,
             _ => null
         };
@@ -445,11 +445,19 @@ public partial class MainWindow : Window
             !_documentNodes.TryGetValue(doc.Id, out var current) || !ReferenceEquals(current, target)) return;
         // A price binding updates on LostFocus, before SelectedItemChanged can restore the old node.
         var pending = editing.HasUnsettledCacheWrites;
-        if (!editing.HasDocumentSwitchInput) return;
+        bool offerRecovery = e is MouseButtonEventArgs { ChangedButton: MouseButton.Left } &&
+            editing.CanOfferDocumentSwitchRecovery;
+        if (!offerRecovery && !editing.HasDocumentSwitchInput) return;
         if (_docs.FirstOrDefault(d => d.Id == sourceId) is not { } source ||
             !OrdinaryDocument(source) || !editing.MatchesDocumentIdentity(source)) return;
         e.Handled = true;
-        if (!pending) StatusText.Text = "Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите другой документ.";
+        if (offerRecovery)
+        {
+            QueueDocumentSwitchRecovery(editing, source, doc, target);
+            return;
+        }
+        ShowNavigationRefusal(pending ? "Переход пока недоступен: правки ещё не сверены." :
+            "Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите другой документ.");
     }
 
     private void NavigationTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
@@ -462,10 +470,14 @@ public partial class MainWindow : Window
         CommandManager.InvalidateRequerySuggested();
         if ((node.Tag is not DocRow selected || selected.Id != _openDocumentId) && !CanLeaveScopedEstimate())
         {
+            ShowNavigationRefusal(PageHost.Content is EstimateView { HasCellRecovery: true }
+                ? "Есть несохранённые правки. После сверки откройте «Несохранённые правки…» в меню строки."
+                : StatusText.Text);
             QueueBlockedNavigationSelection(owner);
             return;
         }
         if (!owner.Matches(CaptureTreeSelectionOwner())) return;
+        NavigationRefusal.Visibility = Visibility.Collapsed;
         if (node.Tag is DocRow doc) OpenEstimate(doc.Id);
         else if (node.Tag is ObjectRow obj) ShowObject(obj);
         else ShowEmptyPage();
@@ -1752,7 +1764,12 @@ public partial class MainWindow : Window
     private TreeViewItem? NavigationNodeUnderMouse()
     {
         var point = Mouse.GetPosition(NavigationTree);
-        for (DependencyObject? node = NavigationTree.InputHitTest(point) as DependencyObject;
+        return NavigationHeaderFrom(NavigationTree.InputHitTest(point) as DependencyObject);
+    }
+
+    private TreeViewItem? NavigationHeaderFrom(DependencyObject? hit)
+    {
+        for (DependencyObject? node = hit;
              node is not null && node != NavigationTree;)
         {
             if (node is Border { Name: "HeaderBorder", TemplatedParent: TreeViewItem item }) return item;

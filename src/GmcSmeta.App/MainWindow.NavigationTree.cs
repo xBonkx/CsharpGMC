@@ -66,6 +66,48 @@ public partial class MainWindow
         new(_treeSelectionVersion, _estimateOpenGeneration, _navigationDataGeneration, CurrentMode,
             _openDocumentId, PageHost.Content, NavigationTree.SelectedItem, ScopedShellNonce, _sqlConnectionString);
 
+    private long _recoveryNavigationRequest;
+
+    private void ShowNavigationRefusal(string message)
+    {
+        StatusText.Text = NavigationRefusal.Text = message;
+        NavigationRefusal.Visibility = Visibility.Visible;
+    }
+
+    // Only the explicit document-header click enters this route. Never show a
+    // modal from a background recovery or from WPF selection/focus notifications.
+    private void QueueDocumentSwitchRecovery(EstimateView editor, DocRow source, DocRow destination, TreeViewItem target)
+    {
+        var request = ++_recoveryNavigationRequest;
+        var owner = CaptureTreeSelectionOwner();
+        var version = editor.DocumentSwitchRecoveryVersion;
+        var cursor = editor.ScopedCursor;
+        var shellCursor = ScopedShellCursor;
+        bool Current() => request == _recoveryNavigationRequest && !_startupClosed && _ready && !_syncingNavigation &&
+            owner.Matches(CaptureTreeSelectionOwner()) && ReferenceEquals(PageHost.Content, editor) &&
+            editor.ScopedNonce == ScopedShellNonce && cursor is not null && ReferenceEquals(cursor, editor.ScopedCursor) &&
+            shellCursor is not null && ReferenceEquals(shellCursor, ScopedShellCursor) &&
+            _openDocumentId == source.Id && _documentNodes.TryGetValue(source.Id, out var from) &&
+            ReferenceEquals(from, owner.Node) && from.IsSelected && from.Tag is DocRow row && editor.MatchesDocumentIdentity(row) &&
+            _documentNodes.TryGetValue(destination.Id, out var to) && ReferenceEquals(to, target) &&
+            ReferenceEquals(target.Tag, destination);
+
+        ShowNavigationRefusal("В текущем документе есть несохранённые правки.");
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (!Current() || editor.DocumentSwitchRecoveryVersion != version || !editor.CanOfferDocumentSwitchRecovery)
+                return;
+            editor.ShowCellRecoveryReport(this);
+            // The modal pumps the dispatcher. A later visit, replacement node,
+            // additional recovery or a new operation must cancel this old click.
+            if (!Current() || editor.DocumentSwitchRecoveryVersion != version || !editor.DocumentSwitchRecoverySettled ||
+                !editor.CanTransferDocument || !CanLeaveScopedEstimate()) return;
+            NavigationRefusal.Visibility = Visibility.Collapsed;
+            OpenEstimate(destination.Id);
+            if (ReferenceEquals(PageHost.Content, editor)) ShowNavigationRefusal(StatusText.Text);
+        }));
+    }
+
     private void QueueBlockedNavigationSelection(WorkspaceNavigationPolicy.TreeSelectionOwner owner)
     {
         // Do not change TreeView selection inside SelectedItemChanged. WPF

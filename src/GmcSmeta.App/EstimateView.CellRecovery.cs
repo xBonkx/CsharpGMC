@@ -10,6 +10,16 @@ public partial class EstimateView
 {
     private readonly CellEditRecoveryLedger _cellRecovery = new();
     internal bool HasCellRecovery => _cellRecovery.Count > 0;
+    // A definite rejected edit is not an outstanding write. Only offer the
+    // existing report; transfer still requires explicit resolution and all normal guards.
+    internal bool DocumentSwitchRecoverySettled => !_detached && IsLoaded && IsVisible &&
+        _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
+        !_serverConflict && !_scopedWritePending && _scopedUnresolved is null &&
+        _scopedCellBurst is null && _scopedConfirmedReadback is null && _scopedCellReadbacks.Count == 0 &&
+        !_estimateReadbackPublicationPending && _ownedDocumentActionAfterRead is null && CanReadSettledEstimate;
+    internal bool CanOfferDocumentSwitchRecovery => HasCellRecovery && !_cellRecoveryDialogOpen &&
+        DocumentSwitchRecoverySettled && !_cellRecovery.Snapshot().Any(x => x.UnknownCommit);
+    internal long DocumentSwitchRecoveryVersion => _cellRecovery.ReportVersion;
     private long _lastPresentedCellRecovery;
     private bool _cellRecoveryDialogOpen;
 

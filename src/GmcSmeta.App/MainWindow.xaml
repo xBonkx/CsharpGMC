@@ -628,6 +628,9 @@
                             </Grid>
                         </Border>
                     </StackPanel>
+                    <TextBlock x:Name="NavigationRefusal" DockPanel.Dock="Bottom" Visibility="Collapsed"
+                               TextWrapping="Wrap" Foreground="#9C2F23" Margin="4,4,4,0"
+                               AutomationProperties.LiveSetting="Polite"/>
                     <TreeView x:Name="NavigationTree" BorderThickness="0" Background="Transparent" Padding="0"
                               HorizontalContentAlignment="Stretch" SnapsToDevicePixels="True"
                               PreviewMouseLeftButtonDown="NavigationTree_PreviewDocumentInput"
