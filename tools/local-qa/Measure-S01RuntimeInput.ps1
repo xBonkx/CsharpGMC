@@ -8,6 +8,8 @@ param(
     [Parameter(Mandatory)][string]$OutDir,
     [Parameter(Mandatory)][switch]$DisposableCopy,
     [switch]$PhysicalMixed,
+    [switch]$PhysicalFinancialRoots,
+    [switch]$PhysicalFinancialHistory,
     [ValidateRange(30,1800)][int]$TimeoutSeconds=900
 )
 $ErrorActionPreference='Stop'
@@ -29,7 +31,13 @@ $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $exe=Join-Path $repo 'tests\GmcSmeta.App.Checks\bin\Release\net10.0-windows\GmcSmeta.App.Checks.exe'
 if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Build GmcSmeta.App.Checks Release first'}
 $variables=@{GMC_SMETA_SQL_CONNECTION=$config.ConnectionString;GMC_INPUT_DISPOSABLE_COPY='YES';GMC_INPUT_DATABASE_GUID=$guid.ToString();GMC_COST_DEPLOYMENT=$Deployment;GMC_COST_EPOCH=$Epoch.ToString();GMC_COST_DOCUMENT=$Document.ToString()}
+if($PhysicalMixed -and $PhysicalFinancialRoots){throw 'Use one physical mode per run'}
 if($PhysicalMixed){$variables['GMC_INPUT_PHYSICAL_MIXED']='1'}
+if($PhysicalFinancialRoots){$variables['GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS']='1'}
+if($PhysicalFinancialHistory){
+    if(!$PhysicalFinancialRoots -and $env:GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS -ne '1'){throw 'History requires the focused financial roots mode'}
+    $variables['GMC_INPUT_PHYSICAL_FINANCIAL_HISTORY']='1'
+}
 $saved=@{}; foreach($name in $variables.Keys){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 $start="CREATE EVENT SESSION [$session] ON SERVER ADD EVENT sqlserver.sql_transaction(ACTION(sqlserver.client_pid,sqlserver.session_id,sqlserver.database_id) WHERE ([sqlserver].[database_id]=($dbId) AND [transaction_type]=(1))),ADD EVENT sqlserver.rpc_completed(ACTION(sqlserver.client_pid,sqlserver.session_id,sqlserver.database_id) WHERE ([sqlserver].[database_id]=($dbId))),ADD EVENT sqlserver.sql_batch_completed(ACTION(sqlserver.client_pid,sqlserver.session_id,sqlserver.database_id) WHERE ([sqlserver].[database_id]=($dbId))) ADD TARGET package0.event_file(SET filename=N'$target',max_file_size=(30),max_rollover_files=(4)) WITH(MAX_DISPATCH_LATENCY=1 SECONDS); ALTER EVENT SESSION [$session] ON SERVER STATE=START;"
 $started=$false; $proc=$null; $timedOut=$false
@@ -37,7 +45,7 @@ try {
     & sqlcmd -S localhost -E -N -b -Q $start; if($LASTEXITCODE){throw 'Extended Events start failed'}; $started=$true
     foreach($name in $variables.Keys){[Environment]::SetEnvironmentVariable($name,$variables[$name],'Process')}
     $proc=Start-Process -FilePath $exe -ArgumentList '--runtime-input-burst-check' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -RedirectStandardOutput (Join-Path $path 'runtime.log') -RedirectStandardError (Join-Path $path 'runtime.err') -PassThru
-    @{Pid=$proc.Id; Database=$db; DatabaseGuid=$guid; Document=$Document; Session=$session; EventFile=$target; PhysicalMixed=($PhysicalMixed -or $env:GMC_INPUT_PHYSICAL_MIXED -eq '1'); TimeoutSeconds=$TimeoutSeconds; StartedUtc=[DateTime]::UtcNow.ToString('O')}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $path 'run.json') -Encoding utf8
+    @{Pid=$proc.Id; Database=$db; DatabaseGuid=$guid; Document=$Document; Session=$session; EventFile=$target; PhysicalMixed=($PhysicalMixed -or $env:GMC_INPUT_PHYSICAL_MIXED -eq '1'); PhysicalFinancialRoots=($PhysicalFinancialRoots -or $env:GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS -eq '1'); TimeoutSeconds=$TimeoutSeconds; StartedUtc=[DateTime]::UtcNow.ToString('O')}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $path 'run.json') -Encoding utf8
     if(!$proc.WaitForExit($TimeoutSeconds*1000)){
         $timedOut=$true
         Write-Warning "Physical/WPF process $($proc.Id) timed out after $TimeoutSeconds s; failed, no command replay"
@@ -62,7 +70,7 @@ $query|Set-Content -LiteralPath (Join-Path $path 'events.sql') -Encoding utf8
 & sqlcmd -S localhost -E -N -I -b -W -s '|' -i (Join-Path $path 'events.sql') | Set-Content -LiteralPath (Join-Path $path 'events.txt') -Encoding utf8
 if($LASTEXITCODE){throw 'Extended Events extraction failed'}
 Write-Host "Evidence: $path; real runtime exit=$exitCode; timeout=$timedOut. Inspect BLOCKED, SQL verified, SETTLE and xe-health (zero dropped)."
-if($PhysicalMixed -or $env:GMC_INPUT_PHYSICAL_MIXED -eq '1'){
+if($PhysicalMixed -or $PhysicalFinancialRoots -or $env:GMC_INPUT_PHYSICAL_MIXED -eq '1' -or $env:GMC_INPUT_PHYSICAL_FINANCIAL_ROOTS -eq '1'){
     $physicalLog=Join-Path $path 'runtime.log'
     if(Test-Path -LiteralPath $physicalLog){
         Get-Content -LiteralPath $physicalLog | Select-String '^PHYSICAL_RESULT ' | ForEach-Object{Write-Host $_.Line}
