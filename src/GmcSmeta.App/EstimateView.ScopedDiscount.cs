@@ -107,7 +107,7 @@ public partial class EstimateView
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
         SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
         Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null,
-        Guid? FinancialRootHistoryOperation = null);
+        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -292,6 +292,29 @@ public partial class EstimateView
             CompanyScalarSparse? companySparse=null;
             AddressedCostReadback? addressedCost=null;
             OwnFinancialRootRead? financialRootRead=null;
+            OwnLinkedSaleRead? linkedSaleRead=null;
+            bool linkedSaleHistory=pendingReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedLinkedSale:true} ownSale} confirmedSale &&
+                sparse?.Writes is [(var saleAdapter,var saleReceipt)] && ReferenceEquals(saleAdapter,ownSale) && ReferenceEquals(saleReceipt,confirmedSale.Receipt);
+            if(document is null && checkCells && (pending is null || linkedSaleHistory) && sparse is {} saleInput &&
+                (linkedSaleHistory || saleInput.LinkedPriceSeries is {IsAddressedOnly:true}) &&
+                requiredDisplayed is {} saleFloor && displayedFinancial is {} saleBasis &&
+                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                checkpoint.Window is {} linkedWindow)
+            {
+                linkedSaleRead=ReadOwnLinkedSaleReadback(conn,tx,nonce,_contractId,saleFloor,linkedWindow,cursor,
+                    saleInput,saleBasis,literalSession,ct,history:linkedSaleHistory);
+                if(linkedSaleRead is {} exactSale && TryProjectOwnLinkedSaleRead(conn,tx,nonce,_contractId,cursor,saleInput,
+                    displayedIdentity,saleBasis,exactSale,ct) is {} projectedSale)
+                {
+                    companySparse=projectedSale.Sparse; document=companySparse.Document; metadata=companySparse.Metadata; sparseCells=projectedSale.Cells;
+                    StartupTrace.Mark(linkedSaleHistory?"estimate_scoped_addressed_linked_sale_history_sparse":"estimate_scoped_addressed_linked_sale_series_sparse");
+                }
+                else StartupTrace.Mark(linkedSaleRead is null?"addressed_linked_sale_native_refused":"addressed_linked_sale_projection_refused");
+            }
+            // An addressed history ticket cannot fall through to the older
+            // literal scalar reader. Its native range proof must be complete.
+            if(pending?.Adapter is SqlFinancialGraphCommand {IsAddressedLinkedSale:true} && document is null)
+                checkCells=false;
             if(document is null && checkCells && pending is null && sparse is {FinancialRootOriginal:not null} rootRead &&
                 requiredDisplayed is {} rootFloor && displayedFinancial is {} rootBasis &&
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
@@ -632,7 +655,9 @@ public partial class EstimateView
                 rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
                 ? confirmedRates.Receipt.OperationId : null;
             var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
-                () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
+                () => financialRootHistoryRead || sparse?.FinancialRootOriginal is not null || sparse?.LinkedPriceSeries is not null ||
+                    pending?.Adapter is SqlFinancialGraphCommand {IsAddressedLinkedSale:true} ||
+                    checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
                     TryReadOwnCellFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
                     requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
                     identityCells?.Owner == structureIdentity && (sparseCells is not null ||
@@ -655,10 +680,18 @@ public partial class EstimateView
                 identityBurstProof = companyGraphs.Select(w=>w.Receipt.OperationId).ToHashSet();
             if(sparse is {LinkedPriceSeries:not null} linkedRead)
             {
-                // A full stage writer must prove the whole terminal graph and ALL
-                // actual confirmed tickets from the initial frozen display, in order.
+                // A zero-copy series may publish only the exact authoritative
+                // sparse graph and all actual tickets. Anything else retains
+                // the existing complete canonical graph proof.
                 identityBurstProof=null;
-                if(displayedFinancial is {} linkedBasis && ReferenceEquals(linkedBasis.LinkedPriceSeries,linkedRead.LinkedPriceSeries) &&
+                if(linkedSaleRead is {} exactSale && companySparse?.IdentityReceipts?.SetEquals(exactSale.Operations)==true &&
+                    ReferenceEquals(financialBasis,exactSale.Financial) &&
+                    MatchesFinancialRootTerminalReceipts(linkedRead.Writes,companyGraphs))
+                {
+                    identityBurstProof=exactSale.Operations;
+                    StartupTrace.Mark("estimate_scoped_addressed_linked_sale_series_exact");
+                }
+                else if(displayedFinancial is {} linkedBasis && ReferenceEquals(linkedBasis.LinkedPriceSeries,linkedRead.LinkedPriceSeries) &&
                     requiredDisplayed is {} linkedFloor && ReferenceEquals(linkedBasis.Cursor,linkedFloor) &&
                     financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) && !checkpoint.HistoryLost &&
                     enabled.SetEquals(probeKinds!) && checkpoint.Window is {} linkedPage &&
@@ -692,7 +725,22 @@ public partial class EstimateView
             if (financialBasis is not null && ReferenceEquals(financialBasis.Cursor,cursor) &&
                 saleRead.Complete(tx,document,metadata,financialBasis.Original,cursor,ct) is { } sales)
                 financialBasis = financialBasis with { EstimateSales = sales };
-            financialBasis=WithLinkedLiteralPriceSeries(financialBasis,document,ct);
+            Guid? linkedSaleHistoryOperation=null;
+            // A proved local inverse can be older than the displayed graph of
+            // subsequent disjoint own writes. The complete native range/window
+            // verifies its terminal projection on that exact displayed graph.
+            if(linkedSaleHistory && pendingReadback is {} ownLinked && linkedSaleRead is {} verifiedLinked &&
+                verifiedLinked.Operations.SetEquals([ownLinked.Receipt.OperationId]) &&
+                financialBasis is {} linkedTerminal && ReferenceEquals(linkedTerminal.Cursor,cursor) &&
+                linkedTerminal.Original.Identity==verifiedLinked.Financial.Original.Identity &&
+                linkedTerminal.Original.FixtureNonce==nonce &&
+                SqlLinkedFinancialGraph.Same(linkedTerminal.Original.Graph,verifiedLinked.Financial.Original.Graph))
+            {
+                linkedSaleHistoryOperation=ownLinked.Receipt.OperationId;
+                StartupTrace.Mark(companySparse is null?"estimate_scoped_addressed_linked_sale_history_full_exact":
+                    "estimate_scoped_addressed_linked_sale_history_exact");
+            }
+            financialBasis=WithLinkedLiteralPriceSeries(conn,tx,financialBasis,document,ct);
             if(financialBasis is not null && financialBasis.Original.Identity==identityCells?.Owner &&
                 SqlFinancialGraphCommand.MaterialsPlanOwner(financialBasis.Original.Identity))
             {
@@ -764,6 +812,7 @@ public partial class EstimateView
                     (purchasePair.Projection is null || purchasePair.Projection.Matches(cells) && purchasePair.Projection.MatchesDisplay(document))
                     ? purchasePair.Operation : null,
                 AddressedCostReadback: addressedCost, FinancialRootHistoryOperation: financialRootHistoryOperation,
+                LinkedSaleHistoryOperation: linkedSaleHistoryOperation,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
                     pendingReadback, areaUndo, areaRedo, areaExpand, literalSession, ct));
@@ -1765,7 +1814,8 @@ public partial class EstimateView
                 : pending.Command.Adapter is SqlFinancialGraphCommand financial
                     ? financial.IsAddressedFinancialRoot
                         ? loaded.FinancialRootHistoryOperation==pending.Receipt.OperationId
-                        : loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
+                        : financial.IsAddressedLinkedSale && loaded.LinkedSaleHistoryOperation==pending.Receipt.OperationId ||
+                            loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
                 : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
                     ? number.IsPreparedBulkEstimate ? ReferenceEquals(loaded.VerifiedBulkGroup,pending.Receipt) :
                         number.IsOwnedSummarySupplierWorkCost

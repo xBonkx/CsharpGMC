@@ -108,6 +108,30 @@ internal sealed class SqlEstimateIdentityOriginal
         return new(this,changes.Select(c=>c.Native));
     }
 
+    // The addressed linked sale verifier has already proved the exact native
+    // price and raw-map receipt (including its own inverse). Advance only that
+    // map in the retained identity; every other physical row field must agree
+    // with the same current Snapshot. Do not copy a display/normalized formula.
+    internal SqlEstimateIdentityOriginal? AfterOwnAddressedLinkedSales(string nonce,SqlSectionIdentity owner,
+        IReadOnlyList<(Row Native,SqlWriteValue NativePrice,SqlWriteAppliedChange Price,SqlWriteAppliedChange Formulas)> changes)
+    {
+        if(changes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            changes.Select(c=>c.Native.Id).Distinct().Count()!=changes.Count)return null;
+        foreach(var (native,nativePrice,price,formulas) in changes)
+        {
+            if(!OwnCompanyLeaf(nonce,owner,native) || native.Manual.Value is not null || Summary(native) ||
+                price.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"price") ||
+                formulas.Target!=new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"formulas") ||
+                price.Before.Value is not (null or double) || price.After.Value is not (null or double) ||
+                price.Before.Equals(price.After) || !nativePrice.Equals(price.After) ||
+                formulas.Before.Value is not (null or string) || formulas.After.Value is not (null or string) ||
+                !Rows.TryGetValue(native.Id,out var prior) || !prior.Formulas.Equals(formulas.Before) ||
+                !native.Formulas.Equals(formulas.After) || !Equals(prior with {Formulas=formulas.After},native)) return null;
+        }
+        // No physical identity or displayed depth/section changed.
+        return changes.All(c=>c.Formulas.Before.Equals(c.Formulas.After))?this:new(this,changes.Select(c=>c.Native));
+    }
+
     // Price is not part of this identity map. The same sparse SQL supplies
     // its actual raw value separately; all identity fields must be unchanged.
     internal SqlEstimateIdentityOriginal? AfterOwnCompanySale(string nonce,SqlSectionIdentity owner,Row native,

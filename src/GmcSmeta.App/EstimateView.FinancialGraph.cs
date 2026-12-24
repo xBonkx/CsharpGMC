@@ -44,13 +44,13 @@ public partial class EstimateView
     // Called by the existing estimate Snapshot worker after both the native
     // graph and display DTO are available at the same completed checkpoint.
     // An unsupported proof never withholds the established financial editor.
-    private static ScopedFinancialBasis? WithLinkedLiteralPriceSeries(ScopedFinancialBasis? basis,
+    private static ScopedFinancialBasis? WithLinkedLiteralPriceSeries(SqlConnection conn,SqlTransaction tx,ScopedFinancialBasis? basis,
         EstimateDocument document,CancellationToken token)
     {
         if(basis is null) return null;
         try
         {
-            var proof=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.Capture(basis.Original,document,token);
+            var proof=SqlFinancialGraphCommand.LinkedLiteralPriceSeries.CaptureNative(conn,tx,basis.Original,document,token);
             return ReferenceEquals(proof,basis.LinkedPriceSeries) ? basis : basis with {LinkedPriceSeries=proof};
         }
         catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or ArgumentException or OverflowException or KeyNotFoundException)

@@ -200,6 +200,120 @@ public partial class EstimateView
         {return null;} // stale evidence: mandatory authoritative full fallback; no write replay
     }
 
+    // The existing linked sale lane owns a different proof from ordinary
+    // procurement-bearing financial roots. Only its zero-copy addressed series
+    // (or a single exact owned history ticket) may retain the prior graph.
+    private sealed record OwnLinkedSaleRead(ScopedFinancialBasis Financial,
+        IReadOnlyDictionary<long,(SqlWriteAppliedChange Price,SqlWriteAppliedChange Formulas)> Values,
+        IReadOnlySet<Guid> Operations);
+
+    private static OwnLinkedSaleRead? ReadOwnLinkedSaleReadback(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
+        SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor cursor,CellReadback sparse,
+        ScopedFinancialBasis prior,Guid session,CancellationToken token,bool history)
+    {
+        if(!ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) || !cursor.IsCompletedContinuationOf(floor) ||
+            prior.Original is not {EstimateCells:true,SummaryLink:null} displayed ||
+            displayed.FixtureNonce!=nonce || displayed.Identity.ContractId!=contract ||
+            sparse.Document.ContractId!=contract || sparse.Document.Locked || !sparse.Document.MoneyFromStages ||
+            sparse is not {Journal:null,Expense:null,HeaderOriginal:null,MixedTotals:null,FinancialRootOriginal:null,Structure:null} ||
+            sparse.Writes.Length is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+            (history ? sparse.Writes.Length!=1 || sparse.LinkedPriceSeries is not null :
+                sparse.LinkedPriceSeries is not {IsAddressedOnly:true} series || !ReferenceEquals(prior.LinkedPriceSeries,series)) ||
+            sparse.Writes.Any(w=>w.Adapter is not SqlFinancialGraphCommand {IsAddressedLinkedSale:true})) return null;
+        try
+        {
+            var writes=sparse.Writes.Select(w=>((SqlFinancialGraphCommand)w.Adapter,w.Receipt)).ToArray();
+            var values=new Dictionary<long,(SqlWriteAppliedChange Price,SqlWriteAppliedChange Formulas)>();
+            var operations=new HashSet<Guid>();
+            foreach(var (command,receipt) in writes)
+            {
+                token.ThrowIfCancellationRequested();
+                if(command.OwnAddressedLinkedSaleValue(receipt,session) is not {} price ||
+                    price.Target.Entity!=SqlWriteEntity.Position || price.Target.Field!="price" ||
+                    receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,price.Target.Id,"formulas")) is not {} map ||
+                    !values.TryAdd(price.Target.Id,(price,map)) || !operations.Add(receipt.OperationId))return null;
+            }
+            var terminal=SqlFinancialGraphCommand.ReadOwnAddressedLinkedPriceSeries(conn,tx,displayed,writes,session,floor,page,cursor,token,history:history);
+            return terminal is null?null:new(new(cursor,terminal),values,operations);
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
+        {return null;} // mandatory canonical fallback, never replay the write
+    }
+
+    private static (CompanyScalarSparse Sparse,ScopedCells Cells)? TryProjectOwnLinkedSaleRead(
+        SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor cursor,CellReadback sparse,
+        SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis prior,OwnLinkedSaleRead verified,CancellationToken token)
+    {
+        if(identity is not {EstimateCells:true} || identity.Nonce!=nonce || identity.Owner!=prior.Original.Identity ||
+            identity.Owner!=verified.Financial.Original.Identity)return null;
+        try
+        {
+            if(!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token) ||
+                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true)!=identity.Owner)return null;
+            var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
+            var document=sparse.Document;
+            if(metadata is not {Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,CompanyId:>0,BaseContractId:null} ||
+                metadata.Id!=contract || metadata.ObjectId!=identity.Owner.ObjectId || metadata.CompanyId!=identity.Owner.CompanyId ||
+                metadata.Title!=document.Title || metadata.KindTitle!=document.KindTitle || metadata.KpPhase!=document.KpPhase)return null;
+
+            // Reuse the canonical sparse decoder and client totals of the
+            // parent KP. MoneyFromStages is an additional header capability,
+            // not permission to substitute a proportional/ordinary draft.
+            // Core already proved that no stage/act/copy operand changed.
+            var ids=verified.Values.Keys.ToArray();
+            var nativeRows=new Dictionary<long,(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Sale)>(ids.Length);
+            var projected=EstimateReader.ReadSparseSqlAsync(conn,contract,document,ids,token,tx,null,
+                identityReady:(row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
+            if(projected is null || !projected.MoneyFromStages || nativeRows.Count!=ids.Length)return null;
+            var changes=new List<(SqlEstimateIdentityOriginal.Row Native,SqlWriteValue NativePrice,SqlWriteAppliedChange Price,SqlWriteAppliedChange Formulas)>();
+            foreach(var (id,effects) in verified.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                var (price,map)=effects;
+                if(!nativeRows.TryGetValue(id,out var native) ||
+                    !prior.Original.Graph.Cells.TryGetValue(price.Target,out var beforePrice) || !beforePrice.Equals(price.Before) ||
+                    !prior.Original.Graph.Cells.TryGetValue(map.Target,out var beforeMap) || !beforeMap.Equals(map.Before) ||
+                    !verified.Financial.Original.Graph.Cells.TryGetValue(price.Target,out var terminalPrice) || !terminalPrice.Equals(price.After) ||
+                    !verified.Financial.Original.Graph.Cells.TryGetValue(map.Target,out var terminalMap) || !terminalMap.Equals(map.After))return null;
+                changes.Add((native.Row,native.Sale,price,map));
+            }
+            var advancedIdentity=identity.AfterOwnAddressedLinkedSales(nonce,identity.Owner,changes);
+            if(advancedIdentity is null)return null;
+
+            // Retain every unedited display field byte for byte. The decoder
+            // already recalculated the affected line, section and contract sums.
+            var oldRows=document.PositionsInOrder.Where(r=>verified.Values.ContainsKey(r.Id)).ToDictionary(r=>r.Id);
+            var count=0;
+            Dictionary<(long Id,string Field),SqlScopedNumericCell>? numbers=null;
+            foreach(var row in projected.PositionsInOrder)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!verified.Values.TryGetValue(row.Id,out var effects))continue;
+                if(!oldRows.TryGetValue(row.Id,out var old) || old.IsSub || old.OutOfKp || old.IsAreaSummary || old.ParentPositionId is not null ||
+                    old.Price!=Amount(effects.Price.Before) || old.Formulas!=(effects.Formulas.Before.Value as string??"") ||
+                    row.Price!=Amount(effects.Price.After) || row.Formulas!=(effects.Formulas.After.Value as string??"") ||
+                    (row with {Price=old.Price,Amount=old.Amount,Formulas=old.Formulas})!=old)return null;
+                count++;
+                if(sparse.Cells.Numbers.TryGetValue((row.Id,"price"),out var cell))
+                {
+                    var beforeToken=SqlFormulaKeyEvidence.Read(effects.Formulas.Before,"price");
+                    var afterToken=SqlFormulaKeyEvidence.Read(effects.Formulas.After,"price");
+                    if(cell.ContractId!=contract || cell.PositionId!=row.Id || cell.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
+                        cell.Field!=SqlPositionNumericField.SalePrice || !cell.Value.Equals(effects.Price.Before) ||
+                        !cell.FormulaEvidence.Equals(beforeToken))return null;
+                    (numbers??=new(sparse.Cells.Numbers))[(row.Id,"price")]=new(cell.Identity,cell.Field,effects.Price.After,afterToken);
+                }
+            }
+            if(count!=ids.Length || oldRows.Count!=ids.Length)return null;
+            return (new(projected,metadata,advancedIdentity,verified.Financial,verified.Operations),
+                numbers is null?sparse.Cells:sparse.Cells with {Numbers=numbers});
+        }
+        catch(Exception ex) when(ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException or ArgumentException)
+        {return null;}
+
+        static decimal Amount(SqlWriteValue value)=>value.Value is double amount?Money.FromDouble(amount):0m;
+    }
+
     private static (CompanyScalarSparse Sparse,ScopedCells Cells)? TryProjectOwnFinancialRootRead(
         SqlConnection conn,SqlTransaction tx,string nonce,int contract,SqlWriteFeedCursor floor,SqlWriteFeedCursor cursor,
         CellReadback sparse,SqlEstimateIdentityOriginal? identity,ScopedFinancialBasis prior,
