@@ -154,22 +154,35 @@ internal static class RuntimeLinkedPriceSeriesChecks
         bool HeaderExact(Candidate candidate,bool authoritativeRebind=false)
         {
             if(!parentOracles.TryGetValue(candidate.Id,out var expected))return false;
-            if(!ReferenceEquals(headerRowsSource,grid.ItemsSource))
+            if(authoritativeRebind)
             {
-                // A rebind during the active burst is not an authoritative
-                // proof. Only final publication may rebuild this test index.
-                if(!authoritativeRebind)return false;
-                headerRowsSource=grid.ItemsSource;headerRows=Headers();
+                // SetDocument may replace individual rows in the same bound
+                // collection. An unchanged ItemsSource is not a terminal
+                // row-identity witness. Re-index the live grid outside timing.
+                var live=Headers();
+                int replaced=sectionOracles[candidate.Id].Keys.Count(id=>headerRows.TryGetValue(id,out var oldRow)&&
+                    live.TryGetValue(id,out var newRow)&&!ReferenceEquals(oldRow,newRow));
+                Console.WriteLine($"LINKED_HEADER_FINAL same_source={ReferenceEquals(headerRowsSource,grid.ItemsSource)} replaced_sections={replaced}");
+                headerRows=live;
             }
+            else if(!ReferenceEquals(headerRowsSource,grid.ItemsSource))return false;
             string N2(decimal n)=>n.ToString("N2",CultureInfo.GetCultureInfo("ru-RU"));
             if(materialsLabel?.Text!=N2(expected.VatTop?expected.Totals.Materials:expected.Statistics.Materials)||
                 totalLabel?.Text!=N2(expected.Totals.Total)||
-                vatLabel is null||!vatLabel.Text.EndsWith(N2(expected.Totals.Vat)+" ₽",StringComparison.Ordinal))return false;
+                vatLabel is null||!vatLabel.Text.EndsWith(N2(expected.Totals.Vat)+" ₽",StringComparison.Ordinal))
+            {
+                if(authoritativeRebind)Console.WriteLine("LINKED_HEADER_FINAL mismatch=totals");
+                return false;
+            }
             // Keep the actual rendered header model references by system and
             // precompute the full canonical oracle outside the measured Input
             // turn. Never re-enumerate the entire real grid for each assertion.
             foreach(var section in sectionOracles[candidate.Id])
-                if(!headerRows.TryGetValue(section.Key,out var visible)||visible.DisplayAmountText!=section.Value)return false;
+                if(!headerRows.TryGetValue(section.Key,out var visible)||visible.DisplayAmountText!=section.Value)
+                {
+                    if(authoritativeRebind)Console.WriteLine($"LINKED_HEADER_FINAL mismatch=live_section section={section.Key}");
+                    return false;
+                }
             return true;
         }
         var headerBeforeSql=new HashSet<long>();
