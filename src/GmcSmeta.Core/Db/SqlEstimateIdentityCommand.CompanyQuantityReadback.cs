@@ -57,6 +57,11 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if(!SingleRowProofBatchShape(writes) || writes.Any(w=>w.Command.OwnLiteralCompanyQuantity(w.Receipt,session,displayed) is null)) return null;
+        // The linked route keeps its fixed stage and exact independent root
+        // ranges on sparse readback too; the standalone proof is unchanged.
+        if(writes.Any(w=>w.Command.linkedQuantity is not null) &&
+            (writes[0].Command.linkedQuantity is not {} linked || writes.Any(w=>!ReferenceEquals(w.Command.linkedQuantity,linked)) ||
+                !linked.ConfirmNativeRoots(conn,tx,writes.Select(w=>w.Command.selected[0]).ToArray(),token)))return null;
         var proofs=ReadSingleRowProofBatch(conn,tx,writes,readIncomingLinks:false,token);
         return VerifyCompanyQuantityProofs(displayed,native,currentOwner,writes,session,proofs);
     }

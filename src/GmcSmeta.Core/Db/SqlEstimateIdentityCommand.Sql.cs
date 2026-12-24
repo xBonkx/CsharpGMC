@@ -103,7 +103,9 @@ internal sealed partial class SqlEstimateIdentityCommand
                 (IsExcelReplacement ? ",p.price,p.purchase_price,p.[order]" : "") + " FROM dbo.positions p" +
                 (writing ? " WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "") +
                 " JOIN dbo.systems targetSystem" + (writing ? " WITH(HOLDLOCK,FORCESEEK)" : "") +
-                " ON targetSystem.id=p.system_id WHERE targetSystem.contract_id=@owner AND p.id IN (" + string.Join(",", names) + ") ORDER BY p.id;";
+                " ON targetSystem.id=p.system_id WHERE targetSystem.contract_id=@owner AND p.id IN (" + string.Join(",", names) + ")" +
+                (linkedQuantity is not null ? "\n"+linkedQuantity.CurrentRangeSql(writing) : "") + " ORDER BY p.id;";
+            if(linkedQuantity is not null)linkedQuantity.BindCurrentRange(cmd);
             using var cancellation = SqlReadCancellation.Register(cmd, token);
             using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
             var index = 0;

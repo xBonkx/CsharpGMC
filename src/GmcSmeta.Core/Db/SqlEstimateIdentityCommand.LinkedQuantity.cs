@@ -1,0 +1,252 @@
+using System.Collections.Frozen;
+using System.Data;
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlEstimateIdentityCommand
+{
+    // Only the explicit linked-root quantity factory uses this proof. None of the
+    // old company, component, stage-allocation or area routes acquires admission.
+    private readonly LinkedQuantitySeries? linkedQuantity;
+    internal bool IsLinkedIndependentQuantity => linkedQuantity is not null;
+
+    internal sealed class LinkedQuantitySeries
+    {
+        private readonly SqlEstimateIdentityOriginal identity;
+        private readonly SqlFinancialGraphOriginal financial;
+        private readonly EstimateDocument document;
+        private readonly SqlWriteFeedCursor floor;
+        private readonly long fixedStage;
+        private readonly double fixedSum;
+        private readonly FrozenDictionary<long,EstimateRow> roots;
+
+        private LinkedQuantitySeries(SqlEstimateIdentityOriginal identity,SqlFinancialGraphOriginal financial,
+            EstimateDocument document,SqlWriteFeedCursor floor,long fixedStage,double fixedSum,Dictionary<long,EstimateRow> roots)
+            => (this.identity,this.financial,this.document,this.floor,this.fixedStage,this.fixedSum,this.roots)=
+                (identity,financial,document,floor,fixedStage,fixedSum,roots.ToFrozenDictionary());
+
+        private static bool Owner(SqlSectionIdentity owner) => owner is {Schema32Fixture:true,Kind:"kp",CompanyId:>0,
+            AgreementId:null,BaseContractId:null,StageOf:null,Locked:false,Form:"" or "kp",AnnexNumber:""};
+
+        internal static LinkedQuantitySeries? Capture(SqlConnection conn,SqlTransaction tx,SqlEstimateIdentityOriginal identity,
+            SqlFinancialGraphOriginal financial,EstimateDocument document,SqlWriteFeedCursor floor,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            var owner=identity.Owner;
+            if (!identity.EstimateCells || !financial.EstimateCells || financial.SummaryLink is not null ||
+                !Owner(owner) || identity.Nonce!=financial.FixtureNonce || owner!=financial.Identity ||
+                owner.ContractId!=financial.Graph.OwnerId || owner.ContractId!=document.ContractId || document.Form!=owner.Form ||
+                floor.IsPartial || floor.ProtocolEpoch!=owner.ProtocolEpoch || document.Locked || !document.MoneyFromStages ||
+                document.SmrMode!="sum" || document.RoundRows is null || document.Positions!=document.PositionsInOrder.Count ||
+                !financial.Graph.HasOtherContract || financial.AddressedPurchases is not {} purchases) return null;
+            var cells=financial.Graph.Cells;
+            SqlWriteValue? Cell(SqlWriteEntity entity,long id,string field)=>cells.GetValueOrDefault(new(entity,id,field));
+            bool Is(SqlWriteEntity entity,long id,string field,object? value)=>Cell(entity,id,field)?.MatchesNative(value)==true;
+            const SqlWriteEntity C=SqlWriteEntity.Contract,P=SqlWriteEntity.Position,S=SqlWriteEntity.System;
+            if(!Is(C,owner.ContractId,"smr_mode","sum"))return null;
+            // Keep one exact locked non-rest target. Quantity DML never refreshes
+            // stage price or money. The witness is held (not changed) through ACK.
+            long stage=0; double sum=0;
+            foreach(var (key,value) in cells)
+            {
+                token.ThrowIfCancellationRequested();
+                if(key.Entity==C && key.Field=="stage_of" && key.Id!=owner.ContractId && value.MatchesNative(owner.ContractId) &&
+                    Is(C,key.Id,"kind","kp") && Is(C,key.Id,"object_id",owner.ObjectId) && Is(C,key.Id,"stage_rest",false) &&
+                    Is(C,key.Id,"locked",true) && Cell(C,key.Id,"stage_sum")?.Value is double target &&
+                    double.IsFinite(target) && target>=0 && (stage==0 || key.Id<stage))
+                {stage=key.Id;sum=target;}
+            }
+            if(stage<=0)return null;
+            // Reuse the already-decoded row originals. Only linked-root absence
+            // predicates absent from those originals need this bounded ID reader.
+            var eligible=ReadIds(conn,tx,owner,stage,sum,null,token);
+            if(eligible is null || eligible.Count==0)return null;
+            var roots=new Dictionary<long,EstimateRow>();
+            foreach(var row in document.PositionsInOrder)
+            {
+                token.ThrowIfCancellationRequested();
+                long id=row.Id;
+                if(!eligible.Contains(id) || id<=0 || row.SystemId<=0 || row.IsSystem || row.IsSub || row.ParentPositionId is not null ||
+                    row.OutOfKp || row.IsAreaSummary || row.AreaManual is not null || !identity.Supports(id,"qty") || identity.HasChildren(id) ||
+                    !identity.Rows.TryGetValue(id,out var native) || native is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} ||
+                    native.Manual.Value is not null || native.System!=row.SystemId || !PlainExtra(native.Extra) ||
+                    !purchases.TryGetValue(id,out var purchase) || !purchase.MatchesDisplay(financial,id,row.SystemId,row.Name,row.Unit) ||
+                    !Is(S,row.SystemId,"contract_id",owner.ContractId) || !Is(S,row.SystemId,"stage_sys_src",null) ||
+                    !Is(P,id,"parent_id",null) || !Is(P,id,"stage_src",null) || !Is(P,id,"out_of_kp",false) ||
+                    Cell(P,id,"qty")?.Equals(native.Quantity)!=true || Cell(P,id,"formulas")?.Equals(native.Formulas)!=true ||
+                    (native.Formulas.Value as string??"")!=row.Formulas) continue;
+                try
+                {
+                    if(!MatchesAmount(native.Quantity,row.Qty) || Cell(P,id,"price") is not {} price ||
+                        Cell(P,id,"work_price") is not {} work || !MatchesAmount(price,row.Price) ||
+                        !MatchesAmount(work,row.WorkPrice??0m) || row.Amount!=Money.Amount(row.Qty,row.Price) ||
+                        SqlFormulaKeyEvidence.Read(native.Formulas,"qty").Value is not null)continue;
+                    if(!roots.TryAdd(id,row))return null;
+                }
+                catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException) { }
+            }
+            return roots.Count!=0?new(identity,financial,document,floor,stage,sum,roots):null;
+        }
+
+        private static bool MatchesAmount(SqlWriteValue native,decimal shown) => shown>=0 && (native.Value switch
+        {null=>shown==0m,double x when double.IsFinite(x) && x>=0=>Money.FromDouble(x)==shown,_=>false});
+
+        private static bool PlainExtra(SqlWriteValue extra)
+        {
+            if(extra.Value is null)return true;
+            if(extra.Value is not string text)return false;
+            if(string.IsNullOrWhiteSpace(text))return true;
+            try
+            {
+                using var json=JsonDocument.Parse(text);
+                return json.RootElement.ValueKind==JsonValueKind.Object &&
+                    (!json.RootElement.TryGetProperty("m2",out var area) || area.ValueKind==JsonValueKind.Null);
+            }
+            catch(JsonException){return false;}
+        }
+
+        internal bool CanReserve(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal basis,
+            EstimateDocument displayed,SqlWriteFeedCursor cursor,EstimateRow row) =>
+            ReferenceEquals(original,identity) && ReferenceEquals(basis,financial) && ReferenceEquals(displayed,document) &&
+            ReferenceEquals(cursor,floor) && roots.TryGetValue(row.Id,out var confirmed) && ReferenceEquals(confirmed,row);
+
+        internal bool TryLiteral(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal basis,
+            EstimateDocument displayed,SqlWriteFeedCursor cursor,EstimateRow row,string input,
+            [NotNullWhen(true)] out SqlWriteChange? change)
+        {
+            change=null;
+            if(!CanReserve(original,basis,displayed,cursor,row) || string.IsNullOrWhiteSpace(input) ||
+                input.Length>32 || input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null) return false;
+            try
+            {
+                var old=identity.Rows[row.Id];var formula=SqlFormulaKeyEvidence.Read(old.Formulas,"qty");
+                var next=SqlPositionNumericPolicy.Prepare(SqlPositionNumericField.Quantity,old.Quantity,formula,input);
+                if(formula.Value is not null || next.Formula.Value is not null || old.Quantity.Equals(next.Value) ||
+                    next.Value.Value is not double quantity || !double.IsFinite(quantity) || quantity<0 ||
+                    !SqlFormulaKeyEvidence.Patch(old.Formulas,"qty",formula,next.Formula).Equals(old.Formulas))return false;
+                var shown=Money.FromDouble(quantity);
+                _=Money.Amount(shown,row.Price); _=shown*(row.WorkPrice??0m);
+                change=new(Target(row.Id,"qty"),old.Quantity,next.Value);
+                return true;
+            }
+            catch(Exception ex) when(ex is ArgumentException or InvalidDataException or OverflowException){return false;}
+        }
+
+        internal SqlEstimateIdentityCommand Prepare(SqlEstimateIdentityOriginal original,SqlFinancialGraphOriginal basis,
+            EstimateDocument displayed,SqlWriteFeedCursor cursor,EstimateRow row,string input,Guid operation,Guid session)
+        {
+            if(!TryLiteral(original,basis,displayed,cursor,row,input,out _) || session==Guid.Empty)
+                throw new SqlWriteDependencyException("Linked independent literal quantity is no longer admitted.");
+            return CreateCore(original,"qty",[row.Id],input,operation,session,null,costTabRootText:false,linkedQuantity:this);
+        }
+
+        internal IEnumerable<SqlWriteExpectation> Dependencies(long id)
+        {
+            yield return new(Target(id,"linked_quantity_independent"),SqlWriteValue.From(true));
+            yield return new(new(SqlWriteEntity.Contract,identity.Owner.ContractId,"smr_mode"),SqlWriteValue.From("sum"));
+            foreach(var (field,value) in new (string,object?)[] {("stage_of",identity.Owner.ContractId),("object_id",identity.Owner.ObjectId),
+                ("kind","kp"),("stage_rest",false),("locked",true),("stage_sum",fixedSum)})
+                yield return new(new(SqlWriteEntity.Contract,fixedStage,field),SqlWriteValue.From(value));
+        }
+
+        internal IEnumerable<SqlWriteScopeRequest> Scopes(long id) =>
+            new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Structure,SqlWriteScopeRole.Identity}
+                .Select(role=>new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,fixedStage,role),SqlWriteLockMode.Shared))
+                .Concat(Dependencies(id).Select(d=>SqlPlainPositionRead.FieldScope(d.Target,SqlWriteLockMode.Shared)));
+
+        // Used by the existing identity writer's exact before AND terminal row SELECT.
+        // On writes every negative dependency is a separate indexed key range; no
+        // OR scan locks over graph membership and no exclusive document lock.
+        internal string CurrentRangeSql(bool writing)=>RangeSql(writing);
+        internal void BindCurrentRange(SqlCommand cmd)=>BindRange(cmd,identity.Owner,fixedStage,fixedSum);
+
+        private static string RangeSql(bool writing)
+        {
+            string hold=writing?" WITH(HOLDLOCK,FORCESEEK)":"";
+            return $"""
+                AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0 AND p.area_manual IS NULL
+                AND targetSystem.stage_sys_src IS NULL
+                AND EXISTS(SELECT 1 FROM dbo.contracts own{hold} WHERE own.id=@owner AND own.smr_mode=N'sum')
+                AND EXISTS(SELECT 1 FROM dbo.contracts fixedStage{hold} WHERE fixedStage.id=@qtyFixedStage
+                    AND fixedStage.stage_of=@owner AND fixedStage.object_id=@qtyObject AND fixedStage.kind=N'kp'
+                    AND fixedStage.stage_rest=0 AND fixedStage.locked=1 AND fixedStage.stage_sum=@qtyFixedSum)
+                AND NOT EXISTS(SELECT 1 FROM dbo.contracts based{hold} WHERE based.base_contract_id=@owner)
+                AND NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.parent_id=p.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.positions copy{hold} WHERE copy.stage_src=p.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.act_lines actLine{hold} WHERE actLine.position_id=p.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.procurement procurement{hold} WHERE procurement.position_id=p.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines shipment{hold} WHERE shipment.position_id=p.id)
+                AND NOT EXISTS(SELECT 1 FROM dbo.movements movement{hold} WHERE movement.position_id=p.id)
+                """;
+        }
+
+        private static void BindRange(SqlCommand cmd,SqlSectionIdentity owner,long stage,double sum)
+        {
+            cmd.Parameters.Add("@qtyObject",SqlDbType.BigInt).Value=owner.ObjectId;
+            cmd.Parameters.Add("@qtyFixedStage",SqlDbType.BigInt).Value=stage;
+            cmd.Parameters.Add("@qtyFixedSum",SqlDbType.Float).Value=sum;
+        }
+
+        private static HashSet<long>? ReadIds(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,long stage,double sum,
+            IReadOnlyList<long>? ids,CancellationToken token)
+        {
+            using var cmd=new SqlCommand("",conn,tx);
+            cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner.ContractId;
+            BindRange(cmd,owner,stage,sum);
+            string selected="";
+            if(ids is not null)
+            {
+                if(ids.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || ids.Any(id=>id<=0) || ids.Distinct().Count()!=ids.Count)return null;
+                selected=" AND p.id IN ("+string.Join(",",Enumerable.Range(0,ids.Count).Select(i=>"@q"+i))+")";
+                for(int i=0;i<ids.Count;i++)cmd.Parameters.Add("@q"+i,SqlDbType.BigInt).Value=ids[i];
+            }
+            cmd.CommandText="SELECT p.id FROM dbo.positions p JOIN dbo.systems targetSystem ON targetSystem.id=p.system_id"+
+                " WHERE targetSystem.contract_id=@owner"+selected+"\n"+RangeSql(false)+";";
+            using var cancel=SqlReadCancellation.Register(cmd,token);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+            var found=new HashSet<long>();
+            while(reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if(!found.Add(SqlInteger.ReadInt64(reader,0)) || found.Count>SqlPurchasePriceKeyCommand.MaxOwnedPositions)return null;
+            }
+            return reader.NextResult()?null:found;
+        }
+
+        internal bool ConfirmNativeRoots(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long> ids,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(conn,tx);
+            return ids.All(roots.ContainsKey) && ReadIds(conn,tx,identity.Owner,fixedStage,fixedSum,ids,token) is {} current &&
+                current.SetEquals(ids);
+        }
+
+        internal bool MatchesForwardCommand(SqlEstimateIdentityCommand command,SqlEstimateIdentityOriginal displayed,long id) =>
+            ReferenceEquals(displayed,identity) && ReferenceEquals(command.original,displayed) &&
+            ReferenceEquals(command.linkedQuantity,this) && command.previous is null && command.field=="qty" &&
+            command.selected is [var position] && position==id && roots.ContainsKey(id) &&
+            command.Intent.AtomicGroupId is null && command.ForwardQuantityInput is not null;
+
+        internal SqlWriteAppliedChange? OwnReceipt(SqlEstimateIdentityCommand command,SqlWriteReceipt receipt,
+            Guid session,SqlEstimateIdentityOriginal displayed) =>
+            command.selected is [var id] && MatchesForwardCommand(command,displayed,id) &&
+            command.OwnLiteralCompanyQuantity(receipt,session,displayed) is {} delta && delta.Target.Id==id ? delta : null;
+
+        internal IReadOnlyDictionary<long,SqlWriteAppliedChange>? OwnReceipts(
+            SqlEstimateIdentityOriginal displayed,SqlWriteFeedCursor cursor,SqlWriteFeedPage page,
+            IReadOnlyList<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt)> writes,Guid session)
+        {
+            if(!ReferenceEquals(displayed,identity) || !ReferenceEquals(cursor,floor) ||
+                writes.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+                !page.ProvesCellWrites(cursor,writes.Select(w=>w.Receipt).ToArray(),exactFifo:true))return null;
+            var confirmed=new Dictionary<long,SqlWriteAppliedChange>();
+            foreach(var (command,receipt) in writes)
+                if(OwnReceipt(command,receipt,session,displayed) is not {} delta ||
+                    !confirmed.TryAdd(delta.Target.Id,delta))return null;
+            return confirmed;
+        }
+    }
+}

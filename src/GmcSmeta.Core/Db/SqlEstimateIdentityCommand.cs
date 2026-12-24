@@ -42,8 +42,10 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         IReadOnlyDictionary<long, Row> before, IReadOnlyDictionary<long, Row> after, string? groupKey,
         Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous = null,
         bool costTabRootText = false, ScopedExcelQuantityBatchEvidence? excelQuantity = null,
-        SqlSectionOrderOriginal? excelReplacementSections = null, ExcelReplacementFamily? excelReplacementFamily = null)
+        SqlSectionOrderOriginal? excelReplacementSections = null, ExcelReplacementFamily? excelReplacementFamily = null,
+        LinkedQuantitySeries? linkedQuantity = null)
     {
+        this.linkedQuantity=linkedQuantity;
         this.original = original; this.field = field; this.selected = selected;
         this.before = before; this.after = after; this.groupKey = groupKey; this.previous = previous;
         this.excelQuantity = excelQuantity;
@@ -86,6 +88,13 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             }));
         if (excelReplacementFamily is { } family)
             dependencies = dependencies.Append(new(Target(selected[0], "excel_replace_family"), SqlWriteValue.From(family.Digest)));
+        if (linkedQuantity is not null)
+        {
+            if (field!="qty" || selected.Length!=1 || before.Count!=1 || after.Count!=1 || groupKey is not null ||
+                costTabRootText || excelQuantity is not null || excelReplacementSections is not null || excelReplacementFamily is not null)
+                throw new SqlWriteDependencyException("One exact linked independent quantity required.");
+            dependencies=dependencies.Concat(linkedQuantity.Dependencies(selected[0]));
+        }
         if (previous is { } history)
             dependencies = dependencies.Append(new(Target(selected[0], "identity_history_operation"), SqlWriteValue.From(history.OperationId.ToString("N"))))
                 .Append(new(Target(selected[0], "identity_history_fingerprint"), SqlWriteValue.From(history.RequestFingerprint)));
@@ -154,6 +163,10 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         }
         else if (selectedIds.Contains(id) && field == "area_manual") yield return "area_manual";
         if (selectedIds.Contains(id) && field == "qty") { yield return "qty"; yield return "formula_qty"; }
+        // The narrow linked literal must keep the actual catalog, area and
+        // physical map, even though its receipt owns only qty/formula_qty.
+        if (linkedQuantity is not null && selectedIds.Contains(id))
+        { yield return "catalog_item_id"; yield return "area_manual"; yield return "formulas"; }
         if (IsCostTabRootText) yield return "formulas";
         if (IsCostTabFamilyText) yield return "qty";
     }
@@ -198,7 +211,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
 
     private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
         IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText,
-        ExcelReplacementFamily? family = null)
+        ExcelReplacementFamily? family = null,LinkedQuantitySeries? linkedQuantity = null)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -260,7 +273,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             if (Math.Abs(old - quantity) > 0.0000005m)
                 next[parent] = next[parent] with { Quantity = SqlWriteValue.From((double)quantity) };
         }
-        return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText, excelReplacementFamily: family)
+        return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText,
+            excelReplacementFamily: family,linkedQuantity:linkedQuantity)
             { ForwardQuantityInput = field == "qty" ? input : null };
     }
 
@@ -272,7 +286,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         // gesture. Undo owns those exact position IDs/native cells, not a
         // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity,
-            excelReplacementFamily: excelReplacementFamily);
+            excelReplacementFamily: excelReplacementFamily,linkedQuantity:linkedQuantity);
     }
 
     private void Require(SqlWriteIntent intent)
@@ -295,6 +309,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         var formulaLocks = field == "qty" ? selected.Select(id =>
             SqlPlainPositionRead.FieldScope(Target(id, "formulas"), SqlWriteLockMode.Exclusive)) : [];
         return new(original.Owner.IdentityScopes(exclusiveContract: excelQuantity is not null || IsExcelReplacement).Concat(fields)
+            .Concat(linkedQuantity?.Scopes(selected[0]) ?? [])
             .Concat(IsExcelReplacement ? ExcelReplacementCatalogScopes() : []).Concat(membership).Concat(formulaLocks).Concat(
             before.Keys.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }
                 .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, id, role),
