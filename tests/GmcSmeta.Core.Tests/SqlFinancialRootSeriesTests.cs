@@ -77,7 +77,8 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.Contains(first.Intent.Expectations,e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Procurement,503,"cost_price") && e.Expected.Value is null);
         Assert.DoesNotContain(first.Intent.Expectations,e=>e.Target.Field=="financial_graph");
         Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,4,"price","18",Guid.NewGuid(),session,first));
-        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,3,"price","18",Guid.NewGuid(),session,first,Confirm(first)));
+        Assert.True(series.TryProject(basis,3,"price","18",null,out var stale));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,stale,Guid.NewGuid(),session,first,Confirm(first)));
         Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,4,"price","18",Guid.NewGuid(),Guid.NewGuid(),first,Confirm(first)));
         var second=series.Prepare(basis,4,"price","18",Guid.NewGuid(),session,first,Confirm(first));
         Assert.Same(first.ExpectedGraph,second.Original.Graph);
@@ -247,6 +248,131 @@ public sealed class SqlFinancialRootSeriesTests
         Assert.Equal(V(null),inverse.ExpectedGraph.Cells[P(3,"formulas")]);
         Assert.Contains("pr.id,pr.cost_price,p.id,p.qty ",SqlMaterialMarkupOriginal.MaterialOperandSql(true,includeQuantity:true));
         Assert.DoesNotContain("pr.id,pr.cost_price,p.id,p.qty ",SqlMaterialMarkupOriginal.MaterialOperandSql(true));
+    }
+
+
+    [Fact]
+    public void SameRootReservationChainsQtySalePlanAndRevertAcrossInterleavedOwnReceipt()
+    {
+        var (basis,operands)=Basis();var epoch=basis.Identity.ProtocolEpoch;
+        operands[3]=operands[3] with {Quantity=V(8d)};operands[4]=operands[4] with {Quantity=V(8d)};
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        var session=Guid.NewGuid();
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation Preview(long id,string field,string input,
+            SqlFinancialGraphCommand.FinancialRootSeries.Reservation? prior=null)
+        {
+            Assert.True(series.TryProject(basis,id,field,input,prior,out var result));return result;
+        }
+        // Every reservation is accepted before the first receipt. Only the
+        // typed canonical preview is available at this stage, not SQL proof.
+        var q=Preview(3,"qty","9");
+        var other=Preview(4,"price","19");
+        var p=Preview(3,"price","18",q);
+        var plan=Preview(3,"purchase_price","9",p);
+        var restorePrice=Preview(3,"price","12",plan);
+        var restoreQty=Preview(3,"qty","8",restorePrice);
+        Assert.True(series.OwnsReservation(basis,p,q));
+        Assert.False(series.OwnsReservation(basis,p,null));
+        Assert.False(series.OwnsReservation(basis,p,other));
+        Assert.False(series.OwnsReservation(basis with {},p,q));
+        var foreign=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        Assert.False(foreign.OwnsReservation(basis,p,q));
+        Assert.False(series.TryProject(basis,4,"qty","9",q,out _));
+        Assert.False(series.TryProject(basis,3,"price","18",p,out _));
+        Assert.False(series.TryLiteral(basis,3,"price","12",out _)); // initial value is a no-op, current projected value is not
+        Assert.Equal(V(18d),restorePrice.Change.Expected);Assert.Equal(V(12d),restorePrice.Change.Desired);
+        Assert.Equal(V(9d),p.Before.Quantity);
+        Assert.Equal(V(null),SqlFormulaKeyEvidence.Read(p.Before.Plan.Formulas,"qty"));
+        Assert.Equal(SqlFormulaKeyEvidence.Read(V(Raw),"work_price"),SqlFormulaKeyEvidence.Read(p.Before.Plan.Formulas,"work_price"));
+
+        var first=series.Prepare(basis,q,Guid.NewGuid(),session);
+        Assert.True(series.OwnsCommand(first,basis,3,"qty",q));
+        Assert.True(series.FollowsConfirmedPrefix(first,[],session));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,p,Guid.NewGuid(),session));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,p,Guid.NewGuid(),session,first,
+            new(SqlWriteExecutionState.Unconfirmed)));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,p,first.Intent.OperationId,session,first,Confirm(first)));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,p,Guid.NewGuid(),Guid.NewGuid(),first,Confirm(first)));
+        var side=series.Prepare(basis,other,Guid.NewGuid(),session,first,Confirm(first));
+        var wrongBranch=series.Prepare(basis,p,Guid.NewGuid(),session,first,Confirm(first));
+        var sale=series.Prepare(basis,p,Guid.NewGuid(),session,side,Confirm(side));
+        var prior=new[]{(first,Receipt(first)),(side,Receipt(side))};
+        Assert.True(series.FollowsConfirmedPrefix(sale,prior,session));
+        Assert.False(series.FollowsConfirmedPrefix(wrongBranch,prior,session));
+        Assert.False(series.FollowsConfirmedPrefix(sale,prior.Reverse().ToArray(),session));
+        Assert.False(series.FollowsConfirmedPrefix(sale,[(first,Receipt(first)),(side,Receipt(first))],session));
+        Assert.True(first.PrepareScope(first.Intent).ConflictsWith(sale.PrepareScope(sale.Intent)));
+        Assert.False(side.PrepareScope(side.Intent).ConflictsWith(sale.PrepareScope(sale.Intent)));
+        Assert.Contains(sale.Intent.Expectations,e=>e.Target==P(3,"qty") && e.Expected.Equals(V(9d)));
+        Assert.Contains(sale.Intent.Changes,c=>c.Target==P(3,"formulas") &&
+            c.Expected.Equals(q.After.Plan.Formulas) && c.Desired.Equals(q.After.Plan.Formulas));
+        Assert.Same(side.ExpectedGraph,sale.Original.Graph);
+        var purchase=series.Prepare(basis,plan,Guid.NewGuid(),session,sale,Confirm(sale));
+        var revert=series.Prepare(basis,restorePrice,Guid.NewGuid(),session,purchase,Confirm(purchase));
+        var last=series.Prepare(basis,restoreQty,Guid.NewGuid(),session,revert,Confirm(revert));
+        SqlFinancialGraphCommand[] commands=[first,side,sale,purchase,revert,last];
+        var writes=commands.Select(c=>(c,Receipt(c))).ToArray();
+        for(int i=1;i<commands.Length;i++)
+            Assert.True(series.FollowsConfirmedPrefix(commands[i],writes.Take(i).ToArray(),session));
+        Assert.Equal(V(8d),last.ExpectedGraph.Cells[P(3,"qty")]);
+        Assert.Equal(V(12d),last.ExpectedGraph.Cells[P(3,"price")]);
+        Assert.Equal(V(9d),last.ExpectedGraph.Cells[P(3,"purchase_price")]);
+        Assert.Equal(V(19d),last.ExpectedGraph.Cells[P(4,"price")]);
+        var patched=last.ExpectedGraph.Cells[P(3,"formulas")];
+        Assert.Equal(V(null),SqlFormulaKeyEvidence.Read(patched,"qty"));
+        Assert.Equal(SqlFormulaKeyEvidence.Read(V(Raw),"work_price"),SqlFormulaKeyEvidence.Read(patched,"work_price"));
+
+        var floor=new SqlWriteFeedCursor(epoch,10,1,7);var end=new SqlWriteFeedCursor(epoch,10+writes.Length,1,7);
+        var events=writes.Select((w,i)=>SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(w.Item2,epoch),w.Item2.OperationId,session,epoch,w.Item2.RequestFingerprint,11+i)).ToArray();
+        var page=new SqlWriteFeedPage(end,events);
+        var row=Operand(epoch,3,sale:12,plan:9,formulas:(string?)patched.Value) with {Quantity=V(8d)};
+        var changed=new Dictionary<long,SqlMaterialMarkupOriginal>{[3]=row,[4]=Operand(epoch,4,sale:19) with {Quantity=V(8d)}};
+        SqlFinancialGraphOriginal? Read(SqlWriteFeedPage actual)=>
+            SqlFinancialGraphCommand.AfterOwnFinancialRootSeries(basis,writes,changed,session,floor,actual,end,
+                ()=>true,roots=>roots.SequenceEqual(new[]{(3L,503L),(4L,504L)}));
+        var terminal=Read(page);Assert.NotNull(terminal);Assert.Same(last.ExpectedGraph,terminal.Graph);
+        var advanced=series.AdvanceOwn(terminal,writes,changed,session);Assert.NotNull(advanced);
+        Assert.True(advanced.CanReserve(terminal,3,"qty"));
+        Assert.Equal(V(9d),advanced.Operands[3].Plan.Price);Assert.Equal(V(4d),series.Operands[3].Plan.Price);
+        Assert.Null(Read(new(end,events.Reverse())));Assert.Null(Read(new(end,events,silentJournalEntries:true)));
+        changed[3]=row with {Quantity=V(9d)};Assert.Null(Read(page)); // stale peer qty must not disappear behind final sale
+        changed[3]=row with {Quantity=null};Assert.Null(Read(page));
+        changed[3]=Operand(epoch,3,sale:12,plan:9,formulas:Raw) with {Quantity=V(8d)};Assert.Null(Read(page));
+        changed[3]=row with {Fact=V(1d)};Assert.Null(Read(page));
+        changed[3]=row with {ProcurementId=777};Assert.Null(Read(page));
+        changed[3]=row;
+        changed.Remove(4);Assert.Null(Read(page));
+
+        var ownUndo=last.CreateInverse(session,Confirm(last),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(revert.ExpectedGraph,ownUndo.ExpectedGraph));
+        Assert.Equal(V(19d),ownUndo.ExpectedGraph.Cells[P(4,"price")]);
+        Assert.DoesNotContain(ownUndo.Intent.Changes,c=>c.Target.Id==4);
+        var ownRedo=ownUndo.CreateInverse(session,Confirm(ownUndo),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(last.ExpectedGraph,ownRedo.ExpectedGraph));
+    }
+
+    [Fact]
+    public void RepeatedPhysicalRootCannotExceedActualCommandBoundOrAdmitStaleReservation()
+    {
+        var (basis,operands)=Basis();
+        var series=SqlFinancialGraphCommand.FinancialRootSeries.Capture(basis,operands)!;
+        var session=Guid.NewGuid();
+        SqlFinancialGraphCommand? predecessor=null;
+        SqlFinancialGraphCommand.FinancialRootSeries.Reservation? prior=null;
+        var writes=new List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>();
+        for(int i=0;i<SqlWriteQueueMode.MaxPendingCommands;i++)
+        {
+            var input=i%2==0?"18":"12"; // return to the initial value is still a new literal after the previous reservation
+            Assert.True(series.TryProject(basis,3,"price",input,prior,out var token));
+            var command=series.Prepare(basis,token,Guid.NewGuid(),session,predecessor,
+                predecessor is null?null:Confirm(predecessor));
+            Assert.True(series.FollowsConfirmedPrefix(command,writes,session));
+            writes.Add((command,Receipt(command)));predecessor=command;prior=token;
+        }
+        Assert.False(series.TryProject(basis,3,"price","99",prior,out _));
+        Assert.True(series.TryProject(basis,4,"price","99",null,out var extra));
+        Assert.Throws<SqlWriteDependencyException>(()=>series.Prepare(basis,extra,Guid.NewGuid(),session,predecessor,Confirm(predecessor!)));
     }
 
 }

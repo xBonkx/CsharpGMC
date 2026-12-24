@@ -10,7 +10,10 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlFinancialGraphCommand
 {
     private FinancialRootSeries? financialRootSeries;
-    private ImmutableHashSet<long>? financialRootRows;
+    private FinancialRootSeries.Reservation? financialRootReservation;
+    private ImmutableDictionary<long,FinancialRootSeries.Reservation>? financialRootLatest;
+    private ImmutableHashSet<Guid>? financialRootOperations;
+    private Guid? financialRootPrevious;
     internal bool IsAddressedFinancialRoot=>addressedFinancialRoot is not null;
 
     // One company KP, ordinary independent roots with an existing procurement
@@ -21,7 +24,32 @@ internal sealed partial class SqlFinancialGraphCommand
         private readonly SqlFinancialGraphOriginal basis;
         private sealed record Root(SqlMaterialMarkupOriginal Row,bool Sale,bool Purchase,bool Quantity);
         private readonly FrozenDictionary<long,Root> roots;
+        private readonly object reservationSeal=new();
         internal IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> Operands{get;}
+
+        // Pre-ACK preview is an immutable, bounded per-root projection, never
+        // native SQL evidence. Only Prepare can bind it to a confirmed command
+        // prefix. The private issuing seal prevents a caller manufacturing one.
+        internal sealed class Reservation
+        {
+            private readonly object seal;
+            internal long Position {get;}
+            internal string Field {get;}
+            internal string Input {get;}
+            internal SqlMaterialMarkupOriginal Before {get;}
+            internal SqlMaterialMarkupOriginal After {get;}
+            internal SqlWriteChange Change {get;}
+            internal Reservation? Previous {get;}
+            internal int Depth {get;}
+            internal SqlLinkedFinancialGraph.Snapshot ProjectedGraph {get;}
+            internal Reservation(object seal,long position,string field,string input,SqlMaterialMarkupOriginal before,
+                SqlMaterialMarkupOriginal after,SqlWriteChange change,Reservation? previous,SqlLinkedFinancialGraph.Snapshot projectedGraph)
+            {
+                this.seal=seal;Position=position;Field=field;Input=input;Before=before;After=after;Change=change;
+                Previous=previous;ProjectedGraph=projectedGraph;Depth=(previous?.Depth??0)+1;
+            }
+            internal bool IssuedBy(object issuer)=>ReferenceEquals(seal,issuer);
+        }
 
         private FinancialRootSeries(SqlFinancialGraphOriginal basis,Dictionary<long,Root> roots)
         {
@@ -113,9 +141,20 @@ internal sealed partial class SqlFinancialGraphCommand
             [NotNullWhen(true)] out SqlWriteChange? change)
         {
             change=null;
+            if(!TryProject(original,position,field,input,null,out var reservation))return false;
+            change=reservation.Change;return true;
+        }
+
+        internal bool TryProject(SqlFinancialGraphOriginal original,long position,string field,string input,Reservation? prior,
+            [NotNullWhen(true)] out Reservation? reservation)
+        {
+            reservation=null;
             if(!CanReserve(original,position,field) || string.IsNullOrWhiteSpace(input) || input.Length>32 ||
-                input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null)return false;
-            var row=roots[position].Row;
+                input.TrimStart().StartsWith('=') || NumberText.FormulaText(input) is not null ||
+                prior is not null && (!prior.IssuedBy(reservationSeal) || prior.Position!=position ||
+                    prior.Depth>=SqlWriteQueueMode.MaxPendingCommands))return false;
+            var row=prior?.After??roots[position].Row;
+            var graph=prior?.ProjectedGraph??original.Graph;
             var old=field=="qty"?row.Quantity!:field=="price"?row.Sale.Price:row.Plan.Price;
             var raw=row.Plan.Formulas;
             try
@@ -124,69 +163,126 @@ internal sealed partial class SqlFinancialGraphCommand
                     SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,input,field,preserveLiteralFormulaMap:true);
                 if(next.Price.Value is not double || old.Equals(next.Price) && next.Formulas.Equals(raw) ||
                     field!="qty" && !next.Formulas.Equals(raw))return false;
-                change=new(new(SqlWriteEntity.Position,position,field),old,next.Price);return true;
+                var amount=new SqlWriteChange(new(SqlWriteEntity.Position,position,field),old,next.Price);
+                // The same exact one/two-cell overlay used by the writer; no
+                // owner-wide graph copy or native read on the dispatcher.
+                var projected=field=="qty"?graph.ProjectCells([amount,
+                    new(new(SqlWriteEntity.Position,position,"formulas"),raw,next.Formulas)]):graph.ProjectCell(amount);
+                var after=new AddressedFinancialRoot(original with {Graph=graph},row,field).Advance(projected).Row;
+                reservation=new(reservationSeal,position,field,input,row,after,amount,prior,projected);
+                return true;
             }
-            catch(Exception ex) when(ex is ArgumentException or OverflowException or InvalidDataException){return false;}
+            catch(Exception ex) when(ex is ArgumentException or OverflowException or InvalidDataException or SqlWriteDependencyException)
+            {return false;}
         }
 
+        internal bool OwnsReservation(SqlFinancialGraphOriginal original,Reservation reservation,Reservation? prior)=>
+            ReferenceEquals(basis,original) && OwnsToken(reservation,prior);
+
+        internal bool OwnsToken(Reservation reservation,Reservation? prior)=>
+            reservation.IssuedBy(reservationSeal) && ReferenceEquals(reservation.Previous,prior) &&
+            (prior is null || prior.IssuedBy(reservationSeal) && prior.Position==reservation.Position) &&
+            CanReserve(basis,reservation.Position,reservation.Field);
+
+        // Historical callers still use the same path; actual confirmed
+        // predecessor supplies the exact current reservation for that row.
         internal SqlFinancialGraphCommand Prepare(SqlFinancialGraphOriginal original,long position,string field,string input,
             Guid operation,Guid session,SqlFinancialGraphCommand? predecessor=null,SqlWriteExecutionResult? confirmation=null)
         {
-            if(!TryLiteral(original,position,field,input,out var amount) || session==Guid.Empty)throw InvalidRoot();
-            var visited=ImmutableHashSet<long>.Empty;var current=original;
+            var prior=predecessor?.financialRootLatest?.GetValueOrDefault(position);
+            if(!TryProject(original,position,field,input,prior,out var reservation))throw InvalidRoot();
+            return Prepare(original,reservation,operation,session,predecessor,confirmation);
+        }
+
+        internal SqlFinancialGraphCommand Prepare(SqlFinancialGraphOriginal original,Reservation reservation,
+            Guid operation,Guid session,SqlFinancialGraphCommand? predecessor=null,SqlWriteExecutionResult? confirmation=null)
+        {
+            if(session==Guid.Empty || operation==Guid.Empty)throw InvalidRoot();
+            var latest=ImmutableDictionary<long,Reservation>.Empty;
+            var visited=ImmutableHashSet<Guid>.Empty;
+            var current=original;
             if(predecessor is not null)
             {
-                if(!ReferenceEquals(predecessor.financialRootSeries,this) || predecessor.financialRootRows is not { } prior ||
-                    prior.Count>=SqlWriteQueueMode.MaxPendingCommands || prior.Contains(position) ||
-                    !SqlWriteReceipt.IsConfirmed(session,predecessor.Intent,confirmation))throw InvalidRoot();
-                current=predecessor.Advance(session,confirmation);visited=prior;
+                if(predecessor.inverse || !ReferenceEquals(predecessor.financialRootSeries,this) ||
+                    predecessor.financialRootOperations is not { } prior || predecessor.financialRootLatest is not { } priorRoots ||
+                    prior.Count>=SqlWriteQueueMode.MaxPendingCommands || prior.Contains(operation) ||
+                    !SqlWriteReceipt.IsConfirmed(session,predecessor.Intent,confirmation) ||
+                    !OwnsReceipt(predecessor,confirmation.Receipt!,session))throw InvalidRoot();
+                current=predecessor.Advance(session,confirmation);visited=prior;latest=priorRoots;
             }
             else if(confirmation is not null)throw InvalidRoot();
-            var row=roots[position].Row;
-            if(!AddressedFinancialRoot.MatchesGraph(current,row) || !current.Graph.Cells[amount.Target].Equals(amount.Expected))
-                throw InvalidRoot();
+            var position=reservation.Position;var field=reservation.Field;
+            if(!OwnsReservation(original,reservation,latest.GetValueOrDefault(position)))throw InvalidRoot();
+            // The only rebase is the immutable graph of the positive owned
+            // predecessor. The exact native catalog/identity/procurement/fact
+            // are retained from capture. Never rebase from displayed text.
+            var row=new AddressedFinancialRoot(original,roots[position].Row,field).Advance(current.Graph).Row;
+            if(!AddressedFinancialRoot.MatchesGraph(current,row) || !SameFinancialRootOperands(row,reservation.Before) ||
+                !current.Graph.Cells[reservation.Change.Target].Equals(reservation.Change.Expected))throw InvalidRoot();
             var proof=new AddressedFinancialRoot(current,row,field);
-            var command=field=="qty"?CreateGraphRootQuantity(current,position,input,operation,session,addressedFinancialRoot:proof):
-                CreateCellsCore(current,field,new Dictionary<long,string>{{position,input}},operation,session,
+            var command=field=="qty"?CreateGraphRootQuantity(current,position,reservation.Input,operation,session,addressedFinancialRoot:proof):
+                CreateCellsCore(current,field,new Dictionary<long,string>{{position,reservation.Input}},operation,session,
                     nullActPriceIsZero:true,preserveLiteralFormulaMap:true,addressedFinancialRoot:proof);
-            command.financialRootSeries=this;command.financialRootRows=visited.Add(position);
+            if(!SameFinancialRootOperands(proof.Advance(command.ExpectedGraph).Row,reservation.After) ||
+                !command.Intent.Changes.Contains(reservation.Change))throw InvalidRoot();
+            command.financialRootSeries=this;command.financialRootReservation=reservation;
+            command.financialRootLatest=latest.SetItem(position,reservation);
+            command.financialRootOperations=visited.Add(operation);command.financialRootPrevious=predecessor?.Intent.OperationId;
             return command;
         }
 
-        internal bool OwnsCommand(SqlFinancialGraphCommand command,SqlFinancialGraphOriginal original,long position,string field)=>
+        internal bool OwnsCommand(SqlFinancialGraphCommand command,SqlFinancialGraphOriginal original,long position,string field,
+            Reservation? reservation=null)=>
             ReferenceEquals(basis,original) && ReferenceEquals(command.financialRootSeries,this) &&
             command.addressedFinancialRoot is { } proof && proof.Position==position && proof.Field==field &&
-            command.financialRootRows?.Contains(position)==true;
+            command.financialRootReservation is { } actual && OwnsToken(actual,actual.Previous) &&
+            (reservation is null || ReferenceEquals(actual,reservation)) &&
+            ReferenceEquals(command.financialRootLatest?.GetValueOrDefault(position),actual);
 
         internal bool OwnsReceipt(SqlFinancialGraphCommand command,SqlWriteReceipt receipt,Guid session)=>
             ReferenceEquals(command.financialRootSeries,this) && command.OwnFinancialRootValue(receipt,session) is not null;
 
+        // Scope overlap is allowed only after the actual preceding FIFO's
+        // positive acknowledgements: do not infer independence from row ids.
+        // Caller still validates each completion's confirmed execution state.
+        internal bool FollowsConfirmedPrefix(SqlFinancialGraphCommand next,
+            IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> prior,Guid session)
+        {
+            if(prior.Count==0)
+                return ExactFinancialRootLink(this,basis,next,basis.Graph,
+                    ImmutableDictionary<long,Reservation>.Empty,ImmutableHashSet<Guid>.Empty,null,session);
+            return ExactFinancialRootChain(basis,prior,session,out var last) && ReferenceEquals(last.financialRootSeries,this) &&
+                ExactFinancialRootLink(this,basis,next,last.ExpectedGraph,last.financialRootLatest!,
+                    last.financialRootOperations!,last.Intent.OperationId,session);
+        }
+
         // Only a verified own-read terminal graph is handed back here. Reuse
-        // untouched candidates, replacing exact native read operands of the
-        // accepted roots; no new SQL or owner-wide graph scan on the fast path.
+        // untouched candidates, replacing one final native operand per affected
+        // root, while the actual ordered chain retains every own receipt.
         internal FinancialRootSeries? AdvanceOwn(SqlFinancialGraphOriginal terminal,
             IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,
             IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> changed,Guid session)
         {
             if(!ExactFinancialRootChain(basis,writes,session,out var last) ||
                 terminal.Identity!=basis.Identity || terminal.FixtureNonce!=basis.FixtureNonce ||
-                !ReferenceEquals(terminal.Graph,last.ExpectedGraph) || changed.Count!=writes.Count)return null;
+                !ReferenceEquals(terminal.Graph,last.ExpectedGraph) ||
+                !FinancialRootTerminalMatches(last,changed))return null;
             var next=roots.ToDictionary(p=>p.Key,p=>p.Value);
-            foreach(var (command,receipt) in writes)
+            var actual=writes[0].Command.financialRootSeries!;
+            foreach(var (id,operand) in changed)
             {
-                var proof=command.addressedFinancialRoot!;
-                if(command.financialRootSeries is not { } actual || !actual.roots.TryGetValue(proof.Position,out var prior) ||
-                    !AddressedFinancialRoot.SameOperands(prior.Row,proof.Row) ||
-                    proof.Field=="qty" && !Equals(prior.Row.Quantity,proof.Row.Quantity) ||
-                    next.TryGetValue(proof.Position,out var previous) && (!AddressedFinancialRoot.SameOperands(previous.Row,proof.Row) ||
-                        proof.Field=="qty" && !Equals(previous.Row.Quantity,proof.Row.Quantity)) ||
-                    !changed.TryGetValue(proof.Position,out var operand) ||
-                    !proof.Advance(command.ExpectedGraph).MatchesNative(operand))return null;
-                next[proof.Position]=prior with {Row=operand,Quantity=prior.Quantity && operand.Quantity is not null};
+                if(!actual.roots.TryGetValue(id,out var prior) || !next.TryGetValue(id,out var previous) ||
+                    !SameFinancialRootOperands(previous.Row,prior.Row))return null;
+                next[id]=previous with {Row=operand,Quantity=previous.Quantity && operand.Quantity is not null};
             }
             return new(terminal,next);
         }
     }
+
+    private static bool SameFinancialRootOperands(SqlMaterialMarkupOriginal left,SqlMaterialMarkupOriginal right,
+        bool allowAdditionalQuantity=false)=>
+        AddressedFinancialRoot.SameOperands(left,right) && (allowAdditionalQuantity && left.Quantity is null ||
+            Equals(left.Quantity,right.Quantity));
 
     private static SqlWriteDependencyException InvalidRoot()=>new("Exact financial root or own receipt changed.");
 }

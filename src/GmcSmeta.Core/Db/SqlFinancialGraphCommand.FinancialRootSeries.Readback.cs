@@ -27,6 +27,26 @@ internal sealed partial class SqlFinancialGraphCommand
                 !amount.Before.Equals(amount.After) && formula.Before.Equals(formula.After)) ? amount:null;
     }
 
+    private static bool ExactFinancialRootLink(FinancialRootSeries series,SqlFinancialGraphOriginal displayed,
+        SqlFinancialGraphCommand command,SqlLinkedFinancialGraph.Snapshot graph,
+        ImmutableDictionary<long,FinancialRootSeries.Reservation> latest,ImmutableHashSet<Guid> operations,
+        Guid? previous,Guid session)
+    {
+        if(session==Guid.Empty || operations.Count>=SqlWriteQueueMode.MaxPendingCommands || command.inverse ||
+            !ReferenceEquals(command.financialRootSeries,series) ||
+            command.financialRootReservation is not { } reservation || command.addressedFinancialRoot is not { } proof ||
+            command.financialRootLatest is not { } roots || command.financialRootOperations is not { } accepted ||
+            command.financialRootPrevious!=previous || proof.Position!=reservation.Position || proof.Field!=reservation.Field ||
+            !series.OwnsToken(reservation,latest.GetValueOrDefault(proof.Position)) ||
+            !SameFinancialRootOperands(proof.Row,reservation.Before) ||
+            operations.Contains(command.Intent.OperationId) || command.Intent.ClientSessionId!=session ||
+            command.original.Identity!=displayed.Identity || command.FixtureNonce!=displayed.FixtureNonce ||
+            command.Intent.ProtocolEpoch!=displayed.Identity.ProtocolEpoch || !ReferenceEquals(command.original.Graph,graph) ||
+            !accepted.SetEquals(operations.Add(command.Intent.OperationId)))return false;
+        var expected=latest.SetItem(proof.Position,reservation);
+        return roots.Count==expected.Count && expected.All(p=>ReferenceEquals(roots.GetValueOrDefault(p.Key),p.Value));
+    }
+
     private static bool ExactFinancialRootChain(SqlFinancialGraphOriginal displayed,
         IReadOnlyList<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)> writes,Guid session,
         [NotNullWhen(true)] out SqlFinancialGraphCommand? last)
@@ -36,19 +56,32 @@ internal sealed partial class SqlFinancialGraphCommand
         var first=writes[0].Command;
         if(first.financialRootSeries is not { } series || first.original.Identity!=displayed.Identity ||
             first.FixtureNonce!=displayed.FixtureNonce || !SqlLinkedFinancialGraph.Same(first.original.Graph,displayed.Graph))return false;
-        var visited=ImmutableHashSet<long>.Empty;
-        var graph=first.original.Graph;
+        var latest=ImmutableDictionary<long,FinancialRootSeries.Reservation>.Empty;
+        var operations=ImmutableHashSet<Guid>.Empty;
+        var graph=first.original.Graph;Guid? previous=null;
         foreach(var (command,receipt) in writes)
         {
-            if(command.inverse || !ReferenceEquals(command.financialRootSeries,series) ||
-                command.financialRootRows is not { } roots || command.addressedFinancialRoot is not { } proof ||
-                visited.Contains(proof.Position) || roots.Count!=visited.Count+1 || !visited.IsSubsetOf(roots) ||
-                !roots.Contains(proof.Position) || command.original.Identity!=displayed.Identity ||
-                command.FixtureNonce!=displayed.FixtureNonce || command.Intent.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
-                !ReferenceEquals(command.original.Graph,graph) || command.OwnFinancialRootValue(receipt,session) is null)return false;
-            visited=roots;graph=command.expected;last=command;
+            if(!ExactFinancialRootLink(series,displayed,command,graph,latest,operations,previous,session) ||
+                command.OwnFinancialRootValue(receipt,session) is null)return false;
+            latest=command.financialRootLatest!;operations=command.financialRootOperations!;
+            graph=command.expected;previous=command.Intent.OperationId;last=command;
         }
         return last is not null;
+    }
+
+    // Final native operands are unique per root, not unique per command.
+    // The exact receipt sequence above has already proved all intermediate
+    // scalar and raw-map transitions. Compare the LAST complete row to SQL.
+    private static bool FinancialRootTerminalMatches(SqlFinancialGraphCommand last,
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal> currentOperands)
+    {
+        if(last.financialRootLatest is not { } latest || currentOperands.Count!=latest.Count)return false;
+        var terminal=last.Original with {Graph=last.ExpectedGraph};
+        foreach(var (id,reservation) in latest)
+            if(!currentOperands.TryGetValue(id,out var row) ||
+                !SameFinancialRootOperands(reservation.After,row,allowAdditionalQuantity:true) ||
+                !AddressedFinancialRoot.MatchesGraph(terminal,row))return false;
+        return true;
     }
 
     private static bool OwnPage(SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,
@@ -64,18 +97,14 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlWriteFeedPage page,SqlWriteFeedCursor currentCursor,Func<bool> termsCurrent,
         Func<IReadOnlyList<(long Position,long Procurement)>,bool> currentRoots)
     {
-        if(floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch || currentOperands.Count!=writes.Count ||
+        if(floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
             !ExactFinancialRootChain(displayed,writes,session,out var last) ||
-            !OwnPage(floor,page,currentCursor,writes))return null;
-        var roots=new List<(long Position,long Procurement)>(writes.Count);
-        foreach(var (command,receipt) in writes)
-        {
-            var proof=command.addressedFinancialRoot!;
-            if(!currentOperands.TryGetValue(proof.Position,out var row) ||
-                !proof.Advance(command.expected).MatchesNative(row) ||
-                !AddressedFinancialRoot.MatchesGraph(last.Original with {Graph=last.ExpectedGraph},row))return null;
-            roots.Add((proof.Position,proof.Row.ProcurementId!.Value));
-        }
+            !OwnPage(floor,page,currentCursor,writes) || !FinancialRootTerminalMatches(last,currentOperands))return null;
+        // The native guard needs each touched root once. Derive first-occurrence
+        // order from the already verified FIFO; never use dictionary order
+        // to infer receipt order or accept a missing/reordered operation.
+        var roots=writes.Select(w=>w.Command.addressedFinancialRoot!.Position).Distinct()
+            .Select(id=>(Position:id,Procurement:currentOperands[id].ProcurementId!.Value)).ToArray();
         if(!termsCurrent() || !currentRoots(roots))return null;
         // Exact full calculation is already owned by the command chain; the
         // display reader still owns actual rows and visible canonical totals.
