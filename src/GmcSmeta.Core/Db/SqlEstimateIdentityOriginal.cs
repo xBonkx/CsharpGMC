@@ -80,8 +80,16 @@ internal sealed class SqlEstimateIdentityOriginal
     // its actual raw value separately; all identity fields must be unchanged.
     internal SqlEstimateIdentityOriginal? AfterOwnCompanySale(string nonce,SqlSectionIdentity owner,Row native,
         SqlWriteAppliedChange sale,SqlWriteValue nativeSale) =>
-        OwnCompanyLeaf(nonce,owner,native) && sale.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,"price") &&
-        !sale.Before.Equals(sale.After) && sale.Before.Value is (null or double) && sale.After.Value is (null or double) && nativeSale.Equals(sale.After) &&
+        AfterOwnCompanyPrice(nonce,owner,native,sale,nativeSale,"price");
+
+    internal SqlEstimateIdentityOriginal? AfterOwnCompanyPurchase(string nonce,SqlSectionIdentity owner,Row native,
+        SqlWriteAppliedChange plan,SqlWriteValue nativePurchase) =>
+        AfterOwnCompanyPrice(nonce,owner,native,plan,nativePurchase,"purchase_price");
+
+    private SqlEstimateIdentityOriginal? AfterOwnCompanyPrice(string nonce,SqlSectionIdentity owner,Row native,
+        SqlWriteAppliedChange price,SqlWriteValue nativePrice,string field) =>
+        OwnCompanyLeaf(nonce,owner,native) && price.Target==new SqlWriteTarget(SqlWriteEntity.Position,native.Id,field) &&
+        !price.Before.Equals(price.After) && price.Before.Value is (null or double) && price.After.Value is (null or double) && nativePrice.Equals(price.After) &&
         Rows.TryGetValue(native.Id,out var prior) && prior==native ? this : null;
 
     private bool OwnCompanyLeaf(string nonce,SqlSectionIdentity owner,Row native) =>

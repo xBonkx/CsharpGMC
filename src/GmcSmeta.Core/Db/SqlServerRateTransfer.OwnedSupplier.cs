@@ -13,6 +13,13 @@ public static partial class SqlServerRateTransfer
     internal static SqlWriteTarget SupplierTarget(NativeRateRow row)=>row.ProcurementId is long procurement
         ? new(SqlWriteEntity.Procurement,procurement,"supplier_id") : new(SqlWriteEntity.Position,row.Id,"material_supplier_creation");
 
+    // A supplier-only operation never writes a price or formula. These same
+    // exact unchanged purchase dependencies authorize the operation and its
+    // inverse, and guard against a colleague changing the associated price.
+    private static SqlWriteExpectation[] SupplierOnlyPriceDependencies(NativeRateRow row)=>
+        new[]{"purchase_price","formula_purchase_price"}.Select(field=>
+            new SqlWriteExpectation(new(SqlWriteEntity.Position,row.Id,field),SqlWriteValue.From(row.Value(field)))).ToArray();
+
     internal sealed partial class OwnedCommand
     {
         private readonly SupplierSwitch[] supplierSwitches;
@@ -40,8 +47,10 @@ public static partial class SqlServerRateTransfer
                     (recipient.ProcurementId is not >0 && !recipient.CanCreatePurchase) ||
                     !changes.TryGetValue(SupplierTarget(recipient),out var change) ||
                     !change.Expected.MatchesNative(history&&!redo?donor.Supplier:recipient.Supplier) ||
-                    !change.Desired.MatchesNative(history&&!redo?recipient.Supplier:donor.Supplier) ||
-                    !rates.Any(c=>c.Target.Id==pair.Position && c.Target.Field=="purchase_price")) return false;
+                    !change.Desired.MatchesNative(history&&!redo?recipient.Supplier:donor.Supplier)) return false;
+                if(!rates.Any(c=>c.Target.Id==pair.Position && c.Target.Field=="purchase_price") &&
+                    (!original.HasOwnedSupplierOnlyPair(checked((int)pair.Donor),checked((int)pair.Position)) ||
+                        !SupplierOnlyPriceDependencies(recipient).All(d=>intent.Expectations.Contains(d)))) return false;
                 bool Has(string field,object value)=>intent.Expectations.Any(e=>e.Target==new SqlWriteTarget(change.Target.Entity,change.Target.Id,field) && e.Expected.MatchesNative(value));
                 if(!Has("transfer_supplier_donor",pair.Donor) || prior is not null &&
                     !(Has("transfer_touch_operation",prior.Value.OperationId.ToString("N")) && Has("transfer_touch_hash",prior.Value.RequestFingerprint))) return false;

@@ -150,8 +150,9 @@ internal sealed partial class SqlExcelCreateCommand
         if (retained.Length != 0)
         {
             // Complete native positive proof of every allowed sibling in the
-            // same base range. A foreign, nested, locked or act-bearing member
-            // cannot be hidden behind its legal ID.
+            // same base range. A foreign, nested or locked member cannot be
+            // hidden behind its legal ID. The trash adapter separately binds
+            // every retained act and its exact native lines.
             var archive = locked ? SqlServerWorkspace.KpArchiveExistsForContractSql :
                 SqlServerWorkspace.KpArchiveExistsInSnapshotSql;
             cmd.CommandText += $$"""
@@ -169,8 +170,6 @@ internal sealed partial class SqlExcelCreateCommand
                         WHERE base_contract_id=c.id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_stage(stage_of)){{hold}})
                         WHERE stage_of=c.id)
-                  AND NOT EXISTS(SELECT 1 FROM dbo.acts WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){{hold}})
-                        WHERE contract_id=c.id)
                 ORDER BY c.id;
                 """;
             for (var i = 0; i < keys.Length; i++)

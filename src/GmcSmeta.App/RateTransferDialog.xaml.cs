@@ -312,7 +312,8 @@ public partial class RateTransferDialog : Window
         _ownedOriginal is { } original && row is { Target: { } target } &&
         (!original.HasOwnedOrdinaryRatePair(row.Source.Id, target.Id) ||
             OwnedPurchaseMode && (!original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id) ||
-                original.NeedsSupplierSwitch(row.Source.Id,target.Id) && row.SupplierChange is null) ||
+                original.NeedsSupplierSwitch(row.Source.Id,target.Id) && row.SupplierChange is null ||
+                row.Changes.Length==0 && row.SupplierChange is not null && !original.HasOwnedSupplierOnlyPair(row.Source.Id,target.Id)) ||
             _fields is [RateFields.Price] && !original.HasOwnedCustomerPriceFormulaPair(row.Source.Id,target.Id));
 
     private void RefreshRows(int? keepSource = null)
@@ -438,7 +439,8 @@ public partial class RateTransferDialog : Window
             !_excluded.Contains(i.Row.Source.Id) && !OwnedPairUnavailable(i.Row) && OwnedTargetReviewed(i.Row));
 
     private bool OwnedRowReady(TransferRow row) =>
-        !_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row) && row.Changes.Length > 0;
+        !_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row) &&
+        (row.Changes.Length>0 || OwnedPurchaseMode && row.SupplierChange is not null);
 
     private bool _restoringRateSelection;
     private void PreviewSelection_Changed(object sender, SelectionChangedEventArgs e)
@@ -622,8 +624,7 @@ public partial class RateTransferDialog : Window
     {
         var sourceId = reviewed.Data.Source.Id;
         if (!owned.Ready() || !owned.SourceCurrent(sourceId) ||
-            SelectedRow() is not { Target: { } target, Changes.Length: > 0 } row ||
-            OwnedPairUnavailable(row) || _excluded.Contains(row.Source.Id) || !OwnedTargetReviewed(row)) return;
+            SelectedRow() is not { Target: { } target } row || !OwnedRowReady(row)) return;
         var generation = _previewGeneration;
         var manual = new Dictionary<int, int>(_manual);
         var overwrite = OverwriteCheck.IsChecked == true;
@@ -647,7 +648,9 @@ public partial class RateTransferDialog : Window
             var values = string.Join("\n", row.Changes.Select(c =>
                 $"{RateFields.Short[c.Field]}: {Format(target.Rate(c.Field))} → {Format(c.Amount)}"));
             if(row.SupplierChange is { } supplierChange) values+=$"\nПоставщик: {(target.Supplier.Length==0?"пусто":target.Supplier)} → {supplierChange}";
-            var prompt = !row.Exact || !replacing ? "Скопировать только в выбранную строку?" :
+            var prompt = row.Changes.Length==0 && row.SupplierChange is not null
+                ? "Перенести только поставщика? Цена останется без изменений."
+                : !row.Exact || !replacing ? "Скопировать только в выбранную строку?" :
                 work ? "Заменить расценки только этой строки?" : "Заменить только эту цену?";
             if (row.Changes.Any(c=>reviewed.HasTargetRateFormula(target.Id,c.Field)))
                 prompt="Формула цены получателя будет заменена числом.\n"+prompt;
@@ -664,7 +667,7 @@ public partial class RateTransferDialog : Window
             return;
         }
         await SubmitOwnedAsync(owned, reviewed, generation, row, () => purchase
-            ? reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes, row.SupplierChange)], replaceFilled,
+            ? reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes, row.SupplierChange)], overwrite,
                 Guid.NewGuid(), owned.Session, manual)
             : work
             ? reviewed.PrepareSingleWorkRates(row.Source.Id, target.Id, row.Changes, replaceFilled,

@@ -185,7 +185,8 @@ public partial class EstimateView
                 single.Command.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } note &&
                 note.Intent.Changes[0].Target.Field == "note" ||
                 single.HistoryOwnerCurrent && single.Command.Adapter is SqlFinancialGraphCommand sale && sale.FixtureNonce==_scopedReadNonce &&
-                (sale.OwnLiteralCompanySale(single.Receipt,_scopedSession) is not null || sale.OwnLiteralCompanyQuantity(single.Receipt,_scopedSession) is not null) ||
+                (sale.OwnLiteralCompanySale(single.Receipt,_scopedSession) is not null || sale.OwnLiteralCompanyQuantity(single.Receipt,_scopedSession) is not null ||
+                    sale.OwnLiteralCompanyPlan(single.Receipt,_scopedSession) is not null) ||
                 single.HistoryOwnerCurrent && single.Command.Adapter is SqlEstimateIdentityCommand identityHistory && identityHistory.Nonce==_scopedReadNonce &&
                 ReferenceEquals(_scopedIdentityCursor,cursor) && _scopedEstimateIdentity is { } historyIdentity &&
                 identityHistory.OwnLiteralCompanyQuantity(single.Receipt,_scopedSession,historyIdentity) is not null))
@@ -474,8 +475,11 @@ public partial class EstimateView
         NavigableCellTab is {Navigated:true,InputPrefix:WarmTotalsRoot input} tab && ReferenceEquals(tab.Burst,burst) &&
         (burst.CostTabOwner is null && _totalsPendingDisplay is null && burst.Accepted.Count==input.Count &&
             input.Roots.Select(r=>r.Input).SequenceEqual(burst.Accepted) ||
-            burst is {ArticlePrefix:{Footer:false,Count:1},ArticleAfterRoot:null,Accepted:[_,var root]} &&
-            ReferenceEquals(root,input.Input) && input.Image.HasArticles && OwnsMixedArticlePublication(burst,input.Read)) &&
+            burst.FooterMixed is null && input.Image.HasArticles &&
+            input.Image.MixedArticleCount==burst.Accepted.Count-input.Count &&
+            SqlTotalsArticlePolicy.FitsMixedRootSeries(input.Count,input.Image.MixedArticleCount+1) &&
+            input.Roots.Select(r=>r.Input).SequenceEqual(burst.Accepted.Where(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)) &&
+            OwnsMixedArticlePublication(burst,input.Read)) &&
         input.Basis() && input.Owner() ? input : null;
 
     private IWarmInput? WarmLane(ScopedCellBurst burst,string mode) => mode switch

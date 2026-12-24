@@ -251,7 +251,12 @@ internal static class SqlServerExcelPositionBatch
                         AddSectionRows(data,existing.Id,family,ref nextIndex,ref bufferedTextChars,Stage,token,span.Order,existingSourceHash,externalChildren:true);
                         offset+=span.Count;
                     }
-                    if(offset!=section.Positions.Count)throw new DBConcurrencyException("Не подтверждён состав комплектующих Excel.");
+                    if(offset<section.Positions.Count)
+                    {
+                        var ordinary=new ExcelImportSection{Name=section.Name};
+                        ordinary.Positions.AddRange(section.Positions.Skip(offset));
+                        roots=checked(roots+AddSectionRows(data,existing.Id,ordinary,ref nextIndex,ref bufferedTextChars,Stage,token,existing.Order,existingSourceHash));
+                    }
                 }
                 continue;
             }

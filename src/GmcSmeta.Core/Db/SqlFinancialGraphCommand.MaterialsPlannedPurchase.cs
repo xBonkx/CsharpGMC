@@ -79,6 +79,26 @@ internal sealed partial class SqlFinancialGraphCommand
         basis.ProcurementId == row.ProcurementId && row.Fact.Value is null &&
         SqlPlainPositionRead.SameIdentity(basis.Plan.Identity,row.Plan.Identity);
 
+    internal SqlWriteAppliedChange? OwnLiteralCompanyPlan(SqlWriteReceipt receipt,Guid session) =>
+        materialsPlannedPurchase is {ProcurementId:>0} basis && basis.Fact.Value is null &&
+        IsIndependentCompanyQuantityOwner(original.Identity)
+            ? OwnLiteralCompanyScalar(receipt,session,basis.PositionId,"purchase_price") : null;
+
+    // The writer's graph terminal and the native plan/FLOAT, sale and exact
+    // existing procurement row with NULL fact must agree in the same Snapshot.
+    // The plan must not be mistaken for an independent no-procurement root.
+    internal SqlFinancialGraphOriginal? AfterOwnCompanyPlan(SqlFinancialGraphOriginal displayed,
+        SqlEstimateIdentityOriginal native,SqlWriteFeedCursor floor,SqlWriteFeedPage page,SqlWriteReceipt own,Guid session,
+        SqlMaterialMarkupOriginal currentPlan,Func<bool> termsCurrent)
+    {
+        if(OwnLiteralCompanyPlan(own,session) is not { } value || !MatchesOwnCompanyGraphOriginal(displayed) ||
+            !SqlLinkedFinancialGraph.Same(original.Graph,displayed.Graph) || !page.ProvesCellWrites(floor,[own],exactFifo:true) ||
+            !MatchesMaterialsPlannedPurchaseFact(currentPlan) || currentPlan.PositionId!=value.Target.Id ||
+            displayed.IndependentCompanyQuantities?.Contains(value.Target.Id)!=false) return null;
+        return ConfirmOwnCompanyScalarRows(displayed,native,floor,[(value,own.Changes[0].After,currentPlan.Plan.Price)],
+            expected,null,termsCurrent,currentPlan);
+    }
+
     private static IEnumerable<SqlWriteExpectation> MaterialsPlannedPurchaseDependencies(SqlMaterialMarkupOriginal row)
     {
         // Absence and an existing procurement row with NULL cost are distinct.

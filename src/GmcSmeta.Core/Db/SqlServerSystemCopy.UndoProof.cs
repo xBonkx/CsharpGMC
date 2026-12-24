@@ -271,7 +271,6 @@ internal static partial class SqlKpCopyUndoSql
             if(external.Contains(targets[section].Id))
             {
                 var domain=external[targets[section].Id];
-                if(domain.First().Order!=targets[section].Order)throw SqlSystemCopyCommand.Changed();
                 foreach(var span in domain)
                 {
                     if(span.FirstIndex!=index || (long)index+span.Count>end)throw SqlSystemCopyCommand.Changed();
@@ -281,7 +280,23 @@ internal static partial class SqlKpCopyUndoSql
                         shape[index]=shape[index] with {ParentId=span.ParentId,Order=checked(span.Order+row)};
                     }
                 }
-                if(index!=end)throw SqlSystemCopyCommand.Changed();
+                if(index==end)
+                {
+                    if(domain.First().Order!=targets[section].Order)throw SqlSystemCopyCommand.Changed();
+                }
+                else
+                {
+                    // The rest of this physical section is the newly appended
+                    // root tail: it follows every generated external child rank.
+                    int start=index,tail=targets[section].Order;
+                    if(tail<0 || (long)tail+end-start-1>int.MaxValue || domain.Any(span=>(long)span.Order+span.Count>tail))
+                        throw SqlSystemCopyCommand.Changed();
+                    for(;index<end;index++)
+                    {
+                        if(parents is not null && parents[index]>0 && parents[index]<=start)throw SqlSystemCopyCommand.Changed();
+                        shape[index]=shape[index] with {Order=checked(tail+(index-start))};
+                    }
+                }
             }
             else index=end;
         }

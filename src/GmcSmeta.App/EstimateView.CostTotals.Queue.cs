@@ -186,10 +186,11 @@ public partial class EstimateView
     // direct article rows own their displayed values. Add another article
     // only within the same bounded series and native cut.
     private WarmTotalsRoot? PendingMixedArticleContinuation(ScopedCellBurst burst) =>
-        burst is {Running:true,ArticleAfterRoot:{} root,ArticlePrefix:null,FooterMixed:null} && !root.Image.HasArticles &&
-        burst.Accepted.Count>root.Count && SqlTotalsArticlePolicy.FitsMixedRootSeries(root.Count,burst.Accepted.Count-root.Count+1) &&
-        root.Roots.Select(r=>r.Input).SequenceEqual(burst.Accepted.Take(root.Count)) && !root.Input.Completion.IsCompleted &&
-        burst.Accepted.Skip(root.Count).All(a=>a.Command.Adapter is SqlTotalsArticleCommand && PendingOrConfirmedPrice(a)) &&
+        burst is {Running:true,ArticleAfterRoot:{} root,FooterMixed:null} &&
+        burst.Accepted.Count>root.Count+root.Image.MixedArticleCount &&
+        SqlTotalsArticlePolicy.FitsMixedRootSeries(root.Count,burst.Accepted.Count-root.Count+1) &&
+        root.Roots.Select(r=>r.Input).SequenceEqual(burst.Accepted.Where(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand)) &&
+        !burst.Accepted[0].Completion.IsCompleted && burst.Accepted.All(PendingOrConfirmedPrice) &&
         root.Basis() && ScopedCellBurstCurrent(burst,"totals") && OwnsMixedArticlePublication(burst,root.Read)
             ? root : null;
 
@@ -224,13 +225,15 @@ public partial class EstimateView
         AcceptedMoneyImage? combined=null;
         if(root is not null)
         {
-            if (!SqlTotalsArticlePolicy.TryFindMixedRootArticle(field,out var directKind) || transport.Article!=directKind ||
+            var headers=burst.Accepted.Where(a=>a.Command.Adapter is SqlTotalsArticleCommand).Select(a=>a.Command).ToArray();
+            var following=headers.Skip(root.Image.MixedArticleCount).Append(prepared).ToArray();
+            if (!root.Image.OwnsMixedHeaderPrefix(headers) || !SqlTotalsArticlePolicy.TryFindMixedRootArticle(field,out var directKind) || transport.Article!=directKind ||
                 !ReferenceEquals(root.Read,basis) || !root.Basis() ||
                 !root.Paint.MatchesShownArticle(transport.Row.Key,column,transport.Original.Value(directKind)) ||
                 burst.Accepted.Any(a=>a.Field==field) || previous is not null ||
                 firstRoot is null && !ScopedInputLaneAllows(burst,prepared) ||
-                (root.Image.HasArticles ? root.Image.WithFollowingMixedArticle(transport.Original,prepared) :
-                    root.Image.WithMixedArticles(transport.Original,[..burst.Accepted.Skip(root.Count).Select(a=>a.Command),prepared])) is not {} image) return false;
+                (root.Image.HasArticles ? root.Image.WithFollowingMixedArticles(transport.Original,following) :
+                    root.Image.WithMixedArticles(transport.Original,following)) is not {} image) return false;
             combined=image;
         }
         else if (!ReferenceEquals(burst.TotalsBasis,basis)) burst.TotalsBasis = null;
@@ -266,7 +269,7 @@ public partial class EstimateView
         bool Owned() => ReferenceEquals(pending, _totalsPendingDisplay);
         var display = item.InputDisplay;
         transport.Row.SetPendingDisplay(column, display);
-        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,root?.Paint,root?.Image.HasArticles==true ? 1 : 0);
+        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned,root?.Paint,root?.Image.MixedArticleCount ?? 0);
         if (root is not null && combined is not null && _acceptedCellTab is { } tab && ReferenceEquals(tab.Burst,burst) &&
             Owned() && root.Basis() && OwnsMixedArticlePublication(burst,root.Read))
         {

@@ -64,6 +64,16 @@ public static partial class SqlServerRateTransfer
         internal bool NeedsSupplierSwitch(int donorId,int recipientId) => Rows.TryGetValue(donorId,out var donor) &&
             Rows.TryGetValue(recipientId,out var recipient) && donor.Supplier is >0 && donor.Supplier!=recipient.Supplier;
 
+        internal bool HasOwnedSupplierOnlyPair(int donorId,int recipientId)
+        {
+            // Legacy MakePreview offers a supplier alone when the displayed
+            // purchase prices are equal. Keep both native FLOAT values intact.
+            if(!HasOwnedPurchaseRatePair(donorId,recipientId) || !NeedsSupplierSwitch(donorId,recipientId) ||
+                Rows[recipientId].PurchasePrice is not double target) return false;
+            try { return Money.FromDouble(Rows[donorId].PurchasePrice!.Value)==Money.FromDouble(target); }
+            catch(OverflowException) { return false; }
+        }
+
         private static bool SamePlanDisplay(NativeRateRow native, RateRow shown) => shown.SupplierId == native.Supplier &&
             (native.RetainedPlan is not { } plan || plan.ItemName == shown.Name);
 
@@ -131,7 +141,8 @@ public static partial class SqlServerRateTransfer
         internal OwnedCommand PreparePurchaseRates(IReadOnlyList<RateSelection> selection, bool replaceConfirmed,
             Guid operation, Guid session, IReadOnlyDictionary<int, int>? manualChoice = null)
         {
-            if (selection.Any(s => s.Reviewed is not { Count: > 0 } || !HasOwnedPurchaseRatePair(s.DonorId, s.RecipientId)))
+            if (selection.Any(s => s.Reviewed is null || s.Reviewed.Count==0 && s.ReviewedSupplier is null ||
+                !HasOwnedPurchaseRatePair(s.DonorId, s.RecipientId)))
                 throw new SqlWriteDependencyException("Закупочная цена требует чистого плана без счёта, движения и акта, с проверяемыми формулами. Назначение поставщика требует чистого плана либо обычной пустой позиции и защищённой квитанции.");
             return PrepareRates(selection, [RateFields.PurchasePrice], null, replaceConfirmed, operation, session, manualChoice);
         }
@@ -158,6 +169,7 @@ public static partial class SqlServerRateTransfer
             var pairs = RateTransfer.MakePreview(Data, fields, overwrite: replaceConfirmed, manual: manualChoice,
                 allowZero: zeroConfirmed).ToDictionary(r => r.Source.Id);
             var changes = new List<SqlWriteChange>(selection.Count);
+            var dependencies=new List<SqlWriteExpectation>();
             var fromFormula = false;
             var supplierSwitches=new List<SupplierSwitch>();
             foreach (var (donorId, recipientId, reviewed, reviewedSupplier) in selection)
@@ -174,12 +186,14 @@ public static partial class SqlServerRateTransfer
                     throw new SqlWriteDependencyException("Изменились закупочное наименование или поставщик. Повторите предпросмотр.");
                 if(fields is [RateFields.PurchasePrice] && NeedsSupplierSwitch(donorId,recipientId))
                 {
-                    if(!SupplierTouchSlot || pair.Changes.Length==0 || pair.SupplierChange is null ||
+                    if(!SupplierTouchSlot || pair.SupplierChange is null ||
+                        pair.Changes.Length==0 && !HasOwnedSupplierOnlyPair(donorId,recipientId) ||
                         donor.RetainedPlan?.SupplierName!=pair.SupplierChange || !(recipient.ProcurementId is >0 || recipient.CanCreatePurchase) ||
                         !string.Equals(recipient.RetainedPlan?.SupplierName??"",pair.Target!.Supplier,StringComparison.Ordinal))
                         throw new SqlWriteDependencyException("Назначение поставщика требует проверенной закупки и цены.");
                     supplierSwitches.Add(new(recipientId,donorId));
                     changes.Add(new(SupplierTarget(recipient),SqlWriteValue.From(recipient.Supplier),SqlWriteValue.From(donor.Supplier)));
+                    if(pair.Changes.Length==0) dependencies.AddRange(SupplierOnlyPriceDependencies(recipient));
                 }
                 else if(pair.SupplierChange is not null)
                     throw new SqlWriteDependencyException("Поставщик не соответствует исходному снимку.");
@@ -212,7 +226,7 @@ public static partial class SqlServerRateTransfer
                     Native = Rows.Values.OrderBy(r => r.Id) }, new JsonSerializerOptions { IncludeFields = true })));
             var witness = new SqlWriteExpectation(new(SqlWriteEntity.Contract, Data.Target.Id, "rate_transfer_original"),
                 SqlWriteValue.From(proof));
-            var dependencies=new List<SqlWriteExpectation>{witness};
+            dependencies.Add(witness);
             foreach(var switched in supplierSwitches)
                 {
                     var target=SupplierTarget(Rows[switched.Position]);
@@ -257,7 +271,7 @@ public static partial class SqlServerRateTransfer
             var rates=intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Field!="material_supplier_creation").ToArray();
             var other=intent.Changes.Where(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field=="material_supplier_creation").ToArray();
             purchase = rates.All(c => c.Target.Field is "purchase_price" or "formula_purchase_price");
-            if (rates.Length == 0 ||
+            if (rates.Length == 0 && this.supplierSwitches.Length==0 ||
                 rates.Any(c =>
                     !original.Rows.TryGetValue(c.Target.Id, out var row) || row.Owner != original.Data.Target.Id ||
                     purchase && !row.CanKeepPurchase) ||
@@ -267,7 +281,9 @@ public static partial class SqlServerRateTransfer
                 throw new SqlWriteDependencyException("Выберите для всего набора закупочную цену, цену клиента или расценки СМР.");
             supplierChanges=this.supplierSwitches.ToDictionary(s=>s.Position,s=>other.Single(c=>c.Target==SupplierTarget(original.Rows[s.Position])));
             supplierPositions=supplierChanges.ToDictionary(p=>p.Value.Target,p=>p.Key);
-            positions = rates.GroupBy(c => c.Target.Id).ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Target.Field));
+            var targets = rates.GroupBy(c => c.Target.Id).ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Target.Field));
+            foreach(var pair in this.supplierSwitches) targets.TryAdd(pair.Position,new());
+            positions=targets;
             if (positions.Values.Any(c=>FormulaChange(c) is { } formula &&
                 (!c.ContainsKey(formula.Target.Field[8..]) ||
                  (history && !redo ? formula.Expected.Value is not null || formula.Desired.Value is null :
@@ -288,6 +304,8 @@ public static partial class SqlServerRateTransfer
                 .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive)))
                 .Concat(intent.Changes.Where(c => c.Target.Field is "price" or "purchase_price").Select(c => SqlPlainPositionRead.FieldScope(
                     new(SqlWriteEntity.Position, c.Target.Id, "formula_" + c.Target.Field), SqlWriteLockMode.Shared)))
+                .Concat(positions.Where(p=>p.Value.Count==0).SelectMany(p=>SupplierOnlyPriceDependencies(original.Rows[p.Key])
+                    .Select(d=>SqlPlainPositionRead.FieldScope(d.Target,SqlWriteLockMode.Shared))))
                 .Concat(this.retained.SelectMany(KeepPlanScopes))
                 .Concat(CreatedSwitches.Select(pair=>new SqlWriteScopeRequest(new(SqlWriteEntity.Position,pair.Position,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive))));
             _ = scopes.WithExecutorPrefix(intent.OperationId); // reject oversized atomics, never split a reviewed operation
@@ -351,9 +369,13 @@ public static partial class SqlServerRateTransfer
                     throw new SqlWriteDependencyException("Строка или цена изменились. Перенос всего набора отклонён.");
         }
 
-        private static bool MatchesRateOriginal(NativeRateRow row, Dictionary<string,SqlWriteChange> changes)
+        private bool MatchesSupplierOnlyPrice(NativeRateRow row)=>
+            SupplierOnlyPriceDependencies(original.Rows[row.Id]).All(d=>d.Expected.MatchesNative(row.Value(d.Target.Field)));
+
+        private bool MatchesRateOriginal(NativeRateRow row, Dictionary<string,SqlWriteChange> changes)
         {
-            try { return changes.Values.All(c=>MatchesUnchangedFormula(row,c.Target.Field,changes) &&
+            try { return changes.Count==0 ? MatchesSupplierOnlyPrice(row) :
+                changes.Values.All(c=>MatchesUnchangedFormula(row,c.Target.Field,changes) &&
                 c.Expected.MatchesNative(row.Value(c.Target.Field))); }
             catch (InvalidDataException) { return false; }
         }
@@ -460,12 +482,14 @@ public static partial class SqlServerRateTransfer
 
         private void UpdateRates(SqlConnection conn, SqlTransaction tx,OwnedOriginal current)
         {
-            if (positions.Count > 1)
+            var changed=positions.Where(pair=>pair.Value.Count>0).ToArray();
+            if(changed.Length==0) return; // Supplier-only receipt: do not touch prices, formulas or position triggers.
+            if (changed.Length > 1)
             {
-                UpdateRateBatch(conn, tx,current);
+                UpdateRateBatch(conn, tx,current,changed);
                 return;
             }
-            var (position, changes) = positions.Single();
+            var (position, changes) = changed.Single();
             // The one-row command keeps its existing direct write path.
             var formula=FormulaChange(changes);
             var rates=changes.Values.Where(c=>c!=formula).ToArray();

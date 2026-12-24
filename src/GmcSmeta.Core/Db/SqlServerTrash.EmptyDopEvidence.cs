@@ -70,6 +70,33 @@ public static partial class SqlServerTrash
             field.GetString() is string text ? text : throw InvalidEmptyDop();
     }
 
+    // Empty rows alone do not prove zero contribution to the ordinary
+    // legal/KS overview. When the retained DS already have acts, admit only
+    // a neutral ordinary header at its original native VAT, not a second
+    // financial algorithm or a normalized/rounded total. Apply the same
+    // witness to the stored envelope before restoration.
+    internal static void RequireNeutralEmptyDop(JsonElement envelope, long vatRateBits)
+    {
+        var row = ExactDopFields(RequireEmptyDopSnapshotRow(envelope, versioned: true));
+        bool Empty(string key) => row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.Null } ||
+            row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.String } text && text.GetString() == "";
+        bool Zero(string key) => row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.Null } ||
+            row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.Number } number &&
+            number.TryGetDouble(out var value) && value == 0d;
+        bool Text(string key, string expected) => row.GetValueOrDefault(key) is { ValueKind: JsonValueKind.String } field &&
+            field.GetString() == expected;
+        var vat = row.GetValueOrDefault("vat_rate");
+        if (vat.ValueKind != JsonValueKind.Number || !vat.TryGetDouble(out var rate) ||
+            !double.IsFinite(rate) || BitConverter.DoubleToInt64Bits(rate) != vatRateBits ||
+            !Text("form", "") || !Text("smr_mode", "sum") ||
+            !Empty("m2_mode") || !Empty("ks_site_part") || !Empty("transport_note") ||
+            new[] { "declared_material", "declared_total", "stage_sum" }.Any(key =>
+                row.GetValueOrDefault(key).ValueKind != JsonValueKind.Null) ||
+            new[] { "smr_percent", "smr_amount", "transport_amount", "pnr_amount", "discount_percent",
+                "transport_cost", "pnr_cost", "consumables_cost", "other_cost", "reserve_cost" }.Any(key => !Zero(key)))
+            throw new SqlWriteDependencyException("ДС с суммами или особой формой нельзя переносить отдельно от существующих КС.");
+    }
+
     private static Dictionary<string, JsonElement> ExactDopFields(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Object) throw InvalidEmptyDop();

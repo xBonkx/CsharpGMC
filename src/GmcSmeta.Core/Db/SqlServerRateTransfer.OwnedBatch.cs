@@ -7,7 +7,8 @@ public static partial class SqlServerRateTransfer
 {
     internal sealed partial class OwnedCommand
     {
-        private void UpdateRateBatch(SqlConnection conn, SqlTransaction tx,OwnedOriginal current)
+        private void UpdateRateBatch(SqlConnection conn, SqlTransaction tx,OwnedOriginal current,
+            IReadOnlyList<KeyValuePair<long,Dictionary<string,SqlWriteChange>>> changed)
         {
             // Different work selections may change only one of the two prices.
             // Keep the UPDATE column mask exact; a trigger must not see an
@@ -21,7 +22,7 @@ public static partial class SqlServerRateTransfer
             rows.Columns.Add("purchase_price", typeof(double));
             rows.Columns.Add("formulas",typeof(string));
             var counts = new int[25];
-            foreach (var (position, changes) in positions)
+            foreach (var (position, changes) in changed)
             {
                 var price = changes.GetValueOrDefault("price");
                 var cost = changes.GetValueOrDefault("work_cost");

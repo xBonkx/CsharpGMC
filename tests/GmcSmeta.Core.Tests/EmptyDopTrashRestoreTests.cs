@@ -52,6 +52,38 @@ public sealed class EmptyDopTrashRestoreTests
         Assert.Throws<InvalidDataException>(() => SqlServerTrash.RequireEmptyDopEnvelope(document.RootElement));
     }
 
+    [Theory]
+    [InlineData("", "", true)]
+    [InlineData("\"smr_amount\":0", "\"smr_amount\":0.001", false)]
+    [InlineData("\"pnr_amount\":0", "\"pnr_amount\":2", false)]
+    [InlineData("\"transport_amount\":0", "\"transport_amount\":-2", false)]
+    [InlineData("\"discount_percent\":0", "\"discount_percent\":1", false)]
+    [InlineData("\"declared_total\":null", "\"declared_total\":0", false)]
+    [InlineData("\"form\":\"\"", "\"form\":\"r4\"", false)]
+    [InlineData("\"smr_mode\":\"sum\"", "\"smr_mode\":\"percent\"", false)]
+    [InlineData("\"vat_rate\":22", "\"vat_rate\":20", false)]
+    [InlineData("\"vat_rate\":22", "\"vat_rate\":22.000000000000004", false)]
+    [InlineData(",\"reserve_cost\":null", "", false)]
+    public void OnlyAnExactlyNeutralOrdinaryEmptyDsCanTravelAroundRetainedPeerActs(string from, string to, bool accepted)
+    {
+        var header = """
+            "order":4,"form":"","smr_mode":"sum","m2_mode":"","ks_site_part":"","transport_note":"",
+            "vat_rate":22,"declared_material":null,"declared_total":null,"stage_sum":null,
+            "smr_percent":0,"smr_amount":0,"transport_amount":0,"pnr_amount":0,"discount_percent":0,
+            "transport_cost":null,"pnr_cost":null,"consumables_cost":null,"other_cost":null,"reserve_cost":null
+            """;
+        var snapshot = Snapshot.Replace("\"order\":4", header, StringComparison.Ordinal);
+        if (from != "")
+        {
+            Assert.Contains(from, snapshot);
+            snapshot = snapshot.Replace(from, to, StringComparison.Ordinal);
+        }
+        using var document = JsonDocument.Parse(snapshot);
+        var vat = BitConverter.DoubleToInt64Bits(22d);
+        if (accepted) SqlServerTrash.RequireNeutralEmptyDop(document.RootElement, vat);
+        else Assert.Throws<SqlWriteDependencyException>(() => SqlServerTrash.RequireNeutralEmptyDop(document.RootElement, vat));
+    }
+
     [Fact]
     public void Ordinary_restore_and_forget_stay_closed_to_dop()
     {

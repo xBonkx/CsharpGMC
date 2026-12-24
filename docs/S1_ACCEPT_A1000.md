@@ -1041,3 +1041,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1231 · №15.4 · Количество КП с организацией: штатная серия до 128 независимых строк · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing MaxPendingCommands qty FIFO (KP typed identity and cost tabs graph) up to 128 distinct ordinary roots exact owner/raw formulas/ordered receipts. One bounded sparse native SELECT and one map/graph/terms, same DirectCompanyQuantitySql predicate in single batch range SELECT (128→1 point reads at 128), writer locks unchanged; identity generated receipts each retained. Full N-display/identity/8-result graph not repeated. Sale/mixed/formula/linked/repeated fallback.
 
 Общие проверки A1226–A1231: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors. Core.Tests 1741/1754 PASS, 0 skipped; 12 прежних сбоев, один таймаут RepeatedTotalsPnrReadbackTests, повтор отдельно 65/65 PASS. Устаревший отрицательный сценарий смешанного импорта обновлён с сохранением проверок подмены/потери/вложенности. Production hash неизменен после исправления теста. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+<a id="s01-accept-a1232"></a>
+
+- [ ] **№A1232 · №03 · Смешанный импорт внутри одного раздела · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Direct child spans к существующим родителям и ordinary new roots/families в одном разделе. Existing grouped native rank read, tail after old max+число новых детей, parent/ordinal map, one receipt/own Undo; mixed new sections reused. Не открыты qty+same rank domain, disputed mapping, nested/formulas.
+
+<a id="s01-accept-a1233"></a>
+
+- [ ] **№A1233 · №11 · Открытие связанного КС: повторное чтение строк устранено · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Fresh lifecycle PublishedNativeLines передан в ReadEditable/ReadLinkedInitialNativeGraph. Exact owner/epoch/act/count/gross, same Snapshot. Own full act_lines 1→0, peer граф, local headers, financial keys, native count и terminal proof сохранены. При несовпадении полный read.
+
+<a id="s01-accept-a1234"></a>
+
+- [ ] **№A1234 · №09/15.3 · Все порядки четырёх независимых правок · 24.12.2026 · CODE READY, live acceptance NOT RUN.** 1 root+3 distinct direct article или 2 distinct roots+2 direct article, все 10 порядков. Общий ExtendMixedHeaders, rootSlots и native sparse proof, actual warm owner/visit, real edits до ACK, own Undo/refusal. Более 4, повторная/зависимая ячейка, linked/staged/cold остаются.
+
+<a id="s01-accept-a1235"></a>
+
+- [ ] **№A1235 · №02 · Перенос только поставщика без изменения цены · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Одиночное и пакетное назначение чистого плана (существующий или доказанно отсутствующий), включая mixed actual price changes. Native price/formula остаются dependencies; no position UPDATE для supplier-only. Existing reviewed SupplierChange, overwrite toggle, typed marker/OUTPUT/touch/receipt/Undo. Dirty/fact/stage и прочие формы вне scope.
+
+<a id="s01-accept-a1236"></a>
+
+- [ ] **№A1236 · №06 · Пустое ДС при соседних ДС с актами · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Selected empty neutral DS same native VAT, ordinary sum, zero native financial values; retained ordinary same-card DS with local draft/signed KS. Shared membership-only scope and ReadNativeDeletionLines peer header/lines exact before/after, no peer mutation, existing paired envelope/receipt. Locked estimate sibling, MAIN acts, nonneutral, special/linked, multi-root, Forget остаются.
+
+<a id="s01-accept-a1237"></a>
+
+- [ ] **№A1237 · №15.4 · Точечная сверка плановой закупки КП с организацией · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Single literal существующий procurement.id, cost_price SQL NULL, Материалы/Сводная, own Undo/Redo. Shared SqlMaterialMarkupOriginal.ReadCurrent(plan/sale/fact), canonical sparse identity/finance/terms, exact native owner and ACK. No repeated full N-display/identity/8-result graph+membership. Changed fact/formula/peer/linked/stage → full fallback.
+
+Общие проверки A1232–A1237: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning/0 errors. Core.Tests 1784/1796 PASS, 0 skipped; 12 прежних сбоев из A1196–A1201, новых нет. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

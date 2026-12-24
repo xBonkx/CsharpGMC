@@ -192,6 +192,11 @@ public sealed class AcceptedWarmArticleTotalsTests
             var fourReverse=Assert.IsType<AcceptedMoneyImage>(twoHeaders.WithRootLiterals(fourExpected,[root,next],default,financial));
             Assert.Equal(fourExpected.Totals,four.Document.Totals);
             Assert.Equal(four.Document.Totals,fourReverse.Document.Totals);
+            var returnedRoots=Assert.IsType<AcceptedMoneyImage>(articleFirst.WithFollowingMixedArticle(original,otherPrepared));
+            Assert.Equal(four.Document.Totals,returnedRoots.Document.Totals);
+            Assert.Same(articleFirst.Positions,returnedRoots.Positions);
+            Assert.True(returnedRoots.OwnsMixedHeaderPrefix([preparedHeader,otherPrepared]));
+            Assert.False(returnedRoots.OwnsMixedHeaderPrefix([otherPrepared,preparedHeader]));
             Assert.Same(roots.Positions,four.Positions);
             Assert.Equal(four.Positions[b.Id],fourReverse.Positions[b.Id]);
             Assert.Null(ready.WithMixedArticles(original,[preparedHeader,otherPrepared,preparedHeader]));
@@ -240,6 +245,15 @@ public sealed class AcceptedWarmArticleTotalsTests
             var fourReverse=Assert.IsType<AcceptedMoneyImage>(threeHeaders.WithRootLiteral(fourDoc,root,default,financial));
             Assert.Equal(fourDoc.Totals,four.Document.Totals);
             Assert.Equal(four.Document.Totals,fourReverse.Document.Totals);
+            var afterOne=Assert.IsType<AcceptedMoneyImage>(firstSmr.WithFollowingMixedArticles(original,[second,third]));
+            var afterTwo=Assert.IsType<AcceptedMoneyImage>(rootLast.WithFollowingMixedArticle(original,third));
+            Assert.Equal(four.Document.Totals,afterOne.Document.Totals);
+            Assert.Equal(four.Document.Totals,afterTwo.Document.Totals);
+            Assert.Same(firstSmr.Positions,afterOne.Positions);
+            Assert.Same(rootLast.Positions,afterTwo.Positions);
+            Assert.Equal(3,afterOne.MixedArticleCount);
+            Assert.True(afterTwo.OwnsMixedHeaderPrefix([preparedHeader,second,third]));
+            Assert.False(afterTwo.OwnsMixedHeaderPrefix([preparedHeader,third,second]));
             Assert.Same(verified.Positions,four.Positions);
             Assert.Equal(four.Positions[a.Id],fourReverse.Positions[a.Id]);
             Assert.Null(verified.WithMixedArticles(original,[preparedHeader,second,third,preparedHeader]));

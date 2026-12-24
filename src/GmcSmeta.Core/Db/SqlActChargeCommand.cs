@@ -322,11 +322,12 @@ internal sealed class SqlActChargeOriginal
     // Keep an eligible scalar available when a different native amount
     // cannot be edited or reversed; all header/legal checks still apply.
     internal static SqlActChargeOriginal[] ReadEditable(SqlConnection conn,SqlTransaction tx,long contractId,
-        long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token=default,long expectedGrossAdjustmentCents=0) =>
+        long actId,IEnumerable<SqlActChargeField> fields,CancellationToken token=default,long expectedGrossAdjustmentCents=0,
+        SqlActSignatureCommand.Original? freshLines=null) =>
         ReadGroupCore(conn,tx,contractId,actId,fields,token,requireUnstaged:expectedGrossAdjustmentCents!=0,expectedSigned:false,
             currentInTransaction:null,allowExtras:true,captureUnselected:false,independentEditors:true,allowSpecialForms:true,
             expectedGrossAdjustmentCents:expectedGrossAdjustmentCents,allowAdjustedSpecialForms:expectedGrossAdjustmentCents!=0,
-            allowLinkedInitialNet:expectedGrossAdjustmentCents==0,allowSpecialFinancialCharges:true);
+            allowLinkedInitialNet:expectedGrossAdjustmentCents==0,allowSpecialFinancialCharges:true,freshLines:freshLines);
 
     internal static SqlActChargeOriginal[] ReadGroup(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         IEnumerable<SqlActChargeField> fields,CancellationToken token=default,bool requireUnstaged=false,bool expectedSigned=false,
@@ -352,7 +353,7 @@ internal sealed class SqlActChargeOriginal
         bool allowAdjustedSpecialForms=false,bool allowLinkedInitialNet=false,bool allowExtraFinancialMetadata=false,
         SqlActQuantityCommand.Original? fullRestGraph=null,bool captureSignatureFinancialSettings=false,
         bool captureSignatureLinkedFinancial=false,bool captureNativeRequisites=false,bool allowOrdinaryInitialOnly=false,
-        bool allowSpecialFinancialCharges=false)
+        bool allowSpecialFinancialCharges=false,SqlActSignatureCommand.Original? freshLines=null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
         if(actId<=0) throw new ArgumentOutOfRangeException(nameof(actId));
@@ -623,7 +624,7 @@ internal sealed class SqlActChargeOriginal
                 // The selected native field has its own CAS. A peer graph
                 // must not bind independent charge fields on this same act.
                 var graph=SqlActChargeCommand.ReadLinkedInitialNativeGraph(conn,tx,result[0],token,
-                    capturedFinancialStorage:financialStorage);
+                    capturedFinancialStorage:financialStorage,freshLines:freshLines);
                 foreach(var row in result.Take(resultCount)) row.DisplayedOpeningGraph=graph;
             }
             catch(ArgumentException)
@@ -1247,10 +1248,11 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             """;
 
     internal static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(SqlConnection conn,SqlTransaction tx,
-        SqlActChargeOriginal original,CancellationToken token=default,bool peerOnly=false,string? capturedFinancialStorage=null)
+        SqlActChargeOriginal original,CancellationToken token=default,bool peerOnly=false,string? capturedFinancialStorage=null,
+        SqlActSignatureCommand.Original? freshLines=null)
         => ReadLinkedInitialNativeGraph(conn,tx,original.Identity.ContractId,original.Identity.AgreementId,
             original.Identity.BaseContractId,original.ActId,original.Field,original.SpecialFinancialCharge,
-            token,peerOnly,capturedFinancialStorage,original.Identity);
+            token,peerOnly,capturedFinancialStorage,original.Identity,freshLines:freshLines);
 
     // Lifecycle/group commands preserve all native owners and peer rows. Reuse
     // the charge graph without reading mutable metadata twice or inventing a
@@ -1273,8 +1275,10 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
 
     private static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(SqlConnection conn,SqlTransaction tx,
         long contract,long agreement,long? main,long act,SqlActChargeField field,bool financial,
-        CancellationToken token,bool peerOnly,string? capturedFinancialStorage,SqlActChargeOriginal.Scope? identity=null,bool completeLifecycle=false,bool preserveSelectedHeader=false)
+        CancellationToken token,bool peerOnly,string? capturedFinancialStorage,SqlActChargeOriginal.Scope? identity=null,
+        bool completeLifecycle=false,bool preserveSelectedHeader=false,SqlActSignatureCommand.Original? freshLines=null)
     {
+        if(freshLines is not null) SqlFeedSnapshot.RequireSnapshot(conn,tx);
         var maxLines=completeLifecycle ? int.MaxValue-1 : SqlActChargeOriginal.MaxNativeActLines;
         var maxPeerActs=completeLifecycle ? int.MaxValue-1 : SqlActChargeOriginal.MaxNativePeerActs;
         using var count=new SqlCommand("""
@@ -1385,7 +1389,12 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
         // an unbounded reader drain. Lifecycle and special-form reads retain their scope.
         var boundOrdinaryLinkedPnr=main.HasValue &&
             BoundsOrdinaryLinkedPnrRead(identity,field,financial,peerOnly,completeLifecycle);
-        return new(localHeaders,peerOnly ? "" : SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,own,token,
+        // The current graph count is authoritative even when reusing the
+        // earlier exact selected-line witness from this same Snapshot. Peer
+        // lines, local headers and financial keys still get their own proofs.
+        var publishedOwnLines=!peerOnly && identity is not null && freshLines is not null
+            ? SqlActLifecycleCommand.PublishedNativeLines(identity,act,own,freshLines) : null;
+        return new(localHeaders,peerOnly ? "" : publishedOwnLines ?? SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,own,token,
                 boundByCapturedCount:boundOrdinaryLinkedPnr),
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,peer,token,
                 agreementId:agreement,expectedPeerActs:acts,boundByCapturedCount:boundOrdinaryLinkedPnr),

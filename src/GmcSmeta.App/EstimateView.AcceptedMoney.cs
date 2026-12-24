@@ -294,15 +294,17 @@ public partial class EstimateView
             !HasMixedRootDraft(root) || !delta.Positions.TryGetValue(root.Id,out var pair) ||
             index.MountedPosition((int)root.Id) is not {} row || row.Source!=pair.Before ||
             !RootPaint(root,row,pair.After) || !financial.MatchesMixedRoot(row.Source)) return;
-        // The reused model is the header-only basis of the ordinary draft
-        // reducer; the existing A root draft remains intact and is not replayed.
-        // For two prior headers require their already retained prefix, not a
-        // fresh invented header image or another navigation lease.
+        // Reuse the exact earlier header basis whenever it contains all
+        // accepted headers. A return from Totals may add a new independent
+        // header; fold that header set with the same native reducer, while the
+        // original A root draft remains intact.
         var headerIndex=burst.Accepted.IndexOf(articles[0]);
-        var header=burst.ArticlePrefix?.Articles ??
-            (articles.Length==1 ? AcceptedMoneyImage.FromArticles(burst.Document,native,articles[0].Command.Intent.Changes) : null);
-        if (header is null || header.Positions.Count!=0 || !ReferenceEquals(header.Basis,burst.Document) ||
-            !ReferenceEquals(_bulkMoneyBasis,headerIndex==0 ? header.Document : null)) return;
+        var oldHeader=burst.ArticlePrefix?.Articles;
+        if (!ReferenceEquals(_bulkMoneyBasis,oldHeader?.Document)) return;
+        var inputs=articles.SelectMany(a=>a.Command.Intent.Changes).ToArray();
+        if (oldHeader is not null && !oldHeader.Changes.SequenceEqual(inputs.Take(oldHeader.Changes.Length))) return;
+        var header=oldHeader?.Changes.Length==inputs.Length ? oldHeader : AcceptedMoneyImage.FromArticles(burst.Document,native,inputs);
+        if (header is null || header.Positions.Count!=0 || !ReferenceEquals(header.Basis,burst.Document)) return;
         var generation=_cellMoneyGeneration; var expectedBasis=_bulkMoneyBasis;
         bool Basis()=> ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(kp,_scopedCells) &&
             ReferenceEquals(tree,_scopedEstimateIdentity) && tree.Owner==_scopedStructureIdentity &&
@@ -315,6 +317,52 @@ public partial class EstimateView
                 section.Source==p.Before && section.OwnsSectionAmountPreview(p.After.Amount));
         if (Owns()) tab.InputPrefix=new WarmEstimateArticle(articles[0],header,read,Basis,Owns,financial.MatchesMixedRoot,
             Count:articles.Length,HeaderIndex:headerIndex,PriorRoot:root);
+    }
+
+    private void OfferMixedTotalsContinuation(AcceptedCellTab tab,AcceptedMoneyImage delta,SqlServerCostTotals.OwnedTotals read,
+        CostTotalsData paint,Func<bool> stillOwned,Func<bool> owner)
+    {
+        var burst=tab.Burst;
+        if (!owner() || !stillOwned() || burst.FooterMixed is not null || !burst.Running ||
+            burst.Accepted.Count is <2 or >=SqlTotalsArticlePolicy.MaxMixedSeries || burst.Accepted[0].Completion.IsCompleted ||
+            !burst.Accepted.All(PendingOrConfirmedPrice) || !delta.HasArticles ||
+            !ReferenceEquals(burst.MixedArticleRead,read) || !OwnsMixedArticlePublication(burst,read) ||
+            _scopedCells is not {} kp || !ReferenceEquals(burst.ParentTotalsCells,kp) ||
+            _scopedEstimateIdentity is not {EstimateCells:true} tree || !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) ||
+            tree.Owner!=_scopedStructureIdentity || tree.Owner.ObjectId!=_objectId ||
+            tree.Owner.ContractId!=_contractId || tree.Nonce!=burst.Nonce || TotalsGrid is not {} grid ||
+            _totalsShownData is not {} confirmed || !confirmed.SameTotals(read.Totals) ||
+            _rowViewIndex is not {} index || !ReferenceEquals(index.Rows,_rows)) return;
+        var roots=burst.Accepted.Where(a=>a.Command.Adapter is SqlPurchasePriceKeyCommand).ToArray();
+        if (roots.Length!=delta.Positions.Count || delta.MixedArticleCount!=burst.Accepted.Count-roots.Length ||
+            !delta.OwnsMixedHeaderPrefix(burst.Accepted.Where(a=>a.Command.Adapter is SqlTotalsArticleCommand).Select(a=>a.Command)) ||
+            !SqlTotalsArticlePolicy.FitsMixedRootSeries(roots.Length,delta.MixedArticleCount+1)) return;
+        var sources=new (ScopedCellInput Input,EditableEstimateRow Source)[roots.Length];
+        for(var i=0;i<roots.Length;i++)
+        {
+            var root=roots[i];
+            if (index.MountedPosition((int)root.Id) is not {} row || !delta.Positions.TryGetValue(root.Id,out var pair) ||
+                row.Source!=pair.Before || !RootPaint(root,row,pair.After)) return;
+            sources[i]=(root,row);
+        }
+        var visit=_totalsFeedVisit; var items=grid.ItemsSource;
+        bool Basis()=> ReferenceEquals(read,_totalsPublishedRead) && ReferenceEquals(read.Original,_scopedTotalsGridOriginal) &&
+            ReferenceEquals(read.Cursor,_totalsPublishedCursor) && ReferenceEquals(burst.Cursor,_totalsFeedOwner) &&
+            ReferenceEquals(read.Totals,_costTotalsData) && ReferenceEquals(confirmed,_totalsShownData) &&
+            ReferenceEquals(tree,_scopedEstimateIdentity) && tree.Owner==_scopedStructureIdentity &&
+            ReferenceEquals(kp,_scopedCells) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
+            ReferenceEquals(burst.Document,_estimate) && _totalsRevision==_serverRevision &&
+            _totalsFeedObserved?.Version==burst.Cursor.Version && _totalsFeedObserved.IsCompletedContinuationOf(burst.Cursor) &&
+            (_scopedFeedCursor ?? burst.Cursor).Version==burst.Cursor.Version &&
+            (_scopedFeedCursor ?? burst.Cursor).IsCompletedContinuationOf(burst.Cursor) && stillOwned() &&
+            ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
+            sources.All(r=>delta.Positions.TryGetValue(r.Input.Id,out var pair) && r.Source.Source==pair.Before && RootPaint(r.Input,r.Source,pair.After)) &&
+            delta.Sections.All(p=>index.FindSection(p.Before.SystemId) is {} section &&
+                section.Source==p.Before && section.OwnsSectionAmountPreview(p.After.Amount)) &&
+            ReferenceEquals(grid,TotalsGrid) && ReferenceEquals(items,grid.ItemsSource);
+        if (!Basis()) return;
+        tab.InputPrefix=new WarmTotalsRoot(sources,delta,read,paint,kp,Basis,()=>owner() && Basis() && visit==_totalsFeedVisit);
+        SyncTotalsEditAvailability();
     }
 
     private async void ShowAcceptedMoney(AcceptedCellTab tab)
@@ -646,29 +694,8 @@ public partial class EstimateView
                     tab.SummaryAmounts = sums;
                     var mixedPaint=delta.TotalsView(mixedRead.Totals,sums);
                     painted=PaintWarmTotals(mixedRead.Totals,mixedPaint,()=>OwnsMixedArticlePublication(burst,mixedRead));
-                    if (painted && burst.ArticlePrefix is {Footer:false,Count:1} && burst.ArticleAfterRoot is null &&
-                        burst.Accepted is [var firstArticle,var root] && !firstArticle.Completion.IsCompleted &&
-                        tab.Row is EditableEstimateRow row && row.Id==root.Id && delta.Positions.TryGetValue(root.Id,out var exact) &&
-                        row.Source==exact.Before && RootPaint(root,row,exact.After) && _scopedCells is {} kp &&
-                        ReferenceEquals(burst.ParentTotalsCells,kp) && _scopedEstimateIdentity is {EstimateCells:true} tree &&
-                        ReferenceEquals(_scopedIdentityCursor,burst.Cursor) && tree.Owner==_scopedStructureIdentity &&
-                        TotalsGrid is {} mixedGrid && _totalsShownData is {} confirmed && confirmed.SameTotals(mixedRead.Totals))
-                    {
-                        var visit=_totalsFeedVisit; var items=mixedGrid.ItemsSource;
-                        bool Basis()=> ReferenceEquals(mixedRead,_totalsPublishedRead) &&
-                            ReferenceEquals(mixedRead.Original,_scopedTotalsGridOriginal) &&
-                            ReferenceEquals(mixedRead.Cursor,_totalsPublishedCursor) && ReferenceEquals(burst.Cursor,_totalsFeedOwner) &&
-                            ReferenceEquals(mixedRead.Totals,_costTotalsData) && ReferenceEquals(confirmed,_totalsShownData) &&
-                            ReferenceEquals(tree,_scopedEstimateIdentity) && tree.Owner==_scopedStructureIdentity &&
-                            ReferenceEquals(kp,_scopedCells) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
-                            ReferenceEquals(burst.Document,_estimate) && _totalsRevision==_serverRevision &&
-                            Same(_totalsFeedObserved) && Same(_scopedFeedCursor ?? burst.Cursor) && stillOwned() &&
-                            row.Source==exact.Before && RootPaint(root,row,exact.After) &&
-                            ReferenceEquals(mixedGrid,TotalsGrid) && ReferenceEquals(items,mixedGrid.ItemsSource);
-                        tab.InputPrefix=new WarmTotalsRoot([(root,row)],delta,mixedRead,mixedPaint,kp,Basis,
-                            ()=>Current() && Basis() && TotalsCurrent() && visit==_totalsFeedVisit);
-                        SyncTotalsEditAvailability();
-                    }
+                    if (painted) OfferMixedTotalsContinuation(tab,delta,mixedRead,mixedPaint,stillOwned,
+                        ()=>Current() && TotalsCurrent());
                     return;
                 }
                 if (mode=="totals" && TotalsCurrent() && _doc.CompanyId is null && tab.Mode=="estimate" && burst.HeaderOriginal is {} header &&

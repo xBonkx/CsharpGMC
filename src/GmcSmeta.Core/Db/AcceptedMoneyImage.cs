@@ -79,45 +79,69 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
 
     // Root first, then the bounded number of distinct direct article edits. Fold the actual
     // native intents into one immutable header; never seed B from A's formatted tile.
-    internal AcceptedMoneyImage? WithMixedArticles(SqlTotalsArticleOriginal native,IReadOnlyList<SqlWritePreparedCommand> inputs)
+    private bool HasIndependentLiteralRoots => Positions.Count is (1 or 2) && Changes.Length==Positions.Count &&
+        Changes.All(c=>c.Target.Entity==SqlWriteEntity.Position && c.Target.Field is ("qty" or "price")) &&
+        Changes.Select(c=>c.Target.Id).Distinct().Count()==Positions.Count;
+
+    internal int MixedArticleCount => ArticleValues is not null ? Changes.Length :
+        Prefix is {ArticleValues:not null} header ? header.Changes.Length : 0;
+
+    internal bool OwnsMixedHeaderPrefix(IEnumerable<SqlWritePreparedCommand> inputs)
     {
-        if (HasArticles || Positions.Count is <1 or >2 || Changes.Length!=Positions.Count ||
-            Changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Field is not ("qty" or "price")) || Changes.Select(c=>c.Target.Id).Distinct().Count()!=Positions.Count ||
-            !SqlTotalsArticlePolicy.FitsMixedRootSeries(Positions.Count,inputs.Count) || !HasMixedRootProof(native)) return null;
+        var header=ArticleValues is not null ? this : Prefix is {ArticleValues:not null} prior ? prior : null;
+        return header is null || header.Changes.SequenceEqual(inputs.Take(header.Changes.Length).SelectMany(a=>a.Intent.Changes));
+    }
+
+    // Fold only real direct header intents, with the exact native preimage.
+    // Every order shares the same accumulator, including a returned prefix.
+    private SqlWriteChange[]? ExtendMixedHeaders(SqlTotalsArticleOriginal native,IReadOnlyList<SqlWriteChange> prior,
+        IReadOnlyList<SqlWritePreparedCommand> inputs)
+    {
+        if (inputs.Count==0 || !SqlTotalsArticlePolicy.FitsMixedRootSeries(Positions.Count,prior.Count+inputs.Count)) return null;
+        var count=prior.Count+inputs.Count;
         var kinds=new HashSet<SqlTotalsArticle>();
-        var changes=new List<SqlWriteChange>(inputs.Count);
-        foreach (var input in inputs)
+        var changes=new List<SqlWriteChange>(count);
+        bool Add(SqlWriteChange change)
+        {
+            if (!SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) ||
+                native.Target(kind)!=change.Target || !native.Value(kind).Equals(change.Expected) ||
+                !MatchesMixedMode(Document,native,kind) || !kinds.Add(kind) ||
+                Positions.Count+count>2 && kind==SqlTotalsArticle.SmrPercent ||
+                change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired)) return false;
+            changes.Add(change); return true;
+        }
+        foreach(var change in prior) if(!Add(change)) return null;
+        foreach(var input in inputs)
         {
             if (input.Adapter is not SqlTotalsArticleCommand article || !ReferenceEquals(article.Intent,input.Intent) ||
-                input.Intent.Changes is not [var change] ||
-                !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) ||
-                !article.CanPrecedeArticle(kind,native,input.Intent.ClientSessionId,mixedRoot:true) ||
-                !MatchesMixedMode(Document,native,kind) || !kinds.Add(kind) ||
-                inputs.Count+Positions.Count>2 && kind==SqlTotalsArticle.SmrPercent ||
-                change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired)) return null;
-            changes.Add(change);
+                input.Intent.Changes is not [var change] || !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) ||
+                !article.CanPrecedeArticle(kind,native,input.Intent.ClientSessionId,mixedRoot:true) || !Add(change)) return null;
         }
-        var changesPercent=kinds.Contains(SqlTotalsArticle.SmrPercent);
+        return changes.ToArray();
+    }
+
+    internal AcceptedMoneyImage? WithMixedArticles(SqlTotalsArticleOriginal native,IReadOnlyList<SqlWritePreparedCommand> inputs)
+    {
+        if (HasArticles || !HasIndependentLiteralRoots || !HasMixedRootProof(native) ||
+            ExtendMixedHeaders(native,[],inputs) is not {} changes) return null;
+        var changesPercent=changes.Any(c=>c.Target.Field==SqlTotalsArticlePolicy.Column(SqlTotalsArticle.SmrPercent));
         var percentHeader=changesPercent ? native.ProjectPercentHeader(Document,changes) : null;
         if (changesPercent && percentHeader is null || FromArticles(Document,native,changes,percentHeader) is not {} header) return null;
         return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};
     }
 
-    // A→root→B: keep the exact row delta and already verified finance. The two
-    // disjoint header intents commute with that literal root; reproject only the
-    // header through the same authoritatively prepared native fields.
-    internal AcceptedMoneyImage? WithFollowingMixedArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input)
+    internal AcceptedMoneyImage? WithFollowingMixedArticle(SqlTotalsArticleOriginal native,SqlWritePreparedCommand input) =>
+        WithFollowingMixedArticles(native,[input]);
+
+    // A prepared root/header frame may come back to Totals with one/two roots
+    // and one/two earlier headers. Preserve those exact root deltas and their
+    // financial proof; all further headers again use the same common fold.
+    internal AcceptedMoneyImage? WithFollowingMixedArticles(SqlTotalsArticleOriginal native,IReadOnlyList<SqlWritePreparedCommand> inputs)
     {
-        if (Prefix is not {ArticleSource:{} source,Changes:[var first]} prior || ArticleValues is not null ||
-            !ReferenceEquals(source,native) || Positions.Count!=1 || Changes is not [{Target.Field:"qty" or "price"}] ||
-            !HasMixedRootProof(native) || !SqlTotalsArticlePolicy.TryFindMixedRootArticle(first.Target.Field,out var a) ||
-            a==SqlTotalsArticle.SmrPercent || input.Adapter is not SqlTotalsArticleCommand article ||
-            !ReferenceEquals(article.Intent,input.Intent) || input.Intent.Changes is not [var second] ||
-            !SqlTotalsArticlePolicy.TryFindMixedRootArticle(second.Target.Field,out var b) || b==a || b==SqlTotalsArticle.SmrPercent ||
-            !article.CanPrecedeArticle(b,native,input.Intent.ClientSessionId,mixedRoot:true) ||
-            !MatchesMixedMode(Document,native,b) || second.Expected.Equals(second.Desired) ||
-            !SqlTotalsArticlePolicy.IsMixedRootPostimage(b,second.Desired) ||
-            FromArticles(prior.Basis,native,[first,second]) is not {} header) return null;
+        if (Prefix is not {ArticleSource:{} source,ArticleValues:not null} prior || ArticleValues is not null ||
+            !ReferenceEquals(source,native) || !HasIndependentLiteralRoots || !HasMixedRootProof(native) ||
+            ExtendMixedHeaders(native,prior.Changes,inputs) is not {} changes ||
+            FromArticles(prior.Basis,native,changes) is not {} header) return null;
         var totals=Totals.WithClientArticles(Document.Totals with {Smr=Document.SmrMode=="sum" ? header.Document.Totals.Smr : Document.Totals.Smr},
             Document.VatTop,header.Document.Totals.Transport,header.Document.Totals.Pnr);
         return this with {Prefix=header,Document=Document with {Totals=totals,Statistics=EstimateReader.Statistics(totals)},MixedRootProof=null};

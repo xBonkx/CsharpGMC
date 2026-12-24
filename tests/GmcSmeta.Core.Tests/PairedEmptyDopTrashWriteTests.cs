@@ -93,6 +93,8 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("WHERE document_id=c.id AND agreement_id<>c.agreement_id", family.CommandText);
         Assert.Contains("NOT " + SqlServerWorkspace.KpArchiveExistsForContractSql, family.CommandText);
         Assert.Contains("FORCESEEK(IX_s1_subject_acts(contract_id)),HOLDLOCK", family.CommandText);
+        var siblingProof = family.CommandText[family.CommandText.IndexOf("JOIN dbo.contracts p ON p.id=c.base_contract_id", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("dbo.acts", siblingProof); // retained acts use the paired lifecycle's native witness
         using var snapshot = SqlExcelCreateCommand.BindDsBaseRead(7, 11, 15, false, true, [19, 33]);
         Assert.DoesNotContain("HOLDLOCK", snapshot.CommandText);
         foreach (var bad in new long[][] { [11], [15], [19, 19], [0], [-1] })
@@ -109,6 +111,25 @@ public sealed class PairedEmptyDopTrashWriteTests
         Assert.Contains("EmptyDopFamilyNativeDigest(evidence.ParentMainId, members, native)", write);
         Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token) != original.Family", write);
         var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token) != original.Family", restore);
+    }
+
+    [Fact]
+    public void ExistingSignedPeerActsUseTheCommonExactNativeReadBeforeAndAfterBothLifecycles()
+    {
+        var db = Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db");
+        var write = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopWrite.cs"));
+        Assert.Contains("SqlActLifecycleCommand.ReadNativeDeletionLines(conn, tx, 0, lines, token", write);
+        Assert.Contains("agreementId: evidence.AgreementId, expectedPeerActs: acts, boundByCapturedCount: true", write);
+        Assert.Contains("scope.Acts.Any(a => a.ContractId == selected)", write);
+        Assert.Contains("sy.contract_id IS NULL OR sy.contract_id<>a.contract_id", write);
+        Assert.Contains("scope.LegalAgreementId != evidence.AgreementId", write);
+        Assert.Contains("membershipOnly: true", write);
+        Assert.Contains("storage.Ledger, storage.Order, storage.Initial, storage.Opening, storage.OptionalDeductions", write);
+        Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", write);
+        Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token) != original.Family", write);
+        var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
+        Assert.Contains("if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);", restore);
         Assert.Contains("ReadEmptyDopFamilyWitness(conn, tx, cursor, original.Evidence, ids.RootId, forWrite, token) != original.Family", restore);
     }
 

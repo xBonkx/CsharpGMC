@@ -284,7 +284,8 @@ public partial class EstimateView
                 ReferenceEquals(acceptedCompany.Receipt,companyReceipt) && (companyAdapter switch
                 {
                     SqlFinancialGraphCommand sale => sale.OwnLiteralCompanySale(companyReceipt,literalSession) is not null ||
-                        sale.OwnLiteralCompanyQuantity(companyReceipt,literalSession) is not null,
+                        sale.OwnLiteralCompanyQuantity(companyReceipt,literalSession) is not null ||
+                        sale.OwnLiteralCompanyPlan(companyReceipt,literalSession) is not null,
                     SqlEstimateIdentityCommand identityCompany when displayedIdentity is not null =>
                         identityCompany.OwnLiteralCompanyQuantity(companyReceipt,literalSession,displayedIdentity) is not null,
                     _=>false
@@ -298,7 +299,8 @@ public partial class EstimateView
                 if(companySparse is { } verified)
                 {
                     document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;
-                    StartupTrace.Mark(pending?.Intent.Changes.Any(c=>c.Target.Field=="price")==true ?
+                    StartupTrace.Mark(pending?.Intent.Changes.Any(c=>c.Target.Field=="purchase_price")==true ?
+                        "estimate_scoped_company_plan_sparse" : pending?.Intent.Changes.Any(c=>c.Target.Field=="price")==true ?
                         "estimate_scoped_company_price_sparse" : "estimate_scoped_company_qty_sparse");
                 }
             }

@@ -145,6 +145,11 @@ internal static class Program
             fourOutcome is ("confirm" or "refuse") && fourRoot is ("qty" or "price") && fourRootCount is ("1" or "2") && fourOrder is ("roots" or "articles"))
             return OwnedPnrQuantityChecks.Run(fourManifest,fourOutcome=="refuse",sale:fourRoot=="price",
                 reverse:fourOrder=="roots",twoRoots:fourRootCount=="2",oppositeRootField:fourRootCount=="2",fourWrites:true);
+        if (args is ["--s01-owned-four-mixed-order-check",var layoutManifest,var layoutOutcome,var layoutRoot,var layout] &&
+            layoutOutcome is ("confirm" or "refuse") && layoutRoot is ("qty" or "price") &&
+            layout.Length==4 && layout.Count(c=>c=='r') is (1 or 2) && layout.All(c=>c is 'a' or 'r'))
+            return OwnedPnrQuantityChecks.Run(layoutManifest,layoutOutcome=="refuse",sale:layoutRoot=="price",
+                reverse:layout[0]=='r',twoRoots:layout.Count(c=>c=='r')==2,oppositeRootField:true,fourWrites:true,fourSequence:layout);
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

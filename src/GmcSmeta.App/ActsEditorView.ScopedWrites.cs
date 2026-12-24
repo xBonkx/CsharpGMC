@@ -328,7 +328,7 @@ public partial class ActsEditorView
                 try
                 {
                     foreach(var original in SqlActChargeOriginal.ReadEditable(conn,tx,contractId,actId,fields,token,
-                        expectedGrossAdjustmentCents:grossAdjustment))
+                        expectedGrossAdjustmentCents:grossAdjustment,freshLines:signature??deletion))
                         charges.Add(Enum.Parse<ActChargeKind>(original.Field.ToString()),original);
                 }
                 catch(SqlWriteDependencyException) { charges.Clear(); } // unsupported legal scope: view only

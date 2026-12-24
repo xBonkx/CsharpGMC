@@ -194,6 +194,10 @@ public sealed class ExcelLargeImportTerminalSourceTests
         var spec=Source("SqlExcelAppendCommand.Specification.cs");
         Assert.Contains("SqlInteger.ReadInt64(rd,6)!=parentSpan.ParentId",spec);
         Assert.Contains("span.Order+index-span.FirstIndex",spec);
+        Assert.Contains("ChildTailOrder(lastOrders[i],externalRows,ordinaryRows)",spec);
+        Assert.Contains("existing.Order+row-(externalCounts?.GetValueOrDefault(existing.Id)??0)",spec);
+        Assert.Contains("ordinary.Positions.AddRange(section.Positions.Skip(offset))",batch);
+        Assert.Contains("AddSectionRows(data,existing.Id,ordinary",batch);
         Assert.Contains("ChildTargetsWithSpans.GroupBy(child=>child.Span!.SectionId)",spec);
         Assert.Contains("SqlScopedOrderWrite.Apply(conn,tx,orderIntent,SqlWriteEntity.Position,domain.Key",spec);
         Assert.Contains("targets,p.Ids[sectionCount..],RowCounts,Layout.ParentOrdinals,ExternalParents!,absent,remove,ct",spec);

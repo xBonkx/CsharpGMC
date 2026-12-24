@@ -244,7 +244,7 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("estimate_scoped_company_price_sparse",parent);
         var sparse=App("EstimateView.MaterialMarkup.cs").Split("private static CompanyScalarSparse? TryReadOwnCompanyScalarSparse(")[1].Split("// The #956 native/display route")[0];
         Assert.Contains("company.OwnLiteralCompanyQuantity(receipt,session) ??",sparse);
-        Assert.Contains("sparse.Writes.Length==1 ? company.OwnLiteralCompanySale(receipt,session) : null",sparse);
+        Assert.Contains("sparse.Writes.Length==1 ? company.OwnLiteralCompanySale(receipt,session) ?? company.OwnLiteralCompanyPlan(receipt,session) : null",sparse);
         Assert.Contains("identityReady: (row,sale)=>nativeRows.Add(row.Id,(row,sale))",sparse);
         Assert.Contains("before.AfterOwnCompanySale(nonce,owner,nativeRows[saleValue.Target.Id].Row,saleValue,nativeRows[saleValue.Target.Id].Sale)",sparse);
         Assert.Contains("nativeRows[values[0].Target.Id].Sale",sparse);

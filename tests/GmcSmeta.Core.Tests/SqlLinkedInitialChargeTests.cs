@@ -281,6 +281,17 @@ public sealed class SqlLinkedInitialChargeTests
         Assert.Contains("main.HasValue &&",charge);
         Assert.Contains("BoundsOrdinaryLinkedPnrRead(identity,field,financial,peerOnly,completeLifecycle)",charge);
         Assert.Equal(2,charge.Split("boundByCapturedCount:boundOrdinaryLinkedPnr",StringSplitOptions.None).Length-1);
+        Assert.Contains("expectedGrossAdjustmentCents:grossAdjustment,freshLines:signature??deletion",ui);
+        Assert.DoesNotContain("freshLines:",apply); // independent terminal proofs, never reused from publication
+        var graph=charge[charge.IndexOf("private static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(",StringComparison.Ordinal)..];
+        var counted=graph.IndexOf("own=reader.GetInt32(0)",StringComparison.Ordinal);
+        var reuse=graph.IndexOf("PublishedNativeLines(identity,act,own,freshLines)",StringComparison.Ordinal);
+        Assert.True(counted>=0 && reuse>counted);
+        Assert.Contains("if(freshLines is not null) SqlFeedSnapshot.RequireSnapshot(conn,tx)",graph);
+        Assert.Contains("!peerOnly && identity is not null && freshLines is not null",graph);
+        Assert.Contains("publishedOwnLines ?? SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,own,token",graph);
+        Assert.Contains("SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,peer,token,",graph[reuse..]);
+        Assert.Contains("capturedFinancialStorage??SqlActChargeOriginal.ReadChargeFinancialStorage",graph[reuse..]);
         var reader=File.ReadAllText(Path.Combine(db,"SqlActLifecycleCommand.cs"));
         Assert.Contains("if(++count>expectedCount)",reader);
         Assert.Contains("if(++headers>expectedHeaders)",reader);

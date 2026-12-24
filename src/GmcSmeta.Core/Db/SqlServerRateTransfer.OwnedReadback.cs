@@ -76,7 +76,9 @@ public static partial class SqlServerRateTransfer
                     touches=DecodeSupplierTouches(payload,new(Intent));
                 }
                 if(supplierSwitches.Length>0 && !HasCompleteTouches(touches)) return false;
-                if(positions.Keys.Any(id=>!rows.TryGetValue(id,out var row) || !SameCoordinates(ExpectedSupplierResult(original.Rows[id],touches?.GetValueOrDefault(id)),row))) return false;
+                if(positions.Any(pair=>!rows.TryGetValue(pair.Key,out var row) ||
+                    !SameCoordinates(ExpectedSupplierResult(original.Rows[pair.Key],touches?.GetValueOrDefault(pair.Key)),row) ||
+                    pair.Value.Count==0 && !MatchesSupplierOnlyPrice(row))) return false;
                 return receipt.Changes.All(written => supplierPositions.TryGetValue(written.Target,out var position)
                     ? written.Before.Equals(supplierChanges[position].Expected) && written.After.Equals(supplierChanges[position].Desired) &&
                         written.After.MatchesNative(rows[position].Supplier)

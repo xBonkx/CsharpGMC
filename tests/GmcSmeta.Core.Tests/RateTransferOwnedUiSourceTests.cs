@@ -58,12 +58,13 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status", dialog);
         Assert.Contains("selected.ZeroReview && !OwnedPairUnavailable(selected)", dialog);
         Assert.Contains("ZeroButton.IsEnabled = canReview && !pairUnavailable", dialog);
-        Assert.Contains("!_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row) && row.Changes.Length > 0",dialog);
+        Assert.Contains("!_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row)",dialog);
+        Assert.Contains("(row.Changes.Length>0 || OwnedPurchaseMode && row.SupplierChange is not null)",dialog);
         Assert.Contains("PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => OwnedRowReady(item.Row))",dialog);
         Assert.Contains("selection.Length != PreviewGrid.SelectedItems.Count",dialog);
         Assert.Contains("selection.Any(row => !OwnedRowReady(row))",dialog);
         Assert.Contains("WriteAttempted || !ApplyButton.IsEnabled", dialog);
-        Assert.Contains("OwnedPairUnavailable(row) || _excluded.Contains(row.Source.Id)", dialog);
+        Assert.Contains("SelectedRow() is not { Target: { } target } row || !OwnedRowReady(row)",dialog);
     }
 
     [Fact]
@@ -108,7 +109,13 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("Закупочные цены и поставщики", dialog);
         Assert.Contains("if (purchase != OwnedPurchaseMode)", dialog);
         Assert.Contains("original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id)", dialog);
-        Assert.Contains("reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes, row.SupplierChange)]", dialog);
+        Assert.Contains("reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes, row.SupplierChange)], overwrite", dialog);
+        Assert.Contains("original.HasOwnedSupplierOnlyPair(row.Source.Id,target.Id)",dialog);
+        Assert.Contains("Перенести только поставщика? Цена останется без изменений.",dialog);
+        var writer=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.OwnedCommand.cs");
+        Assert.Contains("var changed=positions.Where(pair=>pair.Value.Count>0).ToArray()",writer);
+        Assert.Contains("if(changed.Length==0) return;",writer);
+        Assert.Contains("SupplierOnlyPriceDependencies",writer);
         Assert.Contains("reviewed.PreparePurchaseRates(chosen, overwrite", dialog);
         Assert.Contains("chosen.Add(new(row.Source.Id, target.Id, row.Changes,row.SupplierChange))",dialog);
         Assert.Contains("Поставщики в {supplierChanges} закупках будут назначены или заменены",dialog);

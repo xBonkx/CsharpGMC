@@ -226,7 +226,10 @@ public sealed class SqlExcelKeptFamilyTests
         Assert.Equal(ids,SqlExcelAppendCommand.UnpackSection(packet,new(intent),nonce,ids.Length,counts,independentOrders:true).Ids);
         Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,new(Intent([new(14,secondParent.Id,0,2,12),new(15,Root.Id,2,1,5)])),nonce,ids.Length,counts,independentOrders:true));
         second.Positions.Add(new(){Name="Шкаф",Unit="шт",Number="3",Quantity=1,SourceRow=9});block.LastRow=9;
-        Assert.Null(Select(Root,Member,secondParent)); // mixed roots not admitted by this case
+        var mixed=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(Root,Member,secondParent));
+        Assert.Equal(new[]{14L,15L},mixed.ExistingSections);
+        Assert.Equal(new[]{"Регулятор","Шкаф"},mixed.Added.Sections[1].Positions.Select(p=>p.Name));
+        Assert.Equal(new[]{2,1},mixed.ParentTargets.Select(p=>p.Span!.Count));
         second.Positions.RemoveAt(1);block.Sections.RemoveAt(1);first.Positions.Insert(0,root2);
         block.FirstRow=1;root2.SourceRow=1;root2.Children[0].SourceRow=2;
         // Both parents now occupy ONE physical rank domain, while Excel lists
@@ -321,9 +324,14 @@ public sealed class SqlExcelKeptFamilyTests
         Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0] with {Count=1}]));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0] with {ParentId=501}]));
         Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0] with {Order=7}]));
-        // New roots still cannot share an external-family rank domain in this packet.
+        // The new ordinary root in the external-child section joins the same packet.
         external.Positions.Add(new(){Name="Новая строка",Number="5",Unit="шт",Quantity=1,SourceRow=10});
-        block.LastRow=10;Assert.Null(Select());external.Positions.RemoveAt(1);
+        block.LastRow=10;
+        var sameDomain=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select());
+        Assert.Equal(new[]{2,3},SqlExcelAppendCommand.DescribeFamilies(sameDomain.Added).RowsPerSection);
+        Assert.Equal(2,Assert.Single(sameDomain.ParentTargets).Span!.Count);
+        Assert.Equal("Новая строка",sameDomain.Added.Sections[1].Positions[^1].Name);
+        external.Positions.RemoveAt(1);
         // Whole newly unmatched sections can now enter the SAME packet. A full
         // family before the existing child span and a second new section after
         // it force the inverse to rebase source ordinals, not native parent IDs.
@@ -384,6 +392,89 @@ public sealed class SqlExcelKeptFamilyTests
         Assert.Equal(new[]{601L,602L},rest.ExistingRows);
         Assert.Equal(new[]{allSpans[0] with {FirstIndex=0}},rest.ExistingExternalParents);
         Assert.Null(rest.ExistingParents);
+    }
+
+    [Fact]
+    public void OneRankDomainAppendsExternalChildrenAndNewRootFamiliesAfterTheShiftedSuffix()
+    {
+        var root=Root with {SourceRow=5};var member=Member with {SourceRow=6};
+        var second=Root with {Id=201,Number="2",Name="Вторая установка",SourceRow=8,HasChildren=false,
+            ExtraJson=ExcelSourceIdentity.Initial("{\"basis\":\"СП-2\"}","Вторая установка",1)};
+        var block=new ExcelImportBlock {Sheet="Лист 1",FirstRow=2,LastRow=10};var section=new ExcelImportSection{Name="П1"};
+        block.Sections.Add(section);
+        var newRoot=new ExcelImportPosition {Name="Новый узел",Number="3",Unit="шт",Quantity=1,Price=200,SourceRow=3};
+        newRoot.Children.Add(new(){Name="Регулятор",Unit="шт",Quantity=2,SourceRow=4});section.Positions.Add(newRoot);
+        var oldRoot=new ExcelImportPosition{Name=root.Name,Number=root.Number,Unit=root.Unit,Quantity=root.Quantity,Price=root.Price,SourceRow=5};
+        oldRoot.Extra["basis"]="СП-1";section.Positions.Add(oldRoot);
+        var oldChild=new ExcelImportPosition{Name=member.Name,Unit=member.Unit,Quantity=member.Quantity,SourceRow=6};
+        oldChild.Extra["basis"]="ТУ-1";oldRoot.Children.Add(oldChild);
+        oldRoot.Children.Add(new(){Name="Регулятор",Unit="шт",Quantity=2,SourceRow=7});
+        var secondRoot=new ExcelImportPosition{Name=second.Name,Number=second.Number,Unit=second.Unit,Quantity=second.Quantity,Price=second.Price,SourceRow=8};
+        secondRoot.Extra["basis"]="СП-2";secondRoot.Children.Add(new(){Name="Регулятор",Unit="шт",Quantity=3,SourceRow=9});section.Positions.Add(secondRoot);
+        section.Positions.Add(new(){Name="Новая строка",Number="4",Unit="шт",Quantity=1,SourceRow=10});
+        SqlExcelAppendCommand.SectionSelection? Select(bool includeQuantity=false,params ExcelExistingDbRow[] rows)
+        {
+            var projection=new ExcelExistingAreaProjection("",rows,new Dictionary<long,string>{{14,"П1"}},["П1"])
+                {NativeSections=[new(14,null,"П1",null)]};
+            var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),projection.Rows,
+                ExcelExistingUpdatePlan.Flatten([block]),projection.InsertionSystems);
+            return SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,projection.NativeSections,includeQuantity);
+        }
+        var selected=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(Select(false,root,member,second));
+        Assert.Equal(new[]{14L},selected.ExistingSections);
+        Assert.Equal(new[]{(root.Id,14L,1),(second.Id,14L,1)},selected.ParentTargets.Select(p=>(p.Id,p.Span!.SectionId,p.Span.Count)));
+        Assert.Equal(new[]{root.Id,member.Id,second.Id},selected.Kept.Select(p=>p.Existing.Id));
+        Assert.Equal(new[]{1,2,5,7,8},selected.Appended!.Select(p=>p.Ordinal)); // original Excel source ordinals
+        var added=Assert.Single(selected.Added.Sections);
+        Assert.Equal(new[]{7,9,3,10},added.Positions.Select(p=>p.SourceRow)); // canonical leaves first, then new root families in original order
+        var layout=SqlExcelAppendCommand.DescribeFamilies(selected.Added);
+        Assert.Equal(new[]{5},layout.RowsPerSection);Assert.Equal(new[]{0,0,0,3,0},layout.ParentOrdinals);
+        List<(long Id,long? Parent,int Order,bool OutOfKp)> old=[(root.Id,null,10,false),(member.Id,root.Id,11,false),
+            (301,null,12,false),(second.Id,null,13,false),(302,null,14,false)];
+        var plans=SqlExcelAppendCommand.PlanChildOrders(old,selected.ParentTargets.Select(p=>(p,p.Span!.Count)).ToArray());
+        Assert.Equal(new[]{12,15},plans.Select(p=>p.Order));Assert.Empty(plans[1].Shifts);
+        Assert.Equal(new[]{new SqlExcelAppendCommand.ChildOrderShift(second.Id,13,14),new SqlExcelAppendCommand.ChildOrderShift(301,12,13),
+            new SqlExcelAppendCommand.ChildOrderShift(302,14,16)},plans[0].Shifts);
+        int tail=SqlExcelAppendCommand.ChildTailOrder(14,2,3);Assert.Equal(17,tail);
+        Assert.Equal(int.MaxValue,SqlExcelAppendCommand.ChildTailOrder(int.MaxValue-3,2,1));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlExcelAppendCommand.ChildTailOrder(int.MaxValue-3,2,2));
+        SqlKpCopyUndoSql.RootAppendTarget[] targets=[new(14,tail)];
+        SqlServerExcelPositionBatch.ExternalParent[] spans=[new(14,root.Id,0,1,12),new(14,second.Id,1,1,15)];
+        long[] ids=[601,602,501,502,503];
+        var shape=SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,spans);
+        Assert.Equal(new[]{(601L,14L,(long?)root.Id,12),(602L,14L,(long?)second.Id,15),(501L,14L,(long?)null,17),
+            (502L,14L,(long?)501,18),(503L,14L,(long?)null,19)},shape.Select(row=>(row.Id,row.SystemId,row.ParentId,row.Order)));
+        using var stage=SqlServerExcelPositionBatch.NewTable();int index=0;long chars=0;
+        foreach(var span in spans)
+        {
+            var externalFamily=new ExcelImportSection{Name="П1"};externalFamily.Positions.AddRange(added.Positions.Skip(span.FirstIndex).Take(span.Count));
+            SqlServerExcelPositionBatch.AddSectionRows(stage,14,externalFamily,ref index,ref chars,_=>throw new InvalidOperationException(),default,span.Order,"hash",externalChildren:true);
+        }
+        var ordinary=new ExcelImportSection{Name="П1"};ordinary.Positions.AddRange(added.Positions.Skip(2));
+        Assert.Equal(2,SqlServerExcelPositionBatch.AddSectionRows(stage,14,ordinary,ref index,ref chars,_=>throw new InvalidOperationException(),default,tail,"hash"));
+        Assert.Equal(new[]{(0,(int?)-1,12),(1,(int?)-1,15),(2,(int?)null,17),(3,(int?)2,18),(4,(int?)null,19)},stage.Rows.Cast<System.Data.DataRow>().Select(r=>
+            ((int)r["idx"],r.IsNull("parent_idx")?null:(int?)r["parent_idx"],(int)r["row_order"])));
+        var op=Guid.NewGuid();var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");var epoch=Guid.NewGuid();
+        var marker=new SqlWriteChange(new(SqlWriteEntity.Contract,42,"excel_append_operation"),SqlWriteValue.From(null),SqlWriteValue.From(op.ToString("N")));
+        var changes=new[]{marker}.Concat(plans.SelectMany(p=>p.Shifts).Select(shift=>new SqlWriteChange(new(SqlWriteEntity.Position,shift.Id,"order"),
+            SqlWriteValue.From(shift.Before),SqlWriteValue.From(shift.After))));
+        SqlWriteIntent Intent(int rootOrder)=>new(op,session,SqlExcelAppendCommand.FixtureKind,changes,
+            [new(new(SqlWriteEntity.Contract,42,"excel_spec_history"),SqlWriteValue.From(SqlActSignatureCommand.Digest(new{rootOrder,spans})))],protocolEpoch:epoch);
+        var intent=Intent(tail);var allIds=new[]{14L}.Concat(ids).ToArray();
+        var proof=new SqlExcelAppendCommand.SectionProof(allIds,tail,23,new string('A',64),new string('B',64));
+        var packet=SqlExcelAppendCommand.PackSection(intent,nonce,proof,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:true);
+        Assert.Equal(allIds,SqlExcelAppendCommand.UnpackSection(packet,new(intent),nonce,allIds.Length,layout.RowsPerSection,layout.ParentOrdinals,independentOrders:true).Ids);
+        Assert.Throws<InvalidDataException>(()=>SqlExcelAppendCommand.UnpackSection(packet,new(Intent(tail-1)),nonce,allIds.Length,
+            layout.RowsPerSection,layout.ParentOrdinals,independentOrders:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape([new(14,15)],ids,layout.RowsPerSection,layout.ParentOrdinals,spans));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,[0,0,0,2,0],spans));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyUndoSql.AppendedRootsAndChildrenShape(targets,ids,layout.RowsPerSection,layout.ParentOrdinals,[spans[0],spans[1] with {FirstIndex=2}]));
+        // Bounded exact quantity scenarios retain their existing route; a qty
+        // mutation is not newly enabled in this mixed rank domain.
+        var independent=root with {Id=301,Number="5",Name="Старая строка",SourceRow=11,HasChildren=false,Quantity=2m,
+            ExtraJson=ExcelSourceIdentity.Initial("{}","Старая строка",2m)};
+        section.Positions.Add(new(){Name=independent.Name,Number=independent.Number,Unit=independent.Unit,Quantity=3m,Price=independent.Price,SourceRow=11});
+        block.LastRow=11;Assert.Null(Select(true,root,member,second,independent));
     }
 
     [Fact]

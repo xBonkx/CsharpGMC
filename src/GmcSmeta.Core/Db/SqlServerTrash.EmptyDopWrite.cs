@@ -8,7 +8,9 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerTrash
 {
-    internal sealed record EmptyDopFamilyWitness(string MainNative, string AgreementNative, string FolderNative, string ObjectName);
+    internal sealed record EmptyDopActWitness(long VatRateBits, string Native);
+    internal sealed record EmptyDopFamilyWitness(string MainNative, string AgreementNative, string FolderNative, string ObjectName,
+        EmptyDopActWitness? RetainedActs = null);
 
     private static readonly UTF8Encoding EmptyDopStrictText = new(false, true);
 
@@ -67,7 +69,80 @@ public static partial class SqlServerTrash
                 folder.Members.Count(e => e.Id == child && e.Order == evidence.Order && e.CompanyId == evidence.CompanyId) != 1 ||
             folder.Members.Any(e => e.Id != expectedChildId && e.Order == evidence.Order))
             throw new SqlWriteDependencyException("Исходное место ДС в объекте изменилось или уже занято.");
-        return new(nativeFamily, card.Native, EmptyDopFolderNativeDigest(folder, expectedChildId), folder.Name);
+        var acts = retained.Length == 0 ? null :
+            ReadRetainedDopActs(conn, tx, evidence, members, expectedChildId, token);
+        return new(nativeFamily, card.Native, EmptyDopFolderNativeDigest(folder, expectedChildId), folder.Name, acts);
+    }
+
+    // The existing object/agreement exclusive membership scope also fences
+    // ordinary act edits and signing. The selected DS has no act; all retained
+    // native headers/lines and KS-3 storage must remain identical through the
+    // paired lifecycle. Use the same native peer read as act deletion/creation.
+    private static EmptyDopActWitness? ReadRetainedDopActs(SqlConnection conn, SqlTransaction tx,
+        EmptyDopEvidence evidence, IReadOnlyList<long> members, long? selected, CancellationToken token)
+    {
+        using var count = new SqlCommand($"""
+            SELECT (SELECT COUNT(*) FROM (SELECT TOP({SqlActChargeOriginal.MaxNativePeerActs + 1}) a.id
+                    FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                    WHERE c.agreement_id=@agreement) a0),
+                (SELECT COUNT(*) FROM (SELECT TOP({SqlActChargeOriginal.MaxNativeActLines + 1}) l.id
+                    FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
+                    JOIN dbo.contracts c ON c.id=a.contract_id WHERE c.agreement_id=@agreement) l0),
+                main.vat_rate, CONVERT(bit,CASE WHEN NOT EXISTS(
+                    SELECT 1 FROM dbo.contracts c WHERE c.agreement_id=@agreement AND
+                    (c.form IS NULL OR DATALENGTH(c.form)<>0 OR c.smr_mode IS NULL OR
+                     DATALENGTH(c.smr_mode)<>6 OR CONVERT(varbinary(32),c.smr_mode)<>0x730075006D00 OR
+                     c.vat_rate IS NULL OR CONVERT(binary(8),c.vat_rate)<>CONVERT(binary(8),main.vat_rate)))
+                    AND NOT EXISTS(SELECT 1 FROM dbo.acts a
+                    JOIN dbo.contracts c ON c.id=a.contract_id
+                    JOIN dbo.act_lines l ON l.act_id=a.id
+                    LEFT JOIN dbo.positions p ON p.id=l.position_id
+                    LEFT JOIN dbo.systems sy ON sy.id=p.system_id
+                    WHERE c.agreement_id=@agreement AND (sy.contract_id IS NULL OR sy.contract_id<>a.contract_id))
+                    THEN 1 ELSE 0 END)
+            FROM dbo.contracts main WHERE main.id=@main;
+            """, conn, tx);
+        count.Parameters.Add("@agreement", SqlDbType.BigInt).Value = evidence.AgreementId;
+        count.Parameters.Add("@main", SqlDbType.BigInt).Value = evidence.ParentMainId;
+        int acts, lines;
+        long vatBits;
+        using (var cancellation = SqlReadCancellation.Register(count, token))
+        using (var reader = SqlReadCancellation.ExecuteReader(count, token))
+        {
+            if (!reader.Read()) throw InvalidEmptyDop();
+            acts = reader.GetInt32(0);
+            lines = reader.GetInt32(1);
+            if (acts == 0 && lines == 0)
+            {
+                if (reader.Read() || reader.NextResult()) throw InvalidEmptyDop();
+                return null;
+            }
+            if (acts > SqlActChargeOriginal.MaxNativePeerActs || lines > SqlActChargeOriginal.MaxNativeActLines ||
+                reader.IsDBNull(2) || !double.IsFinite(reader.GetDouble(2)) || !SqlFlag.Read(reader, 3))
+                throw new SqlWriteDependencyException("Не подтверждён обычный местный состав КС других ДС.");
+            vatBits = BitConverter.DoubleToInt64Bits(reader.GetDouble(2));
+            if (reader.Read() || reader.NextResult()) throw InvalidEmptyDop();
+        }
+        var scope = SqlServerKsContractScope.Read(conn, evidence.ParentMainId, 32, token, tx,
+            requireOverview: true, membershipOnly: true);
+        var retained = scope.Documents.Where(d => d.Id != selected).OrderBy(d => d.Id).ToArray();
+        if (scope.LegalAgreementId != evidence.AgreementId ||
+            !retained.Select(d => d.Id).ToHashSet().SetEquals(members) ||
+            scope.Acts.Count != acts || scope.Acts.Any(a => a.ContractId == selected) ||
+            selected.HasValue && !scope.Documents.Any(d => d.Id == selected))
+            throw new SqlWriteDependencyException("Изменился исходный юридический состав КС.");
+        var native = SqlActLifecycleCommand.ReadNativeDeletionLines(conn, tx, 0, lines, token,
+            agreementId: evidence.AgreementId, expectedPeerActs: acts, boundByCapturedCount: true);
+        return new(vatBits, SqlActSignatureCommand.Digest(new
+        {
+            Documents = retained, Acts = scope.Acts.OrderBy(a => a.Id).ToArray(),
+            scope.AgreementNumber,
+            Storage = scope.Storage is { } storage ? new
+            {
+                storage.Ledger, storage.Order, storage.Initial, storage.Opening, storage.OptionalDeductions
+            } : null,
+            Native = native
+        }));
     }
 
     internal sealed class SqlEmptyDopTrashCommand : ISqlWriteAdapter
@@ -172,6 +247,7 @@ public static partial class SqlServerTrash
             var envelope = JsonSerializer.SerializeToElement(dump, JsonOptions);
             if (RequireEmptyDopEnvelope(envelope) != evidence)
                 throw new SqlWriteDependencyException("Не подтверждён точный снимок ДС.");
+            if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);
             _ = RequireNoExternalDependencies(conn, tx, envelope);
             var document = Workspace.ReadDocumentMetadata(conn, checked((int)evidence.OldId), token, tx)
                 ?? throw new SqlWriteDependencyException("ДС больше не существует.");

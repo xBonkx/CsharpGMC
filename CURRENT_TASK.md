@@ -2,11 +2,11 @@
 
 [Правила](AGENTS.md) · [Команды и карточки](docs/S1_START.md) · [Карта](docs/README.md)
 
-24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 40 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
+24.12.2026 · [Открытые шаги S‑01](docs/S1_START.md#как-читать-прогресс) · [передача 46 подпунктов](docs/S1_ACCEPTANCE.md#s01-steps-2412). Завершённые шаги переносить в приёмку в том же коммите.
 
 24.12.2026 · [S‑01 · прогресс по сценариям](docs/S1_START.md#как-читать-прогресс). Отмечать законченные подпункты в том же коммите, родительские вопросы остаются открыты.
 
-24.12.2026 · [A1226–A1231](docs/S1_ACCEPT_A1000.md#s01-accept-a1226): mixed child+new sections, KS opening 3→1, 4 mixed independent edits, bulk mixed supplier create/switch, empty DS retained siblings, company qty up to 128. Release/App и Pilot.E2E build 0 ошибок; Core.Tests 1741/1754, 12 прежних сбоев и один таймаут (повтор 65/65). Открытая очередь №01–15; приёмка отдельно, без выпуска.
+24.12.2026 · [A1232–A1237](docs/S1_ACCEPT_A1000.md#s01-accept-a1232): mixed same-section import, linked KS own-lines 1→0, four independent edits all orders, supplier-only transfer, neutral empty DS with retained signed acts, company plan sparse. Release/App и Pilot.E2E build 0 ошибок; Core.Tests 1784/1796, 12 прежних сбоев. Открытая очередь №01–15, 46 переданных и 136 открытых подпунктов; приёмка отдельно, без выпуска.
 
 Приоритет у КП, Материалов, Сводной, Итогов и КС‑2/КС‑3. Не ждать Pilot для реализации. Сохранить защиту совместной записи. Первый экран по высоте таблицы, отклик сразу, тяжёлые расчёты и SQL в фоне. Предпросмотр не подтверждает сохранение.
 

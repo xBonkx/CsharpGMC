@@ -33,7 +33,7 @@ internal sealed partial class SqlExcelAppendCommand
     private RootTarget[] RootTargets => spec!.ExistingTargets ?? [new(spec.ExistingSection!.Value,spec.ExistingOrder!.Value)];
     private bool MixedAppend => spec?.ExistingTargets is { } targets && targets.Any(t=>t.Id==0);
     private bool HasExternalChildren => spec?.ChildParent is not null || spec?.ChildParents is {Length:>0};
-    private bool ChildOnly => HasExternalChildren && ChildTargetsWithSpans.Select(p=>p.Span!.SectionId).Distinct().Count()==sectionCount;
+    private bool ChildOnly => HasExternalChildren && ChildTargetsWithSpans.Sum(p=>p.Span!.Count)==SectionRows;
     private ChildAppendTarget[] ChildTargets => spec?.ChildParents ?? (spec?.ChildParent is { } parent ? [parent] : []);
     private ChildOrderShift[]? ChildShifts => spec?.ChildParents is { } parents && parents.Any(p=>p.Shifts is {Length:>0})
         ? parents.SelectMany(p=>p.Shifts??[]).ToArray() : spec?.ChildParent?.Shifts;
@@ -189,6 +189,7 @@ internal sealed partial class SqlExcelAppendCommand
         var childParents=new List<ChildAppendTarget>();
         var changed=new List<int>();
         var appended=new List<ExcelExistingSourceRow>();
+        bool mixedRankDomain=false;
         int index=0;
         foreach(var section in block.Sections)
         {
@@ -202,7 +203,7 @@ internal sealed partial class SqlExcelAppendCommand
             if (section.Positions.Any(p=>p.Children.Count!=0) && section.Positions.GroupBy(p=>Normal(p.Name))
                 .Any(group=>group.Skip(1).Any() && group.Any(p=>p.Children.Count!=0)))return null;
             ExcelImportSection? selected=null;
-            bool selectedChildren=false;
+            var ordinaryTail=new List<ExcelImportPosition>();
             foreach(var p in section.Positions)
             {
                 if (p.SourceRow<=0 || !sourceRows.Add(p.SourceRow) ||
@@ -228,10 +229,8 @@ internal sealed partial class SqlExcelAppendCommand
                     {
                         var parent=diff.Existing!;
                         int expected=parent.OrdinaryFamilyChildCount!.Value;
-                        if(selected is not null && !selectedChildren ||
-                            !Keep(p,diff,source,null,true,expected) || rootLabels!.GetValueOrDefault((path,Normal(parent.Name)))!=1)
+                        if(!Keep(p,diff,source,null,true,expected) || rootLabels!.GetValueOrDefault((path,Normal(parent.Name)))!=1)
                             return null;
-                        selectedChildren=true;
                         childParents.Add(new(parent.Id,parent.Name,expected,Span:new(owner!.Value.Id,p.Children.Count-expected)));
                         if(selected is null)
                         {
@@ -242,7 +241,6 @@ internal sealed partial class SqlExcelAppendCommand
                     }
                     else if (adding)
                     {
-                        if(selectedChildren)return null;
                         // A new family must have a genuinely new parent label, including
                         // any original Excel alias of an existing parent with another unit.
                         if (duplicateKeys.Contains(Key(section.Name,p.Name,p.Unit)) || oldKeys.Contains(Key(section.Name,p.Name,p.Unit)) ||
@@ -254,7 +252,7 @@ internal sealed partial class SqlExcelAppendCommand
                             selected=new(){Name=section.Name};
                             added.Sections.Add(selected);
                         }
-                        selected.Positions.Add(p);
+                        ordinaryTail.Add(p);
                         appended.Add(source);
                     }
                     else if (!Keep(p,diff,source,null,family) ||
@@ -323,6 +321,13 @@ internal sealed partial class SqlExcelAppendCommand
                 keep.Add(new(source,old));
                 return true;
             }
+            if(selected is not null && ordinaryTail.Count!=0)
+            {
+                // The exact external child spans enter first (legacy slots);
+                // every newly unmatched root/family is appended after the shifted suffix.
+                mixedRankDomain|=selected.Positions.Count!=0;
+                selected.Positions.AddRange(ordinaryTail);
+            }
             if (!exists)
             {
                 existingSections.Add(0);
@@ -331,9 +336,10 @@ internal sealed partial class SqlExcelAppendCommand
         }
         if(added.Sections.Count==0)return null;
         bool existing=existingSections.Any(id=>id>0);
-        if(appended.Count!=added.PositionCount)return null;
+        if(appended.Count!=added.PositionCount || mixedRankDomain && changed.Count!=0)return null;
         // An existing single family per section retains its old wire representation.
-        if(childParents.Count==existingSections.Count && childParents.Select(p=>p.Span!.SectionId).Distinct().Count()==existingSections.Count)
+        if(childParents.Count==existingSections.Count && childParents.Sum(p=>p.Span!.Count)==added.PositionCount &&
+            childParents.Select(p=>p.Span!.SectionId).Distinct().Count()==existingSections.Count)
             for(int i=0;i<childParents.Count;i++)childParents[i]=childParents[i] with {Span=null};
         return new(CopyBlock(added),keep.AsReadOnly(),existing ? existingSections.ToArray() : [],childParents.Count==1 ? childParents[0] : null,
             changed.Count==0 ? null : changed.ToArray(),appended.AsReadOnly(),childParents.Count>1 ? childParents.ToArray() : null);
@@ -616,7 +622,8 @@ internal sealed partial class SqlExcelAppendCommand
         foreach(var domain in domains)
         {
             int i=Array.IndexOf(sections,domain.Key);
-            if(i<0 || domain.Sum(p=>(long)p.Span!.Count)!=counts[i] || orders is not null && domain.First().Span!.Order!=orders[i])throw Stale();
+            long count=domain.Sum(p=>(long)p.Span!.Count);
+            if(i<0 || count>counts[i] || orders is not null && count==counts[i] && domain.First().Span!.Order!=orders[i])throw Stale();
         }
         return parents;
     }
@@ -628,9 +635,19 @@ internal sealed partial class SqlExcelAppendCommand
     {
         if(sections.Length!=block.Sections.Count || sections.Any(id=>id<0))throw Stale();
         var childSections=children.Select(p=>p.Span!.SectionId).Distinct().ToArray();
-        var plans=ReadChildPlans(conn,tx,doc,childSections,children,ct);
-        var childTargets=children.Select((parent,i)=>(parent.Span!.SectionId,plans[i].Order)).GroupBy(p=>p.SectionId)
-            .ToDictionary(g=>g.Key,g=>new RootTarget(g.Key,g.First().Order));
+        var (plans,lastOrders)=ReadChildPlans(conn,tx,doc,childSections,children,ct);
+        var childTargets=new Dictionary<long,RootTarget>();
+        var domains=children.Select((parent,i)=>(parent,i)).GroupBy(p=>p.parent.Span!.SectionId).ToArray();
+        for(int i=0;i<domains.Length;i++)
+        {
+            var domain=domains[i];int slot=Array.IndexOf(sections,domain.Key);
+            if(slot<0)throw Stale();
+            int externalRows=domain.Sum(p=>p.parent.Span!.Count);
+            int ordinaryRows=block.Sections[slot].Positions.Sum(p=>checked(1+p.Children.Count))-externalRows;
+            if(ordinaryRows<0)throw Stale();
+            int order=ordinaryRows==0 ? plans[domain.First().i].Order : ChildTailOrder(lastOrders[i],externalRows,ordinaryRows);
+            childTargets.Add(domain.Key,new(domain.Key,order));
+        }
         var targets=new RootTarget[sections.Length];
         var ordinary=new ExcelImportBlock();var ordinaryIds=new List<long>();var ordinarySlots=new List<int>();
         for(int i=0;i<sections.Length;i++)
@@ -648,7 +665,7 @@ internal sealed partial class SqlExcelAppendCommand
         return (targets,plans);
     }
 
-    private static ChildOrderPlan[] ReadChildPlans(SqlConnection conn,SqlTransaction tx,long doc,long[] sections,ChildAppendTarget[] parents,CancellationToken ct)
+    private static (ChildOrderPlan[] Plans,int[] LastOrders) ReadChildPlans(SqlConnection conn,SqlTransaction tx,long doc,long[] sections,ChildAppendTarget[] parents,CancellationToken ct)
     {
         var domains=parents.Select((parent,index)=>(parent,index)).GroupBy(pair=>pair.parent.Span!.SectionId).ToArray();
         if(!domains.Select(g=>g.Key).SequenceEqual(sections))throw Stale();
@@ -683,7 +700,17 @@ internal sealed partial class SqlExcelAppendCommand
             if(local.Any(p=>p.Shifts.Length!=0) && !nativeOrder[i])throw Stale();
             for(int j=0;j<domain.Length;j++)plans[domain[j].index]=local[j];
         }
-        return plans;
+        return (plans,rows.Select(domain=>domain[^1].Order).ToArray());
+    }
+
+    internal static int ChildTailOrder(int nativeLastOrder,int addedChildren,int ordinaryRows)
+    {
+        // Every proved insertion either shifts the native suffix or occupies
+        // the next rank after its last row. Hence the final maximum grows by
+        // exactly the number of inserted direct children, even across gaps.
+        long tail=(long)nativeLastOrder+addedChildren+1;
+        if(addedChildren<1 || ordinaryRows<1 || tail<0 || tail+ordinaryRows-1>int.MaxValue)throw Stale();
+        return (int)tail;
     }
 
     // Prove all existing direct families in the same original rank domain,
@@ -817,6 +844,7 @@ internal sealed partial class SqlExcelAppendCommand
         var parents=Layout.ParentOrdinals;
         var targets=StagedExistingAppend ? RootTargets : null;
         var children=ExternalParents;
+        var externalCounts=children?.GroupBy(p=>p.SystemId).ToDictionary(g=>g.Key,g=>g.Sum(p=>p.Count));
         bool extended=parents is not null || targets is not null;
         var rows=!extended ?
             "SELECT i.idx,i.id,r.system_id,r.row_order FROM #excel_ids i JOIN #excel_rows r ON r.idx=i.idx ORDER BY i.idx;" :
@@ -853,7 +881,7 @@ internal sealed partial class SqlExcelAppendCommand
                     if(children is not null && spanIndex<children.Length && index>=children[spanIndex].FirstIndex+children[spanIndex].Count)spanIndex++;
                     SqlServerExcelPositionBatch.ExternalParent? external=children is not null && spanIndex<children.Length && index>=children[spanIndex].FirstIndex ? children[spanIndex] : null;
                     var rank=external is { } span ? (long)span.Order+index-span.FirstIndex :
-                        targets?[section] is {Id:>0} existing ? (long)existing.Order+row : row;
+                        targets?[section] is {Id:>0} existing ? (long)existing.Order+row-(externalCounts?.GetValueOrDefault(existing.Id)??0) : row;
                     if (!rd.Read() || SqlInteger.ReadInt32(rd,0)!=index ||
                         SqlInteger.ReadInt64(rd,2)!=ids[section] || SqlInteger.ReadInt32(rd,3)!=rank)throw Stale();
                     if (extended)
@@ -997,7 +1025,6 @@ internal sealed partial class SqlExcelAppendCommand
                 if(externalBySection?.Contains(target.Id)==true)
                 {
                     var domain=externalBySection[target.Id];int offset=0;
-                    if(domain.First().Order!=target.Order)throw Stale();
                     foreach(var span in domain)
                     {
                         if(span.FirstIndex!=index-targets.Length+offset || (long)offset+span.Count>rows.Length)throw Stale();
@@ -1008,7 +1035,12 @@ internal sealed partial class SqlExcelAppendCommand
                         projected!.Add(span with {FirstIndex=existingRows.Count+offset});
                         offset+=span.Count;
                     }
-                    if(offset!=rows.Length)throw Stale();
+                    if(offset==rows.Length ? domain.First().Order!=target.Order : domain.Any(span=>(long)span.Order+span.Count>target.Order))throw Stale();
+                    if(parents is not null && offset<rows.Length)
+                    {
+                        int prefixEnd=index-targets.Length+offset;
+                        foreach(var parent in parents.AsSpan(prefixEnd,rows.Length-offset))if(parent>0 && parent<=prefixEnd)throw Stale();
+                    }
                 }
                 if(existingParents is not null)
                     foreach(var parent in parents!.AsSpan(index-targets.Length,rows.Length))

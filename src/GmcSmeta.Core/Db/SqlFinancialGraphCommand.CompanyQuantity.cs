@@ -313,26 +313,32 @@ internal sealed partial class SqlFinancialGraphCommand
 
     private static SqlFinancialGraphOriginal? ConfirmOwnCompanyScalarRows(SqlFinancialGraphOriginal displayed,
         SqlEstimateIdentityOriginal native,SqlWriteFeedCursor floor,
-        IReadOnlyList<(SqlWriteAppliedChange Value,SqlWriteValue NativeMap,SqlWriteValue? NativeSale)> rows,
-        SqlLinkedFinancialGraph.Snapshot terminal,Func<IReadOnlyList<long>,bool> currentRoots,Func<bool> termsCurrent)
+        IReadOnlyList<(SqlWriteAppliedChange Value,SqlWriteValue NativeMap,SqlWriteValue? NativePrice)> rows,
+        SqlLinkedFinancialGraph.Snapshot terminal,Func<IReadOnlyList<long>,bool>? currentRoots,Func<bool> termsCurrent,
+        SqlMaterialMarkupOriginal? planned=null)
     {
         var ids=rows.Select(r=>r.Value.Target.Id).ToArray();
         if (!displayed.EstimateCells || displayed.SummaryLink is not null || !native.EstimateCells || native.Nonce!=displayed.FixtureNonce ||
-            native.Owner!=displayed.Identity || floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
-            !SupportsDirectCompanyQuantities(displayed,ids)) return null;
-        foreach(var (value,nativeMap,nativeSale) in rows)
+            native.Owner!=displayed.Identity || floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch) return null;
+        // A purchased plan carries a different native proof: it must own the
+        // exact existing procurement row and NULL fact, not prove its absence.
+        if (planned is null ? !SupportsDirectCompanyQuantities(displayed,ids) :
+            rows.Count!=1 || rows[0].Value.Target.Field!="purchase_price" || planned.PositionId!=ids[0] ||
+            !SupportsMaterialsPlannedPurchase(displayed with {Graph=terminal},planned) ||
+            !terminal.Cells.TryGetValue(new(SqlWriteEntity.Position,ids[0],"price"),out var sale) || !sale.Equals(planned.Sale.Price)) return null;
+        foreach(var (value,nativeMap,nativePrice) in rows)
         {
             var id=value.Target.Id;
             if (!native.Rows.TryGetValue(id,out var row) || native.HasChildren(id) || row is not { Parent:null,StageSource:null,Outside:false } ||
-                (value.Target.Field=="price" ? nativeSale is null || !nativeSale.Equals(value.After) || !Matches("qty",row.Quantity) :
+                (value.Target.Field is "price" or "purchase_price" ? nativePrice is null || !nativePrice.Equals(value.After) || !Matches("qty",row.Quantity) :
                     value.Target.Field!="qty" || !row.Quantity.Equals(value.After)) || !row.Formulas.Equals(nativeMap) ||
                 !terminal.Cells.TryGetValue(value.Target,out var post) || !post.Equals(value.After) ||
                 !Matches("formulas",nativeMap) || !Matches("system_id",SqlWriteValue.From(row.System)) || !Matches("name",row.Name) || !Matches("unit",row.Unit)) return null;
             bool Matches(string field,SqlWriteValue value) => terminal.Cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var cell) && cell.Equals(value);
         }
         if(!SqlLinkedFinancialGraph.OwnLeafTermsCurrent(displayed.Graph,displayed.Identity,termsCurrent) ||
-            !currentRoots(ids)) return null;
-        // Same immutable membership: only native quantities or one sale price
+            planned is null && currentRoots?.Invoke(ids)!=true) return null;
+        // Same immutable membership: only native quantities or one price
         // changed, not an owner, procurement, dependency, or area/formula witness.
         return displayed with { Graph=terminal };
     }

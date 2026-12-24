@@ -93,6 +93,7 @@ public static partial class SqlServerTrash
             SqlEmptyDopTrashCommand.RequireSourceReceipt(conn, tx, cursor.ProtocolEpoch, nonce, evidence,
                 record.PayloadDigest, record.Entry.Id, token);
             var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, null, forWrite, token);
+            if (family.RetainedActs is { } acts) RequireNeutralEmptyDop(envelope, acts.VatRateBits);
             SqlEmptyDopTrashCommand.RequireDocumentShape(conn, tx, evidence, forWrite, present: false, token);
             _ = RequireNoExternalDependencies(conn, tx, envelope);
             return new(record.Entry, record.Digest, record.PayloadDigest, cursor, evidence, family, envelope.Clone());

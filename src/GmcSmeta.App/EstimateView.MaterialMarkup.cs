@@ -157,7 +157,7 @@ public partial class EstimateView
             var value=command switch
             {
                 SqlFinancialGraphCommand company => company.OwnLiteralCompanyQuantity(receipt,session) ??
-                    (sparse.Writes.Length==1 ? company.OwnLiteralCompanySale(receipt,session) : null),
+                    (sparse.Writes.Length==1 ? company.OwnLiteralCompanySale(receipt,session) ?? company.OwnLiteralCompanyPlan(receipt,session) : null),
                 SqlEstimateIdentityCommand identity when sparse.Writes.Length==1 || identity.ForwardQuantityInput is not null =>
                     identity.OwnLiteralCompanyQuantity(receipt,session,before),
                 _=>null
@@ -166,7 +166,8 @@ public partial class EstimateView
                 !before.Rows.ContainsKey(value.Target.Id)) return null;
             values.Add(value);
         }
-        if(!SqlFinancialGraphCommand.SupportsDirectCompanyQuantities(prior.Original,values.Select(v=>v.Target.Id))) return null;
+        bool companyPlan=values is [var planValue] && planValue.Target.Field=="purchase_price";
+        if(!companyPlan && !SqlFinancialGraphCommand.SupportsDirectCompanyQuantities(prior.Original,values.Select(v=>v.Target.Id))) return null;
         try
         {
             if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)) return null;
@@ -179,14 +180,24 @@ public partial class EstimateView
                 identityReady: (row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
             if (document is null || nativeRows.Count!=values.Count || document.RoundRows!=sparse.Document.RoundRows ||
                 values.Any(v=>!nativeRows.ContainsKey(v.Target.Id))) return null;
-            var advanced=values is [var saleValue] && saleValue.Target.Field=="price"
+            // The plan/fact operand query was already required on full readback.
+            // Reuse it here rather than reread the entire financial graph.
+            SqlMaterialMarkupOriginal? plan=companyPlan
+                ? SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,[values[0].Target.Id],snapshotRead:true).SingleOrDefault() : null;
+            token.ThrowIfCancellationRequested();
+            if(companyPlan && plan is null) return null;
+            var advanced=plan is not null ? before.AfterOwnCompanyPurchase(nonce,owner,nativeRows[plan.PositionId].Row,values[0],plan.Plan.Price) :
+                values is [var saleValue] && saleValue.Target.Field=="price"
                 ? before.AfterOwnCompanySale(nonce,owner,nativeRows[saleValue.Target.Id].Row,saleValue,nativeRows[saleValue.Target.Id].Sale)
                 : before.AfterOwnCompanyQuantities(nonce,owner,values.Select(v=>(nativeRows[v.Target.Id].Row,v)).ToArray());
             if (advanced is null) return null;
             if (sparse.Writes is [(SqlFinancialGraphCommand command,var receipt)])
             {
-                var financial=AdvanceOwnCompanyQuantity(conn,tx,command,receipt,prior.Original,advanced,floor,page,session,token,
-                    nativeRows[values[0].Target.Id].Sale);
+                var financial=plan is not null
+                    ? command.AfterOwnCompanyPlan(prior.Original,advanced,floor,page,receipt,session,plan,
+                        ()=>SqlLinkedFinancialGraph.LiteralTermsCurrent(conn,tx,prior.Original.Graph,token))
+                    : AdvanceOwnCompanyQuantity(conn,tx,command,receipt,prior.Original,advanced,floor,page,session,token,
+                        nativeRows[values[0].Target.Id].Sale);
                 return financial is null ? null : new(document,metadata,advanced,new(cursor,financial));
             }
             bool RootsCurrent(IReadOnlyList<long> ids)=>SqlFinancialGraphCommand.IndependentCompanyRowsCurrent(conn,tx,advanced.Owner,ids,token);

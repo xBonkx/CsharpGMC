@@ -78,6 +78,115 @@ public sealed class SqlMaterialsPlannedPurchaseTests
         Assert.Equal(graph.Graph.Cells[P("price")], redo.ExpectedGraph.Cells[P("price")]);
     }
 
+    private static (SqlFinancialGraphOriginal Graph,SqlMaterialMarkupOriginal Row,SqlEstimateIdentityOriginal Identity) LiteralParent(double? initial)
+    {
+        var (graph,row)=Original(71,null,initial);var cells=graph.Graph.Cells.ToDictionary();
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        cells[P("qty")]=V(6d);cells[P("formulas")]=V("{}");
+        cells[new(SqlWriteEntity.Object,graph.Identity.ObjectId,"archived")]=V(false);
+        graph=graph with {Graph=new(1,cells),EstimateCells=true,IndependentCompanyQuantities=new HashSet<long>()};
+        row=row with {
+            Sale=new(row.Sale.Identity,cells[P("price")],cells[P("formulas")],SqlPositionNumericField.SalePrice),
+            Plan=new(row.Plan.Identity,cells[P("purchase_price")],cells[P("formulas")],SqlPositionNumericField.PurchasePrice)};
+        var native=new SqlEstimateIdentityOriginal(graph.FixtureNonce,graph.Identity,[
+            new(3,2,null,null,false,V("Example"),V("pcs"),V(null),V(6d),V(null),V("{}"),V("{}"))]){EstimateCells=true};
+        return (graph,row,native);
+    }
+
+    private static SqlWriteReceipt Receipt(SqlFinancialGraphCommand cmd)=>
+        new(cmd.Intent,cmd.Intent.Changes.Select(d=>new SqlWriteAppliedChange(d.Target,d.Expected,d.Desired)));
+
+    private static SqlMaterialMarkupOriginal NativePlan(SqlMaterialMarkupOriginal row,SqlFinancialGraphCommand command)=>
+        row with {Plan=new(row.Plan.Identity,command.ExpectedGraph.Cells[P("purchase_price")],command.ExpectedGraph.Cells[P("formulas")],
+            SqlPositionNumericField.PurchasePrice)};
+
+    [Theory]
+    [InlineData("ok",1)]
+    [InlineData("terms",1)]
+    [InlineData("fact-zero",0)]
+    [InlineData("different-purchase",0)]
+    [InlineData("missing-purchase",0)]
+    [InlineData("price-native",0)]
+    [InlineData("sale-native",0)]
+    [InlineData("native-qty",0)]
+    [InlineData("map",0)]
+    [InlineData("owner",0)]
+    [InlineData("peer",0)]
+    [InlineData("silent",0)]
+    [InlineData("formula",0)]
+    [InlineData("membership",0)]
+    [InlineData("previous",0)]
+    public void CompanyPlanLiteralKeepsExactWriterGraphOnlyWithActualNativePlanAndNullInvoice(string mode,int termReads)
+    {
+        var (graph,row,identity)=LiteralParent(2d);
+        var session=Guid.NewGuid();
+        var command=SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(graph,row,mode=="formula"?"3*4":"12",Guid.NewGuid(),session);
+        var receipt=Receipt(command);
+        var value=command.OwnLiteralCompanyPlan(receipt,session);
+        Assert.Equal(mode!="formula",value is not null);
+        var current=NativePlan(row,command);
+        SqlWriteValue V(object? value)=>SqlWriteValue.From(value);
+        current=mode switch
+        {
+            "fact-zero"=>current with {Fact=V(0d)},
+            "different-purchase"=>current with {ProcurementId=72},
+            "missing-purchase"=>current with {ProcurementId=null},
+            "price-native"=>current with {Plan=new(current.Plan.Identity,V(Math.BitIncrement(12d)),current.Plan.Formulas,SqlPositionNumericField.PurchasePrice)},
+            "sale-native"=>current with {Sale=new(current.Sale.Identity,V(Math.BitIncrement(9d)),current.Sale.Formulas,SqlPositionNumericField.SalePrice)},
+            _=>current
+        };
+        var native=identity.Rows[3];
+        native=mode=="native-qty"?native with {Quantity=V(7d)} : mode=="map"?native with {Formulas=V("{} ")}:native;
+        var observed=new SqlEstimateIdentityOriginal(identity.Nonce,mode=="owner"?identity.Owner with {CompanyId=72}:identity.Owner,[native]){EstimateCells=true};
+        var parent=graph;
+        if(mode=="membership") parent=parent with {IndependentCompanyQuantities=new HashSet<long>{3}};
+        if(mode=="previous")
+        {
+            var cells=parent.Graph.Cells.ToDictionary();cells[P("purchase_price")]=V(5d);parent=parent with {Graph=new(1,cells)};
+        }
+        var epoch=graph.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);
+        var page=new SqlWriteFeedPage(new(epoch,11,1,7),[new(mode=="peer"?Guid.NewGuid():receipt.OperationId,
+            session,epoch,receipt.RequestFingerprint,11,receipt.Changes.Where(d=>!d.Before.Equals(d.After)).Select(d=>d.Target).ToArray())],
+            silentJournalEntries:mode=="silent");
+        int terms=0;
+        var read=command.AfterOwnCompanyPlan(parent,observed,floor,page,receipt,session,current,()=>{terms++;return mode!="terms";});
+        Assert.Equal(termReads,terms);
+        if(mode!="ok"){Assert.Null(read);return;}
+        Assert.NotNull(read);Assert.Same(command.ExpectedGraph,read.Graph);
+        Assert.Same(parent.IndependentCompanyQuantities,read.IndependentCompanyQuantities);
+        Assert.Same(identity,identity.AfterOwnCompanyPurchase(identity.Nonce,identity.Owner,native,value!,current.Plan.Price));
+        Assert.Null(identity.AfterOwnCompanyPurchase(identity.Nonce,identity.Owner,native,value!,V(Math.BitIncrement(12d))));
+        Assert.Equal(V(2d),parent.Graph.Cells[P("purchase_price")]);
+        Assert.Equal(V(12d),read.Graph.Cells[P("purchase_price")]);
+        Assert.True(command.MatchesReadback(read));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(2d)]
+    public void CompanyPlanLiteralUndoRedoPreserveSameIdentityAndNullFact(double? initial)
+    {
+        var (graph,row,identity)=LiteralParent(initial);
+        var session=Guid.NewGuid();
+        var forward=SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(graph,row,"12",Guid.NewGuid(),session);
+        var undo=forward.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(forward)),Guid.NewGuid());
+        var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,Receipt(undo)),Guid.NewGuid());
+        SqlFinancialGraphOriginal Read(SqlFinancialGraphCommand command,SqlFinancialGraphOriginal before,int version)
+        {
+            var receipt=Receipt(command);var value=command.OwnLiteralCompanyPlan(receipt,session);
+            Assert.NotNull(value);
+            var current=NativePlan(row,command);
+            Assert.Same(identity,identity.AfterOwnCompanyPurchase(identity.Nonce,identity.Owner,identity.Rows[3],value,current.Plan.Price));
+            var epoch=before.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,version-1,1,7);
+            var page=new SqlWriteFeedPage(new(epoch,version,1,7),[new(receipt.OperationId,session,epoch,receipt.RequestFingerprint,version,[value.Target])]);
+            var read=command.AfterOwnCompanyPlan(before,identity,floor,page,receipt,session,current,()=>true);
+            Assert.NotNull(read);Assert.True(command.MatchesReadback(read));return read;
+        }
+        var changed=Read(forward,graph,11);var restored=Read(undo,changed,12);var reapplied=Read(redo,restored,13);
+        Assert.True(SqlLinkedFinancialGraph.Same(graph.Graph,restored.Graph));
+        Assert.True(SqlLinkedFinancialGraph.Same(changed.Graph,reapplied.Graph));
+    }
+
     [Theory]
     [InlineData("stage_src", 3L, false)]
     [InlineData("parent_id", 3L, false)]
@@ -200,6 +309,14 @@ public sealed class SqlMaterialsPlannedPurchaseTests
         Assert.Contains("var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce", parent);
         Assert.Contains("Financial: financialBasis", parent);
         Assert.Contains("loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)", parent);
+        Assert.Contains("sale.OwnLiteralCompanyPlan(companyReceipt,literalSession) is not null",parent);
+        var sparse=source.Split("private static CompanyScalarSparse? TryReadOwnCompanyScalarSparse(")[1].Split("// The #956 native/display route")[0];
+        var planRead=sparse.IndexOf("SqlMaterialMarkupOriginal.ReadCurrent(conn,tx,contract,[values[0].Target.Id],snapshotRead:true)",StringComparison.Ordinal);
+        var planIdentity=sparse.IndexOf("before.AfterOwnCompanyPurchase",StringComparison.Ordinal);
+        var planGraph=sparse.IndexOf("command.AfterOwnCompanyPlan(prior.Original,advanced,floor,page,receipt,session,plan",StringComparison.Ordinal);
+        Assert.True(planRead>=0 && planIdentity>planRead && planGraph>planIdentity);
+        var collector=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.App/EstimateView.ScopedCells.cs"));
+        Assert.Contains("sale.OwnLiteralCompanyPlan(single.Receipt,_scopedSession) is not null",collector);
     }
     [Theory]
     [InlineData("EstimateView.Materials.cs", "ScopedMaterialsCompanyQuantityBasis", "SubmitScopedMaterialsCompanyQuantityAsync", "FinancialPlan")]
