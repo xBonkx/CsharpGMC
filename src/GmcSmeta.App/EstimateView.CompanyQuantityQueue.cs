@@ -185,7 +185,10 @@ public partial class EstimateView
             burst.Pending.Add((id,field));
         }
         if(financialRoot && row is EditableEstimateRow financialKp && EstimateEditPreview.AffectsMoney(field))
+        {
+            StartFinancialRootParentProjection(burst,financialReservation!);
             TrackCellMoneyEdit(financialKp.Id,field,input);
+        }
         if(linkedPrice is not null)
         {
             // Exact fixed-only addressed sale can reuse the parent canonical

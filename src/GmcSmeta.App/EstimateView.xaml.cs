@@ -1062,7 +1062,11 @@ public partial class EstimateView : UserControl
         }
         if(passive)
         {
-            if(mode=="estimate")HideFinancialRootPassiveCover();
+            if(mode=="estimate")
+            {
+                HideFinancialRootPassiveCover();
+                ResumeHiddenFinancialRootProjection();
+            }
             else TryStartFinancialRootCrossPaint();
             return; // covered until the existing target projection proves the exact source image
         }

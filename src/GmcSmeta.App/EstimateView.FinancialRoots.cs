@@ -126,6 +126,80 @@ public partial class EstimateView
             });
     }
 
+    // One immutable, display-only calculation for the first ordinary KP
+    // reservation. Both KP and a warm cost sibling may await this same result;
+    // neither may publish it on a different owner or request generation.
+    private sealed record FinancialRootParentProof(EstimateDocument Document,ScopedFinancialBasis Basis,
+        SqlWriteFeedCursor Cursor,string Nonce,Guid Session,FinancialReservation Ticket,
+        Task<EstimateDeletePreview.RootSaleProjection?> Projection);
+
+    private void StartFinancialRootParentProjection(ScopedCellBurst burst,FinancialReservation ticket)
+    {
+        if(burst.FinancialParentProof is not null || !ReferenceEquals(burst,_scopedCellBurst) ||
+            burst.FinancialReservations is not [var first] || !ReferenceEquals(first,ticket) ||
+            ticket.Previous is not null || ticket.Position is <=0 or >int.MaxValue || ticket.Field is not ("qty" or "price") ||
+            burst.Document.MoneyFromStages || !RootSaleOwner(burst.Document) ||
+            burst.FinancialRootBasis is not {} basis || basis.FinancialRoots is not {} series ||
+            !series.OwnsReservation(basis.Original,ticket,null)) return;
+        var document=burst.Document;
+        var edit=new EstimateEditPreview.Edit((int)ticket.Position,ticket.Field,ticket.Input){FinancialReservation=ticket};
+        StartupTrace.Mark("financial_root_shared_parent_projection_start");
+        // Request cancellation belongs to each display consumer. This single
+        // bounded immutable fold performs no SQL and is never a write receipt.
+        var projection=Task.Run(()=>
+        {
+            using var timing=StartupTrace.Measure("financial_root_shared_parent_projection");
+            try
+            {
+                return EstimateDeletePreview.RootSaleProjection.Capture(document,CancellationToken.None)?.Append(edit);
+            }
+            catch(Exception ex)
+            {
+                System.Diagnostics.Trace.WriteLine(ex);
+                return null;
+            }
+        });
+        burst.FinancialParentProof=new(document,basis,burst.Cursor,burst.Nonce,_scopedSession,ticket,projection);
+    }
+
+    private Task<EstimateDeletePreview.RootSaleProjection?>? TryFinancialRootParentProjection(ScopedCellBurst burst,
+        FinancialReservation ticket)
+    {
+        if(burst.FinancialParentProof is not {} proof || !ReferenceEquals(proof.Ticket,ticket) ||
+            !ReferenceEquals(burst,_scopedCellBurst) || !ReferenceEquals(proof.Document,burst.Document) ||
+            !ReferenceEquals(proof.Document,_estimate) || !ReferenceEquals(proof.Basis,burst.FinancialRootBasis) ||
+            !ReferenceEquals(proof.Cursor,burst.Cursor) || !ReferenceEquals(proof.Cursor,_scopedCursor) ||
+            proof.Session!=_scopedSession || proof.Nonce!=_scopedReadNonce || proof.Nonce!=burst.Nonce ||
+            burst.FinancialReservations is not {Count:>0} reservations || !ReferenceEquals(reservations[0],ticket) ||
+            !FinancialRootBasisCurrent(proof.Basis,"estimate") || _serverConflict || _saveError is not null ||
+            _scopedUnresolved is not null)return null;
+        return proof.Projection;
+    }
+
+    // A hidden KP must not fall through to a second full display fold while
+    // its warm sibling is consuming the exact same first native image.
+    private bool DeferHiddenFinancialRootProjection(FinancialReservation ticket)
+    {
+        if(_financialRootPassive is not {} passive || !passive.Current || _visibleEstimateMode!=passive.Target.Mode ||
+            EstimateTablePanel.IsVisible || passive.Burst.FinancialReservations is not {Count:>=1 and <=2} reservations ||
+            !ReferenceEquals(reservations[0],ticket) || reservations.Count==2 &&
+                (!passive.Active || reservations[1].Position==ticket.Position) ||
+            TryFinancialRootParentProjection(passive.Burst,ticket) is null)return false;
+        passive.Burst.FinancialParentDeferred=true;
+        return true;
+    }
+
+    private void ResumeHiddenFinancialRootProjection()
+    {
+        if(_financialRootPassive is not {Burst:{FinancialParentDeferred:true} burst} ||
+            _visibleEstimateMode!="estimate")return;
+        burst.FinancialParentDeferred=false;
+        if(_cellMoneyPreviewActive && !_cellMoneyUnknown)RequestCellMoneyPreview();
+    }
+
+    private sealed record PassiveFinancialOffer(PassiveFinancialTarget Target,ScopedFinancialBasis Parent,
+        FinancialReservation Ticket);
+
     private sealed record PassiveFinancialTarget(string Mode,ScopedFinancialBasis Basis,Border Panel,
         DataGrid Grid,object Rows,object Data);
     private sealed record CrossFinancialRootPaint(Func<bool> Current,Action<PendingCellOutcome> Complete,Func<bool> Owner);
@@ -209,6 +283,27 @@ public partial class EstimateView
         ReferenceEquals(current.Grid,target.Grid) && ReferenceEquals(current.Rows,target.Rows) &&
         ReferenceEquals(current.Data,target.Data);
 
+    // The WPF click/idle-row/pinned-mode route asks this repeatedly in one
+    // owner turn. Keep only the immutable native comparison, not readiness:
+    // every use rechecks the exact mounted target, owner and current cursor.
+    private PassiveFinancialTarget? ExactPassiveFinancialTarget(ScopedCellBurst burst,string mode)
+    {
+        if(burst.FinancialRootBasis is not {} parent || burst.FinancialReservations is not [var ticket] ||
+            burst.CompanyRows is not {Count:1} ids || !ids.Contains(ticket.Position))
+            return CapturePassiveFinancialTarget(burst,mode);
+        if(burst.FinancialWarmOffer is {} held && held.Target.Mode==mode &&
+            ReferenceEquals(held.Parent,parent) && ReferenceEquals(held.Ticket,ticket) &&
+            PassiveFinancialTargetCurrent(burst,held.Target))
+        {
+            StartupTrace.Mark("financial_root_cross_warm_proof_reused");
+            return held.Target;
+        }
+        using var timing=StartupTrace.Measure("financial_root_cross_warm_proof");
+        var target=CapturePassiveFinancialTarget(burst,mode);
+        burst.FinancialWarmOffer=target is null ? null : new(target,parent,ticket);
+        return target;
+    }
+
     private bool CanNavigateFinancialRootPassive(string? mode)
     {
         if(mode is null || mode==_visibleEstimateMode || _scopedCellBurst is not {} burst ||
@@ -218,7 +313,7 @@ public partial class EstimateView
                 (mode=="estimate" && _visibleEstimateMode==existing.Target.Mode ||
                  mode==existing.Target.Mode && _visibleEstimateMode=="estimate");
         return _visibleEstimateMode=="estimate" && burst.FinancialRootOriginVisit==_scopedEstimateVisit &&
-            CapturePassiveFinancialTarget(burst,mode) is not null &&
+            ExactPassiveFinancialTarget(burst,mode) is not null &&
             Content is Grid;
     }
 
@@ -228,7 +323,7 @@ public partial class EstimateView
         var state=_financialRootPassive;
         if(state is null)
         {
-            if(CapturePassiveFinancialTarget(burst,mode) is not {} target || EstimateGrid.ItemsSource is not {} rows ||
+            if(ExactPassiveFinancialTarget(burst,mode) is not {} target || EstimateGrid.ItemsSource is not {} rows ||
                 _scopedEstimateIdentity is not {} identity)return null;
             var metadata=_doc; var session=_scopedSession;
             int reservationCount=burst.FinancialReservations!.Count;
@@ -296,6 +391,7 @@ public partial class EstimateView
         cross.PaintAttempted=true;
         try
         {
+            using var timing=StartupTrace.Measure("financial_root_cross_warm_prepare");
             cross.Paint=PrepareCrossFinancialRootPaint(cross.Burst,cross.Target.Basis,cross.Target.Mode);
             if(cross.Paint is {} paint)CrossFinancialRootPaintReady(cross.Burst,paint);
             else cross.PaintAttempted=false; // unsupported adapter left the warm baseline intact
@@ -316,6 +412,7 @@ public partial class EstimateView
             _visibleEstimateMode!=cross.Target.Mode || cross.TargetWriterOwner is not null ||
             burst.Accepted is not [var first] || !PendingOrConfirmedPrice(first) ||
             !paint.Current())return;
+        using var timing=StartupTrace.Measure("financial_root_cross_activate");
         cross.Active=true;
         HideFinancialRootPassiveCover();
         StartupTrace.Mark("financial_root_cross_joint_paint_ready");

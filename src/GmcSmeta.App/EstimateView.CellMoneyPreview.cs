@@ -333,6 +333,9 @@ public partial class EstimateView
                 if (_estimate is not { } snapshot || !_cellMoneyPreviewActive ||
                     _cellMoneyUnknown || _detached) return;
                 var edits = _cellMoneyEdits.ToArray();
+                bool HiddenSharedParent()=>edits is [{FinancialReservation:{} first}] &&
+                    DeferHiddenFinancialRootProjection(first);
+                if(HiddenSharedParent())return; // do not calculate/repaint a covered, hidden KP
                 var moneyBasis = _bulkMoneyBasis ?? snapshot;
                 var draftModels = MoneyDraftRows().ToArray();
                 var drafts = draftModels.Select(row => row.Source).ToArray();
@@ -354,6 +357,17 @@ public partial class EstimateView
                         var prior=_rootSaleMoney;
                         if(prior is not null&&ReferenceEquals(prior.Source,snapshot))
                             rootMoney=ExtendRootSales(prior,edits,token);
+                        else if(!snapshot.MoneyFromStages && edits is [{FinancialReservation:{} first},..] &&
+                            _rootSaleBurst is {} owner && TryFinancialRootParentProjection(owner,first) is {} shared)
+                        {
+                            // Cancel only this publication wait, not the shared
+                            // immutable first projection a warm sibling can use.
+                            var initial=await shared.WaitAsync(token);
+                            if(generation!=_cellMoneyGeneration||!request.IsCurrent)continue;
+                            rootMoney=initial is {Applied:1} && ReferenceEquals(initial.Source,snapshot)
+                                ? ExtendRootSales(initial,edits,token) : null;
+                            StartupTrace.Mark("ui_input_EstimateGrid_root_sale_shared_parent_projection");
+                        }
                         else
                         {
                             rootMoney=await Task.Run(()=>ExtendRootSales(
@@ -365,6 +379,7 @@ public partial class EstimateView
                                 :rootMoney is null?"ui_input_EstimateGrid_root_sale_basis_refused":"ui_input_EstimateGrid_root_sale_basis_exact");
                         }
                         if(generation!=_cellMoneyGeneration||!request.IsCurrent)continue;
+                        if(HiddenSharedParent())return;
                         if(rootMoney is not null&&RootSaleOwner(snapshot))result=rootMoney.Document;
                         else
                         {
@@ -390,6 +405,7 @@ public partial class EstimateView
                 // A new edit, failed receipt, detach or authoritative readback
                 // invalidates this generation. Never publish an older calculation.
                 if (generation != _cellMoneyGeneration || !request.IsCurrent) continue;
+                if(HiddenSharedParent())return;
                 if (!_cellMoneyPreviewActive || _cellMoneyUnknown || _detached ||
                     !ReferenceEquals(snapshot, _estimate) || _serverConflict ||
                     _saveError is not null || _cellSaveQueue.Blocked) return;
@@ -408,6 +424,7 @@ public partial class EstimateView
                         if(generation!=_cellMoneyGeneration)continue;
                         return;
                     }
+                    if(HiddenSharedParent())return;
                     // Structural/source mismatch: retain exact canonical
                     // result, but present it using the ordinary full route.
                     StartupTrace.Mark("ui_input_EstimateGrid_root_sale_sparse_fallback");

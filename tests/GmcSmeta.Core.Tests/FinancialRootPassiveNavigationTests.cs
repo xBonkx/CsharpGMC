@@ -63,4 +63,47 @@ public sealed class FinancialRootPassiveNavigationTests
         Assert.Contains("ShowFinancialRootPassiveCover(cross.Target.Panel)",nav);
         Assert.Contains("if(parent && target)ClearFinancialRootPassive()",nav);
     }
+
+    [Fact]
+    public void FirstNativeParentProjectionIsSharedWithoutSubstitutingEitherDisplayOwner()
+    {
+        var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
+        var queue=AppResourceSource.ReadSource("EstimateView.CompanyQuantityQueue.cs");
+        var burst=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        var preview=AppResourceSource.ReadSource("EstimateView.CellMoneyPreview.cs");
+        Assert.Contains("FinancialRootParentProof? FinancialParentProof",burst);
+        Assert.Contains("burst.FinancialParentProof is not null",roots);
+        Assert.Contains("!series.OwnsReservation(basis.Original,ticket,null)",roots);
+        Assert.Contains("StartFinancialRootParentProjection(burst,financialReservation!)",queue);
+        Assert.Contains("EstimateDeletePreview.RootSaleProjection.Capture(document,CancellationToken.None)?.Append(edit)",roots);
+        Assert.Contains("ReferenceEquals(proof.Ticket,ticket)",roots);
+        Assert.Contains("ReferenceEquals(proof.Cursor,_scopedCursor)",roots);
+        Assert.Contains("proof.Session!=_scopedSession",roots);
+        Assert.Contains("FinancialRootBasisCurrent(proof.Basis,\"estimate\")",roots);
+        Assert.Contains("return proof.Projection",roots);
+        Assert.Contains("TryFinancialRootParentProjection(owner,first) is {} shared",preview);
+        Assert.Contains("var initial=await shared.WaitAsync(token)",preview);
+        Assert.Contains("if(generation!=_cellMoneyGeneration||!request.IsCurrent)continue",preview);
+        Assert.Contains("initial is {Applied:1} && ReferenceEquals(initial.Source,snapshot)",preview);
+        Assert.Contains("ExtendRootSales(initial,edits,token)",preview);
+        Assert.Contains("if(rootMoney is not null&&RootSaleOwner(snapshot))",preview);
+        Assert.Contains("if(HiddenSharedParent())return",preview);
+        Assert.Contains("TryFinancialRootParentProjection(passive.Burst,ticket) is null",roots);
+        Assert.Contains("passive.Burst.FinancialParentDeferred=true",roots);
+        Assert.Contains("if(_cellMoneyPreviewActive && !_cellMoneyUnknown)RequestCellMoneyPreview()",roots);
+        Assert.Contains("ResumeHiddenFinancialRootProjection()",AppResourceSource.ReadSource("EstimateView.xaml.cs"));
+    }
+
+    [Fact]
+    public void WarmProofReuseRequiresTheSameImmutableFirstTicketAndLiveTargetOwner()
+    {
+        var roots=AppResourceSource.ReadSource("EstimateView.FinancialRoots.cs");
+        Assert.Contains("burst.CompanyRows is not {Count:1} ids || !ids.Contains(ticket.Position)",roots);
+        Assert.Contains("ReferenceEquals(held.Parent,parent) && ReferenceEquals(held.Ticket,ticket)",roots);
+        Assert.Contains("PassiveFinancialTargetCurrent(burst,held.Target)",roots);
+        Assert.Contains("ReferenceEquals(current.Rows,target.Rows)",roots);
+        Assert.Contains("ReferenceEquals(current.Data,target.Data)",roots);
+        Assert.Contains("ExactPassiveFinancialTarget(burst,mode) is not null",roots);
+        Assert.Contains("!paint.Current())return",roots);
+    }
 }

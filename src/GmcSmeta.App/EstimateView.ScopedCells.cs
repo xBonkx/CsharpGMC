@@ -120,6 +120,9 @@ public partial class EstimateView
         internal ScopedFinancialBasis? FinancialRootBasis;
         internal object? FinancialRootOriginRows;
         internal long? FinancialRootOriginVisit;
+        internal FinancialRootParentProof? FinancialParentProof;
+        internal bool FinancialParentDeferred;
+        internal PassiveFinancialOffer? FinancialWarmOffer;
         // Exact immutable input evidence, NOT another worker/writer queue.
         // Preparation preserves physical Enter order; Accepted owns actual SQL.
         internal List<FinancialReservation>? FinancialReservations;
