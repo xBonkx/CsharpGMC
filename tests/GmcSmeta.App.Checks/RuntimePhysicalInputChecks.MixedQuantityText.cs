@@ -27,8 +27,8 @@ internal static partial class RuntimePhysicalInputChecks
         bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
         bool same=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_SAME_ROW")=="1";
         bool formula=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_FORMULA")=="1";
-        if(formula&&!same)throw new InvalidOperationException("Formula mode requires the same physical root.");
-        if(number is not ("qty" or "price" or "purchase_price") || text is not ("name" or "unit") || !reverse&&tab=="Estimate"&&number=="purchase_price")
+        bool note=text=="note"&&tab=="Estimate" || text=="cost_note"&&tab=="Materials";
+        if(number is not ("qty" or "price" or "purchase_price") || !note&&text is not ("name" or "unit") || !reverse&&tab=="Estimate"&&number=="purchase_price")
             throw new InvalidOperationException("Only native literal roots in the proven mixed directions.");
         long a=71124,b=same?a:71125;long control=71126;
         long[] ids=[71124,71125,control];
@@ -41,8 +41,8 @@ internal static partial class RuntimePhysicalInputChecks
         object Row(long id)=>grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);
         DataGridColumn Col(string f)=>grid.Columns.Single(c=>!c.IsReadOnly&&c.Visibility==Visibility.Visible&&
             (RuntimeInputBurstChecks.NativeField(tab,c.SortMemberPath)==f||RuntimeInputBurstChecks.NativeField(tab,c.Header?.ToString()??"")==f));
-        var before=ReadNative(connection,nonce,document,ids);
-        if(before.Count!=ids.Length*NativeFields.Length || state("_scopedSession") is not Guid session)return Fail("native owner");
+        var before=ReadNative(connection,nonce,document,ids,includeNotes:note);
+        if(before.Count!=ids.Length*(NativeFields.Length+(note?2:0)) || state("_scopedSession") is not Guid session)return Fail("native owner");
         var scalar=new Sample(new(1,number,a,true)){Input=InputFor(new(1,number,a,true),before[(a,number)],"mixed")};
         if(formula)scalar.Input="="+scalar.Input+"+0";
         var label=new Sample(new(2,text,b,true)){Input=InputFor(new(2,text,b,true),before[(b,text)],Guid.NewGuid().ToString("N")[..8])};
@@ -85,7 +85,7 @@ internal static partial class RuntimePhysicalInputChecks
         bool money=wanted.Length>0&&Paint().SequenceEqual(wanted);
         Program.PumpUntil(()=>reload.IsCompleted,"obsolete mixed identity read");reload.GetAwaiter().GetResult();
         Program.PumpUntil(()=>idle()||unsafeState(),"mixed identity terminal");
-        var after=ReadNative(connection,nonce,document,ids);
+        var after=ReadNative(connection,nonce,document,ids,includeNotes:note);
         var rawMap=SqlWriteValue.From(before[(a,"formulas")]);
         var beforeKey=SqlFormulaKeyEvidence.Read(rawMap,number);var afterKey=SqlFormulaKeyEvidence.FromInput(number,scalar.Input);
         var expectedMap=SqlFormulaKeyEvidence.Patch(rawMap,number,beforeKey,afterKey);
@@ -105,7 +105,7 @@ internal static partial class RuntimePhysicalInputChecks
             if(page.FindName(undo?"UndoButton":"RedoButton") is not Button {IsEnabled:true} button)return Fail("history unavailable");
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Program.PumpUntil(()=>idle()||unsafeState(),"mixed identity history");
-            if(unsafeState()||!Native(expected,ReadNative(connection,nonce,document,ids)))return Fail("history native");
+            if(unsafeState()||!Native(expected,ReadNative(connection,nonce,document,ids,includeNotes:note)))return Fail("history native");
         }
         Console.WriteLine($"PASS MIXED_IDENTITY {tab} {number}/{text} reverse={reverse} same={same} formula={formula} two exact receipts+four history; immediate row money and control exact");
         return 0;

@@ -107,7 +107,7 @@ public partial class EstimateView
         Guid? InvoiceTailReadback = null, IReadOnlySet<Guid>? MaterialNoteBurstProof = null,
         SqlServerCostTotals.OwnedTotals? VerifiedMixedRootRead = null, SqlServerCostTotals.OwnedTotals? MixedRootSource = null,
         Guid? DirectArticleInverseOperation = null, AddressedCostReadback? AddressedCostReadback = null,
-        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null,SqlWriteReceipt? VerifiedNumberBeforeText=null);
+        Guid? FinancialRootHistoryOperation = null, Guid? LinkedSaleHistoryOperation = null, ScopedFinancialBasis? HistoricalKpSale = null,SqlWriteReceipt? VerifiedNumberBeforeText=null,SqlWriteReceipt? VerifiedNoteBeforeText=null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -150,6 +150,11 @@ public partial class EstimateView
             lease.Cells.Numbers.TryGetValue((mixHead.Id,SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field)?mixHead.Field:mixTail.Field),out var basisNumber)
             ? (Number:SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field)?mixHead:mixTail,
                 Text:SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field)?mixTail:mixHead,Basis:basisNumber,TextFirst:mixHead.Field is "name" or "unit") : default;
+        var noteBeforeText = _scopedCellBurst is {Running:false,SupersededOwnRead:{Count:1} noteLease,Accepted:[var noteHead,var textTail]} noteFifo &&
+            noteHead.Id==textTail.Id && noteHead.Field is ("note" or "cost_note") && textTail.Field is ("name" or "unit") &&
+            ReferenceEquals(noteFifo.Cursor,requiredDisplayed) && _scopedCellReadbacks.Count==2 && OwnCellReceipt(noteFifo,noteHead) && OwnCellReceipt(noteFifo,textTail) &&
+            MixedRootNote(noteLease.Mode,noteHead.Id) is {} priorNote
+            ? (Note:noteHead,Text:textTail,Prior:priorNote):default;
         var materialNoteTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})
             .Select(w=>((SqlSchema32NoteCommand)w.Adapter,w.Receipt)).ToArray();
         var invoiceTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true})
@@ -711,6 +716,17 @@ public partial class EstimateView
                 if(native && !sameRowMixed.TextFirst)numberBeforeText=number.ConfirmedReceipt;
                 else if(!native)identityBurstProof=identityBurstProof.Where(op=>op!=text.Command.Intent.OperationId).ToHashSet();
             }
+            SqlWriteReceipt? verifiedNoteBeforeText=null;
+            if(noteBeforeText.Note is {} priorTextNote && noteBeforeText.Text is {} labelTail &&
+                identityBurstProof?.Contains(labelTail.Command.Intent.OperationId)==true && !checkpoint.HistoryLost &&
+                displayedIdentity is not null && identityCells is not null && cells is not null)
+            {
+                var currentNote=priorTextNote.Field=="note"?cells.Notes.GetValueOrDefault(priorTextNote.Id):
+                    cells.AdditionalText.GetValueOrDefault((priorTextNote.Id,priorTextNote.Field));
+                if(currentNote is not null && SqlEstimateIdentityCommand.MatchesNoteThenText(displayedIdentity,priorTextNote.Command,
+                    priorTextNote.Completion.Result.ScopedResult!,noteBeforeText.Prior,labelTail.Command,labelTail.Completion.Result.ScopedResult!,
+                    identityCells,currentNote,literalSession))verifiedNoteBeforeText=priorTextNote.ConfirmedReceipt;
+            }
             // Addressed purchase receipts have disjoint local native postimages.
             // Do not require the entire graph that existed before a peer's different edit.
             if(companyGraphs.Length>0 && financialBasis is not null && !checkpoint.HistoryLost &&
@@ -853,7 +869,7 @@ public partial class EstimateView
                 PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
-                Financial: financialBasis, HistoricalKpSale:historicalSale, VerifiedNumberBeforeText:numberBeforeText,
+                Financial: financialBasis, HistoricalKpSale:historicalSale, VerifiedNumberBeforeText:numberBeforeText, VerifiedNoteBeforeText:verifiedNoteBeforeText,
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
                 FirstSupplierBurstProof: firstSupplierReceipts.Length == 0 || !enabled.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) || !enabled.Contains(SqlProcurementFieldCommand.FixtureKind) ? null : SqlMaterialSupplierCreateCommand.VerifyKnownFirstSummaryReceipts(
@@ -1786,7 +1802,8 @@ public partial class EstimateView
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand or SqlFinancialGraphCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}
-                    ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId || loaded.MaterialNoteBurstProof?.Contains(cell.Receipt.OperationId)==true
+                    ? loaded.MaterialNoteReadbackOperation==cell.Receipt.OperationId || loaded.MaterialNoteBurstProof?.Contains(cell.Receipt.OperationId)==true ||
+                        ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText)
                     : cell.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true} ? loaded.InvoiceTailReadback==cell.Receipt.OperationId
                     : cell.Adapter is SqlMaterialSupplierCreateCommand ? loaded.FirstSupplierBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
@@ -1795,7 +1812,7 @@ public partial class EstimateView
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
                             ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
-                            : ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) ||
+                            : ReferenceEquals(cell.Receipt,loaded.VerifiedNumberBeforeText) || ReferenceEquals(cell.Receipt,loaded.VerifiedNoteBeforeText) ||
                               loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;

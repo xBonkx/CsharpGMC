@@ -850,6 +850,8 @@ public partial class EstimateView
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>a.Command.FixtureNonce==burst.Nonce &&
                 ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
                 SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next)) ||
+        requiredPrefix is null && predecessor is null && (CanAppendConfirmedMixedNote(burst,next,_visibleEstimateMode) ||
+            CanAppendConfirmedIndependentNumbers(burst,next,_visibleEstimateMode)) ||
         DirectInput(next) && burst.Accepted.All(a => a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
             PendingOrConfirmedPrice(a) && DirectInput(a.Command) && a.Command.Intent.OperationId!=next.Intent.OperationId &&
@@ -900,7 +902,7 @@ public partial class EstimateView
         (burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
              burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
-            burst.Accepted.All(a=>ExactInputReceipt(burst,a)) ||
+            burst.Accepted.All(a=>ExactInputReceipt(burst,a)) || ConfirmedProtectedRootPrefix(burst,_visibleEstimateMode) ||
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))) :
             NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
             WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
@@ -1071,7 +1073,7 @@ public partial class EstimateView
                     !burst.Accepted.Any(a => a.Id == row.Id && a.Field is ("qty" or "price") && a.Field != field) ||
                     FollowingEstimateNumber(burst,row,field) is not null) &&
                 (!burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlEstimateIdentityCommand) ||
-                    burst.SupersededOwnRead is not null && ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate"))
+                    burst.SupersededOwnRead is not null && (ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") || ConfirmedMixedNoteEditor(burst,row.Id,field,"estimate")))
             : ScopedEstimateReady(estimate));
 
     private bool TryGetConfirmedBurstNumber(long id, string field, out SqlScopedNumericCell number)
@@ -2283,7 +2285,7 @@ public partial class EstimateView
             {
                 var original = _scopedCellBurst?.Text.GetValueOrDefault((row.Id, field))
                     ?? (field == "note" ? originals!.Notes[row.Id] : originals!.AdditionalText[(row.Id, field)]);
-                var command = SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input);
+                var command = SqlSchema32NoteCommand.Create(nonce, field=="note"?MixedNoteWriterOriginal("estimate",original):original, Guid.NewGuid(), _scopedSession, input);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
             else if(!row.IsGroup && PrepareConfirmedMixedNumber("estimate",row.Id,field,input) is {} confirmedMixed)

@@ -84,6 +84,12 @@ internal sealed partial class SqlEstimateIdentityCommand
         return text;
     }
 
+    internal static bool CanFollowConfirmedIndependentNumbers(SqlEstimateIdentityOriginal source,SqlWritePreparedCommand first,
+        SqlWriteExecutionResult? result,SqlScopedNumericCell prior,SqlWritePreparedCommand next,SqlScopedNumericCell target) =>
+        prior.PositionId!=target.PositionId && first.Intent.OperationId!=next.Intent.OperationId &&
+        IsConfirmedPlainRootNumber(source,first,result,prior,next.Intent.ClientSessionId,true) &&
+        PlainTextNumberBasis(source,next,target,allowProtectedFormula:true) && !first.DomainScope.ConflictsWith(next.DomainScope);
+
     private bool IsPlainMixedText(SqlEstimateIdentityOriginal source) => selected is [var id] &&
         MatchesOrdinaryTextQueueOriginal(source,id,field) && !IsCostTabKindChange &&
         !Intent.Changes[0].Expected.Equals(Intent.Changes[0].Desired) &&
@@ -136,21 +142,27 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(next.Adapter is not SqlEstimateIdentityCommand t || !t.IsPlainMixedText(source) || !ReferenceEquals(t.Intent,next.Intent) ||
             earlier.Intent.OperationId==next.Intent.OperationId)return false;
         var id=t.selected[0];bool same=basis.PositionId==id;
-        if(ConfirmedPlainNumberRow(source,earlier,confirmed,basis,next.Intent.ClientSessionId,same) is not {} number)return false;
+        if(ConfirmedPlainNumberRow(source,earlier,confirmed,basis,next.Intent.ClientSessionId,true) is not {} number)return false;
         if(same && !number.Formulas.Equals(source.Rows[id].Formulas))
         {
             // Old, unrebased text intents must not follow a changed raw map.
             if(t.before[id]!=number)return false;
         }
+        return AllowsConfirmedRootBeforeText(earlier,next,source,id,t.field,same,number:true);
+    }
+
+    private static bool AllowsConfirmedRootBeforeText(SqlWritePreparedCommand earlier,SqlWritePreparedCommand next,
+        SqlEstimateIdentityOriginal source,long id,string field,bool same,bool number)
+    {
         var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
         bool Allowed(SqlWriteScopeRequest r,SqlWriteLockMode m)=>
             r.Key==membership && r.Mode==SqlWriteLockMode.Shared && m==SqlWriteLockMode.Exclusive ||
             same && (r.Mode==SqlWriteLockMode.Shared && m==SqlWriteLockMode.Exclusive &&
                 (r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,id,SqlWriteScopeRole.Identity) ||
                  r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,id,SqlWriteScopeRole.Membership) ||
-                 r.Key==SqlPlainPositionRead.FieldScope(Target(id,t.field),m).Key ||
+                 r.Key==SqlPlainPositionRead.FieldScope(Target(id,field),m).Key ||
                  r.Key==SqlPlainPositionRead.FieldScope(Target(id,"catalog_item_id"),m).Key) ||
-                r.Mode==SqlWriteLockMode.Exclusive && m==SqlWriteLockMode.Shared &&
+                number && r.Mode==SqlWriteLockMode.Exclusive && m==SqlWriteLockMode.Shared &&
                 r.Key==SqlPlainPositionRead.FieldScope(Target(id,"formulas"),m).Key);
         return !earlier.DomainScope.Requests.Any(r=>next.DomainScope.TryGetMode(r.Key,out var m) &&
             (r.Mode==SqlWriteLockMode.Exclusive || m==SqlWriteLockMode.Exclusive) && !Allowed(r,m));
@@ -165,6 +177,12 @@ internal sealed partial class SqlEstimateIdentityCommand
         var row=same?ConfirmedPlainTextRow(source,earlier,confirmed,next.Intent.ClientSessionId):null;
         if(!PlainTextNumberBasis(source,next,rebased,row,allowProtectedFormula:true))return false;
         var id=basis.PositionId;var field=earlier.Intent.Changes[0].Target;
+        return AllowsConfirmedTextBeforeRoot(earlier,next,source,id,field,same,number:true);
+    }
+
+    private static bool AllowsConfirmedTextBeforeRoot(SqlWritePreparedCommand earlier,SqlWritePreparedCommand next,
+        SqlEstimateIdentityOriginal source,long id,SqlWriteTarget field,bool same,bool number)
+    {
         var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,source.Owner.ContractId,SqlWriteScopeRole.Membership);
         bool Allowed(SqlWriteScopeRequest r,SqlWriteLockMode m)=>
             r.Key==membership && r.Mode==SqlWriteLockMode.Exclusive && m==SqlWriteLockMode.Shared ||
@@ -173,7 +191,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                  r.Key==new SqlWriteScopeKey(SqlWriteEntity.Position,id,SqlWriteScopeRole.Membership) ||
                  r.Key==SqlPlainPositionRead.FieldScope(field,m).Key ||
                  r.Key==SqlPlainPositionRead.FieldScope(Target(id,"catalog_item_id"),m).Key) ||
-                r.Mode==SqlWriteLockMode.Shared && m==SqlWriteLockMode.Exclusive &&
+                number && r.Mode==SqlWriteLockMode.Shared && m==SqlWriteLockMode.Exclusive &&
                 r.Key==SqlPlainPositionRead.FieldScope(Target(id,"formulas"),m).Key);
         return !earlier.DomainScope.Requests.Any(r=>next.DomainScope.TryGetMode(r.Key,out var m) &&
             (r.Mode==SqlWriteLockMode.Exclusive || m==SqlWriteLockMode.Exclusive) && !Allowed(r,m));

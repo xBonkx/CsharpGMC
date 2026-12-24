@@ -1152,16 +1152,16 @@ internal static partial class RuntimePhysicalInputChecks
     private static string Displayed(object row,string field)=>row switch
     {
         EditableEstimateRow r=>field switch
-        { "qty"=>r.PreviewQtyText,"price"=>r.PreviewPriceText,"purchase_price"=>r.PreviewPurchaseText,"name"=>r.Name,"unit"=>r.Unit,_=>"" },
+        { "qty"=>r.PreviewQtyText,"price"=>r.PreviewPriceText,"purchase_price"=>r.PreviewPurchaseText,"name"=>r.Name,"unit"=>r.Unit,"note"=>r.Note,_=>"" },
         EstimateView.MaterialsRow r=>field switch
-        { "qty"=>r.PreviewQtyText,"price"=>r.PendingSaleText,"purchase_price"=>r.PendingCostText,"name"=>r.PreviewIdentityName,"unit"=>r.PreviewIdentityUnit,_=>"" },
+        { "qty"=>r.PreviewQtyText,"price"=>r.PendingSaleText,"purchase_price"=>r.PendingCostText,"name"=>r.PreviewIdentityName,"unit"=>r.PreviewIdentityUnit,"cost_note"=>r.PendingNoteText,_=>"" },
         EstimateView.SummaryRow r=>field switch
         { "qty"=>r.PreviewQtyText,"price"=>r.PreviewSalePriceText,"purchase_price"=>r.PreviewCostText,"name"=>r.PreviewIdentityName,"unit"=>r.PreviewIdentityUnit,_=>"" },
         _=>""
     };
     private static string InputFor(Slot slot,object? old,string stamp)
     {
-        if(slot.Field=="name")return $"S01 physical {stamp}-{slot.Index}";
+        if(slot.Field is "name" or "note" or "cost_note")return $"S01 physical {stamp}-{slot.Index}";
         if(slot.Field=="unit")return Equals(old,"\u0448\u0442")?"\u043c":"\u0448\u0442";
         double prior=old is double d&&double.IsFinite(d)?d:0;
         double next=prior+1.25;
@@ -1170,24 +1170,25 @@ internal static partial class RuntimePhysicalInputChecks
     }
     private static bool MatchesText(string field,string shown,string expected)
     {
-        if(field is "name" or "unit")return shown==expected;
+        if(field is "name" or "unit" or "note" or "cost_note")return shown==expected;
         return decimal.TryParse(shown.Replace(" ","").Replace("\u00a0","").Replace("\u202f","").Replace(',','.'),
             NumberStyles.AllowDecimalPoint|NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out var actual) &&
             decimal.TryParse(expected,NumberStyles.Number,CultureInfo.InvariantCulture,out var desired) && actual==desired;
     }
     private static bool MatchesNative(string field,object? actual,string expected)=>
-        field is "name" or "unit"?Equals(actual,expected):
+        field is "name" or "unit" or "note" or "cost_note"?Equals(actual,expected):
         actual is double d && double.TryParse(expected,NumberStyles.Float,CultureInfo.InvariantCulture,out var n) &&
         Math.Abs(d-n)<0.00001;
 
-    private static Dictionary<(long Id,string Field),object?> ReadNative(string connection,string nonce,int document,IEnumerable<long> ids)
+    private static Dictionary<(long Id,string Field),object?> ReadNative(string connection,string nonce,int document,IEnumerable<long> ids,bool includeNotes=false)
     {
         var unique=ids.Where(id=>id>0).Distinct().ToArray();
         var result=new Dictionary<(long,string),object?>();
         if(unique.Length==0)return result;
         using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(connection,nonce);
         var parameters=unique.Select((_,i)=>"@id"+i).ToArray();
-        using var cmd=new SqlCommand("SELECT p.id,p.name,p.unit,p.qty,p.price,p.purchase_price,p.formulas FROM dbo.positions p "+
+        var fields=includeNotes?NativeFields.Concat(new[]{"note","cost_note"}).ToArray():NativeFields;
+        using var cmd=new SqlCommand("SELECT p.id,"+string.Join(',',fields.Select(f=>"p."+f))+" FROM dbo.positions p "+
             "JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@doc AND p.parent_id IS NULL AND p.id IN ("+string.Join(',',parameters)+")",conn);
         cmd.Parameters.AddWithValue("@doc",document);
         for(int i=0;i<unique.Length;i++)cmd.Parameters.Add(parameters[i],SqlDbType.BigInt).Value=unique[i];
@@ -1195,7 +1196,7 @@ internal static partial class RuntimePhysicalInputChecks
         while(reader.Read())
         {
             long id=Convert.ToInt64(reader.GetValue(0));
-            for(int i=0;i<NativeFields.Length;i++)result.Add((id,NativeFields[i]),reader.IsDBNull(i+1)?null:reader.GetValue(i+1));
+            for(int i=0;i<fields.Length;i++)result.Add((id,fields[i]),reader.IsDBNull(i+1)?null:reader.GetValue(i+1));
         }
         return result;
     }

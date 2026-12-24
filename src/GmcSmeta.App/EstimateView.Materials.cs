@@ -489,9 +489,11 @@ public partial class EstimateView
     // FIFO. The ordinary target planner still proves the displayed value and ID.
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
+        var noteProbe=field=="cost_note";
+        bool MixedNote(ScopedCellBurst burst)=>ConfirmedMixedNoteEditor(burst,row.PositionId,noteProbe?"cost_note":field,"materials");
         if (_scopedCellBurst is {} textBurst && (probeReadback || textBurst.SupersededOwnRead is not null) &&
             OrdinaryIdentityTextPrefix(textBurst) && field is not ("name" or "unit") &&
-            !ConfirmedRootTextsBeforeNumber(textBurst,row.PositionId,field,"materials")) return false;
+            !ConfirmedRootTextsBeforeNumber(textBurst,row.PositionId,field,"materials") && !MixedNote(textBurst)) return false;
         if (_scopedCellBurst?.FinancialRootBasis is not null)
             return _scopedMaterialsCursor is { } financialCursor && MaterialsFinancialRootOperand(row,field,financialCursor) is not null;
         if (_scopedCellBurst?.CompanyRows is not null)
@@ -509,16 +511,16 @@ public partial class EstimateView
                 !native.Numbers.TryGetValue((row.PositionId,"price"),out var sale) ||
                 !SqlPlainPositionRead.SameIdentity(note,sale.Identity) || note.Field != field ||
                 note.ProtocolEpoch != floor.ProtocolEpoch || note.ContractId != _contractId ||
-                _scopedCellBurst is { } prior && (ContainsMaterialComponent(prior) ||
+                _scopedCellBurst is { } prior && !MixedNote(prior) && (ContainsMaterialComponent(prior) ||
                     prior.Accepted.Any(a=>a.Id==row.PositionId || !DirectInput(a.Command) ||
                         !(a.Command.Adapter is SqlSchema32NoteCommand { IsSingleMaterialNote:true } ||
                           a.Field is ("qty" or "price" or "purchase_price") && IsDirectCostBurstScalarCommand(a.Command,a.Id,a.Field))))) return false;
-            return MaterialsBurstScalarReady(row,"price",probeReadback);
+            field="price";
         }
-        // Never compose a text preview with a same-root price or a specialized
-        // component/group/identity route; those have different dependency proofs.
+        // Confirmed ordinary note pairs have independent native values. Other
+        // same-row/specialized shapes retain the existing exclusions.
         if (_scopedCellBurst is { } mixed && mixed.Accepted.Any(a=>a.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true}) &&
-            (field is not ("qty" or "price" or "purchase_price") || row.IsSub || mixed.Accepted.Any(a=>a.Id==row.PositionId)))
+            !MixedNote(mixed) && (field is not ("qty" or "price" or "purchase_price") || row.IsSub || mixed.Accepted.Any(a=>a.Id==row.PositionId)))
             return false;
         if (row.IsSub && field == "qty") return MaterialsComponentBurstReady(row);
         if (_scopedCellBurst is { } active && ContainsMaterialComponent(active) &&
@@ -549,14 +551,14 @@ public partial class EstimateView
                 ReferenceEquals(frozen.Row,row) && WarmOpposingNumber(series,frozen,source.Id,cell));
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-            (cell.FormulaEvidence.Value is null || ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials")) &&
+            (cell.FormulaEvidence.Value is null || ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials") || MixedNote(held)) &&
             (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && WarmMaterialNumber(held,adopted) &&
                 ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id) ||
-                    ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials"));
+                    ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials") || MixedNote(held));
         return _scopedCellBurst is { } burst
             ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 (ScopedCellBurstCurrent(burst, "materials") && (CostRowPriceInputReady(burst,cell) ||
-                    burst.SupersededOwnRead is not null && ConfirmedRootTextsBeforeNumber(burst,source.Id,field,"materials")) ||
+                    burst.SupersededOwnRead is not null && (ConfirmedRootTextsBeforeNumber(burst,source.Id,field,"materials") || MixedNote(burst))) ||
                  WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && WarmMaterialNumber(burst,prefix))
             : ScopedEstimateReady(document);
     }
@@ -1036,7 +1038,7 @@ public partial class EstimateView
                 ? SqlSchema32NoteCommand.CreateGroup(nonce, rows, operation, _scopedSession,
                     ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
                     groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterialNotes(rows, groupKeys))
-                : SqlSchema32NoteCommand.Create(nonce, rows[0], operation, _scopedSession, value);
+                : SqlSchema32NoteCommand.Create(nonce, MixedNoteWriterOriginal("materials",rows[0]), operation, _scopedSession, value);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
         else

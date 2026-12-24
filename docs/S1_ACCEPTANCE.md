@@ -1098,3 +1098,6 @@
 - 01.3/01.5 Ordinary same-row text→changed formula Materials/Summary · [№A1421](S1_ACCEPT_A1000.md#s01-accept-a1421)
 
 - 01.3/01.5 Ordinary same-row changed formula→name/unit · [№A1422](S1_ACCEPT_A1000.md#s01-accept-a1422)
+
+- 01.3/01.5 Ordinary note↔number/identity · [№A1423](S1_ACCEPT_A1000.md#s01-accept-a1423)
+- 01.3/01.5 Protected formula ACK independent next root · [№A1424](S1_ACCEPT_A1000.md#s01-accept-a1424)

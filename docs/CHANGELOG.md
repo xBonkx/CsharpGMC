@@ -1,3 +1,5 @@
+25.12.2026 · S-01 №01.3/01.5 [A1423–A1424](S1_ACCEPT_A1000.md#s01-accept-a1423): ordinary note↔number/text exact note/catalog proof, protected formula ACK independent next root. +220/−28 src, +85/−14 tests; App.Checks 0 errors, 123/126 Core (3 previous source assertions), live separately. №01 remains open.
+
 25.12.2026 · S-01 №01.3/01.5 [A1422](S1_ACCEPT_A1000.md#s01-accept-a1422): ordinary same-row changed formula→name/unit exact raw-map advance, dual receipt, common text writer/preview. +88/−23 src, +45/−1 tests; App.Checks 0 errors, 119/122 Core (3 previous source assertions), live separately. №01 remains open.
 
 25.12.2026 · S-01 №01.3/01.5 [A1421](S1_ACCEPT_A1000.md#s01-accept-a1421): cost-tab same-row text→changed formula, detached native receipt proof and shared canonical projection, existing protected formula writer. +98/−25 src, +93/−10 tests; App.Checks 0 errors, 119/122 Core (3 previous source assertions), live separately. №01 remains open.

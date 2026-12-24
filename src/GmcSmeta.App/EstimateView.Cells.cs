@@ -160,13 +160,13 @@ public partial class EstimateView
         if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null, FinancialRootBasis:null } burst &&
             (!burst.Accepted.Any(input=>input.Id==row.Id) || field is "name" or "unit" &&
                 _scopedEstimateIdentity is {} mixed && ConfirmedRootNumbersBeforeText(burst,mixed,row.Id,"estimate") ||
-                ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate")) && _estimate is {Locked:false} &&
+                ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") || ConfirmedMixedNoteEditor(burst,row.Id,field,"estimate")) && _estimate is {Locked:false} &&
             !row.IsVirtual && !row.IsSystem && !row.IsSub && !row.IsGroup && !row.IsAreaSummary && !row.OutOfKp &&
             RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(row,displayed) &&
             // Ordinary names/units can supersede only their own exact text
             // receipt prefix, never a financial or grouped readback.
             (field is ("name" or "unit") ? IdentityBurstReady(_scopedEstimateIdentity,row.Id,field,"estimate",resumingRead:true) :
-                OrdinaryEstimateMoneyOwner &&
+                ConfirmedMixedNoteEditor(burst,row.Id,field,"estimate") || OrdinaryEstimateMoneyOwner &&
                 (ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") || !OrdinaryIdentityTextPrefix(burst) && field is ("qty" or "price" or "work_price")) &&
                 _scopedCells is { } cells && (CanProjectIndependentLeaf(row.Source,field!,cells) || field=="purchase_price" &&
                     ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate") && HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) &&

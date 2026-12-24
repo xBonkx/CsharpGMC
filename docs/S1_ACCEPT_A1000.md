@@ -1858,3 +1858,12 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1422"></a>
 
 - [ ] **A1422 — №01.3/01.5 — ordinary same-row changed formula→name/unit — 25.12.2026 — CODE READY (узкий набор).** Exact committed protected formula receipt advances only the affected logical raw-map key and quantity when needed. Detached text original retains same catalog/native owner, other fields and old SQL CAS/identity guards; reject unrebased text and stale map/catalog; terminal proves both receipts and exact complete native row. Shared existing factory/FIFO/preview in KP, Materials and Summary. Core six cases expanded for token replace/remove/equal scalar expression, both text fields, missing ACK/stale artifacts and inverse. App.Checks 0 errors; Core 119/122 (three previous source assertions). Existing isolated physical WPF harness forward formula scenario not run. Distinct formula-first rows, note overlap and protected/complex modes unchanged; whole 01.5 still open.
+
+
+<a id="s01-accept-a1423"></a>
+
+- [ ] **A1423 — №01.3/01.5 — ordinary note↔number and identity — 25.12.2026 — CODE READY (узкий набор).** Shared native note handoff: КП owner-aware note and Materials cost_note, existing writer/FIFO. Note/number scopes stay independent; name/unit transitions use exact own generated catalog receipt, rebased native identity and terminal earlier-note proof from same Snapshot. Same or distinct ordinary physical root, separate receipts and Undo. Summary has no editable note field, no invented command. OrdinaryMixedNoteTests four cases, existing regression and compile; App.Checks 0 errors; 123/126 Core (three previous source assertions). WPF harness with GMC_INPUT_MIXED_TEXT=note or cost_note not run; arbitrary longer chain/complex protected modes open.
+
+<a id="s01-accept-a1424"></a>
+
+- [ ] **A1424 — №01.3/01.5 — protected formula ACK and independent subsequent root — 25.12.2026 — CODE READY (узкий набор).** Common CanContinueInputReadback previously required literal DirectInput; exact protected own formula ACK now qualifies via original native key, receipt and independent scope. Formula-first distinct number/text existing FIFO and exact native proof; same-row previously proved route retained. App.Checks compiled; addressed Core 123/126 (three previous source assertions); live formula matrix distinct root not run. Strict latency and remaining complex mode/long chain acceptance open.

@@ -243,13 +243,83 @@ public partial class EstimateView
                 (mode!="summary" || ConfirmedSummaryNumberDraft(a) is not null)) && seen.Add(a.Id) && OwnCellReceipt(burst,a) &&
             MixedRootNumber(mode,a.Id,a.Field) is {} cell &&
             SqlEstimateIdentityCommand.IsConfirmedPlainRootNumber(source,a.Command,a.Completion.Result.ScopedResult,cell,_scopedSession,
-                allowProtectedFormula:a.Id==nextId));
+                allowProtectedFormula:true));
+    }
+
+    private static string? OrdinaryRootNoteField(string mode) => mode switch {"estimate"=>"note","materials"=>"cost_note",_=>null};
+
+    private SqlNoteWriteBaseline? MixedRootNote(string mode,long id)
+    {
+        var note=mode switch
+        {
+            "estimate"=>_scopedCells?.Notes.GetValueOrDefault(id),
+            "materials"=>_scopedMaterialsCells?.AdditionalText.GetValueOrDefault((id,"cost_note")),
+            _=>null
+        };
+        return note is not null && _scopedEstimateIdentity is {} source && SqlEstimateIdentityCommand.MatchesPlainRootNote(source,note) &&
+            (mode=="estimate" || MixedRootNumber(mode,id,"price") is {} sale && SqlPlainPositionRead.SameIdentity(note,sale.Identity))?note:null;
+    }
+
+    private bool ConfirmedProtectedRootPrefix(ScopedCellBurst burst,string mode) =>
+        _scopedEstimateIdentity is {} source && ConfirmedMixedRootLane(burst,source,mode) &&
+        burst.Accepted.Select(a=>a.Id).Distinct().Count()==burst.Accepted.Count &&
+        burst.Accepted.All(a=>OwnCellReceipt(burst,a) && (DirectInput(a.Command) ||
+            MixedRootNumber(mode,a.Id,a.Field) is {} prior && SqlEstimateIdentityCommand.IsConfirmedPlainRootNumber(source,a.Command,
+                a.Completion.Result.ScopedResult,prior,_scopedSession,true)));
+
+    private bool CanAppendConfirmedIndependentNumbers(ScopedCellBurst burst,SqlWritePreparedCommand next,string mode) =>
+        burst.SupersededOwnRead is {} lease && InputVisitCurrent(lease) && _scopedEstimateIdentity is {} source &&
+        ConfirmedProtectedRootPrefix(burst,mode) && next.Intent.Changes is [_,var value] &&
+        MixedRootNumber(mode,value.Target.Id,value.Target.Field) is {} target && burst.Accepted.All(a=>
+            MixedRootNumber(mode,a.Id,a.Field) is {} prior && SqlEstimateIdentityCommand.CanFollowConfirmedIndependentNumbers(source,
+                a.Command,a.Completion.Result.ScopedResult,prior,next,target));
+
+    // Only the exact acknowledged predecessor may release its old read lease.
+    // The following editor still has to prepare its actual native command,
+    // including the updated label/catalog when it writes a note on that root.
+    private bool ConfirmedMixedNoteEditor(ScopedCellBurst burst,long id,string? field,string mode)
+    {
+        if(OrdinaryRootNoteField(mode) is not {} noteField || _scopedEstimateIdentity is not {} source ||
+            !ConfirmedMixedRootLane(burst,source,mode) || burst.Accepted is not [var head] || !OwnCellReceipt(burst,head))return false;
+        var result=head.Completion.Result.ScopedResult;
+        if(field==noteField && MixedRootNote(mode,id) is {} note)
+            return MixedRootNumber(mode,head.Id,head.Field) is {} number && SqlEstimateIdentityCommand.IsConfirmedPlainRootNumber(source,head.Command,result,number,_scopedSession,true) ||
+                SqlEstimateIdentityCommand.RebaseConfirmedTextNote(source,head.Command,result,note,_scopedSession) is not null;
+        return head.Field==noteField && MixedRootNote(mode,head.Id) is {} prior &&
+            SqlEstimateIdentityCommand.IsConfirmedPlainRootNote(source,head.Command,result,prior,_scopedSession) &&
+            (field is "name" or "unit" ? SqlEstimateIdentityCommand.SupportsCostTabRootText(source,id,field) && !source.HasChildren(id) :
+                MixedRootNumber(mode,id,field) is not null);
+    }
+
+    private bool CanAppendConfirmedMixedNote(ScopedCellBurst burst,SqlWritePreparedCommand next,string mode)
+    {
+        if(burst.SupersededOwnRead is not {} lease || !InputVisitCurrent(lease) || burst.Accepted is not [var head] ||
+            _scopedEstimateIdentity is not {} source || OrdinaryRootNoteField(mode) is not {} noteField ||
+            next.Intent.Changes.LastOrDefault()?.Target is not {Entity:SqlWriteEntity.Position} target ||
+            !ConfirmedMixedNoteEditor(burst,target.Id,target.Field,mode))return false;
+        var noteFirst=head.Field==noteField;
+        if(MixedRootNote(mode,noteFirst?head.Id:target.Id) is not {} note)return false;
+        var result=head.Completion.Result.ScopedResult;
+        if(noteFirst && target.Field is ("name" or "unit"))return SqlEstimateIdentityCommand.CanFollowConfirmedNoteWithText(source,head.Command,result,next,note);
+        if(!noteFirst && head.Field is ("name" or "unit"))return SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNote(source,head.Command,result,next,note);
+        return MixedRootNumber(mode,noteFirst?target.Id:head.Id,noteFirst?target.Field:head.Field) is {} number &&
+            SqlEstimateIdentityCommand.CanFollowConfirmedNoteNumber(source,head.Command,result,next,note,number,noteFirst);
+    }
+
+    private SqlNoteWriteBaseline MixedNoteWriterOriginal(string mode,SqlNoteWriteBaseline note)
+    {
+        if(_scopedCellBurst is not {SupersededOwnRead:{} lease,Accepted:[var head]} burst ||
+            head.Id!=note.PositionId || head.Command.Adapter is not SqlEstimateIdentityCommand)return note;
+        if(!InputVisitCurrent(lease) || _scopedEstimateIdentity is not {} source || !ConfirmedMixedNoteEditor(burst,note.PositionId,note.Field,mode) ||
+            SqlEstimateIdentityCommand.RebaseConfirmedTextNote(source,head.Command,head.Completion.Result.ScopedResult,note,_scopedSession) is not {} rebased)
+            throw new SqlWriteDependencyException("Не подтверждены реквизиты строки для примечания.");
+        return rebased;
     }
 
     private SqlEstimateIdentityCommand CreateMixedAwareRootText(SqlEstimateIdentityOriginal source,long id,string field,string input,string mode)
     {
         var operation=Guid.NewGuid();var costTab=mode!="estimate";
-        if(_scopedCellBurst is {SupersededOwnRead:{} lease,Accepted:[var number]} burst && number.Id==id)
+        if(_scopedCellBurst is {SupersededOwnRead:{} lease,Accepted:[var number]} burst && number.Id==id && number.Command.Adapter is SqlPurchasePriceKeyCommand)
         {
             if(!InputVisitCurrent(lease) || !ConfirmedRootNumbersBeforeText(burst,source,id,mode) ||
                 MixedRootNumber(mode,id,number.Field) is not {} prior)
@@ -334,7 +404,7 @@ public partial class EstimateView
             ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode,readingOwn:resumingRead) &&
               burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
               ((resumingRead || burst.SupersededOwnRead is not null) &&
-                    ConfirmedRootNumbersBeforeText(burst,original,id,mode) ||
+                    (ConfirmedRootNumbersBeforeText(burst,original,id,mode) || ConfirmedMixedNoteEditor(burst,id,field,mode)) ||
                 !burst.Accepted.Any(a=>a.Id==id) && (linkedEstimate
                     ? burst.CompanyRows is null && burst.PurchasePair is null && burst.CostTabOwner is null &&
                         (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id)
