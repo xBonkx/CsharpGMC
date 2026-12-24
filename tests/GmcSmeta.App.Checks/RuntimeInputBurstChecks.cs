@@ -46,6 +46,7 @@ internal static class RuntimeInputBurstChecks
                 return RuntimeOpeningOverlapChecks.Run(window,cs,
                     lease.Documents.Single(d=>d.Id==document),lease.Documents.Single(d=>d.Id==destination));
             }
+            if(Environment.GetEnvironmentVariable("GMC_INPUT_RECOVERY_NAV")=="1") return RuntimeRecoveryNavigationChecks.Run(window, lease.Documents.Single(d=>d.Id==document), lease.Documents.Single(d=>d.Id==int.Parse(Env("GMC_INPUT_SECOND_DOCUMENT"))), long.Parse(Env("GMC_INPUT_RECOVERY_POSITION")));
             bool historicalSale=Environment.GetEnvironmentVariable("GMC_INPUT_HISTORICAL_KP_SALE")=="1";
             bool summaryWorkRead=Environment.GetEnvironmentVariable("GMC_INPUT_SUMMARY_WORK_READ")=="1";
             bool physicalMixed=Environment.GetEnvironmentVariable("GMC_INPUT_PHYSICAL_MIXED")=="1" ||
