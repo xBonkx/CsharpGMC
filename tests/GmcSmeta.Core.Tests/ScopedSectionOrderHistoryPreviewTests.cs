@@ -106,6 +106,43 @@ public sealed class ScopedSectionOrderHistoryPreviewTests
     }
 
     [Fact]
+    public void PickerReparentUsesTheExistingExactTreeReceiptAndOwnInverse()
+    {
+        var d=Document(false);
+        var sections=d.Rows.Where(r=>r.IsSystem)
+            .Select(r=>new EstimateDragPlan.Section(r.SystemId,r.ParentSystemId,r.SortKey,r.Name)).ToArray();
+        var target=Assert.Single(EstimateDragPlan.SectionJumpChoices(sections,7,allowReparent:true));
+        Assert.Equal(30L,target.PickerId); Assert.Null(target.AfterId);
+        var step=Assert.IsType<EstimateMovePreview.SectionArrowStep>(EstimateMovePreview.TryPlanSectionPlacement(d,7,
+            target.ParentId,target.AfterId,allowReparent:true));
+        Assert.True(step.ChangesMoneyOwner);
+        Assert.Same(d.Totals,step.Preview.Totals); // display-only until native money readback
+        Assert.Equal(30,step.Preview.Rows.Single(r=>r.IsSystem && r.SystemId==7).ParentSystemId);
+        Assert.Equal(102,step.Preview.PositionsInOrder.Single(r=>r.Id==103).ParentPositionId);
+        var command=SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(Nonce,
+            SqlSectionOrderOriginal.FromDisplayed(Owner,d),Guid.NewGuid(),Session,Guid.NewGuid(),7,target.ParentId!.Value,
+            target.AfterId,SqlPositionOrderOriginal.FromDisplayed(Owner,d,7).Entries);
+        _=SqlWriteExecutor.Prepare(command.Intent,command);
+        var parent=Assert.Single(command.Intent.Changes,c=>c.Target.Field=="parent_id");
+        Assert.Equal(7L,parent.Target.Id);
+        Assert.True(parent.Expected.MatchesNative(5L)); Assert.True(parent.Desired.MatchesNative(30L));
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Id==7 && e.Target.Field=="reparent_members");
+        Assert.All(command.Intent.Changes,c=>Assert.Equal(SqlWriteEntity.System,c.Target.Entity));
+        var undo=command.CreateInverse(Session,Confirm(command),Guid.NewGuid());
+        var inverse=Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="parent_id");
+        Assert.Equal(parent.Desired,inverse.Expected); Assert.Equal(parent.Expected,inverse.Desired);
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),Confirm(command),Guid.NewGuid()));
+        var redo=undo.CreateInverse(Session,Confirm(undo),Guid.NewGuid());
+        Assert.Equal(parent.Desired,Assert.Single(redo.Intent.Changes,c=>c.Target.Field=="parent_id").Desired);
+
+        var route=AppResourceSource.ReadSource("EstimateView.ScopedStructure.cs");
+        Assert.Contains("choices.SingleOrDefault(c=>c.PickerId==choice)",route);
+        Assert.Contains("moneyPending:step.ChangesMoneyOwner,target:target.ParentId??source.SystemId",route);
+        Assert.Contains("step.Preview,ownerBeforeAdmission:Admission",route);
+        Assert.Contains("SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32",route);
+    }
+
+    [Fact]
     public void ASubsectionChangingItsParentDoesNotQualifyForASiblingOrderDisplay()
     {
         var d = Document(false);

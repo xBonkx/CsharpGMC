@@ -63,6 +63,7 @@ public partial class EstimateView
         _totalsFeedObserved is {} seen && seen.Version==read.Cursor.Version && seen.IsCompletedContinuationOf(read.Cursor) &&
         ReferenceEquals(burst.Cursor,_totalsFeedOwner) && _totalsRevision==_serverRevision &&
         _scopedFeedKinds is {} kinds && read.EnabledKinds.SetEquals(kinds) && read.EnabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+        (burst.FooterMixed is {} footer ? OwnsFooterMixedPublication(burst,read,footer) :
         _totalsPendingDisplay is {Batch:[{Outcome:null or PendingCellOutcome.Confirmed} cell]} pending &&
         ReferenceEquals(pending.Writer,burst) &&
         (pending.ExactFiguresCurrent?.Invoke()==true || pending.HiddenArticleFrameCurrent?.Invoke()==true) &&
@@ -77,7 +78,7 @@ public partial class EstimateView
         original.Target(kind)==c.Target && original.Value(kind).Equals(c.Expected) &&
         // Compare the actual native input (including NULL), not the indistinguishable display of zero.
         SqlTotalsArticlePolicy.Prepare(cell.Input).Equals(c.Desired) &&
-        (cell.Column=="cost" ? cell.Row.CostDisplay : cell.Row.SellDisplay)==cell.InputDisplay;
+        (cell.Column=="cost" ? cell.Row.CostDisplay : cell.Row.SellDisplay)==cell.InputDisplay);
 
     private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
     {

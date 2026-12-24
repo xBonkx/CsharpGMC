@@ -615,29 +615,84 @@ public partial class EstimateView
         _scopedCellBurst is { HeaderOriginal:not null, HeaderPreview:{ } projected } burst &&
         ScopedCellBurstCurrent(burst,"estimate") ? projected : null;
 
+    // The percentage editor lives in the КП footer, not the ruble СМР row of Итоги.
+    // Borrow only a genuinely warm, same-cut financial snapshot (all nine native
+    // values, owner, cursor and rules); never reread or rebase the active editor.
+    private SqlServerCostTotals.OwnedTotals? MixedFooterRead(ScopedCellBurst burst,SqlTotalsArticleOriginal header) =>
+        OrdinaryEstimateMoneyOwner && _doc.CompanyId is null && burst.Document is {SmrMode:"percent",RoundRows:true} &&
+        ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) && burst.Nonce==_scopedReadNonce &&
+        ReferenceEquals(header,_scopedArticleOriginal) &&
+        _totalsPublishedRead is {MixedFinancial:{HasExactClientBasis:true} financial,Original:{} native,HistoryLost:false} read &&
+        ReferenceEquals(financial.Cursor,read.Cursor) && ReferenceEquals(native,_scopedTotalsGridOriginal) &&
+        native.SameMixedHeader(header) && native.ObjectId==_objectId && read.Document==burst.Document.Totals &&
+        ReferenceEquals(read.Cursor,_totalsPublishedCursor) && ReferenceEquals(burst.Cursor,_totalsFeedOwner) &&
+        read.Cursor.Version==burst.Cursor.Version && read.Cursor.IsCompletedContinuationOf(burst.Cursor) &&
+        _totalsFeedObserved is {} seen && seen.Version==read.Cursor.Version && seen.IsCompletedContinuationOf(read.Cursor) &&
+        _scopedFeedCursor is {} observed && observed.Version==burst.Cursor.Version && observed.IsCompletedContinuationOf(burst.Cursor) &&
+        _totalsRevision==_serverRevision && _publishedEstimateRevision==_serverRevision &&
+        ReferenceEquals(read.Totals,_costTotalsData) && read.Totals.SameTotals(_totalsShownData) &&
+        !_totalsLoading && !_totalsBindingIncomplete && _totalsPendingDisplay is null &&
+        _scopedFeedKinds is {} kinds && read.EnabledKinds.SetEquals(kinds) && kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+        ReferenceEquals(burst.Cursor,_scopedIdentityCursor) && _scopedEstimateIdentity is {EstimateCells:true} tree &&
+        tree.Owner==_scopedStructureIdentity && tree.Owner.ContractId==_contractId && tree.Owner.ObjectId==_objectId &&
+        tree.Nonce==burst.Nonce ? read : null;
+
+    private bool OwnsFooterMixedPublication(ScopedCellBurst burst,SqlServerCostTotals.OwnedTotals read,FooterMixedPercent footer) =>
+        ReferenceEquals(read,MixedFooterRead(burst,footer.Original)) && ReferenceEquals(footer.Cells,_scopedCells) &&
+        ReferenceEquals(burst.HeaderOriginal,footer.Original) && burst.Accepted.Count==2 &&
+        ReferenceEquals(burst.Accepted[0],footer.First) && burst.Accepted.All(PendingOrConfirmedPrice) &&
+        burst.Accepted[footer.ArticleFirst ? 0 : 1].Command is {Adapter:SqlTotalsArticleCommand article} cmd &&
+        ReferenceEquals(article.Intent,cmd.Intent) && article.Intent.Changes is [var change] &&
+        article.IsIndependentArticle("smr_percent") && change.Target==footer.Original.Target(SqlTotalsArticle.SmrPercent) &&
+        footer.Original.Value(SqlTotalsArticle.SmrPercent).Equals(change.Expected) &&
+        SqlTotalsArticlePolicy.IsMixedRootPostimage(SqlTotalsArticle.SmrPercent,change.Desired) &&
+        change.Desired.Value is double raw && burst.HeaderPreview is {} image &&
+        image.SmrMode=="percent" && image.SmrPercent==Money.FromDouble(raw);
+
     // These are the three independent, typed КП footer boxes; the ruble SMR row
     // on Итоги never becomes a percentage editor. Other cells keep their own gates.
     private bool EnqueuePercentHeader(HeaderTotalsInput header, string field, decimal? amount, string input, string caption)
     {
         if (!OrdinaryEstimateMoneyOwner || _doc.CompanyId is not null || !header.Current() ||
             _estimate is not { SmrMode:"percent" } doc || _scopedCursor is not { IsPartial:false } floor ||
-            _scopedReadNonce is not { } nonce || _scopedCells is null ||
-            !ScopedArticleAvailable(header.Original,header.Article) || !PreparedGroupMoneyReady) return false;
+            _scopedReadNonce is not { } nonce || _scopedCells is not {} cells ||
+            !ScopedArticleAvailable(header.Original,header.Article)) return false;
         var active = _scopedCellBurst;
-        if (active is null ? !ScopedEstimateReady(doc) : !ReferenceEquals(active.HeaderOriginal,header.Original) ||
-            !ScopedCellBurstCurrent(active,"estimate") || active.Accepted.Count >= SqlWriteQueueMode.MaxPendingCommands ||
-            !active.Accepted.All(PendingOrConfirmedPrice)) return false;
         var visit = _scopedEstimateVisit;
+        bool Owner() => visit==_scopedEstimateVisit && TotalsFooterPanel.IsVisible &&
+            ReferenceEquals(header.Original,_scopedArticleOriginal);
         var burst = active ?? new ScopedCellBurst(doc,floor,nonce,_sqlConnectionString,null)
-            { HeaderOriginal=header.Original, CostTabOwner=() => visit==_scopedEstimateVisit && TotalsFooterPanel.IsVisible &&
-                ReferenceEquals(header.Original,_scopedArticleOriginal) };
-        var previous=burst.Accepted.LastOrDefault(i => i.Field==field);
+            { HeaderOriginal=header.Original, CostTabOwner=Owner };
+        FooterMixedPercent? footer=null;
+        EstimateDocument? rootImage=null;
+        if (active is not null && header.Article==SqlTotalsArticle.SmrPercent && active.HeaderOriginal is null &&
+            active is {Running:true,PurchasePair:null,Accepted:[var root]} && ScopedCellBurstCurrent(active) &&
+            !root.Completion.IsCompleted && root.PricePreview is not null && root.Command.Adapter is SqlPurchasePriceKeyCommand number &&
+            number.ProjectLiteralEstimateNumber() is {} scalar && scalar.PositionId==root.Id &&
+            root.Field is ("qty" or "price") && SqlPositionNumericPolicy.Column(scalar.Field)==root.Field &&
+            NavigableCellTab is {Mode:"estimate",Row:EditableEstimateRow row,Image:{} image,ImageCurrent:{} current} tab &&
+            ReferenceEquals(tab.Burst,active) && current() && !_cellMoneyWorkerRunning && SharedSaleLayout &&
+            ReferenceEquals(row,RowViewIndex.MountedPosition(row.Id)) && row.Id==root.Id &&
+            HasPublishedIndependentLeaf(row.Id,burst.Cursor,burst.Nonce) && CanProjectIndependentLeaf(row.Source,root.Field,cells) &&
+            row.Source.SortKey >= 0 && row.Source.SortKey < image.Rows.Count && image.Rows[row.Source.SortKey] is {} target &&
+            RootPaint(root,row,target) && MixedFooterRead(burst,header.Original) is {} read &&
+            read.MixedFinancial!.MatchesMixedRoot(row.Source))
+        {
+            footer=new(root,header.Original,read,cells,false,Owner);
+            rootImage=image;
+        }
+        else if (!PreparedGroupMoneyReady || (active is null ? !ScopedEstimateReady(doc) : active.FooterMixed is not null ||
+            !ReferenceEquals(active.HeaderOriginal,header.Original) ||
+            !ScopedCellBurstCurrent(active,"estimate") || active.Accepted.Count >= SqlWriteQueueMode.MaxPendingCommands ||
+            !active.Accepted.All(PendingOrConfirmedPrice))) return false;
+        var previous=footer is null ? burst.Accepted.LastOrDefault(i => i.Field==field) : null;
         var command=PrepareFifoArticle(nonce,header.Original,header.Article,field,amount,previous);
         var change=command.Intent.Changes.Single();
         if (change.Expected.Equals(change.Desired)) return true;
         var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
         if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared,burst.Connection,nonce,floor.ProtocolEpoch) ||
-            header.Original.ProjectPercentHeader(doc,burst.Accepted.Select(i => i.Command.Intent.Changes[0]).Append(change)) is not { } next)
+            header.Original.ProjectPercentHeader(rootImage ?? doc,footer is null ?
+                burst.Accepted.Select(i => i.Command.Intent.Changes[0]).Append(change) : [change]) is not { } next)
             return false;
         return EnqueueScopedBurstInput(burst,doc.ContractId,field,input,caption,prepared,() =>
         {
@@ -645,6 +700,27 @@ public partial class EstimateView
             PublishEstimateMoney(next,preserveEditor:true);
             SmrHintText.Text=$"= {N2(next.Totals.Smr)} ₽";
             SmrEdit.ToolTip=$"Процент от материалов (Enter — сохранить): {NumberText.QtyText(next.SmrPercent)}% = {N2(next.Totals.Smr)} ₽";
+            if (_acceptedCellTab is {} accepted && ReferenceEquals(accepted.Burst,burst))
+            {
+                if (footer is {} joined && rootImage is {} rootModel)
+                {
+                    accepted.Image=next;
+                    accepted.Delta=Task.Run(()=>AcceptedMoneyImage.Create(doc,rootModel,[joined.First.Command.Intent.Changes],CancellationToken.None)
+                        ?.WithMixedArticle(header.Original,prepared));
+                    accepted.ImageCurrent=()=>ReferenceEquals(burst.HeaderPreview,next) && OwnsFooterMixedPublication(burst,joined.Read,joined);
+                }
+                else if (active is null && header.Article==SqlTotalsArticle.SmrPercent && burst.Accepted is [var first] &&
+                    MixedFooterRead(burst,header.Original) is {} warm &&
+                    AcceptedMoneyImage.FromArticles(doc,header.Original,command.Intent.Changes,next) is {} articleImage &&
+                    articleImage.WarmArticleTotals(warm,burst.Cursor) is not null)
+                {
+                    bool Basis()=>ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(cells,_scopedCells) &&
+                        ReferenceEquals(warm,MixedFooterRead(burst,header.Original));
+                    accepted.InputPrefix=new WarmEstimateArticle(first,articleImage,warm,Basis,
+                        ()=>Owner() && Basis() && SmrEdit.Text==NumberText.QtyText(next.SmrPercent) &&
+                            TotalText.Text==N2(next.Totals.Total) && ReferenceEquals(burst.HeaderPreview,next),warm.MixedFinancial!.MatchesMixedRoot,Footer:true);
+                }
+            }
             return outcome =>
             {
                 if (outcome == PendingCellOutcome.Confirmed || burst.HeaderPreview is null ||
@@ -661,7 +737,7 @@ public partial class EstimateView
                         PublishCellMoneyWaiting();
                 }
             };
-        });
+        },footerHandoff:footer);
     }
 
     private bool IsVisibleHeaderTotalsHistory(SqlWritePreparedCommand command) =>

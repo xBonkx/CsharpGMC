@@ -54,7 +54,7 @@ public partial class EstimateView
             row.MemberIds is not [var id] || id != row.PositionId ||
             _summaryFeedObserved?.IsCompletedContinuationOf(_scopedSummaryCursor) != true) return null;
         var native = CostTabRootIdentity(id, row.SystemId, row.Name, row.Unit, field, _scopedSummaryCursor, _summaryFeedKinds);
-        if(native?.HasChildren(id)==true)
+        if(native is not null && SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(native,_costSummaryData,id,field))
             return _scopedCursor is { } owner && _scopedSummaryCursor?.Version==owner.Version &&
                 SqlEstimateIdentityCommand.SupportsCostTabFamilyText(native,_costSummaryData,id,field)
                     ? native : null;
@@ -79,7 +79,8 @@ public partial class EstimateView
             (mode == "materials" && _materialsMode is not ("kp" or "sup") || mode == "summary" && _summaryMode != "kp") ||
             !ReferenceEquals(_scopedIdentityCursor, _scopedCursor) || _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             !(mode == "estimate" ? SqlEstimateIdentityCommand.SupportsEstimateTextBurst(original, id, field) :
-                SqlEstimateIdentityCommand.SupportsCostTabRootText(original, id, field) && !original.HasChildren(id))) return false;
+                SqlEstimateIdentityCommand.SupportsCostTabRootText(original, id, field) && !original.HasChildren(id) &&
+                    (mode!="summary" || !SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,_costSummaryData,id,field)))) return false;
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) &&
               burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a => a.Id == id)
@@ -134,7 +135,8 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             preview = BeginCostTabIdentityPreview(row, field, trimmed);
-            var prepared = row is SummaryRow && original.HasChildren(id) && _costSummaryData is { } data && cursor is not null
+            var prepared = row is SummaryRow && _costSummaryData is { } data && cursor is not null &&
+                SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,data,id,field)
                 ? await SqlEstimateIdentityCommand.PrepareCostTabFamilyTextAsync(connection,original,data,id,field,input,cursor,session)
                 : await Task.Run(() =>
             {

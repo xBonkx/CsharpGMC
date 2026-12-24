@@ -18,18 +18,19 @@ internal sealed partial class SqlFinancialGraphCommand
     // native owner. The same absence predicates run under locks before the
     // write and after the journal (including inverse and no-op).
     internal static string DirectCompanyQuantitySql(bool lockAbsence, bool summaryOperands = false, bool exactPosition = false,
-        int knownChildrenCount = 0, bool companyFreeFamily = false)
+        int knownChildrenCount = 0, bool companyFreeFamily = false, bool retainedRootPlan = false)
     {
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         var position = lockAbsence || exactPosition ? "AND p.id=@position" : "";
-        if(knownChildrenCount is <0 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildrenCount!=0 && (!exactPosition || summaryOperands) ||
-            companyFreeFamily && knownChildrenCount==0)
+        if(knownChildrenCount is <0 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || (knownChildrenCount!=0 || retainedRootPlan) && (!exactPosition || summaryOperands) ||
+            companyFreeFamily && knownChildrenCount==0 && !retainedRootPlan)
             throw new ArgumentException("Known children require one exact root and its protected family proof.");
         var excludeKnown = knownChildrenCount==0 ? "" : " AND child.id NOT IN ("+
             string.Join(",",Enumerable.Range(0,knownChildrenCount).Select(i=>"@child"+i))+")";
         var parentMatch = knownChildrenCount==0 ? "child.parent_id=p.id" : "(child.parent_id=p.id"+excludeKnown+")";
         var ownerCompany = companyFreeFamily ? "c.company_id IS NULL" : "c.company_id=@company";
+        var otherProcurement=retainedRootPlan?" AND pr.id<>@retainedRootPlan":"";
         // The snapshot can seek each link separately. Keep the existing
         // write-time predicate and its absence locks exactly as reviewed.
         var childAbsence = lockAbsence
@@ -57,27 +58,28 @@ internal sealed partial class SqlFinancialGraphCommand
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts linked{hold} WHERE linked.stage_of=c.id OR linked.base_contract_id=c.id)
               AND {childAbsence}
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al{hold} WHERE al.position_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id{otherProcurement})
               AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl{hold} WHERE sl.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.movements mv{hold} WHERE mv.position_id=p.id);
             """;
     }
 
     private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position, bool summaryOperands = false,
-        IReadOnlyList<long>? knownChildren = null)
+        IReadOnlyList<long>? knownChildren = null,long? retainedRootPlan=null)
     {
-        if(knownChildren is not null && (knownChildren.Count is <1 or >SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Any(child=>child<=0 || child==position) ||
+        if(retainedRootPlan is <=0 || knownChildren is not null && (knownChildren.Count>SqlEstimateIdentityCommand.MaxProvenFamilyComponents || knownChildren.Count==0 && retainedRootPlan is null || knownChildren.Any(child=>child<=0 || child==position) ||
             knownChildren.Distinct().Count()!=knownChildren.Count))
             throw new SqlWriteDependencyException("Не подтверждены ID комплектующих КП.");
         var companyFreeFamily=knownChildren is not null && identity.CompanyId is null;
         var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null && tx.IsolationLevel!=IsolationLevel.Snapshot,
             summaryOperands:summaryOperands,exactPosition:position is not null,knownChildrenCount:knownChildren?.Count??0,
-            companyFreeFamily:companyFreeFamily),conn,tx);
+            companyFreeFamily:companyFreeFamily,retainedRootPlan:retainedRootPlan.HasValue),conn,tx);
         cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
         if(!companyFreeFamily) cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
         if (summaryOperands) cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = identity.ProtocolEpoch;
         if(position is long id) cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
+        if(retainedRootPlan is long plan) cmd.Parameters.Add("@retainedRootPlan",SqlDbType.BigInt).Value=plan;
         if(knownChildren is not null)
             for(var i=0;i<knownChildren.Count;i++) cmd.Parameters.Add("@child"+i,SqlDbType.BigInt).Value=knownChildren[i];
         return cmd;
@@ -158,6 +160,28 @@ internal sealed partial class SqlFinancialGraphCommand
         return prior?.MatchesReadback(current) == true;
     }
 
+    // One exact own literal receipt; the physical formula map is unchanged.
+    // Shared by the sparse display probe and full-display graph fallback.
+    internal SqlWriteAppliedChange? OwnLiteralCompanyQuantity(SqlWriteReceipt receipt,Guid session)
+    {
+        if (!directCompanyQuantity || inverse || estimateRootQuantity is not long id ||
+            session == Guid.Empty || Intent.ClientSessionId != session || receipt.ClientSessionId != session ||
+            receipt.OperationId != Intent.OperationId || receipt.RequestFingerprint != Intent.RequestFingerprint ||
+            receipt.GeneratedIdentity is not null || Intent.AtomicGroupId is not null ||
+            receipt.Changes is not [var formula,var quantity] || Intent.Changes.Count != 2 ||
+            formula.Target != new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") || !formula.Before.Equals(formula.After) ||
+            !NoQuantityFormula(formula.After) ||
+            quantity.Target != new SqlWriteTarget(SqlWriteEntity.Position,id,"qty") || quantity.Before.Equals(quantity.After) ||
+            quantity.Before.Value is not (null or double) || quantity.After.Value is not double) return null;
+        return quantity;
+
+        static bool NoQuantityFormula(SqlWriteValue map)
+        {
+            try { return SqlFormulaKeyEvidence.Read(map,"qty").Value is null; }
+            catch (InvalidDataException) { return false; }
+        }
+    }
+
     // A confirmed literal company quantity has already projected and verified
     // its complete terminal graph in the writer. Do not fetch it again if the
     // parent's exact old graph, own-only journal and current native row agree.
@@ -166,21 +190,14 @@ internal sealed partial class SqlFinancialGraphCommand
         SqlEstimateIdentityOriginal native, SqlWriteFeedCursor floor, SqlWriteFeedPage page,
         SqlWriteReceipt receipt, Guid session, Func<long,bool> currentRoot, Func<bool> termsCurrent)
     {
-        if (!directCompanyQuantity || inverse || estimateRootQuantity is not long id ||
-            !displayed.EstimateCells || displayed.SummaryLink is not null || displayed.Identity != original.Identity ||
+        if (OwnLiteralCompanyQuantity(receipt,session) is not { } quantity) return null;
+        var id=quantity.Target.Id; var formula=receipt.Changes[0];
+        if (!displayed.EstimateCells || displayed.SummaryLink is not null || displayed.Identity != original.Identity ||
             displayed.FixtureNonce != FixtureNonce || !native.EstimateCells || native.Nonce != FixtureNonce ||
             native.Owner != displayed.Identity || floor.ProtocolEpoch != original.Identity.ProtocolEpoch ||
             !SupportsDirectCompanyQuantity(displayed,id) || original.IndependentCompanyQuantities is null ||
             displayed.IndependentCompanyQuantities?.SetEquals(original.IndependentCompanyQuantities) != true ||
             !SqlLinkedFinancialGraph.Same(original.Graph,displayed.Graph) ||
-            session == Guid.Empty || Intent.ClientSessionId != session || receipt.ClientSessionId != session ||
-            receipt.OperationId != Intent.OperationId || receipt.RequestFingerprint != Intent.RequestFingerprint ||
-            receipt.GeneratedIdentity is not null || Intent.AtomicGroupId is not null ||
-            receipt.Changes is not [var formula,var quantity] || Intent.Changes.Count != 2 ||
-            formula.Target != new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas") || !formula.Before.Equals(formula.After) ||
-            !NoQuantityFormula(formula.After) ||
-            quantity.Target != new SqlWriteTarget(SqlWriteEntity.Position,id,"qty") || quantity.Before.Equals(quantity.After) ||
-            quantity.Before.Value is not (null or double) || quantity.After.Value is not double ||
             !page.ProvesCellWrites(floor,[receipt]) || !native.Rows.TryGetValue(id,out var row) ||
             native.HasChildren(id) || row is not { Parent:null, StageSource:null, Outside:false } ||
             !row.Quantity.Equals(quantity.After) || !row.Formulas.Equals(formula.After) ||
@@ -193,11 +210,6 @@ internal sealed partial class SqlFinancialGraphCommand
         return displayed with { Graph=expected };
 
         bool Matches(string field,SqlWriteValue value) => expected.Cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var cell) && cell.Equals(value);
-        static bool NoQuantityFormula(SqlWriteValue map)
-        {
-            try { return SqlFormulaKeyEvidence.Read(map,"qty").Value is null; }
-            catch (InvalidDataException) { return false; }
-        }
     }
 
     internal static bool SupportsDirectCompanyQuantity(SqlFinancialGraphOriginal o,long position)
@@ -235,12 +247,12 @@ internal sealed partial class SqlFinancialGraphCommand
     // and positive native company requirement. A proven family without a
     // company must match SQL NULL, never an omitted company condition.
     internal static void RequireIndependentCompanyRow(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
-        long position,CancellationToken token=default,IReadOnlyList<long>? knownChildren=null)
+        long position,CancellationToken token=default,IReadOnlyList<long>? knownChildren=null,long? retainedRootPlan=null)
     {
         var companyFreeFamily=knownChildren is not null && owner.CompanyId is null && IsIndependentOrdinaryQuantityOwner(owner);
         if((!IsIndependentCompanyQuantityOwner(owner) && !companyFreeFamily) || position<=0)
             throw new SqlWriteDependencyException("Недоступна самостоятельная строка КП.");
-        using var cmd=CompanyQuantityCommand(conn,tx,owner,position,knownChildren:knownChildren);
+        using var cmd=CompanyQuantityCommand(conn,tx,owner,position,knownChildren:knownChildren,retainedRootPlan:retainedRootPlan);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=cmd.ExecuteReader();
         if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=position ||

@@ -136,7 +136,8 @@ public sealed class AcceptedWarmArticleTotalsTests
         Assert.NotNull(number.ProjectLiteralEstimateNumber());
         Assert.False(root.DomainScope.ConflictsWith(preparedHeader.DomainScope));
 
-        var articleImage=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,original,header.Intent.Changes));
+        var headerOnly=kind==SqlTotalsArticle.SmrPercent ? original.ProjectPercentHeader(doc,header.Intent.Changes) : null;
+        var articleImage=Assert.IsType<AcceptedMoneyImage>(AcceptedMoneyImage.FromArticles(doc,original,header.Intent.Changes,headerOnly));
         var edit=new EstimateEditPreview.Edit(a.Id,SqlPositionNumericPolicy.Column(field),"5.5");
         var rootOnly=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(doc,[edit]));
         var both=Assert.IsType<EstimateDocument>(EstimateEditPreview.TryCreate(articleImage.Document,[edit]));
@@ -147,12 +148,14 @@ public sealed class AcceptedWarmArticleTotalsTests
         Assert.Equal(firstRoot.Document.Totals,firstSmr.Document.Totals);
         Assert.Equal(mode switch
         {
-            "percent"=>Totals.PercentSmr(rootOnly.Totals.Materials,doc.SmrPercent),
+            "percent"=>Totals.PercentSmr(rootOnly.Totals.Materials,kind==SqlTotalsArticle.SmrPercent ? 27.12m : doc.SmrPercent),
             "pos" when field==SqlPositionNumericField.Quantity=>Money.Round2(5.5m*1.53m+2.5m*2.337m),
             "pos" or "systems"=>before.Smr,
             _=>27.12m
         },firstRoot.Document.Totals.Smr);
         Assert.Equal(rootOnly.Totals.Materials,firstRoot.Document.Totals.Materials);
+        Assert.Equal(kind==SqlTotalsArticle.SmrPercent ? 27.12m : doc.SmrPercent,firstRoot.Document.SmrPercent);
+        Assert.Equal(firstRoot.Document.SmrPercent,firstSmr.Document.SmrPercent);
         Assert.Equal(kind==SqlTotalsArticle.PnrAmount ? 27.12m : rootOnly.Totals.Pnr,firstRoot.Document.Totals.Pnr);
         Assert.Equal(kind==SqlTotalsArticle.TransportAmount ? 27.12m : rootOnly.Totals.Transport,firstRoot.Document.Totals.Transport);
         Assert.Equal(firstRoot.Positions[a.Id],firstSmr.Positions[a.Id]);
@@ -184,6 +187,10 @@ public sealed class AcceptedWarmArticleTotalsTests
         Assert.False(AcceptedMoneyImage.MatchesMixedMode(doc,changedMode,kind));
         if (percent)
         {
+            Assert.True(original.SameMixedHeader(f.Capture(values)));
+            var changedPercent=values.ToArray();
+            changedPercent[(int)SqlTotalsArticle.SmrPercent]=SqlWriteValue.From(Math.BitIncrement((double)values[(int)SqlTotalsArticle.SmrPercent].Value!));
+            Assert.False(original.SameMixedHeader(f.Capture(changedPercent))); // display-equal, different native FLOAT
             Assert.False(AcceptedMoneyImage.MatchesMixedMode(doc with {SmrPercent=doc.SmrPercent+1m},original,kind));
             Assert.Null(articleImage.WithRootLiteral(both with {SmrPercent=doc.SmrPercent+1m},root,default));
             Assert.Null(rootImage.WithMixedArticle(changedMode,preparedHeader));

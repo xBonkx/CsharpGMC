@@ -12,14 +12,15 @@ internal sealed partial class SqlEstimateIdentityCommand
     // Existing owned financial adapter and protected receipt format; no
     // additional runtime kind or permission. No UI/SQL work takes place here.
     internal static SqlEstimateIdentityCommand CreateExcelQuantityBatch(ScopedExcelQuantityBatchEvidence evidence,
-        Guid operation, Guid session)
+        Guid operation, Guid session,bool inverse=false)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         var selected = evidence.Edits.Select(edit => edit.Existing.Id).ToArray();
         var original = new SqlEstimateIdentityOriginal(evidence.Nonce, evidence.Owner, evidence.Edits.Select(edit => edit.NativeOriginal));
         var after = evidence.Edits.ToDictionary(edit => edit.Existing.Id,
             edit => edit.NativeOriginal with { Quantity = edit.NextQuantity, Extra = edit.NextProvenance });
-        return new(original, "qty", selected, original.Rows, after, null, operation, session, excelQuantity: evidence);
+        return new(original, "qty", selected, inverse ? after : original.Rows, inverse ? original.Rows : after,
+            null, operation, session, excelQuantity: evidence);
     }
 
     internal void RequireExcelQuantitySnapshot(SqlConnection conn, SqlTransaction tx, CancellationToken token,
@@ -34,6 +35,40 @@ internal sealed partial class SqlEstimateIdentityCommand
             throw new SqlWriteDependencyException("Не подтверждён размер исходного снимка КП.");
         RequireCurrent(conn, tx, before, selected.ToDictionary(id => id, id => (long?)before[id].Catalog.Value), token);
         RequireExcelQuantityTargets(conn, tx, token);
+    }
+
+    // A specification append can compose this exact pair mutation inside its
+    // own transaction. The parent adapter owns the one typed journal and the
+    // complete preserved graph including generated IDs; do not record here.
+    internal void RequireCombinedQuantityAdmission(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
+        using var cmd=new SqlCommand("SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters "+
+            (tx.IsolationLevel==IsolationLevel.ReadCommitted ? "WITH(HOLDLOCK) " : "")+
+            "WHERE protocol_version=2 AND enabled=1 AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)) THEN 1 ELSE 0 END);",conn,tx);
+        cmd.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=Kind;
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        if(SqlReadCancellation.Scalar(cmd,token) is not true)throw new SqlWriteDependencyException("Запись объёмов Excel недоступна.");
+    }
+
+    internal void ApplyCombinedQuantity(SqlConnection conn,SqlTransaction tx)
+    {
+        if(excelQuantity is null || previous is not null)throw new InvalidOperationException("Expected exact Excel quantity pairs.");
+        RequireCombinedQuantityAdmission(conn,tx,default);
+        RequireExcelIndexedRanges(conn,tx,default);
+        RequireExcelPreservedLimit(conn,tx,default);
+        RequireCurrent(conn,tx,before,selected.ToDictionary(id=>id,id=>(long?)before[id].Catalog.Value),default);
+        RequireExcelQuantityTargets(conn,tx,default);
+        WriteExcelQuantityPairs(conn,tx);
+    }
+
+    internal void VerifyCombinedQuantity(SqlConnection conn,SqlTransaction tx,Guid auditOperation,bool beforeState,CancellationToken token)
+    {
+        if(excelQuantity is null || previous is not null)throw new InvalidOperationException("Expected exact Excel quantity pairs.");
+        var state=beforeState ? before : after;
+        RequireCurrent(conn,tx,state,selected.ToDictionary(id=>id,id=>(long?)state[id].Catalog.Value),token);
+        RequireExcelQuantityTargets(conn,tx,token);
+        VerifyExcelQuantityAudit(conn,tx,token,auditOperation);
+        RequireExcelPreservedLimit(conn,tx,token);
     }
 
     private SqlWriteReceipt ApplyExcelQuantityAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
@@ -258,7 +293,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             throw new SqlWriteDependencyException("Журнал Excel не содержит весь пакет.");
     }
 
-    private void VerifyExcelQuantityAudit(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    private void VerifyExcelQuantityAudit(SqlConnection conn, SqlTransaction tx, CancellationToken token,Guid? operation=null)
     {
         using var cmd = new SqlCommand("""
             SELECT entity_id,object_id,entity FROM dbo.change_log WITH(FORCESEEK)
@@ -267,7 +302,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             ORDER BY entity_id;
             """, conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Owner.ContractId;
-        cmd.Parameters.Add("@operation", SqlDbType.NVarChar, 32).Value = Intent.OperationId.ToString("N");
+        cmd.Parameters.Add("@operation", SqlDbType.NVarChar, 32).Value = (operation??Intent.OperationId).ToString("N");
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         foreach (var position in selected)

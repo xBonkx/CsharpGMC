@@ -228,20 +228,29 @@ public partial class EstimateView
         if (_estimate is not { } snapshot || EstimateGrid.SelectedItem is not EditableEstimateRow { IsSystem: true } row ||
             CaptureScopedSectionContext(snapshot, row) is not { } context ||
             !ScopedSectionContextCurrent(context, reorder: true)) return;
+        var source = row.Source;
+        bool Current() => ReferenceEquals(source,row.Source) && ScopedSectionContextCurrent(context,reorder:true);
+        bool allowReparent=source.ParentSystemId.HasValue && ScopedSubsectionReparentReady &&
+            snapshot.NativeSectionSources is { } sources && sources.Count==snapshot.Systems && sources.Values.All(id=>id is null) &&
+            snapshot.NativePositionOrders?.Count==snapshot.Positions;
         var sections = snapshot.Rows.Where(r => r.IsSystem)
             .Select(r => new EstimateDragPlan.Section(r.SystemId, r.ParentSystemId, r.SortKey, r.Name)).ToArray();
-        var choices = EstimateDragPlan.SectionJumpChoices(sections, row.Source.SystemId);
+        var choices = EstimateDragPlan.SectionJumpChoices(sections, source.SystemId, allowReparent);
         if (choices.Count == 0) return;
-        var picker = new SectionPickerDialog(choices.Select(c => (c.AfterId ?? 0L, c.Label)),
-            "Переместить раздел…", "Выберите место среди разделов того же уровня.")
+        var picker = new SectionPickerDialog(choices.Select(c => (c.PickerId, c.Label)),
+            "Переместить раздел…", allowReparent ? "Выберите место подраздела, в том числе в другой системе."
+                : "Выберите место среди разделов того же уровня.")
             { Owner = Window.GetWindow(this) };
-        if (picker.ShowDialog() != true || picker.SelectedSectionId is not long choice ||
-            !ScopedSectionContextCurrent(context, reorder: true)) return;
-        var after = choice == 0 ? (long?)null : choice;
-        if (!choices.Any(c => c.AfterId == after)) return;
-        var preview = EstimateMovePreview.TryCreateSection(snapshot, row.Source.SystemId, row.ParentSystemId,
-            after, allowReparent: false, out var moneyPending);
-        if (preview is not null && !moneyPending) await ApplyScopedOrderAsync(snapshot, new[] { row }, preview);
+        if (picker.ShowDialog() != true || picker.SelectedSectionId is not long choice || !Current() ||
+            choices.SingleOrDefault(c=>c.PickerId==choice) is not { } target) return;
+        bool reparent=target.ParentId!=source.ParentSystemId;
+        bool Admission() => Current() && (!reparent || allowReparent && ScopedSubsectionReparentReady);
+        if (!Admission()) return;
+        var step=await Task.Run(()=>EstimateMovePreview.TryPlanSectionPlacement(snapshot,source.SystemId,
+            target.ParentId,target.AfterId,allowReparent:reparent));
+        if (step is not null && (!step.ChangesMoneyOwner || reparent) && Admission())
+            await ApplyScopedOrderAsync(snapshot,[row],step.Preview,ownerBeforeAdmission:Admission,
+                moneyPending:step.ChangesMoneyOwner,target:target.ParentId??source.SystemId);
     }
 
     private async Task ApplyScopedOrderAsync(EstimateDocument snapshot, EditableEstimateRow[] selection,

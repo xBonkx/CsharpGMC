@@ -108,22 +108,20 @@ public static partial class SqlServerExcelExistingUpdate
                 }).Select(g => $"{g.Key}: {g.Count()}"));
             var capabilities=SpecificationCapabilities(conn,tx,ct);
             var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan, capabilities, sameSnapshot, ct);
-            if (apply is not null)
-            {
-                var eligible = apply.Edits.Select(edit => edit.SourceOrdinal).ToHashSet();
-                foreach (var difference in plan.Differences)
-                    difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
-            }
             SqlExcelAppendCommand? section = null;
-            if (apply is null && choices is null && capabilities.CanAppend)
+            if (choices is null && capabilities.CanAppend &&
+                (apply is null || plan.Differences.Any(ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot)))
             {
                 try
                 {
                     section=SqlExcelAppendCommand.SpecificationPreview(conn,tx,nonce,sameSnapshot,file,fingerprint,block,
-                        plan.Differences,origin.Projection.NativeSections,ct);
+                        plan.Differences,origin.Projection.NativeSections,ct,apply);
                     if (section is not null)
                     {
-                        summary=$"К добавлению: {section.SectionDescription}, позиций: {section.SectionRows}. Существующие разделы и строки КП сохранятся";
+                        apply=null; // one combined packet, not a second quantity operation
+                        summary=$"К добавлению: {section.SectionDescription}, позиций: {section.SectionRows}. "+
+                            (section.ChangedQuantities==0 ? "Существующие разделы и строки КП сохранятся" :
+                            $"Новые объёмы для {section.ChangedQuantities} строк. Остальные поля КП сохранятся");
                         if (section.ComponentRows>0)summary+=$". В том числе прямых комплектующих: {section.ComponentRows}";
                         if (section.UnchangedRows>0)summary+=$". Проверено существующих строк без записи: {section.UnchangedRows}";
                         summary+=section.NewCatalogNotice;
@@ -133,11 +131,20 @@ public static partial class SqlServerExcelExistingUpdate
                 catch (Exception ex) when (ex is InvalidOperationException or ArgumentException ||
                     ex is SqlException { Number:51007 or 8622 }) { reason=ex.Message; }
             }
+            if (apply is not null)
+            {
+                var eligible = apply.Edits.Select(edit => edit.SourceOrdinal).ToHashSet();
+                foreach (var difference in plan.Differences)
+                    difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
+            }
             var published = plan.Differences.Select(row => section is not null && row is { Source:not null, Existing:null } ?
                 new ExcelExistingDifference { Kind=ExcelExistingChangeKind.Added,Source=row.Source,Existing=null,
                     Explanation=row.Source.ParentOrdinal is not null ? $"Комплектующая будет добавлена к позиции «{row.Source.ParentName}»." :
                         section.AddsToExistingSection(row.Source.SectionPath) ? "Будет добавлена в существующий раздел. Остальные позиции не изменятся." :
                         "Будет добавлена с новым разделом целиком. Существующие позиции не изменятся." } :
+                section is {ChangedQuantities:>0} && row is {Source:not null,Existing:not null,Kind:ExcelExistingChangeKind.Changed} ?
+                new ExcelExistingDifference { Kind=row.Kind,Source=row.Source,Existing=row.Existing,
+                    Explanation="Будет записан подтверждённый новый объём. Цены, примечание и остальные поля останутся из КП." } :
                 section is not null && row is { Source:{} keptSource,Existing:{} keptRow,Kind:ExcelExistingChangeKind.Unchanged } ?
                 new ExcelExistingDifference { Kind=row.Kind,Source=keptSource,Existing=keptRow,
                     Explanation=keptRow.Name!=keptSource.Name ? "Совпадает исходное имя из Excel. Маркировка КП сохранится без изменений." :

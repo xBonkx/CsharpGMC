@@ -357,6 +357,32 @@ public sealed class SqlExcelNewSectionTests
     }
 
     [Fact]
+    public void ExactImportedQuantityAndNewRootCanBeSelectedTogetherWithoutDroppingEither()
+    {
+        var (block,row)=MixedBlock();
+        block.Sections.RemoveAt(1);
+        var old=row with {IsImported=true,SourceRow=2,ExtraJson=ExcelSourceIdentity.Initial("{}",row.Name,row.Quantity)};
+        block.Sections[0].Positions[0].Quantity=3;
+        block.Sections[0].Positions.Add(new(){Name="Автомат",Unit="шт.",Number="2",Quantity=1,SourceRow=5});
+        var plan=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[old],
+            ExcelExistingUpdatePlan.Flatten([block]),["Оборудование"]);
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,[new(14,null,"Оборудование",null)]));
+        var both=Assert.IsType<SqlExcelAppendCommand.SectionSelection>(SqlExcelAppendCommand.SelectNewSections(block,plan.Differences,
+            [new(14,null,"Оборудование",null)],includeQuantity:true));
+        Assert.Equal(new[]{1},both.ChangedOrdinals);
+        Assert.Equal(new[]{14L},both.ExistingSections);
+        Assert.Empty(both.Kept);
+        Assert.Equal("Автомат",Assert.Single(Assert.Single(both.Added.Sections).Positions).Name);
+        Assert.Equal(SqlServerExcelAppend.ValidateInput("файл.xlsx",[block],default).Single(),
+            SqlServerExcelAppend.ValidateInput("файл.xlsx",[both.Added],default).Single());
+
+        var noProof=old with {ExtraJson=ExcelSourceIdentity.Initial("{}",old.Name,99m)};
+        var changed=ExcelExistingUpdatePlan.Build(42,"shown",new string('A',64),[noProof],
+            ExcelExistingUpdatePlan.Flatten([block]),["Оборудование"]);
+        Assert.Null(SqlExcelAppendCommand.SelectNewSections(block,changed.Differences,[new(14,null,"Оборудование",null)],includeQuantity:true));
+    }
+
+    [Fact]
     public void ManualQuantityPriceNoteIdentityAndCompositionMustAllBeUnchanged()
     {
         var (b,old)=MixedBlock();

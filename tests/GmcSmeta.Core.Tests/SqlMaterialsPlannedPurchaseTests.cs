@@ -197,7 +197,7 @@ public sealed class SqlMaterialsPlannedPurchaseTests
         Assert.DoesNotContain("catch (OperationCanceledException", body);
 
         var parent = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
-        Assert.Contains("var financialBasis = ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce", parent);
+        Assert.Contains("var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce", parent);
         Assert.Contains("Financial: financialBasis", parent);
         Assert.Contains("loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)", parent);
     }

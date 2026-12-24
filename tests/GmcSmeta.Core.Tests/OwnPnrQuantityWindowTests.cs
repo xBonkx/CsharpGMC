@@ -8,9 +8,9 @@ public sealed class OwnPnrQuantityWindowTests
     public void ReturnToTotalsReusesOnlyTheCurrentAcceptedPair()
     {
         var app = AppResourceSource.ReadSource("EstimateView.AcceptedMoney.cs");
-        var start = app.IndexOf("if (burst.ArticlePrefix is {} mixed", StringComparison.Ordinal);
+        var start = app.IndexOf("if (mode==\"totals\" && (burst.ArticlePrefix?.Read ?? burst.FooterMixed?.Read)", StringComparison.Ordinal);
         var branch = app[start..app.IndexOf("if (mode==\"totals\" && TotalsCurrent()", start, StringComparison.Ordinal)];
-        var guard = branch.IndexOf("!TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixed.Read)", StringComparison.Ordinal);
+        var guard = branch.IndexOf("!TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixedRead)", StringComparison.Ordinal);
         var reuse = branch.IndexOf("tab.SummaryAmounts ?? await", StringComparison.Ordinal);
         var calculate = branch.IndexOf("delta.ProjectSummary(", StringComparison.Ordinal);
         var check = branch.IndexOf("!Current() || !TotalsCurrent() || !OwnsMixedArticlePublication", StringComparison.Ordinal);
@@ -61,17 +61,17 @@ public sealed class OwnPnrQuantityWindowTests
     }
 
     [Fact]
-    public void MixedArticlesIncludeExactlyFiveExpensesAndThreeDirectClientAmounts()
+    public void MixedArticlesIncludeFiveExpensesThreeClientAmountsAndTheFooterPercent()
     {
         Assert.Equal(new[]{SqlTotalsArticle.PnrCost,SqlTotalsArticle.TransportCost,SqlTotalsArticle.ConsumablesCost,
-            SqlTotalsArticle.OtherCost,SqlTotalsArticle.ReserveCost,SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount,SqlTotalsArticle.SmrAmount},
+            SqlTotalsArticle.OtherCost,SqlTotalsArticle.ReserveCost,SqlTotalsArticle.PnrAmount,SqlTotalsArticle.TransportAmount,SqlTotalsArticle.SmrAmount,SqlTotalsArticle.SmrPercent},
             SqlTotalsArticlePolicy.Articles.Where(SqlTotalsArticlePolicy.IsMixedRootArticle));
         foreach(var a in SqlTotalsArticlePolicy.Articles)
         {
-            Assert.Equal(SqlTotalsArticlePolicy.IsMixedRootArticle(a),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"sum"));
-            Assert.Equal(SqlTotalsArticlePolicy.IsMixedRootArticle(a) && a!=SqlTotalsArticle.SmrAmount,SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"percent"));
-            Assert.Equal(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"percent"),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"pos"));
-            Assert.Equal(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"percent"),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"systems"));
+            Assert.Equal(a!=SqlTotalsArticle.SmrPercent,SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"sum"));
+            Assert.Equal(a!=SqlTotalsArticle.SmrAmount,SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"percent"));
+            Assert.Equal(a is not (SqlTotalsArticle.SmrPercent or SqlTotalsArticle.SmrAmount),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"pos"));
+            Assert.Equal(SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"pos"),SqlTotalsArticlePolicy.AllowsMixedRootMode(a,"systems"));
         }
     }
 
@@ -92,7 +92,7 @@ public sealed class OwnPnrQuantityWindowTests
         Assert.True(Exact(page));
         var wrongArticle=kind==SqlTotalsArticle.PnrAmount ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount;
         Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,field,wrongArticle,articleFirst));
-        Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,field,SqlTotalsArticle.SmrPercent,articleFirst));
+        Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,field,kind==SqlTotalsArticle.SmrPercent ? SqlTotalsArticle.SmrAmount : SqlTotalsArticle.SmrPercent,articleFirst));
         Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,field,kind,!articleFirst));
         var other=field==SqlPositionNumericField.Quantity ? SqlPositionNumericField.SalePrice : SqlPositionNumericField.Quantity;
         Assert.False(page.ProvesMixedRootWrites(Basis,session,5,42,a,b,other,kind,articleFirst));

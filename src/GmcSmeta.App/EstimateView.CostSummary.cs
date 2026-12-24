@@ -1361,7 +1361,8 @@ public partial class EstimateView
         if (column is "name" or "unit")
             return SummaryPanel.IsVisible && displayCurrent && !_summarySupplierDialogOpen &&
                 !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
-                (resumingRead ? !_inlineStagesOn && SummaryCostTabIdentity(row,column) is { } identity && !identity.HasChildren(row.PositionId) :
+                (resumingRead ? !_inlineStagesOn && SummaryCostTabIdentity(row,column) is { } identity &&
+                    !SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(identity,_costSummaryData,row.PositionId,column) :
                     IdentityBurstReady(SummaryCostTabIdentity(row, column), row.PositionId, column, "summary"));
         var field = ScopedSummaryNumericField(column);
         var planning = field is "work_cost" or "work_sell";

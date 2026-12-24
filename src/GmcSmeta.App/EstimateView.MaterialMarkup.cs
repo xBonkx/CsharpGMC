@@ -116,6 +116,56 @@ public partial class EstimateView
         basis is { Journal: null } && SqlPurchasePriceKeyCommand.IsIndependentLiteralSeries(basis.Writes)
             ? new(basis) : null;
 
+    private static SqlFinancialGraphOriginal? AdvanceOwnCompanyQuantity(SqlConnection connection,SqlTransaction transaction,
+        SqlFinancialGraphCommand company,SqlWriteReceipt receipt,SqlFinancialGraphOriginal displayed,
+        SqlEstimateIdentityOriginal readIdentity,SqlWriteFeedCursor floor,SqlWriteFeedPage page,Guid session,CancellationToken token)
+    {
+        bool RootCurrent(long id)
+        {
+            try { SqlFinancialGraphCommand.RequireIndependentCompanyRow(connection,transaction,readIdentity.Owner,id,token); return true; }
+            catch (SqlWriteDependencyException) { return false; }
+        }
+        return company.AfterOwnCompanyQuantity(displayed,readIdentity,floor,page,receipt,session,RootCurrent,
+            () => SqlLinkedFinancialGraph.LiteralTermsCurrent(connection,transaction,displayed.Graph,token));
+    }
+
+    private sealed record CompanyQuantitySparse(EstimateDocument Document,DocRow Metadata,
+        SqlEstimateIdentityOriginal Identity,ScopedFinancialBasis Financial);
+
+    // The same native one-row SELECT serves the displayed position and the
+    // retained complete KP identity map. Publish neither until the existing
+    // company graph readback confirms this exact receipt and current terms.
+    private static CompanyQuantitySparse? TryReadOwnCompanyQuantitySparse(SqlConnection conn,SqlTransaction tx,string nonce,int contract,
+        SqlWriteFeedCursor floor,SqlWriteFeedPage page, SqlWriteFeedCursor cursor,CellReadback sparse,
+        SqlEstimateIdentityOriginal before,ScopedFinancialBasis? prior,Guid session,CancellationToken token)
+    {
+        if (prior is null || !ReferenceEquals(prior.Cursor,floor) || !ReferenceEquals(page.Cursor,cursor) ||
+            !before.EstimateCells || before.Nonce!=nonce || prior.Original.Identity!=before.Owner ||
+            prior.Original is not { EstimateCells:true, SummaryLink:null } || prior.Original.FixtureNonce!=nonce ||
+            sparse is not { Journal:null, Expense:null, HeaderOriginal:null, MixedTotals:null,
+                Writes:[(SqlFinancialGraphCommand company,var receipt)] } ||
+            company.OwnLiteralCompanyQuantity(receipt,session) is not { } quantity || !page.ProvesCellWrites(floor,[receipt]) ||
+            sparse.Cells.Numbers.ContainsKey((quantity.Target.Id,"qty")) || !before.Rows.ContainsKey(quantity.Target.Id) ||
+            sparse.Document.ContractId!=contract || sparse.Document.Locked || sparse.Document.MoneyFromStages ||
+            sparse.Document.SmrMode is not ("sum" or "pos" or "percent")) return null;
+        try
+        {
+            if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn,tx,token)) return null;
+            var owner=SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,contract,token,renameAndOrder:true);
+            var metadata=Workspace.ReadDocumentMetadata(conn,contract,token,tx);
+            if (owner!=before.Owner || metadata is null || !SqlEstimateIdentityOriginal.MatchesDisplayOwner(sparse.Document,metadata,owner,floor) ||
+                metadata.Title!=sparse.Document.Title || metadata.KindTitle!=sparse.Document.KindTitle || metadata.KpPhase!=sparse.Document.KpPhase) return null;
+            SqlEstimateIdentityOriginal.Row? native=null;
+            var document=EstimateReader.ReadSparseSqlAsync(conn,contract,sparse.Document,[quantity.Target.Id],token,tx,null,
+                identityReady: row=>native=row).GetAwaiter().GetResult();
+            if (document is null || native is null || document.RoundRows!=sparse.Document.RoundRows ||
+                before.AfterOwnCompanyQuantity(nonce,owner,native,quantity) is not { } advanced) return null;
+            var financial=AdvanceOwnCompanyQuantity(conn,tx,company,receipt,prior.Original,advanced,floor,page,session,token);
+            return financial is null ? null : new(document,metadata,advanced,new(cursor,financial));
+        }
+        catch (SqlWriteDependencyException) { return null; } // the caller retains the full fallback
+    }
+
     // The #956 native/display route already checked the complete journal window,
     // the terminal row, structural identity and the displayed totals in this Snapshot.
     private static ScopedFinancialBasis? TryReadOwnCellFinancial(SqlConnection connection, SqlTransaction transaction,
@@ -156,15 +206,9 @@ public partial class EstimateView
         }
         else if (pending is null && readIdentity is not null && sparse.Writes is [(SqlFinancialGraphCommand company,var companyReceipt)])
         {
-            // Same native company/root range as the write and Undo guard, in
-            // this Snapshot. The fresh estimate identity already carries the
-            // actual quantity and formula map (no separate wide graph read).
-            bool RootCurrent(long id)
-            {
-                try { SqlFinancialGraphCommand.RequireIndependentCompanyRow(connection,transaction,readIdentity.Owner,id,token); return true; }
-                catch (SqlWriteDependencyException) { return false; }
-            }
-            var confirmed = company.AfterOwnCompanyQuantity(original,readIdentity,floor,page,companyReceipt,session,RootCurrent,TermsCurrent);
+            // The full fallback identity also carries the actual quantity and
+            // formula map; use the same point range and native terms proof.
+            var confirmed = AdvanceOwnCompanyQuantity(connection,transaction,company,companyReceipt,original,readIdentity,floor,page,session,token);
             return confirmed is null ? null : new(cursor,confirmed);
         }
         else if (original.IndependentCompanyQuantities is null && native is not null && owner is not null &&

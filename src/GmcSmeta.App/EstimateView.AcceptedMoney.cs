@@ -233,6 +233,7 @@ public partial class EstimateView
         if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted is [_,var number])
         {
             var terminal=image;
+            if(article.Footer) tab.Burst.HeaderPreview=terminal;
             tab.Delta=Task.Run(()=>article.Articles.WithRootLiteral(terminal,number.Command,CancellationToken.None,article.Read.MixedFinancial));
         }
         tab.ImageCurrent = current;
@@ -249,6 +250,13 @@ public partial class EstimateView
         try { await ShowAcceptedMoneyAsync(tab); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
     }
+
+    private static bool RootPaint(ScopedCellInput input,EditableEstimateRow row,EstimateRow next) =>
+        input.Id==row.Id && row.PreviewPurchaseText==row.PurchaseText && row.DisplayAmount==next.DisplayAmount &&
+        row.OwnsRootNumberPreview(input.Field,input.Field=="qty" ? next.Qty : next.Price) &&
+        row.PreviewQtyText==EstimateVisualPolicy.Quantity(next.Qty) &&
+        (input.Field=="qty" ? row.PreviewPriceText==row.DisplayPriceText :
+            input.Field=="price" && row.PreviewPriceText==(next.Price==0m ? "—" : EstimateVisualPolicy.Money(next.Price)));
 
     private async Task ShowAcceptedMoneyAsync(AcceptedCellTab tab)
     {
@@ -374,12 +382,6 @@ public partial class EstimateView
                 HasPublishedIndependentLeaf(input.Id,burst.Cursor,burst.Nonce) && _scopedCells is {} kp &&
                 CanProjectIndependentLeaf(source.Source,input.Field,kp) ? (input,source,kp) : null;
 
-            static bool RootPaint(ScopedCellInput input,EditableEstimateRow row,EstimateRow next) =>
-                input.Id==row.Id && row.PreviewPurchaseText==row.PurchaseText && row.DisplayAmount==next.DisplayAmount &&
-                row.OwnsRootNumberPreview(input.Field,input.Field=="qty" ? next.Qty : next.Price) &&
-                row.PreviewQtyText==EstimateVisualPolicy.Quantity(next.Qty) &&
-                (input.Field=="qty" ? row.PreviewPriceText==row.DisplayPriceText :
-                    input.Field=="price" && row.PreviewPriceText==(next.Price==0m ? "—" : EstimateVisualPolicy.Money(next.Price)));
             var adopted=burst.AdoptedPrefix;
             var rootPrefix=burst.ArticleAfterRoot;
             if (mode == "estimate" && SharedSaleLayout && (PreparedGroupMoneyReady || adopted is not null || rootPrefix is not null) && !_estimateProjectionPublishing &&
@@ -550,17 +552,17 @@ public partial class EstimateView
                     undo.Push(() => RenderTotalsTiles(original, view, oldCost, oldSell, () => ReferenceEquals(original, _costTotalsData)));
                     return RenderTotalsTiles(next, view, cost, sell, Owns);
                 }
-                if (burst.ArticlePrefix is {} mixed && mode=="totals")
+                if (mode=="totals" && (burst.ArticlePrefix?.Read ?? burst.FooterMixed?.Read) is {} mixedRead)
                 {
                     // Same frozen financial rows, same native client-article publication. Neither another
                     // SQL opening nor A's old seven-line forecast can represent B's costs.
-                    if (!TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixed.Read) || mixed.Read.MixedFinancial is not {} financial) return;
+                    if (!TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixedRead) || mixedRead.MixedFinancial is not {} financial) return;
                     var sums = tab.SummaryAmounts ?? await Task.Run(() =>
                         delta.ProjectSummary(financial.Summary, financial.Amounts, token), token);
-                    if (sums is null || !Current() || !TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixed.Read) ||
+                    if (sums is null || !Current() || !TotalsCurrent() || !OwnsMixedArticlePublication(burst,mixedRead) ||
                         sums.Data.DocumentTotals != image.Totals) return;
                     tab.SummaryAmounts = sums;
-                    painted=PaintWarmTotals(mixed.Read.Totals,delta.TotalsView(mixed.Read.Totals,sums),()=>OwnsMixedArticlePublication(burst,mixed.Read));
+                    painted=PaintWarmTotals(mixedRead.Totals,delta.TotalsView(mixedRead.Totals,sums),()=>OwnsMixedArticlePublication(burst,mixedRead));
                     return;
                 }
                 if (mode=="totals" && TotalsCurrent() && _doc.CompanyId is null && tab.Mode=="estimate" && burst.HeaderOriginal is {} header &&

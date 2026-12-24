@@ -117,6 +117,8 @@ public partial class EstimateView
         Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null, Func<CancellationToken,Task>? beforeSnapshot = null)
     {
         var displayedFinancial = _scopedEstimateFinancial; // capture before entering the Snapshot worker
+        var displayedIdentity = requiredDisplayed is not null && ReferenceEquals(_scopedIdentityCursor,requiredDisplayed)
+            ? _scopedEstimateIdentity : null;
         var literalSession = _scopedSession;
         var confirmedReadback = _scopedConfirmedReadback;
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pendingReadback =
@@ -202,7 +204,8 @@ public partial class EstimateView
                 !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(article.Kind) && enabled.Contains(number.Kind) &&
                 article.FixtureNonce==nonce && number.FixtureNonce==nonce && !article.RequiresParentSeriesProof && !article.IsDirectOwnInverse &&
                 articleReceipt.Changes is [var articleChange] && SqlTotalsArticlePolicy.TryFindMixedRootArticle(articleChange.Target.Field,out var articleKind) &&
-                article.CanPrecedeArticle(articleKind,mixedPrior,literalSession,mixedRoot:true) &&
+                (sparse.HeaderOriginal is null || sparse.HeaderOriginal.SameMixedHeader(mixedPrior)) &&
+                article.CanPrecedeArticle(articleKind,sparse.HeaderOriginal ?? mixedPrior,literalSession,mixedRoot:true) &&
                 article.Intent.ProtocolEpoch==cursor.ProtocolEpoch && number.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
                 article.Intent.OperationId==articleReceipt.OperationId && article.Intent.RequestFingerprint==articleReceipt.RequestFingerprint &&
                 number.Intent.OperationId==rootReceipt.OperationId && number.Intent.RequestFingerprint==rootReceipt.RequestFingerprint &&
@@ -222,7 +225,10 @@ public partial class EstimateView
                 if (verifiedCells is not null && row is not null &&
                     SqlServerCostTotals.TryReadMixedRoot(conn,tx,nonce,source,checkpoint,leaf.PositionId,leaf.Field,articleKind,ct) is
                         { Original:{ } mixedArticle, Document:{ } mixedTotals } mixedRead &&
-                    article.MatchesIndependentArticle(articleReceipt,mixedArticle) && row.WithTotals(sparse.Document,ids,mixedTotals,opening.Rules,ct,saleRead) is { } mixedParent)
+                    article.MatchesIndependentArticle(articleReceipt,mixedArticle) &&
+                    (articleKind==SqlTotalsArticle.SmrPercent ? (sparse.HeaderOriginal ?? mixedPrior).ProjectPercentHeader(
+                        sparse.Document,article.Intent.Changes,mixedArticle) : sparse.Document) is {} parentBasis &&
+                    row.WithTotals(parentBasis,ids,mixedTotals,opening.Rules,ct,saleRead) is { } mixedParent)
                 {
                     metadata=Workspace.ReadDocumentMetadata(conn,_contractId,ct,tx);
                     if (metadata is { Kind:"kp",Locked:false,IsStage:false,StageRest:false,IsKpArchived:false,BaseContractId:null,CompanyId:null } &&
@@ -276,7 +282,20 @@ public partial class EstimateView
                     catch (SqlWriteDependencyException) { /* Reload changed ownership through the full snapshot below. */ }
                 }
             }
-            if (checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
+            CompanyQuantitySparse? companySparse=null;
+            if (document is null && checkCells && pending is null && companyGraphs.Length==1 && displayedIdentity is not null &&
+                !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) && enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+                checkpoint.Window is { } companyPage)
+            {
+                companySparse=TryReadOwnCompanyQuantitySparse(conn,tx,nonce,_contractId,requiredDisplayed!,companyPage,cursor,sparse!,
+                    displayedIdentity,displayedFinancial,literalSession,ct);
+                if(companySparse is { } verified)
+                {
+                    document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;
+                    StartupTrace.Mark("estimate_scoped_company_qty_sparse");
+                }
+            }
+            if (companySparse is null && checkCells && sparse is { Expense: null, HeaderOriginal:null, MixedTotals:null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
                 checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Journal ?? sparse.Writes.Select(w => w.Receipt).ToArray(),
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
@@ -361,13 +380,13 @@ public partial class EstimateView
             // Section identity is independent of financial eligibility and
             // is captured in this same displayed Snapshot, including legal
             // contracts and their signed acts; never grant a money writer.
-            SqlSectionIdentity? structureIdentity = null;
-            if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
+            SqlSectionIdentity? structureIdentity = companySparse?.Identity.Owner;
+            if (structureIdentity is null && (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
-            SqlEstimateIdentityOriginal? identityCells = null;
+            SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity;
             bool retainedLiteralStructure = false;
-            if (!document.Locked && !metadata.StageRest && !cursor.IsPartial &&
+            if (identityCells is null && !document.Locked && !metadata.StageRest && !cursor.IsPartial &&
                 (enabled.Contains(SqlSchema32NoteCommand.CommandKind) || enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) &&
                 SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
                 try
@@ -558,7 +577,7 @@ public partial class EstimateView
             Guid? rateTransferReadback = pendingReadback is { Command.Adapter: SqlServerRateTransfer.OwnedCommand rates } confirmedRates &&
                 rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
                 ? confirmedRates.Receipt.OperationId : null;
-            var financialBasis = ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
+            var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
                 () => TryReadOwnCellFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
                     requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
                     identityCells?.Owner == structureIdentity && (sparseCells is not null ||

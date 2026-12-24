@@ -395,7 +395,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         {
             _grid.IsReadOnly=true;
             _grid.Columns[1].Visibility=Visibility.Collapsed;
-            _confirm.Content=$"Добавить {section.SectionDescription}";
+            _confirm.Content=$"Добавить {section.SectionDescription}"+(section.ChangedQuantities>0 ? $" и изменить объёмы ({section.ChangedQuantities})" : "");
             _confirm.ToolTip=reason;
             _confirm.IsEnabled=available;
             return;
@@ -416,7 +416,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         {
             if (MessageBox.Show(this,$"Добавить {section.SectionDescription}" +
                 (section.AddsExistingRoot ? "? " : $" со всеми позициями ({section.SectionRows})? ") +
-                "Существующие строки и цены не изменятся."+section.NewCatalogNotice,"Подтверждение Excel",MessageBoxButton.YesNo,
+                (section.ChangedQuantities>0 ? $"Одновременно записать новые объёмы для {section.ChangedQuantities} проверенных строк? Цены, примечания и прочие поля КП не изменятся." :
+                "Существующие строки и цены не изменятся.")+section.NewCatalogNotice,"Подтверждение Excel",MessageBoxButton.YesNo,
                 MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes && !_closed && !_busy &&
                 ReferenceEquals(whole,_scopedResult) && current.Current(whole.Cursor))
             { ApprovedScopedRows=new(whole,[]); DialogResult=true; }

@@ -188,6 +188,65 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         return new(nonce,original,edit,operation,session);
     }
 
+    // The publication Snapshot already captured the native properties and
+    // independent charge owner (ReadEditable proves the financial keys absent).
+    // Ordinary properties (including number/date/period) without a stored
+    // group transfer keep the terminal writer's existing legal proof; only
+    // the redundant field observation below uses these fresh originals.
+    // Missing/changed scope is not a mismatch of our field: use fallback.
+    internal bool? MatchPlainPropertiesReadback(long contractId,long actId,SqlWriteReceipt receipt,
+        Native? fresh,IReadOnlyCollection<SqlActChargeOriginal>? freshCharges)
+    {
+        var before=original.Native;
+        var h=before.Identity;
+        var expected=ExpectedIdentity(h);
+        if(edit.GroupTransfer is not null || before.Adjusted is not null ||
+            structural && (original.LegalNativeGraph is null || original.SelectedLines is null) ||
+            h is not {Signed:false,Form:"",DocumentKind:"main",BaseContractId:null,SpecialForm:null,
+                ExplicitGroup:null,GroupFingerprint:null,LinkedInitialNet:null,GrossAdjustmentCents:0,
+                ManualTotalCents:-1,SmrBySystem:false,SectionJson:""} ||
+            before.ActId!=actId || h.ContractId!=contractId || !PlainLegalScope(original.Scope,h,actId) ||
+            fresh is not {Adjusted:null} || fresh.ActId!=actId || !fresh.Identity.SameNative(expected) ||
+            freshCharges?.FirstOrDefault(c=>c.Field==SqlActChargeField.Pnr) is not
+                {FullRestOnly:false,SpecialFinancialCharge:false,DisplayedOpeningGraph:null,
+                    ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} owner ||
+            owner.ActId!=actId || !owner.Identity.SameNative(expected) ||
+            receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count!=Intent.Changes.Count)
+            return null;
+
+        // The same Fields mapper defines the seven native targets for edit,
+        // own inverse and this observation: don't create a second DS mapping.
+        var observed=Fields(fresh,edit);
+        if(observed.Count!=receipt.Changes.Count) return null;
+        var matches=true;
+        foreach(var field in observed)
+        {
+            var index=SqlWriteReceipt.FindTarget(Intent,field.Target);
+            if(index<0) return null;
+            var written=receipt.Changes[index];
+            if(written.Target!=field.Target || !written.Before.Equals(Intent.Changes[index].Expected) ||
+                !written.After.Equals(Intent.Changes[index].Desired)) return null;
+            matches&=written.After.Equals(field.Expected);
+        }
+        return matches;
+    }
+
+    private SqlActChargeOriginal.Scope ExpectedIdentity(SqlActChargeOriginal.Scope h) =>
+        h with {ActNumber=edit.Number,Date=edit.Date,From=edit.PeriodFrom,To=edit.PeriodTo};
+
+    private static bool PlainLegalScope(SqlServerKsContractScope.Scope scope,SqlActChargeOriginal.Scope h,long actId) =>
+        scope.SelectedDocumentId==h.ContractId && scope.LegalAgreementId==h.AgreementId &&
+        scope.Documents is [var doc] && doc.Id==h.ContractId && doc.ObjectId==h.ObjectId &&
+        doc.Kind=="main" && doc.BaseContractId is null && doc.Number==h.DocumentNumber && doc.Form==h.Form &&
+        scope is {Opening:null,InitialCosts:null,OptionalDeductionsActIds.Count:0,
+            Storage:{Initial:null,Opening:null,OptionalDeductions:null,Order:null,
+                Ledger:null or "{\"Version\":1,\"Groups\":[]}"}} &&
+        scope.ExplicitGroups is {Version:1,Groups.Length:0} &&
+        scope.Acts.Where(a=>a.Id==actId).Take(2).ToArray() is [var act] &&
+        act.ContractId==h.ContractId && !act.Signed && act.Number==h.ActNumber &&
+        act.Date==h.Date && act.PeriodFrom==h.From && act.PeriodTo==h.To;
+
     internal SqlActPropertiesCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
         if(structural) throw new InvalidOperationException("Изменения состава и дат КС подтверждаются отдельно.");
@@ -265,7 +324,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         if(after!= (before with { Number=edit.Number,Date=edit.Date,PeriodFrom=edit.PeriodFrom,PeriodTo=edit.PeriodTo,
             DsNo=edit.DsNo,DsDate=edit.DsDate,DsExtra=edit.DsExtra }))
             throw new InvalidDataException("Свойства или финансовые поля не совпали с подтверждённой операцией.");
-        var expectedIdentity=h with { ActNumber=edit.Number,Date=edit.Date,From=edit.PeriodFrom,To=edit.PeriodTo };
+        var expectedIdentity=ExpectedIdentity(h);
         if(groupPlan is not null)
             expectedIdentity=expectedIdentity with { ExplicitGroup=readback.Identity.ExplicitGroup,
                 GroupFingerprint=readback.Identity.GroupFingerprint };

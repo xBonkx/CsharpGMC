@@ -58,7 +58,24 @@ public sealed class SqlEstimateIdentityTests
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,0,false)] }));
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,88,true)] }));
         Assert.False(Allows(original,data with { PlanComponents=[new(2,1,11,null,true)] }));
-        Assert.False(Allows(original,data with { Rows=[row with { NativeProcurementId=25 }] }));
+        var rootPurchase=data with { Rows=[row with { NativeProcurementId=25,Supplier="Поставщик" }] };
+        Assert.False(Allows(original,rootPurchase)); // root name would no longer match buy_name
+        Assert.True(Allows(original,rootPurchase,"unit"));
+        Assert.False(Allows(original,rootPurchase with { Rows=[row with { NativeProcurementId=25,Fact=true }] },"unit"));
+        Assert.False(Allows(original,rootPurchase with { PlanComponents=[new(2,1,11,25,false)] },"unit"));
+        var single=new SqlEstimateIdentityOriginal(Nonce,owner,[root]);
+        var singlePurchase=rootPurchase with { PlanComponents=[],Rows=[row with { NativeProcurementId=25,Supplier="Поставщик",Kids=false,ComponentCost=0m }] };
+        Assert.False(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"unit")); // already admitted material route
+        Assert.False(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(single,singlePurchase,1,"name"));
+        Assert.False(Allows(single,singlePurchase,"unit"));
+        Assert.False(Allows(single,singlePurchase));
+        Assert.False(Allows(single,data with { PlanComponents=[] },"unit"));
+        // A work row with its retained planned purchase uses the same unit
+        // route, without synthesizing a name/kind change or recalculation.
+        var work=new SqlEstimateIdentityOriginal(Nonce,owner,[root with { Name=V("Монтаж") }]);
+        var workPurchase=singlePurchase with { Rows=[singlePurchase.Rows[0] with { Name="Монтаж",Work=true }] };
+        Assert.True(SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(work,workPurchase,1,"unit"));
+        Assert.True(Allows(work,workPurchase,"unit"));
         Assert.False(Allows(original,data with { Rows=[row with { Qty=6m }] }));
         var grandchild=R(3,parent:2);
         var greatGrandchild=R(4,parent:3);
@@ -114,6 +131,7 @@ public sealed class SqlEstimateIdentityTests
         var captured=Assert.IsType<Row>(SqlEstimateIdentityOriginal.ReadDisplayRow(displayReader,displayBudget));
         Assert.Equal(SqlEstimateIdentityOriginal.ReadRow(oldReader,oldBudget),captured);
         Assert.Equal(oldBudget.Bytes,displayBudget.Bytes);
+        Assert.Contains("p.cost_color,p.stage_src,p.catalog_item_id AS identity_catalog_item_id FROM positions",EstimateReader.SparseNativeIdentitySql);
         Assert.True(captured.Quantity.MatchesNative(2.67500049d));
         Assert.Null(captured.SourceOwner);
 
@@ -123,6 +141,39 @@ public sealed class SqlEstimateIdentityTests
         linkedValues[18]=7L;
         using var linked=ScriptedReader.Of((names,[linkedValues]));Assert.True(linked.Read());
         Assert.Null(SqlEstimateIdentityOriginal.ReadDisplayRow(linked,new()));
+    }
+
+    [Theory]
+    [InlineData("ok")]
+    [InlineData("owner")]
+    [InlineData("before")]
+    [InlineData("qty")]
+    [InlineData("map")]
+    [InlineData("catalog")]
+    [InlineData("extra")]
+    [InlineData("area")]
+    [InlineData("stage")]
+    [InlineData("child")]
+    [InlineData("system")]
+    [InlineData("outside")]
+    public void CompanySparseNativeRowAdvancesOnlyItsExactQuantityInTheImmutableIdentityMap(string mode)
+    {
+        var owner=Owner() with { CompanyId=55L,Form="kp" };
+        var root=R(1,quantity:2.67500049d,formulas:"{}");var other=R(2,parent:mode=="child" ? 1L : null);
+        var before=new SqlEstimateIdentityOriginal(Nonce,owner,[root,other]) { EstimateCells=true };
+        var receipt=new SqlWriteAppliedChange(new(SqlWriteEntity.Position,1,"qty"),
+            mode=="before" ? V(Math.BitIncrement(2.67500049d)) : root.Quantity,V(7.12500001d));
+        var fresh=root with { Quantity=receipt.After };
+        fresh=mode switch
+        {
+            "qty"=>fresh with {Quantity=V(Math.BitIncrement(7.12500001d))}, "map"=>fresh with { Formulas=V("{} ") },
+            "catalog"=>fresh with {Catalog=V(72L)}, "extra"=>fresh with {Extra=V("{}")}, "area"=>fresh with {Manual=V(0d)},
+            "stage"=>fresh with {StageSource=2L}, "system"=>fresh with {System=12L}, "outside"=>fresh with {Outside=null}, _=>fresh
+        };
+        var result=before.AfterOwnCompanyQuantity(Nonce,mode=="owner" ? owner with {CompanyId=56L} : owner,fresh,receipt);
+        if(mode!="ok"){Assert.Null(result);return;}
+        Assert.NotNull(result);Assert.Equal(fresh,result.Rows[1]);Assert.Same(other,result.Rows[2]);
+        Assert.Same(root,before.Rows[1]);Assert.True(result.EstimateCells);Assert.Equal(owner,result.Owner);
     }
 
     [Theory]

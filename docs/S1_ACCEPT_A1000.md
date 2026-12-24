@@ -852,3 +852,30 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1189 · №15.4 · Количество Материалов/Сводной КП с организацией: повторное использование графа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** One own literal qty via SqlFinancialGraphCommand, raw formula map unchanged, exact displayed preimage graph, native identity and own-only receipt/journal; same single root eligibility range + current terms, existing ExpectedGraph reused and eligible set retained. Finance 9→3 SELECT, full KP display/identity/totals remain; fallback on mismatch, linked/foreign/partial/multi.
 
 Общие проверки A1184–A1189: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 1050/1058 PASS, 0 skipped. Восемь прежних failures как в A1172–A1183. Исправлены два адресных теста (exact digest source contract и synthetic reader GetChars), hash production неизменен после общей сборки. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.
+
+
+<a id="s01-accept-a1190"></a>
+
+- [ ] **№A1190 · №03 · Повторный импорт объёмов и новых обычных позиций одним пакетом · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Exact imported ordinary qty/provenance + unique new ordinary roots existing root sections, shared ScopedExcelQuantityBatchEvidence CAS/range/catalog/audit and append map, one typed intent/receipt/atomic Undo/Redo, explicit qty/add counts; preserved digest normalizes only exact owned qty/extra_json. Existing budgets and prior standalone routes preserved. New sections/components/child-only, disputed mappings and nested/formulas separately.
+
+<a id="s01-accept-a1191"></a>
+
+- [ ] **№A1191 · №12 · Свойства КС-2: повторная сверка без отдельного SQL · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Ordinary unsigned main number/date/period/DS without group transfer. Fresh same Snapshot ReadNative(properties)+ReadEditable(PNR) proves exact owner/epoch/agreement version and no hidden storage; object/agreement scopes and all seven receipt targets through common Fields/ExpectedIdentity. Prior extra owner+act readback 1 command/2 SELECT→0, full mandatory list/sheet/sums/rights stays; fallback on mismatch/linked/adjusted/group. DS own inverse preserved, structural no Undo as before.
+
+<a id="s01-accept-a1192"></a>
+
+- [ ] **№A1192 · №09/15.3 · Редактирование процента СМР КП ↔ цена/количество · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Actual КП footer percent editor (not ruble Totals row), both local orders before ACK, existing warm exact Totals snapshot and all nine native values, one FIFO/two own receipts; AcceptedMoneyImage composes ProjectPercentHeader/Totals.PercentSmr and sparse afterimage, same own Undo. 2500 rows fixture pending true %10→13 and material 87535 gives SMR 11379.55; live not run. 3+/cold/other actual derived editors separately.
+
+<a id="s01-accept-a1193"></a>
+
+- [ ] **№A1193 · №10 · Единица измерения строки с собственной чистой плановой закупкой · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Previously grey Work leaf or root+family unit with canonical root procurement, company/no company both forms. Legacy root unit+catalog only, no buy_unit/extra procurement write. Shared full native q.* supplier/touch digest + exact one root procurement ID, strict other dependencies; own receipt/Undo. Old material leaf eligibility unchanged. Name/kind root with own procurement, dirty/fact separately.
+
+<a id="s01-accept-a1194"></a>
+
+- [ ] **№A1194 · №13 · Переместить подраздел в другую систему через штатное меню · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing explicit menu move, chooses target system and exact beginning/after sibling; single child too. Same EstimateDragPlan.PlaceSubsection, owned ApplyScopedOrder/CreateSubsectionMove, legal absence/membership before-after journal, own Undo/Redo. Prior sibling/legacy picker preserved, changed owner/snapshot refused, old totals not published as new. No new writer; deep clipboard still blocked.
+
+<a id="s01-accept-a1195"></a>
+
+- [ ] **№A1195 · №15.4 · Количество Материалов/Сводной КП компании: одна строка вместо полной таблицы · 24.12.2026 · CODE READY, live acceptance NOT RUN.** A1189 own single literal quantity with unchanged raw formula; same ReadSparseSqlAsync/ReadDisplayRow captures one row incl stage_src/catalog native metadata, exact previous order/system/parent/owner/immutable fields and canonical totals. Existing A1189 graph/range/terms proof before sparse publish, preserves other rows and identity/cell state. Full parent display N-row SELECT removed in proven case; fallback all mismatches. Required totals/SQL remain.
+
+Общие проверки A1190–A1195: Windows-target Release App.Checks 150 warnings / 0 errors; Core.Tests 1274/1285 PASS, 0 skipped. Восемь прежних failures как в A1172–A1189; ещё три прежних source-сбоя проверены на 5c9ef3c: EstimateReloadSchedulingSourceTests.Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher, SparseAndNavigationSourceTests.PalettePreparationAndReadbackKeepExactColorAndActiveEditorOwnership, StructuralEstimateWritesInvalidateSparseReadback. Восстановлен точный hash production. Live WPF/SQL, скорость, двухклиентская приёмка NOT RUN; рабочая БД не открывалась.

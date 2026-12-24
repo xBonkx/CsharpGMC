@@ -332,6 +332,35 @@ public sealed class EstimateDragPlanTests
     }
 
     [Fact]
+    public void ExplicitSubsectionJumpOffersOtherParentsEvenWhenItIsTheOnlyChild()
+    {
+        var sections=Sections.Concat(new[]{new EstimateDragPlan.Section(5,null,4,"В1")}).ToArray();
+        Assert.Empty(EstimateDragPlan.SectionJumpChoices(sections,2));
+        var choices=EstimateDragPlan.SectionJumpChoices(sections,2,allowReparent:true);
+        Assert.Equal(new long[]{3,4,5},choices.Select(c=>c.PickerId));
+        Assert.Equal(new long?[]{3,3,5},choices.Select(c=>c.ParentId));
+        Assert.Equal(new long?[]{null,4,null},choices.Select(c=>c.AfterId));
+        Assert.Equal(choices.Count,choices.Select(c=>c.Label).Distinct().Count());
+        foreach(var choice in choices)
+        {
+            var moved=EstimateDragPlan.PlaceSubsection(sections,2,choice.ParentId!.Value,choice.AfterId);
+            Assert.True(EstimateDragPlan.ReparentsSection(sections,moved,2));
+            Assert.Equal(choice.ParentId,moved.Assignments.Single(e=>e.Id==2).ParentId);
+            if(choice.AfterId is long after)
+                Assert.Equal(moved.Assignments.Single(e=>e.Id==after).Order+1,moved.Assignments.Single(e=>e.Id==2).Order);
+        }
+
+        // Include sibling destinations without replacing them or confusing
+        // their start anchor with another parent's start.
+        var more=sections.Append(new EstimateDragPlan.Section(8,1,1,"Ещё подраздел")).ToArray();
+        var mixed=EstimateDragPlan.SectionJumpChoices(more,8,allowReparent:true);
+        Assert.Equal(new long[]{1,3,4,5},mixed.Select(c=>c.PickerId));
+        Assert.Equal(mixed.Count,mixed.Select(c=>c.PickerId).Distinct().Count());
+        Assert.All(EstimateDragPlan.SectionJumpChoices(more,1,allowReparent:true),c=>Assert.Null(c.ParentId));
+        Assert.Empty(EstimateDragPlan.SectionJumpChoices(more.Append(new(9,8,0,"Вложенный")).ToArray(),2,allowReparent:true));
+    }
+
+    [Fact]
     public void MovingLastRootsToOtherSectionKeepsTheirSourceOrder()
     {
         var rows = new[]

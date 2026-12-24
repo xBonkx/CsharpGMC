@@ -313,7 +313,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         return verified;
     }
 
-    private bool IsIndependentRootText => previous is null && groupKey is null && selected.Length == 1 && Intent.Changes.Count == 1 &&
+    private bool IsIndependentRootText => !IsCostTabFamilyText && previous is null && groupKey is null && selected.Length == 1 && Intent.Changes.Count == 1 &&
         (IsCostTabRootText ? SupportsCostTabRootText(original, selected[0], this.field) && !original.HasChildren(selected[0])
                           : SupportsEstimateTextBurst(original, selected[0], this.field));
 

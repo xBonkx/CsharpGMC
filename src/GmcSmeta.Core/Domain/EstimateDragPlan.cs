@@ -154,12 +154,15 @@ public static class EstimateDragPlan
         return new(sectionId, moving.ParentId, anchorIndex < 0 ? null : siblings[anchorIndex].Id);
     }
 
-    public sealed record SectionJumpChoice(long? AfterId, string Label);
+    public sealed record SectionJumpChoice(long? AfterId, string Label, long? ParentId = null)
+    {
+        public long PickerId => AfterId ?? ParentId ?? 0; // native child/root ID, or document start
+    }
 
-    /// <summary>Explicit destinations among siblings, in document order.
-    /// No implicit reparenting, and the current position is not a choice.</summary>
+    /// <summary>Explicit native destinations; by default only siblings.
+    /// A caller with the reparent writer may additionally offer other root sections.</summary>
     public static IReadOnlyList<SectionJumpChoice> SectionJumpChoices(
-        IReadOnlyCollection<Section> sections, long sectionId)
+        IReadOnlyCollection<Section> sections, long sectionId, bool allowReparent = false)
     {
         Dictionary<long, Section> byId;
         try { byId = ValidateSections(sections); }
@@ -168,23 +171,40 @@ public static class EstimateDragPlan
         var siblings = sections.Where(r => r.ParentId == moving.ParentId)
             .OrderBy(r => r.Order).ThenBy(r => r.Id).ToArray();
         var current = Array.FindIndex(siblings, r => r.Id == sectionId);
-        if (current < 0 || siblings.Length <= 1) return Array.Empty<SectionJumpChoice>();
+        if (current < 0) return Array.Empty<SectionJumpChoice>();
         long? currentAfter = current == 0 ? null : siblings[current - 1].Id;
         var choices = new List<SectionJumpChoice>();
         if (currentAfter is not null)
-            choices.Add(new(null, moving.ParentId is null ? "В начало сметы" : "В начало системы"));
+            choices.Add(new(null, moving.ParentId is null ? "В начало сметы" : "В начало системы", moving.ParentId));
         var remaining = siblings.Where(r => r.Id != sectionId).ToArray();
         for (var i = 0; i < remaining.Length; i++)
         {
             var anchor = remaining[i];
             if (anchor.Id == currentAfter) continue;
-            var name = string.IsNullOrWhiteSpace(anchor.Name) ? "Без названия" : anchor.Name;
+            var name = Name(anchor);
             var ordinal = i < current ? i + 1 : i + 2;
             choices.Add(new(anchor.Id, i == remaining.Length - 1
                 ? $"В конец — после «{name}» (№ {ordinal})"
-                : $"После «{name}» (№ {ordinal})"));
+                : $"После «{name}» (№ {ordinal})", moving.ParentId));
+        }
+        if (allowReparent && moving.ParentId is long oldParent)
+        {
+            var children = sections.ToLookup(r => r.ParentId);
+            var roots = children[null].OrderBy(r => r.Order).ThenBy(r => r.Id).ToArray();
+            for (var i = 0; i < roots.Length; i++)
+            {
+                var parent = roots[i];
+                if (parent.Id == oldParent) continue;
+                var label = $"В «{Name(parent)}» (система № {i+1})";
+                choices.Add(new(null, $"{label} — в начало", parent.Id));
+                var subs = children[parent.Id].OrderBy(r => r.Order).ThenBy(r => r.Id).ToArray();
+                for (var j = 0; j < subs.Length; j++)
+                    choices.Add(new(subs[j].Id, $"{label} — после «{Name(subs[j])}» (№ {j+1})", parent.Id));
+            }
         }
         return choices;
+
+        static string Name(Section section) => string.IsNullOrWhiteSpace(section.Name) ? "Без названия" : section.Name;
     }
 
     public sealed record StepDestination(long SystemId, IReadOnlyList<long> Roots, long? AfterId);

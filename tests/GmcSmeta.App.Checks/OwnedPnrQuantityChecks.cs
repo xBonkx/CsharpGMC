@@ -19,7 +19,7 @@ namespace GmcSmeta.App.Checks;
 // Hold only the first physical writer; no fabricated native originals, ACK, cursor or screen data.
 internal static class OwnedPnrQuantityChecks
 {
-    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false,string mode = "sum")
+    internal static int Run(string path, bool refuse = false,bool sale = false,bool reverse = false,bool transport = false,SqlTotalsArticle? expenseKind = null,bool clearExpense = false,bool smr = false,string mode = "sum",bool footerPercent = false)
     {
         using var manifest = JsonDocument.Parse(File.ReadAllText(path));
         string Get(string name) => manifest.RootElement.GetProperty(name).GetString() ?? "";
@@ -39,11 +39,11 @@ internal static class OwnedPnrQuantityChecks
         Set("GMC_S01_STRICT_META_REV","1"); Set("GMC_SMETA_NO_UPDATE","1"); Set("GMC_SMETA_AUTO_RESTART","0");
         Set("GMC_SMETA_STARTUP_TRACE_DIR",output); Set("GMC_S01_DIAGNOSTIC_CASE_ID",Guid.NewGuid().ToString("N"));
         var old=EstimateUiSettings.CheckProfileDirectory;
-        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,mode)); }
+        try { EstimateUiSettings.CheckProfileDirectory=output; return OwnedS01TabChecks.Run(page=>Exercise(page,cs,nonce,output,refuse,sale,reverse,transport,expenseKind,clearExpense,smr,mode,footerPercent)); }
         finally { EstimateUiSettings.CheckProfileDirectory=old; }
     }
 
-    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr,string mode)
+    private static void Exercise(EstimateView page,string cs,string nonce,string output,bool refuse,bool sale,bool reverse,bool transport,SqlTotalsArticle? expenseKind,bool clearExpense,bool smr,string mode,bool footerPercent)
     {
         const BindingFlags priv=BindingFlags.Instance|BindingFlags.NonPublic;
         object? Field(string key)=>typeof(EstimateView).GetField(key,priv)!.GetValue(page);
@@ -52,17 +52,19 @@ internal static class OwnedPnrQuantityChecks
         var field=sale ? "price" : "qty";
         var expense=expenseKind.HasValue;
         if(clearExpense && !expense) throw new InvalidOperationException("Only a direct expense can be cleared.");
-        var kind=expenseKind ?? (smr ? SqlTotalsArticle.SmrAmount : transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount);
+        var kind=expenseKind ?? (footerPercent ? SqlTotalsArticle.SmrPercent : smr ? SqlTotalsArticle.SmrAmount : transport ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount);
         var articleField=SqlTotalsArticlePolicy.Column(kind);
         var percent=mode=="percent"; var derived=mode!="sum";
         Check(SqlTotalsArticlePolicy.AllowsMixedRootMode(kind,mode),"invalid mode and article");
         var rowKey=expense ? SqlTotalsArticlePolicy.ExpenseLine(kind) ?? throw new InvalidOperationException("Not a direct expense") :
-            smr ? "smr" : transport ? "trans" : "pnr";
+            smr || footerPercent ? "smr" : transport ? "trans" : "pnr";
         var column=expense ? "cost" : "sell";
         decimal baseSmr=mode switch {"percent"=>8750m,"pos"=>2.5m,"systems"=>12.34m,_=>0m};
         decimal rootSmr=mode switch {"percent"=>8753.5m,"pos" when !sale=>5m,_=>baseSmr};
         decimal baseSale=87500m+baseSmr, rootSale=87535m+rootSmr;
-        decimal articleSale=baseSale+(expense ? 0m : 13m), mixedSale=rootSale+(expense ? 0m : 13m);
+        decimal articleSmr=footerPercent ? 11375m : baseSmr, mixedSmr=footerPercent ? 11379.55m : rootSmr;
+        decimal articleSale=footerPercent ? 87500m+articleSmr : baseSale+(expense ? 0m : 13m);
+        decimal mixedSale=footerPercent ? 87535m+mixedSmr : rootSale+(expense ? 0m : 13m);
         double initial=sale ? 17.5 : 2, next=sale ? 35 : 4;
         var grid=Control<DataGrid>("EstimateGrid");
         var panel=(EstimateTotalsPanel)Control<Border>("TotalsPanel").Child; var tg=panel.TotalsGrid;
@@ -106,10 +108,10 @@ internal static class OwnedPnrQuantityChecks
             editor.Text=value; ScopedEnterHarness.Enter(g);
         }
         bool Shown(string text,decimal wanted)=>decimal.TryParse(text,NumberStyles.Number,CultureInfo.GetCultureInfo("ru-RU"),out var value) && value==wanted;
-        bool Footer(decimal client,decimal total)=>Shown(Control<TextBox>("PnrEdit").Text,transport || expense || smr ? 0m : client) &&
+        bool Footer(decimal client,decimal total)=>Shown(Control<TextBox>("PnrEdit").Text,transport || expense || smr || footerPercent ? 0m : client) &&
             Shown(Control<TextBox>("TransportEdit").Text,transport && !expense ? client : 0m) &&
             (!smr || Shown(Control<TextBox>("SmrEdit").Text,client)) && (!derived || Shown(Control<TextBox>("SmrEdit").Text,
-                percent ? 10m : total==rootSale+(expense ? 0m : client) ? rootSmr : baseSmr)) &&
+                percent ? footerPercent && client!=0m ? client : 10m : total==rootSale+(expense ? 0m : client) ? rootSmr : baseSmr)) &&
             Shown(Control<TextBlock>("TotalText").Text,total);
         decimal RootValue()=>sale ? Row().Source.Price : Row().Source.Qty;
         void Native(double client,double root,Guid? operation=null,bool cleared=false)
@@ -155,11 +157,19 @@ internal static class OwnedPnrQuantityChecks
             Native(0,initial);
             Window.GetWindow(page)!.Activate();
             EstimateView.TotalsRow Article()=>tg.Items.OfType<EstimateView.TotalsRow>().Single(r=>r.Key==rowKey);
-            void EditArticle()=>Edit(tg,Article(),column,articleInput);
+            void EditArticle()
+            {
+                if(!footerPercent) { Edit(tg,Article(),column,articleInput); return; }
+                Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
+                var box=Control<TextBox>("SmrEdit");
+                Check(!box.IsReadOnly && box.Focus(),"native percent editor unavailable");
+                box.Text=articleInput;
+                Check(grid.Focus(),"could not leave native percent editor");
+            }
             bool DerivedSmr(decimal expected)=>!derived || tg.Items.OfType<EstimateView.TotalsRow>()
                 .Single(r=>r.Key=="smr").SellDisplay==Money.Format(expected);
-            bool MixedTile()=>panel.TotalsTileSellValue.Text==Money.Format(mixedSale) && DerivedSmr(rootSmr) &&
-                (expense ? Article().CostDisplay : Article().SellDisplay)==(clearExpense ? "—" : Money.Format(13m)) &&
+            bool MixedTile()=>panel.TotalsTileSellValue.Text==Money.Format(mixedSale) && DerivedSmr(mixedSmr) &&
+                (footerPercent || (expense ? Article().CostDisplay : Article().SellDisplay)==(clearExpense ? "—" : Money.Format(13m))) &&
                 (!expense || panel.TotalsTileCostValue.Text==Money.Format(expectedMixedCost));
             bool WarmInputReady()=>Field("_acceptedCellTab") is {} tab &&
                 tab.GetType().GetProperty("InputPrefix",priv)?.GetValue(tab) is not null;
@@ -168,10 +178,14 @@ internal static class OwnedPnrQuantityChecks
             {
                 Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
                 EditRoot(); Wait(()=>commands.Count==1 && Footer(0,rootSale),"root A not painted");
-                Control<RadioButton>("TotalsModeTab").IsChecked=true; page.UpdateLayout();
-                Wait(()=>panel.TotalsTileSellValue.Text==Money.Format(rootSale) && DerivedSmr(rootSmr) && tg.Tag is true,"warm Totals A not ready for B");
-                EditArticle(); Wait(MixedTile,"mixed root→article before ACK");
-                Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
+                if(footerPercent) EditArticle();
+                else
+                {
+                    Control<RadioButton>("TotalsModeTab").IsChecked=true; page.UpdateLayout();
+                    Wait(()=>panel.TotalsTileSellValue.Text==Money.Format(rootSale) && DerivedSmr(rootSmr) && tg.Tag is true,"warm Totals A not ready for B");
+                    EditArticle(); Wait(MixedTile,"mixed root→article before ACK");
+                    Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
+                }
             }
             else
             {
@@ -252,7 +266,7 @@ internal static class OwnedPnrQuantityChecks
             Control<RadioButton>("TotalsModeTab").IsChecked=true; page.UpdateLayout();
             Check(ReferenceEquals(Field("_totalsPublishedRead"),fresh) && ReferenceEquals(Field("_scopedTotalsGridOriginal"),fresh.Original) &&
                 ReferenceEquals(Field("_estimate"),fresh.Parent) && fresh.Document?.Total==mixedSale &&
-                (!derived || fresh.Document?.Smr==rootSmr && DerivedSmr(rootSmr)),
+                (!derived || fresh.Document?.Smr==mixedSmr && DerivedSmr(mixedSmr)),
                 "warm Totals did not reuse the actual mixed terminal read");
             Control<RadioButton>("EstimateModeTab").IsChecked=true; page.UpdateLayout();
             var ownOperations=entries.Select(e=>e.Intent.OperationId).ToHashSet();
@@ -275,7 +289,7 @@ internal static class OwnedPnrQuantityChecks
                 {
                     throw new InvalidOperationException($"Undo remaining={remaining}; history={History()}; redo={redo.Count}; " +
                         $"pending={Field("_saveAwaitingReadback")}; conflict={Field("_serverConflict")}; saveError={Field("_saveError")}; " +
-                        $"article={Control<TextBox>(smr ? "SmrEdit" : transport ? "TransportEdit" : "PnrEdit").Text}; total={Control<TextBlock>("TotalText").Text}; {field}={RootValue()}; " +
+                        $"article={Control<TextBox>(smr || footerPercent ? "SmrEdit" : transport ? "TransportEdit" : "PnrEdit").Text}; total={Control<TextBlock>("TotalText").Text}; {field}={RootValue()}; " +
                         $"nested={page.HasNestedCacheActivity}; busy={page.CacheReadOrWriteInProgress}; editor={ActiveEditor()}",ex);
                 }
                 var inverse=redo[^1];

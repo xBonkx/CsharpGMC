@@ -106,7 +106,7 @@ public sealed class ExcelLargeImportTerminalSourceTests
             append.IndexOf("private static string ImportedDigest", StringComparison.Ordinal)];
         static string Compact(string code) => string.Concat(code.Where(c=>!char.IsWhiteSpace(c)));
         static void ContainsCode(string body,string expected) => Assert.Contains(Compact(expected),Compact(body));
-        ContainsCode(existing,"return DigestRows(cmd,token,shifts,restored);");
+        ContainsCode(existing,"return DigestRows(cmd,token,shifts,restored,quantity);");
         var digest=append[append.IndexOf("private static string DigestRows",StringComparison.Ordinal)..
             append.IndexOf("private void RequireIntent",StringComparison.Ordinal)];
         // Non-tail child insertion may normalize the exact proved original rank,
@@ -120,10 +120,20 @@ public sealed class ExcelLargeImportTerminalSourceTests
             }
             """);
         ContainsCode(digest,"if(pending is {Count:>0})throw Stale();");
+        ContainsCode(digest, """
+            if(quantityResult && pendingQuantity!.Remove(SqlInteger.ReadInt64(reader,idIndex),out var edit))
+            {
+                if(!(restored ? edit.NativeOriginal.Quantity : edit.NextQuantity).MatchesNative(fields[qtyIndex]) ||
+                   !(restored ? edit.NativeOriginal.Extra : edit.NextProvenance).MatchesNative(fields[extraIndex]))throw Stale();
+                fields[qtyIndex]=edit.NativeOriginal.Quantity.Value!;
+                fields[extraIndex]=edit.NativeOriginal.Extra.Value!;
+            }
+            """);
+        ContainsCode(digest,"if(pendingQuantity is {Count:>0})throw Stale();");
         ContainsCode(digest,"try { _ = StrictUtf8.GetByteCount(value); }");
         ContainsCode(digest,"JsonSerializer.Serialize(stream, fields);");
         ContainsCode(Source("SqlExcelAppendCommand.Specification.cs"),
-            "spec?.ChildParent?.Shifts,restored:absent)!=original.Digest");
+            "spec?.ChildParent?.Shifts,restored:absent,quantity:quantityEvidence?.Edits)!=original.Digest");
         // The conventional and already-verified snapshot routes must both hash the
         // full existing rows for the contract whose native identity is stored.
         ContainsCode(append, """
@@ -134,6 +144,28 @@ public sealed class ExcelLargeImportTerminalSourceTests
             "var original = OriginalWithDigest(conn, tx, owner, protectedGraph, ct);");
         ContainsCode(append, "new(identity, ExistingDigest(conn, tx, identity.ContractId, excludeAdded: false, token), protectedGraph)");
         Assert.Contains("ExistingDigest(conn, tx, id, excludeAdded: true, default)", append);
+    }
+
+    [Fact]
+    public void CombinedQuantityUsesTheOneAppendJournalAndVerifiesBothAfterTheJournal()
+    {
+        var qty=Source("SqlEstimateIdentityCommand.Excel.cs");
+        var pairMutation=qty[qty.IndexOf("internal void ApplyCombinedQuantity",StringComparison.Ordinal)..
+            qty.IndexOf("internal void VerifyCombinedQuantity",StringComparison.Ordinal)];
+        Assert.Contains("RequireCombinedQuantityAdmission(conn,tx,default)",pairMutation);
+        Assert.Contains("RequireExcelQuantityTargets(conn,tx,default)",pairMutation);
+        Assert.Contains("WriteExcelQuantityPairs(conn,tx)",pairMutation);
+        Assert.DoesNotContain("SqlWriteReceiptStore.Record",pairMutation);
+        Assert.DoesNotContain("Commit(",pairMutation);
+        var spec=Source("SqlExcelAppendCommand.Specification.cs");
+        var writer=spec[spec.IndexOf("private SqlWriteReceipt ApplySpecification",StringComparison.Ordinal)..];
+        var mutation=writer.IndexOf("quantityCommand?.ApplyCombinedQuantity(conn,tx)",StringComparison.Ordinal);
+        var add=writer.IndexOf("InsertExistingRoots(conn,tx",StringComparison.Ordinal);
+        var receipt=writer.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        var terminal=writer.IndexOf("VerifySectionContents(conn,tx,intent.OperationId",StringComparison.Ordinal);
+        Assert.True(mutation>=0 && add>mutation && receipt>add && terminal>receipt);
+        Assert.Single(writer.Split("SqlWriteReceiptStore.Record(",StringSplitOptions.None).Skip(1));
+        Assert.Contains("quantityCommand?.VerifyCombinedQuantity(conn,tx,marker",spec);
     }
 
     [Fact]

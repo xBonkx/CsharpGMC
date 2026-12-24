@@ -13,7 +13,8 @@ internal static class SqlActReceiptReadback
     internal static bool Matches(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         SqlWritePreparedCommand command, SqlWriteReceipt receipt, long createdActId, long createdPositionId,
         CancellationToken token,IReadOnlyDictionary<long,SqlActQuantityCommand.Original>? freshQuantities=null,
-        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null)
+        IReadOnlyCollection<SqlActChargeOriginal>? freshCharges=null,SqlActQuantityCommand.Original? freshGraph=null,
+        SqlActPropertiesCommand.Native? freshProperties=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if (receipt.OperationId != command.Intent.OperationId ||
@@ -28,6 +29,12 @@ internal static class SqlActReceiptReadback
         if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActChargeCommand chargeReadback &&
             chargeReadback.MatchPlainChargeReadback(contractId,actId,receipt,freshCharges,freshQuantities?.Values.FirstOrDefault()?.Header) is bool match)
             return match;
+        if(createdActId==0 && createdPositionId==0 && command.Adapter is SqlActPropertiesCommand properties &&
+            freshProperties is { } currentProperties &&
+            command.DomainScope.TryGetMode(new(SqlWriteEntity.Object,currentProperties.Identity.ObjectId,SqlWriteScopeRole.State),out _) &&
+            command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement,currentProperties.Identity.AgreementId,SqlWriteScopeRole.State),out _) &&
+            properties.MatchPlainPropertiesReadback(contractId,actId,receipt,currentProperties,freshCharges) is bool propertyMatch)
+            return propertyMatch;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;
         // A linked charge can still match its exact amount after the annex is

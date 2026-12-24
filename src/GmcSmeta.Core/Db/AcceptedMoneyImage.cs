@@ -18,6 +18,13 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
         (source.SmrMode!="percent" || Decode(native.Value(SqlTotalsArticle.SmrPercent),out var percent) &&
             (percent ?? 0m)==source.SmrPercent && source.Totals.Smr==Totals.PercentSmr(source.Totals.Materials,source.SmrPercent));
 
+    private bool MatchesMixedHeaderMode(SqlTotalsArticleOriginal native,SqlTotalsArticle kind) =>
+        kind==SqlTotalsArticle.SmrPercent
+            ? MatchesMixedMode(Basis,native,kind) && ArticleValues is {} values &&
+                values[(int)kind] is decimal next && Document.SmrPercent==next &&
+                Document.Totals.Smr==Totals.PercentSmr(Document.Totals.Materials,next)
+            : MatchesMixedMode(Document,native,kind);
+
     // Only the exact immutable image may retain the sparse positional/system proof.
     // A header continuation must not calculate the same proof again or borrow a stale snapshot.
     private (SqlFinancialArticleSnapshot Source,EstimateDocument Basis,EstimateDocument Document,
@@ -38,13 +45,13 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             !SqlTotalsArticlePolicy.TryFindMixedRootArticle(header.Field,out var kind) ||
             !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,Changes[0].Desired) ||
             Changes[0].Expected.Equals(Changes[0].Desired) || !HasArticles ||
-            Positions.Count!=0 || ArticleSource is not {} native || !MatchesMixedMode(Document,native,kind) || !ReferenceEquals(Basis.Rows,Document.Rows) ||
+            Positions.Count!=0 || ArticleSource is not {} native || !MatchesMixedHeaderMode(native,kind) || !ReferenceEquals(Basis.Rows,Document.Rows) ||
             input.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(number.Intent,input.Intent) ||
             number.ProjectLiteralEstimateNumber() is not {} scalar || input.Intent.Changes is not [_,{Target.Field:"qty" or "price"} change] ||
             change.Target.Field!=SqlPositionNumericPolicy.Column(scalar.Field) ||
             result.Totals.Pnr!=Document.Totals.Pnr || result.Totals.Transport!=Document.Totals.Transport ||
             result.SmrMode!=Document.SmrMode || result.SmrPercent!=Document.SmrPercent ||
-            (Document.SmrMode=="percent" && !MatchesMixedMode(result,native,kind) ||
+            (Document.SmrMode=="percent" && result.Totals.Smr!=Totals.PercentSmr(result.Totals.Materials,Document.SmrPercent) ||
                 Document.SmrMode is ("sum" or "systems") && result.Totals.Smr!=Document.Totals.Smr) ||
             Create(Document,result,[input.Intent.Changes],token) is not {} rows || rows.Positions.Count!=1 ||
             !rows.Positions.ContainsKey(scalar.PositionId)) return null;
@@ -62,8 +69,10 @@ internal sealed record AcceptedMoneyImage(EstimateDocument Basis, EstimateDocume
             input.Intent.Changes is not [var change] ||
             !SqlTotalsArticlePolicy.TryFindMixedRootArticle(change.Target.Field,out var kind) || !article.IsIndependentArticle(change.Target.Field) ||
             !MatchesMixedMode(Document,native,kind) || !HasMixedRootProof(native) ||
-            change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired) ||
-            FromArticles(Document,native,input.Intent.Changes) is not {} header) return null;
+            change.Expected.Equals(change.Desired) || !SqlTotalsArticlePolicy.IsMixedRootPostimage(kind,change.Desired)) return null;
+        var percentHeader=kind==SqlTotalsArticle.SmrPercent ? native.ProjectPercentHeader(Document,input.Intent.Changes) : null;
+        if (kind==SqlTotalsArticle.SmrPercent && percentHeader is null ||
+            FromArticles(Document,native,input.Intent.Changes,percentHeader) is not {} header) return null;
         return header with {Prefix=this,Basis=Basis,Positions=Positions,Sections=Sections};
     }
 

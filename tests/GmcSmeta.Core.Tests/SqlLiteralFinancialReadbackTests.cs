@@ -152,11 +152,44 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("identityCells?.Owner == structureIdentity && (sparseCells is not null ||",parent);
         Assert.Contains("!retainedLiteralStructure && companyGraphs.Length == 1 && !checkpoint.HistoryLost",parent);
         Assert.Contains("probeKinds is not null && enabled.SetEquals(probeKinds)) ? identityCells : null, pairNative, literalSession, sparseCells",parent);
-        Assert.Contains("company.AfterOwnCompanyQuantity(original,readIdentity,floor,page,companyReceipt,session,RootCurrent,TermsCurrent)",app);
+        Assert.Contains("AdvanceOwnCompanyQuantity(connection,transaction,company,companyReceipt,original,readIdentity,floor,page,session,token)",app);
+        Assert.Contains("company.AfterOwnCompanyQuantity(displayed,readIdentity,floor,page,receipt,session,RootCurrent",app);
         Assert.Contains("RequireIndependentCompanyRow(connection,transaction,readIdentity.Owner,id,token)",app);
         var publication = app.Split("private static ScopedFinancialBasis? ReadScopedFinancialBasisForMarkupPublication(")[1];
         Assert.True(publication.IndexOf("tryOwnCell() is { } own",StringComparison.Ordinal) <
             publication.IndexOf("var basis = ReadScopedFinancialBasis(",StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CompanyLiteralQuantityUsesSameSparseRowAndIdentityBeforeAnyPublication()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App"))) root=root.Parent;
+        Assert.NotNull(root);
+        string App(string file)=>File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App",file));
+        var app=App("EstimateView.MaterialMarkup.cs");
+        var sparse=app.Split("private static CompanyQuantitySparse? TryReadOwnCompanyQuantitySparse(")[1].Split("// The #956 native/display route")[0];
+        Assert.Contains("!page.ProvesCellWrites(floor,[receipt])",sparse);
+        Assert.Contains("sparse.Cells.Numbers.ContainsKey((quantity.Target.Id,\"qty\"))",sparse);
+        Assert.Contains("SqlEstimateIdentityOriginal.MatchesDisplayOwner(sparse.Document,metadata,owner,floor)",sparse);
+        var read=sparse.IndexOf("EstimateReader.ReadSparseSqlAsync",StringComparison.Ordinal);
+        var identity=sparse.IndexOf("before.AfterOwnCompanyQuantity",StringComparison.Ordinal);
+        var graph=sparse.IndexOf("AdvanceOwnCompanyQuantity(conn,tx",StringComparison.Ordinal);
+        Assert.True(read>=0 && identity>read && graph>identity);
+        Assert.Contains("identityReady: row=>native=row",sparse);
+        Assert.Contains("return financial is null ? null : new(document,metadata,advanced",sparse);
+        var parent=App("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("ReferenceEquals(_scopedIdentityCursor,requiredDisplayed)",parent);
+        Assert.Contains("if(companySparse is { } verified)",parent);
+        Assert.Contains("document=verified.Document; metadata=verified.Metadata; sparseCells=sparse!.Cells;",parent);
+        Assert.Contains("if (companySparse is null && checkCells",parent);
+        Assert.Contains("SqlEstimateIdentityOriginal? identityCells = companySparse?.Identity",parent);
+        Assert.Contains("var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication",parent);
+        var reader=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Domain","EstimateReader.Sparse.cs"));
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn,schema32Snapshot)",reader);
+        Assert.Contains("current.NativePositionOrders!.TryGetValue(p.Id,out var old)",reader);
+        Assert.Contains("SqlEstimateIdentityOriginal.ReadDisplayRow(r,new SqlFeedProjectionBudget())",reader);
+        Assert.Contains("WithSparseSqlTotals(conn,contractId,token,schema32Snapshot",reader);
     }
 
     [Theory]

@@ -62,6 +62,47 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
+    public void CombinedQuantityUsesExactNativePreimagesAndReversedTypedPairs()
+    {
+        var old=Existing();
+        var staged=Prepare(Plan([old],[Incoming(old)]),[Raw(old)],[1]);
+        var forward=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(staged,Guid.NewGuid(),Guid.NewGuid());
+        var inverse=SqlEstimateIdentityCommand.CreateExcelQuantityBatch(staged,Guid.NewGuid(),Guid.NewGuid(),inverse:true);
+        Assert.Equal(forward.Intent.Changes.Select(c=>(c.Target,c.Expected,c.Desired)),
+            inverse.Intent.Changes.Select(c=>(c.Target,c.Desired,c.Expected)));
+
+        var edit=Assert.Single(staged.Edits);
+        string Digest(bool after,bool restored=false,bool wrongQty=false,bool wrongExtra=false,bool wrongHandField=false,bool missing=false)
+        {
+            using var contracts=new System.Data.DataTable();
+            contracts.Columns.Add("id",typeof(long));contracts.Rows.Add(42L);
+            using var systems=new System.Data.DataTable();
+            systems.Columns.Add("id",typeof(long));systems.Rows.Add(7L);
+            using var positions=new System.Data.DataTable();
+            positions.Columns.Add("id",typeof(long));positions.Columns.Add("qty",typeof(double));
+            positions.Columns.Add("extra_json",typeof(string));positions.Columns.Add("name",typeof(string));
+            if(!missing)
+            {
+                double qty=(double)(after ? edit.NextQuantity.Value : edit.NativeOriginal.Quantity.Value)!;
+                var extra=(string)(after ? edit.NextProvenance.Value : edit.NativeOriginal.Extra.Value)!;
+                positions.Rows.Add(old.Id,wrongQty ? Math.BitIncrement(qty) : qty,wrongExtra ? extra+" " : extra,
+                    wrongHandField ? "чужая правка" : old.Name);
+            }
+            positions.Rows.Add(2L,5d,"{}","ручная строка");
+            using var reader=new System.Data.DataTableReader([contracts,systems,positions]);
+            return SqlExcelAppendCommand.DigestRows(reader,default,restored:restored,quantity:after||restored ? staged.Edits : null);
+        }
+        var original=Digest(false);
+        Assert.Equal(original,Digest(true));
+        Assert.Equal(original,Digest(false,restored:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(true,wrongQty:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(true,wrongExtra:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(true,missing:true));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(true,restored:true));
+        Assert.NotEqual(original,Digest(true,wrongHandField:true));
+    }
+
+    [Fact]
     public void MultipleSelectionsStayOneImmutableCanonicalPackageAndNeverSilentlyDropRows()
     {
         var first = Existing();

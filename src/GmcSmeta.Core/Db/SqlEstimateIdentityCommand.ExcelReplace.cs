@@ -207,8 +207,19 @@ internal sealed partial class SqlEstimateIdentityCommand
         using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=owner.ContractId;
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=owner.ObjectId;
-        var ids=BindExcelReplacementIds(cmd,children.Select(r=>r.Id).ToArray());
+        var childIds=children.Select(r=>r.Id).ToArray();
+        var ids=childIds.Length==0?"NULL":BindExcelReplacementIds(cmd,childIds);
+        var rootPlans=retainedPlans?.Keys.Except(childIds).ToArray()??[];
+        var procurementIds=ids;
+        if(rootPlans.Length!=0)
+        {
+            var extra=BindExcelReplacementIds(cmd,rootPlans,prefix:"retainedRoot");
+            procurementIds=childIds.Length==0?extra:ids+","+extra;
+        }
         var hold=pin?" WITH(ROWLOCK,HOLDLOCK,FORCESEEK)":"";
+        // A root-only unit edit still uses the shared result shapes. Empty
+        // child ranges need no forced index; the strict root guard owns them.
+        var childHold=childIds.Length==0?"":hold;
         // Identity-only edits do not mutate a descendant's procurement. For
         // retained plans, include the canonical plan predicate and the exact
         // supplier directory row in the same full native digest. Do not filter
@@ -218,23 +229,23 @@ internal sealed partial class SqlEstimateIdentityCommand
                 CASE WHEN {SqlServerRateTransfer.CanonicalRetainedBuyPlan} THEN 1 ELSE 0 END AS clean_plan
             FROM dbo.procurement pr{hold} JOIN dbo.positions p{hold} ON p.id=pr.position_id
             LEFT JOIN dbo.suppliers sp{hold} ON sp.id=pr.supplier_id
-            WHERE pr.position_id IN ({ids}) ORDER BY pr.id;
+            WHERE pr.position_id IN ({procurementIds}) ORDER BY pr.id;
             """;
         cmd.CommandText=$"""
-            SELECT p.* FROM dbo.positions p{hold} JOIN dbo.systems sy{hold} ON sy.id=p.system_id
+            SELECT p.* FROM dbo.positions p{childHold} JOIN dbo.systems sy{childHold} ON sy.id=p.system_id
             WHERE sy.contract_id=@contract AND p.id IN ({ids}) AND p.out_of_kp=0 AND p.stage_src IS NULL
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.parent_id=p.id AND c.id NOT IN ({ids}))
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.stage_src=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions c{childHold} WHERE c.parent_id=p.id AND c.id NOT IN ({ids}))
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions c{childHold} WHERE c.stage_src=p.id)
             ORDER BY p.id;
             {procurement}
             SELECT m.*,CASE WHEN m.shipment_id IS NULL OR (h.object_id=@object AND h.fixed=0) THEN 1 ELSE 0 END AS allowed
-            FROM dbo.movements m{hold} LEFT JOIN dbo.shipments h{hold} ON h.id=m.shipment_id
+            FROM dbo.movements m{childHold} LEFT JOIN dbo.shipments h{childHold} ON h.id=m.shipment_id
             WHERE m.position_id IN ({ids}) ORDER BY m.id;
             SELECT s.*,CASE WHEN h.object_id=@object AND h.fixed=0 THEN 1 ELSE 0 END AS allowed
-            FROM dbo.shipment_lines s{hold} LEFT JOIN dbo.shipments h{hold} ON h.id=s.shipment_id
+            FROM dbo.shipment_lines s{childHold} LEFT JOIN dbo.shipments h{childHold} ON h.id=s.shipment_id
             WHERE s.position_id IN ({ids}) ORDER BY s.id;
             SELECT a.*,CASE WHEN h.contract_id=@contract AND h.signed = 0 THEN 1 ELSE 0 END AS allowed
-            FROM dbo.act_lines a{hold} LEFT JOIN dbo.acts h{hold} ON h.id=a.act_id
+            FROM dbo.act_lines a{childHold} LEFT JOIN dbo.acts h{childHold} ON h.id=a.act_id
             WHERE a.position_id IN ({ids}) ORDER BY a.id;
             """;
         using var cancel=SqlReadCancellation.Register(cmd,ct);

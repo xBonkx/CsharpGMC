@@ -358,6 +358,27 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Contains("RequireExcelReplacementFamily(conn,tx,token,pin:writing);",guard);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExactRootPlanExceptionRetainsEveryOrdinaryOwnerAndOtherLinkGuard(bool writing)
+    {
+        var leaf=SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true);
+        var retained=SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,retainedRootPlan:true);
+        const string exception=" AND pr.id<>@retainedRootPlan";
+        Assert.Contains(exception,retained);
+        Assert.Equal(leaf,retained.Replace(exception,"",StringComparison.Ordinal));
+        var vacant=SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,exactPosition:true,retainedRootPlan:true,companyFreeFamily:true);
+        Assert.Equal(retained,vacant.Replace("c.company_id IS NULL","c.company_id=@company",StringComparison.Ordinal));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,retainedRootPlan:true));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.DirectCompanyQuantitySql(writing,summaryOperands:true,exactPosition:true,retainedRootPlan:true));
+        var guard=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
+        Assert.Contains("IsIndependentRootText => !IsCostTabFamilyText",guard);
+        var app=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
+        Assert.Contains("RequiresCostTabFamilyProof(original,data,id,field)",app);
+        Assert.Contains("!SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,_costSummaryData,id,field)",app);
+    }
+
     private static SqlFinancialGraphOriginal CompanyRootQuantity(double? native=6d)
     {
         var baseline=LinkedRootQuantity(native);

@@ -34,13 +34,14 @@ internal static class SqlTotalsArticlePolicy
         return article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent;
     }
 
-    // Direct contract expenses and PNR/transport/fixed SMR client amounts
-    // are separate from root numeric edits. Fixed SMR only in sum mode;
-    // percent/position/system SMR keep their own unchanged terms and canonical calculation.
+    // Direct expenses, client amounts and the actual КП footer percentage
+    // have native targets separate from root numeric edits. The mode still
+    // determines whether fixed or percentage СМР can be changed.
     internal static bool IsMixedRootArticle(SqlTotalsArticle article) =>
-        article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount || ExpenseLine(article) is not null;
+        article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent || ExpenseLine(article) is not null;
     internal static bool AllowsMixedRootMode(SqlTotalsArticle article,object? mode) =>
-        IsMixedRootArticle(article) && (mode is "sum" || mode is ("percent" or "pos" or "systems") && article!=SqlTotalsArticle.SmrAmount);
+        IsMixedRootArticle(article) && (RequiredMode(article) is {} required ? mode is string text && text==required :
+            mode is ("sum" or "percent" or "pos" or "systems"));
     internal static bool TryFindMixedRootArticle(string field,out SqlTotalsArticle article) =>
         TryFind(field,out article) && IsMixedRootArticle(article);
 
@@ -48,7 +49,8 @@ internal static class SqlTotalsArticlePolicy
     // Client amounts retain their normal decimal-zero normalization.
     internal static bool IsMixedRootPostimage(SqlTotalsArticle article,SqlWriteValue native) =>
         IsMixedRootArticle(article) &&
-        (native.Value is double amount ? double.IsFinite(amount) && amount>=0 :
+        (native.Value is double amount ? double.IsFinite(amount) && amount>=0 &&
+            (article!=SqlTotalsArticle.SmrPercent || amount<=(double)NumberText.MaxNumber) :
          native.Value is null && ExpenseLine(article) is not null);
 
     internal static string? ExpenseLine(SqlTotalsArticle article) => article switch
@@ -217,6 +219,12 @@ public sealed partial class SqlTotalsArticleOriginal
         ContractId == other.ContractId && ObjectId == other.ObjectId &&
         ProtocolEpoch == other.ProtocolEpoch && Schema32Fixture == other.Schema32Fixture &&
         Form.Equals(other.Form) && StageGroup == other.StageGroup && Equals(LegalOwner, other.LegalOwner);
+
+    // Two separately published header owners may share a mixed financial snapshot
+    // only when all nine raw native values and the actual mode agree.
+    internal bool SameMixedHeader(SqlTotalsArticleOriginal other) =>
+        SameIdentity(other) && LegalOwner is null && !StageGroup && Locked.Equals(other.Locked) &&
+        SmrMode.Equals(other.SmrMode) && values.SequenceEqual(other.values);
 
     internal bool SameStageEditability(SqlTotalsArticleOriginal other) =>
         StageGroupAllocated == other.StageGroupAllocated && StageHasTarget == other.StageHasTarget;

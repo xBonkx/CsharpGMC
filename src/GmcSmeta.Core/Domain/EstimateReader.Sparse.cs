@@ -16,12 +16,15 @@ public static partial class EstimateReader
 
     // Те же колонки, что в полном BatchSql: свежая строка сравнима с полной
     // загрузкой по всем полям, включая formulas/area_manual/basis/extra_json.
-    private const string SparsePositionsSql =
+    private const string SparsePositionFields =
         "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.qty, p.price, " +
         "p.purchase_price, p.out_of_kp, p.note, p.\"order\", p.work_price, " +
-        "p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color " +
-        "FROM positions p JOIN systems sy ON sy.id = p.system_id " +
+        "p.area_manual, p.basis, p.extra_json, p.formulas, p.cost_color";
+    private const string SparsePositionFrom = " FROM positions p JOIN systems sy ON sy.id = p.system_id " +
         "WHERE sy.contract_id = @id AND p.id IN ({0}) ORDER BY p.\"order\", p.id";
+    private const string SparsePositionsSql = SparsePositionFields + SparsePositionFrom;
+    internal const string SparseNativeIdentitySql = SparsePositionFields + ",p.stage_src" +
+        SqlEstimateIdentityOriginal.DisplayIdentitySuffix + SparsePositionFrom;
 
     private const int SparseChunkSize = 100;
 
@@ -58,25 +61,44 @@ public static partial class EstimateReader
 
     internal static async Task<EstimateDocument?> ReadSparseSqlAsync(SqlConnection conn, int contractId,
         EstimateDocument current, IReadOnlyCollection<long> positionIds, CancellationToken token,
-        SqlTransaction? schema32Snapshot, OrdinarySalesRead? saleRead)
+        SqlTransaction? schema32Snapshot, OrdinarySalesRead? saleRead, Action<SqlEstimateIdentityOriginal.Row>? identityReady = null)
     {
         if (saleRead?.In(schema32Snapshot) != true) saleRead = null;
         token.ThrowIfCancellationRequested();
         var ids = NormalizeSparseIds(contractId, current, positionIds);
         if (ids is null) return null;
+        if (identityReady is not null)
+        {
+            if (ids.Count!=1 || schema32Snapshot is null || current.NativePositionOrders?.Count!=current.Positions) return null;
+            SqlFeedSnapshot.RequireSnapshot(conn,schema32Snapshot);
+        }
+        SqlEstimateIdentityOriginal.Row? identity=null;
         var fresh = new Dictionary<int, PositionRow>(ids.Count);
         // Same bounded SQL batch size as the stage/financial row readers.
         // 2,500 changed rows require five round trips, not twenty-five.
         foreach (var chunk in ids.Chunk(500))
         {
-            using var cmd = CreateSparseCommand(conn, contractId, chunk);
+            using var cmd = CreateSparseCommand(conn, contractId, chunk, identityReady is not null);
             cmd.Transaction = schema32Snapshot;
             using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             while (await r.ReadAsync(token).ConfigureAwait(false))
-                fresh[SqlInteger.ReadInt32(r, 0)] = ReadPositionCurrent(r, saleRead is not null);
+            {
+                var p=ReadPositionCurrent(r,saleRead is not null,clipboard:identityReady is not null);
+                if (identityReady is not null)
+                {
+                    if (identity is not null || !current.NativePositionOrders!.TryGetValue(p.Id,out var old) ||
+                        old!=(p.SystemId,p.ParentId,p.OrderWasNull ? (int?)null : p.Order,p.StageSource,p.OutOfKpWasNull ? (bool?)null : p.OutOfKp)) return null;
+                    try { identity=SqlEstimateIdentityOriginal.ReadDisplayRow(r,new SqlFeedProjectionBudget()); }
+                    catch (SqlWriteDependencyException) { return null; }
+                    if (identity is null) return null;
+                }
+                fresh[p.Id]=p;
+            }
         }
-        return WithSparseSqlTotals(conn,contractId,token,schema32Snapshot,
+        var document=WithSparseSqlTotals(conn,contractId,token,schema32Snapshot,
             (totals,rules) => TryBuildSparse(current,fresh,totals,rules,ids.Count,token,saleRead:saleRead),saleRead);
+        if (document is not null && identity is not null) identityReady!(identity);
+        return document;
     }
 
     private static EstimateDocument? WithSparseSqlTotals(SqlConnection conn, int contractId, CancellationToken token,
@@ -198,10 +220,10 @@ public static partial class EstimateReader
         return ids;
     }
 
-    private static DbCommand CreateSparseCommand(DbConnection conn, int contractId, long[] chunk)
+    private static DbCommand CreateSparseCommand(DbConnection conn, int contractId, long[] chunk, bool nativeIdentity = false)
     {
         var cmd = conn.CreateCommand();
-        cmd.CommandText = string.Format(SparsePositionsSql,
+        cmd.CommandText = string.Format(nativeIdentity ? SparseNativeIdentitySql : SparsePositionsSql,
             string.Join(",", chunk.Select((_, i) => "@p" + i)));
         var contract = cmd.CreateParameter();
         contract.ParameterName = "@id";

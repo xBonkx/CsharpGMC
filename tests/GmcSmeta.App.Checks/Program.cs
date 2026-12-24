@@ -115,7 +115,8 @@ internal static class Program
             SqlTotalsArticlePolicy.TryFind(percentField,out var percentKind) && SqlTotalsArticlePolicy.AllowsMixedRootMode(percentKind,"percent"))
             return OwnedPnrQuantityChecks.Run(percentManifest,percentOutcome=="refuse",sale:percentRoot=="price",
                 reverse:percentOrder=="root",transport:percentKind==SqlTotalsArticle.TransportAmount,
-                expenseKind:SqlTotalsArticlePolicy.ExpenseLine(percentKind) is not null ? percentKind : null,mode:"percent");
+                expenseKind:SqlTotalsArticlePolicy.ExpenseLine(percentKind) is not null ? percentKind : null,mode:"percent",
+                footerPercent:percentKind==SqlTotalsArticle.SmrPercent);
         if (args is ["--s01-owned-derived-mixed-root-check",var derivedManifest,var derivedOutcome,var smrMode,var derivedField,var derivedRoot,var derivedOrder] &&
             smrMode is ("pos" or "systems") && derivedOutcome is ("confirm" or "refuse") && derivedRoot is ("qty" or "price") && derivedOrder is ("article" or "root") &&
             SqlTotalsArticlePolicy.TryFind(derivedField,out var derivedKind) && SqlTotalsArticlePolicy.AllowsMixedRootMode(derivedKind,smrMode))
