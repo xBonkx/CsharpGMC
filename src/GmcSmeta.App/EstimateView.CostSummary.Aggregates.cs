@@ -219,8 +219,28 @@ public partial class EstimateView
         rows ??= new Dictionary<long, CostSummaryRow>();
         var complete = SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes, rows, out var fixedDocument);
         var writer = complete && !fixedDocument && rows.Count == 1 && prepared.Adapter is (SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand) ? prepared : null;
-        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: prepared.Intent.Changes, RootWriter: writer), preparedPaint,deferRefresh);
+        var draft=new SummaryMoneyDraft(rows,complete,fixedDocument,PriceOwner:priceOwner,Inputs:prepared.Intent.Changes,RootWriter:writer);
+        if(complete && rows.Count==1 && _costSummaryData is {} data &&
+            _scopedCellBurst is {SupersededOwnRead:{Mode:"summary",Count:1},Accepted:[var text,var number]} mixed &&
+            text.Id==number.Id && ReferenceEquals(number.Command,prepared) && OwnCellReceipt(mixed,text) &&
+            text.Command.Adapter is SqlEstimateIdentityCommand identity && _scopedEstimateIdentity is {} source &&
+            MixedRootNumber("summary",number.Id,number.Field) is {} prior &&
+            SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(text.Command,prepared,source,text.Completion.Result.ScopedResult,prior) &&
+            ConfirmedSummaryTextDraft(text) is {} label && rows.TryGetValue(number.Id,out var numeric))
+        {
+            // Same canonical numeric image as an ordinary edit; apply just its
+            // own confirmed same-kind label for the shared summary row image.
+            var numericImage=data with {Rows=[numeric]};
+            draft=draft with {TextBase=label,TextRows=token=>SqlServerCostSummary.PreparedSummaryTextRows(
+                numericImage,text.Command.Intent.Changes,identity,token:token)};
+        }
+        return WithSummaryDraft(cell,prepared,draft,preparedPaint,deferRefresh);
     }
+
+    private SummaryMoneyDraft? ConfirmedSummaryTextDraft(ScopedCellInput input) =>
+        _summaryAggregateBaseline is {} baseline && ReferenceEquals(baseline.AmountSnapshot.Data,_costSummaryData) &&
+        _summaryMoneyDrafts.TryGetValue(input.Command.Intent.OperationId,out var draft) &&
+        draft is {Complete:true,Text:true,TextRows:not null,TextBase:null} ? draft:null;
 
     private SummaryMoneyDraft? ConfirmedSummaryNumberDraft(ScopedCellInput input) =>
         _summaryAggregateBaseline is {} baseline && ReferenceEquals(baseline.AmountSnapshot.Data,_costSummaryData) &&
@@ -447,7 +467,12 @@ public partial class EstimateView
             var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null) &&
                 (!repeatedRoot || rootContract is not null);
             var series = PendingRootMoneySeries("summary",drafts.Length,out var seriesCurrent);
-            var writer = CurrentMoneyWriter(financial is [var one] ? one.RootWriter : null, summaryCursor);
+            // The existing same-kind text draft owns no contractual operand.
+            // Its confirmed receipt remains in the FIFO, while the formula
+            // calculator sees only the actual numeric command, not a fake
+            // second (empty) numeric operation.
+            var contractDrafts=financial.Where(d=>d.Inputs is not {Count:0}).ToArray();
+            var writer = CurrentMoneyWriter(contractDrafts is [var one] ? one.RootWriter : null,summaryCursor);
             if (arrival is null && projectContract && writer is not null && drafts[0].PriceOwner is { MemberIds: [var id] } &&
                 SqlServerCostSummary.LiteralRootPrice(writer) is { Target.Field: "price" } price && price.Target.Id == id)
                 drafts[0].EstimateSale = (ready = BeginSaleCalculation(estimate!, id))?.Result;
@@ -481,7 +506,7 @@ public partial class EstimateView
                         { Capture(projectDocument!);contract=projectDocument!.Totals; }
                         else contract=SqlServerCostSummary.PreviewContract(projectDocument!,projectData,rootContract,token,share:Capture);
                     }
-                    else contract=SqlServerCostSummary.PreviewContract(projectDocument!,projectData,financial.Select(d=>d.Inputs!),
+                    else contract=SqlServerCostSummary.PreviewContract(projectDocument!,projectData,contractDrafts.Select(d=>d.Inputs!),
                         token,writer,fifo:series,share:Capture);
                 }
                 if (contract is not null)

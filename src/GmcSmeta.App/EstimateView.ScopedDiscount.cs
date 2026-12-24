@@ -141,11 +141,15 @@ public partial class EstimateView
         var areaExpand = CaptureScopedAreaExpansionProbe();
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
-        var numberText = _scopedCellBurst is {Running:false,SupersededOwnRead:{Count:1} lease,
-            Accepted:[var q,var t]} fifo && q.Id==t.Id && SqlEstimateIdentityCommand.IsPlainTextNumberField(q.Field) && t.Field is ("name" or "unit") &&
+        var sameRowMixed = _scopedCellBurst is {Running:false,SupersededOwnRead:{Count:1} lease,
+            Accepted:[var mixHead,var mixTail]} fifo && mixHead.Id==mixTail.Id &&
+            (SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field) && mixTail.Field is ("name" or "unit") ||
+             mixHead.Field is ("name" or "unit") && SqlEstimateIdentityCommand.IsPlainTextNumberField(mixTail.Field)) &&
             ReferenceEquals(fifo.Cursor,requiredDisplayed) && _scopedCellReadbacks.Count==2 &&
-            OwnCellReceipt(fifo,q) && OwnCellReceipt(fifo,t) && lease.Cells.Numbers.TryGetValue((q.Id,q.Field),out var basisNumber)
-            ? (q,t,basisNumber) : default;
+            OwnCellReceipt(fifo,mixHead) && OwnCellReceipt(fifo,mixTail) &&
+            lease.Cells.Numbers.TryGetValue((mixHead.Id,SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field)?mixHead.Field:mixTail.Field),out var basisNumber)
+            ? (Number:SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field)?mixHead:mixTail,
+                Text:SqlEstimateIdentityCommand.IsPlainTextNumberField(mixHead.Field)?mixTail:mixHead,Basis:basisNumber,TextFirst:mixHead.Field is "name" or "unit") : default;
         var materialNoteTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})
             .Select(w=>((SqlSchema32NoteCommand)w.Adapter,w.Receipt)).ToArray();
         var invoiceTail=_scopedCellReadbacks.Values.Where(w=>w.Adapter is SqlProcurementFieldCommand {IsMaterialInvoiceFact:true})
@@ -684,20 +688,29 @@ public partial class EstimateView
                     identityCells?.Owner == structureIdentity && (sparseCells is not null ||
                         !retainedLiteralStructure && companyGraphs.Length == 1 && !checkpoint.HistoryLost &&
                         probeKinds is not null && enabled.SetEquals(probeKinds)) ? identityCells : null, pairNative, literalSession, sparseCells));
+            var reverseMixedProof=sameRowMixed.TextFirst && sameRowMixed.Number is {} reverseNumber && sameRowMixed.Text is {} reverseText &&
+                !checkpoint.HistoryLost && displayedIdentity is not null && cells?.Numbers.GetValueOrDefault((reverseNumber.Id,reverseNumber.Field)) is {} terminalNumber
+                ? new SqlEstimateIdentityCommand.MixedTextNumberReadback(reverseText.Command,reverseText.Completion.Result.ScopedResult!,sameRowMixed.Basis,
+                    reverseNumber.Command,reverseNumber.Completion.Result.ScopedResult!,displayedIdentity,terminalNumber,literalSession):null;
             IReadOnlySet<Guid>? identityBurstProof = companySparse?.IdentityReceipts ?? (identityReceipts.Length != 0 && identityCells is not null
                 ? identityReceipts.All(w => w.Receipt.Changes.Any(c => c.Target.Field == "qty"))
                     ? identityReceipts.Where(w => w.Item1.ReadReceiptValues(conn,tx,_contractId,ct) is { } values &&
                         w.Receipt.Changes.All(c => values.TryGetValue(c.Target,out var value) && value.Equals(c.After)))
                         .Select(w => w.Receipt.OperationId).ToHashSet()
                     : SqlEstimateIdentityCommand.VerifyRootTextBatch(conn, tx, identityCells, identityReceipts, ct,
-                        financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null) : null);
+                        financialBasis is { } currentFinancial && ReferenceEquals(currentFinancial.Cursor,cursor) ? currentFinancial.Original : null,reverseMixedProof) : null);
             SqlWriteReceipt? numberBeforeText=null;
-            if(numberText.q is {} first && numberText.t is {} second && second.Command.Adapter is SqlEstimateIdentityCommand textCommand &&
-                !checkpoint.HistoryLost && identityCells is not null && cells?.Numbers.GetValueOrDefault((first.Id,first.Field)) is {} now &&
-                identityBurstProof?.Contains(second.Command.Intent.OperationId)==true &&
-                textCommand.MatchesNumberThenText(first.Command,first.Completion.Result.ScopedResult!,numberText.basisNumber,
-                    second.Command,second.Completion.Result.ScopedResult!,identityCells,now,literalSession))
-                numberBeforeText=first.ConfirmedReceipt;
+            if(sameRowMixed.Number is {} number && sameRowMixed.Text is {} text && text.Command.Adapter is SqlEstimateIdentityCommand textCommand &&
+                identityBurstProof?.Contains(text.Command.Intent.OperationId)==true)
+            {
+                var currentNumber=cells?.Numbers.GetValueOrDefault((number.Id,number.Field));
+                bool native=!checkpoint.HistoryLost && identityCells is not null && displayedIdentity is not null && currentNumber is not null &&
+                    (sameRowMixed.TextFirst?reverseMixedProof is not null:
+                    textCommand.MatchesNumberThenText(number.Command,number.Completion.Result.ScopedResult!,sameRowMixed.Basis,
+                        text.Command,text.Completion.Result.ScopedResult!,identityCells,currentNumber,literalSession));
+                if(native && !sameRowMixed.TextFirst)numberBeforeText=number.ConfirmedReceipt;
+                else if(!native)identityBurstProof=identityBurstProof.Where(op=>op!=text.Command.Intent.OperationId).ToHashSet();
+            }
             // Addressed purchase receipts have disjoint local native postimages.
             // Do not require the entire graph that existed before a peer's different edit.
             if(companyGraphs.Length>0 && financialBasis is not null && !checkpoint.HistoryLost &&

@@ -1070,7 +1070,8 @@ public partial class EstimateView
                 (field is not ("qty" or "price") || burst.CostTabOwner is not null ||
                     !burst.Accepted.Any(a => a.Id == row.Id && a.Field is ("qty" or "price") && a.Field != field) ||
                     FollowingEstimateNumber(burst,row,field) is not null) &&
-                !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlEstimateIdentityCommand)
+                (!burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlEstimateIdentityCommand) ||
+                    burst.SupersededOwnRead is not null && ConfirmedRootTextsBeforeNumber(burst,row.Id,field,"estimate"))
             : ScopedEstimateReady(estimate));
 
     private bool TryGetConfirmedBurstNumber(long id, string field, out SqlScopedNumericCell number)
@@ -2157,8 +2158,7 @@ public partial class EstimateView
         var rows = inputs.Keys.Select(id => originals.Numbers[(id, field)]).ToArray();
         var operation = Guid.NewGuid();
         var command = rows.Length == 1 && groupKey is null
-            ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, session, inputs[rows[0].PositionId],
-                requireInEstimate: true, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor)
+            ? CreateDirectScopedRootNumber(nonce,rows[0],operation,session,inputs[rows[0].PositionId],estimateFormula:formulaCreationFromEstimateEditor)
             : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, session,
                 inputs, Guid.NewGuid(), groupKey is null ? null : SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey),
                 requireInEstimate: true, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
@@ -2286,6 +2286,8 @@ public partial class EstimateView
                 var command = SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
+            else if(!row.IsGroup && PrepareConfirmedMixedNumber("estimate",row.Id,field,input) is {} confirmedMixed)
+                prepared=confirmedMixed;
             else if (!row.IsGroup && (_scopedCellBurst is { } fifo && RepeatEstimateNumber(fifo,row.Id,field)?.ProjectedNumber is { } latest ||
                 TryGetConfirmedBurstNumber(row.Id, field, out latest)))
             {

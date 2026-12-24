@@ -52,12 +52,20 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // A native root scalar from the estimate OR a cost tab. A quantity from
     // Materials/Summary does not use the estimate formula-creation command.
     // This classifies an already prepared command; it never creates a writer.
-    internal bool IsOrdinaryInputLiteral => FixtureNonce is not null && RequiresInEstimate &&
+    private bool OrdinaryRootNumber => FixtureNonce is not null && RequiresInEstimate &&
         originals is [{ Identity: { Schema32Fixture:true, ParentId:null, StageSourceId:null, ComponentNumeric:false } }] &&
         Intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsPriceClear && clipboardTargets is null &&
-        !HasMaterialFactMarkupDependency && MaterialPlan is null &&
+        !HasMaterialFactMarkupDependency && MaterialPlan is null;
+    internal bool IsOrdinaryInputLiteral => OrdinaryRootNumber &&
         (IsIndependentLiteralPrice || Field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice &&
             Changes(0) is { Formula: { Expected.Value:null, Desired.Value:null }, Price.Desired.Value:double });
+
+    // Only the confirmed text→number lane consumes this broader shape. Formula
+    // creation must use its already protected terminal journal writer; generic
+    // grouping and the older literal FIFO classification are unchanged.
+    internal bool IsOrdinaryAfterTextNumber => OrdinaryRootNumber && SqlPositionNumericPolicy.HasFormula(Field) &&
+        Changes(0).Formula is {Expected.Value:null} formula &&
+        (formula.Desired.Value is null || RequiresOwnedFormulaCreationJournalProof || directMaterialsPrice && RequiresOwnedMaterialsJournalProof);
 
     internal bool CanComposeLiteralPriceWith(SqlPurchasePriceKeyCommand other) =>
         IsIndependentLiteralPrice && other.IsIndependentLiteralPrice &&

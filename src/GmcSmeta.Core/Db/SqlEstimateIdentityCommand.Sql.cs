@@ -263,7 +263,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     // own catalog assignments and reverse links together instead of reloading each row.
     internal static IReadOnlySet<Guid> VerifyRootTextBatch(SqlConnection conn, SqlTransaction tx,
         SqlEstimateIdentityOriginal observed, (SqlEstimateIdentityCommand Command, SqlWriteReceipt Receipt)[] writes,
-        CancellationToken token,SqlFinancialGraphOriginal? currentCompany = null)
+        CancellationToken token,SqlFinancialGraphOriginal? currentCompany = null,MixedTextNumberReadback? laterNumber=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         var verified = new HashSet<Guid>();
@@ -288,7 +288,12 @@ internal sealed partial class SqlEstimateIdentityCommand
         for(var i=0;i<writes.Length;i++)
         {
             var (command,receipt)=writes[i];
-            if(proofs[i] is { } proof && command.MatchesRootTextReceipt(receipt,observed,proof.Payload,proof.HasReferences,currentCompany,standaloneProof))
+            SqlWriteValue? ownMap=null;
+            if(laterNumber is {} later && ReferenceEquals(later.Text.Adapter,command))
+            {
+                if(!ReferenceEquals(later.TextResult.Receipt,receipt) || (ownMap=later.TerminalMap(observed)) is null)continue;
+            }
+            if(proofs[i] is { } proof && command.MatchesRootTextReceiptCore(receipt,observed,proof.Payload,proof.HasReferences,currentCompany,standaloneProof,ownMap))
                 verified.Add(command.Intent.OperationId);
         }
         // Normally the authoritative graph in this same Snapshot already
@@ -404,7 +409,11 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal bool MatchesRootTextReceipt(SqlWriteReceipt receipt, SqlEstimateIdentityOriginal observed, byte[] payload, bool hasReferences,
-        SqlFinancialGraphOriginal? currentCompany = null, bool standaloneKindProof = false)
+        SqlFinancialGraphOriginal? currentCompany = null, bool standaloneKindProof = false) =>
+        MatchesRootTextReceiptCore(receipt,observed,payload,hasReferences,currentCompany,standaloneKindProof,null);
+
+    private bool MatchesRootTextReceiptCore(SqlWriteReceipt receipt,SqlEstimateIdentityOriginal observed,byte[] payload,bool hasReferences,
+        SqlFinancialGraphOriginal? currentCompany,bool standaloneKindProof,SqlWriteValue? ownMap)
     {
         if (!IsIndependentRootText || observed.Owner != original.Owner || observed.Nonce != original.Nonce ||
             observed.EstimateCells != original.EstimateCells || receipt.OperationId != Intent.OperationId ||
@@ -420,7 +429,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             return before[row.Id].Catalog.MatchesNative(catalog.Before) &&
                 after.All(pair => observed.Rows.TryGetValue(pair.Key, out var current) && EvidenceFields(pair.Key).All(f =>
                     f == "catalog_item_id" ? current.Catalog.MatchesNative(catalog.After) :
-                        Value(current, f).Equals(Value(pair.Value, f))));
+                        Value(current,f).Equals(f=="formulas" && ownMap is not null?ownMap:Value(pair.Value,f))));
         }
         catch (InvalidDataException) { return false; }
     }

@@ -1092,3 +1092,5 @@
 - 01.3 Root-only sale own readback takeover · [№A1418](S1_ACCEPT_A1000.md#s01-accept-a1418)
 
 - 01.3/01.5 Common ordinary numeric↔identity sequence · [№A1419](S1_ACCEPT_A1000.md#s01-accept-a1419)
+
+- 01.3/01.5 Ordinary same-row reverse and КП owned formula creation · [№A1420](S1_ACCEPT_A1000.md#s01-accept-a1420)

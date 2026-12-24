@@ -550,10 +550,12 @@ public partial class EstimateView
         if (probeReadback) return _scopedCellBurst is { Running:false, CostTabOwner:not null } held &&
             held.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && cell.FormulaEvidence.Value is null &&
             (held.Arrival is not null ? WarmSiblingInput(held,"materials",probeReadback:true) is WarmInputPrefix adopted && WarmMaterialNumber(held,adopted) &&
-                ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id));
+                ScopedMaterialsFinancialSale(row,field,cursor) is null : !held.Accepted.Any(a=>a.Id==source.Id) ||
+                    ConfirmedRootTextsBeforeNumber(held,source.Id,field,"materials"));
         return _scopedCellBurst is { } burst
             ? burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                (ScopedCellBurstCurrent(burst, "materials") && CostRowPriceInputReady(burst,cell) ||
+                (ScopedCellBurstCurrent(burst, "materials") && (CostRowPriceInputReady(burst,cell) ||
+                    burst.SupersededOwnRead is not null && ConfirmedRootTextsBeforeNumber(burst,source.Id,field,"materials")) ||
                  WarmSiblingInput(burst,"materials") is WarmInputPrefix prefix && WarmMaterialNumber(burst,prefix))
             : ScopedEstimateReady(document);
     }
@@ -641,7 +643,8 @@ public partial class EstimateView
             burst.Accepted.Any(a=>a.Command.Adapter is SqlSchema32NoteCommand {IsSingleMaterialNote:true})) &&
             !ScopedInputLaneAllows(burst,prepared)) return false;
         Func<Action<PendingCellOutcome>?>? pairPaint = null;
-        if (!(editor.CostTabIdentity is not null && burst.SupersededOwnRead is not null && ScopedInputLaneAllows(burst,prepared)) &&
+        if (!(burst.SupersededOwnRead is not null && (editor.CostTabIdentity is not null ||
+                ConfirmedRootTextsBeforeNumber(burst,id,editor.Field,"materials")) && ScopedInputLaneAllows(burst,prepared)) &&
             !CostRowPriceIntentReady(burst, id, prepared, () => (pairPaint = PrepareMaterialsPricePair(editor, prepared, burst, Owns)) is not null)) return false;
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
             () => editor.Field is ("name" or "unit") ? BeginCostTabIdentityPreview(row, editor.Field, (string?)prepared.Intent.Changes[0].Desired.Value ?? "") :
@@ -852,7 +855,8 @@ public partial class EstimateView
                 QueueMaterialsCostTabIdentity(editor, identity, input);
                 return true;
             }
-            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row,
+            var prepared = PrepareConfirmedMixedNumber("materials",row.PositionId,field,input) ??
+                PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row,
                 unsignedMixedPlan: !row.IsSub && field == "purchase_price" && _scopedCellBurst is { } series && ContainsMaterialComponent(series),
                 firstPlanOrigin: field == "purchase_price" && MaterialsPlanSeriesOriginReady(row) ? _materialsData : null);
             if (editor.DiscountNote is {} prefix) return SubmitDiscountMaterialNote(prefix,editor,input,prepared);
@@ -1039,11 +1043,10 @@ public partial class EstimateView
             var rows = ids.Select(id => originals.Numbers[(id, field)]).ToArray();
             var command = rows.Length > 1
                 ? PrepareMaterialsNumberGroup(nonce, rows, operation, _scopedSession, value, groupKeys, clearSalePrice)
-                : !clearSalePrice && rows[0].Identity is { ParentId: null, ComponentNumeric: false } &&
-                    rows[0].Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)
-                    ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, rows[0], operation, _scopedSession, value)
-                    : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value,
-                        requireInEstimate: true, clearMaterialsPrice: clearSalePrice, protectCostTabQuantity:true);
+                : CreateDirectScopedRootNumber(nonce,rows[0],operation,_scopedSession,value,
+                    directCostPrice:!clearSalePrice && rows[0].Identity is {ParentId:null,ComponentNumeric:false} &&
+                        rows[0].Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice),
+                    protectCostQuantity:true,clearPrice:clearSalePrice);
             if (unsignedMixedPlan) command = command.WithUnsignedComponentPlan();
             else if (firstPlanOrigin is not null) command = SqlServerCostSummary.ProtectMaterialPlanOrigin(command,firstPlanOrigin);
             return SqlWriteExecutor.Prepare(command.Intent, command);

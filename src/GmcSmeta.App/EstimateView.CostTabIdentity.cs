@@ -213,9 +213,7 @@ public partial class EstimateView
     // mounted tab. No displayed rounding or transient preview is a write original.
     private SqlScopedNumericCell? MixedRootNumber(string mode,long id,string? field)
     {
-        // Ordinary KP's generic purchase writer has a different proof from
-        // the direct vacant-root purchase writer of the two cost tabs.
-        if(!SqlEstimateIdentityCommand.IsPlainTextNumberField(field) || mode=="estimate" && field=="purchase_price" ||
+        if(!SqlEstimateIdentityCommand.IsPlainTextNumberField(field) ||
             _scopedCells?.Numbers.GetValueOrDefault((id,field!)) is not {} parent)return null;
         var local=mode switch
         {
@@ -247,13 +245,37 @@ public partial class EstimateView
             SqlEstimateIdentityCommand.IsConfirmedPlainRootNumber(source,a.Command,a.Completion.Result.ScopedResult,cell,_scopedSession));
     }
 
-    // Reverse direction is deliberately disjoint. A same-row rename changes
-    // the actual catalog identity, so its original numeric command cannot be reused.
+    // A same-row numeric editor needs its new native catalog identity, not
+    // just the displayed label. Admit only the exact one acknowledged text root.
     private bool ConfirmedRootTextsBeforeNumber(ScopedCellBurst burst,long id,string? field,string mode) =>
         _scopedEstimateIdentity is {} source && ConfirmedMixedRootLane(burst,source,mode) &&
         MixedRootNumber(mode,id,field) is {} number && source.Rows.ContainsKey(id) && !source.HasChildren(id) &&
-        OrdinaryIdentityTextPrefix(burst,id) && burst.Accepted.All(a=>OwnCellReceipt(burst,a) &&
-            SqlEstimateIdentityCommand.IsConfirmedPlainRootText(source,a.Command,a.Completion.Result.ScopedResult,_scopedSession));
+        OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>(a.Id!=id || burst.Accepted.Count==1 &&
+            (mode!="summary" || ConfirmedSummaryTextDraft(a) is not null)) && OwnCellReceipt(burst,a) &&
+            SqlEstimateIdentityCommand.RebaseConfirmedTextNumber(source,a.Command,a.Completion.Result.ScopedResult,number,_scopedSession) is not null);
+
+    // All three ordinary physical-root editors use the same typed factory.
+    // The existing cost-root price/quantity and estimate formula flags remain
+    // distinct; neither the text receipt nor its preview changes those guards.
+    private static SqlPurchasePriceKeyCommand CreateDirectScopedRootNumber(string nonce,SqlScopedNumericCell cell,Guid operation,
+        Guid session,string input,bool directCostPrice=false,bool estimateFormula=false,bool protectCostQuantity=false,bool clearPrice=false) =>
+        directCostPrice?SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,cell,operation,session,input):
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,operation,session,input,requireInEstimate:true,
+                clearMaterialsPrice:clearPrice,formulaCreationFromEstimateEditor:estimateFormula,protectCostTabQuantity:protectCostQuantity);
+
+    private SqlWritePreparedCommand? PrepareConfirmedMixedNumber(string mode,long id,string? field,string input)
+    {
+        if(_scopedCellBurst is not {SupersededOwnRead:{} lease,Accepted:[var text]} burst ||
+            text.Id!=id || text.Command.Adapter is not SqlEstimateIdentityCommand || !SqlEstimateIdentityCommand.IsPlainTextNumberField(field))return null;
+        if(!InputVisitCurrent(lease) || _scopedEstimateIdentity is not {} source || !ConfirmedRootTextsBeforeNumber(burst,id,field,mode) ||
+            MixedRootNumber(mode,id,field) is not {} prior ||
+            SqlEstimateIdentityCommand.RebaseConfirmedTextNumber(source,text.Command,text.Completion.Result.ScopedResult,prior,_scopedSession) is not {} rebased)
+            throw new SqlWriteDependencyException("Не подтверждены реквизиты строки для следующей числовой правки.");
+        var adapter=CreateDirectScopedRootNumber(burst.Nonce,rebased,Guid.NewGuid(),_scopedSession,input,
+            directCostPrice:mode!="estimate" && field is ("price" or "purchase_price"),
+            estimateFormula:mode=="estimate",protectCostQuantity:mode!="estimate");
+        return SqlWriteExecutor.Prepare(adapter.Intent,adapter);
+    }
 
     private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode,bool resumingRead=false)
     {

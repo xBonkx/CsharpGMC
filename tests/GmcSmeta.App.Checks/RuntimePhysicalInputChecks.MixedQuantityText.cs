@@ -26,13 +26,14 @@ internal static partial class RuntimePhysicalInputChecks
         string text=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_TEXT")??"name";
         bool reverse=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_REVERSE")=="1";
         bool same=Environment.GetEnvironmentVariable("GMC_INPUT_MIXED_SAME_ROW")=="1";
-        if(number is not ("qty" or "price" or "purchase_price") || text is not ("name" or "unit") || reverse&&same || tab=="Estimate"&&number=="purchase_price")
+        if(number is not ("qty" or "price" or "purchase_price") || text is not ("name" or "unit") || !reverse&&tab=="Estimate"&&number=="purchase_price")
             throw new InvalidOperationException("Only native literal roots in the proven mixed directions.");
         long a=71124,b=same?a:71125;long control=71126;
         long[] ids=[71124,71125,control];
         int Fail(string reason){Console.WriteLine("MIXED_IDENTITY_BLOCKED "+tab+" "+reason);return 1;}
         ((RadioButton)page.FindName(tab+"ModeTab")).IsChecked=true;
         Program.PumpUntil(()=>idle()&&(tab=="Estimate" || (tab=="Materials"?state("_materialsData"):state("_costSummaryData")) is not null),"mixed identity open "+tab);
+        if(tab=="Estimate" && number=="purchase_price" && page.FindName("PurchaseToggle") is CheckBox purchase && purchase.IsEnabled)purchase.IsChecked=true;
         var grid=tab=="Estimate"?(DataGrid)page.FindName("EstimateGrid"):
             (DataGrid)((FrameworkElement)((Border)page.FindName(tab+"Panel")).Child).FindName(tab+"Grid");
         object Row(long id)=>grid.Items.Cast<object>().Single(r=>PhysicalId(r)==id);

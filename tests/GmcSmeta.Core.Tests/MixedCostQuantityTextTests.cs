@@ -74,7 +74,8 @@ public sealed class MixedCostQuantityTextTests
         Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedNumberWithText(q,Text(2,"name",Guid.NewGuid()),source,ack,cell));
         Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedNumberWithText(q,Text(2,"name",session),
             new(nonce,owner,source.Rows.Values){EstimateCells=true},ack,cell));
-        // Reverse can retain its exact confirmed catalog artifact only on a different physical root.
+        // The same old numeric command stays forbidden on the renamed row;
+        // only its replacement with that receipt's exact identity may follow.
         foreach(long id in new[]{1L,2L})
         {
             var text=Text(id,"name",session);var adapter=(SqlEstimateIdentityCommand)text.Adapter;
@@ -84,6 +85,54 @@ public sealed class MixedCostQuantityTextTests
             Assert.True(SqlEstimateIdentityCommand.IsConfirmedPlainRootText(source,text,result,session));
             Assert.Equal(id==2L,SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(text,q,source,result,cell));
             Assert.False(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(text,q,source,new(SqlWriteExecutionState.Unconfirmed),cell));
+            var rebased=SqlEstimateIdentityCommand.RebaseConfirmedTextNumber(source,text,result,cell,session);
+            Assert.NotNull(rebased);
+            if(id==1L)
+            {
+                Assert.Equal(V("B"),rebased!.Identity.Name);Assert.Equal(V(72L),rebased.Identity.CatalogId);
+                Assert.Equal(V("A"),cell.Identity.Name);Assert.Equal(V(null),cell.Identity.CatalogId);
+                Assert.Equal(cell.Value,rebased.Value);Assert.Equal(cell.FormulaEvidence,rebased.FormulaEvidence);
+                var next=field is SqlPositionNumericField.PurchasePrice || costTab && field==SqlPositionNumericField.SalePrice
+                    ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,rebased,Guid.NewGuid(),session,"9")
+                    : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,rebased,Guid.NewGuid(),session,"9",requireInEstimate:true,
+                        protectCostTabQuantity:costTab,formulaCreationFromEstimateEditor:!costTab);
+                var number=SqlWriteExecutor.Prepare(next.Intent,next);
+                Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(text,number,source,result,cell));
+                Assert.Null(SqlEstimateIdentityCommand.RebaseConfirmedTextNumber(source,text,result,cell,Guid.NewGuid()));
+                var numberAck=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(next.Intent,
+                    next.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+                var current=new SqlScopedNumericCell(rebased.Identity,field,V(9d),V(null));
+                var nativeAfter=Row(1) with{Name=V("B"),Catalog=V(72L),Quantity=V(field==SqlPositionNumericField.Quantity?9d:8d)};
+                bool Matches(SqlEstimateIdentityOriginal.Row row,SqlWriteExecutionResult known)=>SqlEstimateIdentityCommand.MatchesTextThenNumber(
+                    text,result,cell,number,known,source,new(nonce,owner,[row,Row(2)]){EstimateCells=true},current,session);
+                Assert.True(Matches(nativeAfter,numberAck));Assert.False(Matches(nativeAfter with{Catalog=V(73L)},numberAck));
+                Assert.False(Matches(nativeAfter with{Formulas=V("{ }")},numberAck));Assert.False(Matches(nativeAfter,new(SqlWriteExecutionState.Unconfirmed)));
+                // The ordinary estimate formula writer has a terminal journal
+                // proof. The cost tabs' same-row formula preview is not widened.
+                var formulaCommand=field==SqlPositionNumericField.PurchasePrice || costTab&&field==SqlPositionNumericField.SalePrice
+                    ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,rebased,Guid.NewGuid(),session,"=4+5")
+                    : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,rebased,Guid.NewGuid(),session,"=4+5",requireInEstimate:true,
+                        formulaCreationFromEstimateEditor:!costTab);
+                var formulaWrite=SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand);
+                Assert.Equal(!costTab,SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(text,formulaWrite,source,result,cell));
+                if(!costTab)
+                {
+                    var formulaResult=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(formulaCommand.Intent,
+                        formulaCommand.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+                    var key=formulaCommand.Intent.Changes[0];var map=SqlFormulaKeyEvidence.Patch(V("{}"),SqlPositionNumericPolicy.Column(field),key.Expected,key.Desired);
+                    var final=new SqlScopedNumericCell(rebased.Identity,field,V(9d),key.Desired);
+                    var mixed=new SqlEstimateIdentityCommand.MixedTextNumberReadback(text,result,cell,formulaWrite,formulaResult,source,final,session);
+                    Assert.Equal(map,mixed.TerminalMap(new(nonce,owner,[nativeAfter with{Formulas=map},Row(2)]){EstimateCells=true}));
+                    Assert.Null(mixed.TerminalMap(new(nonce,owner,[nativeAfter,Row(2)]){EstimateCells=true}));
+                }
+                if(field==SqlPositionNumericField.PurchasePrice)
+                {
+                    var generic=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,rebased,Guid.NewGuid(),session,"9",requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+                    Assert.False(generic.IsOrdinaryInputLiteral); // does not widen the full generic FIFO
+                    Assert.True(SqlEstimateIdentityCommand.CanFollowConfirmedTextWithNumber(text,SqlWriteExecutor.Prepare(generic.Intent,generic),source,result,cell));
+                }
+            }
+            else Assert.Same(cell,rebased);
         }
     }
 }

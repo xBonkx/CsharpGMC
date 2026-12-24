@@ -1368,7 +1368,9 @@ public partial class EstimateView
         // of this same burst. This preflight alone never authorizes editing or enqueue.
         if (resumingRead && (_scopedCellBurst is not { Running: false, CostTabOwner: not null } previous ||
             previous.Arrival is not null && column!="m_uprice" || !previous.CostTabOwner() ||
-            previous.Accepted.Any(c => c.Id == row.PositionId) && !ConfirmedSummaryWorkOtherColumn(previous,row,column))) return false;
+            previous.Accepted.Any(c => c.Id == row.PositionId) && !ConfirmedSummaryWorkOtherColumn(previous,row,column) &&
+            !(column is ("name" or "unit") && _scopedEstimateIdentity is {} mixed && ConfirmedRootNumbersBeforeText(previous,mixed,row.PositionId,"summary")) &&
+            !ConfirmedRootTextsBeforeNumber(previous,row.PositionId,ScopedSummaryNumericField(column),"summary"))) return false;
         var displayCurrent = resumingRead ? SummaryDisplayOwnerCurrent : SummaryDisplayCurrent;
         if (_scopedCellBurst is { } held && _firstSupplierPeers.TryGetValue(held, out _)) return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
@@ -1409,7 +1411,8 @@ public partial class EstimateView
                  ReferenceEquals(warm.Row,row) && WarmOpposingNumber(transfer,warm,id,source));
         return _scopedCellBurst is { } burst
             ? (resumingRead || ScopedCellBurstCurrent(burst, "summary")) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
-                CostRowPriceInputReady(burst, source)
+                (CostRowPriceInputReady(burst,source) || (resumingRead || burst.SupersededOwnRead is not null) &&
+                    ConfirmedRootTextsBeforeNumber(burst,id,field,"summary"))
             : ScopedInputLaneReady(document, "summary");
     }
 
@@ -1507,7 +1510,8 @@ public partial class EstimateView
         }
         if (edit.ScalarSupplier is not null && burst.Accepted.Count != 0 && !ScopedInputLaneAllows(burst, prepared)) return false;
         Func<IReadOnlyDictionary<long, CostSummaryRow>?>? composed = null;
-        if (!(edit.CostTabIdentity is not null && burst.SupersededOwnRead is not null && ScopedInputLaneAllows(burst,prepared)) &&
+        if (!(burst.SupersededOwnRead is not null && (edit.CostTabIdentity is not null ||
+                ConfirmedRootTextsBeforeNumber(burst,id,field,"summary")) && ScopedInputLaneAllows(burst,prepared)) &&
             !CostRowPriceIntentReady(burst,id,prepared,()=> (composed=PrepareSummaryBurstPrice(edit,prepared)) is not null))return false;
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
             () => field is ("name" or "unit") ? WithSummaryText(BeginCostTabIdentityPreview(edit.Row, field, (string?)prepared.Intent.Changes[0].Desired.Value ?? ""), prepared) :
@@ -1645,12 +1649,9 @@ public partial class EstimateView
             plan.Mode == "sup" && plan.Kind == "pos" && rows.Length == 1 && plan.ScalarSupplier is not null) &&
             rows[0] is { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice,
                 Identity: { ParentId: null, ComponentNumeric: false } };
-        var command = directRootPrice
-            ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(plan.Nonce, rows[0], operation, session, input)
-            : group is null
-                ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(plan.Nonce, rows[0], operation, session, input,
-                    requireInEstimate: true, protectCostTabQuantity:true)
-                : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(plan.Nonce, rows, operation, session,
+        var command = group is null
+            ? CreateDirectScopedRootNumber(plan.Nonce,rows[0],operation,session,input,directCostPrice:directRootPrice,protectCostQuantity:true)
+            : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(plan.Nonce, rows, operation, session,
                     plan.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true);
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
@@ -2251,7 +2252,7 @@ public partial class EstimateView
                     if (SummaryBurstScalarReady(row, column))
                     {
                         // This literal one-row route prepares a scalar (and its formula if present), no graph or SQL.
-                        var rate = PrepareScopedSummaryRateCommand(plan, text, _scopedSession);
+                        var rate = PrepareConfirmedMixedNumber("summary",row.PositionId,plan.Field,text) ?? PrepareScopedSummaryRateCommand(plan,text,_scopedSession);
                         if (IsDirectCostBurstScalarCommand(rate, row.PositionId, plan.Field))
                         {
                             _scopedSummaryInlineEdit = null;
@@ -2278,7 +2279,7 @@ public partial class EstimateView
                 var prepared = column == "markup" ? PrepareScopedSummarySupplierMarkup(edit, text) :
                     row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :
                     originalEdit is { IdentityTextField: not null } ? PrepareScopedSummaryIdentityText(originalEdit, text) :
-                    PrepareScopedSummaryNumeric(row, column, text);
+                    PrepareConfirmedMixedNumber("summary",row.PositionId,ScopedSummaryNumericField(column),text) ?? PrepareScopedSummaryNumeric(row,column,text);
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
                     originalEdit?.IdentityTextField ?? (column == "markup" ? column : ScopedSummaryNumericField(column)!);
                 _scopedSummaryInlineEdit = null;

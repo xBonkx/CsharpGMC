@@ -88,7 +88,7 @@ public sealed class SqlNoteWriteBaseline
     }
 
     private SqlNoteWriteBaseline(SqlNoteWriteBaseline original, SqlWriteValue after, string? projectedField = null,
-        bool pairedEstimateNote = false)
+        bool pairedEstimateNote = false, SqlEstimateIdentityOriginal.Row? confirmedRoot = null)
     {
         Schema32Fixture = original.Schema32Fixture;
         EstimateScalarOnly = original.EstimateScalarOnly;
@@ -103,9 +103,9 @@ public sealed class SqlNoteWriteBaseline
             throw new ArgumentException("An estimate scalar original cannot authorize another field.");
         ProtocolEpoch = original.ProtocolEpoch; ContractId = original.ContractId; PositionId = original.PositionId;
         SystemId = original.SystemId; ObjectId = original.ObjectId; ParentId = original.ParentId;
-        Name = projectedField is null && original.Field == "name" ? after : original.Name;
-        Unit = projectedField is null && original.Field == "unit" ? after : original.Unit;
-        CatalogId = original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
+        Name = confirmedRoot?.Name ?? (projectedField is null && original.Field == "name" ? after : original.Name);
+        Unit = confirmedRoot?.Unit ?? (projectedField is null && original.Field == "unit" ? after : original.Unit);
+        CatalogId = confirmedRoot?.Catalog ?? original.CatalogId; Form = original.Form; ContractName = original.ContractName; SystemName = original.SystemName; OriginalNote = after;
     }
 
     public static SqlNoteWriteBaseline ReadOriginal(string connectionString, long contractId, long positionId) =>
@@ -202,6 +202,19 @@ public sealed class SqlNoteWriteBaseline
 
     internal SqlNoteWriteBaseline WithConfirmedValue(SqlWriteValue after) =>
         after.Equals(OriginalNote) ? this : new(this, after);
+
+    // Rebase only the identity values of a confirmed root text receipt.
+    // The caller supplies the exact catalog artifact and the checked native rows.
+    // Preserve every other old numeric/owner dependency; this is not a new read.
+    internal SqlNoteWriteBaseline WithConfirmedRootIdentity(SqlEstimateIdentityOriginal.Row before,SqlEstimateIdentityOriginal.Row terminal)
+    {
+        if(!Schema32Fixture || EstimateScalarOnly || ComponentNumeric || ParentId is not null || StageSourceId is not null ||
+            Field!="note" || !Name.Equals(before.Name) || !Unit.Equals(before.Unit) || !CatalogId.Equals(before.Catalog) ||
+            PositionId!=before.Id || SystemId!=before.System || before.Parent is not null || before.StageSource is not null ||
+            before.SourceOwner is not null || (before with {Name=terminal.Name,Unit=terminal.Unit,Catalog=terminal.Catalog})!=terminal)
+            throw new SqlWriteDependencyException("Exact confirmed root identity required.");
+        return new(this,OriginalNote,confirmedRoot:terminal);
+    }
 
     // The same SQL row has already proved identity. Decode only the selected
     // text value, retaining exact NULL, field policy and shared identity values.
