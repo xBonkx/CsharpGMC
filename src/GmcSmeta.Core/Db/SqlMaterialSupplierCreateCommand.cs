@@ -60,8 +60,13 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     internal static SqlMaterialSupplierCreateCommand CreateBatch(string nonce, SqlMaterialSupplierAbsence[] selection,
-        SqlSupplierChoice choice, Guid operation, Guid session, (string Name, string Unit)? groupKey = null) =>
-        CreateBatchCore(nonce, selection, choice, null, operation, session, groupKey: groupKey);
+        SqlSupplierChoice choice, Guid operation, Guid session, (string Name, string Unit)? groupKey = null,
+        IReadOnlyList<(string Name, string Unit)>? sameGroups = null)
+    {
+        if (sameGroups is not null && (choice is null || groupKey.HasValue || sameGroups.Count < 2))
+            throw new SqlWriteDependencyException("Для нескольких групп выберите поставщика из справочника.");
+        return CreateBatchCore(nonce, selection, choice, null, operation, session, groupKey: groupKey, sameGroups: sameGroups);
+    }
 
     internal static SqlMaterialSupplierCreateCommand CreateBatchByName(string nonce, SqlMaterialSupplierAbsence[] selection,
         string name, Guid operation, Guid session, (string Name, string Unit)? groupKey = null) =>

@@ -47,8 +47,8 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("root.ParentId is null && root.SystemId == source.SystemId", owned);
         Assert.Contains("row.IsSub == (_materialsById[row.PositionId].ParentId is not null)", owned);
         Assert.Contains("!row.MemberIds.All(id => Eligible(id) && _materialsById[id].ParentId is null)", owned);
-        Assert.Contains("row.IsSub && field is not (\"unit\" or \"qty\" or \"purchase_price\" or \"cost_note\" or \"cost_color\" or \"supplier\")", source);
-        Assert.Contains("captureProcurementIdentity: enabledKinds.Contains", feed);
+        Assert.Contains("row.IsSub && field is not (\"unit\" or \"qty\" or \"purchase_price\" or \"cost_price\" or \"cost_note\" or \"cost_color\" or \"supplier\")", source);
+        Assert.Contains("captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)", feed);
         Assert.Contains("_materialsMode != \"same\"", owned);
         Assert.Contains("SequenceEqual(ids)", owned);
         Assert.Contains("AssignOwnedMaterialSupplier(nonce", owned);
@@ -737,12 +737,18 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("SqlMaterialSupplierCreateCommand.CanReassignComponent", owned);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatchByName(", owned);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponentByName(", owned);
-        // One supplier may be assigned to several selected independent roots
-        // without a procurement row in any view, but never to displayed groups,
-        // components or mixed absent/existing rows through this batch route.
+        // The multi-group route is limited to complete vacant groups and a known supplier.
+        Assert.Contains("ids.All(basis.Absent.ContainsKey) && rows.All(r => r.IsGroup && !r.IsSub && !r.IsSystemHeader)", owned);
+        Assert.Contains("rows.Sum(r => r.MemberIds.Length) == ids.Length", owned);
+        Assert.Contains("selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true) is not null)", owned);
+        Assert.Contains("CreateBatch(nonce, firstBatch, choice, operation, _scopedSession, groupKey, groupKeys)", owned);
+        var known = owned.IndexOf("CreateBatch(nonce, firstBatch", StringComparison.Ordinal);
+        var typed = owned.IndexOf("CreateBatchByName(nonce, firstBatch", known, StringComparison.Ordinal);
+        Assert.Contains("groupKeys is not null", owned[known..typed]);
+        Assert.Contains("throw new SqlWriteDependencyException", owned[known..typed]);
         Assert.Contains("var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&", owned);
         Assert.Contains("ids.Length > 1 && SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) &&", owned);
-        Assert.Contains("selection.All(row => !row.IsGroup && !row.IsSub) &&", owned);
+        Assert.Contains("(groupKeys is not null || groupKey.HasValue || selection.All(row => !row.IsGroup && !row.IsSub)) &&", owned);
         Assert.Contains("item is { ParentId: null, OrdinaryRootForm: not null }", owned);
         Assert.DoesNotContain("_materialsMode == \"kp\" && ids.Length is > 1", owned);
         Assert.Contains("CreateBatchByName(string nonce, SqlMaterialSupplierAbsence[] selection", create);

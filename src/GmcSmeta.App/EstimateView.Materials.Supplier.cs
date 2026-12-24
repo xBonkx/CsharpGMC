@@ -341,6 +341,13 @@ public partial class EstimateView
         basis.Originals.TryGetValue(id, out var original) &&
         original is { NativeParentId: not null, LegalOutOfKp: not true };
 
+    private bool FirstMaterialsSupplierGroups(MaterialsRow[] rows, long[] ids) =>
+        rows.Length > 1 && _materialsMode == "same" && ids.Length <= SqlProcurementFieldCommand.MaxPositions &&
+        ExportFilter() is { NoCost: false, NoPrice: false, SystemId: null } filter && string.IsNullOrWhiteSpace(filter.Query) &&
+        _scopedMaterialsSupplier is { Locked: false, CanCreateSupplierRow: true, Directory: not null } basis &&
+        ids.All(basis.Absent.ContainsKey) && rows.All(r => r.IsGroup && !r.IsSub && !r.IsSystemHeader) &&
+        rows.Sum(r => r.MemberIds.Length) == ids.Length;
+
     private MaterialsRow[]? ScopedMaterialsSupplierActionSelection(long[] ids)
     {
         if (ScopedMaterialsSelection("supplier", ids, supplierGroupCreation: true) is not { } rows) return null;
@@ -706,11 +713,12 @@ public partial class EstimateView
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
         var groupKey = ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true);
         var mixed = CaptureMixedMaterialsSupplier(basis, ids, selection, groupKey);
-        // First assignment can also use one complete same-name root group.
-        // Components are not part of the grouped route.
+        // ScopedMaterialsSelection already checked each displayed group against all roots.
+        var groupKeys = FirstMaterialsSupplierGroups(selection, ids)
+            ? selection.Select(row => (row.Name, row.Unit)).ToArray() : null;
         var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&
             ids.Length > 1 && SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) &&
-            (groupKey.HasValue || selection.All(row => !row.IsGroup && !row.IsSub)) &&
+            (groupKeys is not null || groupKey.HasValue || selection.All(row => !row.IsGroup && !row.IsSub)) &&
             ids.All(id => basis.Absent.TryGetValue(id, out var item) &&
                 item is { ParentId: null, OrdinaryRootForm: not null })
             ? ids.Select(id => basis.Absent[id]).ToArray() : null;
@@ -740,6 +748,7 @@ public partial class EstimateView
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
             mixed is { } batch ? $"Поставщик для {ids.Length} строк (можно ввести нового). Будет создано закупок: {batch.Missing.Length}." :
+            groupKeys is not null ? $"Выберите поставщика из справочника для {groupKeys.Length} групп. Будет создано закупок: {ids.Length}." :
             firstBatch is not null && groupKey.HasValue ? $"Поставщик для всей группы (можно ввести нового). Будет создано закупок: {ids.Length}." :
             existing is not null && groupKey.HasValue ? $"Поставщик для всей группы ({ids.Length} поз.). Можно ввести нового:" :
             first is not null || firstBatch is not null || existing is not null || existingComponent is not null
@@ -757,6 +766,7 @@ public partial class EstimateView
                 ScopedMaterialsSupplierActionSelection(ids) is not { } current ||
                 !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance))
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Повторите действие.");
+            if (groupKeys is not null && (firstBatch is null || string.IsNullOrWhiteSpace(dialog.Value))) return;
             if (mixed is { } assignment)
             {
                 var input = dialog.Value.Trim();
@@ -802,11 +812,17 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
                 var operation = Guid.NewGuid();
                 var command = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
-                    ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice, operation, _scopedSession, groupKey)
-                    : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey);
+                    ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice, operation, _scopedSession, groupKey, groupKeys)
+                    : groupKeys is not null
+                        ? throw new SqlWriteDependencyException("Для нескольких групп выберите поставщика из справочника.")
+                        : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey);
                 await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
                     "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
+                        (groupKeys is null || FirstMaterialsSupplierGroups(selection, ids) &&
+                            ScopedMaterialsSupplierSelectedIds().SequenceEqual(ids) &&
+                            selection.Select(row => (row.Name, row.Unit)).SequenceEqual(groupKeys) &&
+                            selection.All(row => ScopedMaterialsSupplierTargets(row, basis.Cursor, firstGroup: true) is not null)) &&
                         ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey &&
                         GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
                             .SequenceEqual(selection, ReferenceEqualityComparer.Instance));

@@ -31,6 +31,6 @@ public sealed class MaterialsMixedSupplierSourceTests
         Assert.Contains("_materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor)", submit);
         Assert.Contains("ReferenceEquals(basis.Cursor, _scopedMaterialsCursor)", submit);
         Assert.Contains("ownerBeforeAdmission: OwnerCurrent", submit);
-        Assert.Single(submit.Split("await SubmitScopedEstimateAsync").Skip(1));
+        Assert.Single(submit.Split("await SubmitMaterialsMenuEditAsync").Skip(1));
     }
 }

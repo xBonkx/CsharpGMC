@@ -228,8 +228,10 @@ public sealed class ScopedSummarySupplierSelectionTests
         }
     }
 
-    [Fact]
-    public void MultipleFoldedVacantGroupsShareExactNativeSelectorAndOnlyOneOwnedUndo()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MultipleFoldedVacantGroupsShareExactNativeSelectorAndOnlyOneOwnedUndo(bool materials)
     {
         const string nonce="abcdef0123456789abcdef0123456789";
         var epoch=Guid.NewGuid();var session=Guid.NewGuid();var operation=Guid.NewGuid();
@@ -239,6 +241,7 @@ public sealed class ScopedSummarySupplierSelectionTests
             a with {PositionId=4,Name=" б ",SystemId=32}};
         (string Name,string Unit)[] keys=[("Б","шт"),("А","шт")];
         SqlMaterialSupplierCreateCommand Build(SqlMaterialSupplierAbsence[] rows,(string Name,string Unit)[] names,SqlSupplierChoice? known) =>
+            materials ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce,rows,known!,operation,session,sameGroups:names) :
             SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,rows.Select(r=>(r,(long?)null)).ToArray(),
                 known,choice.Name,operation,session,sameGroups:names);
         var cmd=Build(roots,keys,choice);
