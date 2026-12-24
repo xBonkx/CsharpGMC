@@ -69,7 +69,7 @@ internal static class EstimateFooterDesignChecks
 
     private static void Apply(EstimateView view, EstimateDocument snapshot)
     {
-        typeof(EstimateView).GetMethod("PublishEstimateMoney", Instance)!.Invoke(view, [snapshot]);
+        typeof(EstimateView).GetMethod("PublishEstimateMoney", Instance)!.Invoke(view, [snapshot, false]);
         typeof(EstimateView).GetMethod("SetSmrControls", Instance)!.Invoke(view, [snapshot]);
         view.UpdateLayout();
     }

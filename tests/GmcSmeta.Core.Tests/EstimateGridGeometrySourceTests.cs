@@ -83,13 +83,29 @@ public sealed class EstimateGridGeometrySourceTests
         Assert.Equal("Center", Value(Style("EstimateCenteredEditor"), "TextAlignment"));
         Assert.Equal("Right", Value(Style("Money"), "TextAlignment"));
         Assert.Equal("Right", Value(Style("EstimateMoneyEditor"), "TextAlignment"));
-        foreach (var key in new[] { "unit", "qty" })
-        {
-            Assert.Equal("{StaticResource CenterCell}", (string?)columns[key].Attribute("ElementStyle"));
-            Assert.Equal("{StaticResource EstimateCenteredEditor}", (string?)columns[key].Attribute("EditingElementStyle"));
-        }
-        foreach (var key in new[] { "sum", "purchase", "workTotal", "areaTotal" })
+        Assert.Equal("{StaticResource CenterCell}", (string?)columns["unit"].Attribute("ElementStyle"));
+        Assert.Equal("{StaticResource EstimateCenteredEditor}", (string?)columns["unit"].Attribute("EditingElementStyle"));
+        foreach (var key in new[] { "sum", "workTotal", "areaTotal" })
             Assert.Equal("{StaticResource Money}", (string?)columns[key].Attribute("ElementStyle"));
+        // Numeric pending previews use separate read-only display text and
+        // explicit editor bindings in their cell templates, not ElementStyle.
+        foreach (var (key, displayBinding, editBinding, displayStyle, editStyle) in new[]
+        {
+            ("qty", "PreviewQtyText", "QtyText", "CenterCell", "EstimateCenteredEditor"),
+            ("purchase", "PreviewPurchaseText", "PurchaseText", "Money", "EstimateMoneyEditor")
+        })
+        {
+            var column = columns[key];
+            Assert.Equal(p + "DataGridTemplateColumn", column.Name);
+            var display = Assert.Single(column.Element(p + "DataGridTemplateColumn.CellTemplate")!
+                .Descendants(p + "TextBlock"));
+            var editor = Assert.Single(column.Element(p + "DataGridTemplateColumn.CellEditingTemplate")!
+                .Descendants(p + "TextBox"));
+            Assert.Equal("{StaticResource " + displayStyle + "}", (string?)display.Attribute("Style"));
+            Assert.Equal("{Binding " + displayBinding + "}", (string?)display.Attribute("Text"));
+            Assert.Equal("{StaticResource " + editStyle + "}", (string?)editor.Attribute("Style"));
+            Assert.Equal("{Binding " + editBinding + ", Mode=TwoWay, UpdateSourceTrigger=Explicit}", (string?)editor.Attribute("Text"));
+        }
         foreach (var key in new[] { "price", "work" })
         {
             var display = Assert.Single(columns[key].Descendants(p + "TextBlock"));
