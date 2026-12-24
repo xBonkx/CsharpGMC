@@ -31,16 +31,24 @@ internal sealed partial class SqlFinancialGraphCommand
     // Exact local forward/history receipt for the newly tested fixed-only route.
     // The full canonical factory remains independently usable for older slices.
     internal SqlWriteAppliedChange? OwnAddressedLinkedSaleValue(SqlWriteReceipt receipt,Guid session)
+        => addressedLinkedSale is {FixedOnly:true} proof ? OwnLinkedSaleValue(proof.Position,receipt,session) : null;
+
+    internal bool IsHistoricalSale=>historical is not null;
+    internal SqlWriteAppliedChange? OwnRootOnlyLinkedSaleValue(SqlWriteReceipt receipt,Guid session) =>
+        historical is {} proof ? OwnLinkedSaleValue(proof.Id,receipt,session) : OwnAddressedLinkedSaleValue(receipt,session);
+
+    private SqlWriteAppliedChange? OwnLinkedSaleValue(long position,SqlWriteReceipt receipt,Guid session)
     {
-        if(addressedLinkedSale is not {FixedOnly:true} proof || session==Guid.Empty ||
+        if(session==Guid.Empty ||
             receipt.ClientSessionId!=session || Intent.ClientSessionId!=session ||
             receipt.OperationId!=Intent.OperationId || receipt.RequestFingerprint!=Intent.RequestFingerprint ||
             receipt.GeneratedIdentity is not null || Intent.AtomicGroupId is not null ||
             receipt.Changes.Count!=2 || !receipt.Changes.SequenceEqual(Intent.Changes.Select(c=>
                 new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))))return null;
-        var amount=receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,"price"));
-        var formula=receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,proof.Position,"formulas"));
-        if(amount is null || formula is null || amount.Before.Equals(amount.After))return null;
+        var amount=receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,position,"price"));
+        var formula=receipt.Changes.SingleOrDefault(c=>c.Target==new SqlWriteTarget(SqlWriteEntity.Position,position,"formulas"));
+        if(amount is null || formula is null || amount.Before.Equals(amount.After) ||
+            historical is not null && !formula.Before.Equals(formula.After))return null;
         return (formula.Before.Equals(formula.After)?SqlLinkedFinancialGraph.IsExactCellChange(original.Graph,expected,
             new(amount.Target,amount.Before,amount.After)):SqlLinkedFinancialGraph.IsExactCellChanges(original.Graph,expected,Intent.Changes))
             ?amount:null;
@@ -70,7 +78,7 @@ internal sealed partial class SqlFinancialGraphCommand
             var (command,receipt)=writes[i];
             if(!ReferenceEquals(command.priceSeries,series) || command.priceSeriesRoots is not { } roots ||
                 roots.Count!=i+1 || !priorRoots.IsSubsetOf(roots) || command.inverse ||
-                command.IsAddressedLinkedSale!=series.IsAddressedOnly ||
+                command.IsAddressedLinkedSale!=series.IsAddressedOnly || command.IsHistoricalSale!=series.IsHistorical ||
                 command.original.Identity!=displayed.Identity || command.FixtureNonce!=displayed.FixtureNonce ||
                 !ReferenceEquals(command.original.Graph,priorGraph) || command.Intent.ProtocolEpoch!=floor.ProtocolEpoch ||
                 command.Intent.ClientSessionId!=session || command.Intent.AtomicGroupId is not null ||
@@ -91,6 +99,10 @@ internal sealed partial class SqlFinancialGraphCommand
             {
                 if(command.OwnAddressedLinkedSaleValue(receipt,session)?.Target!=valueTarget)return false;
                 priceMaps!.Add(formulaTarget);
+            }
+            else if(series.IsHistorical)
+            {
+                if(command.OwnRootOnlyLinkedSaleValue(receipt,session)?.Target!=valueTarget || !command.historical!.Matches(displayed))return false;
             }
             else if(!receipt.Changes.Any(c=>c.Target==valueTarget && !c.Before.Equals(c.After)) ||
                 !receipt.Changes.Any(c=>c.Target==formulaTarget && c.Before.Equals(c.After)))return false;
@@ -129,13 +141,33 @@ internal sealed partial class SqlFinancialGraphCommand
         CancellationToken token=default,bool history=false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
-        if(!displayed.EstimateCells || displayed.SummaryLink is not null || displayed.AddressedPurchases is not { } prior ||
-            floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
+        if(displayed.SummaryLink is not null || floor.ProtocolEpoch!=displayed.Identity.ProtocolEpoch ||
             page.Cursor.Version!=currentCursor.Version || !currentCursor.IsCompletedContinuationOf(page.Cursor))return null;
-        var posts=new Dictionary<long,AddressedLinkedSale>();
-        SqlLinkedFinancialGraph.Snapshot terminal;
         try
         {
+            if(displayed.HistoricalSale is {} historicalProof)
+            {
+                // The historical native owner is deliberately NOT a general
+                // estimate-cell identity; only its own root sale receipts enter.
+                if(displayed.EstimateCells || displayed.Graph.HasOtherContract)return null;
+                if(history)
+                {
+                    if(writes.Count!=1 || !writes[0].Command.inverse ||
+                        writes[0].Command.Original.Identity!=displayed.Identity || writes[0].Command.FixtureNonce!=displayed.FixtureNonce ||
+                        writes[0].Command.historical is not {} proof || !proof.Matches(displayed) ||
+                        writes[0].Command.OwnRootOnlyLinkedSaleValue(writes[0].Receipt,session) is not {} amount ||
+                        !page.ProvesCellWrites(floor,[writes[0].Receipt],exactFifo:true))return null;
+                    var projected=displayed.Graph.ProjectCell(new(amount.Target,amount.Before,amount.After));
+                    return historicalProof.ConfirmSeries(conn,tx,displayed,projected,[proof.Advance(projected)],token);
+                }
+                if(!ExactLinkedPriceSeries(displayed,writes,session,floor,page,currentCursor,out var historicalLast) ||
+                    !historicalLast.priceSeries!.IsHistorical)return null;
+                return historicalProof.ConfirmSeries(conn,tx,displayed,historicalLast.ExpectedGraph,
+                    writes.Select(w=>w.Command.historical!.Advance(w.Command.ExpectedGraph)).ToArray(),token);
+            }
+            if(!displayed.EstimateCells || displayed.AddressedPurchases is not {} prior)return null;
+            var posts=new Dictionary<long,AddressedLinkedSale>();
+            SqlLinkedFinancialGraph.Snapshot terminal;
             if(history)
             {
                 if(writes.Count!=1 || !writes[0].Command.inverse ||
@@ -401,6 +433,18 @@ internal sealed partial class SqlFinancialGraphCommand
             command.priceSeriesRoots=visited.Add(row.Id);
             return command;
         }
+
+        // The same prepared series may continue after superseding only its
+        // own reader. The actual preceding positive receipt is still required.
+        internal bool CanFollowConfirmed(SqlFinancialGraphCommand next,SqlFinancialGraphCommand prior,
+            SqlWriteExecutionResult? result,Guid session) => RootOnlyPrice &&
+            ReferenceEquals(next.priceSeries,this) && ReferenceEquals(prior.priceSeries,this) &&
+            next.priceSeriesRoots is {} roots && prior.priceSeriesRoots is {} previous && roots.Count==previous.Count+1 &&
+            previous.IsSubsetOf(roots) && !next.inverse && !prior.inverse &&
+            next.IsAddressedLinkedSale==IsAddressedOnly && next.IsHistoricalSale==IsHistorical &&
+            next.original.Identity==basis.Identity && next.FixtureNonce==basis.FixtureNonce && next.Intent.ClientSessionId==session &&
+            ReferenceEquals(next.original.Graph,prior.expected) && SqlWriteReceipt.IsConfirmed(session,prior.Intent,result) &&
+            prior.OwnRootOnlyLinkedSaleValue(result!.Receipt!,session) is not null;
 
         private static SqlWriteDependencyException Invalid() => new("Independent linked literal sale proof is no longer current.");
     }

@@ -164,15 +164,23 @@ internal sealed class ScopedEnterHarness : IDisposable
     // scheduled Background refresh, then hold the exact same reader generation as Reload.
     internal CancellationTokenSource HoldConfirmedReadback()
     {
+        var (read,reload)=HoldConfirmedReadback(Page);
+        readers.Add(read,reload);
+        return read;
+    }
+
+    internal static (CancellationTokenSource Read,Task Reload) HoldConfirmedReadback(EstimateView page)
+    {
+        object? Get(string name)=>typeof(EstimateView).GetField(name,Private)!.GetValue(page);
         var stop=System.Diagnostics.Stopwatch.StartNew();
         var frame=new DispatcherFrame();
         void Poll()
         {
             if(Get("_saveAwaitingReadback") is true && Get("_scopedWritePending") is false ||
                 stop.Elapsed>TimeSpan.FromSeconds(5)) frame.Continue=false;
-            else Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
+            else page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
         }
-        Page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
+        page.Dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)Poll);
         Dispatcher.PushFrame(frame);
         if(Get("_saveAwaitingReadback") is not true || Get("_scopedWritePending") is not false ||
             Get("_refreshing") is true || Get("_reloadCancellation") is not null)
@@ -187,14 +195,13 @@ internal sealed class ScopedEnterHarness : IDisposable
         // Drive the real private reload (including its semaphore, frozen receipt map,
         // generation, prepublication checks and finally). The hook only delays before
         // SQL opens; it cannot fabricate either data or an ACK.
-        var reload=(Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync",Private)!.Invoke(Page,
+        var reload=(Task)typeof(EstimateView).GetMethod("ReloadDocumentAsync",Private)!.Invoke(page,
             [false,false,null,CancellationToken.None,(Func<CancellationToken,Task>)Pause])!;
         Wait(()=>atSnapshot || reload.IsCompleted,"real reload reached its frozen snapshot");
         if(reload.IsCompleted) reload.GetAwaiter().GetResult();
         if(!atSnapshot || Get("_inputReadback") is null || Get("_reloadCancellation") is not CancellationTokenSource read)
             throw new Exception("Retained receipts did not authorize this reader");
-        readers.Add(read,reload);
-        return read;
+        return (read,reload);
     }
 
     internal void FinishObsoleteRead(CancellationTokenSource read)

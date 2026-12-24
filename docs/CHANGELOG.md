@@ -1,3 +1,5 @@
+25.12.2026 · S-01 №01.3/01.4 [A1417–A1418](S1_ACCEPT_A1000.md#s01-accept-a1417): historical exact native touched-root readback+own inverse, common canonical sparse projection; root-only sale own readback takeover. +176/−45 src, +53/−7 tests; App.Checks 0 errors, 87/90 Core (3 previous source assertions), live separately. №01 remains open.
+
 25.12.2026 · S-01 №01.3/01.4 [A1415–A1416](S1_ACCEPT_A1000.md#s01-accept-a1415): common historical literal price FIFO, canonical root preview; Материалы same-row confirmed qty→name/unit, dual receipt+catalog proof. Код +161/−48, tests +113/−11. App.Checks Release 0 errors; 87/90 Core (3 previous source assertions), live separately. №01 remains open; work resumed.
 
 24.12.2026 · S-01 №01.1–01.2 [A1361–A1362](S1_ACCEPT_A1000.md#s01-accept-a1361): addressed linked purchase core, 104795→39 scopes, два реальных SQL sessions, точный postimage/Undo, отказ overlap. App.Checks build 0 ошибок; core 246/247 (1 прежний неизменённый source assertion). UI не активирован, 01.3/01.4 следующие; версия и релиз без изменений.

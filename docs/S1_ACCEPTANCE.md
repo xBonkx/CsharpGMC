@@ -1087,3 +1087,6 @@
 
 - 01.3/01.4 Historical КП independent client-price burst · [№A1415](S1_ACCEPT_A1000.md#s01-accept-a1415)
 - 01.3/01.4 Материалы same-row qty → name/unit after ACK · [№A1416](S1_ACCEPT_A1000.md#s01-accept-a1416)
+
+- 01.4 Historical КП sparse price readback and history · [№A1417](S1_ACCEPT_A1000.md#s01-accept-a1417)
+- 01.3 Root-only sale own readback takeover · [№A1418](S1_ACCEPT_A1000.md#s01-accept-a1418)

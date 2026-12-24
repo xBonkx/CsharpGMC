@@ -22,6 +22,7 @@ public partial class EstimateView
                 FinancialRootReservationSlot(burst,id)) &&
             (ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) ||
                 addressed && CanBeginAddressedPurchaseReadback(burst,id,mode) ||
+                linkedPrice?.RootOnlyPrice==true && CanBeginLinkedPriceReadback(burst,id,mode) ||
                 financialRoot is not null && CanBeginFinancialRootReadback(burst,id,mode)));
 
     private bool CompanyEstimateQuantity(EditableEstimateRow row) =>

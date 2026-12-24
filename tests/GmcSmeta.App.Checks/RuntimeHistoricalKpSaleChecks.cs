@@ -83,7 +83,32 @@ internal static class RuntimeHistoricalKpSaleChecks
             expected=expected.ProjectCell(logged.Changes.Single(x=>x.Target==Price(id)));posts.Add(expected);
         }
         var values=new[]{(Id:first,Input:Input(first,12.5)),(Id:second,Input:Input(second,13.25))};
-        if(Environment.GetEnvironmentVariable("GMC_INPUT_HISTORICAL_SALE_BURST")=="1")
+        if(Environment.GetEnvironmentVariable("GMC_INPUT_HISTORICAL_SALE_READBACK")=="1")
+        {
+            // Hold the real ACK snapshot before SQL opens, after A's actual
+            // durable receipt. B must cancel only this obsolete reader, enter
+            // the same FIFO, and retain every own history ticket.
+            Enter(first,values[0].Input);
+            var (read,reload)=ScopedEnterHarness.HoldConfirmedReadback(page);
+            var fifo=Field("_scopedCellBurst");var queue=Field("_scopedQueue");
+            Require(History().Length==start+1 && fifo is not null && queue is not null,"Expected actual first own ACK");
+            Enter(second,values[1].Input);
+            Require(read.IsCancellationRequested && !ReferenceEquals(read,Field("_reloadCancellation")) &&
+                ReferenceEquals(fifo,Field("_scopedCellBurst")) && ReferenceEquals(queue,Field("_scopedQueue")) &&
+                fifo!.GetType().GetField("CompanyRows",BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(fifo) is HashSet<long> roots &&
+                roots.SetEquals([first,second]),"Independent B did not supersede only the held A reader");
+            Program.PumpUntil(()=>reload.IsCompleted,"obsolete historical read relinquished its worker");
+            reload.GetAwaiter().GetResult();
+            Program.PumpUntil(()=>Idle()&&History().Length==start+2,"historical exact sparse continuation");
+            for(int i=0;i<values.Length;i++)CheckReceipt(values[i].Id,values[i].Input,History()[start+i]);
+            var published=Field("_historicalKpSale");
+            var privateOriginal=published?.GetType().GetProperty("Original")?.GetValue(published) as SqlFinancialGraphOriginal;
+            Require(Field("_scopedEstimateFinancial") is null && Field("_scopedEstimateIdentity") is null &&
+                privateOriginal is not null && ReferenceEquals(privateOriginal.Graph,((SqlFinancialGraphCommand)History()[^1].Command.Adapter).ExpectedGraph),
+                "Readback did not retain the exact typed terminal graph, or granted broad identity");
+            CheckNative("held historical ACK reader");
+        }
+        else if(Environment.GetEnvironmentVariable("GMC_INPUT_HISTORICAL_SALE_BURST")=="1")
         {
             using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
             using(var tx=conn.BeginTransaction(IsolationLevel.Serializable))

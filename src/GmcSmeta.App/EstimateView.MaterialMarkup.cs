@@ -133,7 +133,7 @@ public partial class EstimateView
     }
 
     private sealed record CompanyScalarSparse(EstimateDocument Document,DocRow Metadata,
-        SqlEstimateIdentityOriginal Identity,ScopedFinancialBasis Financial,IReadOnlySet<Guid>? IdentityReceipts=null,
+        SqlEstimateIdentityOriginal? Identity,ScopedFinancialBasis Financial,IReadOnlySet<Guid>? IdentityReceipts=null,
         IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue>? StructuralReceipt=null);
 
     // The same bounded native row SELECT serves the displayed positions and the

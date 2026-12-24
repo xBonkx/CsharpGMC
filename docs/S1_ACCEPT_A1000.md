@@ -1829,3 +1829,12 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1416"></a>
 
 - [ ] **A1416 — №01.3/01.4 — Материалы: qty → name/unit той же обычной строки — 25.12.2026 — CODE READY (узкий сценарий).** Reuses confirmed literal quantity/readback lease, existing identity writer and receipt/Undo; accepts single matching text field only after exact quantity ACK and before publication, verifies both persisted receipts, exact quantity and catalog assignment. MixedCostQuantityTextTests covers same-row name/unit, rejects unknown ACK, wrong terminal qty/formula/catalog. App.Checks compiled, Core passed for this test. GMC_INPUT_MATERIAL_QTY_TEXT=1 + GMC_INPUT_MATERIAL_QTY_TEXT_SAME_ROW=1 live test not run; other mixed orders, same-row before ACK and full latency remain open. No change to signed/peer/native transaction guards.
+
+
+<a id="s01-accept-a1417"></a>
+
+- [ ] **A1417 — №01.4 — historical КП: адресная собственная сверка цены, в том числе Undo/Redo — 25.12.2026 — CODE READY (узкий сценарий).** Existing ReadOwnAddressedLinkedPriceSeries and common sparse projection now accept historical private DOP proof under exact complete own FIFO journal; one bounded touched-root native read with unchanged leading ranges, DOP+agreement version, owner, LiteralTermsCurrent. Preserve untouched native rows, canonical line/section/contract totals and authoritative totals query; no repeated full historical graph Capture on exact path. Private proof never grants general estimate identity. Prior full fallback for stale/peer/missing feed/terms and history. App.Checks Release 0 errors; addressed Core 87/90 (3 previous source assertions). SQL/WPF on isolated copy not run.
+
+<a id="s01-accept-a1418"></a>
+
+- [ ] **A1418 — №01.3 — root-only sale series, independent input during own confirmed readback — 25.12.2026 — CODE READY (узкий сценарий).** Reuses InputReadback/CancelAsync gated by real own receipts, exact current owner/cursor/series, retained visit and distinct physical root; next prepared command proves exact predecessor confirmation. Only own read canceled, saved entries and separate Undo intact. Generic stage-effect linked not admitted. Core verifies exact chain, peer/stale DOP/untouched graph refusal; App.Checks contains actual held reader scenario GMC_INPUT_HISTORICAL_SALE_READBACK=1, not executed on Windows/SQL; strict timing and remaining fields unresolved.

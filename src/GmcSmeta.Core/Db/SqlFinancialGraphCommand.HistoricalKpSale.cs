@@ -131,12 +131,14 @@ internal sealed partial class SqlFinancialGraphCommand
         }
 
         private static Dictionary<long,Row> ReadRows(SqlConnection c,SqlTransaction tx,SqlSectionIdentity o,
-            Link link,long? position,CancellationToken token,NativeRanges? ranges=null)
+            Link link,long? position,CancellationToken token,NativeRanges? ranges=null,IReadOnlyList<long>? snapshotPositions=null)
         {
             var locked=position.HasValue;
-            if(locked!=(ranges is not null))throw InvalidRoot();
+            if(locked!=(ranges is not null) || snapshotPositions is not null &&
+                (locked || tx.IsolationLevel!=IsolationLevel.Snapshot || snapshotPositions.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands ||
+                    snapshotPositions.Any(id=>id<=0) || snapshotPositions.Distinct().Count()!=snapshotPositions.Count))throw InvalidRoot();
             var h=locked?" WITH(HOLDLOCK)":"";
-            var sql=DirectCompanyQuantitySql(locked,exactPosition:locked);
+            var sql=DirectCompanyQuantitySql(locked,exactPosition:locked,snapshotPositionsCount:snapshotPositions?.Count??0);
             // Sale changes neither the plan nor the invoice. Retain the exact (possibly missing)
             // procurement row with NULL fact and preserve its native range in the writer.
             sql=One(sql,"SELECT p.id,p.extra_json","SELECT p.id,p.extra_json,p.system_id,p.qty,p.price,p.formulas,pr.id");
@@ -157,6 +159,8 @@ internal sealed partial class SqlFinancialGraphCommand
             cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=o.ContractId;cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=o.ObjectId;
             cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=o.CompanyId!.Value;cmd.Parameters.Add("@child",SqlDbType.BigInt).Value=link.Child;
             if(locked)cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position!.Value;
+            if(snapshotPositions is not null)
+                for(int i=0;i<snapshotPositions.Count;i++)cmd.Parameters.Add("@root"+i,SqlDbType.BigInt).Value=snapshotPositions[i];
             using var cancel=SqlReadCancellation.Register(cmd,token);using var r=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
             var result=new Dictionary<long,Row>();var budget=new SqlFeedProjectionBudget();
             while(r.Read())
@@ -187,6 +191,30 @@ internal sealed partial class SqlFinancialGraphCommand
             if(rows.Count==0)return null;
             var proof=new HistoricalKpSale(link,rows,ranges);
             return new(nonce,id,graph){HistoricalSale=proof};
+        }
+
+        // The exact own-only journal already fenced every untouched graph cell.
+        // Reconfirm the same native DOP edge, range metadata, legal owner and
+        // only the affected roots; do not capture another complete KP graph.
+        internal SqlFinancialGraphOriginal? ConfirmSeries(SqlConnection c,SqlTransaction tx,SqlFinancialGraphOriginal displayed,
+            SqlLinkedFinancialGraph.Snapshot terminal,IReadOnlyList<Target> posts,CancellationToken token)
+        {
+            SqlFeedSnapshot.RequireSnapshot(c,tx);
+            if(!ReferenceEquals(displayed.HistoricalSale,this) || displayed.EstimateCells || displayed.SummaryLink is not null ||
+                terminal.HasOtherContract || terminal.OwnerId!=displayed.Identity.ContractId ||
+                posts.Count is <1 or >SqlWriteQueueMode.MaxPendingCommands || posts.Select(p=>p.Id).Distinct().Count()!=posts.Count ||
+                NativeRanges.Read(c,tx,token) is not {} currentRanges || !ranges.Same(currentRanges) ||
+                ReadLink(c,tx,displayed.Identity.ContractId,false,token)!=link ||
+                ReadOwner(c,tx,displayed.Identity.ContractId,link,token)!=displayed.Identity ||
+                !SqlLinkedFinancialGraph.LiteralTermsCurrent(c,tx,displayed.Graph,token))return null;
+            var actual=ReadRows(c,tx,displayed.Identity,link,null,token,snapshotPositions:posts.Select(p=>p.Id).ToArray());
+            // Every changed native root must match the receipt's exact postimage.
+            // Untouched roots retain their former native rows, never inferred ones.
+            var read=displayed with {Graph=terminal,HistoricalSale=new(link,actual,currentRanges)};
+            if(actual.Count!=posts.Count || posts.Any(p=>!p.Matches(read)))return null;
+            var retained=new Dictionary<long,Row>(rows);
+            foreach(var (id,row) in actual)retained[id]=row;
+            return read with {HistoricalSale=new(link,retained,currentRanges)};
         }
 
         internal bool CanEdit(SqlFinancialGraphOriginal o,long id)

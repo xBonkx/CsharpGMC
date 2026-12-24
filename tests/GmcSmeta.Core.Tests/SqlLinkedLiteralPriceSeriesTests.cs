@@ -104,12 +104,26 @@ public sealed class SqlLinkedLiteralPriceSeriesTests
         var b=series.Prepare(original,doc,rows[1],"9",Guid.NewGuid(),session,a,Confirm(a));
         Assert.False(a.PrepareScope(a.Intent).ConflictsWith(b.PrepareScope(b.Intent)));
         var writes=new[]{(a,Confirm(a).Receipt!),(b,Confirm(b).Receipt!)};
+        Assert.True(series.CanFollowConfirmed(b,a,Confirm(a),session));
+        Assert.False(series.CanFollowConfirmed(b,a,new(SqlWriteExecutionState.Unconfirmed),session));
+        Assert.False(series.CanFollowConfirmed(b,a,Confirm(a),Guid.NewGuid()));
+        Assert.False(series.CanFollowConfirmed(a,b,Confirm(b),session));
+        Assert.Equal(P(rows[0].Id),a.OwnRootOnlyLinkedSaleValue(writes[0].Item2,session)!.Target);
+        Assert.Null(a.OwnAddressedLinkedSaleValue(writes[0].Item2,session)); // never broad financial admission
+        Assert.Null(a.OwnRootOnlyLinkedSaleValue(writes[1].Item2,session));
         var epoch=original.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,10,1,7);var cursor=new SqlWriteFeedCursor(epoch,12,1,7);
         var page=new SqlWriteFeedPage(cursor,writes.Select((w,i)=>new SqlWriteNotification(w.Item2.OperationId,session,epoch,
             w.Item2.RequestFingerprint,11+i,w.Item2.Changes.Where(c=>!c.Before.Equals(c.After)).Select(c=>c.Target).ToArray())));
         bool Matches(SqlFinancialGraphOriginal current)=>SqlFinancialGraphCommand.MatchesLinkedPriceSeries(original,writes,current,session,floor,page,cursor);
         Assert.True(Matches(Native(b.ExpectedGraph)));Assert.False(Matches(Native(a.ExpectedGraph)));
-        Assert.False(Matches(Native(b.ExpectedGraph,"peer")));Array.Reverse(writes);Assert.False(Matches(Native(b.ExpectedGraph)));
+        Assert.False(Matches(Native(b.ExpectedGraph,"peer")));
+        var peerCells=b.ExpectedGraph.Cells.ToDictionary();peerCells[P(rows[2].Id)]=V(18d);
+        Assert.False(Matches(Native(new(1,peerCells)))); // peer price on an untouched root needs the full image
+        var peerCursor=new SqlWriteFeedCursor(epoch,13,1,7);
+        var peerPage=new SqlWriteFeedPage(peerCursor,page.Notifications.Append(new SqlWriteNotification(Guid.NewGuid(),Guid.NewGuid(),epoch,
+            writes[0].Item2.RequestFingerprint,13,[P(rows[2].Id)])));
+        Assert.False(SqlFinancialGraphCommand.MatchesLinkedPriceSeries(original,writes,Native(b.ExpectedGraph),session,floor,peerPage,peerCursor));
+        Array.Reverse(writes);Assert.False(Matches(Native(b.ExpectedGraph)));
     }
 
     [Fact]

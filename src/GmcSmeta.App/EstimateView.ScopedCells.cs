@@ -202,12 +202,13 @@ public partial class EstimateView
         // The inverse/redo follows the same unique native addressed-sale
         // witness. Only the exact own receipt enters the Snapshot reader.
         if (_visibleEstimateMode=="estimate" &&
-            _scopedConfirmedReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand {IsAddressedLinkedSale:true} historySale} ownedSale &&
+            _scopedConfirmedReadback is {HistoryOwnerCurrent:true,Command.Adapter:SqlFinancialGraphCommand historySale} ownedSale &&
+            (historySale.IsAddressedLinkedSale || historySale.IsHistoricalSale) &&
             _scopedCellBurst is null && _scopedCellReadbacks.Count==0 && _scopedStageReadbacks.Count==0 &&
-            _scopedEstimateFinancial is {} saleHistoryBasis && ReferenceEquals(saleHistoryBasis.Cursor,cursor) &&
+            (historySale.IsHistoricalSale?_historicalKpSale:_scopedEstimateFinancial) is {} saleHistoryBasis && ReferenceEquals(saleHistoryBasis.Cursor,cursor) &&
             historySale.FixtureNonce==_scopedReadNonce && saleHistoryBasis.Original.FixtureNonce==_scopedReadNonce &&
             historySale.Intent.ProtocolEpoch==cursor.ProtocolEpoch &&
-            historySale.OwnAddressedLinkedSaleValue(ownedSale.Receipt,_scopedSession) is not null)
+            historySale.OwnRootOnlyLinkedSaleValue(ownedSale.Receipt,_scopedSession) is not null)
             return new(document,cells,[(ownedSale.Command.Adapter,ownedSale.Receipt)]);
         if (_scopedConfirmedReadback is { } single && single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
             _scopedCellReadbacks.Count == 0 && (single.Command.Adapter is SqlPurchasePriceKeyCommand ||
@@ -833,6 +834,8 @@ public partial class EstimateView
              : burst.AddressedPurchaseLane
              ? requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
                 CanAppendAddressedInputs(burst,next)
+             : burst.LinkedPriceSeries is not null
+             ? requiredPrefix is null && predecessor is null && CanAppendLinkedPriceInput(burst,next)
             : requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
             _scopedEstimateIdentity is {} mixedIdentity && next.Intent.Changes is [{Target:{Entity:SqlWriteEntity.Position,Field:"name" or "unit"} textTarget}] &&
             ConfirmedMaterialQuantitiesBeforeText(burst,mixedIdentity,textTarget.Id) &&
@@ -891,10 +894,36 @@ public partial class EstimateView
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
         (burst.Arrival is null ? (burst.FinancialRootBasis is not null ? ExactFinancialRootPrefix(burst) :
              burst.AddressedPurchaseLane ? ExactAddressedInputPrefix(burst) :
+             burst.LinkedPriceSeries is not null ? ExactLinkedPriceReadbackPrefix(burst) :
             burst.Accepted.All(a=>ExactInputReceipt(burst,a)) ||
             OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))) :
             NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
             WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
+
+    // Only the root-local sale lanes may supersede their confirmed reader.
+    // The full linked/stage-effect lane cannot borrow this local receipt proof.
+    private bool ExactLinkedPriceReadbackPrefix(ScopedCellBurst burst) =>
+        burst.LinkedPriceSeries is {RootOnlyPrice:true} series &&
+        (series.IsHistorical?_historicalKpSale:_scopedEstimateFinancial) is {} basis &&
+        ReferenceEquals(basis.LinkedPriceSeries,series) && FinancialBasisCurrent(basis,burst.Cursor) &&
+        CompleteLinkedPriceReceipts(burst) && burst.Accepted.All(a=>a.Command.Adapter is SqlFinancialGraphCommand sale &&
+            sale.OwnRootOnlyLinkedSaleValue(a.ConfirmedReceipt!,_scopedSession)?.Target.Id==a.Id);
+
+    private bool CanBeginLinkedPriceReadback(ScopedCellBurst burst,long id,string mode) =>
+        mode=="estimate" && burst.LinkedPriceSeries is {RootOnlyPrice:true} series &&
+        (series.IsHistorical?_historicalKpSale:_scopedEstimateFinancial) is {} basis &&
+        ReferenceEquals(basis.LinkedPriceSeries,series) && burst.CompanyRows is {} rows && !rows.Contains(id) &&
+        id is >0 and <=int.MaxValue && RowViewIndex.ByPositionId.TryGetValue((int)id,out var row) &&
+        series.CanReserve(basis.Original,burst.Document,row.Source) &&
+        _inputReadback is {} lease && lease.Mode==mode && ReferenceEquals(lease.Burst,burst) &&
+        lease.Count==burst.Accepted.Count && InputVisitCurrent(lease) && CanContinueInputReadback(lease.Request,lease.Read,burst);
+
+    private bool CanAppendLinkedPriceInput(ScopedCellBurst burst,SqlWritePreparedCommand next) =>
+        burst.SupersededOwnRead is {} lease && lease.Count>0 && lease.Count<=burst.Accepted.Count && InputVisitCurrent(lease) &&
+        burst.LinkedPriceSeries is {RootOnlyPrice:true} series && next.Adapter is SqlFinancialGraphCommand sale &&
+        burst.Accepted.Take(lease.Count).All(a=>OwnCellReceipt(burst,a)) &&
+        burst.Accepted.LastOrDefault() is {} last && last.Command.Adapter is SqlFinancialGraphCommand prior &&
+        last.Completion.IsCompletedSuccessfully && series.CanFollowConfirmed(sale,prior,last.Completion.Result.ScopedResult,_scopedSession);
 
     private bool ExactInputReceipt(ScopedCellBurst burst,ScopedCellInput a) =>
             DirectInput(a.Command) && OwnCellReceipt(burst,a);
@@ -926,6 +955,7 @@ public partial class EstimateView
         if (_inputReadback is not { } lease || lease.Mode!=mode || !InputVisitCurrent(lease) ||
             !CanContinueInputReadback(lease.Request,lease.Read,lease.Burst) ||
             lease.Burst.AddressedPurchaseLane && (addressedNext is not long id || !CanBeginAddressedPurchaseReadback(lease.Burst,id,mode)) ||
+            lease.Burst.LinkedPriceSeries is not null && (addressedNext is not long linkedId || !CanBeginLinkedPriceReadback(lease.Burst,linkedId,mode)) ||
             lease.Burst.FinancialRootBasis is not null && (addressedNext is not long financialId ||
                 !CanBeginFinancialRootReadback(lease.Burst,financialId,mode))) return false;
         _reloadGate.NextRequest();
