@@ -89,7 +89,7 @@
         </Button>
     </WrapPanel>
     <AdornerDecorator Grid.Row="1">
-    <DataGrid local:TableColumnMenu.Key="estimate-materials" x:Name="MaterialsGrid" Style="{StaticResource EstimateViewportDataGrid}" AutoGenerateColumns="False" IsReadOnly="False"
+    <DataGrid local:TableColumnMenu.Key="estimate-materials" x:Name="MaterialsGrid" AutoGenerateColumns="False" IsReadOnly="False"
               CellStyle="{StaticResource CompactCostCell}"
               RowStyle="{StaticResource MaterialsCostRow}"
               ColumnHeaderStyle="{StaticResource CompactCostHeader}" local:AdaptiveGridRowHeight.Enabled="True"

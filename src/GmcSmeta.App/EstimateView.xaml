@@ -357,7 +357,7 @@
                     </StackPanel>
                 </Border>
                 <Grid>
-                <DataGrid x:Name="EstimateGrid" Style="{StaticResource EstimateViewportDataGrid}" CanUserReorderColumns="True" FrozenColumnCount="1" ClipToBounds="True" local:AdaptiveGridRowHeight.Enabled="True" MinColumnWidth="36" BorderThickness="0" Background="White"
+                <DataGrid x:Name="EstimateGrid" CanUserReorderColumns="True" FrozenColumnCount="1" ClipToBounds="True" local:AdaptiveGridRowHeight.Enabled="True" MinColumnWidth="36" BorderThickness="0" Background="White"
                           ContextMenuOpening="EstimateGrid_ContextMenuOpening" Sorting="EstimateGrid_Sorting"
                        AllowDrop="True"
                        PreviewMouseLeftButtonDown="EstimateGrid_DragMouseDown"

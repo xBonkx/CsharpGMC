@@ -60,13 +60,6 @@
             <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
             <Setter Property="TextOptions.TextRenderingMode" Value="ClearType"/>
         </Style>
-        <!-- The three estimating views already mount visible rows plus a small
-             prefix. Bound the separate WPF container cache in *items*, not
-             whole pages. Keep the existing DataGrid appearance/virtualization. -->
-        <Style x:Key="EstimateViewportDataGrid" TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
-            <Setter Property="VirtualizingPanel.CacheLengthUnit" Value="Item"/>
-            <Setter Property="VirtualizingPanel.CacheLength" Value="4,4"/>
-        </Style>
         <Style TargetType="ListBoxItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Padding" Value="4,2"/>

@@ -4,8 +4,8 @@ using GmcSmeta.App;
 
 namespace GmcSmeta.App.Checks;
 
-// A/B measurement only. The product always uses EstimateViewportDataGrid;
-// the control run reinstates the previous WPF 1-page-before/after metadata.
+// A/B measurement only. Production keeps the stock virtualizing cache because
+// the common four-row trial did not improve all three grids.
 // Do not use a larger cache or force realization in the timing harness.
 internal static class RuntimeViewportCacheOption
 {
@@ -14,13 +14,10 @@ internal static class RuntimeViewportCacheOption
     internal static void Apply(DataGrid grid)
     {
         if(grid.Name is not ("EstimateGrid" or "MaterialsGrid" or "SummaryGrid"))return;
-        if(Legacy)
-        {
-            VirtualizingPanel.SetCacheLengthUnit(grid,VirtualizationCacheLengthUnit.Page);
-            VirtualizingPanel.SetCacheLength(grid,new VirtualizationCacheLength(1,1));
-        }
-        // In the normal run no properties are set. Fail if the tested style
-        // is not really active instead of silently turning A/B into A/A.
+        VirtualizingPanel.SetCacheLengthUnit(grid,Legacy?VirtualizationCacheLengthUnit.Page:VirtualizationCacheLengthUnit.Item);
+        VirtualizingPanel.SetCacheLength(grid,Legacy?new VirtualizationCacheLength(1,1):new VirtualizationCacheLength(4,4));
+        // Fail if the A/B property is not actually effective; the caller invokes
+        // this only in the explicitly opted-in diagnostic.
         var cache=VirtualizingPanel.GetCacheLength(grid);
         var unit=VirtualizingPanel.GetCacheLengthUnit(grid);
         var expected=Legacy?1d:4d;
