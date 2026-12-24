@@ -24,6 +24,8 @@ internal static class SummaryEnterChecks
         Scenario("kp",true,quantityFirst:true,returnToSummary:true);
         Scenario("kp",false,sameRoot:true,returnToSummary:true,returnBeforeLocal:true);
         Scenario("kp",true,quantityFirst:true,returnToSummary:true,returnBeforeLocal:true);
+        Scenario("kp",false,true,sameRoot:true,returnToKp:true,returnBeforeLocal:true);
+        Scenario("kp",true,true,saleFirst:true,returnToKp:true,returnBeforeLocal:true);
         Scenario("kp",false,true,9); Scenario("kp",true,true,9);
         Scenario("kp",false,true,2,2); Scenario("kp",false,true,9,9); Scenario("kp",true,true,9,9);
         Scenario("kp",false,true,2,2,conflictingReader:true);
@@ -139,7 +141,11 @@ internal static class SummaryEnterChecks
                     Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) &&
                         rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].PreviewSalePriceText==Money.Format(12) &&
                         rows[0].ShownMoney.Value.MSellText==Money.Format(36),"same root price and quantity must paint before first ACK");
-                    ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
+                    if(returnBeforeLocal)
+                        h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
+                            ()=>a.DisplayAmount==24 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+4),
+                            estimateWorker:false);
+                    else ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
                         panel.SummaryTileSellValue.Text==Money.Format(start+16),"same root section and contract before price ACK");
                     ReturnToEstimate();
                     h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered Summary quantity after КП sale");
@@ -171,7 +177,11 @@ internal static class SummaryEnterChecks
                     Check(h.Submitted.Length==1 && ReferenceEquals(grid.ItemsSource,source) &&
                         rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].ShownMoney.Value.MSellText==Money.Format(36),
                         "same root quantity and sale did not paint before first ACK");
-                    ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
+                    if(returnBeforeLocal)
+                        h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
+                            ()=>a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+10),
+                            estimateWorker:false);
+                    else ScopedEnterHarness.Wait(()=>group.ShownMoney.Value.MSellText==Money.Format(start+16) &&
                         panel.SummaryTileSellValue.Text==Money.Format(start+16),"same root section and contract before quantity ACK");
                     ReturnToEstimate();
                     h.AckNext(); ScopedEnterHarness.Wait(()=>h.Submitted.Length==2,"ordered same-root price after quantity");

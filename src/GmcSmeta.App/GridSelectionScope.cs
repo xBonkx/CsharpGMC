@@ -241,12 +241,19 @@ internal static class GridSelectionScope
     // fence for its keyboard anchor and selection diff instead of clearing a
     // newer view's selection from an abandoned callback.
     internal static void ReplaceResolvedCellsAndCurrent(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
-        DataGridCellInfo current, Func<bool> isCurrent)
+        DataGridCellInfo current, Func<bool> isCurrent) =>
+        TryReplaceResolvedCellsAndCurrent(grid, cells, current, isCurrent);
+
+    // Semantic-key tables may already have the unique live targets for both
+    // selection and viewport. Preserve the same exact selection replacement
+    // as RestoreKeyedCore, without resolving those keys a second time.
+    internal static bool TryReplaceResolvedCellsAndCurrent(DataGrid grid, IEnumerable<DataGridCellInfo> cells,
+        DataGridCellInfo? current, Func<bool> isCurrent)
     {
         using var fence = new CellRestoreFence(grid, isCurrent);
-        if (!fence.IsCurrent) return;
-        if (!RestoreCurrentCell(grid, current.Item, current.Column)) return;
-        ReplaceCells(grid, cells, fence);
+        if (!fence.IsCurrent) return false;
+        if (current is { } anchor && !RestoreCurrentCell(grid, anchor.Item, anchor.Column)) return false;
+        return ReplaceCells(grid, cells, fence);
     }
 
     private sealed class CellReferenceComparer : IEqualityComparer<DataGridCellInfo>

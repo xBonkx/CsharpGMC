@@ -230,9 +230,9 @@ public partial class EstimateView
         if (!ReferenceEquals(tab, NavigableCellTab) || !current() || !OrdinaryEstimateMoneyOwner) return;
         if (image is null && tab.Burst.Accepted.All(a => a.Field == "purchase_price")) image = tab.Burst.Document;
         if (image is null || tab.Image is not null) return;
-        // A reverse pair may have left КП before its local worker completed.
-        // Never replace that observed visit lease with a generation-only guard.
-        var carried=tab.ReverseCost is not null ? tab.WarmPairReturn?.Owner : null;
+        // Either direction may have left the source before its local worker
+        // completed. Never replace that observed visit lease with a weaker guard.
+        var carried=tab.WarmPairReturn?.Owner;
         if(carried?.Invoke()==false) return;
         tab.Image = image;
         if (tab.Mode=="estimate" && tab.Burst.ArticlePrefix is {} article && tab.Burst.Accepted.Count==article.Count+(article.PriorRoot is null ? 1 : 2))
@@ -243,26 +243,39 @@ public partial class EstimateView
             tab.Delta=Task.Run(()=>article.Articles.WithRootLiterals(terminal,numbers,CancellationToken.None,article.Read.MixedFinancial));
         }
         tab.ImageCurrent = carried ?? current;
-        var firstImage=tab.Burst.Arrival switch
-        {
-            WarmInputPrefix {Prepared:{Count:1} prior}=>prior.Image,
-            WarmSummaryRoot prior=>prior.Image,
-            _=>null
-        };
+        var firstImage=FirstWarmPairImage(tab);
         if(tab.Mode=="materials" && tab.Burst.AdoptedPrefix is {} warm)
             warm.Prepared=(tab.Burst.Accepted.Count,image,current);
         if(tab.Mode=="summary" && tab.Burst.Arrival is WarmSummaryRoot cost && summary is not null)
             cost.Prepared=(tab.Burst.Accepted.Count,tab.Burst.Accepted[^1],image,summary);
         tab.SummaryAmounts = summary;
-        if(firstImage is not null) CaptureWarmPairReturn(tab,firstImage,image);
+        if(firstImage is not null && carried is null) CaptureWarmPairReturn(tab,firstImage);
         else if(tab.ReverseCost is {} returning && carried is null) ArmReverseCostReturn(tab,returning);
         if (tab.Navigated) ShowAcceptedMoney(tab);
     }
 
+    private static EstimateDocument? FirstWarmPairImage(AcceptedCellTab tab) => tab.Burst.Arrival switch
+    {
+        WarmInputPrefix {Prepared:{Count:1} prior}=>prior.Image,
+        WarmSummaryRoot prior=>prior.Image,
+        _=>null
+    };
+
+    // Arm after the actual FIFO admission and both native cost paints, not
+    // after the local aggregate worker. Both directions use one visit lease.
+    private void ArmAcceptedPairReturn(AcceptedCellTab tab)
+    {
+        if(tab.ReverseCost is {} reverse) ArmReverseCostReturn(tab,reverse);
+        else if(FirstWarmPairImage(tab) is {} first) CaptureWarmPairReturn(tab,first);
+    }
+
+    private static bool CarriedWarmPair(AcceptedCellTab? tab,WarmRootArrival? prefix) =>
+        tab is not null && prefix is not null && ReferenceEquals(tab.Burst.Arrival,prefix) &&
+        tab.WarmPairReturn?.Owner()==true;
+
     // Only the two already painted opposing fields of one root can carry
-    // this frame back to КП. Observe the real visibility transition using
-    // the same visit lease as standalone accepted money. No carried editor.
-    private void CaptureWarmPairReturn(AcceptedCellTab tab,EstimateDocument firstImage,EstimateDocument image)
+    // this frame back to КП. An absent combined image is not new money.
+    private void CaptureWarmPairReturn(AcceptedCellTab tab,EstimateDocument firstImage)
     {
         var burst=tab.Burst;
         if(tab.BeginOwnMove is not null || tab.StandaloneCurrent is not null || !tab.Navigated ||
@@ -272,16 +285,22 @@ public partial class EstimateView
             !ReferenceEquals(first.NumericSuccessor,second) || second.OtherFieldOriginal is not {} other ||
             first.Command.Adapter is not SqlPurchasePriceKeyCommand predecessor ||
             second.Command.Adapter is not SqlPurchasePriceKeyCommand successor || !successor.FollowsLiteralEstimateField(predecessor,other) ||
+            second.Command.Intent.Changes.SingleOrDefault(c=>c.Target.Entity==SqlWriteEntity.Position &&
+                c.Target.Id==second.Id && c.Target.Field==second.Field)?.Desired.Value is not double desired || !double.IsFinite(desired) ||
             WarmPaintPrefix(tab,tab.Mode,_scopedCellReadbacks.Count) is not {} prefix ||
             !HasMixedRootDraft(first) || _scopedCells is not {} kp ||
             first.Id is <=0 or >int.MaxValue || _rowViewIndex is not {} index ||
             !ReferenceEquals(index.MountedPosition((int)first.Id),prefix.Source)) return;
         var at=prefix.Source.Source.SortKey;
-        if(at<0 || at>=firstImage.Rows.Count || at>=image.Rows.Count ||
-            firstImage.Rows[at].Id!=first.Id || image.Rows[at].Id!=first.Id) return;
+        if(at<0 || at>=firstImage.Rows.Count || firstImage.Rows[at].Id!=first.Id) return;
 
         var row=prefix.Source; var before=firstImage.Rows[at];
         var firstValue=first.Field=="qty"?before.Qty:before.Price;
+        var value=Money.FromDouble(desired);
+        var qty=second.Field=="qty"?value:before.Qty;
+        var price=second.Field=="price"?value:before.Price;
+        bool Prepared()=>tab.Image is null || at<tab.Image.Rows.Count && tab.Image.Rows[at] is {} next &&
+            next.Id==first.Id && next.Qty==qty && next.Price==price;
         var cost=tab.Mode=="materials"?_scopedMaterialsCells:_scopedSummaryNumbers;
         var session=_scopedSession; var queue=_scopedQueue; var identity=_scopedEstimateIdentity;
         var mat=_materialsData; var built=_materialsBuilt; var matCursor=_scopedMaterialsCursor; var matSeen=_materialsFeedObserved;
@@ -301,7 +320,7 @@ public partial class EstimateView
                 ReferenceEquals(suppliers,_scopedSummarySuppliers) && sumFilter==_summaryTransportFilterVersion &&
                 ReferenceEquals(burst.Cursor,_scopedSummaryOwner) && ReferenceEquals(sumCursor,_scopedSummaryCursor) && Same(sumCursor) &&
                 ReferenceEquals(sumSeen,_summaryFeedObserved) && Same(sumSeen) && _summaryRevision==_serverRevision;
-        bool Stable() => ReferenceEquals(tab,NavigableCellTab) && ReferenceEquals(tab.Image,image) &&
+        bool Stable() => ReferenceEquals(tab,NavigableCellTab) && Prepared() &&
             session==_scopedSession && ReferenceEquals(queue,_scopedQueue) && ReferenceEquals(kp,_scopedCells) &&
             ReferenceEquals(identity,_scopedEstimateIdentity) && ReferenceEquals(burst.Cursor,_scopedIdentityCursor) &&
             ReferenceEquals(index,_rowViewIndex) && ReferenceEquals(index.Rows,_rows) &&
@@ -311,7 +330,6 @@ public partial class EstimateView
             SameWarmRootNumbers(kp,cost,first.Id,burst.Cursor.ProtocolEpoch) &&
             burst.Accepted is [var a,var b] && ReferenceEquals(a,first) && ReferenceEquals(b,second) &&
             ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true);
-        if(!Stable()) return;
         ArmWarmPairVisits(tab,firstImage,tab.Mode,Stable);
     }
 

@@ -261,7 +261,13 @@ public partial class EstimateView
             var suffixMaterials=prepared is {Count:1} ? tab!.Burst.AdoptedPrefix!.NativeImage : data;
             var suffix=prepared is {} saved && saved.Count>0 && saved.Count<=tab!.Burst.Accepted.Count && saved.Owns()
                 ? tab.Burst.Accepted.Skip(saved.Count).Select(e=>e.Command.Intent.Changes).ToArray() : null;
-            bool Publishable() => (warm ? OwnWarm() : AllPending()) && (suffix is null || prepared is {} basis && basis.Owns());
+            // The first native image/suffix was frozen while the source was
+            // visible. A verified return lease may publish the completed image
+            // to КП, never start a new source edit or paint a hidden grid.
+            bool Carried() => prepared is {Count:1} first && ReferenceEquals(tab?.WarmPairReturn?.First,first.Image) &&
+                CarriedWarmPair(tab,tab?.Burst.AdoptedPrefix);
+            bool Publishable() => (warm ? OwnWarm() || Carried() : AllPending()) &&
+                (suffix is null || prepared is {} basis && (basis.Owns() || Carried()));
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
             var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
                 batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);

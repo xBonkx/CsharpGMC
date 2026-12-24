@@ -78,6 +78,78 @@ public sealed class SqlActPrivatePayableExtraDeleteTests
     }
 
     [Theory]
+    [InlineData(false,false,false)]
+    [InlineData(true,false,false)]
+    [InlineData(false,true,false)]
+    [InlineData(true,true,false)]
+    [InlineData(false,true,true)]
+    [InlineData(true,true,true)]
+    public void PrivateDeletionPreservesExactIndependentSurvivorFormulaAndManualGross(bool top,bool unpriced,bool empty)
+    {
+        var o=Basis(top);
+        var selected=o.Positions[0] with {Qty=empty?0d:3d,Price=unpriced?0d:10.005d};
+        var selectedLine=o.Lines[0] with {Qty=selected.Qty,Price=selected.Price};
+        var survivor=o.Lines[1] with {Formula="=1/2+1/2"};
+        var expected=KsFinancialPolicy.Calculate(50.99m,3,5,7,20,top,manualTotalCents:12345);
+        var before=unpriced?expected:KsFinancialPolicy.Calculate(81m,3,5,7,20,top,manualTotalCents:12345);
+        o=o with {Positions=[selected,o.Positions[1]],Lines=[selectedLine,survivor],
+            PayableAct=o.PayableAct! with {Materials=before.Materials,Total=before.Gross,Vat=before.Vat,Ks3Net=before.Ks3Net}};
+        Assert.True(SqlActExtraCommand.IsUnchangedIndependentPayableFormula(survivor.Formula,survivor.Qty));
+        Assert.False(SqlActExtraCommand.CanDeleteSavedManualEmpty(o,7)); // the older partial-money route remains closed
+        var admitted=Assert.Single(SqlActExtraCommand.AdmitPrivatePayables(o,[7],default)).Value;
+        var cmd=Delete(admitted);
+        Assert.Equal(expected,cmd.PayableAfter);
+        Assert.False(cmd.SupportsStructuralHistory);
+        Assert.Equal(2,cmd.Intent.Changes.Count);
+        Assert.All(cmd.Intent.Changes,c=>Assert.Equal("extra_exists",c.Target.Field));
+        Assert.DoesNotContain(cmd.Intent.Changes,c=>c.Target.Id==survivor.Id || c.Target.Field=="qty_formula");
+        Assert.True(cmd.MatchesPayableAfter(o.PayableAct! with {Lines=1,Materials=expected.Materials,Vat=expected.Vat,Ks3Net=expected.Ks3Net}));
+        SqlServerActs.ActSheetRow Row(SqlActExtraCommand.Position p,SqlActExtraCommand.Line l,string num) =>
+            new(p.Id,p.SystemId,num,p.Name,p.Unit,(decimal)p.Qty,(decimal)p.Price,0,p.Extra,"",l.Id,(decimal)l.Qty,l.Formula,
+                (decimal)l.Price,0,0,0,false)
+            {NativeLineBits=(BitConverter.DoubleToInt64Bits(l.Qty),BitConverter.DoubleToInt64Bits(l.Price),0)};
+        var survivorRow=Row(o.Positions[1],survivor,"2");
+        var sheet=new SqlServerActs.ActSheetData([new(5,"Раздел",false,0)],
+            [survivorRow,Row(selected,selectedLine,"2.1")],new Dictionary<long,string>(),new Dictionary<long,string>(),
+            false,top?"dns":"") {NativeOwner=(2,4)};
+        Assert.Equal(survivorRow,Assert.Single(cmd.PrivatePayableSheetAfter(sheet).Positions));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.PrivatePayableSheetAfter(sheet with {
+            Positions=[survivorRow with {LineFormula="=1"},sheet.Positions[1]]}));
+        foreach(var changed in new[]{
+            o with {Lines=[selectedLine,survivor with {Formula="=2"}]},
+            o with {Lines=[selectedLine,survivor with {Formula="@7"}]},
+            o with {Lines=[selectedLine,survivor with {Formula="=1 "}]},
+            o with {Lines=[selectedLine with {Formula=empty?"=0":"=3"},survivor]},
+            o with {RemainingFormulaValuesExact=false},o with {HasLinkedExtras=true},
+            o with {ProtectedDeletion=new(1,"procurement")},o with {PeerLines=[new(77,2,false,selectedLine with {Id=98})]}})
+        {
+            Assert.Null(SqlActExtraCommand.PrivatePayableAfter(changed,7));
+            Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(changed,[7],default));
+        }
+    }
+
+    [Fact]
+    public void MultipleSectionsKeepTheNativeArithmeticOfTheSurvivingOrdinaryLine()
+    {
+        var o=Basis();
+        var zero=o.Positions[0] with {Price=0d};
+        var second=zero with {Id=13,SystemId=6,Order=2,Qty=1,Price=12};
+        var ordinary=o.Lines[1] with {Formula="=1"};
+        var total=KsFinancialPolicy.Calculate(62.99m,3,5,7,20,false,manualTotalCents:12345);
+        o=o with {Positions=[zero,o.Positions[1],second],Lines=[o.Lines[0] with {Price=0d},ordinary,new(14,13,1,"",12,0)],
+            PayableAct=o.PayableAct! with {Lines=3,Materials=total.Materials,Total=total.Gross,Ks3Net=total.Ks3Net,Vat=total.Vat},
+            PrivatePayableOwners=new Dictionary<long,long>{{7,5},{13,6}},PayableSystems=new HashSet<long>{5,6}};
+        var admitted=SqlActExtraCommand.AdmitPrivatePayables(o,[7,13],default);
+        Assert.Equal(2,admitted.Count);
+        var cmd=Delete(admitted[7]);
+        Assert.Equal(total,cmd.PayableAfter);
+        Assert.DoesNotContain(cmd.Intent.Changes,c=>c.Target.Id==13 || c.Target.Id==14 || c.Target.Id==ordinary.Id);
+        // Any dependent or stale formula on a survivor must block the whole batch of candidates.
+        Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(o with {Lines=[o.Lines[0],ordinary with {Formula="@7"},o.Lines[2]]},[7,13],default));
+        Assert.Empty(SqlActExtraCommand.AdmitPrivatePayables(o with {Lines=[o.Lines[0],ordinary with {Formula="=2"},o.Lines[2]]},[7,13],default));
+    }
+
+    [Theory]
     [InlineData(7L,false,false,false,false)]
     [InlineData(13L,true,true,false,false)]
     [InlineData(7L,true,true,false,false)]

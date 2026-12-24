@@ -209,13 +209,18 @@ public partial class EstimateView
                 return terminal is null ? null : new(document,metadata,advanced,new(cursor,terminal),
                     writes.Select(w=>w.Receipt.OperationId).ToHashSet());
             }
-            // Each identity command owns its durable generated-catalog
-            // artifact. Verify every receipt once before the shared graph.
+            // Keep the separate estimate-cell owner admission (not the rename
+            // owner check above), but read it once in this Snapshot. The sparse
+            // read already decoded the full native postimage of each root.
+            var nativeOwner=SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,contract,token);
+            if(nativeOwner!=advanced.Owner) return null;
+            // Every identity command still owns its durable generated-catalog
+            // artifact; do not re-read the same owner and position per receipt.
             var verified=new List<(SqlEstimateIdentityCommand Command,SqlWriteReceipt Receipt,IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> Verified)>(values.Count);
             foreach(var (adapter,own) in sparse.Writes)
             {
                 if(adapter is not SqlEstimateIdentityCommand ownIdentity ||
-                    ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:own,companyDisplayed:before) is not { } nativeReceipt)
+                    ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:own,companyDisplayed:before,companyNative:(advanced,nativeOwner)) is not { } nativeReceipt)
                     return null;
                 verified.Add((ownIdentity,own,nativeReceipt));
             }

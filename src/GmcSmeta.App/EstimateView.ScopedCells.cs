@@ -1266,9 +1266,8 @@ public partial class EstimateView
                 accepted.PricePreview = BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue);
             }
             else accepted.PricePreview = beginPreview();
+            if (_acceptedCellTab is {} tab && ReferenceEquals(tab.Burst,burst)) ArmAcceptedPairReturn(tab);
             afterPreview?.Invoke();
-            if (_acceptedCellTab is {ReverseCost:{} returning} tab && ReferenceEquals(tab.Burst,burst))
-                ArmReverseCostReturn(tab,returning);
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         if (QuietTotalsPreview || CurrentHeaderPreview is not null) SyncTotalsEditAvailability();

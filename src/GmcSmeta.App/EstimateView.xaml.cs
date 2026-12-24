@@ -1144,7 +1144,6 @@ public partial class EstimateView : UserControl
             // The real table allows navigation, not edits/sort/commands on an incomplete image.
             async Task<IReadOnlyList<EditableEstimateRow>> Complete()
             {
-                opening.Source = EstimateGrid.ItemsSource;
                 // With wrapping, the minimum row height is only an upper bound on the number of
                 // rows. Trim the unpainted tail of the first batch using the real containers.
                 if (double.IsNaN(EstimateGrid.RowHeight) && EstimateGrid.IsLoaded &&
@@ -1156,7 +1155,8 @@ public partial class EstimateView : UserControl
                 return opening.Visible = await complete();
             }
             if (await BindOpeningRows(EstimateGrid, rows, Owns, opening.Undo, Complete,
-                () => opening.Retain, EstimateGridRowUpdates.CreateSource, () => Active() && visitCurrent())) return;
+                () => opening.Retain, EstimateGridRowUpdates.CreateSource, () => Active() && visitCurrent(),
+                mounted: source => opening.Source = source)) return;
         }
         catch
         {

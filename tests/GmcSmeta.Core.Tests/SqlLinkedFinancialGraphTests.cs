@@ -337,6 +337,15 @@ public sealed class SqlLinkedFinancialGraphTests
         }
         var native=before.AfterOwnCompanyQuantities(before.Nonce,before.Owner,changed);
         Assert.NotNull(native);
+        foreach(var (command,receipt,_) in identityWrites)
+        {
+            var id=receipt.Changes.Single(d=>d.Target.Field=="qty").Target.Id;
+            var proof=new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[id]=new(1000L+id,1000L+id)};
+            Assert.True(command.MatchesCompanyQuantityNativeReceipt(receipt,before,native,before.Owner,proof));
+            // Every durable artifact must still match its own selected identity.
+            proof[id]=new(1000L+id,1001L+id);
+            Assert.False(command.MatchesCompanyQuantityNativeReceipt(receipt,before,native,before.Owner,proof));
+        }
         var page=new SqlWriteFeedPage(new(epoch,10+count,1,7),notifications);
         int ranges=0,terms=0;
         bool Roots(IReadOnlyList<long> actual){ranges++;Assert.Equal(ids,actual);return true;}
@@ -438,6 +447,11 @@ public sealed class SqlLinkedFinancialGraphTests
         if(mode=="ok") Assert.Equal(P("qty"),quantity!.Target);
         var current=new SqlEstimateIdentityOriginal(before.Nonce,before.Owner,[row with { Quantity=V(12d),
             Catalog=mode=="catalog" ? V(72L) : row.Catalog, Formulas=mode=="map" ? V("{} ") : row.Formulas }]){EstimateCells=true};
+        var exactNative=mode is not ("missing-artifact" or "changed-artifact" or "persisted-artifact" or "formula" or "old-identity" or "catalog" or "map");
+        Assert.Equal(exactNative,command.MatchesCompanyQuantityNativeReceipt(receipt,retained,current,before.Owner,persisted));
+        Assert.False(command.MatchesCompanyQuantityNativeReceipt(receipt,retained,current,before.Owner with { CompanyId=99 },persisted));
+        var wrongRow=new SqlEstimateIdentityOriginal(before.Nonce,before.Owner,[current.Rows[3] with {Name=V("Другой") }]){EstimateCells=true};
+        Assert.False(command.MatchesCompanyQuantityNativeReceipt(receipt,retained,wrongRow,before.Owner,persisted));
         var verified=receipt.Changes.ToDictionary(c=>c.Target,c=>c.After);
         if(mode is "missing-values" or "persisted-artifact") verified.Clear();
         if(mode=="wrong-values") verified[P("qty")]=V(Math.BitIncrement(12d));
@@ -633,6 +647,10 @@ public sealed class SqlLinkedFinancialGraphTests
             Assert.True(command.MatchesCompanyQuantityArtifact(receipt,new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,71)}));
             Assert.False(command.MatchesCompanyQuantityArtifact(receipt,new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,72)}));
             var advanced=parent.AfterOwnCompanyQuantity(parent.Nonce,parent.Owner,after.Rows[3],quantity);Assert.NotNull(advanced);
+            Assert.True(command.MatchesCompanyQuantityNativeReceipt(receipt,parent,advanced,parent.Owner,
+                new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,71)}));
+            Assert.False(command.MatchesCompanyQuantityNativeReceipt(receipt,parent,parent,parent.Owner,
+                new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[3]=new(71,71)}));
             var epoch=financial.Identity.ProtocolEpoch;var floor=new SqlWriteFeedCursor(epoch,version-1,1,7);
             var page=new SqlWriteFeedPage(new(epoch,version,1,7),[new(receipt.OperationId,session,epoch,receipt.RequestFingerprint,version,[quantity.Target])]);
             var verified=receipt.Changes.ToDictionary(d=>d.Target,d=>d.After);

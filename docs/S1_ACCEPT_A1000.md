@@ -1379,3 +1379,29 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **№A1309 · №12 · Сверка одиночного начисления особой формы без финансовых ключей · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Current ReadEditable proves actual native storage key absence, not unreviewed false; same MatchLinkedChargeReadback+native tag/owner/quantity graph/receipt/inverse. Removes one duplicate command with owner+act SELECTs, storage appeared/changed/unreviewed falls back. No writer change. Initial/adjusted/grouped remain. №15.1.5.1 not changed: CPython per-row 2.67 vs unrounded contract aggregate 2.68 must not be conflated, all pending/aggregate/Undo parity not yet proved.
 
 Общие проверки A1304–A1309: Windows-target Release App.Checks 149 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 537/538 адресных проверок, 0 skipped; 1 прежний source assertion SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame. Первый прогон 531/538: 5 прежних source checks подтверждены на базовых исходниках и исправлены адресно по фактическим общим guards, 1 текущий assertion anchor обновлён под shared helper; повторный прогон без новых сбоев. Live GUI/SQL/админ подготовка NOT RUN.
+
+<a id="s01-accept-a1310"></a>
+
+- [ ] **№A1310 · №05 · Удаление приватной доппозиции при независимых формулах других строк · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Unsigned KS-2 exact positive manual total, selected private extra formula-free; paid, exact zero price or saved zero qty under existing native full financial/line proof. Surviving independent valid local arithmetic matches native qty via shared ActQuantityInput; no rewriting formulas. Existing irreversible user-confirmed DeleteExtraLineCore and terminal exact line/financial/VAT/KS3 proof; @/stale/invalid formulas, shared/peer/procurement/allocated/signed and changed hierarchy remain blocked.
+
+<a id="s01-accept-a1311"></a>
+
+- [ ] **№A1311 · №04 · Плановая XLSX-цена ДС при наличии фактического закупа · 24.12.2026 · CODE READY, live acceptance NOT RUN.** A1305 complete ordinary DS systems no acts/stages: plan behind actual fact incl 0 via shared A1288 native supplier/fact stamp, unchanged actual/fact/supplier/proc IDs/catalog, same root range/graph before/after journal/own inverse. Workbook fact readonly, preview keeps actual invoice, field-only DML and one receipt/Undo. Numbered MAIN, signed/acts/family/formula/other fields remain.
+
+<a id="s01-accept-a1312"></a>
+
+- [ ] **№A1312 · №09 · Мгновенный прямой возврат в КП до готовности локального расчёта · 24.12.2026 · CODE READY, live acceptance NOT RUN.** KP→Materials/Summary qty↔sale same root→KP immediately before local cost worker ready, both orders. Shared ArmAcceptedPairReturn/AcceptedCostVisits only after actual accepted native pair tokens, retain first honest frame then exact combined image before SQL ACK via same carried proof; strict write gates, no third writer. Refusal/unknown prevents dependent second SQL/Undo. Other destinations/long/cold/linked remain.
+
+<a id="s01-accept-a1313"></a>
+
+- [ ] **№A1313 · №11 · КС: сохранение выделения и прокрутки при переключении незагруженного акта · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Remember exact mounted read-only prefix under native Sheet.NativeOwner.Act, generation/cursor/current attachment/same source and no editor, not stale requested/published ID. Return resolves unique composite keys for selection/current/anchor once; shared GridSelectionScope exact diff/GridViewportOffsets pixel anchor, paste wrapper common. Shared mounted callback now КП/КС too before synchronous ItemsSource. No new SQL or permissions. Cold KP search and live remain.
+
+<a id="s01-accept-a1314"></a>
+
+- [ ] **№A1314 · №15 · Сверка серии количества КП с организацией без повторных owner/row SELECT · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing admitted 1–128 independent own literal company qty incl single Undo/Redo uses exact sparse native map + AfterOwnCompanyQuantities once. ReadEstimateCellIdentity distinct admission checked once for whole series, individual persisted generated artifact and exact native row/formula/catalog/receipt proof retained, normal writer guards unchanged. Receipt-review subroute 3N→N+1 commands (128:384→129, 255 fewer); no new SQL/write admission. Mixed company sale/qty FIFO remains blocked.
+
+<a id="s01-accept-a1315"></a>
+
+- [ ] **№A1315 · №06 · Окончательное удаление пустого обычного этапа из корзины · 24.12.2026 · CODE READY, live acceptance NOT RUN.** Existing explicit Forget confirmation and ForgetCore DML delete only Trash record. Requires exact prior S-01 stage-delete immutable receipt + audit old ID/trash ID/native title/object/user marker, UTF8 receipt digest and UTF16 current native payload, notification epoch and exact row/physical absence/externals. Shared live group scopes, StageRestore protected native parent/other unsigned stages, postjournal recheck. Legacy/unproved, nonempty/signed/foreign/company/legal and multi-root remain closed; no Undo or unknown replay.
+
+Общие проверки A1310–A1315: Windows-target Release App.Checks 145 warnings / 0 errors; Pilot.E2E build 1 warning / 0 errors. Core.Tests 697/700 адресных проверок, 0 skipped; 3 прежних source assertions (2 KsExtraAsyncAndStagePermissionSourceTests воспроизведены на базовом коде, 1 SharedSaleReusesTheInFlightCostCalculationAndPublishesOnlyItsCurrentFrame), новых нет. Live GUI/SQL/админ подготовка NOT RUN.

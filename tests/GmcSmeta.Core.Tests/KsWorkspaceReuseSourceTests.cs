@@ -181,11 +181,14 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("if (_connectionString != connectionString) ClearActViewports();", editor);
         Assert.Contains("RestoreActViewport(generation);", load);
         Assert.Contains("ViewportKey(string Connection, int Document, long Act)", view);
-        Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent(ActGrid,", view);
+        Assert.Contains("GridRestoreIdentity.FindUnique(ActGrid.Items.OfType<KsRowVm>(), wanted,", view);
+        Assert.Contains("GridSelectionScope.TryReplaceResolvedCellsAndCurrent(ActGrid,", view);
+        Assert.Contains("GridViewportOffsets.CaptureReferenceAnchors(ActGrid,", view);
+        Assert.Contains("RestoreReferenceAnchorDeferred(ActGrid,", view);
         Assert.Contains("_publishedActId == key.Act && ReferenceEquals(_sheet, sheet) && ReferenceEquals(_rows, source)", view);
         Assert.Contains("GridEditInteraction.EditingCellContent(ActGrid) is null", view);
         Assert.Contains("GridSelectionScope.CaptureVisibleCells<KsRowVm>(ActGrid)", view);
-        Assert.Contains("currentFirst: true, isCurrent: IsCurrent", view);
+        Assert.Contains("current, IsCurrent)) return", view);
         Assert.Contains("!GridEditInteraction.HasPendingEdit(ActGrid)", view);
         Assert.Contains("generation == _actLoadGeneration", view);
         Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, source)", view);
@@ -194,4 +197,23 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("if (!IsCurrent()) return;", view);
         Assert.Contains("ActGrid.IsVisible && SameFilter()", view);
     }
+    [Fact]
+    public void ColdActNavigationRemembersOnlyTheCurrentlyOwnedNativePrefix()
+    {
+        var view = Source("ActsEditorView.Viewport.cs");
+        Assert.Contains("opening.Generation == _actLoadGeneration && !opening.Cursor.IsPartial && opening.VisitCurrent()", view);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, opening.Source) && ActGrid.IsReadOnly", view);
+        Assert.Contains("opening.Sheet.NativeOwner is { } native && native.Contract == _contractId && native.Act > 0", view);
+        Assert.Contains("act = native.Act;", view);
+        Assert.Contains("new ViewportKey(_connectionString, _contractId, act)", view);
+        Assert.Contains("mounted: source => opening.Source = source", view);
+        var load = Source("ActsEditorView.Loading.cs");
+        Assert.Contains("ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor)", load);
+        Assert.Contains("MayShowPrefix, SameVisit, () => preparation", load);
+        Assert.Contains("!_actViewports.ContainsKey(new ViewportKey(connectionString, contractId, loaded.ActId))", load);
+        var grid = Source("OpeningGridRows.cs");
+        Assert.True(grid.IndexOf("mounted?.Invoke(visible);", StringComparison.Ordinal) <
+            grid.IndexOf("grid.ItemsSource = visible;", StringComparison.Ordinal));
+    }
+
 }

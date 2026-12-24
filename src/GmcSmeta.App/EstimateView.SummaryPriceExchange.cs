@@ -188,7 +188,7 @@ public partial class EstimateView
                         if (source.IsPlan)
                         {
                             detail=$"Закуп по изменённым строкам ({ids.Length}): {Money.Format(paint.Before)} → {Money.Format(paint.After)}.";
-                            if (mixed is not null && mixed.Plan.Rows.Any(r=>prices.ContainsKey(r.Id) && r.DisplayedFact.HasValue))
+                            if (source.Rows.Any(r=>prices.ContainsKey(r.Id) && r.DisplayedFact.HasValue))
                                 detail+=" Где есть факт по счёту, изменяется только план; фактическая цена остаётся прежней.";
                         }
                         if (!Verified()) throw new SqlWriteDependencyException("Изменился исходный снимок цен.");

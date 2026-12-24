@@ -26,6 +26,25 @@ internal sealed partial class SqlEstimateIdentityCommand
         return quantity;
     }
 
+    // Current owner is the existing estimate-cell admission read, and native
+    // is the complete map advanced only through the actual rows decoded by
+    // ReadSparseSqlAsync in this same Snapshot. Keep each durable artifact;
+    // do not read the already verified owner and position once per receipt.
+    internal bool MatchesCompanyQuantityNativeReceipt(SqlWriteReceipt receipt,SqlEstimateIdentityOriginal displayed,
+        SqlEstimateIdentityOriginal native,SqlSectionIdentity currentOwner,IReadOnlyDictionary<long,CatalogDelta> persisted)
+    {
+        if(IsCostTabRootText || summaryParents.Count!=0 || currentOwner!=original.Owner ||
+            !native.EstimateCells || native.Owner!=currentOwner || native.Nonce!=displayed.Nonce ||
+            OwnLiteralCompanyQuantity(receipt,receipt.ClientSessionId,displayed) is not { } quantity ||
+            !MatchesCompanyQuantityArtifact(receipt,persisted) ||
+            !native.Rows.TryGetValue(quantity.Target.Id,out var row) ||
+            !displayed.MatchesOwnCompanyQuantity(native.Nonce,currentOwner,row,quantity)) return false;
+        // Same native operands as RequireCurrent; the full identity match also
+        // includes catalog and the entire native formula map for this literal.
+        return row.Catalog.MatchesNative(persisted[row.Id].After) &&
+            EvidenceFields(row.Id).All(f=>Value(row,f).Equals(Value(after[row.Id],f)));
+    }
+
     internal bool MatchesCompanyQuantityArtifact(SqlWriteReceipt receipt,IReadOnlyDictionary<long,CatalogDelta>? persisted=null)
     {
         if (receipt.GeneratedIdentity is not { } payload || selected is not [var id]) return false;

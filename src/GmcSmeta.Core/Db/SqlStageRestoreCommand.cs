@@ -56,32 +56,42 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         Intent = new(operation, session, FixtureKind, changes,
             [new(Target(s.FullId, "stage_restore_original"), SqlWriteValue.From(SqlActSignatureCommand.Digest(original)))],
             protocolEpoch: original.Group.Epoch);
+        scope = new(LifecycleScopes(original, restoring: true).Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+    }
+
+    // The same reviewed owner/group fence serves a trash-only discard, with
+    // shared live scopes because that command never writes the group.
+    internal static IReadOnlyList<SqlWriteScopeRequest> LifecycleScopes(Original original, bool restoring)
+    {
+        var s = original.Snapshot;
+        var money = original.Money;
+        var liveMode = restoring ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared;
         var requests = new List<SqlWriteScopeRequest>
         {
             new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Object, s.ObjectId, SqlWriteScopeRole.Membership), liveMode),
             new(new(SqlWriteEntity.Trash, s.TrashId, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)
         };
         if (s.AgreementId is long agreement)
             foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership,
                 SqlWriteScopeRole.Aggregate })
                 requests.Add(new(new(SqlWriteEntity.Agreement, agreement, role),
-                    role == SqlWriteScopeRole.Membership ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared));
+                    role == SqlWriteScopeRole.Membership ? liveMode : SqlWriteLockMode.Shared));
         foreach (var id in money.Stages.Select(stage => stage.Id).Append(s.FullId).Append(s.OldId))
-            requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive));
+            requests.Add(new(new(SqlWriteEntity.Contract, id, SqlWriteScopeRole.State), id == s.OldId ? SqlWriteLockMode.Exclusive : liveMode));
         foreach (var id in new[] { s.FullId, s.OldId })
             foreach (var role in new[] { SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership,
                 SqlWriteScopeRole.Structure, SqlWriteScopeRole.Aggregate })
-                requests.Add(new(new(SqlWriteEntity.Contract, id, role), SqlWriteLockMode.Exclusive));
+                requests.Add(new(new(SqlWriteEntity.Contract, id, role), id == s.OldId ? SqlWriteLockMode.Exclusive : liveMode));
         requests.AddRange(SqlStageTargetCommand.MaterialTagScopes(original.MaterialTags));
-        scope = new(requests.Concat(Intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
+        return requests;
     }
 
     private static SqlWriteTarget Target(long id, string field) => new(SqlWriteEntity.Contract, id, field);
 
-    private static Original Read(SqlConnection conn, SqlTransaction tx, long trashId,
-        SqlServerTrash.StageRestoreRecord record, CancellationToken token = default)
+    internal static Original Read(SqlConnection conn, SqlTransaction tx, long trashId,
+        SqlServerTrash.StageRestoreRecord record, CancellationToken token = default, bool protectWholeGroup = false)
     {
         var root = record.Document.RootElement;
         TrashRestoreSafety.ValidateSnapshot(root, record.Entry.Kind, allowStage: true, allowStageAgreement: true);
@@ -106,7 +116,7 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Старый ID этапа уже занят.");
         }
         var money = SqlStageTargetCommand.ReadNative(conn, tx, snapshot.FullId, snapshot.OldId, token, expectStage: false,
-            captureMaterialTags: true, captureLifecycleTags: true, lifecycleHasRestDigest: true);
+            captureMaterialTags: true, captureLifecycleTags: true, lifecycleHasRestDigest: true, protectWholeGroup: protectWholeGroup);
         if (money.HasProtectedDocuments)
             throw new SqlWriteDependencyException("Связанные КС или документы требуют отдельной проверки.");
         var parts = SqlServerStages.ReadParentMoneyParts(conn, tx, snapshot.FullId, force: true)

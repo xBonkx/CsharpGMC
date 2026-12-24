@@ -638,11 +638,21 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return hierarchical && selected.IsSubsetOf(ids) && expected.SetEquals(ids);
     }
 
+    // Explicit deletion does not run the formula editor. A surviving literal
+    // expression is harmless only when the old editor's parser proves its
+    // exact native quantity; references, stale values and malformed maps fail.
+    internal static bool IsUnchangedIndependentPayableFormula(string? formula,double quantity) =>
+        ActQuantityInput.MatchesIndependentFormula(formula,quantity) &&
+        (formula=="" || quantity!=0d || SameFloat(quantity,0d));
+
+    private static bool HasUnprovedPayableFormula(IEnumerable<Line> lines) =>
+        lines.Any(l=>!IsUnchangedIndependentPayableFormula(l.Formula,l.Qty));
+
     private sealed class PayableIndex
     {
         internal readonly Dictionary<long,Position> Positions;
         internal readonly Dictionary<long,Line> Lines;
-        internal readonly bool HasFormula,CompletePrivateGroup;
+        internal readonly bool HasUnprovedFormula,CompletePrivateGroup;
         internal readonly ILookup<long,PeerLine> Peers;
         internal readonly HashSet<long> PaidOrdinarySystems;
 
@@ -650,13 +660,13 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             Positions=o.Positions.ToDictionary(p=>p.Id);
             Lines=o.Lines.ToDictionary(l=>l.PositionId);
-            HasFormula=o.Lines.Any(l=>l.Formula.Length!=0);
+            HasUnprovedFormula=HasUnprovedPayableFormula(o.Lines);
             Peers=o.PeerLines.ToLookup(p=>p.Line.PositionId);
             PaidOrdinarySystems=o.Positions.Where(p=>p.Root && !p.Extra &&
                 Lines.TryGetValue(p.Id,out var own) && own.Qty>0d && own.Price>0d).Select(p=>p.SystemId).ToHashSet();
             // The very last monetary line can be removed only if this exact, privately
             // owned group retains another line. A displayed zero or a rounded aggregate is not proof.
-            if(o.PrivatePayableOwners is not {Count:>1} owners || o.ProtectedDeletion is not {Count:0} || HasFormula) return;
+            if(o.PrivatePayableOwners is not {Count:>1} owners || o.ProtectedDeletion is not {Count:0} || HasUnprovedFormula) return;
             // The complete hierarchy is independent of the selected position
             // scope; each selected owner is an exact member of that tree.
             if(o.PayableHierarchy is { } tree && (o.PayableSystems is null || o.PayablePositionSystems is not { } scopedSystems ||
@@ -666,7 +676,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             {
                 if(!Positions.TryGetValue(id,out var p) || !Lines.TryGetValue(id,out var l) || p.SystemId!=system || Peers.Contains(id) ||
                     p is not {Extra:true,Root:true,CanonicalNew:true,Shared:false,Unsafe:false,RetainOnDelete:false} ||
-                    l.Id<=0 || !SameFloat(l.WorkPrice,0d) || !ValidNativePrice(l.Price) || !ValidNativePrice(p.Price) ||
+                    l.Id<=0 || l.Formula.Length!=0 || !SameFloat(l.WorkPrice,0d) || !ValidNativePrice(l.Price) || !ValidNativePrice(p.Price) ||
                     !SameFloat(p.RemainingQty,0d)) return;
                 if(SameFloat(l.Qty,0d))
                 { if(!SameFloat(p.Qty,0d)) return; }
@@ -712,7 +722,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static bool CanDeleteSavedManualPrivate(Original original,long positionId,bool payable,PayableIndex? index=null)
     {
         if(!original.AllowDeletionFinancialMetadata || !IsManualEmptyOwner(original.Header.Identity) ||
-            (index?.HasFormula ?? original.Lines.Any(line=>line.Formula.Length!=0)) ||
+            (payable ? index?.HasUnprovedFormula ?? HasUnprovedPayableFormula(original.Lines) :
+                original.Lines.Any(line=>line.Formula.Length!=0)) ||
             original.PayableHierarchy is not null && original.PrivatePayableOwners is not {Count:>1} &&
                 !(original.Lines is [var only] && LeavesProvedEmptyAct(original,only)) ||
             original.Header.NativeRequisites is not {Length:3} ds || ds.Any(v=>v?.Length>SqlWriteBinaryCodec.MaxTextLength*sizeof(char)) ||
@@ -731,10 +742,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(payable)
             {
                 if(position.SystemId!=original.SystemId || original.HasLinkedExtras) return false;
-                // Only a genuinely empty last line may skip the positive-quantity
-                // aggregate proof. A last paid or unpriced line has a native quantity.
-                if(index?.CompletePrivateGroup!=true &&
-                    !(SameFloat(own.Qty,0d) && LeavesProvedEmptyAct(original,own)))
+                // A genuinely empty saved line uses the exact zero-position,
+                // no-peer and remaining-act proof below instead of the positive
+                // aggregate. The complete payable sum is checked separately.
+                if(index?.CompletePrivateGroup!=true && !SameFloat(own.Qty,0d))
                 {
                     if(!IsPrivateRemovalPrice(own.Price)) return false;
                     RequireExactDeletionQuantity(position,own,original.PeerLines,linkedReferencesVerified:true);
@@ -763,7 +774,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             !ValidNativePrice(position.Price) || !ValidNativePrice(own.Price) ||
             (index?.Peers.Contains(position.Id) ?? original.PeerLines.Any(p=>p.Line.PositionId==position.Id)) ||
             !original.RemainingFormulaValuesExact || original.FormulaDeletion is not null ||
-            (index?.HasFormula ?? original.Lines.Any(line=>line.Formula.Contains('@'))))
+            (payable ? index?.HasUnprovedFormula ?? HasUnprovedPayableFormula(original.Lines) :
+                original.Lines.Any(line=>line.Formula.Contains('@'))))
             throw new SqlWriteDependencyException("Нулевая доппозиция не подтверждена как своя строка без зависимостей.");
         bool ProvesRemainingAct()
         {

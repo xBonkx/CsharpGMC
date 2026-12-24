@@ -347,7 +347,8 @@ public partial class EstimateView
             var tab = _acceptedCellTab;
             var arrival = _scopedCellBurst?.Arrival as WarmSummaryRoot;
             bool ExactArrival() => arrival is null || tab is not null && ReferenceEquals(tab,NavigableCellTab) &&
-                ReferenceEquals(WarmPaintPrefix(tab,"summary",_scopedCellReadbacks.Count),arrival);
+                (ReferenceEquals(WarmPaintPrefix(tab,"summary",_scopedCellReadbacks.Count),arrival) ||
+                    ReferenceEquals(tab.WarmPairReturn?.First,arrival.Image) && CarriedWarmPair(tab,arrival));
             var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete) || !ExactArrival();
             if (discardPrevious || cannotProject)
             {

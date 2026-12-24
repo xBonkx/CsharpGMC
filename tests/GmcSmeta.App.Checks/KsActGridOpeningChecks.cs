@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Collections.ObjectModel;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -72,9 +74,89 @@ internal static class KsActGridOpeningChecks
                 }
                 finally { window.Close(); }
             }
+            CheckRememberColdActViewport(sheet, cursor, dispatcher);
         }
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
         Console.WriteLine("КС-2: checked 2601 canonical rows, first viewport +4, selection, cursor and cancellation (no SQL).");
+    }
+
+    private static void CheckRememberColdActViewport(SqlServerActs.ActSheetData sheet, SqlWriteFeedCursor cursor,
+        Dispatcher dispatcher)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var owner = new ActsEditorView();
+        var window = new Window { Width = 900, Height = 620, Content = owner, ShowInTaskbar = false };
+        FieldInfo Field(string name) => typeof(ActsEditorView).GetField(name, flags)!;
+        void Call(string name, params object?[] args) => typeof(ActsEditorView).GetMethod(name, flags)!.Invoke(owner, args);
+        try
+        {
+            window.Show(); window.UpdateLayout();
+            Field("_connectionString").SetValue(owner, "synthetic");
+            Field("_contractId").SetValue(owner, 2);
+            Field("_actLoadGeneration").SetValue(owner, 11L);
+            Field("_loadingAct").SetValue(owner, true);
+            var grid = (DataGrid)owner.FindName("ActGrid");
+            var editor = (Grid)owner.FindName("EditorRoot");
+            editor.IsEnabled = false;
+            var exact = sheet with { NativeOwner = (2, 10) };
+            var all = ActsEditorView.PrepareActGridRows(exact, null, false, default);
+            var native = new TaskCompletionSource<IReadOnlyList<KsRowVm>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var current = true;
+            var paint = owner.OfferActGridAsync(11, exact, cursor, all.Take(50).ToArray(),
+                () => current, () => current, () => native.Task);
+            var source = (ObservableCollection<KsRowVm>)grid.ItemsSource;
+            var held = source[4];
+            var cell = new DataGridCellInfo(held, grid.Columns[2]);
+            grid.UnselectAllCells();
+            grid.CurrentCell = cell;
+            if (!grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+            grid.ScrollIntoView(held);
+            window.UpdateLayout();
+            Call("RememberActViewport");
+            var saved = (IDictionary)Field("_actViewports").GetValue(owner)!;
+            var key = saved.Keys.Cast<object>().Single();
+            if ((long)key.GetType().GetProperty("Act")!.GetValue(key)! != 10L)
+                throw new Exception("КС: the cold prefix was not remembered under its exact native act.");
+            Field("_contractId").SetValue(owner, 3);
+            Call("RememberActViewport");
+            if (saved.Count != 1) throw new Exception("КС: a stale cold prefix was remembered for a foreign document.");
+            Field("_contractId").SetValue(owner, 2);
+            current = false;
+            native.SetResult(all);
+            var frame = new DispatcherFrame();
+            _ = paint.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)), TaskScheduler.Default);
+            Dispatcher.PushFrame(frame);
+            if (paint.GetAwaiter().GetResult() is not null || grid.ItemsSource is not null)
+                throw new Exception("КС: old prefix survived its cancelled visit.");
+
+            // Returning to the same act uses fresh canonical row objects. The
+            // remembered composite identity must not select the section with
+            // the same numeric ID or a row from the old collection.
+            Field("_actLoadGeneration").SetValue(owner, 12L);
+            Field("_loadingAct").SetValue(owner, false);
+            Field("_actId").SetValue(owner, 10L);
+            Field("_publishedActId").SetValue(owner, 10L);
+            Field("_sheet").SetValue(owner, exact);
+            var fresh = new ObservableCollection<KsRowVm>(ActsEditorView.PrepareActGridRows(exact, null, false, default));
+            Field("_rows").SetValue(owner, fresh);
+            editor.Visibility = Visibility.Visible;
+            editor.IsEnabled = true;
+            grid.ItemsSource = fresh;
+            window.UpdateLayout();
+            var unrelated = new DataGridCellInfo(fresh[9], cell.Column);
+            grid.CurrentCell = unrelated;
+            if (!grid.SelectedCells.Contains(unrelated)) grid.SelectedCells.Add(unrelated);
+            Call("RestoreActViewport", 12L);
+            dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            if (grid.CurrentCell.Item is not KsRowVm restored || ReferenceEquals(restored, held) ||
+                restored.IsSection || restored.PositionId != held.PositionId ||
+                grid.SelectedCells.Count != 1 ||
+                !grid.SelectedCells.Any(selected => ReferenceEquals(selected.Item, restored) && selected.Column == cell.Column) ||
+                !GridViewportOffsets.VisibleItems(grid).Any(item => ReferenceEquals(item, restored)))
+                throw new Exception("КС: returning lost the cold prefix's selected cell or row anchor.");
+        }
+        finally { window.Close(); }
     }
 
     private sealed class CountedRows(IReadOnlyList<SqlServerActs.ActSheetRow> rows) : IReadOnlyList<SqlServerActs.ActSheetRow>

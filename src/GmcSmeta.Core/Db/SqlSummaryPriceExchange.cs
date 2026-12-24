@@ -19,7 +19,7 @@ internal static class SqlSummaryPriceExchange
     {
         // Only plan workbooks carry this native Snapshot identity; never read it from Excel.
         internal long? ProcurementId { get; init; }
-        // Populated only by the mixed workbook from the same supplier Snapshot.
+        // Populated by a fact-protected workbook from the same supplier Snapshot.
         internal SqlServerCostSummary.SummarySupplierWitness? SupplierProof { get; init; }
         // A separate readonly invoice column; this is never the editable plan.
         internal decimal? DisplayedFact { get; init; }
@@ -62,12 +62,7 @@ internal static class SqlSummaryPriceExchange
         if (pairs.Length==0 || company && !SqlFinancialGraphCommand.SupportsMixedCompanyRows(basis,pairs))
             return null;
         var stamp=SqlActSignatureCommand.Digest(new {Sale=sale.Owner,Plan=plan.Owner,Ids=pairs.Select(r=>r.Id).ToArray()});
-        if (pairs.Any(p=>p.SupplierProof is not null))
-            stamp=SqlActSignatureCommand.Digest(new {Previous=stamp,Procurements=pairs.Where(p=>p.SupplierProof is not null)
-                .Select(p=>new {p.Id,p.SupplierProof}).ToArray()});
-        if (pairs.Any(p=>p.DisplayedFact.HasValue))
-            stamp=SqlActSignatureCommand.Digest(new {Previous=stamp,Facts=pairs.Where(p=>p.DisplayedFact.HasValue)
-                .Select(p=>new {p.Id,Bits=BitConverter.DoubleToInt64Bits(p.SupplierProof!.NativeInvoiceFact!.Value)}).ToArray()});
+        stamp=PlanProcurementStamp(stamp,pairs);
         return new(sale with {Owner="mixed-sale:"+stamp,Rows=pairs.Select(r=>sell[r.Id]).ToArray()},
             plan with {Owner="mixed-plan:"+stamp,Rows=pairs});
 
@@ -79,6 +74,17 @@ internal static class SqlSummaryPriceExchange
             cell.Identity.Name.MatchesNative(row.Name) && cell.Identity.Unit.MatchesNative(row.Unit) &&
             cell.Identity.Form.MatchesNative(basis.Identity.Form) && cell.FormulaEvidence.Value is null &&
             cell.Value.MatchesNative(row.Price is decimal p ? (object)(double)p : null);
+    }
+
+    private static string PlanProcurementStamp(string stamp,IReadOnlyList<Row> rows)
+    {
+        if (rows.Any(p=>p.SupplierProof is not null))
+            stamp=SqlActSignatureCommand.Digest(new {Previous=stamp,Procurements=rows.Where(p=>p.SupplierProof is not null)
+                .Select(p=>new {p.Id,p.SupplierProof}).ToArray()});
+        if (rows.Any(p=>p.DisplayedFact.HasValue))
+            stamp=SqlActSignatureCommand.Digest(new {Previous=stamp,Facts=rows.Where(p=>p.DisplayedFact.HasValue)
+                .Select(p=>new {p.Id,Bits=BitConverter.DoubleToInt64Bits(p.SupplierProof!.NativeInvoiceFact!.Value)}).ToArray()});
+        return stamp;
     }
 
     internal static bool MixedOwner(SqlFinancialGraphOriginal basis,Source sale) =>
@@ -150,9 +156,10 @@ internal static class SqlSummaryPriceExchange
         IReadOnlyDictionary<(long,string),SqlScopedNumericCell>? numbers,
         IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? suppliers=null)
     {
-        var (sale,plan,mixedSale,mixedPlan)=CapturePricesCore(original,data,cursor,server,database,includeMixed:true);
-        // Actual-backed plan originals (and company purchased sale/plan originals)
-        // are private to the reviewed mixed exchange, not the inline/plan-v1 path.
+        var (sale,plan,mixedSale,mixedPlan)=CapturePricesCore(original,data,cursor,server,database,includeMixed:true,suppliers:suppliers);
+        // KP actual-backed plan originals (and company purchased sale/plan originals)
+        // stay private to the reviewed mixed exchange. A DS has its own complete-
+        // system plan workbook, never the inline effective-cost editor.
         return (sale,original.Identity.CompanyId is null || original.Identity.Kind=="dop" ? plan : null,CaptureMixed(mixedSale,mixedPlan,numbers,suppliers));
     }
 
@@ -164,7 +171,8 @@ internal static class SqlSummaryPriceExchange
     }
 
     private static (Source? Sale, Source? Plan, Source? MixedSale, Source? MixedPlan) CapturePricesCore(SqlFinancialGraphOriginal original,CostSummaryData data,
-        SqlWriteFeedCursor cursor,string server,string database,bool includeMixed)
+        SqlWriteFeedCursor cursor,string server,string database,bool includeMixed,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? suppliers=null)
     {
         var owner=original.Identity;
         var ordinary=OnlyOrdinaryOwner(original);
@@ -219,7 +227,7 @@ internal static class SqlSummaryPriceExchange
             }
             var independentCompany=company && original.IndependentCompanyQuantities!.Contains(r.Id);
             var clean=r is { ProcurementIdentityKnown:true, NativeProcurementId:not <=0, Fact:false, FactPrice:null, ComponentCost:0m };
-            var actual=includeMixed && !addendum && r is { ProcurementIdentityKnown:true, NativeProcurementId:>0,
+            var actual=includeMixed && r is { ProcurementIdentityKnown:true, NativeProcurementId:>0,
                 Fact:true, FactPrice:>=0m, ComponentCost:0m } && r.FactPrice<=NumberText.MaxNumber;
             var purchasedCompany=includeMixed && company && !independentCompany && !linked.Contains(r.Id) &&
                 r.NativeProcurementId is >0 && (clean || actual);
@@ -232,7 +240,7 @@ internal static class SqlSummaryPriceExchange
             if (purchasedCompany && purchasedCurrent)
                 purchasedCurrent &= Add(purchasedSales,"price",r.UPrice,true);
             var effective=actual?r.FactPrice:r.Plan;
-            if ((clean && planCurrent || actual && factPlanCurrent) &&
+            if ((clean && planCurrent || actual && (addendum?planCurrent:factPlanCurrent)) &&
                 (!company || r.NativeProcurementId is null && independentCompany || purchasedCompany) &&
                 !linked.Contains(r.Id) && effective==r.UCost && P("unit",r.Unit) && (addendum || owner.AnnexNumber.Length==0) &&
                 cells.TryGetValue(new(SqlWriteEntity.Position,r.Id,"qty"),out var qty) &&
@@ -241,7 +249,7 @@ internal static class SqlSummaryPriceExchange
                 r.Qty>=0m && r.Qty<=NumberText.MaxNumber && r.Plan is null or >=0m && r.Plan is not >NumberText.MaxNumber &&
                 decimal.Round(r.Qty*(effective??0m),2,MidpointRounding.ToEven)==r.MCost)
             {
-                if (actual) factPlanCurrent &= Add(factPlans,"purchase_price",r.Plan,false);
+                if (actual && !addendum) factPlanCurrent &= Add(factPlans,"purchase_price",r.Plan,false);
                 else planCurrent &= Add(plans,"purchase_price",r.Plan,false);
             }
         }
@@ -250,9 +258,21 @@ internal static class SqlSummaryPriceExchange
         if (plans.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1)) planCurrent=false;
         if ((!saleCurrent || rows.Count==0) && (!planCurrent || plans.Count==0) &&
             (!factPlanCurrent || factPlans.Count==0)) return default;
-        if (addendum && (!planCurrent || plans.Count!=data.Rows.Count ||
-            !SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystems(original,plans.Select(r=>r.PlanProof).ToArray())))
-            return default;
+        if (addendum)
+        {
+            if (!planCurrent || plans.Count!=data.Rows.Count ||
+                !SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystems(original,plans.Select(r=>r.PlanProof).ToArray())) return default;
+            if (plans.Any(r=>r.DisplayedFact.HasValue))
+            {
+                // The old dedicated plan column permits a value behind an
+                // invoice. Freeze every existing procurement in this book,
+                // not only the edited row or its rounded visible fact.
+                plans=plans.Select(r=>r.ProcurementId.HasValue ? r with {SupplierProof=suppliers?.GetValueOrDefault(r.Id)} : r).ToList();
+                var shownSuppliers=data.Rows.ToDictionary(r=>r.Id,r=>r.Supplier);
+                if (!plans.All(r=>MixedPlanFactMatches(original,r) && (r.SupplierProof is not { } proof ||
+                    shownSuppliers[r.Id]==(proof.SupplierName??"")))) return default;
+            }
+        }
         var dependencies=owner.Dependencies();
         if (addendum) dependencies=dependencies.Append(new(new(SqlWriteEntity.Contract,owner.BaseContractId!.Value,"annex_number"),
             SqlWriteValue.From(original.SummaryLink!.BaseAnnex)));
@@ -268,6 +288,8 @@ internal static class SqlSummaryPriceExchange
         var mixedSale=saleCurrent && purchasedCurrent && purchasedSales.Count!=0 ?
             Make(rows.Concat(purchasedSales),false,mixedCompanySale:true) : saleSource;
         var planSource=planCurrent && plans.Count!=0 ? Make(plans,true) : null;
+        if (addendum && planSource is not null && plans.Any(r=>r.DisplayedFact.HasValue))
+            planSource=planSource with {Owner="dop-fact-plan:"+PlanProcurementStamp(planSource.Owner,planSource.Rows)};
         var allPlan=plans.Concat(factPlans);
         var mixedPlan=planCurrent && factPlanCurrent && factPlans.Count!=0 &&
             !allPlan.Where(r=>r.ProcurementId.HasValue).GroupBy(r=>r.ProcurementId).Any(g=>g.Count()>1) ?

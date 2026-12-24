@@ -307,7 +307,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
             "!successor.FollowsLiteralEstimateField(predecessor,other)", "WarmPaintPrefix(tab,tab.Mode,_scopedCellReadbacks.Count)",
             "HasMixedRootDraft(first)", "row.OwnsRootNumberPreview(first.Field,firstValue)",
             "SameWarmRootNumbers(kp,cost,first.Id,burst.Cursor.ProtocolEpoch)",
-            "ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true)",
+            "ExactWarmPaints(tab,prefix,_scopedCellReadbacks.Count,carried:true)", "tab.Image is null ||",
+            "next.Qty==qty && next.Price==price",
             "visits.Current && stable()", "visits.Begin(from,to,stable)", "retired=true", "return static ()=>{}"})
             Assert.Contains(part,capture);
         Assert.Contains("tab.WarmPairReturn=(firstImage,Owner)",capture);
@@ -319,6 +320,14 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("ExactWarmPaints(tab,prefix,confirmed,carried:false)?prefix:null",cells);
         Assert.Contains("settled ? !ExactInputReceipt(burst,entry)",cells);
         Assert.Contains("carried ? !PendingOrConfirmedPrice(entry) : entry.Completion.IsCompleted",cells);
+        Assert.Contains("ArmAcceptedPairReturn(tab)",cells);
+        var materials=Read("EstimateView.Materials.Aggregates.cs");
+        Assert.Contains("CarriedWarmPair(tab,tab?.Burst.AdoptedPrefix)",materials);
+        Assert.Contains("basis.Owns() || Carried()",materials);
+        Assert.Contains("if (!Current() || warm && !Publishable()",materials);
+        var summary=Read("EstimateView.CostSummary.Aggregates.cs");
+        Assert.Contains("ReferenceEquals(tab.WarmPairReturn?.First,arrival.Image) && CarriedWarmPair(tab,arrival)",summary);
+        Assert.Contains("if (!Current() || !SameSummaryProjectionOptions",summary);
     }
 
     [Fact]
@@ -350,8 +359,8 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.DoesNotContain("Enqueue",frame);
         var cells=Read("EstimateView.ScopedCells.cs");
         Assert.Contains("else accepted.PricePreview = beginPreview();",cells);
-        Assert.Contains("ArmReverseCostReturn(tab,returning)",cells);
-        Assert.Contains("var carried=tab.ReverseCost is not null ? tab.WarmPairReturn?.Owner : null",money);
+        Assert.Contains("ArmAcceptedPairReturn(tab)",cells);
+        Assert.Contains("var carried=tab.WarmPairReturn?.Owner",money);
         Assert.Contains("if(carried?.Invoke()==false) return",money);
         Assert.Contains("tab.ImageCurrent = carried ?? current",money);
         Assert.Contains("retained?.First.Tiles ?? baseline.Value",money);

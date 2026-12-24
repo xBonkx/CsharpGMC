@@ -93,6 +93,11 @@ public partial class ActsEditorView
             sheet.Systems.Select(s=>(s.SystemId,s.Label,s.ParentId)).ToArray(),
             sheet.Systems.Select(s=>s.SystemId).ToHashSet(),rows.Select(r=>r.SystemId).ToHashSet());
 
+    private static bool HasOnlyExactIndependentPayableFormulas(SqlServerActs.ActSheetData sheet) =>
+        sheet.Positions.All(row=>row.LineFormula=="" ||
+            row is {LineId:>0,NativeLineBits:{ } bits} &&
+            SqlActExtraCommand.IsUnchangedIndependentPayableFormula(row.LineFormula,BitConverter.Int64BitsToDouble(bits.Qty)));
+
     private static SqlServerActs.ActSheetRow[] ManualDeleteCandidates(SqlServerActs.ActSheetData sheet,long cents)
     {
         var empty=sheet.Positions.Where(IsSavedEmptyExtra).Take(2).ToArray();
@@ -465,7 +470,8 @@ public partial class ActsEditorView
         Dictionary<long,SqlActExtraCommand.Original>? manualDeletes=null;
         if(extraAdapter && details is { Signed:false,ContractLocked:false,ManualTotalCents:>=0,SmrBySystem:false,SmrMode:"sum",
                 DiscountOverride:true,DiscountPercent:0m } && details.Id==actId && details.ContractId==contractId &&
-            extraGrossAdjustment==0 && string.IsNullOrEmpty(details.SectionAmountsJson) && !hasFormula &&
+            extraGrossAdjustment==0 && string.IsNullOrEmpty(details.SectionAmountsJson) &&
+            (!hasFormula || details.ManualTotalCents>0 && HasOnlyExactIndependentPayableFormulas(sheet)) &&
             ManualDeleteCandidates(sheet,details.ManualTotalCents) is {Length:>0} selected)
         {
             Dictionary<long,SqlActExtraCommand.Original>? Capture(SqlServerActs.ActSheetRow[] rows)
@@ -484,7 +490,9 @@ public partial class ActsEditorView
                     p.LineId>0 && p.LineQty>0m && p.LinePrice>0m)) return null;
                 try
                 {
-                    var payable=lastPrivateLine || rows.Length>1 || !IsSavedEmptyExtra(first);
+                    // Even a zero-volume row needs the whole financial proof if
+                    // a surviving independently evaluated expression is present.
+                    var payable=lastPrivateLine || rows.Length>1 || !IsSavedEmptyExtra(first) || hasFormula;
                     if(payable && sheet.NativeOwner!=(contractId,actId))
                         throw new SqlWriteDependencyException("Владелец показанного листа КС изменился.");
                     var nested=hierarchical && (rows.Length>1 || lastPrivateLine);

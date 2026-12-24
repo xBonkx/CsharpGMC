@@ -242,6 +242,7 @@ internal static class SummaryPriceExchangeChecks
         CheckWidePhysicalWorkbook(companyMixedOriginal,mixedData,cursor);
         CheckAddendumPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,false);
         CheckAddendumPhysicalWorkbook(mixedOriginal,purchasedMixedData,cursor,true);
+        CheckAddendumPhysicalWorkbook(mixedOriginal,actualMixedData,cursor,true,actualProof);
         SqlSummaryPriceExchange.Source? Plan(CostSummaryData data)=>SqlSummaryPriceExchange.CapturePrices(planOriginal,data,cursor,"server","db").Plan;
         var plan=Plan(planData)??throw new Exception("Missing ordinary plan basis.");
         Require(plan.IsPlan && plan.Rows.Select(r=>r.Id).SequenceEqual(new long[]{10,11}) && Plan(planData with { Origin=null }) is null &&
@@ -375,7 +376,8 @@ internal static class SummaryPriceExchangeChecks
         }
         finally { File.Delete(temp); }
     }
-    private static void CheckAddendumPhysicalWorkbook(SqlFinancialGraphOriginal original,CostSummaryData data,SqlWriteFeedCursor cursor,bool multipleSystems)
+    private static void CheckAddendumPhysicalWorkbook(SqlFinancialGraphOriginal original,CostSummaryData data,SqlWriteFeedCursor cursor,bool multipleSystems,
+        IReadOnlyDictionary<long,SqlServerCostSummary.SummarySupplierWitness>? suppliers=null)
     {
         var cells=original.Graph.Cells.ToDictionary();
         cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From("dop");
@@ -394,10 +396,19 @@ internal static class SummaryPriceExchangeChecks
         var basis=original with {Graph=new(1,cells),EstimateCells=true,SummaryLink=new("ДС-1","",""),
             Identity=original.Identity with {Kind="dop",CompanyId=8,AgreementId=24,AgreementVersion="00000000000000AA",
                 BaseContractId=20,BaseNumber="Д-20",Number="ДС-1"}};
-        var (sale,plan,mixed)=SqlSummaryPriceExchange.CapturePriceOffers(basis,data,cursor,"server","db",null);
+        var (sale,plan,mixed)=SqlSummaryPriceExchange.CapturePriceOffers(basis,data,cursor,"server","db",null,suppliers);
         Require(sale is null && mixed is null && plan is not null,"DS opened non-plan exchange or lost native plan source.");
         using var book=SummaryPriceExchangeWorkbook.Create(plan!);
         Require(book.Worksheet(1).Cell("B1").GetString()=="ДС:1","Wrong DS workbook owner caption.");
+        if (suppliers is not null)
+        {
+            Require(book.Worksheet(1).Cell("H3").GetString()=="0" && book.Worksheet(1).Cell("H4").GetString()=="нет факта",
+                "DS actual fact was not shown separately from missing fact.");
+            book.Worksheet(1).Cell("H3").Value="нет факта";
+            try { SummaryPriceExchangeWorkbook.Changes(book,plan!); throw new Exception("Edited DS fact accepted."); }
+            catch(InvalidDataException) { }
+            book.Worksheet(1).Cell("H3").Value="0";
+        }
         book.Worksheet(1).Cell("F3").Clear();
         book.Worksheet(1).Cell("F4").Value=0d;
         var path=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".xlsx");
@@ -407,6 +418,13 @@ internal static class SummaryPriceExchangeChecks
             var edits=SummaryPriceExchangeWorkbook.Read(path,plan!);
             var session=Guid.NewGuid();
             var cmd=SqlFinancialGraphCommand.CreateSummaryPlanExchange(plan!,edits,Guid.NewGuid(),session);
+            if (suppliers is not null)
+            {
+                var paint=SqlServerCostSummary.PreparedMoneyRows(data,[10,11],cmd.Intent.Changes)[10];
+                Require(paint.Plan is null && paint.Fact && paint.FactPrice==0m && paint.UCost==0m &&
+                    cmd.Intent.Expectations.Any(e=>e.Target.Entity==SqlWriteEntity.Procurement && e.Target.Field=="cost_price" && e.Expected.MatchesNative(0d)),
+                    "DS workbook changed its actual cost or lost its raw fact.");
+            }
             var receipt=new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
             Require(edits.Count==2 && cmd.IsSummaryAddendumPlanClear &&
                 plan!.Rows.Where(row=>edits.ContainsKey(row.Id)).Select(row=>row.System).Distinct().Count()==(multipleSystems?2:1) &&

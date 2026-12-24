@@ -7,13 +7,13 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerTrash
 {
-    private static (List<ColumnMeta> Columns, Dictionary<string, object?> Row) ReadCompleteEmptyDopRow(
+    private static (List<ColumnMeta> Columns, Dictionary<string, object?> Row) ReadCompleteEmptyContractRow(
         SqlConnection conn, SqlTransaction tx, JsonElement envelope)
     {
         var columns = LoadColumns(conn, tx, ["contracts"])["contracts"];
         var row = SnapshotRows(envelope, "contracts", columns).Single();
         if (!columns.Select(column => column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(row.Keys))
-            throw InvalidEmptyDop();
+            throw new InvalidDataException("Состав полей пустого документа корзины не соответствует текущей схеме.");
         return (columns, row);
     }
 
@@ -181,7 +181,7 @@ public static partial class SqlServerTrash
                 current.Evidence != original.Evidence || current.Family != original.Family)
                 throw new SqlWriteDependencyException("Корзина или исходное основание ДС изменились после подтверждения.");
 
-            var (columns, row) = ReadCompleteEmptyDopRow(conn, tx, current.Envelope);
+            var (columns, row) = ReadCompleteEmptyContractRow(conn, tx, current.Envelope);
             if (!row.Remove("id")) throw InvalidEmptyDop();
             // No alternative destination or rewritten fields. SQL generates only the new document ID.
             var id = InsertRow(conn, tx, "contracts", columns, row);

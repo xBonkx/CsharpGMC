@@ -30,6 +30,9 @@ internal static class MaterialsScopedEnterChecks
         Scenario(false,reverse:true,sameRoot:true,returnToMaterials:true,returnBeforeLocal:true);
         Scenario(true,reverse:true,quantityFirst:true,returnToMaterials:true,returnBeforeLocal:true);
         Scenario(true,reverse:true,quantityFirst:true,returnToMaterials:true,returnBeforeLocal:true,firstUnknown:true);
+        Scenario(false,sameRoot:true,returnToKp:true,returnBeforeLocal:true);
+        Scenario(true,saleFirst:true,returnToKp:true,returnBeforeLocal:true);
+        Scenario(true,sameRoot:true,returnToKp:true,returnBeforeLocal:true,firstUnknown:true);
     }
 
     private static void Scenario(bool? siblingUnknown,int count=2,bool rejectMiddle=false,bool resume=false,int mixedAfter=0,bool reverse=false,string? precise=null,bool sameRoot=false,bool quantityFirst=false,bool saleFirst=false,bool returnToKp=false,bool returnToMaterials=false,bool returnBeforeLocal=false,bool firstUnknown=false)
@@ -231,7 +234,11 @@ internal static class MaterialsScopedEnterChecks
                     rows[0].PendingSaleText==Money.Format(12) && rows[0].PreviewQtyText==NumberText.QtyText(3) &&
                     rows[0].PendingAmountText==Money.Format(36) && rows[0].PendingPurchaseAmount==Money.Format(9),
                     "both actual native operands and joint cost must paint before price ACK");
-                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                if(returnBeforeLocal)
+                    h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
+                        ()=>a.DisplayAmount==24 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+4),
+                        estimateWorker:false);
+                else ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
                     panel.MatContractPreview.Visibility==Visibility.Visible &&
                     panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"Materials tile and contract before price ACK");
                 ReturnToEstimate();
@@ -261,7 +268,20 @@ internal static class MaterialsScopedEnterChecks
                 Check(h.Submitted.Length==1 && ReferenceEquals(source,grid.ItemsSource) &&
                     rows[0].PreviewQtyText==NumberText.QtyText(3) && rows[0].PendingAmountText==Money.Format(36) &&
                     rows[0].PendingPurchaseAmount==Money.Format(9),"same-root joint row must use both actual inputs before ACK");
-                ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
+                if(returnBeforeLocal)
+                {
+                    h.ReturnBeforeLocal((RadioButton)h.Page.FindName("EstimateModeTab"),(Border)h.Page.FindName("EstimateTablePanel"),
+                        ()=>a.DisplayAmount==30 && ((TextBlock)h.Page.FindName("MaterialsText")).Text==EstimateVisualPolicy.AmountText(start+10),
+                        estimateWorker:false);
+                    if(firstUnknown)
+                    {
+                        h.FinishCrossTab(1,true,false);
+                        Check(a.DisplayAmount!=36 && ((TextBlock)h.Page.FindName("MaterialsText")).Text!=EstimateVisualPolicy.AmountText(start+16),
+                            "unknown prefix published a late carried cost projection");
+                        return;
+                    }
+                }
+                else ScopedEnterHarness.Wait(()=>panel.MatTileRevValue.Text==Money.Format(start+16) &&
                     panel.MatContractPreview.Visibility==Visibility.Visible &&
                     panel.MatContractPreview.Text.Contains(Money.Format(start+16)),"same root Material tile and contract before quantity ACK");
                 ReturnToEstimate();

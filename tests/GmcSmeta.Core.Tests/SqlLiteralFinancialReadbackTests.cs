@@ -218,15 +218,21 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("burst.Accepted.Select(i=>(i.Command.Adapter,i.ConfirmedReceipt!)).ToArray()",collector);
         Assert.Contains("companyIdentity.OwnLiteralCompanyQuantity(companyReceipt,_scopedSession,heldIdentity)",collector);
         var sparse=App("EstimateView.MaterialMarkup.cs").Split("private static CompanyScalarSparse? TryReadOwnCompanyScalarSparse(")[1].Split("// The #956 native/display route")[0];
-        var verify=sparse.IndexOf("ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:own,companyDisplayed:before)",StringComparison.Ordinal);
+        var owner=sparse.IndexOf("var nativeOwner=SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,contract,token)",StringComparison.Ordinal);
+        var loop=sparse.IndexOf("foreach(var (adapter,own) in sparse.Writes)",StringComparison.Ordinal);
+        var verify=sparse.IndexOf("ownIdentity.ReadReceiptValues(conn,tx,contract,token,companyLiteralReceipt:own,companyDisplayed:before,companyNative:(advanced,nativeOwner))",StringComparison.Ordinal);
+        Assert.True(owner>=0 && loop>owner && verify>loop);
         var advance=sparse.IndexOf("SqlFinancialGraphCommand.AfterOwnIdentityCompanyQuantities(before,prior.Original,advanced",StringComparison.Ordinal);
         Assert.True(verify>=0 && advance>verify);
         Assert.Contains("is not { } nativeReceipt",sparse);
         var reader=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlEstimateIdentityCommand.Sql.cs"));
         var receipt=reader.Split("internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(")[1];
         var persisted=receipt.IndexOf("MatchesCompanyQuantityArtifact(companyLiteralReceipt,proof)",StringComparison.Ordinal);
-        Assert.True(persisted>receipt.IndexOf("ReadProof(conn, tx, new(Intent), token)",StringComparison.Ordinal) &&
+        var readProof=receipt.IndexOf("ReadProof(conn, tx, new(Intent), token)",StringComparison.Ordinal);
+        var nativeProof=receipt.IndexOf("MatchesCompanyQuantityNativeReceipt(companyLiteralReceipt!,companyDisplayed!,native.Native,native.Owner,proof)",StringComparison.Ordinal);
+        Assert.True(nativeProof>readProof && persisted>nativeProof &&
             persisted<receipt.IndexOf("RequireCurrent(conn, tx, after, proof",StringComparison.Ordinal));
+        Assert.Contains("if (companyNative is { } native)",receipt);
     }
 
     [Fact]

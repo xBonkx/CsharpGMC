@@ -23,6 +23,7 @@ public static partial class SqlServerTrash
     {
         // Only a scoped list projection; persisted evidence is compared separately.
         internal long? StageOf { get; init; }
+        internal bool EmptyStageForgetCandidate { get; init; }
         internal bool IsPairedEmptyDop { get; init; }
         internal bool PairedEmptyDopRestoreAvailable { get; init; }
         public int DaysLeft => DeletedAt is DateTime deleted
@@ -149,7 +150,13 @@ public static partial class SqlServerTrash
                     SELECT 1 FROM OPENJSON(checked_data.payload) marker
                     WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'empty_legal_dop'
                     AND DATALENGTH(marker.[key])=DATALENGTH(N'empty_legal_dop')) THEN 1 ELSE 0 END)
-                """ : "") + " FROM dbo.trash " +
+                ,CONVERT(bit,CASE WHEN kind=N'contract' AND stage.parent_id>0 AND [rows]=0
+                    AND EXISTS(SELECT 1 FROM dbo.change_log l
+                      WHERE l.entity=N'contract' AND l.entity_id=TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].id'))
+                        AND l.contract_id=l.entity_id AND l.object_id IS NULL AND l.action=N'delete'
+                        AND CHARINDEX(N' | S1:',l.details)>0 AND RIGHT(l.details,LEN(N':trash:'+CONVERT(nvarchar(32),t.id)))
+                            COLLATE Latin1_General_100_BIN2=N':trash:'+CONVERT(nvarchar(32),t.id)) THEN 1 ELSE 0 END)
+                """ : "") + " FROM dbo.trash t " +
             (scoped ? """
                 CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
                 CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
@@ -171,7 +178,8 @@ public static partial class SqlServerTrash
                 Text(6))
             {
                 StageOf = scoped && !r.IsDBNull(7) ? SqlInteger.ReadInt64(r, 7) : null,
-                IsPairedEmptyDop = scoped && SqlFlag.Read(r, 8)
+                IsPairedEmptyDop = scoped && SqlFlag.Read(r, 8),
+                EmptyStageForgetCandidate = scoped && SqlFlag.Read(r, 9)
             });
         }
         if (tx is not null && entries.Any(entry => entry.IsPairedEmptyDop))
@@ -725,9 +733,20 @@ public static partial class SqlServerTrash
     // Same irreversible-deletion safeguards for both transaction owners.
     // Caller holds the exact trash row lock before reviewing the snapshot.
     internal static bool ForgetCore(SqlConnection conn, SqlTransaction tx, long trashId, string kind,
-        JsonElement root, string? scopedAudit = null, EmptyDopEvidence? provenEmptyDop = null)
+        JsonElement root, string? scopedAudit = null, EmptyDopEvidence? provenEmptyDop = null,
+        StageForgetBasis? provenEmptyStage = null)
     {
-        if (provenEmptyDop is null)
+        if (provenEmptyStage is { } stage)
+        {
+            var ids = RequireEmptyStageForgetEnvelope(root);
+            if (provenEmptyDop is not null || scopedAudit is null || kind != "contract" ||
+                stage.Stage.Snapshot.TrashId != trashId || ids != (stage.Stage.Snapshot.OldId,stage.Stage.Snapshot.FullId,stage.Stage.Snapshot.ObjectId))
+                throw InvalidStageForget();
+            // NativeDigest was verified against the immutable stage-deletion
+            // receipt under this same trash-row lock immediately before DML.
+            _ = RequireStageForgetSourceDigest(root,stage.NativeDigest);
+        }
+        else if (provenEmptyDop is null)
         {
             TrashRestoreSafety.ValidateForget(root, kind);
             // Unknown fields must never be discarded merely because this is Forget.
@@ -743,7 +762,7 @@ public static partial class SqlServerTrash
             // closed to legal envelopes; only this complete empty row is legal.
             if (scopedAudit is null || kind != "contract" || RequireEmptyDopEnvelope(root) != provenEmptyDop)
                 throw InvalidEmptyDop();
-            _ = ReadCompleteEmptyDopRow(conn, tx, root);
+            _ = ReadCompleteEmptyContractRow(conn, tx, root);
         }
         RequireNoExternalDependencies(conn, tx, root);
         using var cmd = new SqlCommand("DELETE dbo.trash WHERE id=@id", conn, tx);

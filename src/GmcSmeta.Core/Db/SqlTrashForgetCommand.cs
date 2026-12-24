@@ -17,7 +17,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
 
     internal sealed record Original(SqlServerTrash.TrashEntry Entry, string Digest, Guid Epoch,
-        PairedDop.Original? Paired = null);
+        PairedDop.Original? Paired = null, SqlServerTrash.StageForgetBasis? Stage = null);
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
 
@@ -32,7 +32,22 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         SqlWriteExpectation[] dependencies = [];
         IEnumerable<SqlWriteScopeRequest> requests =
             [new(new(SqlWriteEntity.Trash, original.Entry.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Exclusive)];
-        if (original.Paired is { } paired)
+        if (original.Stage is { } stage)
+        {
+            if (original.Paired is not null || original.Entry.IsPairedEmptyDop || original.Entry.Rows != 0 ||
+                original.Entry.StageOf != stage.Stage.Snapshot.FullId || original.Entry.Id != stage.Stage.Snapshot.TrashId ||
+                original.Digest != stage.Stage.Snapshot.Digest || original.Epoch != stage.Stage.Group.Epoch ||
+                stage.DeleteOperation == operation) throw new ArgumentException("Exact empty stage trash original required.");
+            var proof = new SqlWriteExpectation(new(SqlWriteEntity.Trash, original.Entry.Id, "stage_forget_basis"),
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(new { stage.NativeDigest, stage.DeleteOperation,
+                    stage.DeleteSession, stage.RequestHash, stage.FamilyDigest, stage.Stage.Money.ParentPnr,
+                    stage.Stage.Money.ParentPercent })));
+            dependencies = [proof];
+            requests = SqlStageRestoreCommand.LifecycleScopes(stage.Stage, restoring:false)
+                .Append(SqlPlainPositionRead.FieldScope(proof.Target, SqlWriteLockMode.Shared));
+            original = original with { Stage = stage with { Envelope = stage.Envelope.Clone() } };
+        }
+        else if (original.Paired is { } paired)
         {
             PairedDop.RequireOriginal(nonce, paired, operation);
             if (!SqlServerTrash.SameTrashMetadata(original.Entry, paired.Entry) ||
@@ -43,7 +58,7 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
             requests = PairedDop.LifecycleScopes(paired, proof.Target);
             original = original with { Paired = paired with { Envelope = paired.Envelope.Clone() } };
         }
-        else if (original.Entry.IsPairedEmptyDop)
+        else if (original.Entry.IsPairedEmptyDop || original.Entry.StageOf is not null)
             throw new ArgumentException("Exact paired trash original required.");
         this.original = original;
         Intent = new(operation, session, FixtureKind,
@@ -73,6 +88,12 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
             using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, displayed.Id, token: ct, allowObject: true);
             if (!SqlServerTrash.SameTrashMetadata(record.Entry, displayed))
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
+            if (displayed.StageOf is long parent)
+            {
+                var stage=SqlServerTrash.ReadStageForget(conn,tx,record,epoch,false,ct);
+                if(stage.Stage.Snapshot.FullId!=parent) throw new SqlWriteDependencyException("Изменился исходный этап корзины.");
+                return new Original(displayed,record.Digest,epoch,Stage:stage);
+            }
             TrashRestoreSafety.ValidateForget(record.Document.RootElement, record.Entry.Kind);
             return new Original(record.Entry, record.Digest, epoch);
         }, token).ConfigureAwait(false);
@@ -109,6 +130,13 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         // subsequent peer edit for a failure of this trash-only operation.
         if (forWrite && original.Paired is { } paired)
             PairedDop.VerifyForgottenFamily(conn, tx, paired, FixtureNonce, token);
+        if(forWrite && original.Stage is { } stage)
+        {
+            using var saved=new SqlServerTrash.StageRestoreRecord(original.Entry,
+                System.Text.Json.JsonDocument.Parse(stage.Envelope.GetRawText()),original.Digest,stage.NativeDigest);
+            SqlServerTrash.RequireSameStageForget(stage,SqlServerTrash.ReadStageForget(conn,tx,saved,original.Epoch,true,token));
+            SqlServerTrash.VerifyStageForgetExternal(conn,tx,stage);
+        }
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -136,8 +164,10 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
                 current.Evidence != paired.Evidence || current.Family != paired.Family)
                 throw new SqlWriteDependencyException("Корзина или исходное основание ДС изменились после подтверждения.");
         }
+        if(original.Stage is { } stage)
+            SqlServerTrash.RequireSameStageForget(stage,SqlServerTrash.ReadStageForget(conn,tx,record,original.Epoch,true,default));
         if (!SqlServerTrash.ForgetCore(conn, tx, original.Entry.Id, record.Entry.Kind,
-            record.Document.RootElement, Marker, original.Paired?.Evidence))
+            record.Document.RootElement, Marker, original.Paired?.Evidence, original.Stage))
             throw new SqlWriteDependencyException("Запись корзины уже отсутствует.");
         // This receipt remains provisional until exact absence and our audit
         // marker are proved after recording it, in the same transaction.

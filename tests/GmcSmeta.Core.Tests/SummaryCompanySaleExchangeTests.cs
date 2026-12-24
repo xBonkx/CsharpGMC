@@ -422,10 +422,7 @@ public sealed class SummaryCompanySaleExchangeTests
             plan,plan.Rows.Take(plan.ChangeLimit+1).ToDictionary(r=>r.Id,r=>"5"),Guid.NewGuid(),session));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AddendumPlanWorkbookPinsCompleteSystemsAndItsBaseWithExactLiteralUndo(bool multipleSystems)
+    private static (SqlFinancialGraphOriginal Original,CostSummaryData Data,SqlWriteFeedCursor Cursor) AddendumSample(bool multipleSystems)
     {
         var (original,data,cursor)=Sample();
         var owner=original.Identity with {Kind="dop",AgreementId=24L,AgreementVersion="00000000000000AA",
@@ -453,6 +450,17 @@ public sealed class SummaryCompanySaleExchangeTests
             IndependentCompanyQuantities=null,SummaryLink=new("ДС-1","","")};
         data=data with {Rows=data.Rows.Select(row=>row with {Plan=row.Id==10?1.25m:null,UCost=row.Id==10?1.25m:null,
             MCost=row.Id==10?2.5m:0m}).ToArray()};
+        return (original,data,cursor);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddendumPlanWorkbookPinsCompleteSystemsAndItsBaseWithExactLiteralUndo(bool multipleSystems)
+    {
+        var (original,data,cursor)=AddendumSample(multipleSystems);
+        var owner=original.Identity;
+        var cells=original.Graph.Cells.ToDictionary();
         var offers=SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null);
         Assert.Null(offers.Sale); Assert.Null(offers.Mixed);
         var source=Assert.IsType<SqlSummaryPriceExchange.Source>(offers.Plan);
@@ -536,6 +544,85 @@ public sealed class SummaryCompanySaleExchangeTests
         native[^1][2]=0d; Assert.False(Exact()); native[^1][2]=null;
         native[^1][1]=92L; Assert.False(Exact()); native[^1][1]=91L;
         native[^1][3]="{\"m2\":{}}"; Assert.False(Exact());
+    }
+
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(4.25000001d)]
+    public void AddendumPlanWorkbookChangesHiddenPlanAndKeepsEveryNativeInvoiceAndSupplier(double fact)
+    {
+        var (original,data,cursor)=AddendumSample(true);
+        var shown=Money.FromDouble(fact);
+        var witnesses=new Dictionary<long,SqlServerCostSummary.SummarySupplierWitness>
+        {
+            [10]=new(92L,17L,"manual","Поставщик",2L,9L,"Материал 10","м","",32L){NativeInvoiceFact=fact},
+            [14]=new(91L,17L,"manual","Поставщик",3L,9L,"Материал 14","м","",29L)
+        };
+        data=data with {Rows=data.Rows.Select(row=>row.Id==10?row with {NativeProcurementId=92,
+            Supplier="Поставщик",Fact=true,FactPrice=shown,UCost=shown,MCost=decimal.Round(2m*shown,2,MidpointRounding.ToEven)}:
+            row.Id==14?row with {Supplier="Поставщик"}:row).ToArray()};
+        SqlSummaryPriceExchange.Source? Offer()=>SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null,witnesses).Plan;
+        var source=Assert.IsType<SqlSummaryPriceExchange.Source>(Offer());
+        Assert.StartsWith("dop-fact-plan:",source.Owner);
+        Assert.Equal(data.Rows.Count,source.Rows.Length);
+        Assert.Equal(shown,source.Rows[0].DisplayedFact);
+        Assert.Equal(fact,source.Rows[0].SupplierProof!.NativeInvoiceFact);
+        Assert.Null(SqlSummaryPriceExchange.CapturePriceOffers(original,data,cursor,"server","db",null).Plan);
+        var first=witnesses[10];var last=witnesses[14];
+        witnesses.Remove(14); Assert.Null(Offer()); witnesses[14]=last;
+        witnesses[10]=first with {NativeInvoiceFact=null}; Assert.Null(Offer());
+        witnesses[10]=first with {NativeInvoiceFact=Math.BitIncrement(fact)};
+        Assert.NotEqual(source.Owner,Offer()!.Owner); // same displayed fact, different native value
+        witnesses[10]=first with {Source="changed"}; Assert.NotEqual(source.Owner,Offer()!.Owner);
+        witnesses[10]=first;
+
+        var session=Guid.NewGuid();var edits=new Dictionary<long,string>{{10,""},{11,"0"}};
+        SqlFinancialGraphCommand Create(SqlSummaryPriceExchange.Source s)=>SqlFinancialGraphCommand.CreateSummaryPlanExchange(s,edits,Guid.NewGuid(),session);
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Owner="old-plan"}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(source with {Rows=source.Rows.Select(r=>r.Id==14?r with {SupplierProof=null}:r).ToArray()}));
+        var command=Create(source);
+        var intent=SqlWriteExecutor.Prepare(command.Intent,command).Intent;
+        var factProof=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,92,"cost_price"),SqlWriteValue.From(fact));
+        var cleanProof=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,91,"cost_price"),SqlWriteValue.From(null));
+        var sourceProof=new SqlWriteExpectation(new(SqlWriteEntity.Procurement,92,"source"),SqlWriteValue.From("manual"));
+        var catalogProof=new SqlWriteExpectation(new(SqlWriteEntity.Position,10,"catalog_item_id"),SqlWriteValue.From(32L));
+        Assert.Contains(factProof,intent.Expectations); Assert.Contains(cleanProof,intent.Expectations);
+        Assert.Contains(sourceProof,intent.Expectations); Assert.Contains(catalogProof,intent.Expectations);
+        Assert.Single(intent.Expectations.Where(e=>e.Target==new SqlWriteTarget(SqlWriteEntity.Supplier,17,"name")));
+        Assert.All(intent.Changes,c=>Assert.True(c.Target.Entity==SqlWriteEntity.Position && c.Target.Id is 10 or 11 &&
+            c.Target.Field is "purchase_price" or "formulas"));
+        var paint=SqlServerCostSummary.PreparedMoneyRows(data,[10,11],intent.Changes)[10];
+        Assert.Null(paint.Plan); Assert.Equal(shown,paint.FactPrice); Assert.Equal(shown,paint.UCost);
+        Assert.Equal(data.Rows[0].MCost,paint.MCost); Assert.True(paint.Fact);
+        Assert.True(command.MatchesSummaryPlanClearProjection(data));
+        Assert.False(command.MatchesSummaryPlanClearProjection(data with {Rows=data.Rows.Select(r=>r.Id==10?
+            r with {Fact=false,FactPrice=null}:r).ToArray()}));
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var undo=command.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
+        foreach(var proof in new[]{factProof,cleanProof,sourceProof,catalogProof}) Assert.Contains(proof,undo.Intent.Expectations);
+
+        var sql=SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:false,includeSupplier:true,independentRoot:true);
+        Assert.Contains("p.extra_json,p.catalog_item_id",sql);
+        Assert.Contains("LEFT JOIN dbo.suppliers AS sup WITH(HOLDLOCK)",sql);
+        Assert.Contains("c.id=@owner AND c.kind=N'dop' AND c.locked=0",sql);
+        Assert.DoesNotContain("HOLDLOCK",SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot:true,includeSupplier:true,independentRoot:true));
+        var targets=source.Rows.Select(r=>r.PlanProof with {IndependentRootOwner=1}).ToArray();
+        var native=source.Rows.Select(r=>new object?[]{r.Id,r.ProcurementId,r.SupplierProof?.NativeInvoiceFact,
+            r.SupplierProof?.SupplierId,r.SupplierProof?.Source,r.SupplierProof?.SupplierName,"{}",r.SupplierProof?.CatalogId}).ToArray();
+        bool Exact()
+        {
+            using var reader=ScriptedReader.Of((["id","proc","fact","supplier","source","name","extra","catalog"],native));
+            return SqlFinancialGraphCommand.IsExactSummaryPlanClearFacts(reader,targets);
+        }
+        Assert.True(Exact());
+        native[0][2]=null; Assert.False(Exact()); native[0][2]=Math.BitIncrement(fact); Assert.False(Exact()); native[0][2]=fact;
+        native[0][3]=18L; Assert.False(Exact()); native[0][3]=17L;
+        native[0][4]="history"; Assert.False(Exact()); native[0][4]="manual";
+        native[0][5]="Другой"; Assert.False(Exact()); native[0][5]="Поставщик";
+        native[0][7]=33L; Assert.False(Exact()); native[0][7]=32L;
+        native[^1][2]=0d; Assert.False(Exact()); native[^1][2]=null;
+        native[^1][6]="{\"m2\":{}}"; Assert.False(Exact());
     }
 
 }

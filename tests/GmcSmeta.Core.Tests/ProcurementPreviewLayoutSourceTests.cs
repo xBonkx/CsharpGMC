@@ -122,8 +122,9 @@ public sealed class ProcurementPreviewLayoutSourceTests
         Assert.True(fenced >= 0);
         var range = selection[fenced..selection.IndexOf("private sealed class CellReferenceComparer", fenced, StringComparison.Ordinal)];
         Assert.Contains("new CellRestoreFence(grid, isCurrent)", range);
-        Assert.Contains("if (!fence.IsCurrent) return;", range);
-        Assert.Contains("ReplaceCells(grid, cells, fence)", range);
-        Assert.Contains("RestoreCurrentCell(grid, current.Item, current.Column)", range);
+        Assert.Contains("TryReplaceResolvedCellsAndCurrent(grid, cells, current, isCurrent)", range);
+        Assert.Contains("if (!fence.IsCurrent) return false;", range);
+        Assert.Contains("return ReplaceCells(grid, cells, fence)", range);
+        Assert.Contains("RestoreCurrentCell(grid, anchor.Item, anchor.Column)", range);
     }
 }

@@ -339,11 +339,13 @@ internal sealed partial class SqlEstimateIdentityCommand
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadReceiptValues(SqlConnection conn, SqlTransaction tx,
-        long contract, CancellationToken token, SqlWriteReceipt? companyLiteralReceipt = null,SqlEstimateIdentityOriginal? companyDisplayed=null)
+        long contract, CancellationToken token, SqlWriteReceipt? companyLiteralReceipt = null,SqlEstimateIdentityOriginal? companyDisplayed=null,
+        (SqlEstimateIdentityOriginal Native,SqlSectionIdentity Owner)? companyNative=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (contract != original.Owner.ContractId || companyLiteralReceipt is not null &&
-            OwnLiteralCompanyQuantity(companyLiteralReceipt,companyLiteralReceipt.ClientSessionId,companyDisplayed ?? original) is null) return null;
+        if (contract != original.Owner.ContractId || companyNative.HasValue && (companyLiteralReceipt is null || companyDisplayed is null) ||
+            companyLiteralReceipt is not null && OwnLiteralCompanyQuantity(companyLiteralReceipt,companyLiteralReceipt.ClientSessionId,
+                companyDisplayed ?? original) is null) return null;
         try
         {
             if (resize is not null)
@@ -352,8 +354,15 @@ internal sealed partial class SqlEstimateIdentityCommand
                 return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
             }
             var proof = ReadProof(conn, tx, new(Intent), token);
-            if (companyLiteralReceipt is not null && !MatchesCompanyQuantityArtifact(companyLiteralReceipt,proof)) return null;
-            RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
+            if (companyNative is { } native)
+            {
+                if(!MatchesCompanyQuantityNativeReceipt(companyLiteralReceipt!,companyDisplayed!,native.Native,native.Owner,proof)) return null;
+            }
+            else
+            {
+                if (companyLiteralReceipt is not null && !MatchesCompanyQuantityArtifact(companyLiteralReceipt,proof)) return null;
+                RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
+            }
             if (IsExcelReplacement)
             {
                 if (proof.Any(pair => after[pair.Key].Catalog.Value is 0L

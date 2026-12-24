@@ -217,7 +217,7 @@ public sealed class EmptyDopTrashRestoreTests
             core.IndexOf("public static int Purge", StringComparison.Ordinal)];
         Assert.Contains("TrashRestoreSafety.ValidateForget(root, kind);", forget);
         Assert.Contains("RequireEmptyDopEnvelope(root) != provenEmptyDop", forget);
-        Assert.Contains("ReadCompleteEmptyDopRow(conn, tx, root)", forget);
+        Assert.Contains("ReadCompleteEmptyContractRow(conn, tx, root)", forget);
         Assert.Contains("RequireNoExternalDependencies(conn, tx, root)", forget);
         Assert.Contains("DELETE dbo.trash WHERE id=@id", forget);
         Assert.DoesNotContain("DELETE dbo.contracts", forget);
