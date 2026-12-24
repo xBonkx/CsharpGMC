@@ -178,7 +178,7 @@ public partial class EstimateView
             var nativeRows=new Dictionary<long,(SqlEstimateIdentityOriginal.Row Row,SqlWriteValue Sale)>(values.Count);
             var document=EstimateReader.ReadSparseSqlAsync(conn,contract,sparse.Document,values.Select(v=>v.Target.Id).ToArray(),token,tx,null,
                 identityReady: (row,sale)=>nativeRows.Add(row.Id,(row,sale))).GetAwaiter().GetResult();
-            if (document is null || nativeRows.Count!=values.Count || document.RoundRows!=sparse.Document.RoundRows ||
+            if (document is null || nativeRows.Count!=values.Count || !EstimateReader.SameFinancialReuseTerms(sparse.Document,document) ||
                 values.Any(v=>!nativeRows.ContainsKey(v.Target.Id))) return null;
             // The plan/fact operand query was already required on full readback.
             // Reuse it here rather than reread the entire financial graph.
@@ -226,7 +226,7 @@ public partial class EstimateView
             return projected is null ? null : new(document,metadata,advanced,new(cursor,projected),
                 verified.Select(v=>v.Receipt.OperationId).ToHashSet(),verified.Count==1 ? verified[0].Verified : null);
         }
-        catch (Exception ex) when (ex is SqlWriteDependencyException or System.IO.InvalidDataException) { return null; } // full fallback
+        catch (Exception ex) when (ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException) { return null; } // full fallback
     }
 
     // The #956 native/display route already checked the complete journal window,
@@ -239,10 +239,11 @@ public partial class EstimateView
         SqlEstimateIdentityOriginal? readIdentity, LiteralSeriesNatives? pairNative, Guid session, ScopedCells? verifiedCells)
     {
         if (floor is null || page is null || displayed is null || !ReferenceEquals(displayed.Cursor, floor) ||
-            !ReferenceEquals(page.Cursor, cursor) || sparse is not { Journal: null } ||
+            !ReferenceEquals(page.Cursor, cursor) || !cursor.IsCompletedContinuationOf(floor) || sparse is not { Journal: null } ||
             displayed.Original is not { EstimateCells: true, SummaryLink: null } original ||
-            original.FixtureNonce != nonce || original.Identity.ContractId != contract || document.ContractId != contract ||
-            document.Locked || document.MoneyFromStages || document.Form != original.Identity.Form ||
+            original.FixtureNonce != nonce || original.Identity.ContractId != contract || original.Identity.ProtocolEpoch!=cursor.ProtocolEpoch ||
+            original.Graph.OwnerId!=contract || document.ContractId != contract ||
+            !EstimateReader.SameFinancialReuseTerms(sparse.Document,document) || document.Form != original.Identity.Form ||
             document.SmrMode is not ("sum" or "pos" or "percent")) return null;
         token.ThrowIfCancellationRequested();
         bool TermsCurrent() => SqlLinkedFinancialGraph.LiteralTermsCurrent(connection, transaction, original.Graph, token);
@@ -327,8 +328,13 @@ public partial class EstimateView
         Func<ScopedFinancialBasis?> tryOwnCell)
     {
         if (!cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-            (pending is null || pending.Value.Command.Adapter is SqlPurchasePriceKeyCommand or SqlSchema32NoteCommand) &&
-            tryOwnCell() is { } own) return own;
+            (pending is null || pending.Value.Command.Adapter is SqlPurchasePriceKeyCommand or SqlSchema32NoteCommand))
+            try
+            {
+                if (tryOwnCell() is { } own) return own;
+            }
+            catch (Exception ex) when (ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)
+            { /* a rejected optional proof must use the full native reader */ }
         if (pending is { Command.Adapter: SqlFinancialGraphCommand { Original.SummaryLink: not null } family })
         {
             if (cursor.IsPartial || !enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;

@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Windows.Controls;
 using GmcSmeta.App;
 using GmcSmeta.Core.Domain;
@@ -14,6 +15,7 @@ internal static class EstimateGridRowUpdateChecks
         CheckLargeDeleteSnapshots();
         CheckMoveSelection();
         CheckReentrantSelectionRestore();
+        CheckSparsePublicationDuringReentrantEdit();
         CheckFullPublicationDuringRowEdit();
         foreach (var count in new[] { 0, 300, 2500, 10000, 25000 })
         {
@@ -140,8 +142,8 @@ internal static class EstimateGridRowUpdateChecks
             };
             if (sparse)
             {
-                if (!EstimateGridRowUpdates.TryReplace(grid, first))
-                    throw new Exception("Eligible estimate sparse refresh unexpectedly required fallback.");
+                if (EstimateGridRowUpdates.TryReplace(grid, first, out var attempted) || !attempted)
+                    throw new Exception("Superseded estimate sparse refresh reported success or allowed a fallback.");
             }
             else if (EstimateGridRowUpdates.PublishFull(grid, first.ToList(), reuseSource: true, preserveViewport: true))
                 throw new Exception("Superseded full estimate publication reported success.");
@@ -149,6 +151,38 @@ internal static class EstimateGridRowUpdateChecks
                 grid.SelectedItems.Count != 1 || !ReferenceEquals(grid.SelectedItem, newer[1]) ||
                 !ReferenceEquals(grid.CurrentCell.Item, newer[1]) || !ReferenceEquals(grid.CurrentCell.Column, column))
                 throw new Exception("Obsolete estimate selection was restored over a nested publication.");
+        }
+    }
+
+    private static void CheckSparsePublicationDuringReentrantEdit()
+    {
+        foreach (var remove in new[] { false, true })
+        {
+            var rows = Enumerable.Range(1, 4).Select(id =>
+                new EditableEstimateRow(new EstimateRow(RowKind.Position, 1, id, id,
+                    false, id.ToString(), "Позиция", "шт", 1m, 1m, 1m, null, false, "")
+                { SystemId = 1 })).ToArray();
+            var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false };
+            grid.Columns.Add(new DataGridTextColumn());
+            var source = EstimateGridRowUpdates.CreateSource(rows);
+            grid.ItemsSource = source;
+            var view = (IEditableCollectionView)grid.Items;
+            int events = 0;
+            source.CollectionChanged += (_, _) =>
+            {
+                if (++events == 1) view.EditItem(rows[3]);
+            };
+            var next = rows.Select((row, i) => i < 2
+                ? new EditableEstimateRow(row.Source with { Name = "Новый" }) : row).ToArray();
+            bool attempted;
+            var published = remove
+                ? EstimateGridRowUpdates.TryRemove(grid, new[] { rows[0], rows[3] }, out attempted)
+                : EstimateGridRowUpdates.TryReplace(grid, next, out attempted);
+            if (published || !attempted || events != 1 || !view.IsEditingItem ||
+                !ReferenceEquals(view.CurrentEditItem, rows[3]) || !ReferenceEquals(grid.ItemsSource, source) ||
+                (remove ? source.Count != 3 : !ReferenceEquals(source[1], rows[1])))
+                throw new Exception("Reentrant КП editor did not stop the sparse batch and reject fallback.");
+            view.CommitEdit();
         }
     }
 

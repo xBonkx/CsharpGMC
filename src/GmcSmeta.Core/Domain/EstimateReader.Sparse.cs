@@ -45,8 +45,9 @@ public static partial class EstimateReader
             using var r = cmd.ExecuteReader();
             while (r.Read()) fresh[SqlInteger.ReadInt32(r, 0)] = ReadPositionCurrent(r);
         }
-        var totals = Totals.ReadOne(conn, contractId);
-        if (totals is null) return null;
+        TotalsContract? terms=null;SqlWriteValue? vat=null,discount=null;
+        var totals=Totals.ReadOne(conn,contractId,(id,raw,rate)=>{if(id==contractId){vat=NativeTerm(raw);discount=NativeTerm(rate);}},t=>terms=t);
+        if (totals is null || !MatchesSparseHeaderTerms(current,terms,vat,discount)) return null;
         return TryBuildSparse(current, fresh, totals, TagRules.Load(conn), ids.Count, token);
     }
 
@@ -99,19 +100,48 @@ public static partial class EstimateReader
                 fresh[p.Id]=p;
             }
         }
-        var document=WithSparseSqlTotals(conn,contractId,token,schema32Snapshot,
+        var document=WithSparseSqlTotals(conn,current,token,schema32Snapshot,
             (totals,rules) => TryBuildSparse(current,fresh,totals,rules,ids.Count,token,saleRead:saleRead),saleRead);
         if (document is not null && nativeRows is not null)
             foreach (var p in nativeRows.Values) identityReady!(p.Identity,p.Sale);
         return document;
     }
 
-    private static EstimateDocument? WithSparseSqlTotals(SqlConnection conn, int contractId, CancellationToken token,
+    private static SqlWriteValue NativeTerm(object? value)=>SqlWriteValue.From(value is DBNull ? null : value);
+
+    // This is the ordinary cell/markup readback, not a header edit. Reuse
+    // already decoded contract terms, including exact native VAT; the retained
+    // header cannot otherwise be mixed with a new totals projection.
+    private static bool MatchesSparseHeaderTerms(EstimateDocument current,TotalsContract? terms,SqlWriteValue? vat,SqlWriteValue? discount) =>
+        terms is {} t && t.Id==current.ContractId && t.Kind==current.Totals.Kind && t.Form==current.Form &&
+        t.VatRate==current.VatRate && current.NativeVatRate?.Equals(vat)==true && t.SmrMode==current.SmrMode &&
+        t.SmrPercent==current.SmrPercent && (t.SmrMode!="sum" || t.SmrAmount==current.Totals.Smr) &&
+        t.DiscountPercent==current.Totals.DiscountPercent && current.NativeDiscountRate?.Equals(discount)==true &&
+        t.Pnr==current.Totals.Pnr && t.Transport==current.Totals.Transport;
+
+    // Used also when sparse display had to fall back to a full native document:
+    // do not then reuse its preceding graph across changed form/header terms.
+    internal static bool SameFinancialReuseTerms(EstimateDocument before,EstimateDocument after) =>
+        before.ContractId==after.ContractId && before.Totals.Kind==after.Totals.Kind && before.Form==after.Form &&
+        before.FormRuleEvidence is not null && before.FormRuleEvidence==after.FormRuleEvidence &&
+        before.RowRounding==after.RowRounding && before.RoundRows==after.RoundRows && before.VatTop==after.VatTop &&
+        before.VatRate==after.VatRate && before.NativeVatRate?.Equals(after.NativeVatRate)==true &&
+        before.NativeDiscountRate?.Equals(after.NativeDiscountRate)==true &&
+        before.SmrMode==after.SmrMode && before.SmrPercent==after.SmrPercent && (!before.Locked && !after.Locked) &&
+        !before.MoneyFromStages && !after.MoneyFromStages && (before.SmrMode!="sum" || before.Totals.Smr==after.Totals.Smr) &&
+        before.Totals.DiscountPercent==after.Totals.DiscountPercent && before.Totals.Pnr==after.Totals.Pnr && before.Totals.Transport==after.Totals.Transport;
+
+    private static EstimateDocument? WithSparseSqlTotals(SqlConnection conn, EstimateDocument current, CancellationToken token,
         SqlTransaction? snapshot, Func<ContractTotals,TagRules,EstimateDocument?> apply, OrdinarySalesRead? saleRead = null)
     {
-        var (totals,rules) = Totals.ReadOneWithRules(conn,contractId,token,snapshot,rehearsalSchema:snapshot is null ? null : 32,
-            observedTerms: saleRead?.In(snapshot) == true ? saleRead.Terms : null);
-        return totals is null ? null : apply(totals,rules);
+        TotalsContract? terms=null;SqlWriteValue? vat=null,nativeDiscount=null;
+        var (totals,rules)=Totals.ReadOneWithRules(conn,current.ContractId,token,snapshot,rehearsalSchema:snapshot is null ? null : 32,
+            observedTerms:(id,raw,discount)=>
+            {
+                if(id==current.ContractId){vat=NativeTerm(raw);nativeDiscount=NativeTerm(discount);}
+                if(saleRead?.In(snapshot)==true) saleRead.Terms(id,raw,discount);
+            },observedContract:t=>terms=t);
+        return totals is null || !MatchesSparseHeaderTerms(current,terms,vat,nativeDiscount) ? null : apply(totals,rules);
     }
 
     // Display data only. The command keeps its original mask and native readback;
@@ -189,7 +219,7 @@ public static partial class EstimateReader
                 page.MoreInWindow || !page.HasValidContinuationFrom(floor) ||
                 page.Notifications is not [{ Targets:[{ Entity:SqlWriteEntity.Position } target] }] ||
                 target.Id != row.Id || target.Field != field || current.Totals.Positions > SqlFeedSnapshot.MaxLargeRows)
-                return WithSparseSqlTotals(conn,current.ContractId,token,tx,(totals,rules) => WithTotals(current,ids,totals,rules,token,saleRead),saleRead);
+                return WithSparseSqlTotals(conn,current,token,tx,(totals,rules) => WithTotals(current,ids,totals,rules,token,saleRead),saleRead);
 
             return CompleteTotals(conn,tx,current,owner,floor,page.Cursor,token,saleRead);
         }
@@ -204,6 +234,12 @@ public static partial class EstimateReader
             Totals.ClientBasis? advanced = null;
             ContractTotals? totals;
             TagRules? rules = null;
+            TotalsContract? currentTerms=null;SqlWriteValue? vat=null,nativeDiscount=null;
+            void ObserveTerms(int id,object? raw,object? discount)
+            {
+                if(id==current.ContractId){vat=NativeTerm(raw);nativeDiscount=NativeTerm(discount);}
+                saleRead?.Terms(id,raw,discount);
+            }
             if (current.PositionsInOrder is LiteralPositions held && held.Current(current,owner,floor) is { } basis)
             {
                 // Always recheck the inexpensive rule/contract result sets. Never carry a stale
@@ -214,8 +250,9 @@ public static partial class EstimateReader
                 using var cancel = SqlReadCancellation.Register(cmd,token);
                 using var r = SqlReadCancellation.ExecuteReader(cmd,token);
                 rules = TagRules.Read(r);
-                if (!r.NextResult() || Totals.ReadOwnedContractTerms(r,saleRead is null ? null : saleRead.Terms) is not { } terms ||
-                    !basis.MatchesTerms(terms,rules)) return null;
+                if (!r.NextResult() || Totals.ReadOwnedContractTerms(r,ObserveTerms) is not { } terms ||
+                    !MatchesSparseHeaderTerms(current,terms,vat,nativeDiscount) || !basis.MatchesTerms(terms,rules)) return null;
+                currentTerms=terms;
                 var fields = new Dictionary<long,SqlPositionFeedFields> { [row.Id] = mask };
                 var observed = new Dictionary<long,Totals.ClientRow>
                     { [row.Id] = new(row.Id,row.SystemId,row.Qty,row.Price,row.WorkPrice ?? 0m) { Native=native } };
@@ -228,11 +265,11 @@ public static partial class EstimateReader
                 // during the canonical scan already needed, without a second positions query.
                 var capture = new Totals.ClientCapture(requireNative:true);
                 totals = Totals.ReadSqlBatch(conn,new ContractReadScope([current.ContractId]),out rules,
-                    rehearsalSchema:32,token:token,transaction:tx,clientCapture:capture,observedTerms:saleRead is null ? null : saleRead.Terms).SingleOrDefault();
+                    rehearsalSchema:32,token:token,transaction:tx,clientCapture:capture,observedTerms:ObserveTerms,observedContract:t=>currentTerms=t).SingleOrDefault();
                 advanced = capture.Basis;
             }
             else totals = advanced.Document;
-            if (totals is null) return null;
+            if (totals is null || !MatchesSparseHeaderTerms(current,currentTerms,vat,nativeDiscount)) return null;
             return TryBuildSparse(current,new() { [row.Id] = row },totals,rules!,1,token,
                 advanced is null ? null : (positions,rows) => new LiteralPositions(positions,rows,owner,next,advanced),saleRead: saleRead?.In(capture) == true ? saleRead : null);
         }
@@ -301,7 +338,10 @@ public static partial class EstimateReader
         var rounding=rules.RowRounding(current.Form);
         // A sparse publication retains untouched rows. Do not mix their old
         // rule provenance with a new decision, even when the effective bool agrees.
-        if (current.RowRounding != rounding || current.RoundRows != rounding.Effective || totals.Form!=current.Form) return null;
+        if (current.FormRuleEvidence is null || current.FormRuleEvidence!=rules.ExactForm(current.Form) ||
+            current.RowRounding != rounding || current.RoundRows != rounding.Effective || totals.Form!=current.Form ||
+            totals.Id!=current.ContractId || totals.Kind!=current.Totals.Kind || totals.VatRate!=current.VatRate ||
+            current.VatTop!=rules.Has(current.Form,"vat_top")) return null;
         var roundRows = rounding.Effective;
         if (saleRead is not null && rounding.Explicit is not false) saleRead = null;
         var rows = new List<EstimateRow>(current.Rows.Count);

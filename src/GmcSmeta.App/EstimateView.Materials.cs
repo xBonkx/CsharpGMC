@@ -484,6 +484,8 @@ public partial class EstimateView
     // FIFO. The ordinary target planner still proves the displayed value and ID.
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field, bool probeReadback = false)
     {
+        if (_scopedCellBurst is {} textBurst && (probeReadback || textBurst.SupersededOwnRead is not null) &&
+            OrdinaryIdentityTextPrefix(textBurst) && field is not ("name" or "unit")) return false;
         if (_scopedCellBurst?.CompanyRows is not null)
             return !probeReadback && CompanyQuantityAvailable(row.PositionId, "materials") &&
                 _scopedMaterialsCursor is { } cursorForQuantity && ScopedMaterialsCompanyQuantityBasis(row, field, cursorForQuantity) is not null;
@@ -516,7 +518,7 @@ public partial class EstimateView
         if (field is "name" or "unit")
             return !_materialsFilterDeferred && MaterialsPanel.IsVisible && _scopedMaterialsCursor is { } visible &&
                 (_materialsMode != "sup" || row.Parent is { } header && GridSelectionScope.IsCurrentRow(MaterialsGrid, header)) &&
-                IdentityBurstReady(MaterialsCostTabIdentity(row, field, visible), row.PositionId, field, "materials");
+                IdentityBurstReady(MaterialsCostTabIdentity(row, field, visible), row.PositionId, field, "materials",probeReadback);
         if (field is not ("qty" or "price" or "purchase_price") || _materialsMode != "kp" ||
             _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible || _inlineStagesOn || _doc.IsStage || !_isKp ||
             _materialsFilterDeferred || row.IsGroup || row.IsSub || row.IsSystemHeader || row.HasChildren || row.HasFact ||
@@ -1275,6 +1277,7 @@ public partial class EstimateView
         _scopedMaterialsArticles = null;
         _scopedMaterialsCursor = null;
         var version = ++_materialsLoadVersion;
+        RetireChangedAcceptedColdTarget("materials", changedOnly: false);
         using var request = _materialsLoadRequest.Begin();
         var token = request.Token;
         try
@@ -2079,22 +2082,34 @@ public partial class EstimateView
     {
         _materialsSearchDirty = false;
         var grid = MaterialsGrid;
+        var previousSource = grid.ItemsSource;
+        var index = _materialsVisibleRows;
+        bool ContinueStructure()
+        {
+            if (_detached || !ReferenceEquals(grid, MaterialsGrid) ||
+                !ReferenceEquals(previousSource, grid.ItemsSource) || !ReferenceEquals(index, _materialsVisibleRows)) return false;
+            if (!HasGridEdit(grid)) return true;
+            // All callers, including a ready background result and an idle
+            // row-end flush, must keep a live editor on its original source.
+            _materialsFilterDeferred = true;
+            return false;
+        }
+
         // Keep selection, viewport and edit controls for an unchanged view.
         // New authoritative rows always have different references.
         if (grid.ItemsSource is ObservableCollection<MaterialsRow> existing &&
             MaterialsVisibleRows.SameReferences(existing, result))
         {
-            _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
             _materialsFilterDeferred = false;
+            _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
             return;
         }
-        if (deferWhileEditing && HasGridEdit(grid))
-        {
-            _materialsFilterDeferred = true;
-            return;
-        }
+        if (!ContinueStructure()) return;
         _materialsFilterDeferred = false;
         _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
+        // Updating the disclosure chevrons raises synchronous PropertyChanged.
+        // Another editor/source may now own the grid.
+        if (!ContinueStructure()) return;
         if (_materialsPendingOrder is MaterialsTransferRows { IsDisplayed: true } transfer &&
             transfer.SameDocument() && !HasGridEdit(grid))
         {
@@ -2118,6 +2133,7 @@ public partial class EstimateView
         // No full-result hash set is needed, even for large projections.
         var contract = _contractId;
         var source = new ObservableCollection<MaterialsRow>(result);
+        if (!ContinueStructure()) return;
         grid.ItemsSource = source;
         bool IsCurrent() => !_detached && _contractId == contract &&
             ReferenceEquals(grid.ItemsSource, source) && !HasGridEdit(grid);
@@ -2145,38 +2161,51 @@ public partial class EstimateView
         }
     }
 
-    private void MaterialsFillTiles((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts, CostMaterialsData? snapshot = null)
+    private bool MaterialsFillTiles((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts, CostMaterialsData? snapshot = null,
+        Func<bool>? publicationCurrent = null)
     {
+        if (publicationCurrent?.Invoke() == false) return false;
         var data = snapshot ?? _materialsData!;
         var tAmount = data.TransportAmount;
         var tCost = data.TransportCost;
         var (rev, cost, cov) = GmcSmeta.Core.Domain.MaterialsTileTotals.IncludeTransport(counts, tAmount, tCost);
         MatTileRevCaption.Text = tAmount != 0m ? "Цена клиенту (материалы + транспорт)" : "Цена клиенту (материалы)";
+        if (publicationCurrent?.Invoke() == false) return false;
         MatTileRevValue.Text = MatMoney(rev);
+        if (publicationCurrent?.Invoke() == false) return false;
         MatTileCostValue.Text = cost != 0m ? MatMoney(cost) : "не внесена";
+        if (publicationCurrent?.Invoke() == false) return false;
         var transCaption = MatTileTransCaption ??= MatTileTrans.Template?.FindName("MatTileTransCaption", MatTileTrans) as TextBlock;
+        if (publicationCurrent?.Invoke() == false) return false;
         var transValue = MatTileTransValue ??= MatTileTrans.Template?.FindName("MatTileTransValue", MatTileTrans) as TextBlock;
         var noteText = MaterialsTransportNote(data.TransportNoteJson);
+        if (publicationCurrent?.Invoke() == false) return false;
         if (transCaption is not null)
             transCaption.Text = tAmount != 0m
                 ? $"Транспорт · клиенту {MatMoney(tAmount)}" + (noteText.Length > 0 ? "  ·  от поставщика" : "")
                 : "Транспорт · в смете нет";
+        if (publicationCurrent?.Invoke() == false) return false;
         if (transValue is not null)
             transValue.Text = tCost is decimal ourCost
                 ? $"нам {MatMoney(ourCost)}"
                 : tAmount != 0m ? "впишите расход" : "—";
+        if (publicationCurrent?.Invoke() == false) return false;
         MatTileTrans.ToolTip = tCost is decimal cost2
             ? $"Клиенту: {MatMoney(tAmount)}\nНам: {MatMoney(cost2)}\nМаржа на транспорте: {MatMoney(tAmount - cost2)}" +
               (noteText.Length > 0 ? $"\nПосчитано: {noteText}" : "") +
               "\n\nЩёлкните, чтобы поправить, сколько транспорт стоит нам"
             : "Щёлкните и впишите, сколько транспорт стоит нам. Сумма клиенту — из сметы («Транспорт» в итогах сметы)";
         var margin = cov - cost;
+        if (publicationCurrent?.Invoke() == false) return false;
         MatTileMarginCaption.Text = (tAmount != 0m && tCost is not null
             ? "Маржа: материалы + транспорт" : "Маржа на материалах") + (cov == 0m ? "  ·  впишите закуп" : "");
+        if (publicationCurrent?.Invoke() == false) return false;
         MatTileMarginValue.Text = cov != 0m
             ? $"{MatMoney(margin)}  ·  {(margin / cov * 100m).ToString("0.0", Ru)}%"
             : "—";
+        if (publicationCurrent?.Invoke() == false) return false;
         MatTileMarginValue.ToolTip = "Маржа считается по строкам, где известна закупочная цена";
+        return publicationCurrent?.Invoke() != false;
     }
 
     private static string MaterialsTransportNote(string json)
@@ -2258,9 +2287,12 @@ public partial class EstimateView
         _scopedMaterialsEditor = null;
         if (_scopedReadNonce is { } nonce)
         {
-            if (_inputReadback is not null && e.Row.Item is MaterialsRow {IsSub:false, IsGroup:false, IsSystemHeader:false, HasChildren:false,
-                Source:{ParentId:null, NativeProcurementId:null, Fact:null, Work:false, IsAreaSummary:false}} candidate &&
-                ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is { } next && next is ("cost_note" or "qty" or "price" or "purchase_price") &&
+            if (_inputReadback is not null && e.Row.Item is MaterialsRow candidate &&
+                ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is { } next &&
+                (next is ("name" or "unit") ? MaterialsIdentityVisualTarget(_materialsMode,candidate) :
+                    next is ("cost_note" or "qty" or "price" or "purchase_price") &&
+                    candidate is {IsSub:false, IsGroup:false, IsSystemHeader:false, HasChildren:false,
+                        Source:{ParentId:null, NativeProcurementId:null, Fact:null, Work:false, IsAreaSummary:false}}) &&
                 MaterialsGrid is { } grid && GridSelectionScope.IsCurrentRow(grid,candidate) &&
                 ScopedMaterialsTargets(candidate,next,probeReadback:true) is [var target] && target==candidate.PositionId)
                 TryContinueScopedInputReadback("materials");
@@ -2453,6 +2485,10 @@ public partial class EstimateView
     private void MaterialsRefreshExplicitFilter()
     {
         if (MaterialsGrid is null || _materialsUpdatingSystemFilter) return;
+        // This entry also handles explicit disclosure toggles, not just the
+        // scalar filter options. Do not mount an empty native table over a
+        // retired display loan while its real readback is still pending.
+        if (RetireChangedAcceptedColdTarget("materials", changedOnly: false) && _materialsData is null && !_materialsLoading) return;
         if (DeferColdMaterialsFilter()) return;
         HideMaterialsOpeningViewport(_materialsLoadVersion);
         if (_materialsBuilt.Count >= BackgroundSearchRowThreshold &&
@@ -2477,6 +2513,7 @@ public partial class EstimateView
 
     private void MaterialsSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
+        RetireChangedAcceptedColdTarget("materials");
         if (DeferColdMaterialsFilter()) return;
         HideMaterialsOpeningViewport(_materialsLoadVersion);
         if (_materialsData is null || _detached) return;

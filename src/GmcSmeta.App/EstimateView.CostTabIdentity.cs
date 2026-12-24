@@ -69,7 +69,7 @@ public partial class EstimateView
             ? native : null;
     }
 
-    private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode)
+    private bool IdentityBurstReady(SqlEstimateIdentityOriginal? original, long id, string? field, string mode,bool resumingRead=false)
     {
         if (field is not ("name" or "unit") || original is null || !ReferenceEquals(original, _scopedEstimateIdentity) ||
             _inlineStagesOn || _visibleEstimateMode != mode || _estimate is not { Locked: false, MoneyFromStages: false } document ||
@@ -82,9 +82,12 @@ public partial class EstimateView
                 SqlEstimateIdentityCommand.SupportsCostTabRootText(original, id, field) && !original.HasChildren(id) &&
                     (mode!="summary" || !SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(original,_costSummaryData,id,field)))) return false;
         return _scopedCellBurst is { } burst
-            ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) &&
-              burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a => a.Id == id)
-            : ScopedEstimateReady(document);
+            ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode,readingOwn:resumingRead) &&
+              burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a => a.Id == id) &&
+              (!resumingRead && burst.SupersededOwnRead is null ||
+               (!resumingRead || !burst.Running) && OrdinaryIdentityTextPrefix(burst,id) &&
+               SqlEstimateIdentityCommand.SupportsCostTabRootText(original,id,field) && !original.HasChildren(id))
+            : !resumingRead && ScopedEstimateReady(document);
     }
 
     private void QueueMaterialsCostTabIdentity(ScopedMaterialsEditor editor, SqlEstimateIdentityOriginal original, string input)

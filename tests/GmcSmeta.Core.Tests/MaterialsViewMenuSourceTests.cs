@@ -139,7 +139,13 @@ public sealed class MaterialsViewMenuSourceTests
         var swap = source.IndexOf("grid.ItemsSource = source;", start, StringComparison.Ordinal);
         var next = source.IndexOf("private void MaterialsSyncFilters(", start, StringComparison.Ordinal);
         Assert.True(swap > start && next > swap);
-        Assert.Contains("if (deferWhileEditing && HasGridEdit(grid))", source[start..swap]);
+        Assert.Contains("if (!HasGridEdit(grid)) return true;", source[start..swap]);
+        Assert.Contains("_materialsFilterDeferred = true;", source[start..swap]);
+        Assert.Contains("!ReferenceEquals(previousSource, grid.ItemsSource)", source[start..swap]);
+        Assert.Contains("!ReferenceEquals(index, _materialsVisibleRows)", source[start..swap]);
+        var chevrons = source.IndexOf("// Updating the disclosure chevrons", start, StringComparison.Ordinal);
+        var recheck = source.IndexOf("if (!ContinueStructure()) return;", chevrons, StringComparison.Ordinal);
+        Assert.True(chevrons >= start && recheck > chevrons && recheck < swap);
         // The reused row may be absent from Items before the filter and valid
         // after the swap: post-swap validation alone cannot prove its anchor.
         Assert.Contains("GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as MaterialsRow : null", source[start..swap]);

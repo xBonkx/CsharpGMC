@@ -85,15 +85,17 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         : MaterialOperandsCommand;
 
     internal static IReadOnlyList<SqlMaterialMarkupOriginal> ReadCurrent(SqlConnection connection,
-        SqlTransaction transaction, long contractId, IReadOnlyList<long> ids, bool snapshotRead = false)
+        SqlTransaction transaction, long contractId, IReadOnlyList<long> ids, bool snapshotRead = false,
+        CancellationToken token = default)
     {
         if (snapshotRead && (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot))
             throw new InvalidOperationException("Снимок исходных закупок требует активный SNAPSHOT.");
         if (contractId <= 0 || ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count)
             throw new ArgumentException("Exact bounded material selection required.");
         using var command = CreateOperandCommand(connection,transaction,contractId,ids,snapshotRead);
-        using var reader = command.ExecuteReader();
-        return ReadOperands(reader, ids, new OperandReader(contractId), default);
+        using var cancellation=SqlReadCancellation.Register(command,token);
+        using var reader=SqlReadCancellation.ExecuteReader(command,token);
+        return ReadOperands(reader, ids, new OperandReader(contractId), token);
     }
 
     private static SqlCommand CreateOperandCommand(SqlConnection connection,SqlTransaction transaction,long contractId,
@@ -164,6 +166,22 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         internal HashSet<long> Wanted { get; } = ids.ToHashSet();
         internal bool IncludesIndependent => purchased.Length < ids.Length;
         internal IReadOnlyList<SqlMaterialMarkupOriginal>? Complete { get; private set; }
+
+        // The handoff can only complete the exact displayed selection that
+        // requested it. A changed order, fact or procurement membership must
+        // take the existing full read against the current Snapshot instead.
+        internal bool MatchesDisplayedSelection(IReadOnlyList<CostSummaryRow> displayed)
+        {
+            if(displayed.Count!=ids.Length) return false;
+            for(var i=0;i<ids.Length;i++)
+            {
+                var row=displayed[i];
+                var expected=procurements is not null && procurements.TryGetValue(row.Id,out var id)?(long?)id:null;
+                if(row.Id!=ids[i] || !row.ProcurementIdentityKnown || row.Fact || row.FactPrice.HasValue ||
+                    row.NativeProcurementId!=expected) return false;
+            }
+            return true;
+        }
         internal bool Matches(SqlTransaction current, long owner) =>
             owner == contract && ReferenceEquals(current, tx) && current.Connection is not null &&
             current.IsolationLevel == IsolationLevel.Snapshot && ids.Length is > 0 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
@@ -221,9 +239,10 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
                 ? ids.Where(id=>!rows.ContainsKey(id)).ToArray() : null;
 
         internal IReadOnlyList<SqlMaterialMarkupOriginal>? ReadComplete(SqlConnection connection,SqlTransaction current,
-            long owner,Guid epoch,CancellationToken token)
+            long owner,Guid epoch,IReadOnlyList<CostSummaryRow> displayed,CancellationToken token)
         {
-            if(!Matches(current,owner) || !ReferenceEquals(current.Connection,connection) || captureEpoch!=epoch) return null;
+            if(!Matches(current,owner) || !ReferenceEquals(current.Connection,connection) || captureEpoch!=epoch ||
+                !MatchesDisplayedSelection(displayed)) return null;
             if(Complete is not null) return Complete;
             if(MissingPositions(epoch) is not {Length:>0} missing) return null;
             // Do not read the successful original rows again. The exact same
@@ -257,7 +276,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
     }
 
     private static bool MatchesRow(long id,SqlMaterialMarkupOriginal row,IReadOnlyDictionary<long,long>? procurements) =>
-        row.PositionId==id && row.ProcurementId==(procurements is not null && procurements.TryGetValue(id,out var expected) ? (long?)expected : null) &&
+        row.PositionId==id && row.Plan.PositionId==id && row.ProcurementId==(procurements is not null && procurements.TryGetValue(id,out var expected) ? (long?)expected : null) &&
         row.Fact.Value is null;
 
     internal static IReadOnlyList<SqlMaterialMarkupOriginal>? OrderComplete(long[] ids,
@@ -271,6 +290,41 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             ordered[i] = row;
         }
         return ordered;
+    }
+
+    internal static decimal? SummaryPlanDisplay(SqlWriteValue price) => price.Value switch
+    {
+        null => null,
+        double number when double.IsFinite(number) => Money.FromDouble(number),
+        _ => throw new SqlWriteDependencyException("Недоступен исходный плановый закуп Сводной.")
+    };
+
+    // Both the completed handoff and a fresh full read must describe the
+    // very same displayed native roots. In particular, equal displayed
+    // money does not prove that the underlying procurement is unchanged.
+    // Ordinary ineligible roots still use the existing graph predicate.
+    internal static IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? BindSummaryPlans(
+        SqlFinancialGraphOriginal graph,IReadOnlyList<CostSummaryRow> displayed,
+        IReadOnlyList<SqlMaterialMarkupOriginal> native,CancellationToken token)
+    {
+        if(displayed.Count!=native.Count) return null;
+        var owner=graph.Identity;
+        var supports=SqlFinancialGraphCommand.SummaryPlanSelection(graph,displayed.Count,token);
+        var result=new Dictionary<long,SqlMaterialMarkupOriginal>();
+        for(var i=0;i<displayed.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var shown=displayed[i];var row=native[i];
+            if(row.PositionId!=shown.Id || row.Plan.PositionId!=shown.Id || row.Plan.ContractId!=owner.ContractId ||
+                row.Sale.ContractId!=owner.ContractId || row.Plan.ProtocolEpoch!=owner.ProtocolEpoch || row.Sale.ProtocolEpoch!=owner.ProtocolEpoch ||
+                row.Plan.Identity.SystemId!=shown.SystemId || row.Plan.Identity.ObjectId!=owner.ObjectId ||
+                (row.Plan.Identity.Name.Value as string??"")!=shown.Name || (row.Plan.Identity.Unit.Value as string??"")!=shown.Unit ||
+                shown.Fact || shown.FactPrice.HasValue || row.Fact.Value is not null ||
+                shown.ProcurementIdentityKnown && shown.NativeProcurementId!=row.ProcurementId ||
+                SummaryPlanDisplay(row.Plan.Price)!=shown.Plan) return null;
+            if(shown.Plan==shown.UCost && supports(row) && !result.TryAdd(shown.Id,row)) return null;
+        }
+        return result;
     }
 
     internal static decimal? Decimal(SqlWriteValue value) => value.Value switch

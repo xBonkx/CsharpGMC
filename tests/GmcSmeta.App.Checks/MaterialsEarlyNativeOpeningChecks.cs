@@ -195,6 +195,7 @@ internal static class MaterialsEarlyNativeOpeningChecks
                     }
                 }
             }
+            CheckPublicationEditorFence(page, view);
         }
         finally
         {
@@ -207,6 +208,57 @@ internal static class MaterialsEarlyNativeOpeningChecks
             panel.Visibility = previousVisibility;
             panel.Child = previousChild;
             SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void CheckPublicationEditorFence(EstimateView page, EstimateMaterialsPanel view)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(EstimateView);
+        void Call(string method, params object?[] args) => type.GetMethod(method, flags)!.Invoke(page, args);
+        var indexField = type.GetField("_materialsVisibleRows", flags)!;
+        var deferredField = type.GetField("_materialsFilterDeferred", flags)!;
+        var oldDeferred = deferredField.GetValue(page);
+        var grid = view.MaterialsGrid;
+        var header = new Row { IsSystemHeader = true, SystemId = 1, Name = "Система", IsExpanded = false };
+        var held = new Row { Parent = header, PositionId = 1, SystemId = 1, Name = "Редактирование" };
+        var match = new Row { Parent = header, PositionId = 2, SystemId = 1, Name = "Клапан" };
+        var rows = new[] { header, held, match };
+        var index = new MaterialsVisibleRows(rows);
+        indexField.SetValue(page, index);
+        view.MaterialsSearch.Text = "клапан";
+        var filtered = index.FilterCurrent("клапан", false, false, null);
+        var source = new ObservableCollection<Row>(rows);
+        grid.ItemsSource = source;
+        var editView = (IEditableCollectionView)grid.Items;
+        bool began = false;
+        // The chevron notification is part of publishing a prepared filter.
+        // Another input transaction may start there, after the initial guard.
+        header.PropertyChanged += (_, _) =>
+        {
+            if (began) return;
+            began = true;
+            editView.EditItem(held);
+        };
+        try
+        {
+            Call("PublishMaterialsFilter", filtered, false);
+            if (!began || !editView.IsEditingItem || !ReferenceEquals(editView.CurrentEditItem, held) ||
+                !ReferenceEquals(grid.ItemsSource, source) || source.Count != 3 || !(bool)deferredField.GetValue(page)!)
+                throw new Exception("A ready Materials filter discarded an editor opened during disclosure notification.");
+            editView.CommitEdit();
+            // The common publication now has no live editor; the same exact
+            // confirmed filter may finally change membership.
+            Call("PublishMaterialsFilter", filtered, false);
+            if (ReferenceEquals(grid.ItemsSource, source) || grid.Items.Count != 2 || grid.Items.Contains(held) ||
+                (bool)deferredField.GetValue(page)!)
+                throw new Exception("The deferred Materials filter did not settle after the editor closed.");
+        }
+        finally
+        {
+            if (editView.IsEditingItem) editView.CommitEdit();
+            deferredField.SetValue(page, oldDeferred);
+            grid.ItemsSource = null;
         }
     }
 }

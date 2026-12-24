@@ -233,6 +233,15 @@ public partial class EstimateView
         return null;
     }
 
+    // The cold accepted viewport checks after each CollectionChanged. The
+    // selected missing mask is derived solely from the same selected kinds.
+    private bool SummaryOptionsStillCurrent(SummaryProjectionOptions old) =>
+        old.Search == (SummarySearch?.Text ?? "") && old.Mode == _summaryMode && old.Sort == _summarySort &&
+        old.MissingOnly == _summaryMissingOn && (!_summaryMissingOn || old.MarkKinds.SetEquals(SummaryMissingSelected())) &&
+        old.Systems.SetEquals(_summarySelectedSystems) &&
+        old.CollapsedSystems.SetEquals(_summarySearchSystems.IsSearching ? _summarySearchSystems.SearchCollapsed : _collapsedSummarySystems) &&
+        old.CollapsedSuppliers.SetEquals(_summarySearchSuppliers.IsSearching ? _summarySearchSuppliers.SearchCollapsed : _collapsedSummarySuppliers);
+
     private static bool SameSummaryProjectionOptions(SummaryProjectionOptions options, SummaryProjectionOptions old) =>
         !(options.Search != old.Search || options.Mode != old.Mode || options.Sort != old.Sort ||
             options.MissingOnly != old.MissingOnly || options.MissingMask != old.MissingMask ||

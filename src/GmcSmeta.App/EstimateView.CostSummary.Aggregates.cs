@@ -276,12 +276,13 @@ public partial class EstimateView
         ClearSummaryAggregateLabels();
     }
 
-    private void PaintSummaryTileValues(SummaryProjection result, CostMissingPriceIndex missing, int? matches = null)
+    private bool PaintSummaryTileValues(SummaryProjection result, CostMissingPriceIndex missing, int? matches = null,
+        Func<bool>? publicationCurrent = null)
     {
-        SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, result.AmountSnapshot.Data,
+        return SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, result.AmountSnapshot.Data,
             result.Amounts, result.Filtered, missing.CountAny(CostMissingPrice.MaterialCost),
             _summaryDraftShown ?? result.FoldedVisible ?? result.Shown, result.AmountSnapshot.Data.Rows.Count,
-            matches ?? (result.FoldedVisible.HasValue ? result.Shown : null));
+            matches ?? (result.FoldedVisible.HasValue ? result.Shown : null), publicationCurrent);
     }
 
     private void PaintSummaryContractPreview(ContractTotals contract)

@@ -50,8 +50,13 @@ internal static class EstimateGridRowUpdates
         }
     }
 
-    internal static bool TryReplace(DataGrid grid, IReadOnlyList<EditableEstimateRow> next, bool allowSortKeyChange = false)
+    internal static bool TryReplace(DataGrid grid, IReadOnlyList<EditableEstimateRow> next, bool allowSortKeyChange = false) =>
+        TryReplace(grid, next, out _, allowSortKeyChange);
+
+    internal static bool TryReplace(DataGrid grid, IReadOnlyList<EditableEstimateRow> next,
+        out bool attempted, bool allowSortKeyChange = false)
     {
+        attempted = false;
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count != next.Count || grid.Items.SortDescriptions.Count != 0 ||
             grid.Items.GroupDescriptions?.Count > 0 ||
@@ -83,20 +88,30 @@ internal static class EstimateGridRowUpdates
         var current = grid.CurrentCell;
         var currentRow = GridSelectionScope.IsCurrentVisibleCell(grid, current) &&
             current.Item is EditableEstimateRow item ? Map(item) : null;
+        // Distinguish an ineligible delta from an interrupted publication.
+        // Another editor/source can appear in any CollectionChanged callback.
+        attempted = true;
+        if (!ReferenceEquals(grid.ItemsSource, existing) || GridEditInteraction.HasLayoutBlockingEdit(grid)) return false;
         var canRestore = BeginSelectionPublication(grid, existing);
         foreach (var i in changed)
+        {
+            if (!canRestore()) return false;
             existing[i] = next[i]; // NotifyCollectionChangedAction.Replace, never Reset.
+        }
 
         // WPF may drop selected/current items when their model is replaced.
         // Restore only the lost selection and retain the original column.
-        GridSelectionScope.RestoreResolvedRows(grid, selection, null, currentRow, current.Column, canRestore);
-        return true;
+        return GridSelectionScope.RestoreResolvedRows(grid, selection, null, currentRow, current.Column, canRestore) && canRestore();
     }
 
     // A small optimistic deletion is a collection delta, not an ItemsSource reset.
     // Validate the entire target sequence before emitting any WPF notifications.
-    internal static bool TryRemove(DataGrid grid, IReadOnlyList<EditableEstimateRow> next)
+    internal static bool TryRemove(DataGrid grid, IReadOnlyList<EditableEstimateRow> next) =>
+        TryRemove(grid, next, out _);
+
+    internal static bool TryRemove(DataGrid grid, IReadOnlyList<EditableEstimateRow> next, out bool attempted)
     {
+        attempted = false;
         if (grid.ItemsSource is not ObservableCollection<EditableEstimateRow> existing ||
             existing.Count <= next.Count || existing.Count - next.Count > MaxReplacements ||
             grid.Items.SortDescriptions.Count != 0 || grid.Items.GroupDescriptions?.Count > 0 ||
@@ -125,11 +140,20 @@ internal static class EstimateGridRowUpdates
             GridSelectionScope.IsCurrentVisibleCell(grid, current) ? current.Item as EditableEstimateRow : null);
         var neighbor = primaryIndex >= 0 && targets.Primary is null && targets.Selected.Length == 0
             ? NeighborAfterRemoval(existing, next, primaryIndex) : null;
+        attempted = true;
+        if (!ReferenceEquals(grid.ItemsSource, existing) || GridEditInteraction.HasLayoutBlockingEdit(grid)) return false;
         var canRestore = BeginSelectionPublication(grid, existing);
-        foreach (var (index, row) in replace) existing[index] = row;
-        for (var i = remove.Count - 1; i >= 0; i--) existing.RemoveAt(remove[i]);
-        RestoreDeleteSelection(grid, targets, neighbor, current.Column, canRestore);
-        return true;
+        foreach (var (index, row) in replace)
+        {
+            if (!canRestore()) return false;
+            existing[index] = row;
+        }
+        for (var i = remove.Count - 1; i >= 0; i--)
+        {
+            if (!canRestore()) return false;
+            existing.RemoveAt(remove[i]);
+        }
+        return RestoreDeleteSelection(grid, targets, neighbor, current.Column, canRestore) && canRestore();
     }
 
     /// <summary>Restore stable identities on full rebind, not temporary

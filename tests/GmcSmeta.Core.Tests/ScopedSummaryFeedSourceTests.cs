@@ -58,7 +58,7 @@ public sealed class ScopedSummaryFeedSourceTests
     {
         var grid = Source("EstimateView.CostSummary.cs").Replace("\r\n", "\n");
         Assert.Contains("grid.UnselectAllCells();\n            if (!ContinueStructure()) return false;\n            grid.CurrentCell = default;", grid);
-        Assert.Contains("patch.ApplyStructure(source, continuePublication is null ? null : ContinueStructure)", grid);
+        Assert.Contains("patch.ApplyStructure(source, ContinueStructure)", grid);
         Assert.Contains("expectedSource = source;\n            grid.ItemsSource = source;\n            if (!ContinueStructure()) return;", grid);
         Assert.Contains("continuePublication?.Invoke(ReferenceEquals(grid.ItemsSource, expectedSource))", grid);
         var sequence = Source("SummaryRowSequence.cs");

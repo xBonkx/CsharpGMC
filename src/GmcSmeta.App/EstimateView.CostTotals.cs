@@ -161,6 +161,7 @@ public partial class EstimateView
     private void SupersedeTotalsRead()
     {
         ++_totalsLoadVersion;
+        RetireChangedAcceptedColdTarget("totals", changedOnly: false);
         _totalsLoading = false;
         SyncTotalsEditAvailability();
         _totalsLoadRequest.Cancel();
@@ -273,6 +274,7 @@ public partial class EstimateView
         _totalsRevision = "";
         SyncTotalsEditAvailability();
         var version = ++_totalsLoadVersion;
+        RetireChangedAcceptedColdTarget("totals", changedOnly: false);
         using var request = _totalsLoadRequest.Begin();
         var token = request.Token;
         bool ScopedContextCurrent() => CostReadCurrent(request, version, _totalsLoadVersion, contract, connection) &&

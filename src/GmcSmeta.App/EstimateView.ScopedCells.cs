@@ -758,10 +758,24 @@ public partial class EstimateView
             _ => false
         };
 
+    private bool OrdinaryIdentityTextPrefix(ScopedCellBurst burst,long? nextId=null)
+    {
+        if(burst.Arrival is not null || _scopedEstimateIdentity is not {} source ||
+            !ReferenceEquals(_scopedIdentityCursor,burst.Cursor) || burst.Accepted.Count==0) return false;
+        var ids=new HashSet<long>();
+        return burst.Accepted.All(a=>ids.Add(a.Id) && a.Id!=nextId && PendingOrConfirmedPrice(a) &&
+            a.Command.Adapter is SqlEstimateIdentityCommand text && ReferenceEquals(text.Intent,a.Command.Intent) &&
+            text.MatchesOrdinaryTextQueueOriginal(source,a.Id,a.Field));
+    }
+
     private bool ScopedInputLaneAllows(ScopedCellBurst burst,SqlWritePreparedCommand next,IWarmInput? requiredPrefix=null,
         ScopedCellInput? predecessor=null,SqlScopedNumericCell? otherFieldOriginal=null) =>
         ScopedInputLaneReady(burst.Document,_visibleEstimateMode,requiredPrefix) && ReferenceEquals(burst,_scopedCellBurst) &&
         next.FixtureNonce==burst.Nonce && ScopedQueueIntentCurrent(next,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+        (requiredPrefix is null && predecessor is null && burst.SupersededOwnRead is not null &&
+            OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>a.Command.FixtureNonce==burst.Nonce &&
+                ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
+                SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next)) ||
         DirectInput(next) && burst.Accepted.All(a => a.Command.FixtureNonce==burst.Nonce &&
             ScopedQueueIntentCurrent(a.Command,burst.Connection,burst.Nonce,burst.Cursor.ProtocolEpoch) &&
             PendingOrConfirmedPrice(a) && DirectInput(a.Command) && a.Command.Intent.OperationId!=next.Intent.OperationId &&
@@ -772,7 +786,7 @@ public partial class EstimateView
                 (requiredPrefix is WarmEstimateNumber sale && ReferenceEquals(sale.Input,a) ||
                  requiredPrefix is WarmRootArrival quantity && ReferenceEquals(quantity.First,a)) && ReferenceEquals(a,predecessor) &&
                 otherFieldOriginal is not null && a.Command.Adapter is SqlPurchasePriceKeyCommand first &&
-                next.Adapter is SqlPurchasePriceKeyCommand second && second.FollowsLiteralEstimateField(first,otherFieldOriginal)));
+                next.Adapter is SqlPurchasePriceKeyCommand second && second.FollowsLiteralEstimateField(first,otherFieldOriginal))));
 
     private sealed record InputReadback(long Request,CancellationTokenSource Read,ScopedCellBurst Burst,
         ScopedCells Cells,ContractCellSaveQueue Queue,SqlWriteFeedCursor? Observed,long Visit,string Mode)
@@ -805,7 +819,8 @@ public partial class EstimateView
         (_scopedAttachFloor is null || burst.Cursor.IsCompletedContinuationOf(_scopedAttachFloor)) &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(burst.Cursor) && _scopedFeedCursor.Version==burst.Cursor.Version) &&
         ScopedCellBurstCurrent(burst,_visibleEstimateMode=="estimate" ? null : _visibleEstimateMode,readingOwn:true) &&
-        (burst.Arrival is null ? burst.Accepted.All(a=>ExactInputReceipt(burst,a)) :
+        (burst.Arrival is null ? burst.Accepted.All(a=>ExactInputReceipt(burst,a)) ||
+            OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a)) :
             NavigableCellTab is {} tab && ReferenceEquals(tab.Burst,burst) && CurrentWarmReadImage(tab) &&
             WarmPaintPrefix(tab,_visibleEstimateMode,burst.Accepted.Count) is not null);
 
@@ -1919,6 +1934,7 @@ public partial class EstimateView
             (row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary ||
                 !pair.AllowsNext(row.Id, field) && !HasIndependentPairNumberSource(groupBurst, pair, row, field))) return false;
         if (field is "name" or "unit") return CanEditIdentityCell(row, field);
+        if (_scopedCellBurst is {SupersededOwnRead:not null} textBurst && OrdinaryIdentityTextPrefix(textBurst)) return false;
         if (CanEditIdentityCell(row, field) || CanEditFinancialCell(row, field)) return true;
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||

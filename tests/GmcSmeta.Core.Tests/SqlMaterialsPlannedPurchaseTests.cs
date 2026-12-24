@@ -209,6 +209,35 @@ public sealed class SqlMaterialsPlannedPurchaseTests
             SqlFinancialGraphCommand.SummaryPlanSelection(graph, 2, new CancellationToken(true))(row));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(71L)]
+    public void SharedAndFreshPlanPublicationBindEveryDisplayedNativeRootBeforeExposingAnEditor(long? procurement)
+    {
+        var (graph,row)=Original(procurement,null,Math.BitIncrement(2d));
+        var shown=new CostSummaryRow(3,2,"Example","pcs",1m,"",2m,9m,0m,0m,false,false,false,false,
+            2m,9m,null,null,false,2m,false,false) {ProcurementIdentityKnown=true,NativeProcurementId=procurement};
+        IReadOnlyDictionary<long,SqlMaterialMarkupOriginal>? Bind(CostSummaryRow display,SqlMaterialMarkupOriginal current)=>
+            SqlMaterialMarkupOriginal.BindSummaryPlans(graph,[display],[current],default);
+        Assert.Same(row,Bind(shown,row)![3]);
+        // If the display did not have a native procurement identity, only the
+        // current full operand read can provide one (never the handoff).
+        Assert.Same(row,Bind(shown with {ProcurementIdentityKnown=false},row)![3]);
+        Assert.Null(Bind(shown,row with {ProcurementId=procurement is null?71L:72L}));
+        Assert.Null(Bind(shown,row with {Fact=SqlWriteValue.From(0d)}));
+        Assert.Null(Bind(shown with {Fact=true,FactPrice=0m},row));
+        Assert.Null(Bind(shown with {Id=4},row));
+        Assert.Null(Bind(shown with {SystemId=10},row));
+        Assert.Null(Bind(shown with {Name="Другой"},row));
+        Assert.Null(Bind(shown with {Unit="м"},row));
+        Assert.Null(Bind(shown with {Plan=3m,UCost=3m},row));
+        Assert.Null(SqlMaterialMarkupOriginal.BindSummaryPlans(graph,[shown,shown with {Id=4}],[row],default));
+        var foreign=Original(procurement,null,Math.BitIncrement(2d)).Row;
+        Assert.Null(Bind(shown,foreign)); // exact epoch belongs to its own graph
+        var linked=graph.Graph.Cells.ToDictionary();linked[new(SqlWriteEntity.Position,4,"parent_id")]=SqlWriteValue.From(3L);
+        Assert.Empty(SqlMaterialMarkupOriginal.BindSummaryPlans(graph with {Graph=new(1,linked)},[shown],[row],default)!);
+    }
+
     [Fact]
     public void MissingDifferentOrUnexpectedProcurementOriginalReturnsToWholeKeyedRead()
     {
@@ -302,7 +331,12 @@ public sealed class SqlMaterialsPlannedPurchaseTests
         Assert.True(read >= 0 && check > read && publish > check);
         Assert.Contains("MaterialsPlannedPurchasePositionId: long id", body);
         Assert.Contains("catch (SqlWriteDependencyException) { return null; }", body);
-        Assert.DoesNotContain("catch (Exception", body);
+        // An optional sparse proof can fail closed before the full native
+        // reader; the actual plan receipt check still has only its narrow catch.
+        int fallback=body.IndexOf("var basis = ReadScopedFinancialBasis(",StringComparison.Ordinal);
+        int proofCatch=body.IndexOf("catch (Exception ex) when (ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)",StringComparison.Ordinal);
+        Assert.True(proofCatch>=0 && fallback>proofCatch && read>fallback);
+        Assert.DoesNotContain("catch (Exception",body[fallback..]);
         Assert.DoesNotContain("catch (OperationCanceledException", body);
 
         var parent = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));

@@ -83,6 +83,61 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         AssertDocumentsEqual(EstimateReader.Load(_conn,_contract),sparse);
     }
 
+    [Theory]
+    [InlineData("vat", "vat_rate=21")]
+    [InlineData("mode", "smr_mode='percent'")]
+    [InlineData("smr-percent", "smr_percent=13.25")]
+    [InlineData("smr-sum", "smr_amount=51.125")]
+    [InlineData("pnr", "pnr_amount=31.125")]
+    [InlineData("transport", "transport_amount=22.125")]
+    [InlineData("vat-top", "{\"round_rows\":true,\"vat_top\":true}")]
+    [InlineData("basis", "{\"round_rows\":true,\"basis\":true}")]
+    [InlineData("numbering", "{\"round_rows\":true,\"num_manual\":true}")]
+    [InlineData("ks", "{\"round_rows\":true,\"ks_dns\":true}")]
+    [InlineData("raw-rules", "{\"round_rows\":true}")]
+    public void ChangedFinancialHeaderOrRulesRequireFullReadbackBeforeRetainingRowsOrGraph(string defect,string change)
+    {
+        Database.Exec(_conn,$"UPDATE contracts SET smr_mode='sum',vat_rate=20,smr_amount=12,smr_percent=0,pnr_amount=0,transport_amount=0 WHERE id={_contract}");
+        var before=EstimateReader.Load(_conn,_contract);
+        if(defect is "vat-top" or "basis" or "numbering" or "ks" or "raw-rules")
+        {
+            using var rule=_conn.CreateCommand();rule.CommandText="UPDATE tags SET rules=$rules WHERE [key]='tst'";
+            rule.Parameters.AddWithValue("$rules",change);rule.ExecuteNonQuery();
+        }
+        else Database.Exec(_conn,$"UPDATE contracts SET {change} WHERE id={_contract}");
+        Database.Exec(_conn,$"UPDATE positions SET qty=3 WHERE id={_otherSystemRow}");
+        Assert.Null(EstimateReader.ReadSparse(_conn,_contract,before,[_otherSystemRow]));
+        var current=EstimateReader.Load(_conn,_contract);
+        Assert.False(EstimateReader.SameFinancialReuseTerms(before,current));
+        Database.Exec(_conn,$"UPDATE positions SET qty=4 WHERE id={_otherSystemRow}");
+        var actual=EstimateReader.Load(_conn,_contract);
+        var sparse=Assert.IsType<EstimateDocument>(EstimateReader.ReadSparse(_conn,_contract,current,[_otherSystemRow]));
+        Assert.True(EstimateReader.SameFinancialReuseTerms(current,sparse));
+        AssertDocumentsEqual(actual,sparse);
+        Assert.Same(current.PositionsInOrder.Single(r=>r.Id==_top),sparse.PositionsInOrder.Single(r=>r.Id==_top));
+    }
+
+    [Fact]
+    public void NativeRateChangeCannotHideBehindTheSameDisplayedNumber()
+    {
+        Database.Exec(_conn,$"UPDATE contracts SET vat_rate=20 WHERE id={_contract}");
+        var before=EstimateReader.Load(_conn,_contract);
+        using(var sql=_conn.CreateCommand())
+        {
+            sql.CommandText=$"UPDATE contracts SET vat_rate=$rate WHERE id={_contract}";
+            sql.Parameters.AddWithValue("$rate",Math.BitIncrement(20d));
+            sql.ExecuteNonQuery();
+        }
+        var current=EstimateReader.Load(_conn,_contract);
+        Assert.Equal(before.VatRate,current.VatRate);
+        Assert.NotEqual(before.NativeVatRate,current.NativeVatRate);
+        Assert.False(EstimateReader.SameFinancialReuseTerms(before,current));
+        Assert.Null(EstimateReader.ReadSparse(_conn,_contract,before,[_otherSystemRow]));
+        // Missing/SQL NULL is not the native value zero, even when the displayed
+        // discount is zero. No stale graph can borrow that edited evidence.
+        Assert.False(EstimateReader.SameFinancialReuseTerms(before,before with {NativeDiscountRate=SqlWriteValue.From(0d)}));
+    }
+
     [Fact]
     public void OpeningSectionReusesExactRoundedTopRowsIncludingSubsectionsOnlyOnce()
     {
@@ -218,11 +273,11 @@ public sealed class EstimateSparseReadbackTests : IDisposable
             using var r=cmd.ExecuteReader(); Assert.True(r.Read());
             return new(r,_contract,_top);
         }
-        var original=EstimateReader.Load(_conn,_contract);
+        var original=EstimateReader.Load(_conn,_contract,includeDiscount:true);
         Database.Exec(_conn,$"UPDATE positions SET price=2.67499951 WHERE id={_top}");
         var first=Assert.IsType<EstimateDocument>(Capture(SqlPositionFeedFields.SalePrice)
             .CompleteTotals(_conn,null,original,owner,At(1),At(2),default));
-        AssertDocumentsEqual(EstimateReader.Load(_conn,_contract),first);
+        AssertDocumentsEqual(EstimateReader.Load(_conn,_contract,includeDiscount:true),first);
 
         var field=changed==SqlPositionFeedFields.SalePrice ? "price" : "qty";
         Database.Exec(_conn,$"UPDATE positions SET {field}=2.125 WHERE id={_top}");
@@ -234,7 +289,7 @@ public sealed class EstimateSparseReadbackTests : IDisposable
             Assert.Null(Capture(changed).CompleteTotals(_conn,null,first,owner,At(2),At(3),default));
             Database.Exec(_conn,$"UPDATE positions SET price=2.67499951 WHERE id={_top}");
         }
-        var expected=EstimateReader.Load(_conn,_contract);
+        var expected=EstimateReader.Load(_conn,_contract,includeDiscount:true);
         var terminal=Capture(changed);
         // Any whole numeric requery now fails. Rules/contract still come from SQL;
         // selected terminal row is the already captured native postimage.
@@ -383,6 +438,9 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         Assert.Equal(full.MoneyFromStages, sparse.MoneyFromStages);
         Assert.Equal(full.RoundRows, sparse.RoundRows);
         Assert.Equal(full.RowRounding,sparse.RowRounding);
+        Assert.Equal(full.FormRuleEvidence,sparse.FormRuleEvidence);
+        Assert.Equal(full.NativeVatRate,sparse.NativeVatRate);
+        Assert.Equal(full.NativeDiscountRate,sparse.NativeDiscountRate);
         Assert.Equal(full.BasisAllowed, sparse.BasisAllowed);
         Assert.Equal(full.PrintManualNumbering, sparse.PrintManualNumbering);
         Assert.Equal(full.KpPhase, sparse.KpPhase);

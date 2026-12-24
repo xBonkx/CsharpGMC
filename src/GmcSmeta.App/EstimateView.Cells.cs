@@ -109,13 +109,14 @@ public partial class EstimateView
         // Only a new real editor may interrupt its own read-only ACK snapshot. Never
         // do this in CanExecute or formula/text getters (they also run during layout).
         if (_refreshing && _scopedCellBurst is { Running:false, CostTabOwner:null, PurchasePair:null } burst &&
-            !burst.Accepted.Any(input=>input.Id==row.Id) && OrdinaryEstimateMoneyOwner && _estimate is {Locked:false} &&
+            !burst.Accepted.Any(input=>input.Id==row.Id) && _estimate is {Locked:false} &&
             !row.IsVirtual && !row.IsSystem && !row.IsSub && !row.IsGroup && !row.IsAreaSummary && !row.OutOfKp &&
             RowViewIndex.ByPositionId.TryGetValue(row.Id,out var displayed) && ReferenceEquals(row,displayed) &&
-            // Renaming even another row owns contract membership. Do not steal its
-            // predecessor's read for an editor that the real scoped writer would refuse.
-            field is ("qty" or "price" or "work_price") && _scopedCells is { } cells &&
-            CanProjectIndependentLeaf(row.Source,field,cells))
+            // Ordinary names/units can supersede only their own exact text
+            // receipt prefix, never a financial or grouped readback.
+            (field is ("name" or "unit") ? IdentityBurstReady(_scopedEstimateIdentity,row.Id,field,"estimate",resumingRead:true) :
+                OrdinaryEstimateMoneyOwner && !OrdinaryIdentityTextPrefix(burst) && field is ("qty" or "price" or "work_price") && _scopedCells is { } cells &&
+                CanProjectIndependentLeaf(row.Source,field,cells)))
             TryContinueScopedInputReadback("estimate");
         e.Cancel = !CanEditEstimateCell(row, field);
     }

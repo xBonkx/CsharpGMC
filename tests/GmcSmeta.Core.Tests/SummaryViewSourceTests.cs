@@ -236,12 +236,12 @@ public sealed class SummaryViewSourceTests
         var replace = source[start..end];
         Assert.Contains("var patch = SummaryRowSequence.PreparePatch(source, built);", replace);
         Assert.Contains("if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);", replace);
-        Assert.Contains("if (editing && patch.Structural) { _summaryDeferredRows = built; return; }", replace);
-        // The order-only branch has its own earlier guard. The editor
-        // deferral must precede the structural patch's actual clear.
-        Assert.Contains("(!orderOnly || !HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null)", replace);
+        Assert.Contains("if (!HasGridEdit(grid)) return true;", replace);
+        Assert.Contains("if (!orderOnly) _summaryDeferredRows = built;", replace);
+        Assert.Contains("if (!orderOnly && !patch.ApplyPresentation(ContinuePresentation)) return;", replace);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, expectedSource);", replace);
         var clear = replace.IndexOf("if (!ClearBeforeStructure() || !patch.ApplyStructure", StringComparison.Ordinal);
-        var patch = replace.IndexOf("patch.ApplyStructure(source, continuePublication is null ? null : ContinueStructure)", StringComparison.Ordinal);
+        var patch = replace.IndexOf("patch.ApplyStructure(source, ContinueStructure)", StringComparison.Ordinal);
         var dispatch = replace.IndexOf("grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded", StringComparison.Ordinal);
         var restore = replace.IndexOf("RestoreCandidates(grid.Items.OfType<SummaryRow>()", StringComparison.Ordinal);
         var current = replace.IndexOf("new DataGridCellInfo(restoredCurrent, column)", StringComparison.Ordinal);
@@ -249,8 +249,8 @@ public sealed class SummaryViewSourceTests
         Assert.True(clear >= 0 && patch > clear && dispatch > patch && restore > dispatch && current > restore && fenced > current);
         Assert.Contains("grid.UnselectAllCells();", replace);
         Assert.Contains("grid.CurrentCell = default;", replace);
-        var defer = replace.IndexOf("if (editing && patch.Structural) { _summaryDeferredRows = built; return; }", StringComparison.Ordinal);
-        Assert.True(defer >= 0 && defer < clear);
+        var guard = replace.IndexOf("if (!ContinueStructure()) return;", replace.IndexOf("if (!orderOnly && !patch.ApplyPresentation", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < clear);
         Assert.Contains("if (HasGridEdit(grid)) return;", replace);
         Assert.Contains("() => IsCurrent() && !HasGridEdit(grid)", replace);
         // Horizontal scrolling can raise UI callbacks before vertical restoration.

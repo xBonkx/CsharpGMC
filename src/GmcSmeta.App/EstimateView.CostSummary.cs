@@ -196,6 +196,7 @@ public partial class EstimateView
         _summarySearchDebounce?.Stop();
         CancelSummarySearchProjection();
         _summaryLoadVersion++;
+        RetireChangedAcceptedColdTarget("summary", changedOnly: false);
         ++_summaryViewRestoreGeneration;
         _summaryLoading = false;
         _summaryLoadRequest.Cancel();
@@ -327,6 +328,7 @@ public partial class EstimateView
         _scopedSummaryTransfer = null;
         SummaryUpdateTransferButton();
         var version = ++_summaryLoadVersion;
+        RetireChangedAcceptedColdTarget("summary", changedOnly: false);
         using var request = _summaryLoadRequest.Begin();
         var token = request.Token;
         Task? pendingRead = null;
@@ -682,9 +684,26 @@ public partial class EstimateView
     {
         var grid = SummaryGrid;
         var expectedSource = grid.ItemsSource;
-        bool ContinueStructure() => continuePublication?.Invoke(ReferenceEquals(grid.ItemsSource, expectedSource)) != false &&
-            (!orderOnly || !HasGridEdit(grid) && GridEditInteraction.EditingCellContent(grid) is null);
-        if (!ContinueStructure()) return;
+        // The detached worker can also publish without an explicit SQL-owner
+        // callback. In both paths, an old patch must stop at a replacement
+        // collection or an editor opened synchronously by a WPF notification.
+        bool ContinueSource() => continuePublication?.Invoke(ReferenceEquals(grid.ItemsSource, expectedSource)) != false &&
+            ReferenceEquals(grid.ItemsSource, expectedSource);
+        bool ContinuePresentation()
+        {
+            if (!ContinueSource()) return false;
+            if (GridEditInteraction.EditingCellContent(grid) is null) return true;
+            if (!orderOnly) _summaryDeferredRows = built;
+            return false;
+        }
+        bool ContinueStructure()
+        {
+            if (!ContinueSource()) return false;
+            if (!HasGridEdit(grid)) return true;
+            if (!orderOnly) _summaryDeferredRows = built;
+            return false;
+        }
+        if (!ContinueSource() || orderOnly && !ContinueStructure()) return;
         if (!forceRebind && !orderOnly && _summaryPendingView is null && _summaryOpening is { } opening &&
             ReferenceEquals(opening.Rows, built) && ReferenceEquals(expectedSource, opening.Source))
         {
@@ -703,11 +722,7 @@ public partial class EstimateView
         // The editor can retain its cell after the collection transaction
         // ends. Keep the confirmed snapshot, but defer even in-place row
         // updates until WPF releases the editor (CellEditEnding flush).
-        if (GridEditInteraction.EditingCellContent(grid) is not null)
-        {
-            _summaryDeferredRows = built;
-            return;
-        }
+        if (!ContinuePresentation()) return;
 
         var state = _summaryPendingView;
         var source = grid.ItemsSource as ObservableCollection<SummaryRow>;
@@ -742,12 +757,15 @@ public partial class EstimateView
             // selection/viewport stays in place, so no capture is necessary.
             var patch = SummaryRowSequence.PreparePatch(source, built);
             if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);
-            if (!orderOnly && !patch.ApplyPresentation(continuePublication is null ? null : ContinueStructure)) return;
-            if (editing && patch.Structural) { _summaryDeferredRows = built; return; }
+            if (!orderOnly && !patch.ApplyPresentation(ContinuePresentation)) return;
             if (!patch.Structural && _summaryPendingView is null) return;
             if (patch.Structural)
             {
-                if (!ClearBeforeStructure() || !patch.ApplyStructure(source, continuePublication is null ? null : ContinueStructure)) return;
+                if (!ContinueStructure()) return;
+                // Presentation notifications may have opened/closed an editor
+                // or moved selection since the initial plan was captured.
+                state ??= CaptureSummaryView(grid);
+                if (!ClearBeforeStructure() || !patch.ApplyStructure(source, ContinueStructure)) return;
             }
         }
         else
@@ -862,27 +880,42 @@ public partial class EstimateView
     }
 
     // ------------------------------------------------------------------ tiles
-    private void SummaryFillTiles(decimal mCost, decimal mSell, decimal wCost, decimal wSell,
-        CostSummaryData data, CostSummaryAmounts amounts, bool filtered, int nNocost, int shownRows, int totalRows, int? matchingRows = null)
+    private bool SummaryFillTiles(decimal mCost, decimal mSell, decimal wCost, decimal wSell,
+        CostSummaryData data, CostSummaryAmounts amounts, bool filtered, int nNocost, int shownRows, int totalRows, int? matchingRows = null,
+        Func<bool>? publicationCurrent = null)
     {
+        if (publicationCurrent?.Invoke() == false) return false;
         var smrContract = data.SmrContract;
         SummaryTileMatValue.Text = Money.Format(filtered ? mSell : amounts.DocumentMaterialSell);
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileMatDetail.Text = "Закупка: " + Money.Format(mCost);
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileMat.ToolTip = $"Маржа на материалах: {Money.Format(filtered ? mSell - mCost : amounts.MaterialMargin)}";
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileWorkValue.Text = Money.Format(wSell);
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileWorkDetail.Text = $"Закупка: {Money.Format(wCost)}\nСМР по смете: {Money.Format(smrContract)}\nРазница: {Money.Format(smrContract - wSell)}";
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileWork.ToolTip = $"Маржа на работах: {Money.Format(wSell - wCost)}\n" +
             $"СМР по договору (платит заказчик): {Money.Format(smrContract)}";
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileCostValue.Text = Money.Format(filtered ? mCost + wCost : amounts.TotalCost);
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileSellValue.Text = Money.Format(filtered ? mSell + wSell : amounts.DocumentSell);
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryView!.SummaryTileCost.ToolTip = filtered ? "Себестоимость позиций по фильтру" :
             $"Материалы + СМР + отдельные статьи: {Money.Format(amounts.OtherCost)}";
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryView!.SummaryTileSell.ToolTip = filtered ? "Продажа позиций по фильтру" :
             $"Сумма статей документа до добавления НДС сверху и скидки; отдельные статьи: {Money.Format(amounts.OtherSell)}\n" +
             $"Общая маржа: {Money.Format(amounts.Margin)}";
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryView!.SummaryTileCostDetail.Text = filtered ? "По фильтру, без общих расходов" : "Все статьи, как во вкладке «Итоги»";
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryView.SummaryTileSellDetail.Text = filtered ? "По позициям фильтра" : "Сумма статей, до НДС сверху и скидки";
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileMatMarginValue.Text = Money.Format(filtered ? mSell - mCost : amounts.MaterialMargin);
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryTileWorkMarginValue.Text = Money.Format(filtered ? wSell - wCost : amounts.WorkMargin);
 
         // примечание (cost_summary_view.show_data): что считать неполным
@@ -902,8 +935,11 @@ public partial class EstimateView
             ? $"Показано по фильтру: {shownRows} поз. из {totalRows}; транспорт и прочие затраты не входят. "
             : "";
         var text = (what + (notes.Count > 0 ? "⚠ Неполно: " + string.Join("; ", notes) : "")).Trim();
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryNote.Text = text;
+        if (publicationCurrent?.Invoke() == false) return false;
         SummaryNote.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        return publicationCurrent?.Invoke() != false;
     }
 
     // Refresh only the filter caption and the currently open menu. No grid rebuild.
@@ -939,6 +975,7 @@ public partial class EstimateView
     {
         if (_detached) return;
         ++_summaryTransportFilterVersion;
+        RetireChangedAcceptedColdTarget("summary");
         if (DeferColdSummaryView() || _costSummaryData is not { } data) return;
         // Preserve the command-owner fence above, including A→B→A. Skip only a
         // clean, already displayed equivalent filter; never cancel or bless pending work.
@@ -1087,6 +1124,7 @@ public partial class EstimateView
     // choice. Dirty state blocks edits/exports against the old visible rows.
     private void SummaryRefreshExplicitView(bool forceRebind = true)
     {
+        RetireChangedAcceptedColdTarget("summary");
         if (DeferColdSummaryView()) return;
         if (_costSummaryData is { } data && SummaryGrid is { } grid &&
             (_scopedReadNonce is null ? data.Rows.Count >= BackgroundSearchRowThreshold :
@@ -1336,12 +1374,12 @@ public partial class EstimateView
         if (_scopedCellBurst is { } held && _firstSupplierPeers.TryGetValue(held, out _)) return false;
         if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
             _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
+        if (_scopedCellBurst is {} textBurst && (resumingRead || textBurst.SupersededOwnRead is not null) &&
+            OrdinaryIdentityTextPrefix(textBurst) && column is not ("name" or "unit")) return false;
         if (column is "name" or "unit")
             return SummaryPanel.IsVisible && displayCurrent && !_summarySupplierDialogOpen &&
                 !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
-                (resumingRead ? !_inlineStagesOn && SummaryCostTabIdentity(row,column) is { } identity &&
-                    !SqlEstimateIdentityCommand.RequiresCostTabFamilyProof(identity,_costSummaryData,row.PositionId,column) :
-                    IdentityBurstReady(SummaryCostTabIdentity(row, column), row.PositionId, column, "summary"));
+                IdentityBurstReady(SummaryCostTabIdentity(row, column), row.PositionId, column, "summary",resumingRead);
         var field = ScopedSummaryNumericField(column);
         var planning = field is "work_cost" or "work_sell";
         if (column is not ("qty" or "m_uprice" or "m_ucost" or "w_ucost" or "w_usell") || field is null ||

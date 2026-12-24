@@ -76,6 +76,9 @@ public sealed record EstimateDocument(
     // Null for synthetic snapshots that do not carry the SQL form rules.
     public bool? RoundRows { get; init; }
     internal TagRules.RoundRowsDecision? RowRounding { get; init; }
+    internal TagRules.FormEvidence? FormRuleEvidence { get; init; }
+    internal SqlWriteValue? NativeVatRate { get; init; }
+    internal SqlWriteValue? NativeDiscountRate { get; init; }
     public bool BasisAllowed { get; init; }
     // Cold-open SQL already visits every displayed root. Keep its purchase flag
     // on that exact list so replacement/sparse snapshots cannot inherit it.
@@ -560,6 +563,7 @@ public static partial class EstimateReader
             MoneyFromStages = head.MoneyFromStages,
             RoundRows = roundRows,
             RowRounding = rowRounding,
+            FormRuleEvidence=rules.ExactForm(head.Form),NativeVatRate=head.NativeVatRate,NativeDiscountRate=head.NativeDiscountRate,
             BasisAllowed = AreaCellPresentation.IsBasisAllowed(head.Form, rules.Has(head.Form, "basis")),
             NativeSectionOrders = captureNativeSectionOrders
                 ? systems.ToDictionary(s => s.Id, s => s.OrderWasNull ? (int?)null : s.Order) : null,
@@ -614,6 +618,8 @@ public static partial class EstimateReader
         public string Form = "";
         public string SmrMode = "";
         public decimal VatRate;
+        public SqlWriteValue? NativeVatRate;
+        public SqlWriteValue? NativeDiscountRate;
         public bool Locked;
         public string LockedBy = "";
         public string Kind = "";
@@ -648,7 +654,7 @@ public static partial class EstimateReader
             Company = Str(r, 6),
             Form = Str(r, 7),
             SmrMode = Str(r, 8),
-            VatRate = Dec(r, 9),
+            VatRate = Dec(r, 9), NativeVatRate=SqlWriteValue.From(r.IsDBNull(9)?null:r.GetValue(9)),
             Locked = !r.IsDBNull(10) && Convert.ToBoolean(r.GetValue(10)),
             LockedBy = Str(r, 11),
             KpPhase = Str(r, 12),
@@ -660,6 +666,7 @@ public static partial class EstimateReader
             DeclaredTotal = r.IsDBNull(18)?null:Dec(r,18),
             DiscountPercent = r.FieldCount > 19 && r.GetName(19) != "money_from_stages"
                 ? DiscountPolicy.ReadPercent(r, 19) : 0m,
+            NativeDiscountRate=SqlWriteValue.From(r.FieldCount>19 && r.GetName(19)!="money_from_stages" && !r.IsDBNull(19)?r.GetValue(19):null),
             MoneyFromStages = r.GetName(r.FieldCount - 1) == "money_from_stages" &&
                 Convert.ToBoolean(r.GetValue(r.FieldCount - 1), CultureInfo.InvariantCulture),
         };

@@ -361,6 +361,30 @@ internal sealed partial class SqlEstimateIdentityCommand
         (IsCostTabRootText ? SupportsCostTabRootText(original, selected[0], this.field) && !original.HasChildren(selected[0])
                           : SupportsEstimateTextBurst(original, selected[0], this.field));
 
+    // Only the ordinary, explicit native root owns its own text/catalog.
+    // The local FIFO may serialize these two independent edits; SQL must still
+    // take the real exclusive contract membership fence for grouped readers.
+    internal bool MatchesOrdinaryTextQueueOriginal(SqlEstimateIdentityOriginal source,long id,string inputField) =>
+        IsIndependentRootText && ReferenceEquals(original,source) && selected[0]==id && field==inputField &&
+        SupportsCostTabRootText(source,id,inputField) && !source.HasChildren(id);
+
+    internal static bool CanFollowOrdinaryTextQueue(SqlWritePreparedCommand earlier,SqlWritePreparedCommand next)
+    {
+        if(earlier.Adapter is not SqlEstimateIdentityCommand first || next.Adapter is not SqlEstimateIdentityCommand second ||
+            !ReferenceEquals(first.Intent,earlier.Intent) || !ReferenceEquals(second.Intent,next.Intent) ||
+            first.selected.Length!=1 || second.selected.Length!=1 ||
+            !first.MatchesOrdinaryTextQueueOriginal(first.original,first.selected[0],first.field) ||
+            !second.MatchesOrdinaryTextQueueOriginal(first.original,second.selected[0],second.field) ||
+            first.selected[0]==second.selected[0] || first.Intent.OperationId==second.Intent.OperationId ||
+            first.Intent.ClientSessionId!=second.Intent.ClientSessionId) return false;
+        var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,first.original.Owner.ContractId,SqlWriteScopeRole.Membership);
+        // Ignore only this serialized FIFO collision, never another native
+        // dependency. Neither command's actual execution scope is modified.
+        return !earlier.DomainScope.Requests.Any(request=>request.Key!=membership &&
+            next.DomainScope.TryGetMode(request.Key,out var mode) &&
+            (request.Mode==SqlWriteLockMode.Exclusive||mode==SqlWriteLockMode.Exclusive));
+    }
+
     internal bool MatchesRootTextReceipt(SqlWriteReceipt receipt, SqlEstimateIdentityOriginal observed, byte[] payload, bool hasReferences,
         SqlFinancialGraphOriginal? currentCompany = null)
     {

@@ -22,6 +22,11 @@ public sealed class TagRules
         };
     }
     private readonly Dictionary<string,RoundRowsDecision> _roundRows = new(StringComparer.Ordinal);
+    // Exact row/NULL/absence evidence for retained document projections; a
+    // duplicate key is not a certified rule snapshot even when flags agree.
+    internal readonly record struct FormEvidence(bool Present,string? Raw);
+    private readonly Dictionary<string,FormEvidence?> _formEvidence=new(StringComparer.Ordinal);
+    internal FormEvidence? ExactForm(string form) => _formEvidence.TryGetValue(form,out var evidence) ? evidence : new FormEvidence(false,null);
 
     public static TagRules Load(DbConnection conn)
     {
@@ -94,7 +99,8 @@ public sealed class TagRules
     {
         var key = r.IsDBNull(0) ? "" : r.GetString(0);
         if (key.Length == 0) return;
-        var json = r.IsDBNull(1) ? "" : r.GetString(1);
+        var json = r.IsDBNull(1) ? null : r.GetString(1);
+        _formEvidence[key]=_rules.ContainsKey(key) ? null : new FormEvidence(true,json);
         var set = new HashSet<string>(StringComparer.Ordinal);
         var roundRows=ParseRoundRows(json,set);
         // Duplicate rows for a form do not prove a rule, even when the last

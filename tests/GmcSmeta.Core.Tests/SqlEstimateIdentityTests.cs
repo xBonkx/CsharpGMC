@@ -325,6 +325,60 @@ public sealed class SqlEstimateIdentityTests
     }
 
     [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, 55L)]
+    [InlineData(true, 55L)]
+    public void OrdinaryIndependentNamesRetainNativeGroupFenceButCanContinueTheirOwnFifo(bool estimate,long? company)
+    {
+        var owner=Owner() with { CompanyId=company,Form="kp" };
+        var baseline=new SqlEstimateIdentityOriginal(Nonce,owner,[R(1),R(2)]) { EstimateCells=true };
+        var session=Guid.NewGuid();
+        SqlEstimateIdentityCommand Make(SqlEstimateIdentityOriginal source,long id,string text,Guid actor,string field="name") =>
+            estimate ? SqlEstimateIdentityCommand.Create(source,field,[id],text,Guid.NewGuid(),actor) :
+                SqlEstimateIdentityCommand.CreateCostTabRootText(source,id,field,text,Guid.NewGuid(),actor);
+        SqlWritePreparedCommand Prepare(SqlEstimateIdentityCommand step)=>SqlWriteExecutor.Prepare(step.Intent,step);
+        var a=Make(baseline,1,"Клапан",session);
+        var b=Make(baseline,2,"Решетка",session);
+        var ap=Prepare(a); var bp=Prepare(b);
+        var membership=new SqlWriteScopeKey(SqlWriteEntity.Contract,owner.ContractId,SqlWriteScopeRole.Membership);
+        // Group readers rely on this exact SQL-exclusive fence. The queue
+        // does not change it; only the disjoint explicit rows may be admitted
+        // next while their own readback has not yet been published.
+        Assert.Contains(new SqlWriteScopeRequest(membership,SqlWriteLockMode.Exclusive),ap.DomainScope.Requests);
+        Assert.True(ap.DomainScope.ConflictsWith(bp.DomainScope));
+        Assert.True(SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(ap,bp));
+        Assert.True(SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(ap,Prepare(Make(baseline,2,"шт.",session,"unit"))));
+        Assert.False(SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(ap,Prepare(Make(baseline,1,"Чужое имя",session))));
+        Assert.False(SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(ap,Prepare(Make(baseline,1,"шт.",session,"unit"))));
+        Assert.False(SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(ap,Prepare(Make(baseline,2,"Решетка",Guid.NewGuid()))));
+        var reloaded=new SqlEstimateIdentityOriginal(Nonce,owner,baseline.Rows.Values) { EstimateCells=true };
+        Assert.False(SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(ap,Prepare(Make(reloaded,2,"Решетка",session))));
+        var undo=a.CreateInverse(session,Confirm(a),Guid.NewGuid());
+        Assert.False(SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(bp,Prepare(undo)));
+        Assert.Equal(1,Assert.Single(undo.Intent.Changes).Target.Id);
+        Assert.Equal(a.Intent.Changes[0].Expected,undo.Intent.Changes[0].Desired);
+
+        // Independent clients can both confirm their exact native row and
+        // own catalog artifact from the resulting common Snapshot.
+        var peer=Make(baseline,2,"Решетка",Guid.NewGuid());
+        var rowA=R(1,name:"Клапан",catalog:81,quantity:8);
+        var rowB=R(2,name:"Решетка",catalog:82);
+        SqlEstimateIdentityOriginal Observed(Row left,Row right)=>
+            new(Nonce,owner,[left,right]) { EstimateCells=true };
+        var payloadA=a.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[1]=new(71,81)});
+        var payloadB=peer.EncodeProof(new Dictionary<long,SqlEstimateIdentityCommand.CatalogDelta>{[2]=new(71,82)});
+        Assert.True(a.MatchesRootTextReceipt(Confirm(a).Receipt!,Observed(rowA,rowB),payloadA,false));
+        Assert.True(peer.MatchesRootTextReceipt(Confirm(peer).Receipt!,Observed(rowA,rowB),payloadB,false));
+        Assert.False(a.MatchesRootTextReceipt(Confirm(a).Receipt!,Observed(rowA with {Name=V("Чужое имя")},rowB),payloadA,false));
+        Assert.False(a.MatchesRootTextReceipt(Confirm(a).Receipt!,Observed(rowA with {Unit=V("шт.")},rowB),payloadA,false));
+        Assert.Equal(1,Assert.Single(undo.Intent.Changes).Target.Id);
+        Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="identity_history_operation" &&
+            e.Expected.MatchesNative(a.Intent.OperationId.ToString("N")));
+        Assert.DoesNotContain(undo.Intent.Changes,c=>c.Target.Field is "qty" or "unit" || c.Target.Id==2);
+    }
+
+    [Theory]
     [InlineData("0,00001", "0.00001")]
     [InlineData("=1/100000", "0.00001")]
     [InlineData("0.0000000000000000000000000001", "0.0000000000000000000000000001")]

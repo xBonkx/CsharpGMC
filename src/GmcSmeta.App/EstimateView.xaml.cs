@@ -747,8 +747,10 @@ public partial class EstimateView : UserControl
         internal (EstimateDocument First,Func<bool> Owner)? WarmPairReturn;
         internal Task<AcceptedMoneyImage?>? Delta;
         internal CancellationTokenSource? Display;
+        internal AcceptedColdTarget? ColdDisplay;
         internal void RetireSharedPrice()
         {
+            ColdDisplay = null;
             var display = Interlocked.Exchange(ref Display, null);
             display?.Cancel();
             display?.Dispose();
@@ -1301,13 +1303,17 @@ public partial class EstimateView : UserControl
             var moving = moveReadback || _moveReadbackPending;
             var bulk = bulkReadback || _bulkInsertPreview is not null;
             if (deleteReadback || _deletePreview is not null || moving || bulk) _estimateMeasuredMinimums = null;
-            if ((moving || bulk ||
-                (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
-                (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible)))) &&
+            bool attempted = false;
+            var patched = !moving && !bulk &&
+                (EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, out attempted, allowSortKeyChange: deleteReadback) ||
+                    !attempted && _deletePreview is not null && EstimateGridRowUpdates.TryRemove(EstimateGrid, visible, out attempted));
+            // An interrupted delta is not a request for a full reset of a newer
+            // source/editor. Defer the authoritative projection at its owner.
+            if (!patched && (attempted ||
                 !EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: true,
                     selectNeighbor: _deletePreview is not null, reuseSource: true, preserveAllSelection: moving || bulk,
                     preserveReferenceAnchor: _initialEstimateOpening is { ViewChanged: true } opening &&
-                        ReferenceEquals(opening.Source, EstimateGrid.ItemsSource)))
+                        ReferenceEquals(opening.Source, EstimateGrid.ItemsSource))))
                 return false;
         }
 

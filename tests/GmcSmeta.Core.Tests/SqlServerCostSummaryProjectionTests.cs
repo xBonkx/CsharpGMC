@@ -204,9 +204,9 @@ public sealed class SqlServerCostSummaryProjectionTests
         var source = File.ReadAllText(Path.Combine(root.FullName, file));
         var replacement = source.Split("private void SummaryReplaceRows(")[1];
         var beforePatch = replacement.Split("SummaryRowSequence.PreparePatch")[0];
-        Assert.Contains("if (GridEditInteraction.EditingCellContent(grid) is not null)", beforePatch);
+        Assert.Contains("if (GridEditInteraction.EditingCellContent(grid) is null) return true;", beforePatch);
         Assert.Contains("_summaryDeferredRows = built;", beforePatch);
-        Assert.Contains("return;", beforePatch[(beforePatch.IndexOf("_summaryDeferredRows = built;", StringComparison.Ordinal))..]);
+        Assert.Contains("if (!ContinuePresentation()) return;", beforePatch);
     }
 
     [Fact]

@@ -206,6 +206,38 @@ public sealed class SqlMixedSummaryPlanReadTests
     }
 
     [Fact]
+    public void AChangedDisplayedSelectionCannotConsumeEvenCompletedOrPartialNativePlanOperands()
+    {
+        var epoch=Guid.NewGuid();var selection=new SqlMaterialMarkupOriginal.SummarySelection(null!,1,[20,10],
+            new Dictionary<long,long>{{10,71}});
+        CostSummaryRow Shown(long id,long? procurement)=>new CostSummaryRow(id,2,"Деталь","шт",1m,"",1m,2m,0m,0m,
+            false,false,false,false,1m,2m,null,null,false,1m,false,false)
+            {ProcurementIdentityKnown=true,NativeProcurementId=procurement};
+        CostSummaryRow[] shown=[Shown(20,null),Shown(10,71)];
+        var operands=new SqlMaterialMarkupOriginal.OperandReader(1);
+        using var prior=ScriptedReader.Of((Names,[Row(epoch,10,71)]));
+        Assert.True(prior.Read());var found=new Dictionary<long,SqlMaterialMarkupOriginal>{{10,operands.Read(prior,10)}};
+        selection.Finish(found,epoch,operands);
+        Assert.Equal(new[]{20L},selection.MissingPositions(epoch));
+        void ExactDisplayedOnly()
+        {
+            Assert.True(selection.MatchesDisplayedSelection(shown));
+            Assert.False(selection.MatchesDisplayedSelection([shown[1],shown[0]]));
+            Assert.False(selection.MatchesDisplayedSelection([shown[0]]));
+            Assert.False(selection.MatchesDisplayedSelection([shown[0] with {Id=21},shown[1]]));
+            Assert.False(selection.MatchesDisplayedSelection([shown[0] with {NativeProcurementId=72},shown[1]]));
+            Assert.False(selection.MatchesDisplayedSelection([shown[0],shown[1] with {NativeProcurementId=72}]));
+            Assert.False(selection.MatchesDisplayedSelection([shown[0],shown[1] with {ProcurementIdentityKnown=false}]));
+            Assert.False(selection.MatchesDisplayedSelection([shown[0],shown[1] with {Fact=true,FactPrice=0m}]));
+            Assert.False(selection.MatchesDisplayedSelection([shown[0],shown[1] with {FactPrice=0m}]));
+        }
+        ExactDisplayedOnly();
+        using var tail=ScriptedReader.Of((Names,[Row(epoch,20,null)]));
+        Assert.NotNull(selection.DecodeMissing(tail,[20],epoch,default));
+        ExactDisplayedOnly();
+    }
+
+    [Fact]
     public void MixedNativePartialCompletionRunsInSameSnapshotBeforeCompleteFallback()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
@@ -213,11 +245,15 @@ public sealed class SqlMixedSummaryPlanReadTests
         Assert.NotNull(root);
         var summary=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App","EstimateView.ScopedSummaryFeed.cs"));
         int paint=summary.IndexOf("displayReady?.Invoke(summary)",StringComparison.Ordinal);
-        int shared=summary.IndexOf("shared?.ReadComplete(conn,tx,owner.ContractId,owner.ProtocolEpoch,token)",StringComparison.Ordinal);
+        int shared=summary.IndexOf("shared?.ReadComplete(conn,tx,owner.ContractId,owner.ProtocolEpoch,candidates,token)",StringComparison.Ordinal);
         int fallback=summary.IndexOf("SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId",shared,StringComparison.Ordinal);
         Assert.True(paint>=0 && shared>paint && fallback>shared);
         var core=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlMaterialMarkupOriginal.cs"));
         Assert.Contains("!ReferenceEquals(current.Connection,connection) || captureEpoch!=epoch",core);
+        Assert.Contains("!MatchesDisplayedSelection(displayed)",core);
+        Assert.Contains("!ReferenceEquals(financial.Cursor,cursor)",summary);
+        Assert.Contains("SqlMaterialMarkupOriginal.BindSummaryPlans(financial.Original,candidates,retained,token)",summary);
+        Assert.Contains("SqlMaterialMarkupOriginal.BindSummaryPlans(financial.Original,candidates,rows,token)",summary);
         Assert.Contains("CreateOperandCommand(connection,current,owner,missing,snapshotRead:true)",core);
         Assert.Contains("ReadOperands(reader,missing,operands,token)",core);
         Assert.Contains("return Complete=OrderComplete(ids,found,procurements)",core);

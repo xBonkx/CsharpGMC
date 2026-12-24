@@ -121,6 +121,7 @@ internal static class SummaryOpeningStabilityChecks
             CheckReplacedLease(rows, staged: true, changedSource: true, duringAdd: true, lightweightVisit: true);
             CheckReplacedLease(rows, staged: false, changedSource: true, duringAdd: true, lightweightVisit: false);
             CheckCompetingMount(rows);
+            CheckColdAcceptedTargets(rows);
         }
         finally { SynchronizationContext.SetSynchronizationContext(old); }
     }
@@ -182,6 +183,50 @@ internal static class SummaryOpeningStabilityChecks
         if (changedSource ? !ReferenceEquals(grid.ItemsSource, fresh) || grid.Blocks(fresh[0]) || fresh.Count != 1 :
             grid.ItemsSource is not null)
             throw new Exception("Obsolete cleanup changed the replacement view or left an incomplete one mounted.");
+    }
+
+    private static void CheckColdAcceptedTargets(IReadOnlyList<Row> rows)
+    {
+        // Origin remains owned in every case. Only the destination changes,
+        // either before its worker finishes, synchronously during a tail Add,
+        // or after the collection has been replaced by a newer read.
+        foreach(var mode in new[]{"materials","summary","totals"})
+        foreach(var change in new[]{"load","visit","checkpoint","source","filter"})
+        {
+            var grid=new ProbeGrid();
+            var undo=new Stack<Action>();
+            var fresh=new ObservableCollection<Row>{new(){Name="Новая версия"}};
+            int load=1,visit=1,checkpoint=1,filter=1;
+            var target=new EstimateView.AcceptedColdTarget(mode,grid,()=>load==1 && visit==1 && checkpoint==1,()=>filter==1);
+            if(!target.Empty) throw new Exception("A truly cold destination could not receive its accepted projection.");
+            var bind=OpeningGridRows.Bind(grid,rows,()=>target.Current,undo,mounted:target.Mount);
+            var old=(ObservableCollection<Row>)grid.ItemsSource;
+            var count=old.Count;
+            if(!target.Painted || !grid.Blocks(old[0])) throw new Exception("An accepted cold prefix lost its source or admitted a write.");
+            old.CollectionChanged+=(_,_)=>
+            {
+                if(old.Count!=count+1) return;
+                switch(change)
+                {
+                    case "load": load++; break;
+                    case "visit": visit++; break;
+                    case "checkpoint": checkpoint++; break;
+                    case "filter": filter++; break;
+                    case "source": grid.ItemsSource=fresh; break;
+                }
+                if(change!="filter") grid.ItemsSource=fresh;
+                if(change!="filter" && grid.Blocks(fresh[0])) throw new Exception("An obsolete accepted prefix blocked the replacement editor.");
+            };
+            Program.PumpUntil(()=>bind.IsCompleted,"accepted cold target revoked during append");
+            if(bind.GetAwaiter().GetResult() || target.Current || old.Count!=count+1)
+                throw new Exception($"{mode}: obsolete {change} appended after reentrant target change.");
+            filter=1; // a restored filter must not revive the abandoned lease
+            if(target.Current) throw new Exception("A retired cold view revived after restoring its old options.");
+            while(undo.TryPop(out var release)) release();
+            if(change=="filter" ? grid.ItemsSource is not null || !target.CanRestoreTiles :
+                !ReferenceEquals(grid.ItemsSource,fresh) || grid.Blocks(fresh[0]) || target.CanRestoreTiles)
+                throw new Exception($"{mode}: stale accepted cleanup replaced the newer grid or restored its tiles.");
+        }
     }
 
     private static void CheckCompetingMount(IReadOnlyList<Row> rows)

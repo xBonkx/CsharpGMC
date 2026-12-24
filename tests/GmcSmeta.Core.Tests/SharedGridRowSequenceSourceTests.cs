@@ -66,6 +66,21 @@ public sealed class SharedGridRowSequenceSourceTests
         Assert.Contains("return false;", body[guard..mutationPlan]);
     }
 
+    [Fact]
+    public void InterruptedEstimateDeltaCannotBecomeFullResetOfANewerEditor()
+    {
+        var source = AppResourceSource.ReadSource("EstimateGridRowUpdates.cs");
+        Assert.Contains("version.Value == generation && ReferenceEquals(grid.ItemsSource, source)", source);
+        Assert.Contains("attempted = true;", source);
+        var replace = source.Split("foreach (var i in changed)", StringSplitOptions.None)[1];
+        Assert.Contains("if (!canRestore()) return false;", replace[..replace.IndexOf("existing[i] = next[i]", StringComparison.Ordinal)]);
+        var remove = source.Split("for (var i = remove.Count - 1; i >= 0; i--)", StringSplitOptions.None)[1];
+        Assert.Contains("if (!canRestore()) return false;", remove[..remove.IndexOf("existing.RemoveAt", StringComparison.Ordinal)]);
+        var view = AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        Assert.Contains("!attempted && _deletePreview is not null && EstimateGridRowUpdates.TryRemove", view);
+        Assert.Contains("if (!patched && (attempted ||", view);
+    }
+
     [Theory]
     [InlineData("ProcurementPane.Incremental.cs")]
     [InlineData("ProcurementPane.Filtering.cs")]

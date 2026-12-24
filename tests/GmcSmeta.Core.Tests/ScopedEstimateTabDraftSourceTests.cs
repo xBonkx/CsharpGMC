@@ -473,6 +473,36 @@ public sealed class ScopedEstimateTabDraftSourceTests
     }
 
     [Fact]
+    public void AllColdAcceptedMoneyTablesUseTheDestinationLeaseThroughBothWorkersAndTailCleanup()
+    {
+        var code=Read("EstimateView.AcceptedMoney.cs");
+        var owner=code.Split("private AcceptedColdTarget? CaptureAcceptedColdTarget(")[1].Split("private async Task ShowAcceptedMoneyAsync")[0];
+        foreach(var mode in new[]{"materials","summary","totals"})
+        {
+            var target=owner.Split($"if (mode == \"{mode}\"")[1].Split("return new(mode",2)[0];
+            var prefix=mode=="materials" ? "_materials" : mode=="summary" ? "_summary" : "_totals";
+            Assert.Contains($"load == {prefix}LoadVersion",target);
+            Assert.Contains($"visit == {prefix}FeedVisit",target);
+            Assert.Contains($"{prefix}FeedObserved is null",target);
+            Assert.Contains("ReferenceEquals(",target);
+        }
+        Assert.Contains("filter == ExportFilter()",owner);
+        Assert.Contains("SummaryOptionsStillCurrent(options)",owner);
+        var paint=code.Split("private async Task ShowAcceptedMoneyAsync")[1];
+        Assert.True(paint.IndexOf("CaptureAcceptedColdTarget(mode",StringComparison.Ordinal) < paint.IndexOf("await tab.Delta",StringComparison.Ordinal));
+        Assert.Equal(3,paint.Split("mounted: cold.Mount").Length-1);
+        Assert.Contains("BindOpeningRows(coldGrid, prepared.visible, ColdCurrent",paint);
+        Assert.Contains("BindOpeningRows(cold.Grid, projection.Result.Rows, ColdCurrent",paint);
+        Assert.Contains("BindOpeningRows(cold.Grid, rows, ColdCurrent",paint);
+        Assert.Contains("if (!ColdCurrent() || !cold.Empty) return;",paint.Split("var before = prior ?? await Task.Run(")[1]);
+        Assert.Contains("publicationCurrent: RestoreColdTiles",paint);
+        Assert.Contains("cold is not null && !cold.Painted",paint);
+        foreach(var (file,mode) in new[]{("EstimateView.Materials.cs","materials"),("EstimateView.CostSummary.cs","summary"),("EstimateView.CostTotals.cs","totals")})
+            Assert.Contains($"RetireChangedAcceptedColdTarget(\"{mode}\", changedOnly: false)",Read(file));
+        Assert.Contains("ColdDisplay = null;",Read("EstimateView.xaml.cs"));
+    }
+
+    [Fact]
     public void ARealOpenNoteEditorUsesItsCapturedWarmSourceAndSecondTicketNotTheDisplayLease()
     {
         var money=Read("EstimateView.AcceptedMoney.cs");

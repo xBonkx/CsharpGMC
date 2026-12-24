@@ -42,7 +42,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return !b.MoveNext();
     }
 
-    internal sealed record ProtectedDeletionEvidence(int Count,string Digest);
+    internal sealed record ProtectedDeletionEvidence(int Count,string Digest,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? HierarchyDigest=null);
     internal sealed record Original(SqlActChargeOriginal Header,long SystemId,string SystemDigest,
         double Smr,double Transport,IReadOnlyList<Position> Positions,IReadOnlyList<Line> Lines,
         IReadOnlyList<PeerLine> PeerLines,long? LinkedDeletionTarget=null,bool RemainingFormulaValuesExact=true,
@@ -82,6 +84,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             PayableAct is not null && ProtectedDeletion is {Count:0} && PrivatePayableOwners?.TryGetValue(id,out var system)==true
                 ? this with { LinkedDeletionTarget=id,SystemId=system } : null;
         internal bool HasLinkedExtras {get;init;}
+        internal string? DeletionHierarchyDigest {get;init;}
         internal bool AllowDeletionFinancialMetadata {get;init;}
         internal bool AllowDeletionChildStage {get;init;}
         // Same native DS witness as special positional work. It protects the
@@ -621,21 +624,71 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return after.Gross==act.Total ? after : null;
     }
 
-    // The complete native order is deterministic (order,id). Every parent
-    // must have already appeared in the same legal document: no self links,
-    // cycles, or orphaned/differently ordered branches. A root-only selection
-    // still requires this proof whenever the document contains child sections.
-    internal static bool ValidPayableHierarchy(IReadOnlyList<(long Id,string Name,long Parent)> hierarchy,
-        IReadOnlySet<long> expected,IReadOnlySet<long> selected)
+    // Every native parent must precede its child. Strict (order,id) avoids
+    // accepting a cycle or rebasing a damaged tree into a new valid order.
+    internal static bool NativeParentBeforeChild(long parentId,int parentOrder,long childId,int childOrder) =>
+        parentId>0 && childId>0 && parentId!=childId &&
+        (parentOrder<childOrder || parentOrder==childOrder && parentId<childId);
+
+    private static bool ValidOrderedParents(IEnumerable<(long Id,long Parent)> rows,
+        IReadOnlySet<long> selected,IReadOnlySet<long>? expected=null)
     {
-        if(hierarchy.Count is <2 or >MaxOriginalRows || hierarchy.Count!=expected.Count || selected.Count==0) return false;
-        var ids=new HashSet<long>(); var hierarchical=false;
-        foreach(var row in hierarchy)
+        var ids=new HashSet<long>();
+        foreach(var row in rows)
+            if(ids.Count==MaxOriginalRows || row.Id<=0 || row.Parent!=0 && !ids.Contains(row.Parent) ||
+                !ids.Add(row.Id)) return false;
+        return ids.Count>0 && selected.IsSubsetOf(ids) && (expected is null || expected.SetEquals(ids));
+    }
+
+    internal static bool ValidPayableHierarchy(IReadOnlyList<(long Id,string Name,long Parent)> hierarchy,
+        IReadOnlySet<long> expected,IReadOnlySet<long> selected) =>
+        hierarchy.Count>=2 && hierarchy.Any(row=>row.Parent!=0) && selected.Count>0 &&
+        ValidOrderedParents(hierarchy.Select(row=>(row.Id,row.Parent)),selected,expected);
+
+    // Every selected, dependent and full-act deletion uses the same native
+    // tree. Use raw section IDs, parent NULL/zero and native ranks; never
+    // infer a parent from names or a guessed display label. Multiple
+    // well-ordered roots and arbitrary valid depth remain.
+    internal readonly record struct DeletionSection(long Id,long? Parent,int? Order);
+    private const string DeletionHierarchyQuery="""
+        SELECT TOP(@maxOriginalRowsPlusOne) id,parent_id,[order] FROM dbo.systems
+        WHERE contract_id=@cid ORDER BY [order],id;
+        """;
+
+    internal static string NativeDeletionHierarchyEvidence(IReadOnlyList<DeletionSection> rows,IReadOnlySet<long> selected)
+    {
+        if (rows.Count is <1 or >MaxOriginalRows ||
+            !ValidOrderedParents(rows.Select(row=>(row.Id,row.Parent??0L)),selected))
+            throw new SqlWriteDependencyException("Нарушена вложенность разделов КС-2.");
+        return SqlWriteFingerprint.ComputeEvidence(writer=>
         {
-            if(row.Id<=0 || row.Parent!=0 && !ids.Contains(row.Parent) || !ids.Add(row.Id)) return false;
-            hierarchical|=row.Parent!=0;
+            writer.Write(rows.Count);
+            DeletionSection? previous=null;
+            foreach(var row in rows)
+            {
+                if(row.Order is not int order || previous is { } p &&
+                    !NativeParentBeforeChild(p.Id,p.Order!.Value,row.Id,order))
+                    throw new SqlWriteDependencyException("Нарушен исходный порядок разделов КС-2.");
+                writer.Write(row.Id);
+                SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(row.Parent));
+                writer.Write(order);
+                previous=row;
+            }
+        });
+    }
+
+    private static string ReadNativeDeletionHierarchy(DbDataReader reader,IReadOnlySet<long> selected,CancellationToken token)
+    {
+        if(!reader.NextResult()) throw new SqlWriteDependencyException("Нет состава разделов удаления КС-2.");
+        var rows=new List<DeletionSection>();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if(rows.Count==MaxOriginalRows) throw new SqlWriteDependencyException("Состав разделов КС-2 вне проверенного пакета.");
+            rows.Add(new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),
+                reader.IsDBNull(2)?null:SqlInteger.ReadInt32(reader,2)));
         }
-        return hierarchical && selected.IsSubsetOf(ids) && expected.SetEquals(ids);
+        return NativeDeletionHierarchyEvidence(rows,selected);
     }
 
     // Explicit deletion does not run the formula editor. A stored literal
@@ -1024,7 +1077,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         // reference ordinary retained positions only; no extra is a source.
         foreach(var line in own.Concat(peers.Select(p=>p.Line)).Where(l=>l.Formula.Contains('@')))
             ActQuantityFormulas.RequireAllowedStoredReferences(line.Formula,sources);
-        var protectedLinks=ReadProtectedDeletion(r,positions.ToDictionary(p=>p.Id,p=>p.SystemId),objectId,token);
+        var protectedLinks=ReadProtectedDeletion(r,positions.ToDictionary(p=>p.Id,p=>p.SystemId),objectId,token,positions);
         if(r.NextResult() || (protectedLinks.Count>0)!=positions.Any(p=>p.RetainOnDelete))
             throw new SqlWriteDependencyException("Состав защищённых ссылок удаляемой КС-2 не подтверждён.");
         if(before && (!positions.Select(p=>p.Id).SequenceEqual(ids) ||
@@ -1058,9 +1111,12 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     // Stream exact native linked rows through the existing bounded fingerprint
     // codec; the position remains when these records exist. No dependent DML.
-    private static ProtectedDeletionEvidence ReadProtectedDeletion(DbDataReader reader,
-        IReadOnlyDictionary<long,long> systems,long objectId,CancellationToken token)
+    internal static ProtectedDeletionEvidence ReadProtectedDeletion(DbDataReader reader,
+        IReadOnlyDictionary<long,long> systems,long objectId,CancellationToken token,IReadOnlyList<Position> positions,
+        bool validateChildHierarchy=true,bool readHierarchy=true,string? capturedHierarchy=null)
     {
+        var rootOrders=validateChildHierarchy ? positions.Where(p=>p.Root && p.Extra)
+            .ToDictionary(p=>p.Id,p=>p.Order) : null;
         var count=0;
         var digest=SqlWriteFingerprint.ComputeEvidence(writer=>
         {
@@ -1069,23 +1125,35 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             {
                 if(!reader.NextResult()) throw new InvalidDataException("Нет состава защищённых ссылок доппозиции.");
                 writer.Write(set);
-                writer.Write(reader.FieldCount);
-                for(var i=0;i<reader.FieldCount;i++)
+                var invalidChild=set==3 && validateChildHierarchy?reader.GetOrdinal("invalid_extra_child"):-1;
+                // The new eligibility bit is not a native position field.
+                // Keep the existing protected-link digest shape unchanged.
+                var nativeFields=reader.FieldCount-(invalidChild<0?0:1);
+                if(invalidChild>=0 && invalidChild!=nativeFields)
+                    throw new InvalidDataException("Unexpected protected child projection.");
+                writer.Write(nativeFields);
+                for(var i=0;i<nativeFields;i++)
                     SqlWriteBinaryCodec.Text(writer,reader.GetName(i));
                 var childSystem=set==3?reader.GetOrdinal("system_id"):-1;
                 var childStage=set==3?reader.GetOrdinal("stage_src"):-1;
                 var parentId=set==3?reader.GetOrdinal("parent_id"):-1;
+                var childOrder=set==3 && validateChildHierarchy?reader.GetOrdinal("order"):-1;
+                var childId=set==3 && validateChildHierarchy?reader.GetOrdinal("id"):-1;
                 var shipmentObject=set==4?reader.GetOrdinal("object_id"):-1;
                 while(reader.Read())
                 {
                     token.ThrowIfCancellationRequested();
                     if(++count>MaxOriginalRows || set==3 &&
                         (!systems.TryGetValue(SqlInteger.ReadInt64(reader,parentId),out var expectedSystem) ||
-                         SqlInteger.ReadInt64(reader,childSystem)!=expectedSystem || !reader.IsDBNull(childStage)) ||
+                         SqlInteger.ReadInt64(reader,childSystem)!=expectedSystem || !reader.IsDBNull(childStage) ||
+                         rootOrders is not null &&
+                            (reader.GetInt32(invalidChild)!=0 || !rootOrders.TryGetValue(SqlInteger.ReadInt64(reader,parentId),out var rootOrder) ||
+                             reader.IsDBNull(childOrder) || !NativeParentBeforeChild(SqlInteger.ReadInt64(reader,parentId),
+                                rootOrder,SqlInteger.ReadInt64(reader,childId),SqlInteger.ReadInt32(reader,childOrder)))) ||
                         set==4 && SqlInteger.ReadInt64(reader,shipmentObject)!=objectId)
                         throw new SqlWriteDependencyException("Состав защищённых ссылок доппозиции вне проверенной области.");
                     writer.Write(true);
-                    for(var i=0;i<reader.FieldCount;i++)
+                    for(var i=0;i<nativeFields;i++)
                     {
                         var value=reader.IsDBNull(i)?null:reader.GetValue(i);
                         writer.Write(value is byte[]);
@@ -1096,7 +1164,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 writer.Write(false);
             }
         });
-        return new(count,digest);
+        return new(count,digest,readHierarchy ? ReadNativeDeletionHierarchy(reader,systems.Values.ToHashSet(),token) : capturedHierarchy);
     }
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,long systemId,
@@ -1105,8 +1173,11 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         long expectedGrossAdjustmentCents=0,long? positiveQuantityTarget=null,
         bool allowDeletionFinancialMetadata=false,bool allowDeletionChildStage=false,bool captureSpecialEmptyHeader=false,
         bool capturePayableTag=false,IReadOnlyDictionary<long,long>? privatePayableOwners=null,IReadOnlySet<long>? payableSystems=null,
-        bool capturePayableHierarchy=false,IReadOnlySet<long>? payablePositionSystems=null)
+        bool capturePayableHierarchy=false,IReadOnlySet<long>? payablePositionSystems=null,
+        bool requireDeletionHierarchy=false)
     {
+        var captureLinkedHierarchy=linkedDeletionTarget.HasValue;
+        var checkDeletionHierarchy=captureLinkedHierarchy || requireDeletionHierarchy;
         // A displayed Snapshot can prove the absence of links for a bounded set once.
         // Each write retains the attested section layout and rechecks the selected target's detailed links before/after DML.
         if(privatePayableOwners is not null)
@@ -1262,16 +1333,18 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             if(privatePayableOwners is null)
             {
-                cmd.CommandText+=ProtectedDeletionQueries("@retainedPosition");
+                cmd.CommandText+=ProtectedDeletionQueries("@retainedPosition",checkDeletionHierarchy,captureLinkedHierarchy && !capturePayableHierarchy);
                 cmd.Parameters.Add("@retainedPosition",SqlDbType.BigInt).Value=protectedTarget.Value;
             }
             else
             {
                 // The exact set is checked against the displayed owners below. No per-ID parameters or auxiliary SQL reads.
                 cmd.CommandText+=ProtectedDeletionQueries("SELECT al.position_id FROM dbo.act_lines al JOIN dbo.positions p "+
-                    "ON p.id=al.position_id WHERE al.act_id=@act AND p.out_of_kp=1 AND p.system_id "+inSystems);
+                    "ON p.id=al.position_id WHERE al.act_id=@act AND p.out_of_kp=1 AND p.system_id "+inSystems,
+                    checkDeletionHierarchy,captureLinkedHierarchy && !capturePayableHierarchy);
             }
         }
+        if(requireDeletionHierarchy && !captureLinkedHierarchy) cmd.CommandText+=DeletionHierarchyQuery;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         if(!r.Read()) throw new SqlWriteDependencyException("Раздел не принадлежит договору.");
@@ -1294,12 +1367,14 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             var members=new HashSet<long>(); var digests=new List<string>(payableSystems.Count);
             var ordinal=r.GetOrdinal("id"); var parent=r.GetOrdinal("parent_id");
             var name=r.GetOrdinal("name");
+            var nativeOrder=payableHierarchy is null ? -1 : r.GetOrdinal("order");
             do
             {
                 token.ThrowIfCancellationRequested();
                 var id=SqlInteger.ReadInt64(r,ordinal);
                 var parentId=r.IsDBNull(parent) ? 0L : SqlInteger.ReadInt64(r,parent);
-                if(!members.Add(id) || members.Count>payableSystems.Count || payableHierarchy is null && parentId!=0)
+                if(!members.Add(id) || members.Count>payableSystems.Count || payableHierarchy is null && parentId!=0 ||
+                    nativeOrder>=0 && r.IsDBNull(nativeOrder))
                     throw new SqlWriteDependencyException("Изменился исходный состав разделов КС-2.");
                 payableHierarchy?.Add((id,r.IsDBNull(name) ? "" : r.GetString(name),parentId));
                 digests.Add(DigestFields(r,columns));
@@ -1345,7 +1420,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         }
         var protectedDeletion=protectedTarget.HasValue?ReadProtectedDeletion(r,
             privatePayableOwners ?? new Dictionary<long,long>{{protectedTarget.Value,systemId}},
-            h.Identity.ObjectId,token):null;
+            h.Identity.ObjectId,token,positions,checkDeletionHierarchy,captureLinkedHierarchy && !capturePayableHierarchy,
+            captureLinkedHierarchy && capturePayableHierarchy ? systemDigest : null):null;
+        var deletionHierarchy=requireDeletionHierarchy && !captureLinkedHierarchy
+            ? ReadNativeDeletionHierarchy(r,new HashSet<long>{systemId},token) : null;
         if(privatePayableOwners is not null)
         {
             var own=lines.Select(l=>l.PositionId).ToHashSet();
@@ -1410,7 +1488,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 SpecialRequisites=specialRequisites,AllowDeletionFinancialMetadata=allowDeletionFinancialMetadata,
                 AllowDeletionChildStage=allowDeletionChildStage,PayableTag=payableTag,PrivatePayableOwners=privatePayableOwners,
                 PayableSystems=payableSystems,PayablePositionSystems=payablePositionSystems,
-                PayableHierarchy=payableHierarchy?.AsReadOnly(),FlatPayableSystem=flatPayableSystem};
+                PayableHierarchy=payableHierarchy?.AsReadOnly(),FlatPayableSystem=flatPayableSystem,
+                DeletionHierarchyDigest=deletionHierarchy};
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,long systemId,
@@ -1647,7 +1726,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget,
             allowDeletionFinancialMetadata:original.AllowDeletionFinancialMetadata,allowDeletionChildStage:original.AllowDeletionChildStage,
             captureSpecialEmptyHeader:specialEmpty,capturePayableTag:original.PayableAct is not null,payableSystems:original.PayableSystems,
-            capturePayableHierarchy:original.PayableHierarchy is not null,payablePositionSystems:original.PayablePositionSystems);
+            capturePayableHierarchy:original.PayableHierarchy is not null,payablePositionSystems:original.PayablePositionSystems,
+            requireDeletionHierarchy:action==Action.Delete || IsCloneUndo);
         if(current.PayableTag!=original.PayableTag || current.Digest!=original.Digest || !current.Header.Identity.SameNative(h.Identity) ||
             h.Identity.SpecialForm is not null && current.SpecialRequisites is null ||
             specialEmpty && (!SameSpecialEmptyHeader(h,current.Header) || current.SpecialRequisites!=original.SpecialRequisites) ||
@@ -1726,7 +1806,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             expectedGrossAdjustmentCents:h.Identity.GrossAdjustmentCents,positiveQuantityTarget:original.PositiveQuantityTarget,
             allowDeletionFinancialMetadata:original.AllowDeletionFinancialMetadata,allowDeletionChildStage:original.AllowDeletionChildStage,
             captureSpecialEmptyHeader:specialEmpty,capturePayableTag:original.PayableAct is not null,payableSystems:original.PayableSystems,
-            capturePayableHierarchy:original.PayableHierarchy is not null,payablePositionSystems:original.PayablePositionSystems);
+            capturePayableHierarchy:original.PayableHierarchy is not null,payablePositionSystems:original.PayablePositionSystems,
+            requireDeletionHierarchy:action==Action.Delete || IsCloneUndo);
         var formulaAfter=formulaDeletion?.VerifyAfter(conn,tx,h);
         var samePositions=IsCloneUndo ? SameNativeSequence(after.Positions,cloneSource!.original.Positions,SameNative) :
             action==Action.Move || clone
@@ -1747,6 +1828,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             after.SystemDigest!=current.SystemDigest || !SameFloat(after.Transport,current.Transport) || !SameFloat(after.Smr,expectedSmr) ||
             !samePositions || !sameLines || !SameNativeSequence(after.PeerLines,current.PeerLines,SameNative) ||
             after.ProtectedDeletion!=current.ProtectedDeletion ||
+            after.DeletionHierarchyDigest!=current.DeletionHierarchyDigest ||
             IsCloneUndo && after.Digest!=cloneSource!.original.Digest)
             throw new InvalidDataException("Изменены посторонние строки или финансовые реквизиты КС.");
         var saved=after.Positions.SingleOrDefault(p=>p.Id==id);

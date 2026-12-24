@@ -589,7 +589,8 @@ public partial class EstimateView
                 rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
                 ? confirmedRates.Receipt.OperationId : null;
             var financialBasis = companySparse?.Financial ?? ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback,
-                () => TryReadOwnCellFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
+                () => checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null :
+                    TryReadOwnCellFinancial(conn, tx, nonce, _contractId, cursor, ct, pendingReadback, displayedFinancial,
                     requiredDisplayed, checkpoint.Window, retainedLiteralStructure ? structureIdentity : null, literalNative, sparse, document,
                     identityCells?.Owner == structureIdentity && (sparseCells is not null ||
                         !retainedLiteralStructure && companyGraphs.Length == 1 && !checkpoint.HistoryLost &&

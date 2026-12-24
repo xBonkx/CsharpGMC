@@ -86,16 +86,24 @@ internal sealed partial class SqlActExtraCommand
         }
     }
 
-    private static string ProtectedDeletionQueries(string keys)=>$$"""
+    private const string ProtectedChildShape="""
+        ,CASE WHEN EXISTS(SELECT 1 FROM dbo.positions nested WHERE nested.parent_id=child.id)
+               OR EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.stage_src=child.id)
+               OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=child.id)
+              THEN 1 ELSE 0 END AS invalid_extra_child
+        """;
+
+    private static string ProtectedDeletionQueries(string keys,bool validateChildHierarchy=true,bool readHierarchy=true)=>$$"""
         SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.procurement WHERE position_id IN ({{keys}}) ORDER BY id;
         SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.movements WHERE position_id IN ({{keys}}) ORDER BY id;
         SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.shipment_lines WHERE position_id IN ({{keys}}) ORDER BY id;
-        SELECT TOP(@maxOriginalRowsPlusOne) * FROM dbo.positions WHERE parent_id IN ({{keys}}) ORDER BY id;
+        SELECT TOP(@maxOriginalRowsPlusOne) child.*{{(validateChildHierarchy ? ProtectedChildShape : "")}}
+            FROM dbo.positions child WHERE child.parent_id IN ({{keys}}) ORDER BY child.id;
         SELECT TOP(@maxOriginalRowsPlusOne) sh.* FROM dbo.shipments sh
         WHERE EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.shipment_id=sh.id AND sl.position_id IN ({{keys}}))
            OR EXISTS(SELECT 1 FROM dbo.movements m WHERE m.shipment_id=sh.id AND m.position_id IN ({{keys}}))
         ORDER BY sh.id;
-        """;
+        """ + (readHierarchy ? "\n"+DeletionHierarchyQuery : "");
 
     internal static FormulaDeletionEvidence ReadFormulaEvidence(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal header,IReadOnlyList<Line> lines,IReadOnlyDictionary<long,long>? extraSystems,
@@ -173,7 +181,7 @@ internal sealed partial class SqlActExtraCommand
         var existingLines=new List<long>();
         while(reader.Read()) existingLines.Add(SqlInteger.ReadInt64(reader,0));
         var protectedLinks=extraKeys.Length==0?null:ReadProtectedDeletion(reader,
-            extraSystems??positions.Where(p=>p.Extra).ToDictionary(p=>p.Id,p=>p.SystemId),header.Identity.ObjectId,token);
+            extraSystems??positions.Where(p=>p.Extra).ToDictionary(p=>p.Id,p=>p.SystemId),header.Identity.ObjectId,token,positions);
         if(reader.NextResult()) throw new InvalidDataException("Неоднозначный состав формул.");
         return new(positions,peers,existingLines.AsReadOnly(),protectedLinks);
     }

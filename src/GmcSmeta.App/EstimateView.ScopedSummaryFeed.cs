@@ -211,7 +211,7 @@ public partial class EstimateView
                 SqlServerCostSummary.CaptureOrdinarySales(conn,tx,contract,nonce,cursor,summary,rules,plainProbe,financial.Original,token) is { } sales
                 ? (nonce,sales) : null,
             NumberedPlan = numberedPlan,
-            Plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, token)
+            Plans = ReadScopedSummaryPlans(conn, tx, planCandidates, financial, sharedPlans, cursor, token)
         };
     }
 
@@ -259,35 +259,28 @@ public partial class EstimateView
         return numbers;
     }
 
-    private static decimal? SummaryPlanDisplay(SqlWriteValue price) => price.Value switch
-    {
-        null => null,
-        double number when double.IsFinite(number) => Money.FromDouble(number),
-        _ => throw new SqlWriteDependencyException("Недоступен исходный плановый закуп Сводной.")
-    };
+    private static decimal? SummaryPlanDisplay(SqlWriteValue price) => SqlMaterialMarkupOriginal.SummaryPlanDisplay(price);
 
     private static IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? ReadScopedSummaryPlans(
         SqlConnection conn, SqlTransaction tx, CostSummaryRow[] candidates, ScopedFinancialBasis? financial,
-        SqlMaterialMarkupOriginal.SummarySelection? shared, CancellationToken token)
+        SqlMaterialMarkupOriginal.SummarySelection? shared, SqlWriteFeedCursor cursor, CancellationToken token)
     {
-        if (financial is not { Original.Identity: { } owner } || !SqlFinancialGraphCommand.MaterialsPlanOwner(owner))
-            return null;
-        if (candidates.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions) return null;
+        if (financial is not { Original.Identity: { } owner } || !ReferenceEquals(financial.Cursor,cursor) ||
+            cursor.IsPartial || owner.ProtocolEpoch!=cursor.ProtocolEpoch || !SqlFinancialGraphCommand.MaterialsPlanOwner(owner)) return null;
+        if (candidates.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            candidates.Any(row=>row.Id<=0) || candidates.Select(row=>row.Id).Distinct().Count()!=candidates.Length) return null;
         token.ThrowIfCancellationRequested();
         try
         {
-            var rows = shared?.ReadComplete(conn,tx,owner.ContractId,owner.ProtocolEpoch,token) ??
-                SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId,
-                candidates.Select(row => row.Id).ToArray(), snapshotRead: true);
+            if (shared?.ReadComplete(conn,tx,owner.ContractId,owner.ProtocolEpoch,candidates,token) is { } retained &&
+                SqlMaterialMarkupOriginal.BindSummaryPlans(financial.Original,candidates,retained,token) is { } proven)
+                return proven;
+            // No old operands survive a mismatched selection, including an
+            // unchanged display price backed by a different native invoice row.
+            var rows=SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId,
+                candidates.Select(row => row.Id).ToArray(), snapshotRead: true,token:token);
             token.ThrowIfCancellationRequested();
-            var supports = SqlFinancialGraphCommand.SummaryPlanSelection(financial.Original, candidates.Length, token);
-            return rows.Zip(candidates)
-                .Where(pair => pair.First.Plan.ProtocolEpoch == owner.ProtocolEpoch && pair.First.Fact.Value is null &&
-                    pair.First.Plan.Identity.SystemId == pair.Second.SystemId &&
-                    SummaryPlanDisplay(pair.First.Plan.Price) == pair.Second.Plan &&
-                    pair.Second.Plan == pair.Second.UCost &&
-                    supports(pair.First))
-                .ToDictionary(pair => pair.First.PositionId, pair => pair.First);
+            return SqlMaterialMarkupOriginal.BindSummaryPlans(financial.Original,candidates,rows,token);
         }
         catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException or InvalidDataException)
         { return null; } // the unchanged Summary is still readable

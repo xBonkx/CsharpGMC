@@ -73,6 +73,25 @@ public sealed class CostTabIdentityPreviewSourceTests
     }
 
     [Fact]
+    public void OrdinaryNamesCanSupersedeOnlyTheirOwnUnpublishedReadbackOnEveryNativeGrid()
+    {
+        var common=AppResourceSource.ReadSource("EstimateView.ScopedCells.cs");
+        Assert.Contains("OrdinaryIdentityTextPrefix(burst) && burst.Accepted.All(a=>OwnCellReceipt(burst,a))",common);
+        Assert.Contains("SqlEstimateIdentityCommand.CanFollowOrdinaryTextQueue(a.Command,next)",common);
+        Assert.Contains("ids.Add(a.Id) && a.Id!=nextId && PendingOrConfirmedPrice(a)",common);
+        Assert.Contains("ReferenceEquals(_scopedIdentityCursor,burst.Cursor)",common);
+        var identity=AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
+        Assert.Contains("readingOwn:resumingRead",identity);
+        Assert.Contains("OrdinaryIdentityTextPrefix(burst,id)",identity);
+        Assert.Contains("IdentityBurstReady(SummaryCostTabIdentity(row, column), row.PositionId, column, \"summary\",resumingRead)",
+            AppResourceSource.ReadSource("EstimateView.CostSummary.cs"));
+        Assert.Contains("IdentityBurstReady(MaterialsCostTabIdentity(row, field, visible), row.PositionId, field, \"materials\",probeReadback)",
+            AppResourceSource.ReadSource("EstimateView.Materials.cs"));
+        Assert.Contains("IdentityBurstReady(_scopedEstimateIdentity,row.Id,field,\"estimate\",resumingRead:true)",
+            AppResourceSource.ReadSource("EstimateView.Cells.cs"));
+    }
+
+    [Fact]
     public void BothAuthoritativeReadersCaptureTheExactSettledPreviewBeforeRead()
     {
         var summary = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");

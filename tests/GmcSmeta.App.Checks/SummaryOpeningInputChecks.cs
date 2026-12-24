@@ -195,6 +195,7 @@ internal static class SummaryOpeningInputChecks
                         "The sorted/filter-matching row lost its current cell, selection or viewport anchor.");
             }
             finally { descriptor.RemoveValueChanged(grid, Changed); }
+            if (!reentrant) CheckPublicationEditorFences(page, grid);
         }
         finally
         {
@@ -202,6 +203,50 @@ internal static class SummaryOpeningInputChecks
             window.Content = null; window.Close();
             systems.Started.Dispose(); systems.Release.Dispose();
         }
+    }
+
+    // A structural refresh can raise synchronous property notifications
+    // before it changes membership. Starting another row transaction there
+    // must not let the already-computed patch reset the new input.
+    private static void CheckPublicationEditorFences(EstimateView page, DataGrid grid)
+    {
+        object? Call(string name, params object?[] values) => typeof(EstimateView).GetMethod(name, Flags)!.Invoke(page, values);
+        FieldInfo Field(string name) => typeof(EstimateView).GetField(name, Flags)!;
+        static Row Position(long id, string name) =>
+            new() { Kind = "pos", PositionId = id, SystemId = 1, MemberIds = [id], Name = name };
+        var first = Position(1, "Старая");
+        var held = Position(2, "Редактирование");
+        var source = new EstimateGridRowUpdates.BatchRows<Row>(new[] { first, held });
+        grid.ItemsSource = source;
+        var view = (IEditableCollectionView)grid.Items;
+        var next = new List<Row> { Position(1, "Новая"), Position(3, "Добавлена") };
+        bool began = false;
+        first.PropertyChanged += (_, _) =>
+        {
+            if (began) return;
+            began = true;
+            view.EditItem(held);
+        };
+        Call("SummaryReplaceRows", next, false, null, false);
+        Check(began && view.IsEditingItem && ReferenceEquals(view.CurrentEditItem, held) &&
+            ReferenceEquals(grid.ItemsSource, source) && source.Count == 2 && ReferenceEquals(source[1], held) &&
+            ReferenceEquals(Field("_summaryDeferredRows").GetValue(page), next),
+            "A reentrant row editor lost its transaction during local Summary structure replacement.");
+        view.CommitEdit(); // Pure collection transaction, no native write.
+        Call("FlushDeferredSummaryRows");
+        Check(ReferenceEquals(grid.ItemsSource, source) && source.Count == 2 && source[1].PositionId == 3 &&
+            Field("_summaryDeferredRows").GetValue(page) is null,
+            "The latest deferred Summary structure did not publish after the editor ended.");
+
+        var old = Position(4, "Старая");
+        var obsolete = new EstimateGridRowUpdates.BatchRows<Row>(new[] { old, Position(5, "Хвост") });
+        var fresh = new EstimateGridRowUpdates.BatchRows<Row>(new[] { Position(99, "Другой источник") });
+        grid.ItemsSource = obsolete;
+        old.PropertyChanged += (_, _) => grid.ItemsSource = fresh;
+        Call("SummaryReplaceRows", new List<Row> { Position(4, "Новое"), Position(6, "Чужой хвост") }, false, null, false);
+        Check(ReferenceEquals(grid.ItemsSource, fresh) && fresh.Count == 1 && fresh[0].PositionId == 99 &&
+            obsolete.Count == 2 && obsolete[1].PositionId == 5,
+            "Local Summary patch continued mutating old structure after source ownership changed.");
     }
 
     private static void Check(bool value, string error) { if (!value) throw new InvalidOperationException(error); }

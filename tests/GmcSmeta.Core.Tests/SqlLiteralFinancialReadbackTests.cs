@@ -163,6 +163,30 @@ public sealed class SqlLiteralFinancialReadbackTests
     }
 
     [Fact]
+    public void FinancialGraphReuseCannotOutliveCurrentOwnerCheckpointRulesOrRejectedReadOnlyProof()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App")))root=root.Parent;
+        Assert.NotNull(root);
+        string App(string file)=>File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.App",file));
+        var markup=App("EstimateView.MaterialMarkup.cs");
+        Assert.Contains("!EstimateReader.SameFinancialReuseTerms(sparse.Document,document)",markup);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(floor)",markup);
+        Assert.Contains("original.Identity.ProtocolEpoch!=cursor.ProtocolEpoch",markup);
+        Assert.Contains("original.Graph.OwnerId!=contract",markup);
+        Assert.Contains("SqlLinkedFinancialGraph.LiteralTermsCurrent(connection, transaction, original.Graph, token)",markup);
+        var parent=App("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("checkpoint.HistoryLost || probeKinds is null || !enabled.SetEquals(probeKinds) ? null",parent);
+        var publication=markup.Split("private static ScopedFinancialBasis? ReadScopedFinancialBasisForMarkupPublication(")[1];
+        int proof=publication.IndexOf("tryOwnCell() is { } own",StringComparison.Ordinal);
+        int rejected=publication.IndexOf("catch (Exception ex) when (ex is SqlWriteDependencyException or System.IO.InvalidDataException or FormatException or OverflowException)",StringComparison.Ordinal);
+        int full=publication.IndexOf("var basis = ReadScopedFinancialBasis(",StringComparison.Ordinal);
+        Assert.True(proof>=0 && rejected>proof && full>rejected);
+        Assert.Contains("!markup.MatchesMaterialMarkupHistoryReadback",publication);
+        Assert.Contains("!summary.MatchesSummaryPlanClearReadback",publication);
+    }
+
+    [Fact]
     public void CompanyLiteralQuantityUsesSameSparseRowAndIdentityBeforeAnyPublication()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
@@ -198,7 +222,8 @@ public sealed class SqlLiteralFinancialReadbackTests
         Assert.Contains("ids.Count>SqlWriteQueueMode.MaxPendingCommands",reader);
         Assert.Contains("current.NativePositionOrders!.TryGetValue(p.Id,out var old)",reader);
         Assert.Contains("SqlEstimateIdentityOriginal.ReadDisplayRow(r,identityBudget!)",reader);
-        Assert.Contains("WithSparseSqlTotals(conn,contractId,token,schema32Snapshot",reader);
+        Assert.Contains("WithSparseSqlTotals(conn,current,token,schema32Snapshot",reader);
+        Assert.Contains("!MatchesSparseHeaderTerms(current,terms,vat,nativeDiscount)",reader);
     }
 
     [Fact]
