@@ -483,6 +483,7 @@ internal static class RuntimePhysicalInputChecks
         // change followed by sale/purchase, the final map is not the initial map.
         var maps=before.Where(p=>p.Key.Field=="formulas").ToDictionary(p=>p.Key.Id,p=>p.Value);
         var expected=new Dictionary<Guid,(Sample Sample,SqlWritePreparedCommand Command,SqlWriteReceipt Own)>();
+        var prefixes=new Dictionary<object,List<(SqlFinancialGraphCommand Command,SqlWriteReceipt Receipt)>>(ReferenceEqualityComparer.Instance);
         foreach(var sample in samples.Where(s=>s.Committed))
         {
             var entriesForRow=byId[(sample.Slot.Id,sample.Slot.Field)].Take(2).ToArray();
@@ -498,7 +499,11 @@ internal static class RuntimePhysicalInputChecks
                 ReferenceEquals(own,result.Receipt))
             {
                 var value=graph.OwnFinancialRootValue(own,session);
-                exact=series.OwnsReceipt(graph,own,session) && value is not null &&
+                if(!prefixes.TryGetValue(pair.Burst,out var prefix))prefixes.Add(pair.Burst,prefix=[]);
+                var reservation=(Member(pair.Burst,"FinancialReservations") as IEnumerable<SqlFinancialGraphCommand.FinancialRootSeries.Reservation>)?.ElementAtOrDefault(prefix.Count);
+                exact=reservation is not null && Member(basis,"Original") is SqlFinancialGraphOriginal original &&
+                    series.OwnsCommand(graph,original,sample.Slot.Id,sample.Slot.Field,reservation) &&
+                    series.FollowsConfirmedPrefix(graph,prefix,session) && series.OwnsReceipt(graph,own,session) && value is not null &&
                     value.Target.Id==sample.Slot.Id && value.Target.Field==sample.Slot.Field &&
                     MatchesNative(sample.Slot.Field,value.After.Value,sample.Input) &&
                     own.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position&&c.Target.Field=="formulas").All(c=>
@@ -508,6 +513,7 @@ internal static class RuntimePhysicalInputChecks
                         maps[c.Target.Id]=c.After.Value;
                 if(exact)
                 {
+                    prefix.Add((graph,own));
                     sample.OperationId=cmd.Intent.OperationId;
                     exact=expected.TryAdd(sample.OperationId,(sample,cmd,own));
                 }
@@ -542,11 +548,11 @@ internal static class RuntimePhysicalInputChecks
         }
         // Extra or missing retained commands are not independent successful inputs.
         if(entries.Length!=samples.Count(s=>s.Committed)||queues!=1||
-            !entries.Select(e=>(Member(e.Entry,"Id"),Member(e.Entry,"Field"))).SequenceEqual(
-                samples.Where(s=>s.Committed).Select(s=>((object?)s.Slot.Id,(object?)s.Slot.Field)))||
+            prefixedCount()!=entries.Length||
             after.Where(p=>p.Key.Field=="formulas").Any(p=>!maps.TryGetValue(p.Key.Id,out var map)||!Equals(map,p.Value)))
             foreach(var sample in samples)sample.FinancialReceipt=false;
-        Console.WriteLine($"FINANCIAL_FIFO {tab} entries={entries.Length} committed={samples.Count(s=>s.Committed)} queues={queues}");
+        Console.WriteLine($"FINANCIAL_FIFO {tab} entries={entries.Length} committed={samples.Count(s=>s.Committed)} queues={queues} exact_ordered_prefix={prefixedCount()}");
+        int prefixedCount()=>prefixes.Values.Sum(p=>p.Count);
     }
 
     private static bool VerifyHistory(string tab,EstimateView page,string connection,string nonce,int document,
